@@ -1,0 +1,3 @@
+instantiation 3 3 3
+defparam on one element 7 0
+defparam inside each 8 8

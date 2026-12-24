@@ -1,0 +1,2 @@
+lo changed: bus=1 bus[7:4]=0 lo=1
+bus[7:4] changed: bus=2 bus[7:4]=1 lo=1

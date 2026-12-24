@@ -178,6 +178,111 @@ bug "gate_and_net_delays/vector_net_delay_staggered" #498 one pending change for
 bug "gates_and_switches/cmos_values" #506 x instead of the driven value
 bug "procedural_continuous_assignments/force_static_property" #494 legal code rejected
 bug "gate_and_net_delays/net_delay_inertial" #498 one pending change for all bits
+bug "port_declarations/ansi_duplicate_explicit_name" #504 illegal code accepted
+bug "port_declarations/ansi_empty_explicit" #383 legal code rejected, and #123
+bug "port_declarations/assignment_pattern_port" #504 illegal code accepted
+bug "port_declarations/default_nettype_none_port" #504 illegal code accepted
+bug "port_declarations/default_on_array" #504 illegal code accepted
+bug "port_declarations/default_top_level" #587 defaults of a top-level module
+bug "port_declarations/explicit_expression_port" #383 legal code rejected, and TODO: Net merging and aliasing below a whole net
+bug "port_declarations/interconnect_ports" #383 legal code rejected, and TODO: Generic interconnect
+bug "port_declarations/net_type_then_reg" #504 illegal code accepted
+bug "port_declarations/nonansi_declaration_pairs" #383 legal code rejected
+bug "port_declarations/nonansi_dimension_only_on_variable" #504 illegal code accepted
+bug "port_declarations/nonansi_duplicate_name" #504 illegal code accepted
+bug "port_declarations/nonansi_element_ports" #383 legal code rejected
+bug "port_declarations/nonansi_integer_without_range" #504 illegal code accepted
+bug "port_declarations/nonansi_range_only_on_variable" #504 illegal code accepted
+bug "port_declarations/null_ports" #383 legal code rejected, and #123
+bug "module_instances/array_packed_two_dimensions" #541 a vector over an array of instances
+bug "module_instances/bind_implicit_net_dotname" #504 illegal code accepted
+bug "module_instances/bind_implicit_net_none" #504 illegal code accepted
+bug "module_instances/dotname_array_split" #504 illegal code accepted
+bug "module_instances/extern_equivalent" #383 legal code rejected
+bug "module_instances/extern_outermost_mismatch" #504 illegal code accepted
+bug "module_instances/extern_parameter_default" #383 legal code rejected
+bug "port_connections/explicit_ports_same_name" #504 illegal code accepted
+bug "port_connections/interconnect_primitive" #383 legal code rejected, and TODO: Generic interconnect
+bug "port_connections/interconnect_vector" #383 legal code rejected, and TODO: Generic interconnect
+bug "port_connections/nettype_renamed" #383 legal code rejected, and TODO: User-defined nettypes
+bug "port_connections/port_expression_output" #383 legal code rejected, and TODO: Net merging and aliasing below a whole net
+bug "port_connections/ref_unconnected" #504 illegal code accepted
+bug "parameters/block_params" #383 legal code rejected
+bug "parameters/class_scope_type_param_illegal" #504 illegal code accepted
+bug "parameters/const_from_variable_illegal" #504 illegal code accepted
+bug "parameters/defparam_array_port_width_illegal" #504 illegal code accepted
+bug "parameters/defparam_rhs_package_illegal" #504 illegal code accepted
+bug "parameters/defparam_sibling_array_instance_illegal" #504 illegal code accepted
+bug "parameters/instance_array_params" #550 defparam inside an instance array
+bug "parameters/no_default_defparam_illegal" #504 illegal code accepted
+bug "parameters/program_defparam" #383 legal code rejected
+bug "parameters/type_param_hierarchical_illegal" #504 illegal code accepted
+bug "hierarchical_names/duplicate_in_unselected_generate" #504 illegal code accepted
+bug "hierarchical_names/empty_loop_in_ancestor" #383 legal code rejected
+bug "hierarchical_names/local_scope_no_fallback" #504 illegal code accepted
+bug "generate_constructs/const_ref_into_block" #383 legal code rejected
+bug "generate_constructs/region_bare_block" #504 illegal code accepted
+bug "net_aliasing/element_member_range" #383 legal code rejected, and #542 and TODO: Net merging and aliasing below a whole net
+bug "net_aliasing/interconnect_alias" #383 legal code rejected, and TODO: Generic interconnect and #542
+bug "net_aliasing/interface_port_member" #383 legal code rejected, and #542
+bug "net_aliasing/matching_net_types" #383 legal code rejected, and #542
+bug "net_aliasing/nettype_array_element" #383 legal code rejected, and TODO: User-defined nettypes and #542
+bug "net_aliasing/nettype_resolution" #383 legal code rejected, and TODO: User-defined nettypes and #542
+bug "interfaces/connect_through_generate_illegal" #504 illegal code accepted
+bug "interfaces/connect_through_instance_array_illegal" #504 illegal code accepted
+bug "interfaces/generic_any_type" #383 legal code rejected
+bug "interfaces/generic_dot_name_illegal" #504 illegal code accepted
+bug "interfaces/method_static_storage" #175 static formals do not persist
+bug "modports/export_per_interface_instance" #383 legal code rejected, and #79
+bug "modports/export_task" #383 legal code rejected, and #79
+bug "modports/expression_nested_item" #383 legal code rejected
+bug "modports/expression_package_names" #383 legal code rejected, and TODO: Modport expression over a select or concatenation
+bug "modports/illegal_default_not_in_prototype" #504 illegal code accepted
+bug "modports/illegal_default_without_prototype" #504 illegal code accepted
+bug "modports/illegal_named_without_prototype" #504 illegal code accepted
+bug "modports/illegal_modport_of_array" #504 illegal code accepted
+bug "modports/illegal_push_to_input_queue" #504 illegal code accepted
+bug "modports/import_default_scope" #383 legal code rejected
+bug "modports/import_default_from_prototype" #546 the prototype's default argument
+bug "modports/inout_net_resolves" #545 drivers through a modport
+bug "virtual_interfaces/assign_follows_handle" #383 legal code rejected
+bug "virtual_interfaces/clocking_event_rebind" #437 a clocking block through a handle
+bug "virtual_interfaces/clocking_event" #437 a clocking block through a handle
+bug "virtual_interfaces/clocking_signal_event" #437 a clocking block through a handle
+bug "virtual_interfaces/clocking_signal_rebind" #437 a clocking block through a handle
+bug "virtual_interfaces/force_follows_handle" #383 legal code rejected
+bug "virtual_interfaces/force_release" #494 legal code rejected
+bug "virtual_interfaces/illegal_assertion_procedural" TODO: Assertion item declared inside a clocking block, and #586
+bug "virtual_interfaces/illegal_assertion_property" TODO: Assertion item declared inside a clocking block, and #586
+bug "virtual_interfaces/illegal_modport_compare" #504 illegal code accepted
+bug "virtual_interfaces/illegal_param_value_type" #504 illegal code accepted
+bug "virtual_interfaces/modport_from_handle" #383 legal code rejected
+bug "virtual_interfaces/procedural_assign" #494 legal code rejected
+bug "packages/declare_after_nested_use" #560 reported at the use
+bug "packages/explicit_import_after_wildcard_use" #560 reported at the use
+bug "packages/export_original_name" #504 illegal code accepted
+bug "packages/export_star_original_name" #504 illegal code accepted
+bug "packages/export_star_other_package" #504 illegal code accepted
+bug "packages/export_through_two" #383 legal code rejected
+bug "packages/import_before_package" #504 illegal code accepted
+bug "packages/not_exported_qualified" #504 illegal code accepted
+bug "packages/not_exported_explicit" #504 illegal code accepted
+bug "packages/package_names_itself_early" #504 illegal code accepted
+bug "packages/package_task_overlap" #175 static formals do not persist
+bug "packages/reference_before_package" #504 illegal code accepted
+bug "packages/std_redefined_after_use" #504 illegal code accepted
+bug "packages/unit_forward_reference" #504 illegal code accepted
+bug "packages/unit_import_after_use" #504 illegal code accepted
+bug "packages/unit_net_assignment" #504 illegal code accepted
+bug "packages/unit_prefix_forward" #504 illegal code accepted
+bug "packages/unit_prefix_imported" #504 illegal code accepted
+bug "packages/wildcard_binding_stays" #383 legal code rejected
+bug "packages/variable_hides_package" #504 illegal code accepted
+bug "programs/exit_in_function" TODO: Abort of a call chain suspended in, or owned by, another frame
+bug "programs/exit_in_module_task" TODO: Abort of a call chain suspended in, or owned by, another frame
+bug "programs/illegal_anonymous_reads_program" #504 illegal code accepted
+bug "programs/port_design_change" #584 a shared net resolves in Reactive
+bug "programs/program_defparam" #383 legal code rejected
 refused "selection_statements/case_inside_array" #425 array as an item
 refused "selection_statements/report_flush_deferred_same_process" TODO: Deferred immediate assertion reports: `$display` as the action
 refused "selection_statements/violation_reports_off" TODO: Assertion control state for every assertion kind: `$assertcontrol` of violation reports
@@ -444,3 +549,145 @@ refused "gate_and_net_delays/wide_values_rise_fall" TODO: Rise, fall and turn-of
 refused "gate_and_net_delays/zero_delay_value" TODO: Rise, fall and turn-off delays
 refused "continuous_assignments/delay_unknown" TODO: Rise, fall and turn-off delays
 refused "nonblocking_assignments/nba_whole_queue_by_instance_name_forked" #490 hierarchical name as the target
+refused "port_declarations/ansi_explicit_ports" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/ansi_explicit_elements" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/ansi_port_name_space" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/ansi_same_object" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/default_string" TODO: Port copies of strings, containers and aggregates
+refused "port_declarations/explicit_concat_port" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/explicit_port_inheritance" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/explicit_port_type" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/implicit_concat_port" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/inout_select_ports" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/mixed_direction" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/nettype_port" TODO: User-defined nettypes
+refused "port_declarations/port_dynamic_by_value" TODO: Port copies of strings, containers and aggregates
+refused "port_declarations/port_struct_union" TODO: Unpacked union storage
+refused "port_declarations/same_net_inout_join" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/specify_block" TODO: Specify blocks, timing checks and back-annotation
+refused "module_instances/array_inout" TODO: Net merging and aliasing below a whole net
+refused "module_instances/array_string" TODO: Port copies of strings, containers and aggregates
+refused "module_instances/bind_checker" TODO: Checkers
+refused "module_instances/bind_to_program" TODO: Checkers, and #504
+refused "module_instances/top_instance_name" TODO: One signal map across top-level modules
+refused "port_connections/array_slice" #543 an array slice on a port
+refused "port_connections/inout_concatenation" TODO: Net merging and aliasing below a whole net
+refused "port_connections/inout_strength" TODO: Per-bit strength on net values
+refused "port_connections/inout_supply_strength" TODO: Per-bit strength on net values
+refused "port_connections/inout_width" TODO: Net merging and aliasing below a whole net
+refused "port_connections/interconnect_isolated" TODO: Generic interconnect, and #504
+refused "port_connections/interconnect_mixed_array" TODO: Generic interconnect, and TODO: User-defined nettypes
+refused "port_connections/interconnect_untyped" TODO: Generic interconnect, and #504
+refused "port_connections/interconnect_wand" TODO: Generic interconnect
+refused "port_connections/nettype_merged" TODO: User-defined nettypes
+refused "port_connections/nettype_one_side" TODO: User-defined nettypes
+refused "port_connections/pull_net_inout" TODO: Per-bit strength on net values
+refused "port_connections/string_ports" TODO: Port copies of strings, containers and aggregates
+refused "port_connections/supply_net_inout" TODO: Per-bit strength on net values
+refused "port_connections/trireg_inout" TODO: Per-bit strength on net values
+refused "port_connections/trireg_with_pull" TODO: Per-bit strength on net values
+refused "port_connections/unconnected_pull" #75 an undriven input of another kind
+refused "port_connections/unconnected_nettype" TODO: User-defined nettypes
+refused "port_connections/unconnected_trireg" TODO: Per-bit strength on net values
+refused "parameters/defparam_last_wins" #114 the first defparam wins
+refused "parameters/defparam_untyped_target" #72 defparam of an untyped parameter
+refused "parameters/dollar_literal" #164 `$+1` as an index
+refused "parameters/isunbounded_hierarchical" #116 `$isunbounded` of a path
+refused "parameters/unbounded_value_range" #474 a `$` parameter as a bound
+refused "hierarchical_names/checker_instance" #138 checkers
+refused "hierarchical_names/formal_by_path" #73 a formal reached by path, and #175
+refused "hierarchical_names/imported_scope" #73 a formal reached by path
+refused "hierarchical_names/unit_call_into_top" TODO: One signal map across top-level modules
+refused "hierarchical_names/upward_block_names" #73 a formal reached by path
+refused "hierarchical_names/upward_named_block" #73 a formal reached by path
+refused "generate_constructs/checker_generate" #138 checkers
+refused "generate_constructs/module_level_specify" TODO: Specify blocks, timing checks and back-annotation
+refused "generate_constructs/ref_unselected" #504 illegal code accepted
+refused "generate_constructs/region_in_checker" #138 checkers
+refused "net_aliasing/array_shape" #542 `alias`, and #504
+refused "net_aliasing/bit_outside" #542 `alias`, and #504
+refused "net_aliasing/array_with_vector" #542 `alias`, and #504
+refused "net_aliasing/byte_swap" TODO: Net merging and aliasing below a whole net, and #542
+refused "net_aliasing/charges_differ" TODO: Per-bit strength on net values, and #542 and #504
+refused "net_aliasing/delays_differ" #542 `alias`, and #504
+refused "net_aliasing/event_on_overlap" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/force_overlap" #542 `alias`, and TODO: Net merging and aliasing below a whole net and TODO: Force and procedural continuous assignment beyond a whole variable or net
+refused "net_aliasing/implicit_default_nettype" #542 `alias`
+refused "net_aliasing/generate_loop" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/implicit_in_concat" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/implicit_generate_scope" #542 `alias`
+refused "net_aliasing/implicit_every_member" #542 `alias`
+refused "net_aliasing/in_interface" #542 `alias`
+refused "net_aliasing/input_logic_port" #542 `alias`
+refused "net_aliasing/instance_parameters" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/joins_two_groups" #542 `alias`
+refused "net_aliasing/list_of_three" #542 `alias`
+refused "net_aliasing/library_cell" #542 `alias`
+refused "net_aliasing/near_repeats" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/net_delay" #542 `alias`
+refused "net_aliasing/nettype_one_driver" TODO: User-defined nettypes, and #542
+refused "net_aliasing/nettype_two_drivers" TODO: User-defined nettypes, and #542 and #504
+refused "net_aliasing/overlap_forms" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/package_net" #542 `alias`, and #544
+refused "net_aliasing/part_partly_outside" #542 `alias`, and #504
+refused "net_aliasing/position_not_index" #542 `alias`
+refused "net_aliasing/single_driver" #542 `alias`, and TODO: User-defined nettypes and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/signedness_kept" #542 `alias`
+refused "net_aliasing/single_member" #542 `alias`, and #504
+refused "net_aliasing/strength_shared" #542 `alias`, and TODO: Per-bit strength on net values
+refused "net_aliasing/tri1_pull_kept" #542 `alias`, and TODO: Per-bit strength on net values
+refused "net_aliasing/trireg_charge_shared" #542 `alias`, and TODO: Per-bit strength on net values
+refused "net_aliasing/uneven_concats" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/typed_pattern" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/uwire_two_drivers" #542 `alias`, and #504
+refused "net_aliasing/wide_vector" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/whole_array" #542 `alias`
+refused "net_aliasing/wired_net_resolution" #542 `alias`
+refused "interfaces/extern_task" #426 extern methods of an interface
+refused "modports/expression_bit_numbers" TODO: Modport expression over a select or concatenation
+refused "modports/expression_concat_output" TODO: Modport expression over a select or concatenation
+refused "modports/expression_concat_select" TODO: Modport expression over a select or concatenation
+refused "modports/expression_elements" TODO: Modport expression over a select or concatenation
+refused "modports/expression_concat_select_write" TODO: Modport expression over a select or concatenation
+refused "modports/expression_event_control" TODO: Modport expression over a select or concatenation
+refused "modports/expression_net_slices" TODO: Modport expression over a select or concatenation
+refused "modports/expression_pattern_output" TODO: Modport expression over a select or concatenation
+refused "modports/expression_pattern" TODO: Modport expression over a select or concatenation
+refused "modports/expression_per_instance" TODO: Modport expression over a select or concatenation
+refused "modports/expression_per_modport" TODO: Modport expression over a select or concatenation
+refused "modports/expression_sign_of_select" TODO: Modport expression over a select or concatenation
+refused "modports/expression_variable_index" TODO: Modport expression over a select or concatenation
+refused "modports/expression_width" TODO: Modport expression over a select or concatenation
+refused "modports/expression_write_forms" TODO: Modport expression over a select or concatenation
+refused "modports/forkjoin_concurrent" #426 extern methods of an interface, and #79
+refused "modports/forkjoin_calls_every_exporter" #426 extern methods of an interface, and #79
+refused "modports/forkjoin_disable_by_module" #426 extern methods of an interface, and #79
+refused "modports/forkjoin_disable_by_interface" #426 extern methods of an interface, and #79
+refused "virtual_interfaces/array_concat_null" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "virtual_interfaces/assign_instance_array" #585 an instance array assigned to handles
+refused "virtual_interfaces/assign_instance_slice" #585 an instance array assigned to handles
+refused "virtual_interfaces/clocking_cycle_delay" TODO: Cycle-delayed drive cb.sig <= ##n expr, and #437
+refused "virtual_interfaces/clocking_drive_net" TODO: Net-typed clocking output
+refused "virtual_interfaces/clocking_modport" TODO: Net-typed clocking output, and #437
+refused "virtual_interfaces/event_list_mixed" TODO: Method call, class-property, virtual-interface-member or string term in a list with a signal or a named event
+refused "virtual_interfaces/member_as_ref" #548 a handle member as a `ref` actual
+refused "virtual_interfaces/modport_expression" TODO: Modport expression port, and TODO: Modport expression over a select or concatenation
+refused "virtual_interfaces/nested_instance_array" TODO: Member or clocking block of an interface instantiated inside the interface a handle names
+refused "virtual_interfaces/nested_interface" TODO: Member or clocking block of an interface instantiated inside the interface a handle names
+refused "virtual_interfaces/nonblocking_event" TODO: Such a term as the control of <= @(...) or ->> @(...), or as a clocking event
+refused "virtual_interfaces/nonblocking_pulse" TODO: Such a term as the control of <= @(...) or ->> @(...), or as a clocking event
+refused "packages/package_checker" TODO: Checkers
+refused "packages/package_covergroup" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "packages/package_net" #544 a net outside a module
+refused "packages/package_nettype" TODO: User-defined nettypes
+refused "packages/unit_hierarchical_reference" TODO: One signal map across top-level modules
+refused "packages/unit_net" #544 a net outside a module
+refused "programs/assertion_program_clock" #137 a clock from a program, and TODO: One signal map across top-level modules
+refused "programs/anonymous_reads_module" TODO: One signal map across top-level modules
+refused "programs/checker_in_program" #138 checkers, and TODO: One signal map across top-level modules
+refused "programs/legal_alias" #542 `alias`
+refused "programs/legal_specify" TODO: Specify blocks, timing checks and back-annotation
+refused "programs/legal_static_deferred_assertion" TODO: Deferred immediate assertion reports, and #441
+refused "programs/legal_udp_instance" TODO: User-defined primitives
+refused "programs/port_string_in_reactive" TODO: Port copies of strings, containers and aggregates
+refused "programs/top_level_references" TODO: One signal map across top-level modules
