@@ -26,13 +26,14 @@ Passing passing_of(const InternPool& pool, Ref type, ArgDir dir) {
 
 } // namespace
 
-Signature signature_of(const Module& mod, const Function& f, bool ref_wake) {
+Signature calling_convention(const Module& mod, const Function& f, bool ref_wake) {
     const InternPool& pool = mod.pool;
     Signature         sig;
     const auto        add = [&](uint32_t bits) {
         sig.params.push_back(bits);
         return static_cast<uint32_t>(sig.params.size() - 1);
     };
+    sig.params.reserve(6 + 2 * f.param_types.size()); // more only for ref formals
     sig.record = add(Signature::address);
     sig.rng    = add(Signature::address);
     if (f.is_task) {

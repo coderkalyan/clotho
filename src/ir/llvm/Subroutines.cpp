@@ -818,8 +818,6 @@ void BodyEmitter::deinit_body_strings() {
     }
 }
 
-// Lower a function body. Every exit goes through one epilogue: `fn.copyout` copies
-// output / inout formals back (LRM 13.5) and falls into `fn.teardown`.
 void BodyEmitter::begin_subroutine(FunctionId id) {
     const Function& f = mod_.function(id);
     cur_fn_           = &f;
@@ -868,6 +866,8 @@ void BodyEmitter::open_frame() {
     arm_body_ctx();
 }
 
+// Lower a function body. Every exit goes through one epilogue: `fn.copyout` copies
+// output / inout formals back (LRM 13.5) and falls into `fn.teardown`.
 void BodyEmitter::lower_function(FunctionId id) {
     const Function& f = mod_.function(id);
     if (f.is_dpi) {
@@ -1294,18 +1294,18 @@ void BodyEmitter::emit_copyout() {
         llvm::Value* const out = fn_->getArg(formal.first);
         // The actual may be a class property or design state, which the caller
         // cannot have remembered for a store that happens now.
-        const auto note = [&](uint64_t bytes) {
+        const auto note = [&] {
             if (design_.queries_->reaches_class_handle(formal.type)) {
-                emit_gc_note_ref_store(out, nullptr, bytes);
+                emit_gc_note_ref_store(out, nullptr, storage_.extent(formal.type).bytes);
             }
         };
         switch (formal.how) {
             case Passing::Storage:
-                note(storage_.extent(formal.type).bytes);
+                note();
                 emit_agg_storage_copy(out, frame_field(k), formal.type);
                 break;
             case Passing::Container:
-                note(storage_.extent(formal.type).bytes);
+                note();
                 emit_handle_assign(out, frame_field(k), formal.type);
                 break;
             case Passing::String:
@@ -1314,8 +1314,7 @@ void BodyEmitter::emit_copyout() {
                 break;
             case Passing::Planes: {
                 const Plane v = lower_load(local_lvalue(k));
-                // A class or event handle is one word.
-                note(sizeof(void*));
+                note();
                 b_.CreateStore(v.mm, out);
                 if (formal.z != Formal::none) {
                     b_.CreateStore(v.z, fn_->getArg(formal.z));

@@ -118,7 +118,7 @@ void DesignEmitter::run() {
     signatures_.reserve(nf);
     for (uint32_t i = 0; i < nf; ++i) {
         const Function& f = mod_.function(static_cast<FunctionId>(i));
-        signatures_.push_back(f.is_dpi ? Signature{} : signature_of(mod_, f, design_ref_wake_));
+        signatures_.push_back(f.is_dpi ? Signature{} : calling_convention(mod_, f, design_ref_wake_));
     }
     fn_decls_.assign(nf, nullptr);
     plan_subroutines();

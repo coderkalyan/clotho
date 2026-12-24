@@ -1,5 +1,5 @@
 // The calling convention: the parameters of a function or task, and how each argument and the
-// result go between it and its caller. Declarations, bodies and calls all follow a Signature.
+// result go between it and its caller. Declarations and bodies follow a Signature.
 
 #pragma once
 
@@ -60,6 +60,6 @@ struct Signature {
 };
 
 // `ref_wake` says whether a store through a ref formal may have waiters to wake.
-Signature signature_of(const Module& mod, const Function& f, bool ref_wake);
+Signature calling_convention(const Module& mod, const Function& f, bool ref_wake);
 
 } // namespace clotho::ir

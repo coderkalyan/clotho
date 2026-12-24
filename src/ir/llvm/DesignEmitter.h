@@ -226,6 +226,7 @@ private:
     llvm::Function* declare_function(FunctionId id);
 
     const Signature& signature(FunctionId id) const {
+        assert(!mod_.function(id).is_dpi && "an import follows C's convention");
         return signatures_[static_cast<uint32_t>(id)];
     }
 
