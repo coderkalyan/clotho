@@ -6390,9 +6390,9 @@ TEST_CASE("an action block's virtual call does not reach an unrelated class") {
             .starts_with("action\nq=5\n"));
 }
 
-// LRM 16.14.6.4: an instance that has matured is not affected by any disable. The design has
-// no deferred report for the disable to flush.
-TEST_CASE("disabling a procedure leaves its matured concurrent assertion alone") {
+// LRM 16.14.6.4: an instance that has matured is not affected by any disable. No process has a
+// deferred report, so the disable finds no counter to bump.
+TEST_CASE("disabling a procedure in a design without deferred reports") {
     CHECK(sva_run_capture(R"(
         module t;
           bit clk;
@@ -6404,9 +6404,8 @@ TEST_CASE("disabling a procedure leaves its matured concurrent assertion alone")
           initial begin
             #7 disable p;
             #2 clk = 1;
-            #1 $finish;
+            #1 $finish(0);
           end
         endmodule
-    )")
-            .starts_with("a1 failed at 9\n"));
+    )") == "a1 failed at 9\n");
 }
