@@ -45,10 +45,8 @@
 // The 128-bit arithmetic helpers the backend emits for wide (>64-bit) operands.
 // The process symbol table has them only where the C++ runtime's support library
 // is a shared one (libgcc_s). A release links it statically (CLOTHO_STATIC_RUNTIME),
-// as MinGW always does, and clotho's own native code does none of this on a 128-bit
-// integer, so the objects defining them are not pulled in at all and there is
-// nothing to export. Naming them here forces the link and gives the JIT something
-// to bind to.
+// as MinGW always does, and a statically linked helper is hidden, so the JIT has to
+// be given its address. Naming it here also makes the linker include it.
 extern "C" {
 __int128          __divti3(__int128, __int128);
 __int128          __modti3(__int128, __int128);

@@ -3011,15 +3011,16 @@ TEST_CASE("wide arithmetic libcalls resolve and run in the JIT") {
         $display("%0d", (base ** (re + 8'd1)) == ((base ** re) * base));
     end endmodule)") == "1\n");
 
-    // Conversion to a real, by operand sign and result size. Powers of two are exact.
+    // Conversion to a real, by operand sign and result size. Every value is exact, and the
+    // unsigned one has bit 127 set, so that a signed conversion would make it negative.
     CHECK(run_capture(R"(module m; initial begin
-        logic [31:0] r; int n; logic [99:0] u; logic signed [99:0] s;
+        logic [31:0] r; int n; logic [127:0] u; logic signed [99:0] s;
         r = $random;
         n = 70 + r[1:0];
-        u = 100'd1 << n;
+        u = {1'b1, r[9:0], 117'd0};
         s = -(100'sd1 << n);
-        $display("%b%b%b%b", real'(u) == 2.0 ** n, real'(s) == -(2.0 ** n),
-                 shortreal'(u) == 2.0 ** n, shortreal'(s) == -(2.0 ** n));
+        $display("%b%b%b%b", real'(u) == 2.0 ** 127 + r[9:0] * 2.0 ** 117, real'(s) == -(2.0 ** n),
+                 shortreal'(u) == 2.0 ** 127 + r[9:0] * 2.0 ** 117, shortreal'(s) == -(2.0 ** n));
     end endmodule)") == "1111\n");
 }
 
