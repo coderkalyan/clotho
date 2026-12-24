@@ -4861,38 +4861,67 @@ private:
                                    hir::Builder&           b,
                                    ir::SourceLoc           l);
 
-    ir::Index lower_compound_rhs(const AssignmentExpression& a, ir::Place lv, hir::Builder& b);
-
     ir::Index lower_compound_assign(const AssignmentExpression& a, hir::Builder& b);
 
-    // A read-modify-write target with no single lvalue to Load and Store through
-    // (a concatenation, a string character): `read` yields the target's current
-    // value, `write` stores a new one, and both go through lvalues bound once when
-    // the place was made, so a compound assignment or `++`/`--` evaluates its
-    // target's index expressions exactly once (LRM 11.4.1, 11.4.2).
-    using CompoundRead  = std::function<ir::Index(hir::Builder&, ir::SourceLoc)>;
-    using CompoundWrite = std::function<void(ir::Index, hir::Builder&, ir::SourceLoc)>;
+    // The target of an assignment that reads its target first or gets its value from a call:
+    // `op=`, `++`, an output of a subroutine or of a system task. bind_target evaluates the
+    // target expression, once, except for a Slice; what follows reads and writes what it bound
+    // (AssignTarget.cpp).
+    struct AssignTarget {
+        // The operands of a concatenation, the most significant first (LRM 11.4.12).
+        struct Concat {
+            std::vector<AssignTarget> operands;
+        };
+        // One character of a string (LRM 6.16.2, 6.16.3).
+        struct StringChar {
+            ir::Place str;
+            ir::Index index;
+        };
+        // A slice of an array with no place of its own (is_positional_array_slice), whose
+        // indices are evaluated when it is written.
+        struct Slice {
+            const RangeSelectExpression* expr;
+        };
+        using Storage = std::variant<ir::Place, Concat, StringChar, Slice>;
 
-    struct RmwPlace {
-        CompoundRead  read;
-        CompoundWrite write;
+        const Expression* expr;
+        Storage           storage;
     };
 
-    // Null for an ordinary single-lvalue target.
-    std::optional<RmwPlace> bind_rmw_place(const Expression& target, hir::Builder& b);
+    AssignTarget bind_target(const Expression& target, hir::Builder& b);
 
-    // An output argument of a system task (bind_output).
-    struct TaskOutput {
-        // What the actual is bound to: the place it names, the places a target such as a
-        // concatenation writes, or a slice of an array that has no place of its own.
-        using Target = std::variant<ir::Place, RmwPlace, const RangeSelectExpression*>;
+    ir::Index read_target(const AssignTarget& target, hir::Builder& b, ir::SourceLoc l);
 
-        const Expression*        actual;
-        Target                   target;
-        std::optional<ir::Place> temp = {}; // what the task writes, unless it yields a value
-    };
+    void write_target(const AssignTarget&  target,
+                      ir::Index            value,
+                      hir::Builder&        b,
+                      ir::SourceLoc        l,
+                      hir::Inst::Tag       tag = hir::Inst::Tag::Store,
+                      const IntraNbTiming* nbt = nullptr);
 
-    static const Expression& output_actual(const Expression& arg);
+    void reject_string_operand(const Expression& op);
+
+    void scatter_bits(ir::Index                                      value,
+                      size_t                                         count,
+                      slang::function_ref<const Expression&(size_t)> operand,
+                      slang::function_ref<void(size_t, ir::Index)>   store,
+                      hir::Builder&                                  b,
+                      ir::SourceLoc                                  l);
+
+    void write_target_from(const AssignTarget&     target,
+                           ir::Place               from,
+                           const slang::ast::Type& type,
+                           hir::Builder&           b,
+                           ir::SourceLoc           l);
+
+    void write_task_result(const AssignTarget& target, ir::Index value, hir::Builder& b, ir::SourceLoc l);
+
+    void write_task_result_if_above(ir::Index           result,
+                                    uint32_t            floor,
+                                    const AssignTarget& target,
+                                    ir::Place           from,
+                                    hir::Builder&       b,
+                                    ir::SourceLoc       l);
 
     static bool is_packed_select(const Expression& e);
 
@@ -4900,43 +4929,23 @@ private:
 
     ir::Ref text_temp_type(const Expression& actual);
 
-    TaskOutput bind_output(const Expression& actual, hir::Builder& b);
-
-    TaskOutput bind_output(const Expression& actual, ir::Ref temp_type, hir::Builder& b);
-
-    void assign_output(const TaskOutput& out, ir::Index value, hir::Builder& b, ir::SourceLoc l);
-
-    void assign_output(const TaskOutput& out, hir::Builder& b, ir::SourceLoc l);
-
-    void assign_output_if_above(ir::Index         result,
-                                uint32_t          floor,
-                                const TaskOutput& out,
-                                hir::Builder&     b,
-                                ir::SourceLoc     l);
-
     ir::Index lower_fgets(const Expression& actual, const Expression& fd_arg, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_compound_rhs(const AssignmentExpression& a, const CompoundRead& read, hir::Builder& b);
-
-    // The lvalue each leaf operand of an lvalue concatenation evaluated to, bound
-    // ahead of a scatter that must not evaluate them again.
-    using ConcatLvalues = ankerl::unordered_dense::map<const Expression*, ir::Place>;
+    ir::Index lower_compound_rhs(const AssignmentExpression& a, const AssignTarget& target, hir::Builder& b);
 
     void store_concat(const ConcatenationExpression& cc,
                       ir::Index                      rhs,
                       hir::Inst::Tag                 tag,
                       hir::Builder&                  b,
                       ir::SourceLoc                  l,
-                      const IntraNbTiming*           nbt   = nullptr,
-                      const ConcatLvalues*           bound = nullptr);
+                      const IntraNbTiming*           nbt = nullptr);
 
     void store_concat_ops(std::span<const Expression* const> ops,
                           ir::Index                          rhs,
                           hir::Inst::Tag                     tag,
                           hir::Builder&                      b,
                           ir::SourceLoc                      l,
-                          const IntraNbTiming*               nbt   = nullptr,
-                          const ConcatLvalues*               bound = nullptr);
+                          const IntraNbTiming*               nbt = nullptr);
 
     [[noreturn]] void fail_keyed_pattern_lvalue();
 
@@ -6344,23 +6353,23 @@ private:
     // billion of them.
     static constexpr uint64_t kCoverMaxBins = 1u << 16;
 
+    // TODO: a dynamic array or queue bound to a fixed-size array formal (input or inout), and a
+    // fixed-size array bound to an output or inout container formal (LRM 13.5 over 7.6). The
+    // copy into the fixed-size side is an assignment whose sizes are compared at run time,
+    // which is not lowered as a statement either ("whole unpacked array assignment").
+    static constexpr std::string_view kMixedArrayArgument =
+      "binding a dynamic array or queue to a fixed-size array formal, or a fixed-size array to an output "
+      "or inout dynamic array or queue formal, is not supported";
+
     // One output / inout argument's copy-back record: the caller temp holding the
-    // formal's value, the actual lvalue to write at completion, and the types to
-    // coerce across (formal -> actual).
+    // formal's value, the actual to assign it to at completion, and the formal's type.
     struct CopyOutArg {
         ir::Place               temp;
         const Expression*       actual;
-        ir::Ref                 actual_ty;
         const slang::ast::Type* formal_ty;
-        // A whole-array output / inout formal passed via a canonical temp: the
-        // copy-back is an emit_agg_copy (temp -> actual), not a scalar plane store. `agg_ty` is the temp's aggregate
-        // type.
-        bool    is_agg = false;
-        ir::Ref agg_ty = ir::Ref::Invalid;
-        // A container output / inout formal passed via a temp of the formal's type,
-        // so the copy-back is a whole-container assignment to the actual
-        // (container_actual_needs_temp).
-        bool is_container = false;
+        // default_arg_this_ where the actual was built: a default one is evaluated in the
+        // scope of the subroutine's declaration then and now (LRM 13.5.3).
+        std::optional<CtorThis> default_this;
     };
 
     std::vector<ir::Operand> build_call_args(std::span<const FormalArgumentSymbol* const> formals,
@@ -6899,11 +6908,10 @@ private:
     // The function currently being lowered, or null when lowering a process. Drives
     // local-vs-signal name resolution and `return` handling.
     FnCtx* fn_ctx_ = nullptr;
-    // How the LValueReferenceExpression slang embeds in a compound assignment's
-    // rewritten RHS reads its target: through the lvalue lower_compound_rhs bound,
-    // or through a read-modify-write place. Null outside a compound assignment;
-    // scoped by Restore, never assigned bare.
-    const CompoundRead* compound_read_ = nullptr;
+    // The target the LValueReferenceExpression slang embeds in a compound assignment's
+    // rewritten RHS reads. Null outside a compound assignment; scoped by Restore,
+    // never assigned bare.
+    const AssignTarget* compound_target_ = nullptr;
     // The value an output port's connection assigns, read by the EmptyArgument
     // slang leaves for it in the connection's right-hand side (lower_port_output).
     // Nullopt outside one; scoped by Restore, never assigned bare.
