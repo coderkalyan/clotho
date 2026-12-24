@@ -559,9 +559,17 @@ void report_bad_spawn(std::string_view where, ir::SourceLoc at, ir::SourceLoc si
 }
 
 // Report every call of a scheduling body from a context LRM 13.4.4 does not allow.
+//
+// An event control expression and a DPI export are refused for a body that forks,
+// not for the other ways of scheduling an event. Whether 13.4.4 forbids those in an
+// event control expression is open (#351). LRM 13.4.4 judges the thread that makes
+// a call, and C called from an initial procedure carries that thread into an export;
+// Clotho enters an export with no thread to fork from, which only a fork needs (#336).
 void check_spawn_roots(const ir::Module& m, std::vector<Diagnostic>& out) {
     const std::vector<ir::SourceLoc> reached =
       reached_by_call(m, [&](const ir::Ir& ir, ir::Index i) { return schedules_event(m, ir, i); });
+    const std::vector<ir::SourceLoc> forking =
+      reached_by_call(m, [](const ir::Ir& ir, ir::Index i) { return ir.tag(i) == ir::Inst::Tag::Fork; });
     for (const ir::Process& p : m.processes()) {
         const char* where = non_spawn_root(p);
         if (where == nullptr) {
@@ -580,7 +588,7 @@ void check_spawn_roots(const ir::Module& m, std::vector<Diagnostic>& out) {
         if (forks) {
             continue;
         }
-        if (const auto bad = first_scheduling_call(reached, p.ir)) {
+        if (const auto bad = first_scheduling_call(p.event_net ? forking : reached, p.ir)) {
             report_bad_spawn(where, bad->call, bad->site, out);
         }
     }
@@ -608,14 +616,6 @@ void check_spawn_roots(const ir::Module& m, std::vector<Diagnostic>& out) {
     for (uint32_t f = 0; f < m.function_count(); ++f) {
         deferred_bodies(m.function(static_cast<ir::FunctionId>(f)).ir);
     }
-    if (m.dpi_exports.empty()) {
-        return;
-    }
-    // LRM 13.4.4 judges the thread that makes the call, and C called from an initial
-    // procedure carries that thread into the export. Clotho enters an export with no
-    // thread to fork from, which only a fork needs. #336
-    const std::vector<ir::SourceLoc> forking =
-      reached_by_call(m, [](const ir::Ir& ir, ir::Index i) { return ir.tag(i) == ir::Inst::Tag::Fork; });
     for (const ir::DpiExport& ex : m.dpi_exports) {
         const ir::SourceLoc site = forking[static_cast<uint32_t>(ex.func)];
         if (site != ir::SourceLoc{ 0 }) {
