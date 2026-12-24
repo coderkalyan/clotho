@@ -224,15 +224,21 @@ bool is_process_class(const slang::ast::ClassType& clt);
 bool is_implicit_default_ctor(const slang::ast::SubroutineSymbol& ctor);
 
 // The base construction that is part of constructing a class (LRM 8.7, 8.13, 8.15,
-// 8.17), however it is spelled.
+// 8.17), however it is spelled. Lowering alone asks for it: the scans of called code
+// follow written calls, so they do not see a base constructor that isn't written as
+// one.
 struct BaseConstruction {
+    BaseConstruction()                                   = default;
+    BaseConstruction(BaseConstruction&&)                 = default;
+    BaseConstruction(const BaseConstruction&)            = delete;
+    BaseConstruction& operator=(const BaseConstruction&) = delete;
     // Null for a class with no base.
     const slang::ast::ClassType* base = nullptr;
     // Null when the base declares no constructor; its own base construction follows.
     const slang::ast::SubroutineSymbol* ctor = nullptr;
     // One per formal of `ctor`.
     std::vector<const Expression*> actuals;
-    // The references `default` stands for, which `actuals` points into.
+    // The references `default` stands for. `actuals` points into them.
     std::deque<slang::ast::NamedValueExpression> forwarded;
 };
 

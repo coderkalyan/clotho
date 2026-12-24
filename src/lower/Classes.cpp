@@ -452,9 +452,10 @@ uint32_t Lowerer::reserve_change_notifiers(const slang::ast::ClassPropertySymbol
 }
 
 // The field rows for one property's notifiers, in the index order
-// reserve_change_notifiers handed out. The names only label them in printed IR:
-// an escaped identifier can spell any of them, so what marks a row as a notifier
-// is the ir::ChangeNotify that names its index.
+// reserve_change_notifiers handed out. The names label them in printed IR, and are
+// part of how ZLeaves::number_properties tells one declaration's fields apart. An
+// escaped identifier can spell any of them, so what marks a row as a notifier is
+// the ir::ChangeNotify that names its index.
 //
 // `names` owns the composed strings, because ir::FieldRow::name is a
 // string_view the pool copies only at set_struct_fields -- a temporary here
