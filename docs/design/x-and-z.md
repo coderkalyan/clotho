@@ -73,12 +73,6 @@ modulo guard against a zero divisor, which LRM 11.4.3 makes x and which becomes
 0 in 2-state, and against the one overflowing signed case (`INT_MIN / -1`).
 Edges on a 2-state signal are plain bit tests: posedge is `~old & new`.
 
-**Concatenation.** `{a, b, c}` shifts each operand to its position and ORs them
-together. Doing that with one accumulator as wide as the result costs a
-full-width operation per operand, so compile time grows with the square of the
-width. Clotho packs neighbouring operands into word-sized pieces first and joins
-the pieces in a balanced tree.
-
 ## What an unknown does
 
 **Conditions.** `if`, loop conditions and the condition of `?:` all reduce
