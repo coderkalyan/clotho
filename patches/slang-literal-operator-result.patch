@@ -1,0 +1,31 @@
+diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
+--- a/source/ast/Expression.cpp
++++ b/source/ast/Expression.cpp
+@@ -673,12 +673,9 @@
+     switch (kind) {
+         case ExpressionKind::StringLiteral:
+             return true;
+-        case ExpressionKind::UnaryOp:
+-            return as<UnaryExpression>().operand().isImplicitString();
+-        case ExpressionKind::BinaryOp: {
+-            auto& op = as<BinaryExpression>();
+-            return op.left().isImplicitString() || op.right().isImplicitString();
+-        }
++        // No unary or binary operator appears here: applied to a string literal, it
++        // treats it as a number (IEEE 1800-2023 11.10), and its result is one, which
++        // needs a cast to become a string (6.16).
+         case ExpressionKind::ConditionalOp: {
+             auto& op = as<ConditionalExpression>();
+             return op.left().isImplicitString() || op.right().isImplicitString();
+@@ -697,8 +694,9 @@
+         }
+         case ExpressionKind::ValueRange: {
+             auto& range = as<ValueRangeExpression>();
+-            return range.left().isImplicitString() ||
+-                   (range.rangeKind == ValueRangeKind::Simple && range.right().isImplicitString());
++            // A tolerance range is arithmetic on its bounds (11.4.13), so it holds no string.
++            return range.rangeKind == ValueRangeKind::Simple &&
++                   (range.left().isImplicitString() || range.right().isImplicitString());
+         }
+         case ExpressionKind::MinTypMax: {
+             auto& mtm = as<MinTypMaxExpression>();

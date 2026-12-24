@@ -1,7 +1,9 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <format>
 #include <string>
 #include <string_view>
 
@@ -2665,4 +2667,43 @@ a558
 1 1010000100000101
 )");
     std::remove(path.c_str());
+}
+
+// An operator treats a string literal as a number (11.10), and its result needs a cast to be a
+// string (6.16).
+TEST_CASE("an operator on string literals does not yield a string") {
+    for (const char* const stmt : { R"(s = "a" ^ "b";)",
+                                    R"(s = -"a";)",
+                                    R"(if (s == ("a" ^ "b")) ;)",
+                                    R"(if (s == ~"a") ;)",
+                                    R"(if (s == ("a" == "a")) ;)",
+                                    R"(case (s) "a" | "b": ; default: ; endcase)",
+                                    R"(if (s inside {["a" +/- "c"]}) ;)",
+                                    R"(case (s) inside ["a" +%- "b"]: ; default: ; endcase)" }) {
+        const LowerResult r = lower_text(std::format("module m; string s; initial begin {} end endmodule", stmt));
+        INFO(stmt);
+        CHECK_FALSE(r.ok);
+        CHECK(std::ranges::any_of(r.diagnostics, [](const Diagnostic& d) {
+            return d.severity == Severity::Error && d.reason == ErrorReason::Illegal;
+        }));
+    }
+}
+
+TEST_CASE("string literals stay strings through concatenation, ?: and a cast") {
+    constexpr std::string_view src = R"(
+        module m;
+            string s = "ab";
+            byte b = "b";
+            bit c = 1;
+            initial begin
+                $display(s == {"a", "b"});
+                $display(s == {2{"a"}});
+                $display(s == (c ? "ab" : "cd"));
+                s = "\003";
+                $display(s == string'("a" ^ "b"));
+                $display(b inside {["a" +/- 1]});
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1\n0\n1\n1\n1\n");
 }

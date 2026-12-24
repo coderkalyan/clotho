@@ -1942,3 +1942,20 @@ assign w.b = en ? d : 1'bz;        // en = 0, in place of g: w is z0
   same bit then reads differently by name and by index. (Text)
 
 Ruled by the LRM judges (Inferred; reading the member is Text).
+
+## 127. A tolerance range over string literals (11.4.13, Table 11-1, 6.16)
+
+`[A +/- B]` and `[A +%- B]` in a string `inside` or `case ... inside` are illegal. 11.4.13
+defines the bounds by arithmetic, which strings have none of, and bounds computed from
+integral literals are numbers, which do not compare with a string (Table 6-9).
+
+Inferred. Code: `patches/slang-literal-operator-result.patch`. Tests: `tests/string_test.cpp`
+("an operator on string literals does not yield a string").
+
+## 128. An operator applied to string literals (6.16, 11.10, Table 6-9)
+
+`s == ("a" ^ "b")` and `s = -"a"` are illegal: the operator treats its literals as numbers
+(11.10) and yields one, which needs a cast to become a string.
+
+Inferred. Code: `patches/slang-literal-operator-result.patch`. Tests: `tests/string_test.cpp`
+("an operator on string literals does not yield a string").
