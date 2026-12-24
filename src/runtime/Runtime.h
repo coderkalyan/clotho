@@ -1298,7 +1298,8 @@ enum {
 };
 
 // Visit every live element image of an associative array, in unspecified order,
-// passing the normalized key bytes alongside. Exported for exactly one caller --
+// passing the normalized key bytes alongside; `elem` is null for an entry whose
+// element is being built (rt_assoc_put_ptr). Exported for exactly one caller --
 // the collector's precise walk -- because the map itself (an unordered_dense of
 // per-entry SlotVec blocks, AssocMap) is internal to runtime/Containers.cpp and
 // its payloads relocate on rehash, so no external code can iterate it by address.
@@ -2068,11 +2069,6 @@ uint64_t rt_event_detach_ready(uint32_t i);
 // collected object it may collect first, so the caller's other handles must be
 // where the collector looks.
 uint64_t rt_event_new(void);
-
-// The same for an element of a container: never collects, because element
-// construction runs inside container operations whose buffers the collector
-// cannot see until the operation is complete.
-uint64_t rt_event_new_elem(void);
 
 // The detached timer of a `->> #d e`: a wheel node that keeps the event `handle`
 // names alive until it expires. rt_event_timer_take, called by the expiry thunk,
