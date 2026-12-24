@@ -754,7 +754,6 @@ bug "display_formatting/scope_compilation_unit" #808 `%m` joins package, class a
 bug "display_formatting/scope_escaped_name" #809 `%m` drops the backslash and space of escaped names
 bug "display_formatting/scope_percent_in_name" #809 `%m` drops the backslash and space of escaped names
 bug "display_formatting/scope_package" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
-bug "display_formatting/string_integer_format" #90 `%d`, `%h` and other non-`%s` conversions of a `string` argument are refused
 bug "strobe_and_monitor/descriptor_read_at_call" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
 bug "strobe_and_monitor/fclose_keeps_other_files" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
 bug "strobe_and_monitor/fclose_cancels_fmonitor" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
@@ -781,8 +780,6 @@ bug "file_output_and_string_formatting/output_byte_types" #383 legal code reject
 bug "file_output_and_string_formatting/nul_character" #384 a null character in a literal format ends the text of `$sformat` and `$swrite`, and #607 a NUL that `%c` formats is stored in a `string` variable
 bug "file_output_and_string_formatting/runtime_pattern_enum" #772 `%p` in a run-time format prints an enum or packed struct as a number
 bug "file_output_and_string_formatting/runtime_pattern_singular" #772 `%p` in a run-time format prints an enum or packed struct as a number
-bug "file_output_and_string_formatting/runtime_scope" #89 Non-literal `$sformat` / `$sformatf` format: the runtime renderer is incomplete
-bug "file_output_and_string_formatting/runtime_strength" TODO: %v strength format
 bug "file_output_and_string_formatting/sformatf_too_few" #773 a wrong argument count for a run-time format is fatal or silent
 bug "file_output_and_string_formatting/sformat_to_enum" #504 illegal code accepted
 bug "file_output_and_string_formatting/sformat_too_many" #773 a wrong argument count for a run-time format is fatal or silent
@@ -1312,6 +1309,8 @@ refused "virtual_interfaces/name_write_wakes_handle" #490 a nonblocking write by
 bug "virtual_interfaces/handle_string_wakes_name" #276 a write through a handle does not wake a waiter by name
 bug "virtual_interfaces/handle_delayed_element_wakes_name" #510 a timed write through a handle in shared code
 bug "virtual_interfaces/object_wait_own_class" #430 properties after a waited one are read at the wrong place
+bug "file_input/scan_unknown_bits" #388 `$sscanf` reads a string argument that holds x or z bits
+bug "vcd_files/version_variable" #768 VCD: $version does not show the $dumpfile call
 refused "packages/package_checker" TODO: Checkers
 refused "packages/package_covergroup" TODO: Functional coverage beyond constant integral bins sampled by one event
 refused "packages/package_net" #544 a net outside a module
@@ -2196,7 +2195,6 @@ refused "file_input/scan_time_default" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%
 refused "file_input/scan_time" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/scan_unknown_format" #87 scan and plusargs tasks require a literal format or search string
 refused "file_input/scan_uppercase_other" #765 `$fscanf` and `$sscanf` refuse uppercase conversion codes, and #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused, and #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
-refused "file_input/scan_unknown_bits" #87 scan and plusargs tasks require a literal format or search string, and #388 `$sscanf` reads a string argument that holds x or z bits
 refused "file_input/scan_u_struct" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/scan_uppercase" #765 `$fscanf` and `$sscanf` refuse uppercase conversion codes
 refused "file_input/scan_u_union" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
@@ -2241,7 +2239,6 @@ refused "vcd_files/net_trireg" #62 `$dumpvars` dumps only the whole design, and 
 refused "vcd_files/no_unmapped" #835 VCD: a `chandle` and an unpacked union are dumped as `reg`, and TODO: Waveform dump of signals that are not packed vectors
 refused "vcd_files/reference_index" #767 VCD: an automatic variable of a named block is dumped, and #836 VCD: a vector has no index range, and `[0:0]` is a scalar
 refused "vcd_files/several_calls" #62 `$dumpvars` dumps only the whole design
-refused "vcd_files/version_variable" #62 `$dumpvars` dumps only the whole design, and #768 VCD: $version does not show the $dumpfile call
 refused "time_and_simulation_control/delay_step" #454 `#1step` as a delay
 refused "time_and_simulation_control/global_precision_unused_directive" #793 `$timeunit` and `$timeprecision` are not supported, and #827 the global precision ignores a `timescale no element follows
 refused "time_and_simulation_control/timeformat_two_arguments" #829 `$timeformat` with two arguments is reported as unsupported
@@ -2287,3 +2284,6 @@ refused "dpi/import_call_select" #424 select of a call
 refused "dpi/import_call_string_output" TODO: Import output / inout string argument
 refused "dpi/result_string" TODO: Export output / inout string argument and string return
 refused "dpi/signature_exports" #504 illegal code accepted, and TODO: Unpacked struct or fixed-size unpacked array argument
+refused "display_formatting/string_integer_format" #90 `%d`, `%h` and other non-`%s` conversions of a `string` argument are refused
+refused "file_output_and_string_formatting/runtime_scope" #89 Non-literal `$sformat` / `$sformatf` format: the runtime renderer is incomplete
+refused "file_output_and_string_formatting/runtime_strength" TODO: %v strength format
