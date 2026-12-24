@@ -108,6 +108,16 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
                 // argument, a concat operand) would need a by-value struct ABI.
                 unsupported("unpacked struct as a whole-value rvalue is not supported here");
             }
+            // `this` in a default argument value is the handle of the object the
+            // subroutine is called on (LRM 8.11, 13.5.3), which the caller's frame
+            // does not hold.
+            if (default_arg_this_) {
+                const slang::ast::Scope* scope = sym.getParentScope();
+                if (scope != nullptr && scope->asSymbol().kind == SymbolKind::Subroutine &&
+                    scope->asSymbol().as<SubroutineSymbol>().thisVar == &sym) {
+                    return default_arg_this_->handle;
+                }
+            }
             return b.load(value_lvalue(sym, b, l), l);
         }
         case ExpressionKind::LValueReference: {
