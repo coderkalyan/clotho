@@ -138,7 +138,7 @@ length of the text, and it also stops between two steps or two sections.
 
 ## Value formatting
 
-A record holds the bit planes described in [x-and-z.md](x-and-z.md), and the
+A record holds the bit planes described in `x-and-z.md`, and the
 writer decodes them one bit at a time. LRM 21.7.2.2 wants vectors in their
 shortest form. A reader fills the missing bits on the left with 0, or with x or z
 if that is the leftmost digit, so:
@@ -216,7 +216,7 @@ without `+dump`. To measure a design's speed, compile the call out.
   two.
 - **The generated code is shared by all instances of a module,** so it cannot
   contain one variable's number. It adds an offset to the instance's first number,
-  which it reads from the instance record ([codegen.md](codegen.md)).
+  which it reads from the instance record (`codegen.md`).
 - **An event must not be written when values are repeated.** `$dumpvars`,
   `$dumpall` and `$dumpon` write the current value of every variable, but a line
   for an event would show a trigger that never happened.

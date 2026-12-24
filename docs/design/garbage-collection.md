@@ -2,8 +2,7 @@
 
 The maintainer's decisions for reclaiming class objects: object model, heap,
 roots, safepoints, generational policy, weak references, verification.
-Normative, like `docs/design/architecture.md` (tier 2, "Memory", which holds
-the one-line summary of these). Code that disagrees is drift unless the
+Normative. Code that disagrees is drift unless the
 decision here changes first. Supersedes `classes.md` and the class-body
 row of `data-model.md`'s lifetime table.
 
