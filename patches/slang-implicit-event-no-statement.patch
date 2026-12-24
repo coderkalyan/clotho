@@ -1,0 +1,56 @@
+diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -860,6 +860,7 @@
+ error AssertionExprType "expression of type {} is not valid in concurrent assertions; type must be cast compatible with an integral type"
+ error SeqRangeMinMax "sequence range minimum '{}' is greater than specified maximum '{}'"
+ error ClockingBlockEventEdge "cannot specify an edge when waiting on a clocking item"
++error ImplicitEventNoStatement "@* is only allowed before a statement, whose reads it waits for; name the events"
+ error NoDefaultClocking "cycle delay cannot be used because no default clocking has been specified"
+ error WriteToInputClockVar "cannot write to input clocking signal '{}'"
+ error ClockVarSyncDrive "clocking signal '{}' can only be written via a synchronous drive (with the '<=' operator)"
+diff --git a/source/ast/TimingControl.cpp b/source/ast/TimingControl.cpp
+--- a/source/ast/TimingControl.cpp
++++ b/source/ast/TimingControl.cpp
+@@ -540,9 +540,19 @@
+ 
+ TimingControl& ImplicitEventControl::fromSyntax(Compilation& compilation,
+                                                 const ImplicitEventControlSyntax& syntax,
+-                                                const ASTContext&) {
+-    // Nothing to do here except return the object.
+-    return *compilation.emplace<ImplicitEventControl>(syntax.sourceRange());
++                                                const ASTContext& context) {
++    auto result = compilation.emplace<ImplicitEventControl>(syntax.sourceRange());
++    // The list is what the controlled statement reads (IEEE 1800-2023 9.4.2.2), so the control
++    // of an assignment or a `->>`, with or without `repeat`, has none to take. The parser
++    // already reports one in an assertion.
++    const auto parent = syntax.parent->kind;
++    if (parent == SyntaxKind::TimingControlExpression ||
++        parent == SyntaxKind::RepeatedEventControl ||
++        parent == SyntaxKind::NonblockingEventTriggerStatement) {
++        context.addDiag(diag::ImplicitEventNoStatement, syntax.sourceRange());
++        return badCtrl(compilation, result);
++    }
++    return *result;
+ }
+ 
+ TimingControl& RepeatedEventControl::fromSyntax(Compilation& compilation,
+@@ -556,7 +566,7 @@
+     auto& expr = Expression::bind(*syntax.expr, context);
+     auto& event = TimingControl::bind(*syntax.eventControl, context);
+     auto result = compilation.emplace<RepeatedEventControl>(expr, event, syntax.sourceRange());
+-    if (expr.bad())
++    if (expr.bad() || event.bad())
+         return badCtrl(compilation, result);
+ 
+     if (!expr.type->isNumeric()) {
+@@ -565,8 +575,7 @@
+     }
+ 
+     if (event.kind != TimingControlKind::SignalEvent &&
+-        event.kind != TimingControlKind::EventList &&
+-        event.kind != TimingControlKind::ImplicitEvent) {
++        event.kind != TimingControlKind::EventList) {
+         context.addDiag(diag::RepeatControlNotEvent, syntax.eventControl->sourceRange());
+         return badCtrl(compilation, result);
+     }

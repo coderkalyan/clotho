@@ -27,6 +27,7 @@
 // consumer of the result, the way Printer is a consumer of Ir -- nothing in the
 // analysis depends on it.
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -47,6 +48,37 @@ struct EmittedNames {
     std::vector<std::string> scope; // by scope id: the full instance path
 };
 
+// Something of the design that the written SystemVerilog leaves out. Wording it is
+// the caller's.
+struct Omission {
+    enum class Kind : uint8_t {
+        // A process legalization rejected; `finding` says why.
+        RejectedProcess,
+        // A process holding something with no written form.
+        Process,
+        // The assignments one process makes to `symbol`.
+        Assignment,
+        // All but one iteration of a loop that assigns `symbol`.
+        LoopIteration,
+        // The declaration of `symbol`, whose type `detail` names.
+        Declaration,
+        // The connection of port `symbol`.
+        Connection,
+        // The declaration of the called function or task `symbol`.
+        Subroutine,
+        // A process of no module instance, which assigns `symbol`.
+        OutsideInstance,
+    };
+
+    Kind           kind{};
+    ir::SourceSpan span{};
+    // The leaf of the name the design's source gives what is left out, or empty
+    // for something the source does not name.
+    std::string symbol;
+    Finding     finding{};
+    const char* detail = "";
+};
+
 // Render `module` as SystemVerilog.
 //
 // `result` is OPTIONAL. Given one (produced with Options::keep_guards, since the
@@ -56,9 +88,11 @@ struct EmittedNames {
 // absent, and nothing is inferred. The second path is the simpler of the two --
 // there is no tree to rebuild, because the region tree already is one.
 //
-// A process the analysis rejected, or one using an expression this renderer does
-// not cover, is emitted as a comment naming the reason rather than as source
-// that would silently mean something else.
+// Whatever of the design the output cannot say -- a process the analysis
+// rejected, an expression this renderer does not cover, a subroutine, a
+// declaration or a connection with no written form -- is left out, marked by a
+// comment where there is a place for one, and appended to `omissions`, once for
+// each construct of the source however many instances it has.
 // The JSON sidecar: everything the emitted SystemVerilog cannot carry.
 //
 // Two things downstream needs and the text cannot hold. The NAME MAP, because
@@ -73,6 +107,9 @@ struct EmittedNames {
 // by construction rather than by agreement.
 [[nodiscard]] std::string sidecar(const ir::Module& module, const Result* result = nullptr, SynthConfig cfg = {});
 
-[[nodiscard]] std::string materialize(const ir::Module& module, const Result* result = nullptr, SynthConfig cfg = {});
+[[nodiscard]] std::string materialize(const ir::Module&      module,
+                                      const Result*          result    = nullptr,
+                                      SynthConfig            cfg       = {},
+                                      std::vector<Omission>* omissions = nullptr);
 
 } // namespace clotho::legalize
