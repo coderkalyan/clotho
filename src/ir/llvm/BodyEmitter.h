@@ -247,7 +247,7 @@ private:
 
     void deinit_body_strings();
 
-    void emit_agg_copyin(const Function& f);
+    void emit_agg_copyin();
 
     // -- Bodies --
 
@@ -258,13 +258,17 @@ private:
 
     void arm_body_ctx();
 
-    void bind_ref_formals(const Function& f);
+    void bind_ref_formals();
 
-    void emit_copyin(const Function& f);
+    void emit_copyin();
 
     Plane formal_plane(uint32_t k);
 
-    void emit_copyout(const Function& f);
+    void emit_copyout();
+
+    // What a function and a task do alike: before the entry block, and once frame_ is allocated.
+    void begin_subroutine(FunctionId id);
+    void open_frame();
 
     llvm::Value* awaiter();
 
@@ -2054,9 +2058,8 @@ private:
     llvm::Value* gen_slot_ = nullptr;
     // Whether that counter is this fork child's own (rt_gen_cell_alloc).
     bool owns_gen_cell_ = false;
-    // LLVM arg index of each formal (see param_indices) -- string formals make
-    // the stride non-uniform.
-    std::vector<uint32_t> param_llvm_index_;
+    // Of the subroutine, else null.
+    const Signature* sig_ = nullptr;
     // The subroutine's locals: one field of frame_ty_ each, in order.
     llvm::StructType*       frame_ty_ = nullptr;
     llvm::Value*            frame_    = nullptr;

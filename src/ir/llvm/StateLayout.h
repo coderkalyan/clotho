@@ -15,6 +15,7 @@
 #include "ir/plan/InstanceTree.h"
 #include "ir/plan/NbaPlan.h"
 #include "ir/plan/RecordLayout.h"
+#include "ir/plan/Signature.h"
 #include "ir/plan/StateLayout.h"
 
 namespace clotho::ir::backend {

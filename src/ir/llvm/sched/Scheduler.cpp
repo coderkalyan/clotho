@@ -1287,7 +1287,7 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
         b_.SetInsertPoint(run_bb);
         llvm::Value* record = entry_alloca(ptr_ty, "monitor.record");
         b_.CreateStore(llvm::ConstantPointerNull::get(ptr_ty), record);
-        // Must match declare_task's parameter list.
+        // Must match the Signature of a task without formals.
         auto* rampty = llvm::FunctionType::get(
           ptr_ty, { ptr_ty, ptr_ty, ptr_ty, ptr_ty, llvm::Type::getInt8Ty(ctx_), ptr_ty }, false);
         std::vector<llvm::Value*> margv{ b_.CreateCall(RUNTIME_FN(rt_monitor_active_record), {}), design_.sym(design_.rng_global_), wheel,

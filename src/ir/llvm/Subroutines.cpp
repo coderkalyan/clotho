@@ -559,123 +559,26 @@ llvm::Function* DesignEmitter::declare_function(FunctionId id) {
     if (f.is_dpi) {
         return declare_dpi_import(id);
     }
+    const Signature&         sig = signature(id);
+    auto* const              ptr = raw_ptr_ty();
+    std::vector<llvm::Type*> params;
+    params.reserve(sig.params.size());
+    for (const uint32_t bits : sig.params) {
+        params.push_back(bits == Signature::address ? ptr : static_cast<llvm::Type*>(int_ty(bits)));
+    }
+    // A task returns its coroutine.
+    llvm::Type* const result = f.is_task                       ? ptr
+                               : sig.result != Signature::none ? b_.getVoidTy()
+                                                               : fn_return_ty(f.return_type);
+    auto* const       fn =
+      llvm::Function::Create(llvm::FunctionType::get(result, params, false),
+                             f.is_task ? llvm::Function::ExternalLinkage : llvm::Function::InternalLinkage,
+                             subroutine_symbol(f, f.is_task ? ".task." : ".fn."),
+                             env_->llmod);
     if (f.is_task) {
-        return declare_task(id);
+        fn->setPresplitCoroutine();
     }
-    auto*                    ptr = llvm::PointerType::getUnqual(ctx_);
-    std::vector<llvm::Type*> params;
-    params.push_back(ptr); // state
-    // The caller's RNG state (LRM 18.13). Unconditional so every vtable entry
-    // and $monitor body shares one FunctionType.
-    params.push_back(ptr); // rng
-    // The calling thread's process control block (LRM 9.7): `process::self()` inside
-    // a subroutine names the caller. Always present so the signature does not vary.
-    params.push_back(ptr); // proc
-    // The calling thread's scheduling home region (LRM 24.3.1). A function cannot
-    // suspend, so this only matters for a fork child it spawns (LRM 13.4.4).
-    params.push_back(llvm::Type::getInt8Ty(ctx_)); // home
-    for (size_t k = 0; k < f.param_types.size(); ++k) {
-        const Ref     pt  = f.param_types[k];
-        const ArgDir dir = f.arg_dirs.empty() ? ArgDir::In : f.arg_dirs[k];
-        if (dir == ArgDir::Ref) {
-            params.push_back(ptr); // &actual storage
-            params.push_back(ptr); // witness chain, or null
-            if (is_queue_type(pt)) {
-                params.push_back(b_.getInt64Ty()); // the actual's bound
-            }
-            if (design_ref_wake_) {
-                params.push_back(ptr); // wake thunk, or null
-                params.push_back(ptr); // its context
-            }
-            continue;
-        }
-        if (is_handle_type(pt)) {
-            params.push_back(ptr); // &actual (rt_dynarr* / rt_queue*)
-            continue;
-        }
-        if ((dir == ArgDir::Out || dir == ArgDir::Inout) && !is_agg_abi(pt) && !is_string_type(pt)) {
-            params.push_back(ptr); // &caller_temp's value word
-            if (has_z_word(pt)) {
-                params.push_back(ptr); // &caller_temp.z (copy-out at each return)
-            }
-            continue;
-        }
-        if (is_string_type(pt) || is_agg_abi(pt)) {
-            // A string or aggregate passes by one pointer in every direction.
-            params.push_back(ptr);
-            continue;
-        }
-        const uint32_t w    = width_of(pt);
-        const bool     four = abi_four_state(pt);
-        params.push_back(int_ty(four ? 2 * w : w)); // the value, or must|may
-        if (has_z_word(pt)) {
-            params.push_back(int_ty(w)); // z
-        }
-    }
-    // A string, aggregate, or handle result returns through a trailing out-param.
-    llvm::Type* rty = fn_return_ty(f.return_type);
-    if (is_string_type(f.return_type) || is_agg_abi(f.return_type) ||
-        is_handle_type(f.return_type)) {
-        rty = b_.getVoidTy();
-        params.push_back(ptr);
-    }
-    auto* fnty = llvm::FunctionType::get(rty, params, false);
-    auto* fn   = llvm::Function::Create(fnty, llvm::Function::InternalLinkage,
-                                        subroutine_symbol(f, ".fn."), env_->llmod);
-    fn->addParamAttr(0, llvm::Attribute::NoAlias);
-    return fn;
-}
-
-llvm::Function* DesignEmitter::declare_task(FunctionId id) {
-    const Function&          f   = mod_.function(id);
-    auto*                    ptr = llvm::PointerType::getUnqual(ctx_);
-    std::vector<llvm::Type*> params;
-    params.push_back(ptr); // state
-    params.push_back(ptr); // rng
-    params.push_back(ptr); // wheel
-    params.push_back(ptr); // proc — the calling thread's control block
-    // The calling thread's home region (LRM 24.3.1). A task shared between reactive
-    // and ordinary callers cannot fold a lexical home, so park sites read it at runtime.
-    params.push_back(llvm::Type::getInt8Ty(ctx_)); // home
-    for (size_t k = 0; k < f.param_types.size(); ++k) {
-        if (f.arg_dirs[k] == ArgDir::Ref) {
-            params.push_back(ptr); // &actual storage
-            params.push_back(ptr); // witness chain, or null
-            if (is_queue_type(f.param_types[k])) {
-                params.push_back(b_.getInt64Ty()); // the actual's bound
-            }
-            if (design_ref_wake_) {
-                params.push_back(ptr); // wake thunk, or null
-                params.push_back(ptr); // its context
-            }
-        } else if (is_handle_type(f.param_types[k])) {
-            params.push_back(ptr); // &actual (rt_dynarr* / rt_queue*), any direction
-        } else if (is_agg_abi(f.param_types[k])) {
-            // An unpacked struct: one storage pointer in every direction.
-            params.push_back(ptr);
-        } else if (is_string_type(f.param_types[k])) {
-            // One rt_string handle pointer in every direction.
-            params.push_back(ptr);
-        } else if (f.arg_dirs[k] == ArgDir::In) {
-            const uint32_t w    = width_of(f.param_types[k]);
-            const bool     four = abi_four_state(f.param_types[k]);
-            params.push_back(int_ty(four ? 2 * w : w)); // the value, or must|may
-            if (has_z_word(f.param_types[k])) {
-                params.push_back(int_ty(w)); // z
-            }
-        } else {
-            params.push_back(ptr); // &caller_temp's value word
-            if (has_z_word(f.param_types[k])) {
-                params.push_back(ptr); // &caller_temp.z
-            }
-        }
-    }
-    params.push_back(ptr); // record { ptr parent }
-    auto* fnty = llvm::FunctionType::get(ptr, params, false);
-    auto* fn   = llvm::Function::Create(fnty, llvm::Function::ExternalLinkage,
-                                        subroutine_symbol(f, ".task."), env_->llmod);
-    fn->setPresplitCoroutine();
-    fn->addParamAttr(0, llvm::Attribute::NoAlias);
+    fn->addParamAttr(sig.record, llvm::Attribute::NoAlias);
     return fn;
 }
 
@@ -761,46 +664,6 @@ void DesignEmitter::reserve_export_records() {
             ensure_ctx(anchor);
         }
     }
-}
-
-uint32_t DesignEmitter::formal_param_count(const Function& f, size_t k) const {
-    if (!f.arg_dirs.empty() && f.arg_dirs[k] == ArgDir::Ref) {
-        return 2 + (is_queue_type(f.param_types[k]) ? 1 : 0) + (design_ref_wake_ ? 2 : 0);
-    }
-    if (is_agg_abi(f.param_types[k])) {
-        return 1;
-    }
-    if (is_handle_type(f.param_types[k])) {
-        return 1;
-    }
-    if (is_string_type(f.param_types[k])) {
-        return 1;
-    }
-    return has_z_word(f.param_types[k]) ? 2 : 1;
-}
-
-// LLVM arg index of the `home` parameter. Both `proc` and `home` are always present
-// so no body's formal position depends on what the rest of the design does.
-uint32_t Emitter::home_param_index(bool is_task) const {
-    return is_task ? 4u : 3u;
-}
-
-std::vector<uint32_t> DesignEmitter::param_indices(const Function& f) const {
-    std::vector<uint32_t> idx(f.param_types.size());
-    uint32_t              cur = home_param_index(f.is_task) + 1;
-    for (size_t k = 0; k < f.param_types.size(); ++k) {
-        idx[k] = cur;
-        cur += formal_param_count(f, k);
-    }
-    return idx;
-}
-
-uint32_t DesignEmitter::task_record_param(const Function& f) const {
-    const auto idx = param_indices(f);
-    if (idx.empty()) {
-        return home_param_index(/*is_task=*/true) + 1;
-    }
-    return idx.back() + formal_param_count(f, f.param_types.size() - 1);
 }
 
 void BodyEmitter::build_frame_layout(const Function& f) {
@@ -955,6 +818,54 @@ void BodyEmitter::deinit_body_strings() {
     }
 }
 
+void BodyEmitter::begin_subroutine(FunctionId id) {
+    const Function& f = mod_.function(id);
+    cur_fn_           = &f;
+    sig_              = &design_.signature(id);
+    own_anchor_       = design_.subroutine_anchor(f);
+    cur_sub_ordinal_  = design_.tree_.function_home(id).ordinal;
+    // LRM 24.3.1.
+    in_reactive_home_fn_ = design_.queries_->is_reactive_home_fn(id);
+    cur_program_inst_    = design_.program_exit_owner_of(id);
+    // Take the home from the calling thread when reached from both reactive and ordinary
+    // code (LRM 24.3.1), or when an `expect` can move it mid-body (LRM 16.17).
+    body_home_is_runtime_ = design_.queries_->is_shared_home_fn(id) || design_.queries_->ir_has_expect_wait(f.ir);
+    build_frame_layout(f);
+
+    fn_ = design_.fn_decls_[static_cast<uint32_t>(id)];
+    begin_member(f.ir);
+
+    llvm::Argument* const record = fn_->getArg(sig_->record);
+    if (own_anchor_ != SignalSlot::no_anchor) {
+        record->setName("ctx");
+        own_ctx_ = record;
+        state_   = design_.sym(design_.state_global_);
+    } else {
+        record->setName("state");
+        state_ = record;
+    }
+    rng_slot_ = fn_->getArg(sig_->rng);
+    rng_slot_->setName("rng");
+    fn_->getArg(sig_->process)->setName("proc");
+    fn_->getArg(sig_->home)->setName("home");
+    // Spilled to the frame of a coroutine by home_ptr, so that it survives every suspend.
+    if (design_.queries_->design_uses_home_arg()) {
+        home_arg_ = fn_->getArg(sig_->home);
+    }
+}
+
+void BodyEmitter::open_frame() {
+    // Bind ref formals before build_str_temps so concat forwarding uses the passed pointer.
+    bind_ref_formals();
+    init_frame();
+    emit_agg_copyin();
+    build_str_temps();
+    build_dynarr_temps();
+    build_agg_elem_temps();
+    emit_copyin();
+    arm_body_ctx();
+}
+
 // Lower a function body. Every exit goes through one epilogue: `fn.copyout` copies
 // output / inout formals back (LRM 13.5) and falls into `fn.teardown`.
 void BodyEmitter::lower_function(FunctionId id) {
@@ -963,40 +874,10 @@ void BodyEmitter::lower_function(FunctionId id) {
         return;
     }
     fn_exit_.emplace();
-    own_anchor_      = design_.subroutine_anchor(f);
-    cur_fn_          = &f;
-    cur_sub_ordinal_ = design_.tree_.function_home(id).ordinal;
-    // LRM 24.3.1.
-    in_reactive_home_fn_ = design_.queries_->is_reactive_home_fn(id);
-    cur_program_inst_    = design_.program_exit_owner_of(id);
-    // Take the home from the calling thread when reached from both reactive and ordinary
-    // code (LRM 24.3.1), or when an `expect` can move it mid-body (LRM 16.17).
-    body_home_is_runtime_ = design_.queries_->is_shared_home_fn(id) || design_.queries_->ir_has_expect_wait(f.ir);
-    param_llvm_index_     = design_.param_indices(f);
-    build_frame_layout(f);
-
-    fn_ = design_.fn_decls_[static_cast<uint32_t>(id)];
-    begin_member(f.ir);
-
-    auto* entry = llvm::BasicBlock::Create(ctx_, "entry", fn_);
-    b_.SetInsertPoint(entry);
-    if (own_anchor_ != SignalSlot::no_anchor) {
-        own_ctx_ = fn_->getArg(0);
-        own_ctx_->setName("ctx");
-        state_ = design_.sym(design_.state_global_);
-    } else {
-        state_ = fn_->getArg(0);
-        state_->setName("state");
-    }
-    rng_slot_ = fn_->getArg(1);
-    rng_slot_->setName("rng");
-    fn_->getArg(2)->setName("proc");
+    begin_subroutine(id);
+    b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn_));
     if (design_.design_uses_process_) {
-        pcb_ = fn_->getArg(2);
-    }
-    fn_->getArg(home_param_index(/*is_task=*/false))->setName("home");
-    if (design_.queries_->design_uses_home_arg()) {
-        home_arg_ = fn_->getArg(home_param_index(/*is_task=*/false));
+        pcb_ = fn_->getArg(sig_->process);
     }
     wheel_ = design_.sched_state_.wheel_gv != nullptr ? design_.sym(design_.sched_state_.wheel_gv) : nullptr;
 
@@ -1004,15 +885,7 @@ void BodyEmitter::lower_function(FunctionId id) {
     fn_exit_->result      = fn_->getReturnType()->isVoidTy() ? nullptr : entry_alloca(fn_->getReturnType(), "result");
     fn_exit_->copyout_bb  = llvm::BasicBlock::Create(ctx_, "fn.copyout");
     fn_exit_->teardown_bb = llvm::BasicBlock::Create(ctx_, "fn.teardown");
-    // Bind ref formals before build_str_temps so concat forwarding uses the passed pointer.
-    bind_ref_formals(f);
-    init_frame();
-    emit_agg_copyin(f);
-    build_str_temps();
-    build_dynarr_temps();
-    build_agg_elem_temps();
-    emit_copyin(f);
-    arm_body_ctx();
+    open_frame();
 
     lower_region(ir_->root());
     if (!b_.GetInsertBlock()->hasTerminator()) {
@@ -1024,7 +897,7 @@ void BodyEmitter::lower_function(FunctionId id) {
 
     fn_exit_->copyout_bb->insertInto(fn_);
     b_.SetInsertPoint(fn_exit_->copyout_bb);
-    emit_copyout(f);
+    emit_copyout();
     b_.CreateBr(fn_exit_->teardown_bb);
     fn_exit_->teardown_bb->insertInto(fn_);
     b_.SetInsertPoint(fn_exit_->teardown_bb);
@@ -1045,22 +918,12 @@ void BodyEmitter::lower_function(FunctionId id) {
 }
 
 // LRM 13.5.
-void BodyEmitter::emit_agg_copyin(const Function& f) {
-    for (uint32_t k = 0; k < f.param_types.size(); ++k) {
-        if (!is_agg_abi(f.param_types[k])) {
-            continue;
+void BodyEmitter::emit_agg_copyin() {
+    for (uint32_t k = 0; k < sig_->formals.size(); ++k) {
+        const Formal& formal = sig_->formals[k];
+        if (formal.how == Passing::Storage && formal.dir != ArgDir::Out) {
+            emit_agg_storage_copy(frame_field(k), fn_->getArg(formal.first), formal.type);
         }
-        // A ref formal has no frame storage to seed: it aliases the actual, so
-        // there is nothing to copy either way.
-        if (f.arg_dirs[k] == ArgDir::Ref) {
-            continue;
-        }
-        // LRM 13.5.
-        if (f.arg_dirs[k] == ArgDir::Out) {
-            continue;
-        }
-        emit_agg_storage_copy(frame_field(k),
-                              fn_->getArg(param_llvm_index_[k]), f.param_types[k]);
     }
 }
 
@@ -1081,28 +944,9 @@ void BodyEmitter::arm_body_ctx() {
 void BodyEmitter::lower_task(FunctionId id) {
     const Function& f = mod_.function(id);
     coro_.emplace();
-    cur_fn_           = &f;
-    cur_sub_ordinal_  = design_.tree_.function_home(id).ordinal;
-    in_reactive_home_fn_  = design_.queries_->is_reactive_home_fn(id);
-    cur_program_inst_     = design_.program_exit_owner_of(id);
-    body_home_is_runtime_ = design_.queries_->is_shared_home_fn(id) || design_.queries_->ir_has_expect_wait(f.ir);
-    param_llvm_index_     = design_.param_indices(f);
-    build_frame_layout(f);
-
-    fn_ = design_.fn_decls_[static_cast<uint32_t>(id)];
-    begin_member(f.ir);
-
-    auto* ptr_ty = llvm::PointerType::getUnqual(ctx_);
-    own_anchor_  = design_.subroutine_anchor(f);
-    if (own_anchor_ != SignalSlot::no_anchor) {
-        own_ctx_ = fn_->getArg(0);
-        own_ctx_->setName("ctx");
-        state_ = design_.sym(design_.state_global_);
-    } else {
-        state_ = fn_->getArg(0);
-        state_->setName("state");
-    }
-    wheel_ = fn_->getArg(2);
+    begin_subroutine(id);
+    auto* const ptr_ty = raw_ptr_ty();
+    wheel_             = fn_->getArg(sig_->wheel);
     wheel_->setName("wheel");
 
     auto* none     = llvm::ConstantTokenNone::get(ctx_);
@@ -1165,8 +1009,6 @@ void BodyEmitter::lower_task(FunctionId id) {
       f.disable_target != kNoDisableTarget ? entry_alloca(design_.disable_node_ty(), "disable_node") : nullptr;
     // The RNG (LRM 18.13). A fork child or runtime-ramped body seeds its own state
     // from one draw (LRM 18.14.1), since it can outlive the ramp.
-    rng_slot_ = fn_->getArg(1);
-    rng_slot_->setName("rng");
     if (design_.queries_->fn_owns_rng(id)) {
         llvm::Value* seed = emit_xoshiro_next(rng_slot_);
         rng_slot_         = entry_alloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), "urng");
@@ -1174,19 +1016,12 @@ void BodyEmitter::lower_task(FunctionId id) {
     }
     // Process control (LRM 9.7). A fork child takes a pooled control block linked
     // as a child of the spawning thread. A plain task carries the caller's block (LRM 13.3).
-    fn_->getArg(3)->setName("proc");
     if (design_.design_uses_process_) {
-        llvm::Value* caller = fn_->getArg(3);
+        llvm::Value* caller = fn_->getArg(sig_->process);
         pcb_ = f.is_fork_child ? b_.CreateCall(RUNTIME_FN(rt_proc_alloc), { caller }) : caller;
         if (f.is_fork_child) {
             emit_proc_publish_rng();
         }
-    }
-    // The calling thread's home region (LRM 24.3.1). Read in the ramp; spilled to
-    // the frame by home_ptr so it survives every suspend.
-    fn_->getArg(home_param_index(/*is_task=*/true))->setName("home");
-    if (design_.queries_->design_uses_home_arg()) {
-        home_arg_ = fn_->getArg(home_param_index(/*is_task=*/true));
     }
     // LRM 9.6.2. Join enclosing block target lists in the ramp so a disable hits queued children.
     // Publish a 1 scheduled flag while queued so force-wake only marks without double-pushing.
@@ -1241,14 +1076,7 @@ void BodyEmitter::lower_task(FunctionId id) {
     coro().epilogue_bb = epilogue_bb;
 
     b_.SetInsertPoint(start_bb);
-    bind_ref_formals(f);
-    init_frame();
-    emit_agg_copyin(f);
-    build_str_temps();
-    build_dynarr_temps();
-    build_agg_elem_temps();
-    emit_copyin(f);
-    arm_body_ctx();
+    open_frame();
     // LRM 9.6.2.
     if (f.disable_target != kNoDisableTarget) {
         emit_disable_link(f.disable_target, coro().disable_node, nullptr, f.is_fork_child);
@@ -1309,11 +1137,11 @@ void BodyEmitter::lower_task(FunctionId id) {
         }
         b_.CreateCondBr(b_.CreateICmpNE(aborted, b_.getInt32(0)), skip, copy);
         b_.SetInsertPoint(copy);
-        emit_copyout(f);
+        emit_copyout();
         b_.CreateBr(skip);
         b_.SetInsertPoint(skip);
     } else {
-        emit_copyout(f);
+        emit_copyout();
     }
     deinit_body_strings(); // string locals + temps die with the call
     // Off the thread's activation stack before the frame goes away: a `kill`
@@ -1326,7 +1154,7 @@ void BodyEmitter::lower_task(FunctionId id) {
         emit_proc_disable_kill();
         emit_proc_complete();
     }
-    llvm::Value* rec    = fn_->getArg(design_.task_record_param(f));
+    llvm::Value* rec    = fn_->getArg(sig_->caller);
     auto*        has_bb = llvm::BasicBlock::Create(ctx_, "task.wake", fn_);
     if (f.is_fork_child) {
         // Fork-child epilogue (LRM 9.3.2). Decrement the shared live count and
@@ -1376,129 +1204,126 @@ void BodyEmitter::lower_task(FunctionId id) {
 
 // Record each ref formal's pointer and witness chain into ref_ptr_ so local_lvalue
 // aliases the actual's storage live. A ref formal takes no copy-in / copy-out.
-void BodyEmitter::bind_ref_formals(const Function& f) {
-    for (uint32_t k = 0; k < f.param_types.size(); ++k) {
-        if (f.arg_dirs.empty() || f.arg_dirs[k] != ArgDir::Ref) {
+void BodyEmitter::bind_ref_formals() {
+    for (uint32_t k = 0; k < sig_->formals.size(); ++k) {
+        const Formal& formal = sig_->formals[k];
+        if (formal.how != Passing::Ref) {
             continue;
         }
-        const uint32_t p  = param_llvm_index_[k];
-        ref_ptr_[k].slot  = fn_->getArg(p);
-        ref_ptr_[k].chain = fn_->getArg(p + 1);
-        uint32_t next     = p + 2;
-        if (is_queue_type(f.param_types[k])) {
-            ref_ptr_[k].bound = fn_->getArg(next++);
+        RefBinding& ref = ref_ptr_[k];
+        ref.slot        = fn_->getArg(formal.first);
+        ref.chain       = fn_->getArg(formal.chain);
+        if (formal.bound != Formal::none) {
+            ref.bound = fn_->getArg(formal.bound);
         }
-        if (design_.design_ref_wake_) {
-            ref_ptr_[k].wake_fn  = fn_->getArg(next);
-            ref_ptr_[k].wake_ctx = fn_->getArg(next + 1);
+        if (formal.wake != Formal::none) {
+            ref.wake_fn  = fn_->getArg(formal.wake);
+            ref.wake_ctx = fn_->getArg(formal.wake + 1);
         }
         // `formal` names the binding in a staleness report. It is a property of
         // the CALLEE, so it is held here rather than shipped per call.
-        ref_ptr_[k].formal = f.name + " argument " + std::to_string(k + 1);
+        ref.formal = cur_fn_->name + " argument " + std::to_string(k + 1);
     }
 }
 
 // The value a scalar input formal is passed.
 Plane BodyEmitter::formal_plane(uint32_t k) {
-    const Ref      type = cur_fn_->param_types[k];
-    const uint32_t base = param_llvm_index_[k];
-    llvm::Value*   mm   = fn_->getArg(base);
-    if (!abi_four_state(type)) {
+    const Formal& formal = sig_->formals[k];
+    llvm::Value*  mm     = fn_->getArg(formal.first);
+    if (!abi_four_state(formal.type)) {
         return two_val(mm);
     }
-    return { mm, has_z_word(type) ? static_cast<llvm::Value*>(fn_->getArg(base + 1)) : zero(width_of(type)) };
+    return { mm,
+             formal.z != Formal::none ? static_cast<llvm::Value*>(fn_->getArg(formal.z))
+                                      : zero(width_of(formal.type)) };
 }
 
-void BodyEmitter::emit_copyin(const Function& f) {
-    for (uint32_t k = 0; k < f.param_types.size(); ++k) {
-        if (is_agg_abi(f.param_types[k])) {
+void BodyEmitter::emit_copyin() {
+    for (uint32_t k = 0; k < sig_->formals.size(); ++k) {
+        const Formal& formal = sig_->formals[k];
+        if (formal.dir == ArgDir::Out) {
             continue;
         }
-        const uint32_t w    = width_of(f.param_types[k]);
-        const uint32_t base = param_llvm_index_[k];
-        if (f.arg_dirs[k] == ArgDir::Ref) {
-            continue;
-        }
-        if (is_handle_type(f.param_types[k])) {
-            if (f.arg_dirs[k] == ArgDir::In || f.arg_dirs[k] == ArgDir::Inout) {
+        switch (formal.how) {
+            case Passing::Ref:
+            case Passing::Storage: // emit_agg_copyin
+                break;
+            case Passing::Container:
                 // A bounded formal truncates what the actual holds. No call site is in
                 // scope in a prologue, so the report points at the subroutine.
-                emit_handle_assign(frame_field(k), fn_->getArg(base), f.param_types[k],
-                                   resolve_ ? resolve_(f.span) : SourceText{ .where = "<unknown>" },
-                                   f.name + " argument " + std::to_string(k + 1));
-            }
-            continue;
-        }
-        if (is_string_type(f.param_types[k])) {
-            if (f.arg_dirs[k] == ArgDir::In || f.arg_dirs[k] == ArgDir::Inout) {
+                emit_handle_assign(frame_field(k),
+                                   fn_->getArg(formal.first),
+                                   formal.type,
+                                   resolve_ ? resolve_(cur_fn_->span) : SourceText{ .where = "<unknown>" },
+                                   cur_fn_->name + " argument " + std::to_string(k + 1));
+                break;
+            case Passing::String:
                 b_.CreateCall(RUNTIME_FN(rt_string_assign),
                               { frame_field(k),
-                                fn_->getArg(base),
+                                fn_->getArg(formal.first),
                                 alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });
-            }
-            continue;
-        }
-        const bool four = abi_four_state(f.param_types[k]);
-        const bool z_in = has_z_word(f.param_types[k]);
-        if (f.arg_dirs[k] == ArgDir::In) {
-            lower_store(local_lvalue(k), formal_plane(k));
-        } else if (f.arg_dirs[k] == ArgDir::Inout) {
-            if (four) {
-                llvm::Value* mm = b_.CreateLoad(int_ty(2 * w), fn_->getArg(base));
-                llvm::Value* z =
-                  z_in ? static_cast<llvm::Value*>(b_.CreateLoad(int_ty(w), fn_->getArg(base + 1))) : zero(w);
+                break;
+            case Passing::Value:
+                lower_store(local_lvalue(k), formal_plane(k));
+                break;
+            case Passing::Planes: {
+                const uint32_t w = width_of(formal.type);
+                if (!abi_four_state(formal.type)) {
+                    lower_store(local_lvalue(k), two_val(b_.CreateLoad(int_ty(w), fn_->getArg(formal.first))));
+                    break;
+                }
+                llvm::Value* mm = b_.CreateLoad(int_ty(2 * w), fn_->getArg(formal.first));
+                llvm::Value* z  = formal.z != Formal::none
+                                    ? static_cast<llvm::Value*>(b_.CreateLoad(int_ty(w), fn_->getArg(formal.z)))
+                                    : zero(w);
                 lower_store(local_lvalue(k), Plane{ mm, z });
-            } else {
-                lower_store(local_lvalue(k), two_val(b_.CreateLoad(int_ty(w), fn_->getArg(base))));
+                break;
             }
         }
     }
 }
 
 // LRM 13.5.
-void BodyEmitter::emit_copyout(const Function& f) {
-    for (uint32_t k = 0; k < f.param_types.size(); ++k) {
-        // In needs no copy-out; a ref formal is live (aliased), never copied back.
-        if (f.arg_dirs[k] == ArgDir::In || f.arg_dirs[k] == ArgDir::Ref) {
+void BodyEmitter::emit_copyout() {
+    for (uint32_t k = 0; k < sig_->formals.size(); ++k) {
+        const Formal& formal = sig_->formals[k];
+        // A ref formal is the actual itself.
+        if (formal.dir == ArgDir::In || formal.dir == ArgDir::Ref) {
             continue;
         }
-        const uint32_t base = param_llvm_index_[k];
-        if (is_agg_abi(f.param_types[k])) {
-            // The actual may be a class property or design state, which the caller
-            // cannot have remembered for a store that happens now.
-            if (design_.queries_->reaches_class_handle(f.param_types[k])) {
-                emit_gc_note_ref_store(fn_->getArg(base),
-                                       nullptr,
-                                       storage_.extent(f.param_types[k]).bytes);
+        llvm::Value* const out = fn_->getArg(formal.first);
+        // The actual may be a class property or design state, which the caller
+        // cannot have remembered for a store that happens now.
+        const auto note = [&] {
+            if (design_.queries_->reaches_class_handle(formal.type)) {
+                emit_gc_note_ref_store(out, nullptr, storage_.extent(formal.type).bytes);
             }
-            emit_agg_storage_copy(fn_->getArg(base),
-                                  frame_field(k), f.param_types[k]);
-            continue;
-        }
-        if (is_handle_type(f.param_types[k])) {
-            if (design_.queries_->reaches_class_handle(f.param_types[k])) {
-                emit_gc_note_ref_store(fn_->getArg(base),
-                                       nullptr,
-                                       storage_.extent(f.param_types[k]).bytes);
+        };
+        switch (formal.how) {
+            case Passing::Storage:
+                note();
+                emit_agg_storage_copy(out, frame_field(k), formal.type);
+                break;
+            case Passing::Container:
+                note();
+                emit_handle_assign(out, frame_field(k), formal.type);
+                break;
+            case Passing::String:
+                // Safe to move instead of copy because copy-out immediately precedes deinit_body_strings.
+                b_.CreateCall(RUNTIME_FN(rt_string_move), { out, frame_field(k) });
+                break;
+            case Passing::Planes: {
+                const Plane v = lower_load(local_lvalue(k));
+                note();
+                b_.CreateStore(v.mm, out);
+                if (formal.z != Formal::none) {
+                    b_.CreateStore(v.z, fn_->getArg(formal.z));
+                }
+                break;
             }
-            emit_handle_assign(fn_->getArg(base), frame_field(k),
-                               f.param_types[k]);
-            continue;
-        }
-        // Safe to move instead of copy because copy-out immediately precedes deinit_body_strings.
-        if (is_string_type(f.param_types[k])) {
-            b_.CreateCall(RUNTIME_FN(rt_string_move), { fn_->getArg(base), frame_field(k) });
-            continue;
-        }
-        const Plane v = lower_load(local_lvalue(k));
-        // A class or event handle is one word stored through the caller's pointer, which in a
-        // process is a state signal, so the store is logged here (rt_gc_note_ref_store).
-        if (design_.queries_->reaches_class_handle(f.param_types[k])) {
-            emit_gc_note_ref_store(fn_->getArg(base), nullptr, sizeof(void*));
-        }
-        b_.CreateStore(v.mm, fn_->getArg(base));
-        if (has_z_word(f.param_types[k])) {
-            b_.CreateStore(v.z, fn_->getArg(base + 1));
+            case Passing::Value:
+            case Passing::Ref:
+                llvm_unreachable("an output is passed by address");
         }
     }
 }
@@ -1513,26 +1338,23 @@ void BodyEmitter::lower_ret_void() {
 
 // LRM 13.5.1. Deliver the result before copying out output and inout formals.
 void BodyEmitter::lower_ret(Index value) {
-    if (is_string_type(cur_fn_->return_type) && !is_agg_abi(cur_fn_->return_type)) {
-        // The value may be one of the body's strings, which the epilogue releases.
-        b_.CreateCall(RUNTIME_FN(rt_string_assign), { fn_->getArg(fn_->arg_size() - 1), str_of(value),
-                                         alloc_site_global(loc_text(value), "string") });
-        b_.CreateBr(fn_exit_->copyout_bb);
-        return;
-    }
-    if (is_agg_abi(cur_fn_->return_type)) {
-        llvm::Value* const src = agg_read_ptr(place(value, Access::Read), cur_fn_->return_type);
-        emit_agg_storage_copy(fn_->getArg(fn_->arg_size() - 1), src, cur_fn_->return_type);
-        b_.CreateBr(fn_exit_->copyout_bb);
-        return;
-    }
-    if (is_handle_type(cur_fn_->return_type)) {
-        // Deep-copy before the epilogue frees body handles.
-        emit_handle_assign(fn_->getArg(fn_->arg_size() - 1),
-                           container_ptr(place(value, Access::Read), cur_fn_->return_type, HandleUse::Read),
-                           cur_fn_->return_type,
-                           loc_text(value),
-                           cur_fn_->name + " result");
+    if (sig_->result != Signature::none) {
+        llvm::Value* const out = fn_->getArg(sig_->result);
+        if (sig_->returns == Passing::String) {
+            // The value may be one of the body's strings, which the epilogue releases.
+            b_.CreateCall(RUNTIME_FN(rt_string_assign),
+                          { out, str_of(value), alloc_site_global(loc_text(value), "string") });
+        } else if (sig_->returns == Passing::Storage) {
+            emit_agg_storage_copy(
+              out, agg_read_ptr(place(value, Access::Read), cur_fn_->return_type), cur_fn_->return_type);
+        } else {
+            // Deep-copy before the epilogue frees body handles.
+            emit_handle_assign(out,
+                               container_ptr(place(value, Access::Read), cur_fn_->return_type, HandleUse::Read),
+                               cur_fn_->return_type,
+                               loc_text(value),
+                               cur_fn_->name + " result");
+        }
         b_.CreateBr(fn_exit_->copyout_bb);
         return;
     }

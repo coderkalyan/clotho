@@ -115,6 +115,11 @@ void DesignEmitter::run() {
         design_ref_wake_ = facts_.ref_arg[s] && (signal_has_waiters(Signal{ s }) || signal_dumped(Signal{ s }));
     }
     const size_t nf = mod_.function_count();
+    signatures_.reserve(nf);
+    for (uint32_t i = 0; i < nf; ++i) {
+        const Function& f = mod_.function(static_cast<FunctionId>(i));
+        signatures_.push_back(f.is_dpi ? Signature{} : calling_convention(mod_, f, design_ref_wake_));
+    }
     fn_decls_.assign(nf, nullptr);
     plan_subroutines();
     for (uint32_t i = 0; i < nf; ++i) {
