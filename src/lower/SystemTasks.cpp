@@ -1117,9 +1117,7 @@ static bool holds_class_handle(const slang::ast::Type& t) {
 //
 // The place to read is the operand's own storage when it names one, and otherwise
 // a temporary the expression is built into by the ordinary whole-value store (a
-// concatenation, a conditional, a slice). A call that is itself the operand and
-// returns a dynamically sized type is an error (20.6.2), which slang reports
-// (patches/slang-bits-dynamic-call.patch).
+// concatenation, a conditional, a slice).
 //
 // An operand that is, or holds, a class handle is refused before its type's size is
 // taken: the bits are those of the objects the handles refer to (11.4.14.1), which no type
@@ -1145,8 +1143,15 @@ ir::Index Lowerer::bits_of_expr(const Expression& e, ir::Builder& b, ir::SourceL
     if (is_struct_lvalue_shape(bare)) {
         return bitstream_width(lower_lvalue(bare, b, Access::Read), t, b, l);
     }
-    if (bare.kind == ExpressionKind::Call && bare.type->isFixedSize()) {
-        unsupported("$bits of a call converted to a dynamically sized type is not supported");
+    // slang rejects a dynamically sized call that is itself the operand
+    // (patches/slang-bits-dynamic-call.patch), so a call found here is under a cast.
+    // One that is not a constant is refused rather than run: 20.6.2 has $bits evaluate
+    // no operand.
+    if (bare.kind == ExpressionKind::Call) {
+        if (bare.type->isFixedSize()) {
+            unsupported("$bits of a call converted to a dynamically sized type is not supported");
+        }
+        illegal("$bits of a call that returns a dynamically sized type is an error (LRM 20.6.2)");
     }
     const ir::Ref   ty  = lower_type(t);
     const ir::Place tmp = make_arg_temp(ty, b, l);
