@@ -606,7 +606,6 @@ bug "unions_and_pattern_matching/default_in_union" #504 illegal code accepted
 bug "unions_and_pattern_matching/if_z_is_no_wildcard" #383 legal code rejected
 bug "unions_and_pattern_matching/nonvoid_pattern_omitted" #504 illegal code accepted
 bug "unions_and_pattern_matching/soft_array" #383 legal code rejected
-bug "unions_and_pattern_matching/string_in_untagged" #504 illegal code accepted
 bug "unions_and_pattern_matching/tagged_constant_function" #774 a tagged pattern in a constant function stops with an internal error
 bug "unions_and_pattern_matching/tagged_value_not_primary" #504 illegal code accepted
 bug "unions_and_pattern_matching/void_member_nested_pattern" #504 illegal code accepted
@@ -1754,7 +1753,6 @@ refused "unions_and_pattern_matching/tagged_chandle" TODO: Non-integral member o
 refused "unions_and_pattern_matching/tagged_class_handle" TODO: Non-integral member of an unpacked tagged union
 refused "unions_and_pattern_matching/tagged_dynamic_arrays" TODO: Non-integral member of an unpacked tagged union
 refused "unions_and_pattern_matching/tagged_nested_dynamic" TODO: Non-integral member of an unpacked tagged union
-refused "unions_and_pattern_matching/tagged_packed_only_void" #178 a tagged union with a single `void` member must be zero-width, with no storage
 refused "unions_and_pattern_matching/tagged_real_member" TODO: Non-integral member of an unpacked tagged union
 refused "unions_and_pattern_matching/tagged_string" TODO: Non-integral member of an unpacked tagged union
 refused "unions_and_pattern_matching/unpacked_default_struct" TODO: Unpacked union with a non-integral member
@@ -1779,3 +1777,4 @@ refused "type_compatibility_and_casting/dyncast_aggregate" #726 $cast to a fixed
 refused "type_compatibility_and_casting/dyncast_struct" #726 $cast to a fixed-size array reports success and stores wrong values, and #744 a bit-stream cast between two aggregate types is refused or crashes
 refused "type_compatibility_and_casting/dyncast_task_unchecked" #726 $cast to a fixed-size array reports success and stores wrong values
 refused "type_compatibility_and_casting/equiv_conditional" TODO: ?: over a queue, dynamic array or associative array, or a fixed array of them
+refused "unions_and_pattern_matching/string_in_untagged" #504 illegal code accepted
