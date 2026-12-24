@@ -102,8 +102,9 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         // Both end the simulation and exit. LRM §20.2 defines $stop as
         // suspending the run (vs $finish exiting to the OS) and mandates no
         // interactive mode; Clotho cannot resume a suspended run, so a
-        // suspend-forever equals exit and the two are treated identically
-        // apart from the banner's task name.
+        // suspend-forever equals exit. The two differ in the banner's task name
+        // and in a final procedure, where only $finish ends the simulation at
+        // once (9.2.3) and keeps the other final procedures from running.
         //
         // The optional 0/1/2 argument selects the exit-message verbosity
         // (LRM Table 20-1); slang guarantees it is a constant, defaulting to
@@ -116,7 +117,7 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
                 level = cv.integer().as<uint32_t>().value_or(1);
             }
         }
-        b.finish(finish_banner(call, name), level, loc(call));
+        b.finish(finish_banner(call, name), level, loc(call), name == "$stop");
         return;
     }
     if (name == "$info" || name == "$warning" || name == "$error" || name == "$fatal") {

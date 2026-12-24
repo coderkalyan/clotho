@@ -1238,9 +1238,9 @@ Index BasicBuilder<I>::scanf(Index                  source,
 }
 
 template<class I>
-Index BasicBuilder<I>::finish(std::string_view banner, uint32_t arg, SourceLoc loc) {
+Index BasicBuilder<I>::finish(std::string_view banner, uint32_t arg, SourceLoc loc, bool stop) {
     const ExtraIndex banner_at = add_bytes(banner);
-    const ExtraIndex extra     = add_extra(FinishInfo{ banner_at, static_cast<uint32_t>(banner.size()), arg });
+    const ExtraIndex extra     = add_extra(FinishInfo{ banner_at, static_cast<uint32_t>(banner.size()), arg, stop });
     return emit({ Tag::Finish, builder_detail::pay(&InstPayload::extra, extra) }, loc);
 }
 
