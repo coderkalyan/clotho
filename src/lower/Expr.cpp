@@ -114,14 +114,13 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // slang rewrites a compound assignment's RHS into
             // `BinaryExpression(LValueReference, rhs, op)`; the reference
             // stands for the LHS already bound once by lower_compound_assign
-            // (LRM 11.4.1 single-evaluation), read through whatever place that
-            // bound: an lvalue, a concatenation, a string character.
-            if (compound_read_ == nullptr) {
+            // (LRM 11.4.1 single-evaluation).
+            if (compound_target_ == nullptr) {
                 // slang makes an LValueReference only inside a compound assignment's
                 // right-hand side, and lower_compound_rhs binds it first.
                 internal_error("internal: an LValueReference outside a compound assignment");
             }
-            const ir::Index v = (*compound_read_)(b, l);
+            const ir::Index v = read_target(*compound_target_, b, l);
             // A no-op for every lvalue shape except a struct member
             // narrower than its struct's own physical domain (see the
             // MemberAccess case above) — cheap enough to apply generically
@@ -403,37 +402,17 @@ ir::Index Lowerer::lower_unary(const UnaryExpression& u, hir::Builder& b) {
         u.op == U::Postdecrement) {
         const bool      inc = u.op == U::Preincrement || u.op == U::Postincrement;
         const bool      pre = u.op == U::Preincrement || u.op == U::Predecrement;
-        if (const std::optional<RmwPlace> place = bind_rmw_place(u.operand(), b)) {
-            // A concatenation or a string character: no single lvalue to load and
-            // store through, so the place binds its pieces once (LRM 11.4.2 is
-            // `i = i +/- 1` with the target evaluated once) and the value moves
-            // through its read and write. A force on one piece is gated by the
-            // concatenation scatter itself.
-            const ir::Index cur = narrow_to_declared(place->read(b, l), *u.operand().type, b, l);
-            const ir::Index one = b.constant(module_.pool.put_int(lower_type(*u.operand().type), 1), l);
-            const ir::Index nv  = b.binary(inc ? T::Add : T::Sub, cur, one, l);
-            place->write(nv, b, l);
-            return pre ? nv : cur;
-        }
-        const ir::Place lv  = lower_lvalue(u.operand(), b, Access::Write);
-        const ir::Index cur = b.load(lv, l);
-        // `i++` is the read-modify-write `i = i + 1`, so a forced/assigned
-        // target drops the update while keeping the expression's value (LRM
-        // 10.6.2 suppresses the update alone): the read already saw the forced
-        // value, so post yields it and pre yields it plus one, and the variable
-        // stays forced. Byte-identical to iverilog 13. Null for the ordinary
-        // (never force/assign target) case, which stores unconditionally.
-        const ForceInfo* fi = pca_info_of_lvalue(u.operand());
-        if (u.operand().type->isFloating()) {
-            // ++ / -- on a real add / subtract 1.0 (LRM 11.4.2).
-            const ir::Index one = b.constant(module_.pool.put_real(lower_type(*u.operand().type), 1.0), l);
-            const ir::Index nv  = b.binary(inc ? T::FAdd : T::FSub, cur, one, l);
-            store_or_gate(fi, T::Store, lv, nv, b, l);
-            return pre ? nv : cur;
-        }
-        const ir::Index one = b.constant(module_.pool.put_int(lower_type(*u.operand().type), 1), l);
-        const ir::Index nv  = b.binary(inc ? T::Add : T::Sub, cur, one, l);
-        store_or_gate(fi, T::Store, lv, nv, b, l);
+        const slang::ast::Type& type   = *u.operand().type;
+        const ir::Ref           ty     = lower_type(type);
+        const bool              real   = type.isFloating();
+        const AssignTarget      target = bind_target(u.operand(), b);
+        const ir::Index         cur    = narrow_to_declared(read_target(target, b, l), type, b, l);
+        // ++ / -- on a real add / subtract 1.0 (LRM 11.4.2).
+        const ir::Index one = b.constant(real ? module_.pool.put_real(ty, 1.0) : module_.pool.put_int(ty, 1), l);
+        const ir::Index nv  = b.binary(real ? (inc ? T::FAdd : T::FSub) : (inc ? T::Add : T::Sub), cur, one, l);
+        // A force drops the update and not the expression's value (LRM 10.6.2): the read
+        // already saw the forced value, so post yields it and pre yields it plus one.
+        write_target(target, nv, b, l);
         return pre ? nv : cur;
     }
     const ir::Index op = lower_expr(u.operand(), b);
