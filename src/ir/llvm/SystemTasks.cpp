@@ -414,6 +414,7 @@ void BodyEmitter::lower_severity(Index i) {
                                   path,
                                   text,
                                   b_.CreateGlobalString(fmt),
+                                  b_.getInt32(static_cast<uint32_t>(fmt.size())),
                                   b_.getInt32(static_cast<uint32_t>(args.size())),
                                   arr }));
         return;
@@ -454,6 +455,7 @@ void BodyEmitter::lower_severity(Index i) {
                               path,
                               text,
                               b_.CreateGlobalString(fmt),
+                              b_.getInt32(static_cast<uint32_t>(fmt.size())),
                               b_.getInt32(static_cast<uint32_t>(args.size())),
                               arr }));
 }
@@ -769,13 +771,17 @@ BodyEmitter::TaskDest BodyEmitter::task_dest(Index i) {
 BodyEmitter::FormatArg BodyEmitter::format_arg(Index i, Index fmt_value, ExtraIndex fmt, uint32_t fmt_len, TickScale scale) {
     if (fmt_value == kNoFormatValue) {
         return { b_.CreateGlobalString(ir_->extra_bytes(fmt, fmt_len)),
+                 b_.getInt32(fmt_len),
                  llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)) };
     }
     llvm::StructType* sty = fmt_dyn_struct_ty();
     llvm::Value*      ctx = entry_alloca(sty, "fmt_dyn");
     b_.CreateStore(b_.getInt64(scale.value()), b_.CreateStructGEP(sty, ctx, 0));
     b_.CreateStore(alloc_site_global(loc_text(i), "format string"), b_.CreateStructGEP(sty, ctx, 1));
-    return { b_.CreateCall(RUNTIME_FN(rt_string_data), { str_of(fmt_value) }), ctx };
+    llvm::Value* text = str_of(fmt_value);
+    return { b_.CreateCall(RUNTIME_FN(rt_string_data), { text }),
+             b_.CreateTrunc(b_.CreateCall(RUNTIME_FN(rt_string_len), { text }), b_.getInt32Ty()),
+             ctx };
 }
 
 void BodyEmitter::lower_sformat(Index i) {
@@ -789,7 +795,7 @@ void BodyEmitter::lower_sformat(Index i) {
     const VectorDest dst = std::get<VectorDest>(task_dest(info.dst));
     b_.CreateCall(
       RUNTIME_FN(rt_sformat),
-      { dst.mm, dst.z, b_.getInt32(dst.width), f.fmt, argc, arr, b_.getInt32(dst.two_state ? 1u : 0u), f.dyn });
+      { dst.mm, dst.z, b_.getInt32(dst.width), f.fmt, f.len, argc, arr, b_.getInt32(dst.two_state ? 1u : 0u), f.dyn });
 }
 
 void BodyEmitter::lower_sformatf(Index i) {
@@ -799,8 +805,13 @@ void BodyEmitter::lower_sformatf(Index i) {
     llvm::Value*                 arr  = build_rt_args(args, ir_->words(info.signs));
     const FormatArg f = format_arg(i, info.fmt_value, info.fmt, info.fmt_len, info.tick_scale);
     b_.CreateCall(RUNTIME_FN(rt_sformat_str),
-                  { str_of(i), f.fmt, b_.getInt32(static_cast<uint32_t>(args.size())), arr,
-                    alloc_site_global(loc_text(i), "string"), f.dyn });
+                  { str_of(i),
+                    f.fmt,
+                    f.len,
+                    b_.getInt32(static_cast<uint32_t>(args.size())),
+                    arr,
+                    alloc_site_global(loc_text(i), "string"),
+                    f.dyn });
 }
 
 void BodyEmitter::lower_ferror(Index i) {
@@ -859,13 +870,14 @@ void BodyEmitter::lower_scanf(Index i) {
     }
 
     llvm::Value* fmt_ptr = b_.CreateGlobalString(fmt);
+    llvm::Value* fmt_len = b_.getInt32(static_cast<uint32_t>(fmt.size()));
     llvm::Value* r       = nullptr;
     if (ir_->tag(i) == Inst::Tag::Sscanf) {
         const AsciiArg s = spill_ascii_arg(info.source, "sscanf.buf");
-        r = b_.CreateCall(RUNTIME_FN(rt_sscanf), { s.ptr, s.len, s.fwd, fmt_ptr, b_.getInt32(n), arr });
+        r = b_.CreateCall(RUNTIME_FN(rt_sscanf), { s.ptr, s.len, s.fwd, fmt_ptr, fmt_len, b_.getInt32(n), arr });
     } else {
         llvm::Value* fd = cast(must_of(info.source), 32, true);
-        r               = b_.CreateCall(RUNTIME_FN(rt_fscanf), { fd, fmt_ptr, b_.getInt32(n), arr });
+        r               = b_.CreateCall(RUNTIME_FN(rt_fscanf), { fd, fmt_ptr, fmt_len, b_.getInt32(n), arr });
     }
     set_value(i, two_val(r));
 }
@@ -1434,7 +1446,12 @@ void BodyEmitter::emit_display_to(const DisplayInfo& info, llvm::Value* desc, ll
     const std::span<const Index> args    = ir_->region(info.args);
     llvm::Value*                 arr     = build_rt_args(args, ir_->words(info.signs));
     llvm::Value*                 fmt_ptr = b_.CreateGlobalString(fmt);
-    b_.CreateCall(sink, { desc, fmt_ptr, b_.getInt32(static_cast<uint32_t>(args.size())), arr });
+    b_.CreateCall(sink,
+                  { desc,
+                    fmt_ptr,
+                    b_.getInt32(static_cast<uint32_t>(fmt.size())),
+                    b_.getInt32(static_cast<uint32_t>(args.size())),
+                    arr });
 }
 
 // LRM 20.15.2.

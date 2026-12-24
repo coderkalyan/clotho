@@ -3755,6 +3755,10 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, ir::Bui
             b.sformat(*out.temp, fmt, values, l);
             assign_output(out, b, l);
         } else {
+            // A string variable holds no NUL (LRM 6.16); an array of byte does.
+            if (actual.type->isString()) {
+                std::erase(fmt, '\0');
+            }
             assign_output(out, b.sformatf(fmt, values, l), b, l);
         }
     };
@@ -3823,6 +3827,7 @@ ir::Index Lowerer::lower_sformatf(const CallExpression& call, ir::Builder& b) {
     std::vector<ir::FmtArg> values;
     if (lit->kind == ExpressionKind::StringLiteral) {
         build_format(args, fmt, values, b);
+        std::erase(fmt, '\0'); // the result is a string (LRM 6.16)
         return b.sformatf(fmt, values, loc(call));
     }
     if (const std::optional<std::string> text = const_format_text(*args[0])) {

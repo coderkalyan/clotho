@@ -723,16 +723,14 @@ void render_p_scalar(std::string& out, const rt_arg& a) {
 // no reconciliation is needed. Non-null means the format is a runtime string
 // (LRM §21.3.3's $sformat / $sformatf exception) and none of that happened, so
 // every check is made here against the design instead.
-void render(std::string& out, const char* fmt, uint32_t argc, const rt_arg* argv,
-            const rt_fmt_dyn* dyn) {
-    const std::string_view f(fmt);
-    uint32_t               ai = 0;
-    for (size_t pos = 0; pos < f.size();) {
-        if (f[pos] != '%') {
-            out += f[pos++];
+void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg* argv, const rt_fmt_dyn* dyn) {
+    uint32_t ai = 0;
+    for (size_t pos = 0; pos < fmt.size();) {
+        if (fmt[pos] != '%') {
+            out += fmt[pos++];
             continue;
         }
-        const clotho::FormatSpec spec = clotho::parse_format_spec(f.substr(pos + 1));
+        const clotho::FormatSpec spec = clotho::parse_format_spec(fmt.substr(pos + 1));
         if (!spec.ok) {
             if (dyn != nullptr) {
                 dynfmt_fatal(dyn, "a runtime format string ends in an incomplete conversion "

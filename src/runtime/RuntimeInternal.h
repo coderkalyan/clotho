@@ -182,8 +182,7 @@ const rt_arg& coerce_dyn_arg(const rt_arg& a, char conv, CoercedArg& scratch, co
 
 void render_p_scalar(std::string& out, const rt_arg& a);
 
-void render(std::string& out, const char* fmt, uint32_t argc, const rt_arg* argv,
-            const rt_fmt_dyn* dyn = nullptr);
+void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg* argv, const rt_fmt_dyn* dyn = nullptr);
 
 // MCD channels indexed by bit position; [0] is the preopened standard output. A
 // one-argument $fopen claims the lowest free channel in [1, 30].
@@ -384,7 +383,7 @@ struct CoverRef {
     std::string name;
 };
 
-CoverRef cover_ref(const char* banner, const rt_string* path, const char* tail, const char* fmt);
+CoverRef cover_ref(const char* banner, const rt_string* path, const char* tail, std::string_view fmt);
 void     cover_file(const CoverRef& ref, uint32_t argc, const rt_arg* argv);
 // Write the sites filed so far to `f` (the `--coverage` report; null writes nothing), then
 // forget them: a report is one run's.
@@ -398,7 +397,7 @@ std::string severity_line(int32_t          level,
                           const char*      banner,
                           const rt_string* path,
                           const char*      tail,
-                          const char*      fmt,
+                          std::string_view fmt,
                           uint32_t         argc,
                           const rt_arg*    argv);
 

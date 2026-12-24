@@ -609,7 +609,7 @@ std::string capture_fwrite(const char* fmt, std::initializer_list<Arg> args) {
         const auto& w = store.back();
         argv.push_back(rt_arg{ a.width, a.flags, &w[0], &w[1], &w[2] });
     }
-    rt_fwrite(1, fmt, static_cast<uint32_t>(argv.size()), argv.data());
+    rt_fwrite(1, fmt, static_cast<uint32_t>(std::strlen(fmt)), static_cast<uint32_t>(argv.size()), argv.data());
 
     std::fflush(stdout);
     dup2(saved, fileno(stdout));

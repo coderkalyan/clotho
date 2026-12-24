@@ -230,12 +230,12 @@ void write_raw(int32_t desc, const std::string& out) {
 
 } // namespace
 
-extern "C" void rt_fwrite(int32_t desc, const char* fmt, uint32_t argc, const rt_arg* argv) {
+extern "C" void rt_fwrite(int32_t desc, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_arg* argv) {
     io_ensure_init();
     // Write raw: `out` may contain '%' or '{}' that printf/std::print would treat
     // as format syntax.
     std::string out;
-    render(out, fmt, argc, argv);
+    render(out, { fmt, fmt_len }, argc, argv);
     write_raw(desc, out);
 }
 
@@ -306,7 +306,7 @@ std::string monitor_key_image(uint32_t argc, const rt_arg* argv) {
 // $monitor's print (LRM 21.2.2): a monitor prints when an argument other than
 // $time, $stime or $realtime changes value, and once when it is armed or
 // re-enabled (`primed`). Change is a change of value, not of rendered text.
-extern "C" void rt_monitor_emit(int32_t desc, const char* fmt, uint32_t argc, const rt_arg* argv) {
+extern "C" void rt_monitor_emit(int32_t desc, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_arg* argv) {
     io_ensure_init();
     std::string key = monitor_key_image(argc, argv);
     if (g_monitor.primed && key == g_monitor.last) {
@@ -315,7 +315,7 @@ extern "C" void rt_monitor_emit(int32_t desc, const char* fmt, uint32_t argc, co
     g_monitor.primed = true;
     g_monitor.last   = std::move(key);
     std::string out;
-    render(out, fmt, argc, argv);
+    render(out, { fmt, fmt_len }, argc, argv);
     write_raw(desc, out);
 }
 
@@ -507,21 +507,33 @@ extern "C" int32_t rt_fgets(uint8_t* mm, uint8_t* z, uint32_t width, int32_t fd,
     return static_cast<int32_t>(count);
 }
 
-extern "C" void rt_sformat(uint8_t* mm, uint8_t* z, uint32_t width, const char* fmt, uint32_t argc,
-                           const rt_arg* argv, uint32_t flags, const rt_fmt_dyn* dyn) {
+extern "C" void rt_sformat(uint8_t*          mm,
+                           uint8_t*          z,
+                           uint32_t          width,
+                           const char*       fmt,
+                           uint32_t          fmt_len,
+                           uint32_t          argc,
+                           const rt_arg*     argv,
+                           uint32_t          flags,
+                           const rt_fmt_dyn* dyn) {
     // $sformat / $swrite: render like $display, then store the result into the
     // destination string variable (LRM §21.3.3). An oversized result keeps its low
     // (rightmost) bytes, matching a string-to-narrower-reg assignment.
     std::string out;
-    render(out, fmt, argc, argv, dyn);
+    render(out, { fmt, fmt_len }, argc, argv, dyn);
     store_string_planes(mm, z, width, reinterpret_cast<const uint8_t*>(out.data()),
                         static_cast<uint32_t>(out.size()), (flags & 1u) != 0);
 }
 
-extern "C" void rt_sformat_str(rt_string* dst, const char* fmt, uint32_t argc, const rt_arg* argv,
-                               const rt_alloc_site* site, const rt_fmt_dyn* dyn) {
+extern "C" void rt_sformat_str(rt_string*           dst,
+                               const char*          fmt,
+                               uint32_t             fmt_len,
+                               uint32_t             argc,
+                               const rt_arg*        argv,
+                               const rt_alloc_site* site,
+                               const rt_fmt_dyn*    dyn) {
     std::string out;
-    render(out, fmt, argc, argv, dyn);
+    render(out, { fmt, fmt_len }, argc, argv, dyn);
     rt_string_assign_bytes(dst, out.data(), out.size(), site);
 }
 
@@ -632,7 +644,7 @@ void skip_ws(ScanSource& src) {
 // width. Returns the number of stored conversions, or -1 if the input is exhausted before the first conversion
 // (matching $fscanf's EOF result). Unsupported conversions are rejected by the frontend, so `fmt` only carries the
 // above.
-int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_arg* args) {
+int32_t scan_run(ScanSource& src, std::string_view fmt, uint32_t argc, const rt_scan_arg* args) {
     uint32_t ai    = 0;
     int32_t  count = 0;
     // The clause's two failure kinds (LRM 21.3.4.3): the scan returns EOF (-1)
@@ -657,8 +669,11 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
     std::vector<uint64_t> may(words);
     std::vector<uint64_t> z(words);
 
-    for (const char* p = fmt; *p != '\0'; ++p) {
-        if (scan_ws(static_cast<unsigned char>(*p))) {
+    const char* const end = fmt.data() + fmt.size();
+    for (const char* p = fmt.data(); p != end; ++p) {
+        // A null character of the control string is white space for $sscanf, as one of
+        // the input is, and an ordinary character for $fscanf.
+        if (src.is_ws(static_cast<unsigned char>(*p))) {
             skip_ws(src);
             continue;
         }
@@ -674,7 +689,9 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
             continue;
         }
 
-        ++p;
+        if (++p == end) {
+            break;
+        }
         if (*p == '%') {
             const int c = src.get();
             if (c != '%') {
@@ -693,14 +710,14 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
             ++p;
         }
         uint32_t maxw = 0;
-        while (*p >= '0' && *p <= '9') {
+        while (p != end && *p >= '0' && *p <= '9') {
             maxw = maxw * 10 + static_cast<uint32_t>(*p - '0');
             ++p;
         }
-        const char conv = *p;
-        if (conv == '\0') {
+        if (p == end) {
             break;
         }
+        const char conv = *p;
 
         std::fill(must.begin(), must.end(), 0);
         std::fill(may.begin(), may.end(), 0);
@@ -821,7 +838,7 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
 
 } // namespace
 
-extern "C" int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t argc, const rt_scan_arg* args) {
+extern "C" int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_scan_arg* args) {
     io_ensure_init();
     std::FILE* f = fd_stream(fd);
     if (f == nullptr) {
@@ -829,18 +846,23 @@ extern "C" int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t argc, const r
     }
     ScanSource src;
     src.f = f;
-    return scan_run(src, fmt, argc, args);
+    return scan_run(src, { fmt, fmt_len }, argc, args);
 }
 
-extern "C" int32_t rt_sscanf(const char* buf, uint32_t len, int32_t fwd, const char* fmt,
-                             uint32_t argc, const rt_scan_arg* args) {
+extern "C" int32_t rt_sscanf(const char*        buf,
+                             uint32_t           len,
+                             int32_t            fwd,
+                             const char*        fmt,
+                             uint32_t           fmt_len,
+                             uint32_t           argc,
+                             const rt_scan_arg* args) {
     // The source is a packed-ASCII vector (reversed) or a dynamic string (fwd,
     // natural order); reconstruct the string, then scan it.
     const std::string s = read_ascii_arg(buf, len, fwd);
     ScanSource        src;
     src.buf = reinterpret_cast<const uint8_t*>(s.data());
     src.len = s.size();
-    return scan_run(src, fmt, argc, args);
+    return scan_run(src, { fmt, fmt_len }, argc, args);
 }
 
 extern "C" void rt_timeformat_init(uint64_t tick_fs, int32_t default_units) {

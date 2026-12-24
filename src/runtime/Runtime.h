@@ -47,14 +47,16 @@ typedef struct rt_arg {
 } rt_arg;
 
 // Format `fmt` with `argc` descriptors and write the result to descriptor
-// `desc` — an MCD or FD (see the file-I/O block below); $display / $write pass
+// `desc` — an MCD or FD (see the file-I/O block below). A format is the `fmt_len`
+// bytes at `fmt`, here and in every function that takes one: a NUL character is
+// one of them. $display / $write pass
 // the standard-output MCD (bit 0). Specifiers follow LRM §21.2.1 (%d %h/%x %b
 // %o %c %s %t %u %z and %%, with widths, %0 minimal form, and `-` left-justify);
 // each except %% consumes the next descriptor. A %t descriptor carries a
 // tick-valued time (see $timeformat below). The frontend validates specifiers
 // at lower time; an invalid one reaching the runtime aborts. The codegen folds
 // any trailing newline into `fmt`.
-void rt_fwrite(int32_t desc, const char* fmt, uint32_t argc, const rt_arg* argv);
+void rt_fwrite(int32_t desc, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_arg* argv);
 
 // -- $strobe (LRM 21.2.2) --
 //
@@ -89,7 +91,7 @@ void  rt_monitor_set(void* ramp, void* record);
 void  rt_monitor_enable(int32_t on);
 void* rt_monitor_active_ramp(void);
 void* rt_monitor_active_record(void);
-void  rt_monitor_emit(int32_t desc, const char* fmt, uint32_t argc, const rt_arg* argv);
+void  rt_monitor_emit(int32_t desc, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_arg* argv);
 
 // -- $timeformat / %t --
 //
@@ -189,8 +191,14 @@ typedef enum rt_severity_level {
 // $finish banner writes it. ": <message>" is left out when the message is empty.
 // $fatal's termination is a separate rt_finish_coop the caller emits after this
 // report.
-void rt_severity(int32_t level, const char* banner, const struct rt_string* path, const char* tail, const char* fmt,
-                 uint32_t argc, const rt_arg* argv);
+void rt_severity(int32_t                 level,
+                 const char*             banner,
+                 const struct rt_string* path,
+                 const char*             tail,
+                 const char*             fmt,
+                 uint32_t                fmt_len,
+                 uint32_t                argc,
+                 const rt_arg*           argv);
 
 // Queue a deferred immediate assertion report (LRM 16.4) for maturation in the
 // Observed (`is_final` == 0) or Postponed (`is_final` != 0) region. The message
@@ -201,9 +209,17 @@ void rt_severity(int32_t level, const char* banner, const struct rt_string* path
 // `gen` is the owning process's generation-counter address and `gen_val` its
 // value at queue time: at maturation the report fires only if `*gen` still
 // equals `gen_val`, i.e. the process has not re-activated (flushed) since.
-void rt_defer_report(int32_t level, uint64_t is_final, const void* gen, uint64_t gen_val, const char* banner,
-                     const struct rt_string* path, const char* tail, const char* fmt, uint32_t argc,
-                     const rt_arg* argv);
+void rt_defer_report(int32_t                 level,
+                     uint64_t                is_final,
+                     const void*             gen,
+                     uint64_t                gen_val,
+                     const char*             banner,
+                     const struct rt_string* path,
+                     const char*             tail,
+                     const char*             fmt,
+                     uint32_t                fmt_len,
+                     uint32_t                argc,
+                     const rt_arg*           argv);
 
 // Mature and clear the queued final deferred assertion reports. Called by the sim
 // loop at the Postponed point.
@@ -802,15 +818,27 @@ typedef struct rt_fmt_dyn {
 // Stored right-justified; an oversized result keeps its low bytes. `width` must be
 // a multiple of 8. `flags` as rt_fgets. `dyn` non-null when `fmt` came from a
 // runtime string expression.
-void rt_sformat(uint8_t* mm, uint8_t* z, uint32_t width, const char* fmt, uint32_t argc, const rt_arg* argv,
-                uint32_t flags, const rt_fmt_dyn* dyn);
+void rt_sformat(uint8_t*          mm,
+                uint8_t*          z,
+                uint32_t          width,
+                const char*       fmt,
+                uint32_t          fmt_len,
+                uint32_t          argc,
+                const rt_arg*     argv,
+                uint32_t          flags,
+                const rt_fmt_dyn* dyn);
 
 // $sformatf / $sformat into a string-object destination: format as rt_fwrite
 // and assign the result to the rt_string at `dst` (declared below). `site`
 // locates the format call for an allocation-failure report. `dyn` as rt_sformat.
 struct rt_string;
-void rt_sformat_str(struct rt_string* dst, const char* fmt, uint32_t argc, const rt_arg* argv,
-                    const rt_alloc_site* site, const rt_fmt_dyn* dyn);
+void rt_sformat_str(struct rt_string*    dst,
+                    const char*          fmt,
+                    uint32_t             fmt_len,
+                    uint32_t             argc,
+                    const rt_arg*        argv,
+                    const rt_alloc_site* site,
+                    const rt_fmt_dyn*    dyn);
 
 // $fgets(str, fd) into a `string` destination: a line is read (stopping after a
 // newline, at EOF, or after `limit` characters unless that is 0) and assigned to `dst`.
@@ -852,11 +880,16 @@ typedef struct rt_scan_arg {
 // writing each conversion into the matching `args` descriptor. Supports d/o/b/h/x
 // (with x/z digits), c, s, `*` suppression and a field width. -> the number of
 // stored conversions, or -1 if the input is exhausted before the first.
-int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t argc, const rt_scan_arg* args);
+int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_scan_arg* args);
 
 // $sscanf(str, fmt, args): as rt_fscanf, but the source is at `buf` (`len` bytes):
 // `fwd` != 0 for a dynamic string (natural order), 0 for a packed-ASCII vector.
-int32_t rt_sscanf(const char* buf, uint32_t len, int32_t fwd, const char* fmt, uint32_t argc,
+int32_t rt_sscanf(const char*        buf,
+                  uint32_t           len,
+                  int32_t            fwd,
+                  const char*        fmt,
+                  uint32_t           fmt_len,
+                  uint32_t           argc,
                   const rt_scan_arg* args);
 
 // $fread(target, fd[, start[, count]]) (LRM §21.3.4): read raw bytes from `fd` into
