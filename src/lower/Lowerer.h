@@ -2922,7 +2922,7 @@ private:
 
     ir::Index event_handle(const Expression& e, hir::Builder& b);
 
-    uint32_t repeat_count_const(const Expression& e);
+    std::optional<uint64_t> const_repeat_count(const Expression& e);
 
     void lower_event_trigger(const EventTriggerStatement& ev, hir::Builder& b);
 

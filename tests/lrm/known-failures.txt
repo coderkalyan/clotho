@@ -140,7 +140,6 @@ bug "intra_assignment_timing/illegal_class_new" #486 illegal code accepted
 bug "intra_assignment_timing/nba_automatic_count" #383 legal code rejected
 bug "intra_assignment_timing/nba_program_region" #484 the update comes in the NBA region
 bug "intra_assignment_timing/repeat_or_events_block" #492 two events at one time count once
-bug "intra_assignment_timing/repeat_unknown_nba" #485 the assignment waits for events
 bug "event_control/selected_object_replaced" #457 a re-pointed handle is ignored
 bug "named_events/order_nonblocking" #456 an event is missed
 bug "intra_assignment_timing/nba_automatic_delay" #383 legal code rejected
