@@ -51,6 +51,47 @@ bug "tasks_and_arguments/const_ref_putc" #447 illegal code accepted
 bug "tasks_and_arguments/const_ref_sort" #447 illegal code accepted
 bug "final_procedures/finish_in_final" #413 the other final procedures still run
 
+bug "arithmetic_operators/element_and_member_keep_sign" #480 treated as signed
+bug "arithmetic_operators/x_operand_makes_whole_result_x" #481 the known bits are kept
+bug "logic_operators/conditional_shortreal" #476 the operands are widened to real
+bug "logic_operators/conditional_x_class" #477 one of the two handles is returned
+bug "logic_operators/real_compared_with_x" #482 0 or 1 instead of x
+bug "logic_operators/precedence_logical" #478 wrong precedence
+bug "selects_and_concatenation/array_read_invalid" #225 member initializers ignored in array elements
+bug "selects_and_concatenation/concat_target_index" #468 an index is read after the target's other parts are written
+bug "selects_and_concatenation/illegal_concat_unsized_based" #469 illegal code accepted, with a warning
+bug "selects_and_concatenation/illegal_concat_unsized_decimal" #469 illegal code accepted, with a warning
+bug "selects_and_concatenation/illegal_concat_unsized_parenthesized" #469 illegal code accepted, with a warning
+bug "selects_and_concatenation/illegal_lsp_loop_index" #500 illegal code accepted
+bug "selects_and_concatenation/illegal_repl_unsized" #469 illegal code accepted, with a warning
+bug "selects_and_concatenation/lsp_constant_part_select" #451 whole variables in the sensitivity
+bug "selects_and_concatenation/lsp_field" #451 whole variables in the sensitivity
+bug "selects_and_concatenation/lsp_hierarchical" #451 whole variables in the sensitivity
+bug "selects_and_concatenation/lsp_package" #451 whole variables in the sensitivity
+bug "selects_and_concatenation/lsp_parameter_index" #451 whole variables in the sensitivity
+bug "selects_and_concatenation/lsp_variable_last" #451 whole variables in the sensitivity
+bug "selects_and_concatenation/string_repl_constant" #383 legal code rejected
+bug "set_membership_and_streaming/inside_member_width" #473 one sign and width for the whole set
+bug "set_membership_and_streaming/inside_range_empty" #472 x instead of 0 for a reversed range
+bug "set_membership_and_streaming/inside_range_mixed_sign" #473 one sign and width for the whole set
+bug "set_membership_and_streaming/inside_sign_per_member" #473 one sign and width for the whole set
+bug "set_membership_and_streaming/stream_cast_operand" #383 legal code rejected
+bug "set_membership_and_streaming/stream_conditional_arm" #504 illegal code accepted
+bug "set_membership_and_streaming/stream_class_operand" #475 the handle is streamed
+bug "set_membership_and_streaming/stream_local_members_inside" #475 the handle is streamed
+bug "set_membership_and_streaming/stream_net_target" #504 illegal code accepted
+bug "set_membership_and_streaming/stream_unpack_class" #383 legal code rejected
+bug "set_membership_and_streaming/stream_unpack_excess" #383 legal code rejected
+bug "assignment_operators/illegal_compound_delay" #504 illegal code accepted
+bug "assignment_operators/illegal_enum_increment" #504 illegal code accepted
+bug "assignment_operators/illegal_module_initializer" #504 illegal code accepted
+bug "assignment_operators/illegal_new_array" #486 illegal code accepted
+bug "assignment_operators/illegal_new_object" #486 illegal code accepted
+bug "assignment_operators/target_assoc" #225 member initializers ignored in array elements
+bug "assignment_operators/value_real" #479 crash on a real target
+bug "assignment_operators/value_shortreal" #479 crash on a real target
+bug "set_membership_and_streaming/inside_tolerance_real_value" #471 the type of a tolerance range is ignored
+bug "set_membership_and_streaming/inside_constant_absolute_tolerance" #470 a tolerance is rounded
 refused "selection_statements/case_inside_array" #425 array as an item
 refused "selection_statements/report_flush_deferred_same_process" TODO: Deferred immediate assertion reports: `$display` as the action
 refused "selection_statements/violation_reports_off" TODO: Assertion control state for every assertion kind: `$assertcontrol` of violation reports
@@ -82,3 +123,37 @@ refused "tasks_and_arguments/ref_static_in_fork_join_none" #141 `ref static` arg
 refused "tasks_and_arguments/ref_static_legal_actuals" #423 nonblocking assignment to a `ref static` argument
 refused "tasks_and_arguments/ref_static_nonblocking" #423 nonblocking assignment to a `ref static` argument
 refused "tasks_and_arguments/static_item_hierarchical" #73 hierarchical name of a local
+refused "logic_operators/conditional_x_assoc" TODO: By-value aggregate and container values: `?:` over a queue, dynamic array or associative array, or a fixed array of them
+refused "logic_operators/conditional_x_queue" TODO: By-value aggregate and container values: `?:` over a queue, dynamic array or associative array, or a fixed array of them
+refused "logic_operators/equality_size_and_keys" #109 `==` on associative arrays of 4-state elements
+refused "selects_and_concatenation/concat_task_output" #422 concatenation as an output argument
+refused "selects_and_concatenation/function_select" #424 select of a call
+refused "selects_and_concatenation/legal_concat_inout_port" TODO: Net merging and aliasing below a whole net: `inout` / `ref` port that is a select, or connection that is a select or concatenation
+refused "set_membership_and_streaming/inside_dollar_parameter" #474 a `$` parameter as a bound
+refused "set_membership_and_streaming/stream_aggregate_target" TODO: By-value aggregate and container values: Whole-array or slice assignment from a concatenation or streaming result
+refused "set_membership_and_streaming/stream_assignment_contexts" #503 stream in a legal position
+refused "set_membership_and_streaming/stream_assoc_operand_order" TODO: Bit-level stream buffer: Associative-array operand or member
+refused "set_membership_and_streaming/stream_left_aligned" TODO: By-value aggregate and container values: Whole-array or slice assignment from a concatenation or streaming result
+refused "set_membership_and_streaming/stream_packet_little_endian" TODO: Bit-level stream buffer: Block reversal of a dynamically sized stream
+refused "set_membership_and_streaming/stream_string_reversed" TODO: Bit-level stream buffer: Block reversal of a dynamically sized stream
+refused "set_membership_and_streaming/stream_target_in_stream" TODO: Bit-level stream buffer: Unpack into a nested `{<<S{...}}` or with a slice size that does not divide the target
+refused "set_membership_and_streaming/stream_to_stream_swap" #503 stream in a legal position
+refused "set_membership_and_streaming/stream_unpack_array_source" TODO: By-value aggregate and container values: By-value read of a whole unpacked struct or array
+refused "set_membership_and_streaming/stream_unpack_greedy_reversed" TODO: Bit-level stream buffer: Unpack from a dynamically sized source
+refused "set_membership_and_streaming/stream_unpack_greedy_struct" #503 stream in a legal position
+refused "set_membership_and_streaming/stream_unpack_reversed" TODO: Bit-level stream buffer: Unpack into a nested `{<<S{...}}` or with a slice size that does not divide the target
+refused "set_membership_and_streaming/stream_with_later_length" TODO: Bit-level stream buffer: `with` clause on a stream operand
+refused "set_membership_and_streaming/stream_with_earlier_length" TODO: Bit-level stream buffer: `with` clause on a stream operand
+refused "set_membership_and_streaming/stream_with_multidimensional" TODO: Bit-level stream buffer: `with` clause on a stream operand
+refused "set_membership_and_streaming/stream_with_pack_beyond_end" TODO: Bit-level stream buffer: `with` clause on a stream operand
+refused "set_membership_and_streaming/stream_with_pack_forms" TODO: Bit-level stream buffer: `with` clause on a stream operand
+refused "set_membership_and_streaming/stream_with_unpack_partial" TODO: Bit-level stream buffer: `with` clause on a stream operand
+refused "set_membership_and_streaming/stream_with_unpack_resizes" TODO: Bit-level stream buffer: `with` clause on a stream operand
+refused "assignment_operators/legal_constraint" TODO: Constraint solver and the random-variable model: Constraint blocks
+refused "assignment_operators/target_dynamic_elements" #164 `$+1` as an index
+refused "assignment_operators/value_queue" #343 the inner assignment is dropped
+refused "assignment_operators/value_struct" #343 the inner assignment is dropped
+refused "set_membership_and_streaming/inside_queue_of_arrays" TODO: By-value aggregate and container values: `inside` set member that is a container with non-singular elements
+refused "set_membership_and_streaming/stream_dynamic_target_partial" TODO: Bit-level stream buffer: Width not a multiple of the destination granule
+refused "set_membership_and_streaming/stream_queue_from_itself_reversed" TODO: Bit-level stream buffer: Block reversal of a dynamically sized stream
+refused "set_membership_and_streaming/stream_unpack_from_itself" TODO: Bit-level stream buffer: Unpack from a dynamically sized source

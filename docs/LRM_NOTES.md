@@ -127,6 +127,13 @@ whatever their elements hold: `num` and `exists` can see a missing entry, and a
 key is never unknown (7.8.4). A default value is not an entry. Not implemented
 for associative arrays with 4-state elements, whose comparison is refused (#109).
 
+Elements of two arrays pair by position from the left, not by index: with `int a[0:2]` and
+`int b[2:0]`, `a == b` is 1 after `b = a`, and the element-by-element merge of 11.4.11 pairs the
+same way. 6.22.2 makes arrays with other bounds equivalent, and 7.6 determines correspondence "by
+the left-to-right order of elements". Against it, 7.6 says so of assignment, not of `==`.
+
+Ruled by the LRM judges (Inferred).
+
 Code: `src/ir/Ir.h` (`AggEq`), `src/ir/llvm/Ops.cpp` (`lower_agg_eq`). Tests: `tests/struct_test.cpp` ("unpacked struct equality is field-wise; X makes it ambiguous (LRM 11.4.5)"), `tests/assign_pattern_test.cpp` ("whole unpacked-array equality is per-element, X-propagating"), `tests/queue_test.cpp` ("queue equality with x-propagation").
 
 ## 14. Short-circuit of `->` (11.3.5)
@@ -145,20 +152,12 @@ x.
 
 Code: `src/ir/llvm/Ops.cpp` (`lower_pow`). Tests: `tests/llvm_backend_test.cpp` ("0 ** negative coerces X to 0 in a 2-state result").
 
-## 16. Nested streaming example (11.4.14.2)
-
-The clause lists `{<<2{ {<<4{4'b1101}} }}` as generating `'b1110`, but its own
-streaming rules give `'b0111`. Clotho follows the rules and treats the example
-as a typo.
-
-Tests: `tests/streaming_test.cpp` ("stream << nested").
-
 ## 17. Strings in conditions and logical operators (12.4, Table 11-1)
 
 The LRM does not define the truth of a string. The condition of an `if`,
 `while`, `for` or `?:` is true when the string is non-empty. `!` on a string is
-rejected, because Table 11-1 allows logical operators only on integral and real
-operands.
+rejected, because 6.16 and Table 6-9 give a string no Boolean test. Table 11-1 alone does not
+settle it: strings have relational operators that it does not give them.
 
 Code: `src/lower/Statements.cpp` (`lower_predicate`), `src/lower/Expr.cpp` (`lower_unary`). Tests: `tests/string_test.cpp` ("if on a string tests emptiness", "ternary with a string condition selects by emptiness", "logical negation of a string is rejected").
 
@@ -1365,3 +1364,161 @@ same, as 10.6 treats them "just as a continuous assignment". `always @*` waits o
 
 Decided by the project owner. Clotho does not follow it yet (#449). Tests:
 `tests/lrm/functions/continuous_assign_reads`, `force_reads_function`.
+
+## 93. Unknown bits under `**` and unary `+` (11.4.3)
+
+- `x ** 0` is x: a power with an integral result and an x or z bit in either operand is all x, so
+  `logic [3:0] a = 'x;` gives `a ** 0` = `xxxx`. 11.4.3 says of the arithmetic operators that for
+  such an operand "the entire result value shall be x". Against it, Table 11-5 says "Anything to the
+  zero exponent is 1".
+- `+m` is all x when any bit of `m` is x or z: `+4'b1x0z` is `xxxx`, as `0 + m` is. 11.4.3 and
+  Table 11-1 count unary `+` among the arithmetic operators, which have that rule. Against it,
+  Table 11-6 gives `+m` as "Unary plus m (same as m)".
+
+Ruled by the LRM judges (Inferred).
+
+## 94. Real division by zero, and sign casts of a real (11.3.1, 11.4.3, 11.7)
+
+- A real divided by zero gives the IEEE 754 result: `1.0 / 0.0` and `-1.0 / 0.0` are the two
+  infinities and `0.0 / 0.0` is a NaN. The result has type real, which holds no x, and 6.12 makes a
+  real an IEEE 754 value. Against it, 11.4.3 says of the division operators that "if the second
+  operand is a zero, then the entire result value shall be x", in a paragraph that opens with
+  integer division.
+- `$signed(2.5)` and `$unsigned(2.5)` are errors. 11.7 returns a packed array "with the same number
+  of bits and value of the input expression", and a real has no number of bits. Against it, no
+  sentence forbids the call.
+
+Ruled by the LRM judges (Inferred).
+
+## 95. Width of a sum next to a real or in a condition (11.6.1, 11.8.2, 12.4)
+
+With `logic [3:0] a4, b4;` a sum is as wide as its own operands in both places, so its carry is
+lost.
+
+- `real r = a4 + b4;` with 9 and 8 stores 1.0. A real has no bit length to give the sum; where a
+  real operator has an integral operand, 11.8.2 has it "treated as if it were self-determined and
+  then converted to real". Against it, 11.6.1 says "the bit size of the right-hand expression of an
+  assignment depends on itself and the size of the left-hand side".
+- `if (a4 + b4)` with 8 and 8 is false, and so for `while`, `for`, `do` and `wait`. 11.6.1 makes an
+  expression context-determined when "it is part of another expression", which a condition is not.
+  Against it, 12.4 says that `if (e)` and `if (e != 0)` "express the same logic", and the literal 0
+  is 32 bits wide.
+
+Ruled by the LRM judges (Inferred).
+
+## 96. x and z bits in signed operands and against reals (11.4.4, 11.4.5, 11.8.4)
+
+- An x bit in a signed operand spoils only what the operator's own clause says it does. With
+  `logic signed [3:0] s = 4'sb1x00;`, `s & 4'sb1010` is `1000`, `|s` is 1, `s >>> 1` is `11x0`,
+  `s == 4'sb0000` is 0 and `s + 4'sb0` is `xxxx`. 7.2.1 names "arithmetic and logical operators" as
+  two families, so the "nonlogical operation" of 11.8.4 is an arithmetic one. The rule of 11.8.4
+  that an x or z sign bit fills an extension stands. Against it, 11.8.4 says "any nonlogical
+  operation", and `>>>` is called an arithmetic shift.
+- A real compared with a value that has x bits: `<`, `<=`, `>` and `>=` give x, `==` and `!=` give
+  x only if the x bits could change the answer, and arithmetic reads them as 0. So
+  `1.5 < 4'bxxxx` is x, `1.0 == 4'b000x` is x, `1.5 == 4'b000x` is 0 and `1.5 + 4'bxxxx` is 1.5.
+  11.4.4 gives x when "either operand" has an x, and 11.4.5 only when the relation is ambiguous
+  "due to unknown or high-impedance bits in the operands". Against it, 11.4.4 also calls this "a
+  comparison between real values", and a real has no x bits.
+
+Ruled by the LRM judges (Inferred).
+
+## 97. Enum values as the arms of `?:` (10.8, 6.19.3, 6.19.4)
+
+`e = c ? RED : GREEN;` needs no cast, nested `?:` included. 10.8 makes the second and third operands
+of `?:` in an assignment assignment-like contexts, so each arm is checked as if assigned to `e`. An
+arm that is a number or a value of another enum type still needs a cast, and an x condition stores
+the merged value even if it names no member. Against it, 6.19.4 has an enum variable used "as part
+of an expression" cast to its base type.
+
+Ruled by the LRM judges (Inferred).
+
+## 98. One-bit and 2-state part-selects, and unsized operands in braces (11.4.12, 11.5.1)
+
+- `v[3:3]` is a legal one-bit part-select. 11.4.12.1 uses `a[P-1:0]` and calls it "legal for all P
+  from 1 to 32". Against it, 11.5.1 says the first index "shall address a more significant bit than
+  the second expression".
+- The out-of-range bits of a 2-state part-select read 0: for `bit [7:0] v = 8'hFF;`, `v[8 +: 4]` is
+  0. 11.5.1 has an invalid bit-select return "0 for 2-state", and `v[8 +: 1]` must agree with
+  `v[8]`. Against it, 11.5.1 says a part-select wholly out of range "shall yield the value x".
+- Only an operand that is itself an unsized number is forbidden in braces: `{1}` is an error,
+  `{a + 1}` and `{'1}` are legal. 11.4.12 gives the reason as "the size of each operand in the
+  concatenation". Against it, the clause says "Unsized constant numbers shall not be allowed in
+  concatenations", and an unsized number inside a sum leaves its size "At least 32 bits".
+
+Ruled by the LRM judges (Inferred).
+
+## 99. A zero replication of strings (11.4.12.1, 6.16)
+
+`r = {0{"Hi"}};` with a string `r` is legal and stores the empty string. Table 6-9: "If the value
+of multiplier is zero, then the result shall be of string type and shall be the empty string."
+Against it, 11.4.12.1 allows a zero replication "only within a concatenation in which at least one
+of the operands of the concatenation has a positive size", which is a rule about bits.
+
+Ruled by the LRM judges (Inferred).
+
+## 100. What `inside` evaluates and compares (11.4.13)
+
+- `inside` evaluates every member, even after a match (`case ... inside` stops, note 89). 11.3.5
+  says of the operators that do not short-circuit that "all of their operand expressions are always
+  evaluated". Against it, 11.4.13 says the members "are scanned until a match is found".
+- The left operand is sized for each comparison separately, so `x inside {A, B}` equals
+  `x inside {A} || x inside {B}`; a function call in `x` runs once. With `logic [3:0] a4 = 8,
+  b4 = 8;`, `(a4 + b4) inside {8'd16, 4'd1}` and `(a4 + b4) inside {8'd1, 4'd0}` are both 1. 11.4.13
+  calls the result "the OR reduction of all the comparisons", each with `==` or `==?`, and
+  `case ... inside` sizes the same way. Against it, the left operand is one expression that takes
+  two values.
+- A range is `(e >= lo) && (e <= hi) && !(lo > hi)`, each comparison sized and signed on its own,
+  and a `$` bound drops its comparison. With `logic signed [7:0] s = -1;`, `s inside {[0:8'd255]}`
+  is 0; `5 inside {[-5:8'd10]}` is 0 because `-5 > 8'd10` unsigned, so the range is empty. 11.4.13
+  defines a range through `>=` and `<=`, which take two operands each. Against it, 11.4.13 says
+  "inclusively within the range", which suggests one ordering for all three values.
+- One false comparison makes a range false even if the other is x: `7 inside {[4'bxxxx:5]}` is 0,
+  `3 inside {[4'bxxxx:5]}` is x. A value is in a range when both comparisons hold, and `x && 0` is
+  0. Against it, 11.4.13 returns x if "some of the comparisons result in x".
+
+Ruled by the LRM judges (Inferred).
+
+## 101. Streaming: unpack order, where a stream may stand, casts and handles (11.4.14, 6.24.1)
+
+- `<<` unpack undoes `<<` pack: take the bits needed from the left of the source, cut blocks from
+  the left so that the short block is last, then reverse the block order. `{<<4{a6}} = 6'b010111;`
+  leaves `a6` 110101, and `{<<4{a6}}` reads 010111. 11.4.14 calls unpack "the reverse operation".
+  Against it, the only slicing rule, "starting with the right-most bit", applied to the source gives
+  011101.
+- A stream may be used wherever a value is assigned to an object of known type: ports, by-value
+  arguments, `return`, assignment-pattern members and typed parameters. It is an error as an arm of
+  `?:`, as a `ref` or `inout` connection and where no type is stated, as in `$display`. 11.4.14
+  makes it "an error to use a streaming_concatenation as an operand in an expression without first
+  casting it". Against it, 11.4.14 speaks of an "assignment", not of the wider assignment-like
+  context.
+- A cast of a stream aligns left like an assignment: `int'({>>{8'hA5}})` is `a5000000`. A narrower
+  fixed-size type is an error, and so is a size cast such as `32'(...)`. 6.24.1 says a cast returns
+  what a variable of the type "would hold after being assigned the expression". Against it, 11.4.14
+  calls this a "bit-stream cast", and 6.24.3 makes unequal fixed sizes an error when a type is
+  unpacked.
+- Streaming a base-class handle streams the whole object, derived members included, and unpack
+  writes them. 11.4.14.1 streams "each data member of the referenced object", and 8.12 uses that
+  term for the whole derived object. Against it, the first branch of 11.4.14.1 casts anything "of
+  any bit-stream type", which a class of such members is, sized by its declared type.
+
+Ruled by the LRM judges (Inferred).
+
+## 102. Assignments inside expressions, and `C::n` as a target (11.3.6, 8.23)
+
+- `(h = new)` inside an expression is an error, as are `(d = new[3])` and `(h = D::new)`; `(h = g)`
+  is legal. A.8.3 allows `( operator_assignment )`, whose right side is an expression, which `new`
+  is not. Against it, 11.3.6 says an expression "can include a blocking assignment". (Inferred)
+- An initializer at module level cannot assign: `int x = (y = 3);` is an error there, as in a
+  package or a class property. 11.3.6 forbids it "in an expression that is not within a procedural
+  statement". Against it, 10.5 calls a variable initializer "a special case of procedural
+  assignment". (Text)
+- In a block or subroutine the same initializer is legal, for a static variable too, and `++` and
+  `--` likewise: the declaration stands inside a statement. 13.4 runs a function body "as if they
+  were enclosed in a begin-end group". Against it, 9.3.5 counts only a "non-declaration statement"
+  as a procedural statement. (Inferred)
+- `C::n = 1`, `C::n += 1`, `C::n <= 1`, `C::n++` and `C::n` as an output argument are legal. 8.23
+  says such expressions can be "written (in assignments or subroutines calls)". Against it, the
+  `variable_lvalue` of A.8.5 lists no `class_scope`. (Inferred)
+
+Ruled by the LRM judges (Inferred; the module-level initializer is Text).

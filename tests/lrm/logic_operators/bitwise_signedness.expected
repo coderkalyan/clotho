@@ -1,0 +1,6 @@
+signed | signed: 11111000
+signed | unsigned: 00001000
+(signed ^ signed) < 0: 1
+(unsigned ^ signed) < 0: 0
+(~signed) < 0: 1
+(~unsigned) < 0: 0

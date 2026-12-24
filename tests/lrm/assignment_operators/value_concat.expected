@@ -1,0 +1,4 @@
+= y=188 hi=b lo=c
+postfix y=255 c=1 a=00
+prefix y=257 c=1 a=01
+>>>= y=64 hi=4 lo=0
