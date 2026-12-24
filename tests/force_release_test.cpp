@@ -148,22 +148,24 @@ TEST_CASE("force: a class static property, written by name and through a handle"
 }
 
 // A declaration assignment is a procedural assignment (LRM 10.5), so a force in effect
-// overrides it (10.6.2), here one its own initializer's function call made.
+// overrides it (10.6.2), here one its own initializer's function call made. `z` reads `y`
+// before any process runs, initialized after it in declaration order, as iverilog does.
 TEST_CASE("force: overrides the declaration initializer of the variable it forces") {
     CHECK(run_capture_finish(R"(
 module t;
   int y = f();
+  int z = y;
   function automatic int f();
     force y = 9;
     return 1;
   endfunction
   initial begin
-    $display("%0d", y);
+    $display("%0d %0d", y, z);
     if (y == 77) force y = 9;
     $finish;
   end
 endmodule
-)") == "9\n");
+)") == "9 9\n");
 }
 
 // randomize() assigns the random variables of an object, and a static one is shared by every
