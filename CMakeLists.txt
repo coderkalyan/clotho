@@ -782,6 +782,7 @@ add_library(clotho STATIC
   src/SourceMap.cpp
   src/lower/Assertions.cpp
   src/lower/Assign.cpp
+  src/lower/AssignTarget.cpp
   src/lower/BuiltinClasses.cpp
   src/lower/Classes.cpp
   src/lower/Containers.cpp
