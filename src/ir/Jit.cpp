@@ -45,7 +45,7 @@
 // The 128-bit arithmetic helpers the backend emits for wide (>64-bit) operands.
 // The process symbol table has them only where the C++ runtime's support library
 // is a shared one (libgcc_s). A release links it statically (CLOTHO_STATIC_RUNTIME),
-// as MinGW always does, and clotho's own native code never divides a 128-bit
+// as MinGW always does, and clotho's own native code does none of this on a 128-bit
 // integer, so the objects defining them are not pulled in at all and there is
 // nothing to export. Naming them here forces the link and gives the JIT something
 // to bind to.
@@ -54,6 +54,10 @@ __int128          __divti3(__int128, __int128);
 __int128          __modti3(__int128, __int128);
 unsigned __int128 __udivti3(unsigned __int128, unsigned __int128);
 unsigned __int128 __umodti3(unsigned __int128, unsigned __int128);
+float             __floattisf(__int128);
+double            __floattidf(__int128);
+float             __floatuntisf(unsigned __int128);
+double            __floatuntidf(unsigned __int128);
 }
 #if defined(__MINGW32__) && defined(__x86_64__)
 // libgcc's stack-probe helper, x86_64-only — AArch64 Windows has no such
@@ -368,12 +372,16 @@ int run_jit(Module&                           m,
     expose("memcpy", &std::memcpy);
     expose("memmove", &std::memmove);
     expose("memcmp", &std::memcmp);
-    // The 128-bit division helpers (declared above), which the process-symbol
+    // The 128-bit arithmetic helpers (declared above), which the process-symbol
     // generator below cannot see when they are linked statically.
     expose("__divti3", &__divti3);
     expose("__modti3", &__modti3);
     expose("__udivti3", &__udivti3);
     expose("__umodti3", &__umodti3);
+    expose("__floattisf", &__floattisf);
+    expose("__floattidf", &__floattidf);
+    expose("__floatuntisf", &__floatuntisf);
+    expose("__floatuntidf", &__floatuntidf);
 #if defined(__MINGW32__) && defined(__x86_64__)
     // ___chkstk_ms, the stack-probe helper for frames larger than a page, which
     // process bodies with wide state reach readily; it lives in the static CRT.

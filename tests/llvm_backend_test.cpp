@@ -2983,9 +2983,9 @@ TEST_CASE("wide multiply, divide, modulo, power produce correct values") {
     end endmodule)") == "1\n");
 }
 
-// The compiler-rt/libgcc libcalls (__multi3 / __udivti3 / __umodti3) must
-// resolve and execute in the JIT. $random operands are opaque to the optimizer,
-// so these multiplies/divides/mods run at runtime rather than constant-folding —
+// The compiler-rt/libgcc libcalls (__multi3 / __udivti3 / __umodti3 / __floatuntidf
+// and the like) must resolve and execute in the JIT. $random operands are opaque to
+// the optimizer, so these operations run at runtime rather than constant-folding —
 // if the builtins were unresolved the JIT lookup would fail and produce no
 // output. Each design asserts a value-independent identity, so the result is 1
 // regardless of the drawn operands.
@@ -3010,6 +3010,17 @@ TEST_CASE("wide arithmetic libcalls resolve and run in the JIT") {
         re = re & 8'h7;
         $display("%0d", (base ** (re + 8'd1)) == ((base ** re) * base));
     end endmodule)") == "1\n");
+
+    // Conversion to a real, by operand sign and result size. Powers of two are exact.
+    CHECK(run_capture(R"(module m; initial begin
+        logic [31:0] r; int n; logic [99:0] u; logic signed [99:0] s;
+        r = $random;
+        n = 70 + r[1:0];
+        u = 100'd1 << n;
+        s = -(100'sd1 << n);
+        $display("%b%b%b%b", real'(u) == 2.0 ** n, real'(s) == -(2.0 ** n),
+                 shortreal'(u) == 2.0 ** n, shortreal'(s) == -(2.0 ** n));
+    end endmodule)") == "1111\n");
 }
 
 // x86-64 Windows divides i128 through __udivti3, called by its own lowering
