@@ -1127,3 +1127,98 @@ TEST_CASE("a constant select of a wide vector addresses no word it does not cove
     }
     CHECK(body.find("load i64") != std::string::npos);
 }
+
+TEST_CASE("the wide update kernel writes the selected bits and tells whether one changed") {
+    uint64_t   seed = 88172645463325252ull;
+    const auto rnd  = [&seed] {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        return seed;
+    };
+    for (const uint32_t width : { 1u, 63u, 64u, 65u, 200u, 4097u }) {
+        for (const uint32_t planes : { 1u, 2u }) {
+            const size_t bits  = static_cast<size_t>(width) * planes;
+            const size_t bytes = (bits + 7) / 8;
+            // 0: no mask. 1: random. 2: one bit. 3: none.
+            for (const int kind : { 0, 1, 2, 3 }) {
+                for (const bool equal : { false, true }) {
+                    // The bits above each integer are random too, and one byte before makes both
+                    // inputs unaligned.
+                    std::vector<uint64_t> live(bits / 64 + 2);
+                    std::vector<uint8_t>  staged(bytes + 1), mask((width + 7) / 8 + 1);
+                    for (uint64_t& w : live) {
+                        w = rnd();
+                    }
+                    for (uint8_t& b : staged) {
+                        b = static_cast<uint8_t>(rnd());
+                    }
+                    for (uint8_t& b : mask) {
+                        b = kind == 1 ? static_cast<uint8_t>(rnd()) : uint8_t{ 0 };
+                    }
+                    if (kind == 2) {
+                        mask[1 + (width - 1) / 8] = static_cast<uint8_t>(1u << ((width - 1) % 8));
+                    }
+                    const auto live_bit = [](const std::vector<uint64_t>& v, size_t k) { return (v[k / 64] >> (k % 64)) & 1; };
+                    const auto byte_bit = [](const std::vector<uint8_t>& v, size_t k) {
+                        return uint64_t{ v[1 + k / 8] } >> (k % 8) & 1;
+                    };
+                    if (equal) {
+                        for (size_t k = 0; k < bits; ++k) {
+                            const auto bit = static_cast<uint8_t>(1u << (k % 8));
+                            staged[1 + k / 8] = static_cast<uint8_t>(live_bit(live, k) != 0 ? staged[1 + k / 8] | bit
+                                                                                            : staged[1 + k / 8] & ~bit);
+                        }
+                    }
+                    std::vector<uint64_t> want    = live;
+                    bool                  changed = false;
+                    for (size_t k = 0; k < bits; ++k) {
+                        if ((kind == 0 || byte_bit(mask, k % width) != 0) && live_bit(want, k) != byte_bit(staged, k)) {
+                            want[k / 64] ^= uint64_t{ 1 } << (k % 64);
+                            changed = true;
+                        }
+                    }
+                    CAPTURE(width);
+                    CAPTURE(planes);
+                    CAPTURE(kind);
+                    CHECK(rt_wide_update(live.data(), staged.data() + 1, kind == 0 ? nullptr : mask.data() + 1, width, planes) ==
+                          (changed ? 1u : 0u));
+                    CHECK(live == want);
+                }
+            }
+        }
+    }
+}
+
+// LRM 9.4.2, 10.4.2, 11.5.1. The plain vector `v` takes the same writes; `n` counts the reader's runs.
+TEST_CASE("a nonblocking write to a very wide element or member does what one to a vector does") {
+    for (const std::string type : { "logic", "bit" }) {
+        for (const std::string t : { "m[i]", "r[i].w" }) {
+            for (const std::string control : { "", "#1" }) {
+                const std::string out = run_capture("module top; typedef " + type + R"( [5000:0] w_t;
+                      typedef struct { logic [2:0] a; w_t w; } s_t;
+                      w_t v, y, m [2]; s_t r [2]; int i = 1, k = 4990, n, n0, bad;
+                      always @* begin y = )" + t + R"(; n++; end
+                      task check(int runs);
+                        #2 if ()" + t + R"( !== v || n - n0 != runs) begin bad++; $display("runs %0d, want %0d", n - n0, runs); end
+                        n0 = n;
+                      endtask
+                      initial begin
+                        v = '0; )" + t + R"( = '0;
+                        #1 n0 = n;
+                        v <= '1;              )" + t + " <= " + control + R"( '1;              check(1);
+                        v <= '1;              )" + t + " <= " + control + R"( '1;              check(0);
+                        v[5000] <= 0;         )" + t + "[5000] <= " + control + R"( 0;         check(1);
+                        v[5000] <= 0;         )" + t + "[5000] <= " + control + R"( 0;         check(0);
+                        v[4095:4000] <= 'h5a; )" + t + "[4095:4000] <= " + control + R"( 'h5a; check(1);
+                        v[4096] <= 'z;        )" + t + "[4096] <= " + control + R"( 'z;        check(1);
+                        v[4096] <= 'z;        )" + t + "[4096] <= " + control + R"( 'z;        check(0);
+                        v[70:60] <= 'x;       )" + t + "[70:60] <= " + control + R"( 'x;       check(1);
+                        $display("bad %0d", bad);
+                      end
+                    endmodule)");
+                CHECK_MESSAGE(out == "bad 0\n", type << " " << t << " <= " << control << " gave " << out);
+            }
+        }
+    }
+}

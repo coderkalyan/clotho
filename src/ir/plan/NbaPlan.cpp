@@ -145,4 +145,8 @@ bool NbaPlan::masks_records(Signal sig) const {
     return std::ranges::any_of(of(sig), [](const NbaLeaf& l) { return l.route == NbaRoute::Record && l.partial; });
 }
 
+bool NbaPlan::masks_timed_records(Signal sig) const {
+    return std::ranges::any_of(of(sig), [](const NbaLeaf& l) { return l.partial || l.timed_partial; });
+}
+
 } // namespace clotho::ir

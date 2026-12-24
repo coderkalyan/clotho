@@ -1087,9 +1087,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         // instance under one top can be handed to a class the next top constructs.
         for (const VifInstance& inst : vif_defs.insts) {
             const auto type = std::ranges::find_if(
-              vif_defs.wanted, [&](const slang::ast::InstanceBodySymbol* w) {
-                  return inst.body->hasSameType(*w);
-              });
+              vif_defs.wanted, [&](const slang::ast::InstanceBodySymbol* w) { return inst.body->hasSameType(*w); });
             if (type != vif_defs.wanted.end()) {
                 module->vif_scopes.push_back(
                   { .scope = inst.scope, .type = static_cast<uint32_t>(type - vif_defs.wanted.begin()) });

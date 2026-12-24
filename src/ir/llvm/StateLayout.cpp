@@ -207,7 +207,8 @@ void DesignEmitter::build_slots() {
 
         SignalSlot& slot = slots_[i];
         slot.vif_rec     = facts_.vif_nba[i];
-        slot.rec_masked  = nba_.masks_records(Signal{ i });
+        slot.rec_masked   = nba_.masks_records(Signal{ i });
+        slot.intra_masked = nba_.masks_timed_records(Signal{ i });
         slot.ir_type     = sigs[i].type;
         slot.storage_ty  = agg_storage_ty(sigs[i].type);
         slot.width       = lay.width == 0 ? 1 : lay.width;
@@ -871,7 +872,7 @@ void DesignEmitter::assign_id_fields() {
     Ids blank;
     blank.fill(no_id);
     ankerl::unordered_dense::map<uint32_t, std::vector<Ids>> rep_ids; // by VifScope::type
-    const auto each_id = [&](const auto& visit) {
+    const auto                                               each_id = [&](const auto& visit) {
         for (const VifScope& v : mod_.vif_scopes) {
             const uint32_t a = tree_.of_scope(v.scope);
             if (a == InstanceTree::none) {

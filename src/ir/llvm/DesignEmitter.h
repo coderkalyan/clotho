@@ -154,7 +154,7 @@ private:
     void build_state_types();
     void build_shadow_types();
 
-    void classify_intra_target(const Ir& ir, Index lv_idx, const NbaTarget& t);
+    void classify_intra_target(const NbaTarget& t);
 
     void classify_ordered_plain(const Ir& ir);
 

@@ -2033,6 +2033,21 @@ TEST_CASE("a handle's nonblocking write reaches an instance whose signals have t
     }
 }
 
+// LRM 9.4.5, 10.4.2, 25.9.
+TEST_CASE("a write to some bits through a handle goes with a timed write to another instance") {
+    CHECK(run_capture(R"(
+        interface bus; struct { logic [7:0] d; int id; } s; logic [7:0] m [2]; logic [7:0] x; endinterface
+        module top;
+          bus a(); bus b(); virtual bus v = a;
+          initial begin
+            v.s.d[3:0] <= 5; v.m[1][3:0] <= 5; v.x[3:0] <= 5;
+            b.s.d <= #1 7; b.s.id <= #1 8; b.m[1] <= #1 9; b.x <= #1 10;
+            #2 $display("%h %h %h, %h %0d %h %h", a.s.d, a.m[1], a.x, b.s.d, b.s.id, b.m[1], b.x);
+          end
+        endmodule
+    )") == "x5 x5 x5, 07 8 09 0a\n");
+}
+
 // LRM 9.4.2, 25.9.
 TEST_CASE("a write to one specialization of an interface wakes only the readers of its instance") {
     CHECK(run_capture(R"(

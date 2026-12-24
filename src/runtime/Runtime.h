@@ -349,6 +349,12 @@ void rt_wide_ins(void*           mm,
                  const uint64_t* must,
                  const uint64_t* may,
                  const uint64_t* z_bits);
+// Performs one nonblocking update of a very wide value: writes the bits of `staged` that `mask`
+// selects, or all if it is null, to `live`, and returns 1 if one of them changed, else 0. The value
+// has `planes` planes of `width` bits, one after another, and `mask` applies to each. Generated
+// code that merges and compares it as one integer compiles in more than linear time. `staged` and
+// `mask` need no alignment. Bits above the value have no meaning in either and are kept in `live`.
+uint32_t rt_wide_update(void* live, const void* staged, const void* mask, uint32_t width, uint32_t planes);
 
 // -- Multiply, divide and modulo of very wide integers --
 

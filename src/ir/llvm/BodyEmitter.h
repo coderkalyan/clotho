@@ -529,6 +529,11 @@ private:
 
     llvm::Value* differs(const LeafChange& c);
 
+    llvm::Value* update_changes(const LeafShape&  shape,
+                                const LeafPlanes& live,
+                                const LeafPlanes& staged,
+                                llvm::Value*      mask_at);
+
     LeafChange commit_leaf(const SignalSlot& s, const BlockLeaf& written);
 
     void commit_struct(const BlockSig& bs);

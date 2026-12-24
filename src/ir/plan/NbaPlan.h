@@ -54,6 +54,8 @@ public:
     }
     // Whether a record of the signal carries a mask of the bits to write.
     bool masks_records(Signal sig) const;
+    // The same of a record with intra-assignment timing. A plain assignment can add one as well.
+    bool masks_timed_records(Signal sig) const;
 
 private:
     void scan(const Module& m, const DesignFacts& facts, const Ir& body);

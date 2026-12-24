@@ -25,14 +25,13 @@ Emitter::NbaTarget Emitter::nba_target(const Ir& ir, Index lv) const {
     return { ir.payload(r.root).signal, r.whole };
 }
 
-void DesignEmitter::classify_intra_target(const Ir& ir, Index lv_idx, const NbaTarget& t) {
+void DesignEmitter::classify_intra_target(const NbaTarget& t) {
     SignalSlot& s  = slots_[static_cast<uint32_t>(t.sig)];
     const Ref   ty = mod_.signals()[static_cast<uint32_t>(t.sig)].type;
     // A member some handle writes: the destination is whichever instance the
     // handle named, so the record carries the pointer and the context rather
     // than re-deriving a static address (LRM 10.4.2).
-    s.intra_ptr    = s.intra_ptr || (s.vif_rec && !types::is_aggregate(mod_.pool, ty));
-    s.intra_masked = s.intra_masked || select_shape(ir, lv_idx).partial;
+    s.intra_ptr = s.intra_ptr || (s.vif_rec && !types::is_aggregate(mod_.pool, ty));
     if (std::find(intra_nba_sigs_.begin(), intra_nba_sigs_.end(), t.sig) == intra_nba_sigs_.end()) {
         intra_nba_sigs_.push_back(t.sig);
     }
@@ -50,7 +49,7 @@ void DesignEmitter::classify_ordered_plain(const Ir& ir) {
         const Index     lv_idx = plain_nba_lvalue(ir, idx);
         const NbaTarget t      = nba_target(ir, lv_idx);
         if (is_intra_target(t.sig) && !is_string_type(place_type(mod_, nullptr, ir, lv_idx))) {
-            classify_intra_target(ir, lv_idx, t);
+            classify_intra_target(t);
         }
     }
 }
@@ -67,7 +66,7 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
         if (ir.tag(idx) == Inst::Tag::StoreNbDelay ||
             ir.tag(idx) == Inst::Tag::StoreInertialDelay) {
             const NbaTarget t = nba_target(ir, ir.payload(idx).op_extra.op);
-            classify_intra_target(ir, ir.payload(idx).op_extra.op, t);
+            classify_intra_target(t);
             if (ir.tag(idx) == Inst::Tag::StoreInertialDelay &&
                 std::find(inertial_sigs_.begin(), inertial_sigs_.end(), t.sig) ==
                   inertial_sigs_.end()) {
@@ -78,7 +77,7 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
         // Target is an intra target (deferred record + NBA-region commit).
         if (ir.tag(idx) == Inst::Tag::StoreNbEvent) {
             const NbaTarget t = nba_target(ir, ir.payload(idx).op_extra.op);
-            classify_intra_target(ir, ir.payload(idx).op_extra.op, t);
+            classify_intra_target(t);
             // Every listed trigger needs its own dense id even when no other process is sensitive to it.
             const auto trigs = ir.intra_trigs(ir.payload(idx).op_extra.extra);
             for (const IntraTrigger& tr : trigs) {
@@ -173,17 +172,15 @@ void DesignEmitter::nba_classify() {
     }
     // Record fields are at def-local ordinals, so every instance must have the same ones.
     for (const std::vector<Signal>& set : facts_.unit_twins) {
-        bool     im = false, ip = false;
+        bool     ip = false;
         uint32_t it = 0;
         for (const Signal sig : set) {
             const SignalSlot& s = slots_[static_cast<uint32_t>(sig)];
-            im = im || s.intra_masked;
             ip = ip || s.intra_ptr;
             it = std::max(it, s.intra_trigs);
         }
         for (const Signal sig : set) {
             SignalSlot& s  = slots_[static_cast<uint32_t>(sig)];
-            s.intra_masked = im;
             s.intra_ptr    = ip;
             s.intra_trigs  = it;
         }
@@ -374,6 +371,29 @@ BodyEmitter::LeafChange BodyEmitter::update_leaf(const LeafShape&  shape,
 llvm::Value* BodyEmitter::differs(const LeafChange& c) {
     llvm::Value* mm = b_.CreateICmpNE(c.old_mm, c.new_mm);
     return c.old_z == nullptr ? mm : b_.CreateOr(mm, b_.CreateICmpNE(c.old_z, c.new_z));
+}
+
+// update_leaf for one that needs only whether the value changed. `mask_at` is where a record holds
+// the mask, or null.
+llvm::Value* BodyEmitter::update_changes(const LeafShape&  shape,
+                                         const LeafPlanes& live,
+                                         const LeafPlanes& staged,
+                                         llvm::Value*      mask_at) {
+    static constexpr uint32_t max_inline_bits = 4096;
+    if (shape.width <= max_inline_bits) {
+        return differs(update_leaf(shape, live, staged,
+                                   mask_at == nullptr ? nullptr
+                                                      : b_.CreateAlignedLoad(int_ty(shape.width), mask_at, llvm::Align{ 1 })));
+    }
+    llvm::Value* const mask  = mask_at == nullptr ? llvm::ConstantPointerNull::get(raw_ptr_ty()) : mask_at;
+    const auto         plane = [&](llvm::Value* to, llvm::Value* from, uint32_t planes) {
+        return b_.CreateCall(RUNTIME_FN(rt_wide_update), { to, from, mask, b_.getInt32(shape.width), b_.getInt32(planes) });
+    };
+    llvm::Value* changed = plane(live.mm, staged.mm, shape.four_state ? 2 : 1);
+    if (shape.has_z) {
+        changed = b_.CreateOr(changed, plane(live.z, staged.z, 1));
+    }
+    return b_.CreateICmpNE(changed, b_.getInt32(0));
 }
 
 BodyEmitter::LeafPlanes BodyEmitter::planes_at(const LeafShape& shape, llvm::Value* slot, bool packed) {
@@ -1209,8 +1229,8 @@ llvm::Value* BodyEmitter::commit_staged_leaf(std::span<const RecordShape> shapes
                                              llvm::Value*                 value,
                                              llvm::Value*                 mask) {
     const auto commit = [&](const RecordShape& shape) {
-        llvm::Value* bits = shape.masked ? b_.CreateAlignedLoad(int_ty(shape.width), mask, llvm::Align{ 1 }) : nullptr;
-        return differs(update_leaf(shape, planes_at(shape, dest), planes_at(shape, value, /*packed=*/true), bits));
+        return update_changes(
+          shape, planes_at(shape, dest), planes_at(shape, value, /*packed=*/true), shape.masked ? mask : nullptr);
     };
     assert(!shapes.empty() && "a queue exists only for leaves the plan sends to it");
     if (shapes.size() == 1) {
@@ -1661,16 +1681,20 @@ void BodyEmitter::emit_intra_commit(Signal sig) {
     const LeafPlanes staged{ .mm     = b_.CreateStructGEP(rt, recp, kIntraValue),
                              .z      = s.has_z ? b_.CreateStructGEP(rt, recp, kIntraZ) : nullptr,
                              .packed = true };
-    llvm::Value*     mask =
-      s.intra_masked ? b_.CreateAlignedLoad(zty, b_.CreateStructGEP(rt, recp, intra_rec_mask(s)), a1) : nullptr;
-    const LeafChange c       = update_leaf(s.shape(), dest, staged, mask);
-    llvm::Value*     changed = s.is_array ? b_.CreateOr(any, differs(c)) : any;
-    // Per-record wake for a vif member (records may land in different instances).
-    if (s.intra_ptr) {
-        llvm::Value* rec_ctx = b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, intra_rec_ctx(s)), a1);
-        CtxOverride  ov(*this, rec_ctx, s.anchor);
-        service_wait_queue(sig, c.old_mm, c.new_mm, c.old_z, c.new_z, RT_TRACE_CHG_COMMIT);
-        vcd_touch_signal(sig);
+    llvm::Value* mask_at = s.intra_masked ? b_.CreateStructGEP(rt, recp, intra_rec_mask(s)) : nullptr;
+    llvm::Value* changed = any;
+    if (s.is_array) {
+        changed = b_.CreateOr(any, update_changes(s.shape(), dest, staged, mask_at));
+    } else {
+        const LeafChange c =
+          update_leaf(s.shape(), dest, staged, mask_at == nullptr ? nullptr : b_.CreateAlignedLoad(zty, mask_at, a1));
+        // Per-record wake for a vif member (records may land in different instances).
+        if (s.intra_ptr) {
+            llvm::Value* rec_ctx = b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, intra_rec_ctx(s)), a1);
+            CtxOverride  ov(*this, rec_ctx, s.anchor);
+            service_wait_queue(sig, c.old_mm, c.new_mm, c.old_z, c.new_z, RT_TRACE_CHG_COMMIT);
+            vcd_touch_signal(sig);
+        }
     }
     any->addIncoming(changed, b_.GetInsertBlock());
     i->addIncoming(b_.CreateAdd(i, b_.getInt32(1)), b_.GetInsertBlock());
@@ -1809,19 +1833,19 @@ void BodyEmitter::emit_array_commit(Signal sig, llvm::Value* state) {
     const LeafPlanes staged{ .mm     = b_.CreateStructGEP(rt, recp, 1),
                              .z      = s.has_z ? b_.CreateStructGEP(rt, recp, arr_rec_z_val(s)) : nullptr,
                              .packed = true };
-    llvm::Value*     mask =
-      s.rec_masked ? b_.CreateAlignedLoad(zty, b_.CreateStructGEP(rt, recp, arr_rec_mask(s)), a1) : nullptr;
-    const LeafChange c       = update_leaf(s.shape(), dest, staged, mask);
-    llvm::Value*     changed = any;
+    llvm::Value* mask_at = s.rec_masked ? b_.CreateStructGEP(rt, recp, arr_rec_mask(s)) : nullptr;
+    llvm::Value* changed = any;
     if (s.vif_rec) {
         // Wakes per record, as records may land in different instances.
+        const LeafChange c =
+          update_leaf(s.shape(), dest, staged, mask_at == nullptr ? nullptr : b_.CreateAlignedLoad(zty, mask_at, a1));
         llvm::Value* rec_ctx = b_.CreateLoad(ptr, b_.CreateStructGEP(rt, recp, arr_rec_ctx(s)));
         CtxOverride  ov(*this, rec_ctx, s.anchor);
         service_wait_queue(sig, c.old_mm, c.new_mm, c.old_z, c.new_z, RT_TRACE_CHG_COMMIT);
         vcd_touch_signal(sig);
     } else {
         assert(next == nullptr && "only a record a handle can make tests the force state");
-        changed = b_.CreateOr(any, differs(c));
+        changed = b_.CreateOr(any, update_changes(s.shape(), dest, staged, mask_at));
     }
     if (next != nullptr) {
         b_.CreateBr(next);
