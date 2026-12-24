@@ -1,0 +1,8 @@
+104 bits / = 800000000
+104 bits % = 7
+100 bits signed / = ffffffffff000000000000000
+100 bits signed % = ffffffffffffffffffffffffb
+200 bits / = 3
+200 bits % = 200000000000000000000000000000000000000000000000
+256 bits / = ffffffffffffffff
+256 bits % = 7fffffffffffffffffffffffffffffff0000000000000001

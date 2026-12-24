@@ -24,6 +24,7 @@
 
 #if !defined(CLOTHO_BITCODE_IMAGE)
 #include "RuntimeInternal.h"
+#include "Sequence.h"
 
 using namespace rt_internal;
 #endif
@@ -216,19 +217,14 @@ extern "C" uint8_t* rt_key_encode_nested(const rt_key_field* f,
         case rt_key_field_group:
             element(place);
             break;
-        case rt_key_field_dynarr: {
-            const auto* h = static_cast<const rt_dynarr*>(place);
-            count(h->len);
-            for (uint64_t i = 0; i < h->len; ++i) {
-                element(static_cast<const uint8_t*>(h->data) + i * f->ops->stride);
-            }
-            break;
-        }
+        case rt_key_field_dynarr:
         case rt_key_field_queue: {
-            const auto* h = static_cast<const rt_queue*>(place);
-            count(h->len);
-            for (uint64_t i = 0; i < h->len; ++i) {
-                element(static_cast<const uint8_t*>(h->base) + rt_queue_slot(h, i) * f->ops->stride);
+            const Sequence s = f->kind == rt_key_field_queue
+                                 ? sequence_of(static_cast<const rt_queue*>(place), f->ops->stride)
+                                 : sequence_of(static_cast<const rt_dynarr*>(place), f->ops->stride);
+            count(s.len);
+            for (uint64_t i = 0; i < s.len; ++i) {
+                element(s.at(i));
             }
             break;
         }
