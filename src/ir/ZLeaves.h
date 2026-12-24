@@ -72,6 +72,9 @@ public:
     // What the lvalue `lv` of `body` names. `fn` is the function `body` belongs to, if any.
     Range place(const Ir& body, std::optional<FunctionId> fn, Index lv) const;
 
+    // How many leaves a variable of type `type` has.
+    uint32_t count(Ref type) const;
+
 private:
     // The first leaf of a property by the declaration of its class, its name and, for each of its
     // leaves, four_state.
@@ -80,7 +83,6 @@ private:
     Range variable(uint32_t first, Ref type) const {
         return { Range::Kind::Variable, first, count(type) };
     }
-    uint32_t count(Ref type) const;
     // Where the leaves of each member of the unpacked struct `type` start, counted from the
     // struct's first leaf, and last the number of its leaves. Valid until the next call.
     const std::vector<uint32_t>& member_leaves(Ref type) const;

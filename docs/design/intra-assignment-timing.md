@@ -55,8 +55,8 @@ oracle for every shape it can express.
   11.5.1).
 - **Commit by shape:** scalar or select: hoisted `storage_ptr`, mask merge, edge-aware
   wake comparing the value before/after the loop. Array element: pointer loaded per
-  record, Any-edge `service_any_waiters` plus a whole-range VCD touch (arrays are
-  never `nba` targets). Aggregate leaf (`emit_intra_agg_commit`):
+  record, Any-edge `service_signal_container_mutation` plus a whole-range VCD touch.
+  Aggregate leaf (`emit_intra_agg_commit`):
   byte-image `memcpy` or masked read-modify-write, level-only wake. Virtual-interface
   member (`SignalSlot.intra_ptr`): the record carries the resolved pointer **and** the
   instance context (10.4.2: evaluated with the RHS), and the commit wakes per record

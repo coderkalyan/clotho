@@ -11,13 +11,21 @@ class DesignEmitter : private EmitShared, private Emitter {
 public:
     // `facts` are what analyze() found of `mod`, whose types say which storage has a z word
     // (mark_never_z).
-    DesignEmitter(const Module& mod, DesignFacts facts, llvm::LLVMContext& ctx, llvm::Module& llmod,
-                  const SimulationConfig& config, const LocResolver& resolve)
-      : EmitShared{ .mod = mod, .ctx = ctx, .root_env = { .llmod = llmod, .is_root = true }, .config = config,
-                    .resolve = resolve }
+    DesignEmitter(const Module&           mod,
+                  DesignFacts             facts,
+                  llvm::LLVMContext&      ctx,
+                  llvm::Module&           llmod,
+                  const SimulationConfig& config,
+                  const LocResolver&      resolve)
+      : EmitShared{ .mod      = mod,
+                    .ctx      = ctx,
+                    .root_env = { .llmod = llmod, .is_root = true },
+                    .config   = config,
+                    .resolve  = resolve }
       , Emitter(static_cast<EmitShared&>(*this))
       , facts_(std::move(facts))
-      , tree_(mod) {}
+      , tree_(mod)
+      , nba_(mod, facts_) {}
 
     void run();
 
@@ -127,7 +135,11 @@ private:
                                std::vector<GcContainer>& out);
     void fill_agg_leaf(LValueInfo& lv);
 
-    void collect_static_leaves(Ref type, std::vector<uint32_t>& path, std::vector<AggLeaf>& out);
+    void collect_shadow(Ref                      type,
+                        std::span<const NbaLeaf> plan,
+                        uint32_t&                next,
+                        std::vector<uint32_t>&   path,
+                        std::vector<ShadowLeaf>& out);
 
     Guarded agg_member(Guarded lv, uint32_t field_index);
 
@@ -156,9 +168,12 @@ private:
 
     const PortLayout* port_of(const SignalSlot& s) const;
 
-    uint32_t wake_mask(uint32_t si, const PortLayout& pl) const;
+    llvm::StructType* port_ty(const PortLayout& port) const;
 
-    void build_ports();
+    // The wake bits of a signal itself (PortLayout::mask_sta...).
+    uint32_t wake_mask(uint32_t si) const;
+
+    std::vector<PortFacts> port_facts() const;
 
     llvm::GlobalVariable* anchor_shadow_base(Anchor& a);
 
@@ -255,7 +270,7 @@ private:
 
     void build_wait_queues();
 
-    void build_instance_ctx_layout();
+    void build_records();
 
     void compute_subscription_order();
 
@@ -515,14 +530,11 @@ private:
     std::vector<std::unique_ptr<ModuleEnv>>                       unit_envs_;
     std::vector<std::unique_ptr<llvm::Module>>                    unit_modules_;
     std::map<std::pair<uint32_t, llvm::StructType*>, ModuleEnv*> unit_env_of_;
-    std::vector<std::array<bool, kIdFamilies>>     id_has_;
     std::vector<std::array<uint32_t, kIdFamilies>> id_val_;
-    static constexpr uint32_t no_port = ~0u;
-    std::vector<PortLayout>   port_layouts_;
-    std::vector<uint32_t>     port_idx_;
-    std::vector<uint32_t>     port_field_;
-    // Each state type's port field types, in the order of its record's port fields.
-    ankerl::unordered_dense::map<llvm::StructType*, std::vector<llvm::Type*>> ty_ports_;
+    // Known once the wait queues are.
+    std::optional<PortPlan>        ports_;
+    std::optional<RecordPlan>      records_;
+    std::vector<llvm::StructType*> port_tys_; // by PortLayout::index
     // The body being lowered, else null. The functions emitted for it (its commit functions,
     // a helper made on first use) count as it.
     LoweredBody* recording_ = nullptr;
@@ -590,6 +602,7 @@ private:
     // Whole-design analysis results, computed once at the top of run() and read by every stage.
     DesignFacts        facts_;
     const InstanceTree tree_;
+    const NbaPlan      nba_;
     // Known once the schedule groups are.
     std::optional<StateLayout> layout_;
     // The per-instruction claims of each body the x/z audit checks, keyed by the
@@ -631,8 +644,6 @@ private:
     bool design_ref_wake_ = false;
     // Per function: a body the runtime ramps on its own, which publishes no generation.
     std::vector<uint8_t> gen_root_;
-    // Whether any process of the design holds a deferred assertion (sizes the records).
-    bool any_defer_ = false;
     // Prefixed with "i:" (instance) or "g:" (package/$unit) to avoid name collisions.
     std::vector<std::string>                            dpi_scope_names_;
     ankerl::unordered_dense::map<std::string, uint32_t> dpi_scope_index_;
@@ -661,7 +672,6 @@ private:
     bool design_uses_event_triggers_ = false;
     bool design_uses_intra_event_objs_ = false;
 
-    uint32_t                n_nba_  = 0; // distinct NBA-target signals
     std::vector<Signal>     array_nba_sigs_;
     std::vector<Signal>     agg_nba_sigs_;
     std::vector<Signal>     handle_nba_sigs_;

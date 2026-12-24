@@ -2,7 +2,6 @@
 
 #pragma once
 
-#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <string>
@@ -151,11 +150,6 @@ struct LValueInfo {
             return;
         }
         path.push_back({ kind, pos });
-    }
-
-    // Only member selects: a static leaf commits via the block-commit shadow.
-    bool only_fields() const {
-        return std::ranges::all_of(path, [](const PathStep& s) { return s.kind == PathStep::Kind::Field; });
     }
 };
 
