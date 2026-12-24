@@ -11,16 +11,18 @@ index 5d74db23d..ef0abacef 100644
  error DynamicDimensionIndex "cannot refer to a dynamically sized dimension with index {} greater than 1"
  error QueryOnAssociativeNonIntegral "'{}' cannot be called with an associative array with non-integral index type"
 diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs.cpp
-index f53935ffc..62ce36b2a 100644
+index f53935ffc..e904f138f 100644
 --- a/source/ast/builtins/QueryFuncs.cpp
 +++ b/source/ast/builtins/QueryFuncs.cpp
-@@ -48,6 +48,34 @@ static bool streamsClassHandle(const Type& type) {
+@@ -48,6 +48,36 @@ static bool streamsClassHandle(const Type& type) {
      return false;
  }
  
 +// Whether a value of this type has a size that changes as it is assigned: a string, a
 +// dynamic array, a queue or an associative array, or an unpacked struct, union or array
-+// holding one. A class handle is not looked through.
++// holding one. This is not the negation of Type::isFixedSize, which calls a class handle
++// fixed or not by the bit-stream width of its class and every other non-bitstream type
++// not fixed: neither is dynamically sized here.
 +static bool isDynamicallySized(const Type& type) {
 +    auto& ct = type.getCanonicalType();
 +    if (ct.isString())
@@ -49,7 +51,7 @@ index f53935ffc..62ce36b2a 100644
  class BitsFunction : public SystemSubroutine {
  public:
      BitsFunction() : SystemSubroutine(KnownSystemName::Bits, SubroutineKind::Function) {}
-@@ -76,6 +104,14 @@ public:
+@@ -76,6 +106,14 @@ public:
              return comp.getErrorType();
          }
  
