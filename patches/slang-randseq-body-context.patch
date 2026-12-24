@@ -1,0 +1,72 @@
+diff --git a/include/slang/ast/symbols/MemberSymbols.h b/include/slang/ast/symbols/MemberSymbols.h
+--- a/include/slang/ast/symbols/MemberSymbols.h
++++ b/include/slang/ast/symbols/MemberSymbols.h
+@@ -520,7 +520,8 @@
+ 
+     RandSeqProductionSymbol(Compilation& compilation, std::string_view name, SourceLocation loc);
+ 
+-    std::span<const Rule> getRules() const;
++    /// @a bodyContext is that of the randsequence statement, on the first call.
++    std::span<const Rule> getRules(const ASTContext* bodyContext = nullptr) const;
+     const Type& getReturnType() const { return declaredReturnType.getType(); }
+ 
+     void serializeTo(ASTSerializer& serializer) const;
+diff --git a/source/ast/ElabVisitors.h b/source/ast/ElabVisitors.h
+--- a/source/ast/ElabVisitors.h
++++ b/source/ast/ElabVisitors.h
+@@ -397,13 +397,9 @@
+         result.visit(*this);
+     }
+ 
+-    void handle(const RandSeqProductionSymbol& symbol) {
+-        if (!handleDefault(symbol))
+-            return;
++    // Its rules are bound by the randsequence statement, which knows what its body may hold.
++    void handle(const RandSeqProductionSymbol& symbol) { handleDefault(symbol); }
+ 
+-        symbol.getRules();
+-    }
+-
+     void handle(const TimingPathSymbol& symbol) {
+         if (!handleDefault(symbol))
+             return;
+diff --git a/source/ast/statements/MiscStatements.cpp b/source/ast/statements/MiscStatements.cpp
+--- a/source/ast/statements/MiscStatements.cpp
++++ b/source/ast/statements/MiscStatements.cpp
+@@ -728,8 +728,10 @@
+                                              const RandSequenceStatementSyntax& syntax,
+                                              const ASTContext& context) {
+     SmallVector<const RandSeqProductionSymbol*> productions;
+-    for (auto& prod : context.scope->membersOfType<RandSeqProductionSymbol>())
++    for (auto& prod : context.scope->membersOfType<RandSeqProductionSymbol>()) {
++        prod.getRules(&context);
+         productions.push_back(&prod);
++    }
+ 
+     SourceRange firstProdRange;
+     const RandSeqProductionSymbol* firstProd = nullptr;
+diff --git a/source/ast/symbols/MemberSymbols.cpp b/source/ast/symbols/MemberSymbols.cpp
+--- a/source/ast/symbols/MemberSymbols.cpp
++++ b/source/ast/symbols/MemberSymbols.cpp
+@@ -1948,12 +1948,20 @@
+     return *result;
+ }
+ 
+-std::span<const RandSeqProductionSymbol::Rule> RandSeqProductionSymbol::getRules() const {
++std::span<const RandSeqProductionSymbol::Rule> RandSeqProductionSymbol::getRules(
++    const ASTContext* bodyContext) const {
+     if (!rules) {
+         auto syntax = getSyntax();
+         SLANG_ASSERT(syntax);
+ 
+         ASTContext context(*this, LookupLocation::max);
++        if (bodyContext) {
++            // The code of a production is part of the body that holds the randsequence, and
++            // may do no more than it (IEEE 1800-2023 13.4, 9.2.2.2.2, 9.2.3).
++            context.flags |= bodyContext->flags & (ASTFlags::Function | ASTFlags::Final);
++            if (auto proc = bodyContext->getProceduralBlock())
++                context.setProceduralBlock(*proc);
++        }
+ 
+         auto blocks = membersOfType<StatementBlockSymbol>();
+         auto blockIt = blocks.begin();
