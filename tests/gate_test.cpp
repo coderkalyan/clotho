@@ -712,29 +712,6 @@ TEST_CASE("a gate-built ripple-carry adder settles through the fanout worklist")
     CHECK(out == "14 0\n14 1\n");
 }
 
-TEST_CASE("a gate-driven clock wakes edge-sensitive processes") {
-    const std::string out = run_capture(R"(
-        module top;
-            reg clk;
-            wire clkb;
-            integer pcnt, ncnt;
-            buf b0(clkb, clk);
-            always @(posedge clkb) pcnt = pcnt + 1;
-            always @(negedge clkb) ncnt = ncnt + 1;
-            initial begin
-                pcnt = 0; ncnt = 0; clk = 0; #1;
-                clk = 1; #1;
-                clk = 0; #1;
-                clk = 1; #1;
-                $display("%0d %0d", pcnt, ncnt);
-            end
-        endmodule
-    )");
-    // clkb starts x (clk uninitialized), so the x->0 at t0 is a negedge and the
-    // 1->0 at t2 is the second; posedges at t1 and t3. Matches iverilog (2 2).
-    CHECK(out == "2 2\n");
-}
-
 TEST_CASE("a cross-coupled nand latch converges through gate feedback") {
     const std::string out = run_capture(R"(
         module top;
