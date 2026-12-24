@@ -3,6 +3,7 @@
 // The definitions of BasicBuilder's members (Builder.h), included only where they are
 // instantiated: once per IR.
 
+#include <algorithm>
 #include <cassert>
 
 #include "ir/Builder.h"
@@ -63,6 +64,36 @@ ExtraSlice BasicBuilder<I>::close_region() {
     scratch_.resize(start);
 
     return slice;
+}
+
+template<class I>
+void BasicBuilder<I>::rollback(Mark m) {
+    // Regions nest within one member's emission, so an abandoned run can only
+    // have left regions OPEN, never closed one that was open at the mark. If that
+    // is violated the mark is not a prefix of the current state and truncating
+    // would splice unrelated instructions into a live region.
+    assert(region_starts_.size() >= m.regions);
+    assert(tags_.size() >= m.insts);
+    assert(extra_.size() >= m.extra);
+    assert(scratch_.size() >= m.scratch);
+    // The instruction columns are parallel, so a mark taken from one is a mark
+    // for all three.
+    assert(payloads_.size() == tags_.size());
+    assert(locs_.size() == tags_.size());
+
+    region_starts_.resize(m.regions);
+    tags_.resize(m.insts);
+    payloads_.resize(m.insts);
+    locs_.resize(m.insts);
+    // The abandoned run's extents would otherwise point at instructions the
+    // next emission reuses those indices for.
+    std::erase_if(ends_, [&](const auto& kv) { return kv.first >= m.insts; });
+    // Nor may a mark of the abandoned run name an instruction of the next one.
+    std::erase_if(override_marks_, [&](const auto& kv) { return kv.first >= m.insts; });
+    extra_.resize(m.extra);
+    scratch_.resize(m.scratch);
+    // The memo covers instructions that no longer exist past the mark.
+    types_.resize(std::min<size_t>(types_.size(), m.insts));
 }
 
 template<class I>

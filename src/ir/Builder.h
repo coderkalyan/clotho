@@ -809,6 +809,29 @@ public:
     }
 
 protected:
+    // The length of every growable column. hir::Builder offers these two, which are
+    // here so that they stay beside the columns they truncate.
+    struct Mark {
+        uint32_t insts;
+        uint32_t extra;
+        uint32_t scratch;
+        uint32_t regions;
+    };
+
+    [[nodiscard]] Mark mark() const {
+        return { static_cast<uint32_t>(tags_.size()),
+                 static_cast<uint32_t>(extra_.size()),
+                 static_cast<uint32_t>(scratch_.size()),
+                 static_cast<uint32_t>(region_starts_.size()) };
+    }
+
+    // Discard everything emitted since `m`. Sound only when the discarded run is
+    // self-contained -- no instruction at or after `m.insts` may be referenced
+    // from before it, which holds for an abandoned member because its result was
+    // never handed to anything earlier. Callers outside that situation have no
+    // business here.
+    void rollback(Mark m);
+
     // A body of module `m`: its constants and types are interned in `m.pool`, and
     // the signals and functions it names are `m`'s.
     explicit BasicBuilder(Module& m)

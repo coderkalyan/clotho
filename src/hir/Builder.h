@@ -29,12 +29,9 @@ public:
     // remains in `scratch_` as the root region, so an unclosed region is not a
     // crash: it silently absorbs its contents into the body. Rolling back is what
     // keeps that from happening.
-    struct Mark {
-        uint32_t insts;
-        uint32_t extra;
-        uint32_t scratch;
-        uint32_t regions;
-    };
+    using BasicBuilder::Mark;
+    using BasicBuilder::mark;
+    using BasicBuilder::rollback;
 
     // The tag and payload of an instruction already emitted, for lowering to look back at
     // an lvalue it built.
@@ -48,20 +45,6 @@ public:
     [[nodiscard]] ir::Index root(ir::Place p) const {
         return ir::lvalue_root(*this, ir::place_as_value(p)).root;
     }
-
-    [[nodiscard]] Mark mark() const {
-        return { static_cast<uint32_t>(tags_.size()),
-                 static_cast<uint32_t>(extra_.size()),
-                 static_cast<uint32_t>(scratch_.size()),
-                 static_cast<uint32_t>(region_starts_.size()) };
-    }
-
-    // Discard everything emitted since `m`. Sound only when the discarded run is
-    // self-contained -- no instruction at or after `m.insts` may be referenced
-    // from before it, which holds for an abandoned member because its result was
-    // never handed to anything earlier. Callers outside that situation have no
-    // business here.
-    void rollback(Mark m);
 
     using BasicBuilder::finish; // $finish
     // Convert the body to MIR. The builder is spent afterwards, and the HIR goes with it.
