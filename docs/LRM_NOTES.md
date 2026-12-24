@@ -111,7 +111,7 @@ A second `force` on a variable supersedes the first, so a later change to the
 first force's right-hand side does not reach the variable. Each textual force
 site has its own id, and only the site whose id is current drives the variable.
 
-Code: `src/lower/Lowerer.h` (`ForceInfo`). Tests: `tests/lrm/procedural_continuous_assignments/release_after_two_forces`. Design: `docs/design/force-release.md` (Model).
+Code: `src/lower/Lowerer.h` (`PcaSiteIds`). Tests: `tests/lrm/procedural_continuous_assignments/release_after_two_forces`. Design: `docs/design/force-release.md` (Model).
 
 ## 11. Keyed assignment pattern over a descending packed array (10.9)
 
@@ -3249,3 +3249,13 @@ real, a class handle or an enum over a scalar adds no dimension; a predefined in
 Inferred; the leading form `e[, j]` is settled by the text. Code:
 `patches/slang-foreach-extra-variables.patch`. Tests: `tests/loop_test.cpp` ("foreach with more
 loop variables than dimensions is illegal").
+
+## 195. A production's `ref` formal inside a fork around the `randsequence` (9.3.2, 18.17.7)
+
+It may be referred to. 9.3.2 bars a `ref` formal inside a `fork ... join_any` or `join_none`;
+here the fork encloses the whole scope of the formal, and the process that binds it is the one
+that uses it, as with a task called from a fork.
+
+Inferred. Code: `patches/slang-randseq-body-context.patch`. Tests:
+`tests/randsequence_test.cpp` ("a production uses its own ref formal inside a fork around the
+randsequence").
