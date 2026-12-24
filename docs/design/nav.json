@@ -1,5 +1,5 @@
 [
   { "section": "Foundations", "pages": ["pipeline.md", "data-model.md", "x-and-z.md", "refs.md"] },
   { "section": "Types", "pages": ["containers.md", "classes.md"] },
-  { "section": "Execution", "pages": ["scheduling.md", "events.md", "processes.md", "comb-logic.md", "codegen.md", "waveforms.md"] }
+  { "section": "Execution", "pages": ["scheduling.md", "events.md", "processes.md", "codegen.md", "waveforms.md"] }
 ]
