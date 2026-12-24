@@ -206,16 +206,6 @@ TEST_CASE("an invalid index of a struct element: ref, by-value argument, result 
     check_each(kStruct, 4, R"(tmp.x = 0; tmp.y = 0; $display("  eq=%b", a[i] == tmp);)", "  eq=x\n");
 }
 
-// An associative-array element cannot be pushed whole (a separate, reported refusal).
-TEST_CASE("an invalid index of a struct element pushed or inserted into a queue yields x") {
-    check_each(kStruct, 3,
-               R"(qq.delete(); qq.push_back(a[i]); $display("  qq=%0d/%0d", qq[0].x, qq[0].y);)",
-               "  qq=x/x\n");
-    check_each(kStruct, 3,
-               R"(qq.delete(); qq.insert(0, a[i]); $display("  qq=%0d/%0d", qq[0].x, qq[0].y);)",
-               "  qq=x/x\n");
-}
-
 TEST_CASE("an invalid index of a ref to a struct member binds a discard slot") {
     check_each(kStruct, 4, "bump(a[i].y);", "  ref in=x\n");
 }

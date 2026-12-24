@@ -1,0 +1,7 @@
+rows 1:2 = 10 13 20 23
+row 3, 1:2 = 31 32
+row 0 = 0 1 31 32
+rows 2 +: 2 = 20 23 30 33
+rows 0 +: 2 written = 20 23 30 33, next 20
+member 1 +: 2 = 2 3
+member written = 5, 1 8 9 4

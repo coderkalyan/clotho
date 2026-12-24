@@ -1,0 +1,4 @@
+shortreal + shortreal 16777216.00
+shortreal + real 16777216.25
+int + shortreal 16777216.00
+int chosen beside shortreal 16777216.00

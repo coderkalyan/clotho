@@ -210,25 +210,3 @@ TEST_CASE("non-lvalue aggregate actual bound to an input port") {
         CHECK(run_capture(src) == "sum=7\n");
     }
 }
-
-// A whole-array copy between two same-typed arrays whose z-elided slot layouts
-// differ only in the z word's presence: the dest is may-z (assigned z elsewhere),
-// this source is proven never-z. memcpy strides differ, so the copy is
-// element-wise (mm word + a zero-filled dest z). `d = s` copies s wholesale, so
-// the prior z in d[0] is overwritten (hand-verified; iverilog / 2-state verilator
-// do not cleanly run a z-bearing whole-array copy).
-TEST_CASE("whole-array copy between a may-z and a never-z array") {
-    constexpr std::string_view src = R"(
-        module m;
-            logic [15:0] d [0:2];
-            logic [15:0] s [0:2];
-            initial begin
-                s[0]=16'h1111; s[1]=16'h2222; s[2]=16'h3333;
-                d[0]=16'hzzzz;
-                d = s;
-                #1 $display("%h %h %h", d[0], d[1], d[2]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "1111 2222 3333\n");
-}

@@ -1,0 +1,9 @@
+literal, next: 2 gives 9, 7 gives 4
+literal, prev: 2 gives 4, 5 gives 4
+literal 0: 4 4
+variable 0: 4 4
+variable 1: 9 0
+variable 2: 0 9
+variable 3: 4 4
+variable 4: 9 0
+variable -2: 4 0

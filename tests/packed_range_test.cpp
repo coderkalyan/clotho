@@ -62,68 +62,6 @@ std::string reject(std::string_view source) {
 
 } // namespace
 
-TEST_CASE("non-[N-1:0] packed ranges: reads agree with iverilog") {
-    constexpr std::string_view src = R"(
-        module t;
-            logic [0:7]   big;
-            logic [15:8]  mid;
-            logic [-1:-8] neg;
-            integer i;
-            initial begin
-                big = 8'hA5; mid = 8'hA5; neg = 8'hA5;
-                $display("cbit %b%b %b%b %b%b", big[0], big[7], mid[15], mid[8], neg[-1], neg[-8]);
-                for (i = 0; i < 8; i = i + 1) $display("dyn %0d %b %b", i, big[i], mid[i+8]);
-                for (i = -8; i <= -1; i = i + 1) $display("dynneg %0d %b", i, neg[i]);
-                $display("rng %h%h %h%h %h%h", big[0:3], big[4:7], mid[15:12], mid[11:8], neg[-1:-4], neg[-5:-8]);
-                $display("ips %h %h %h", big[2 +: 4], mid[13 -: 4], neg[-6 +: 4]);
-                i = 2; $display("dips %h %h", big[i +: 4], mid[i+8 +: 4]);
-                i = -5; $display("dipsneg %h", neg[i +: 4]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) ==
-          "cbit 11 11 11\n"
-          "dyn 0 1 1\ndyn 1 0 0\ndyn 2 1 1\ndyn 3 0 0\n"
-          "dyn 4 0 0\ndyn 5 1 1\ndyn 6 0 0\ndyn 7 1 1\n"
-          "dynneg -8 1\ndynneg -7 0\ndynneg -6 1\ndynneg -5 0\n"
-          "dynneg -4 0\ndynneg -3 1\ndynneg -2 0\ndynneg -1 1\n"
-          "rng a5 a5 a5\n"
-          "ips 9 9 9\n"
-          "dips 9 9\n"
-          "dipsneg 4\n");
-}
-
-TEST_CASE("non-[N-1:0] packed ranges: writes agree with iverilog") {
-    constexpr std::string_view src = R"(
-        module t;
-            logic [0:7]   big;
-            logic [15:8]  mid;
-            logic [-1:-8] neg;
-            integer i;
-            initial begin
-                big = 8'h00; mid = 8'h00; neg = 8'h00;
-                big[1] = 1'b1; mid[14] = 1'b1; neg[-2] = 1'b1;
-                $display("wbit %h %h %h", big, mid, neg);
-                big[2:5] = 4'hC; mid[13:10] = 4'hC; neg[-3:-6] = 4'hC;
-                $display("wrng %h %h %h", big, mid, neg);
-                i = 2;
-                big[i +: 3] = 3'b101; mid[i+8 +: 3] = 3'b101;
-                $display("wips %h %h", big, mid);
-                i = -5; neg[i +: 3] = 3'b111;
-                $display("wipsneg %h", neg);
-                i = 5; big[i -: 3] = 3'b011;
-                $display("wipsd %h", big);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) ==
-          "wbit 40 40 40\n"
-          "wrng 70 70 70\n"
-          "wips 68 74\n"
-          "wipsneg 78\n"
-          "wipsd 6c\n");
-}
-
 // Narrow indices exercise the offset widening: an unsigned index must
 // zero-extend (7 stays 7) and a signed index must sign-extend (-3 stays -3)
 // before the range-normalization subtraction.
@@ -228,56 +166,6 @@ TEST_CASE("wide-typed lowering constants: repeat, ++, unary minus") {
           "v 0000000000010000 0000000000000001\n"
           "neg ffffffffffffffff ffffffffffffffff\n"
           "neg2 ffffffff fffffffffffffffb\n");
-}
-
-TEST_CASE("multi-dim packed array: element/range/nested selects (LRM 7.4.5/7.4.6)") {
-    // iverilog crashes on a multi-dim packed select (elab_expr.cc assertion), so
-    // the oracle here is Verilator 5.048; every string is also hand-derivable
-    // from the flat bit layout (element k of width W occupies bits [k*W+W-1:k*W]).
-    constexpr std::string_view src = R"(
-        module t;
-            logic [3:0][7:0]      a;   // 4 elements x 8 bits, descending
-            logic [1:0][2:0][3:0] b;   // 3-D: 2 x 3 x 4
-            logic [0:3][7:0]      c;   // ascending outer dim
-            integer i;
-            initial begin
-                a = 32'hDEADBEEF;      // a[3]=DE a[2]=AD a[1]=BE a[0]=EF
-                $display("e %h %h %h %h", a[0], a[1], a[2], a[3]);
-                $display("nb %b %b", a[2][7], a[0][0]);          // nested bit
-                $display("ps %h %h", a[1][7:4], a[3][3:0]);      // part of element
-                $display("rs %h %h", a[2:1], a[3:2]);            // element range (16b)
-                for (i = 0; i < 4; i = i + 1) $display("dyn %0d %h", i, a[i]);
-                $display("ips %h %h", a[1 +: 2], a[3 -: 2]);     // indexed element range
-                i = 9; $display("oor %h", a[i]);                 // out of range -> X
-                a = 0;
-                a[2] = 8'h5A; a[0][3:0] = 4'hF; a[3][7] = 1'b1; a[1:0] = 16'h1234;
-                $display("wr %h", a);
-                for (i = 0; i < 4; i = i + 1) a[i] = i[7:0] + 8'h10;
-                $display("dw %h", a);
-                b = 24'hABCDEF;        // b[1]=ABC b[0]=DEF (each 12 bits = 3x4)
-                $display("d3 %h %h %h %b", b[0], b[1], b[1][2], b[0][0][3]);
-                b[1][0] = 4'h7; $display("d3w %h", b);
-                c = 32'h11223344;      // c[0]=11 c[1]=22 c[2]=33 c[3]=44
-                $display("asc %h %h %h", c[0], c[3], c[1:2]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) ==
-          "e ef be ad de\n"
-          "nb 1 1\n"
-          "ps b e\n"
-          "rs adbe dead\n"
-          "dyn 0 ef\n"
-          "dyn 1 be\n"
-          "dyn 2 ad\n"
-          "dyn 3 de\n"
-          "ips adbe dead\n"
-          "oor xx\n"
-          "wr 805a1234\n"
-          "dw 13121110\n"
-          "d3 def abc a 1\n"
-          "d3w ab7def\n"
-          "asc 11 44 2233\n");
 }
 
 // LRM 11.5.1: a write through a select "shall only affect the bits that are in
@@ -771,12 +659,6 @@ size_t count_of(const std::string& hay, std::string_view needle) {
     return n;
 }
 
-// Loads of data. A load of a pointer reads a signal's address out of the instance's
-// record before the select says whether any access follows, so it is an address that
-// the optimizer drops, not an access.
-size_t data_loads(const std::string& ir) {
-    return count_of(ir, " = load ") - count_of(ir, " = load ptr");
-}
 
 } // namespace
 
@@ -885,24 +767,6 @@ TEST_CASE("a constant select hanging over its element writes only the element's 
         endmodule
     )") == "44332211 44332211\n"
            "4433221d\n");
-}
-
-TEST_CASE("a constant index outside a fixed array reads the default and writes nothing") {
-    CHECK(run_capture(R"(
-        module t;
-            logic [7:0] mem [0:3];
-            bit   [7:0] bm [0:3];
-            localparam PX = 1'bx;
-            initial begin
-                mem[0] = 8'h11; bm[0] = 8'h11;
-                mem[5] = 8'hff; mem[-1] = 8'hff; bm[5] = 8'hff; mem[PX] = 8'hff;
-                mem[5] <= 8'hff; bm[-1] <= 8'hff;
-                #1 $display("%h %h %h %h %h", mem[5], mem[-1], bm[5], mem[PX], mem[0]);
-                $display("%b %b", mem[4][0], bm[4][0]);
-            end
-        endmodule
-    )") == "xx xx 00 xx 11\n"
-           "x 0\n");
 }
 
 // a dynamic select branches to a plain fast path when its index is known

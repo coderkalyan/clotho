@@ -99,26 +99,6 @@ TEST_CASE("real arithmetic and the LRM 11.4.3 power corners") {
     CHECK(out == "500\n3\n1\n9\n9.5\n-9.5\n");
 }
 
-TEST_CASE("real to integral conversion rounds half away from zero") {
-    // LRM 6.12.1: assignment / cast conversion rounds; x/z bits of an
-    // integral -> real conversion read as 0.
-    const std::string out = run_capture(R"(
-        module t;
-            integer   i;
-            bit [7:0] b8;
-            real      r;
-            initial begin
-                i = 2.5;   $display("%0d", i);  // 3
-                i = -1.5;  $display("%0d", i);  // -2
-                i = 35.2;  $display("%0d", i);  // 35
-                b8 = -1.5; $display("%0d", b8); // 254: wraps at the target width
-                r = 4'b10x1; $display("%g", r); // 9: x reads as 0
-            end
-        endmodule
-    )");
-    CHECK(out == "3\n-2\n35\n254\n9\n");
-}
-
 TEST_CASE("real to integral conversion is exact at the target's width and signedness (LRM 6.12.1)") {
     // The real is rounded to the nearest integer, ties away from zero, and that
     // integer is assigned to the target: a value the target holds is exact (an
@@ -159,25 +139,6 @@ TEST_CASE("real to integral conversion is exact at the target's width and signed
           "-1661992960\n"
           "3\n"
           "-3\n");
-}
-
-TEST_CASE("real comparisons and logical contexts are definite") {
-    const std::string out = run_capture(R"(
-        module t;
-            real r;
-            initial begin
-                r = 0.1 + 0.2;
-                $display("%0d", r == 0.3); // 0: binary floating point
-                $display("%0d", r < 0.31); // 1
-                $display("%0d", 2 > 1.5);  // 1: int operand converts to real
-                if (r) $display("truthy");
-                if (!(0.0)) $display("zero is false");
-                $display("%0d", r && 1.0);
-                $display("%0d", 0.0 || 0.0);
-            end
-        endmodule
-    )");
-    CHECK(out == "0\n1\n1\ntruthy\nzero is false\n1\n0\n");
 }
 
 TEST_CASE("real ?: follows the LRM 11.4.11 ambiguous-condition rule") {
@@ -278,81 +239,6 @@ TEST_CASE("the ambiguous ?: rule applies after the real promotion") {
     CHECK(out == "7.25 0\n3 0\n3 7.25\n");
 }
 
-// Accellera UVM `uvm_transaction::end_tr` (uvm_transaction.svh:829):
-//     this.end_time = (end_time == 0) ? $realtime : end_time;
-// $realtime is real and end_time is a `time`, so 11.4.11 makes the conditional
-// real and the store back into `time` is an ordinary 6.12.1 conversion — which
-// ROUNDS, not truncates, and rounds a half away from zero. Checked at nonzero,
-// fractional simulation times so the conversion is not trivially exact.
-// Byte-checked against iverilog 13.
-TEST_CASE("a time destination from `cond ? $realtime : time_var` rounds") {
-    const std::string out = run_capture(R"(`timescale 1ns/1ps
-        module t;
-            time et;
-            function automatic time end_tr(time end_time = 0);
-                return (end_time == 0) ? $realtime : end_time;
-            endfunction
-            initial begin
-                #1.5;
-                et = end_tr();
-                $display("frac  %0d", et);  // 1.5 -> 2
-                et = end_tr(7);
-                $display("given %0d", et);
-                #0.75;
-                et = 0;
-                et = (et == 0) ? $realtime : et;
-                $display("inline %0d", et); // 2.25 -> 2
-                #0.5;
-                et = 0;
-                et = (et == 0) ? $realtime : et;
-                $display("half  %0d", et);  // 2.75 -> 3
-            end
-        endmodule
-    )");
-    CHECK(out == "frac  2\ngiven 7\ninline 2\nhalf  3\n");
-}
-
-TEST_CASE("real signals: sensitivity, NBA, continuous assign, ports, arrays") {
-    const std::string out = run_capture(R"(
-        module sub(input var real in, output var real out);
-            assign out = in * 2.0; // continuous assign to a real variable (LRM 6.5)
-        endmodule
-
-        module t;
-            real r, cr;
-            shortreal s;
-            real arr [0:3];
-            sub u(.in(r), .out(cr));
-
-            always @(r) $display("r changed: %g", r); // any-change on a real
-
-            initial begin
-                #1 r = 1.25;
-                #1 r <= 7.5;   // NBA to a real
-                #1;
-                $display("cont: %g", cr);
-                s = 0.1;
-                $display("mix: %g", r + s); // shortreal promotes to real
-                arr[2] = 6.75;
-                $display("arr: %g", arr[2]);
-            end
-        endmodule
-    )");
-    CHECK(out == "r changed: 1.25\nr changed: 7.5\ncont: 15\nmix: 7.6\narr: 6.75\n");
-}
-
-TEST_CASE("reals default to 0.0, not X") {
-    // LRM 6.8 Table 6-7: real / shortreal power up at 0.0.
-    const std::string out = run_capture(R"(
-        module t;
-            real r;
-            shortreal s;
-            initial $display("%g %g", r, s);
-        endmodule
-    )");
-    CHECK(out == "0 0\n");
-}
-
 TEST_CASE("%d of a real rounds; %e/%f/%g of an integral converts") {
     const std::string out = run_capture(R"(
         module t;
@@ -404,27 +290,6 @@ TEST_CASE("real ++/-- steps by 1.0 in for loops") {
 }
 
 // -- Rejections: illegal or unimplemented constructs fail loudly --
-
-TEST_CASE("operators illegal on reals are rejected") {
-    // Table 11-1: %, bitwise, shifts, ===, ==?, concat, reduction are illegal
-    // on real operands; slang rejects them during elaboration.
-    expect_reject("module m; real r; initial r = r % 2.0; endmodule", "real");
-    expect_reject("module m; real r; initial $display(r === 1.0); endmodule", "real");
-    expect_reject("module m; real r; initial $display({r, r}); endmodule", "concatenat");
-    expect_reject("module m; real r; initial $display(r << 1); endmodule", "real");
-    expect_reject("module m; real r; initial $display(~r); endmodule", "real");
-    expect_reject("module m; real r; initial $display(&r); endmodule", "real");
-    expect_reject("module m; real r; initial $display(r[0]); endmodule", "");
-}
-
-TEST_CASE("real nets, edge events, and casts slang rejects") {
-    // 6.7.1: built-in net types cannot carry real.
-    expect_reject("module m; wire real w; endmodule", "");
-    // 6.12 / 9.4.2: no edge event controls on reals.
-    expect_reject("module m; real r; always @(posedge r) ; endmodule", "");
-    // 6.24.1: size / sign casts require an integral operand.
-    expect_reject("module m; real r; int i; initial i = signed'(r); endmodule", "");
-}
 
 // A real `case` selector is supported: it matches by IEEE-754 equality
 // (docs/LRM_NOTES.md, note 19), as the cases in case_test.cpp pin. What stays rejected is
