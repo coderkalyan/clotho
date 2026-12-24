@@ -1,0 +1,9 @@
+driven: 5
+  v changed to 9
+forced: 9
+  v changed to 5
+released: 5
+  v changed to 9
+port changed while forced: 9
+  v changed to 6
+released again: 6

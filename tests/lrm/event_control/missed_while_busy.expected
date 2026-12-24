@@ -1,0 +1,4 @@
+posedge at 1
+delay ended at 6
+posedge at 10
+delay ended at 15

@@ -1,0 +1,3 @@
+differ only in high part ===: 0
+signed -1 < 1: 1
+signed -2 < -1: 1

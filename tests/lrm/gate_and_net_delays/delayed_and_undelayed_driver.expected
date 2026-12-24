@@ -1,0 +1,12 @@
+104 assign=0 buf=0 cmos=0
+106 assign=1 buf=1 cmos=1
+121 assign=x buf=x cmos=x
+131 assign=1 buf=1 cmos=1
+146 assign=1 buf=1 cmos=1
+164 turning off: cmos=1
+166 off: cmos=z
+181 other driver alone: cmos=0
+194 nmos turning on: cmos=0
+196 nmos on: cmos=x
+206 nmos off: cmos=0
+216 pmos on: cmos=x

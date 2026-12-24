@@ -1,0 +1,5 @@
+inactive 1 1 1 1 1
+literal zero 2
+unsigned zero 2
+signed zero 2
+negative concat 2 3

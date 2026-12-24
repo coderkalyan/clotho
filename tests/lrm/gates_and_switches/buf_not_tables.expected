@@ -1,0 +1,4 @@
+0 : buf=000 not=11
+1 : buf=111 not=00
+x : buf=xxx not=xx
+z : buf=xxx not=xx

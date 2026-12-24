@@ -1,0 +1,7 @@
+push 1
+delete 2
+assign 3
+pop 4
+new 5
+insert 6
+remove 7

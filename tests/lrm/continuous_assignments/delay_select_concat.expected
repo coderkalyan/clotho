@@ -1,0 +1,6 @@
++5  bit-select            x
++5  one-bit part-select   x
++5  one-bit vector        x
++5  concatenation of one  x
++5  concatenation of two  01
++11 concatenation of two  10

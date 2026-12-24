@@ -1,0 +1,4 @@
+int 3 > 2.5: 1
+2.5 >= int 3: 0
+int -1 < 0.5: 1
+unsigned ffffffff > 0.5: 1

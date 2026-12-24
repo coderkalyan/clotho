@@ -1,0 +1,7 @@
+102 forced: w=z
+109 still forced: w=z
+126 released: w=1
+149 change pending: w=1
+151 changed: w=0
+187 released with a change pending: w=1
+192 after the pending time: w=1

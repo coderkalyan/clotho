@@ -5,6 +5,7 @@
 # case passes without breaking its rule fails, so an entry is deleted when its cause is gone.
 #
 # One entry per line: <category> "<doctest test case name>" <rule> <reason, to end of line>
+# An LRM design (tests/lrm) is named lrm/<feature>/<name> instead of its test case.
 # This is the format of tests/config-matrix-known.txt, with the rule first in the reason. A test
 # case with several designs is listed once. An entry covers only its own rule: a violation of
 # another rule still fails the test.
@@ -15,3 +16,5 @@
 #          docs/design/scheduler-rules.md to reword.
 #
 # The wording of LRM clauses cited here is not yet checked against the LRM text.
+
+bug "lrm/procedural_continuous_assignments/override_ref_argument" R14.1 a write through a `ref` argument passes the override (#493)

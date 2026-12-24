@@ -1,0 +1,5 @@
+nonblocking, then force: 9
+nonblocking, then assign: 9
+both ended: 9 9
+force ended before the update: 5
+assign ended before the update: 5

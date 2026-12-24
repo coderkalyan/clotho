@@ -1,0 +1,8 @@
+variable 1 at 1
+variable 0 at 2
+property 1 at 6
+property 0 at 7
+string property x at 11
+string property y at 12
+member 1 at 16
+member 0 at 17

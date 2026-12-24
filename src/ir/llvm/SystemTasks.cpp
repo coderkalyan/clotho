@@ -1341,6 +1341,12 @@ llvm::Value* BodyEmitter::defer_gen_ptr() {
     return cur_defer_group_ < 0 ? nullptr : defer_gen_ptr_for(static_cast<uint32_t>(cur_defer_group_));
 }
 
+// A record has no counters when nothing in the design reports deferred.
+llvm::Value* BodyEmitter::defer_gen_ptr_of(uint32_t process) {
+    return design_.facts_.processes[process].gen_counter ? defer_gen_ptr_for(design_.sched_state_.group_of[process])
+                                                         : nullptr;
+}
+
 // LRM 16.4.4.
 llvm::Value* BodyEmitter::defer_gen_ptr_for(uint32_t g) {
     const uint32_t ga = design_.sched_state_.group_unit_anchor[g];

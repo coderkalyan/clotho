@@ -1,0 +1,6 @@
+property 11 at 2
+member 21 at 7
+fixed element 31 at 12
+dynamic element 61 at 17
+associative element 41 at 22
+queue element 51 at 27

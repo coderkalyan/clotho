@@ -1,0 +1,6 @@
+one edge: 11111111
+task has returned: 5 6 7
+own variable, change: 10 11 12
+own variable, posedge: 10 11 12
+own object, member: 22 23 21
+own object, comparison: 26 24 25
