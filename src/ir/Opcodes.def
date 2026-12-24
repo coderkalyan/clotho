@@ -46,8 +46,6 @@ OPCODE(ClassIsA,              "class_is_a",               OpType,      fx::none,
 
 // -- State access --
 OPCODE(Load,                  "load",                     Unary,       fx::hw,      ty::first)
-OPCODE(Store,                 "store",                    Binary,      fx::hw,      ty::none)
-OPCODE(StoreNb,               "store_nb",                 Binary,      fx::hw,      ty::none)
 // `lhs <= #d rhs` (LRM 9.4.5): samples rhs now, does not block the process. This and the other
 // deferred stores block thunk elision: their record slot is anchored on the coroutine.
 OPCODE(StoreNbDelay,          "store_nb_delay",           OpExtra,     fx::blocks,  ty::none,      StoreNbDelayInfo)

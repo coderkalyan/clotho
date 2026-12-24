@@ -141,11 +141,6 @@ public:
     // storage, so a later write to the variable changes what it reads.
     Index load(Place place, SourceLoc loc);
     // `place = value`, blocking.
-    Index store(Place place, Index value, SourceLoc loc);
-    // `place <= value`: the update is applied in the NBA region.
-    Index store_nb(Place place, Index value, SourceLoc loc);
-    // store or store_nb, as `tag` (Store or StoreNb) says.
-    Index store(Tag tag, Place place, Index value, SourceLoc loc);
     // A string method or stream target that writes the string at `dst` from `value`
     // (StrItoa, StrHextoa, StrOctoa, StrBintoa, StrRealtoa, StrAppendPacked).
     Index str_write(Tag tag, Place dst, Index value, SourceLoc loc);
@@ -953,6 +948,12 @@ public:
 
     // The value of a formal. Only MIR has it: lowering reads the formal's Local.
     Index arg(uint32_t position, Ref type, SourceLoc loc);
+
+    // `place = value`, or `place <= value` with the update applied in the NBA region, whatever
+    // force or procedural `assign` owns the variable. Only MIR has them: lowering writes with
+    // hir::Builder::assign.
+    Index store(Place place, Index value, SourceLoc loc);
+    Index store_nb(Place place, Index value, SourceLoc loc);
 
     // Nonblocking assignment `lvalue <= value` to a variable a force or procedural
     // `assign` can own: the NBA region drops the update while `force_site`, or
