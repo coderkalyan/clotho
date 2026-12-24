@@ -190,6 +190,14 @@ void render(std::string& out, const char* fmt, uint32_t argc, const rt_arg* argv
 struct Stream {
     std::FILE* file  = nullptr;
     int        error = 0;
+    // Whether an operation failed since the last read, which may have left the stream's
+    // error indicator set.
+    bool stale = false;
+
+    void record(int code) {
+        error = code;
+        stale = stale || code != 0;
+    }
 };
 
 // MCD channels indexed by bit position; [0] is the preopened standard output. A

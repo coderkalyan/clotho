@@ -101,31 +101,32 @@ Stream* op_stream(int32_t fd) {
     if (fd == 0) {
         zero_fd_error = EBADF;
     } else {
-        for_each_stream(fd, [](Stream& s, uint32_t) { s.error = EBADF; });
+        for_each_stream(fd, [](Stream& s, uint32_t) { s.record(EBADF); });
     }
     return nullptr;
 }
 
-// Drop the error indicator an earlier operation left on `f`, but not the end of file
-// $feof reports, for a read that cannot tell from its result whether it failed.
-void clear_old_error(std::FILE* f) {
-    if (std::feof(f) == 0) {
-        std::clearerr(f);
-    }
-}
-
-// One read operation on `fd`, or `none` when it names no stream. `read(f, check)`
-// sets `check` when the stream may hold an error of its own.
+// One read operation on `fd`, `read(f)`, with its outcome recorded; `none` when `fd`
+// names no stream. A failed read sets errno, so one that leaves it 0 needs no look at
+// the stream, which is a locked call.
 template<typename T, typename Read>
 T read_op(int32_t fd, T none, Read read) {
     Stream* const s = op_stream(fd);
     if (s == nullptr) {
         return none;
     }
-    bool    check  = false;
-    const T result = read(s->file, check);
+    // Drop the indicator an earlier operation left, but not the end of file $feof
+    // reports; a stream at its end reads nothing and leaves errno 0.
+    if (s->stale && std::feof(s->file) == 0) {
+        std::clearerr(s->file);
+        s->stale = false;
+    }
+    errno            = 0;
+    const T   result = read(s->file);
+    const int code   = errno;
     // Reads that stopped at end of file did not fail.
-    s->error = check && std::ferror(s->file) != 0 && std::feof(s->file) == 0 ? errno : 0;
+    const bool failed = code != 0 && std::ferror(s->file) != 0 && std::feof(s->file) == 0;
+    s->record(failed ? code : 0);
     return result;
 }
 
@@ -303,7 +304,7 @@ void write_word_planes_wide(uint8_t* mm, uint8_t* z, uint32_t width, uint64_t* m
 // Write already-rendered bytes to a descriptor: an FD's stream, or every set
 // channel of an MCD (LRM §21.3.4).
 void write_raw(int32_t desc, const std::string& out) {
-    for_each_stream(desc, [&](Stream& s, uint32_t) { s.error = write_error(s.file, out); });
+    for_each_stream(desc, [&](Stream& s, uint32_t) { s.record(write_error(s.file, out)); });
 }
 
 } // namespace
@@ -501,11 +502,7 @@ extern "C" int32_t rt_system(const char* cmd_buf, uint32_t cmd_len, int32_t cmd_
 
 extern "C" int32_t rt_fgetc(int32_t fd) {
     io_ensure_init();
-    return read_op(fd, -1, [](std::FILE* f, bool& check) {
-        const int c = std::fgetc(f);
-        check       = c == EOF;
-        return c;
-    });
+    return read_op(fd, -1, [](std::FILE* f) { return std::fgetc(f); });
 }
 
 extern "C" int32_t rt_ungetc(int32_t c, int32_t fd) {
@@ -515,7 +512,7 @@ extern "C" int32_t rt_ungetc(int32_t c, int32_t fd) {
         return -1;
     }
     const int result = std::ungetc(c, s->file);
-    s->error         = result == EOF ? EINVAL : 0; // ungetc sets no errno
+    s->record(result == EOF ? EINVAL : 0); // ungetc sets no errno
     return result;
 }
 
@@ -532,7 +529,7 @@ extern "C" int32_t rt_ftell(int32_t fd) {
         return -1;
     }
     const long pos = std::ftell(s->file);
-    s->error       = pos < 0 ? errno : 0;
+    s->record(pos < 0 ? errno : 0);
     return static_cast<int32_t>(pos);
 }
 
@@ -554,11 +551,11 @@ extern "C" int32_t rt_fseek(int32_t fd, int32_t offset, int32_t operation) {
             whence = SEEK_END;
             break;
         default:
-            s->error = EINVAL;
+            s->record(EINVAL);
             return -1;
     }
     const bool failed = std::fseek(s->file, offset, whence) != 0;
-    s->error          = failed ? errno : 0;
+    s->record(failed ? errno : 0);
     return failed ? -1 : 0;
 }
 
@@ -574,11 +571,10 @@ extern "C" int32_t rt_fgets(uint8_t* mm, uint8_t* z, uint32_t width, int32_t fd,
     // §21.3.4).
     std::vector<uint8_t> line;
     line.reserve(capacity);
-    read_op(fd, 0, [&](std::FILE* f, bool& check) {
+    read_op(fd, 0, [&](std::FILE* f) {
         while (line.size() < capacity) {
             const int c = std::fgetc(f);
             if (c == EOF) {
-                check = true;
                 break;
             }
             line.push_back(static_cast<uint8_t>(c));
@@ -617,11 +613,10 @@ extern "C" void rt_sformat_str(rt_string* dst, const char* fmt, uint32_t argc, c
 extern "C" int32_t rt_fgets_str(rt_string* dst, int32_t fd, uint32_t limit, const rt_alloc_site* site) {
     io_ensure_init();
     std::string line;
-    read_op(fd, 0, [&](std::FILE* f, bool& check) {
+    read_op(fd, 0, [&](std::FILE* f) {
         while (limit == 0 || line.size() < limit) {
             const int c = std::fgetc(f);
             if (c == EOF) {
-                check = true;
                 break;
             }
             line.push_back(static_cast<char>(c));
@@ -902,9 +897,7 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
 
 extern "C" int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t argc, const rt_scan_arg* args) {
     io_ensure_init();
-    return read_op(fd, -1, [&](std::FILE* f, bool& check) {
-        clear_old_error(f);
-        check = true;
+    return read_op(fd, -1, [&](std::FILE* f) {
         ScanSource src;
         src.f = f;
         return scan_run(src, fmt, argc, args);
@@ -940,7 +933,7 @@ rt_timeformat_set(int32_t units, int32_t precision, const char* suffix, uint32_t
 
 extern "C" void rt_fflush(int32_t desc) {
     io_ensure_init();
-    const auto flush = [](Stream& s, uint32_t) { s.error = std::fflush(s.file) != 0 ? errno : 0; };
+    const auto flush = [](Stream& s, uint32_t) { s.record(std::fflush(s.file) != 0 ? errno : 0); };
     if (desc != 0) {
         for_each_stream(desc, flush);
         return;
@@ -1710,7 +1703,7 @@ extern "C" int32_t rt_fread(int32_t        fd,
     // number of bytes read. A `start` outside the declared range reads nothing,
     // returns 0 and warns (docs/LRM_NOTES.md 55); `site` / `now` locate that warning.
     io_ensure_init();
-    return read_op(fd, 0, [&](std::FILE* f, bool& check) -> int32_t {
+    return read_op(fd, 0, [&](std::FILE* f) -> int32_t {
         if (word_count <= 0) {
             return 0;
         }
@@ -1731,8 +1724,6 @@ extern "C" int32_t rt_fread(int32_t        fd,
                             static_cast<uint64_t>(ring_head),
                             static_cast<uint64_t>(ring_cap) };
         ArrayWords    sink(dest, decl_left, decl_right, lo_word, word_count, /*track=*/false);
-        clear_old_error(f);
-        check = true;
         return read_words(sink, order, f, has_start, has_count, start, max_count, width, site, now);
     });
 }
@@ -1808,7 +1799,7 @@ extern "C" int32_t rt_fread_assoc(int32_t              fd,
                                   const rt_alloc_site* alloc,
                                   const rt_loc*        site) {
     io_ensure_init();
-    return read_op(fd, 0, [&](std::FILE* f, bool& check) -> int32_t {
+    return read_op(fd, 0, [&](std::FILE* f) -> int32_t {
         if ((flags & 32u) != 0) {
             return 0;
         }
@@ -1831,8 +1822,6 @@ extern "C" int32_t rt_fread_assoc(int32_t              fd,
                         narrow,
                         order.leaves(),
                         /*track=*/false);
-        clear_old_error(f);
-        check = true;
         return read_words(sink, order, f, has_start, has_count, start, max_count, width, site, rt_diag_now());
     });
 }
