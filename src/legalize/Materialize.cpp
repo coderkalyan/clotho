@@ -1455,7 +1455,7 @@ void emit_process(std::string&                    os,
             os += "    // process ";
             put_uint(os, k);
             os += ": not renderable (opcode ";
-            put_uint(os, static_cast<uint32_t>(render.blocker()));
+            os += ir::tag_name(render.blocker());
             os += ")\n";
         }
         os += "  end\n";
@@ -1511,7 +1511,7 @@ void emit_process(std::string&                    os,
             os += "    // ";
             os += sig;
             os += ": unrenderable operand (opcode ";
-            put_uint(os, static_cast<uint32_t>(render.blocker()));
+            os += ir::tag_name(render.blocker());
             os += ")\n";
             continue;
         }

@@ -3746,9 +3746,9 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, hir::Bu
     if (args.empty()) {
         internal_error("internal: $sformat / $swrite requires a destination string argument");
     }
-    const ir::SourceLoc     l      = loc(call);
-    const Expression&       actual = output_actual(*args[0]);
-    const ir::Ref           type   = text_temp_type(actual);
+    const ir::SourceLoc l      = loc(call);
+    const Expression&   actual = output_actual(*args[0]);
+    const ir::Ref       type   = text_temp_type(actual);
     // A string variable takes a string value, which holds no NUL (LRM 6.16). The text for
     // an integral target or an array of byte is written to a temporary as rendered.
     const bool              to_string = actual.type->isString();
