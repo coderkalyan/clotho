@@ -219,18 +219,6 @@ Index BasicBuilder<I>::store_nb_event(Place                  lvalue,
 }
 
 template<class I>
-Index BasicBuilder<I>::store_nb_gated(Place                lvalue,
-                                      Index                value,
-                                      Place                force_site,
-                                      std::optional<Place> assign_site,
-                                      SourceLoc            loc) {
-    const ExtraIndex extra =
-      add_extra(StoreNbGatedInfo{ value, force_site.i_, assign_site ? assign_site->i_ : kNoIndex });
-
-    return emit({ Tag::StoreNbGated, InstPayload{ .op_extra = { lvalue.i_, extra } } }, loc);
-}
-
-template<class I>
 Index BasicBuilder<I>::zext(Index op, Ref type, SourceLoc loc) {
     return emit({ Tag::ZExt, InstPayload{ .op_type = { op, type } } }, loc);
 }

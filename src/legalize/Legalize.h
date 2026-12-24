@@ -247,11 +247,17 @@ struct SignalStores {
     Decomp decomp;
 };
 
+// Why a process has no hardware form: the first construct that says so.
+struct Rejection {
+    Finding        finding{};
+    ir::SourceSpan span{};
+};
+
 struct ProcessResult {
-    // False when the body contains something with no hardware meaning. The stores
+    // Set when the body contains something with no hardware meaning. The stores
     // below are still populated for whatever did legalize, because a partial
     // answer is what an editor wants.
-    bool                      synthesizable = true;
+    std::optional<Rejection>  rejection;
     std::vector<SignalStores> signals;
 };
 

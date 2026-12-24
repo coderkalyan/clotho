@@ -1341,7 +1341,8 @@ LowerResult lower_compilation(slang::ast::Compilation&       comp,
                               DiagStyle                      style               = {},
                               bool                           allow_port_coercion = false,
                               uint32_t                       stats               = 0,
-                              bool                           as_written          = false) {
+                              bool                           as_written          = false,
+                              const LateCheck&               late_check          = {}) {
     const slang::SourceManager* const sm = comp.getSourceManager();
     if (sm == nullptr) {
         LowerResult bare = lower_design(comp,
@@ -1394,6 +1395,11 @@ LowerResult lower_compilation(slang::ast::Compilation&       comp,
     assert(std::ranges::all_of(
       result.diagnostics, [](const Diagnostic& d) { return d.severity != Severity::Error || d.reason.has_value(); }));
     assert_well_typed(result);
+
+    if (late_check && result.ok && result.module != nullptr) {
+        std::vector<Diagnostic> found = late_check(*result.module);
+        std::ranges::move(found, std::back_inserter(result.diagnostics));
+    }
 
     // slang's own items arrive rendered (lower_design harvests them one by one).
     // What is left is Clotho's: lowering guards, post-lowering checks and the
@@ -1592,7 +1598,8 @@ LowerResult lower_driver(std::unique_ptr<slang::driver::Driver> driver,
                          PathPrefixMap                          path_prefix_map,
                          bool                                   allow_port_coercion,
                          uint32_t                               stats,
-                         bool                                   as_written) {
+                         bool                                   as_written,
+                         LateCheck                              late_check) {
     const auto t_parse = std::chrono::steady_clock::now();
 
     // The Driver owns source loading (incl. `-f` command files, `-y`/`-v`
@@ -1663,7 +1670,8 @@ LowerResult lower_driver(std::unique_ptr<slang::driver::Driver> driver,
                                style_of(dr),
                                allow_port_coercion,
                                stats,
-                               as_written);
+                               as_written,
+                               late_check);
     // `--diag-json`: the Driver closes the array and writes the file, or prints it to
     // stdout for `-`. Its own text client has collected the same items a second time;
     // emptied, so the Driver prints none of it and the caller's rendering is the text.

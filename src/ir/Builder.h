@@ -164,12 +164,6 @@ public:
     // occurrences of `trig`'s `edge`. `count` is a constant 1 for a plain `@e`.
     Index store_nb_event(Place lvalue, Index value, Index count, ExtraRun<IntraTrigger> trigs, SourceLoc loc);
 
-    // Nonblocking assignment `lvalue <= value` to a variable a force or procedural
-    // `assign` can own: the NBA region drops the update while `force_site`, or
-    // `assign_site` unless it is absent, is nonzero (LRM 10.6). Both are the places of the
-    // target's state signals (Signal, or IfaceSignal through a handle).
-    Index store_nb_gated(Place lvalue, Index value, Place force_site, std::optional<Place> assign_site, SourceLoc loc);
-
     // Record that the store `store` (as store() returns it) is one of the stores of
     // a force or a procedural `assign`, with the places the mark names (OverrideMark). A
     // fact about the store for the scheduler trace, not an instruction: it adds nothing to
@@ -807,6 +801,12 @@ public:
     }
 
 protected:
+    // The place instruction `i` names, for hir::Builder::finish(), which holds a converted
+    // one as an index.
+    static Place place_at(Index i) {
+        return Place(i);
+    }
+
     // The length of every growable column. hir::Builder offers these two, which are
     // here so that they stay beside the columns they truncate.
     struct Mark {
@@ -952,6 +952,12 @@ public:
 
     // The value of a formal. Only MIR has it: lowering reads the formal's Local.
     Index arg(uint32_t position, Ref type, SourceLoc loc);
+
+    // Nonblocking assignment `lvalue <= value` to a variable a force or procedural
+    // `assign` can own: the NBA region drops the update while `force_site`, or
+    // `assign_site` unless it is absent, is nonzero (LRM 10.6). Both are the places of the
+    // target's state signals (Signal, or IfaceSignal through a handle).
+    Index store_nb_gated(Place lvalue, Index value, Place force_site, std::optional<Place> assign_site, SourceLoc loc);
 
     using BasicBuilder::finish; // $finish
     // Freeze the built state into an Ir, sealing the root region. The builder is

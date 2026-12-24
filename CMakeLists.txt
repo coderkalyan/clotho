@@ -384,6 +384,13 @@ FetchContent_Declare(
   # functions, case labels). This is upstream slang commit 0f89ca18 verbatim
   # (IntegerLiteral::propagateType); drop it on the first bump past that commit.
   #
+  # slang-floating-assignment-type: LRM 11.8.1 says an expression's type depends only on its
+  # operands, and 11.4.11 that an integral arm beside a shortreal one is cast to shortreal.
+  # slang pushed a real target's type, of an assignment or a cast, down into a shortreal
+  # expression, so `r = i + sr` converted `i` straight to real. An explicit floating cast
+  # inside another cast was also retyped to the outer type, which skipped its rounding:
+  # `int'(shortreal'(h))` is now two conversions. Not upstream.
+  #
   # slang-clog2-unknown: LRM 20.8.1 does not say what `$clog2` of an argument with an
   # x or z bit is. Clotho gives all x, at run time and in constants, as Icarus Verilog
   # does (docs/LRM_NOTES.md, note 53). slang's Clog2Function::eval flattened the
@@ -405,6 +412,10 @@ FetchContent_Declare(
   # slang-implicit-event-no-statement: `@*` waits for what the statement it controls reads
   # (LRM 9.4.2.2). slang also accepted it inside an assignment or a `->>`, where there is no
   # such statement. Not upstream.
+  #
+  # slang-randseq-body-context: the code of a randsequence production is part of the body around
+  # it, under the restrictions of a function, `final`, `always_comb`, `always_latch` and
+  # `always_ff` (LRM 13.4, 9.2.3, 9.2.2). slang bound it as if no body held it. Not upstream.
   #
   # slang-type-param-override: `-G T=<type>` on a top-level type parameter was dropped
   # silently: slang's cli overrides skipped `isTypeParam` and parsed every value as an
