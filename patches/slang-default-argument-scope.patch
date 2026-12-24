@@ -1,3 +1,32 @@
+slang's own test "Method arg with default that refers to other arg" expected such a
+default to be legal; this patch changes it to expect the error.
+
+diff --git a/source/ast/Lookup.cpp b/source/ast/Lookup.cpp
+index aecaa4110..9f2ec7745 100644
+--- a/source/ast/Lookup.cpp
++++ b/source/ast/Lookup.cpp
+@@ -1882,6 +1882,21 @@ void Lookup::unqualifiedImpl(const Scope& scope, std::string_view name, LookupLo
+                                    sub.flags.has(MethodFlags::BuiltIn);
+                     break;
+                 }
++                case SymbolKind::TransparentMember: {
++                    // Index 0 is a default argument's lookup in its subroutine's scope,
++                    // which sees no formal or local (IEEE 1800-2023 13.5.3). The value
++                    // labels of an enum type that a formal declares inline stay
++                    // visible to it: no clause says they are not.
++                    auto& wrapped = symbol->as<TransparentMemberSymbol>().wrapped;
++                    auto sm = scope.getCompilation().getSourceManager();
++                    if (location.getIndex() == SymbolIndex(0) &&
++                        wrapped.kind == SymbolKind::EnumValue && sm && sourceRange) {
++                        locationGood = sm->isBeforeInCompilationUnit(wrapped.location,
++                                                                     sourceRange->start())
++                                           .value_or(false);
++                    }
++                    break;
++                }
+                 case SymbolKind::Sequence:
+                 case SymbolKind::Property:
+                     // Sequences and properties can always be referenced before declaration.
 diff --git a/source/ast/symbols/VariableSymbols.cpp b/source/ast/symbols/VariableSymbols.cpp
 index beb6f6dbf..b9250e122 100644
 --- a/source/ast/symbols/VariableSymbols.cpp
@@ -16,3 +45,23 @@ index beb6f6dbf..b9250e122 100644
      defaultVal = EvaluatingPlaceholder;
      defaultVal = &Expression::bindArgument(getType(), direction, flags, *defaultValSyntax, context);
      return defaultVal;
+diff --git a/tests/unittests/ast/ClassTests.cpp b/tests/unittests/ast/ClassTests.cpp
+index 05eee0b08..04105bf9c 100644
+--- a/tests/unittests/ast/ClassTests.cpp
++++ b/tests/unittests/ast/ClassTests.cpp
+@@ -1774,9 +1774,14 @@ class A #(parameter int i);
+ endclass
+ )");
+ 
++    // IEEE 1800-2023 13.5.3: a default is evaluated in the scope containing the
++    // subroutine declaration, which the formal `a` is not in.
+     Compilation compilation;
+     compilation.addSyntaxTree(tree);
+-    NO_COMPILATION_ERRORS;
++
++    auto& diags = compilation.getAllDiagnostics();
++    REQUIRE(diags.size() == 1);
++    CHECK(diags[0].code == diag::UsedBeforeDeclared);
+ }
+ 
+ TEST_CASE("Return within constructor") {

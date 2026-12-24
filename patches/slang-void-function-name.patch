@@ -1,5 +1,5 @@
 diff --git a/source/ast/ElabVisitors.h b/source/ast/ElabVisitors.h
-index 75fcab739..d981b3b43 100644
+index 75fcab739..355aa394f 100644
 --- a/source/ast/ElabVisitors.h
 +++ b/source/ast/ElabVisitors.h
 @@ -11,6 +11,7 @@
@@ -10,14 +10,15 @@ index 75fcab739..d981b3b43 100644
  #include "slang/util/TimeTrace.h"
  
  namespace slang::ast {
-@@ -356,6 +357,19 @@ struct DiagnosticVisitor : public ASTVisitor<DiagnosticVisitor> {
+@@ -356,6 +357,20 @@ struct DiagnosticVisitor : public ASTVisitor<DiagnosticVisitor> {
          if (!handleDefault(symbol))
              return;
  
 +        // IEEE 1800-2023 13.4.1: "It shall also be illegal to declare another object
 +        // with the same name as the function inside the function scope." A nonvoid
 +        // function's implicit return variable makes that a redefinition by itself; a
-+        // void function has none.
++        // void function has none, and neither has a prototype (a pure virtual
++        // method), whose formals this covers.
 +        if (symbol.subroutineKind == SubroutineKind::Function && !symbol.returnValVar &&
 +            !symbol.flags.has(MethodFlags::DPIImport) && !symbol.name.empty()) {
 +            if (auto member = symbol.find(symbol.name)) {

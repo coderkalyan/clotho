@@ -422,7 +422,8 @@ FetchContent_Declare(
   #
   # slang-array-query-non-array: IEEE 1800-2023 20.7 makes `$dimensions` 0 "for any
   # other type" (a real, a class handle, ...) and the other query functions 'x on such
-  # an argument, and on a scalar. slang rejected the argument. Not upstream.
+  # an argument, which slang rejected. A scalar is a simple bit vector [0:0], with one
+  # dimension. Not upstream.
   #
   # slang-conditional-implication: Table 11-2 ranks `?:` above `->` and `<->`, so
   # `a ? b : c -> d` is `(a ? b : c) -> d`. slang parsed `c -> d` as the third operand.
@@ -430,15 +431,12 @@ FetchContent_Declare(
   #
   # slang-default-argument-scope: 13.5.3, a default argument "is evaluated in the scope
   # containing the subroutine declaration", so a formal or local never hides a name in
-  # it and it cannot name one. slang looked in the subroutine first. Not upstream.
+  # it and it cannot name one. slang looked in the subroutine first. The labels of an
+  # enum type that a formal declares inline stay visible. Not upstream.
   #
   # slang-for-type-reference: Annex A footnote 18, a type reference in a variable
   # declaration needs `var`; slang did not ask for it in a `for` initializer. Not
   # upstream.
-  #
-  # slang-packed-array-signedness: 7.4.1, a packed array of a named signed type is
-  # unsigned, and only its elements are signed. slang copied the element's signedness.
-  # The elements of a signed array named by a typedef are unsigned too. Not upstream.
   #
   # slang-tolerance-truncation: 11.4.13 truncates a real tolerance converted to an
   # integral type. slang rounded it in a constant `+/-` range. Not upstream.
