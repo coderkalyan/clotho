@@ -56,8 +56,8 @@ The in-run swap covers thunks, which have no frame to migrate.
 - **What swaps.** A thunk schedule group runs through one function whose address
   is in one place only: field 2 of each of its `clotho.wake` slots, which the
   drain reads on every dispatch. For a group of one row of a unit that is the
-  unit's `<row>.entry`; for a group of several rows (S10 of
-  `scheduler-rules.md`), the root dispatcher that calls each row directly. A
+  unit's `<row>.entry`; for a group of several rows, the root dispatcher that
+  calls each row directly. A
   dispatcher is recompiled with its rows: each row is an entry of its unit's
   copy, so the copy defines it, and the recompiled dispatcher's calls bind to
   those definitions first. Baseline code keeps its direct calls and shared

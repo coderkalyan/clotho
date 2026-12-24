@@ -600,7 +600,7 @@ endmodule
 }
 
 // A member a group runs although its own trigger did not fire must not make an
-// event (B52): a body that stores one signal twice would change it and revert it.
+// event: a body that stores one signal twice would change it and revert it.
 // Written from the LRM by an author with no knowledge of the implementation,
 // 2026-12-03, each checked against Icarus Verilog 13, which agrees on every one.
 

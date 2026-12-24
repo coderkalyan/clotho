@@ -318,7 +318,7 @@ TEST_CASE("a rich design: what an edit adds to the design's numbering changes no
     // buckets: what it finds there is the port's, not a place in the module's record,
     // which what the module gains elsewhere moves. The edit also waits on `posedge s0`,
     // which no binding of leaf #(1)'s `ev_seen` waited on, so that unit's stores to the
-    // port test the new bit (S33, `PortLayout::need`).
+    // port test the new bit (`PortLayout::need`).
     SUBCASE("the same in a middle module") {
         units_changed(base, rich({ .pair_extra = kPairExtra }), { { "pair", 1 }, { "leaf", 1 } });
     }
@@ -335,8 +335,8 @@ TEST_CASE("a rich design: what an edit adds to the design's numbering changes no
 }
 
 // A port's storage is its parent's, and every writer of it services the edges some
-// binding of the port waits on (modular-compilation.md, "The boundary"; S33 in
-// scheduler-rules.md): those bits are a joined summary entry of the writer's key. So
+// binding of the port waits on (modular-compilation.md, "The boundary"): those bits
+// are a joined summary entry of the writer's key. So
 // a wait on an edge of a port, from either side of it, changes the waiting unit's
 // code and, when no binding waited on that edge before, the code of the units that
 // write the port.

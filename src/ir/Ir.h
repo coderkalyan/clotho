@@ -1898,10 +1898,9 @@ struct TagInfo {
     // reads "not queued" and a waker of the park's own queue pushes the process
     // (BodyEmitter::emit_arm_wake_word). Implies `blocks_thunk`.
     //
-    // A process whose body holds one cannot be subscribed statically
-    // (docs/design/scheduler-rules.md S1, B51): its static entry tests the same word, finds
-    // it armed at this park and resumes the process there, for an event the park does not
-    // name. Such a process waits for its leading list at its head instead, like any
+    // A process whose body holds one cannot be subscribed statically: its static entry tests
+    // the same word, finds it armed at this park and resumes the process there, for an event
+    // the park does not name. Such a process waits for its leading list at its head instead, like any
     // `forever begin @(list) ... end` (DesignEmitter::waits_at_head). A park that leaves the word
     // set -- a `#delay`, a join, a task call -- does not arm it.
     //
@@ -2243,7 +2242,7 @@ public:
 };
 
 // What the scheduler trace needs to know about a store that belongs to a force or a
-// procedural `assign` (LRM 10.6; docs/design/scheduler-trace.md, rule R14). The state
+// procedural `assign` (LRM 10.6; rule R14 of runtime/TraceCheck.cpp). The state
 // of an override lives in hidden signals the frontend lowers (a variable's `<var>$force_site`
 // and `<var>$assign_site`, the `active` flag of a net's force site), and the value it gives
 // is stored by plain stores, so the backend cannot tell the stores that begin, end and apply

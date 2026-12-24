@@ -868,8 +868,8 @@ TEST_CASE("event waits emit wait queues, always loops, and queue servicing") {
 
 TEST_CASE("an always whose body parks at an event control waits at its head; a plain one stays subscribed") {
     // `n` has no park of its own: it is one thunk, subscribed once to clk's static posedge
-    // bucket (S1). `m` parks at an intra-body @(posedge done), which arms its wake word, so
-    // its leading control cannot be a static entry that would wake it there (B51): it waits for
+    // bucket. `m` parks at an intra-body @(posedge done), which arms its wake word, so
+    // its leading control cannot be a static entry that would wake it there: it waits for
     // clk at the top of its loop, a dynamic waiter like its wait on done.
     constexpr std::string_view src = R"(
         module w;

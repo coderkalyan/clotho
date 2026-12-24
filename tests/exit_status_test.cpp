@@ -576,7 +576,7 @@ TEST_CASE("exit status: `clotho run` exits 1 after a $fatal and 0 after $finish(
 
 // Two suspension-free procedures that wake each other forever at one time step.
 // Both are thunks, so the activations chain from one thunk's return to the next
-// (threaded dispatch, scheduler-rules.md S32) and never pass the drain loop: the
+// (threaded dispatch) and never pass the drain loop: the
 // activation limit has to be counted on that path too, or the run never ends. The
 // last display reads both variables, so neither procedure is dead code.
 TEST_CASE("exit status: a zero-delay oscillation between thunks ends the run with status 1") {

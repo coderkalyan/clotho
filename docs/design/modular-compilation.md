@@ -132,7 +132,7 @@ backend consumes (`clotho run --stat=units` reports what is still split).
   read by no parent, and stores into unread signals inside a surviving process.
 - `prune_self_waits` (`src/ir/SelfWaits.cpp`) takes out of an `always`
   procedure's event control the variables only its own blocking assignments
-  write (LRM 9.4.2; `scheduler-rules.md` S31). Unit-local like the two above: a
+  write (LRM 9.4.2). Unit-local like the two above: a
   name another unit writes and a signal a child port binds keep their entries,
   so every instance of a unit keeps the same list. It runs only for `build` and
   `run`, not under `--as-written`.

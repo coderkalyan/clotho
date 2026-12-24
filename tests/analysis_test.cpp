@@ -82,7 +82,7 @@ TEST_CASE("tag_info keeps the whitelist and blacklist polarities apart") {
 }
 
 // The park that arms the wake word is a property of the opcode, and it is what takes an always
-// out of the static subscription of its leading list (docs/design/scheduler-rules.md S1, B51). A
+// out of the static subscription of its leading list. A
 // park that leaves the word set does not arm it, and nor does anything that does not park.
 TEST_CASE("tag_info names the parks that arm the wake word") {
     for (const ir::Inst::Tag t : { ir::Inst::Tag::Wait,

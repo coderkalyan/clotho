@@ -36,8 +36,8 @@ int run_jit(Module&                           m,
             const LocResolver&                resolve  = {});
 
 #ifdef CLOTHO_EXTRA_ASSERTS
-// What the scheduler trace's checker found in the run that just ended (docs/design/
-// scheduler-trace.md): the rule it broke ("R5.1") and its report.
+// What the scheduler trace's checker (runtime/TraceCheck.cpp) found in the run that just
+// ended: the check that failed ("R5.1") and its report.
 struct TraceViolation {
     std::string rule;
     std::string report;

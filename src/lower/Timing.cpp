@@ -2169,8 +2169,7 @@ ir::Index Lowerer::sampled_event_hit(ir::Index            old,
 //
 // The value compared is the one the expression has when the woken process runs, which is
 // after the process that changed it has suspended. A change that is undone before then is
-// not seen, unlike one of an expression over signals (synth_event_net;
-// docs/design/scheduler-rules.md R9).
+// not seen, unlike one of an expression over signals (synth_event_net).
 //
 // An explicit control evaluates its expression where the wait begins, so a null class
 // handle in a term is the located fatal of LRM 8.4 and a null virtual interface the one

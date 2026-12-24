@@ -26,7 +26,7 @@ ExitCode columns (tools/BaseRunner.py in sv-tests) and each test's log:
               CLOTHO_EXTRA_ASSERTS (the linux-x64 binary has it) printed
               `clotho: scheduler trace violation:` in the log. Read before pass and
               unsupported, since the run ended early with an exit status of its own
-              (docs/design/scheduler-trace.md)
+              (src/runtime/TraceCheck.cpp)
   xz-audit    the run broke a claim of the x/z analysis: the x/z audit of a build with
               CLOTHO_EXTRA_ASSERTS printed `internal error: a value the x/z analysis`
               in the log (docs/design/x-and-z.md). Always a Clotho bug, so no
@@ -71,7 +71,7 @@ KNOWN_TITLE = {
 }
 SELF_CHECK_FAILED = re.compile(r"^\s*FAIL(ED)?\b", re.M)
 # What `clotho run` prints, in a build with the scheduler trace check, when a run breaks a rule
-# (docs/design/scheduler-trace.md); the next line names the rule and what broke it.
+# (src/runtime/TraceCheck.cpp); the next line names the rule and what broke it.
 TRACE_VIOLATION = re.compile(r"^clotho: scheduler trace violation:\n(.*)$", re.M)
 # What `clotho run` prints, in a build with the x/z audit, when a value breaks a claim of the
 # x/z analysis (docs/design/x-and-z.md); the line after the location names it.
