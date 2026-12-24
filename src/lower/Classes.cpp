@@ -4,6 +4,52 @@
 
 namespace clotho::lower {
 
+namespace {
+
+const slang::ast::FormalArgumentSymbol* formal_named(const slang::ast::SubroutineSymbol& sub, std::string_view name) {
+    for (const slang::ast::FormalArgumentSymbol* formal : sub.getArguments()) {
+        if (formal->name == name) {
+            return formal;
+        }
+    }
+    return nullptr;
+}
+
+// The formal that `formal`, of the constructor of `clt`, stands for: itself, or,
+// where a `default` argument expanded to it, the one the superclass chain wrote,
+// which has the same direction, type, name and default value (LRM 8.17). slang
+// copies it into the subclass, and can bind the copy's default value there, where
+// a name may mean something else; the written one is the one to evaluate. 8.17
+// keeps the name unique in an argument list that has `default`.
+const slang::ast::FormalArgumentSymbol& written_formal(const slang::ast::ClassType&            clt,
+                                                       const slang::ast::FormalArgumentSymbol& formal) {
+    const slang::ast::FormalArgumentSymbol* written = &formal;
+    for (const slang::ast::ClassType* k = &clt;;) {
+        const slang::ast::SubroutineSymbol* ctor = k->getConstructor();
+        if (ctor == nullptr || !ctor->flags.has(slang::ast::MethodFlags::DefaultedSuperArg)) {
+            break;
+        }
+        k                                        = &k->getBaseClass()->getCanonicalType().as<slang::ast::ClassType>();
+        const slang::ast::SubroutineSymbol* base = k->getConstructor();
+        const auto* const                   next = base != nullptr ? formal_named(*base, written->name) : nullptr;
+        if (next == nullptr) {
+            break;
+        }
+        written = next;
+    }
+    return *written;
+}
+
+// Whether `ctor` is the implicit `new` of a class that says `extends B(default)`
+// and writes none: its arguments are the superclass's and it does nothing but
+// `super.new(default)` (LRM 8.17). slang gives it no body and no `this`.
+bool is_implicit_default_ctor(const slang::ast::SubroutineSymbol& ctor) {
+    return ctor.flags.has(slang::ast::MethodFlags::DefaultedSuperArg) &&
+           ctor.flags.has(slang::ast::MethodFlags::BuiltIn);
+}
+
+} // namespace
+
 // Publish a lowered class: cache it against its ClassType and record its declared
 // name in the pool. One call for both because they are one fact -- this Ref is now
 // the design's handle on this class -- and because the name has exactly one chance
@@ -1204,8 +1250,7 @@ void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
         emit_base_construction(clt, handle, b, l);
         return;
     }
-    const ir::FunctionId id      = function_id(*ctor); // splices `this` as formal 0
-    const auto           formals = ctor->getArguments();
+    const auto formals = ctor->getArguments();
     if (actuals.size() > formals.size()) {
         internal_error("internal: constructor argument count mismatch"); // slang binds the arguments.
     }
@@ -1219,21 +1264,34 @@ void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
     //
     // `uvm_callbacks_base extends uvm_object` is the shape: no `new` of its own,
     // and uvm_object's takes `string name=""`.
-    std::vector<const Expression*> filled(actuals.begin(), actuals.end());
-    for (size_t k = actuals.size(); k < formals.size(); k++) {
-        const Expression* def = formals[k]->getDefaultValue();
-        if (def == nullptr) {
+    std::vector<const slang::ast::FormalArgumentSymbol*> written;
+    std::vector<const Expression*>                       filled;
+    written.reserve(formals.size());
+    filled.reserve(formals.size());
+    for (size_t k = 0; k < formals.size(); k++) {
+        written.push_back(&written_formal(clt, *formals[k]));
+        const Expression* arg = k < actuals.size() ? actuals[k] : nullptr;
+        if (arg == nullptr || arg == formals[k]->getDefaultValue()) {
+            arg = written[k]->getDefaultValue();
+        }
+        if (arg == nullptr) {
             unsupported("constructor argument count mismatch");
         }
-        filled.push_back(def);
+        filled.push_back(arg);
     }
+    if (is_implicit_default_ctor(*ctor)) {
+        const slang::ast::ClassType& base = *base_class_of(clt);
+        emit_ctor_call(base, base.getConstructor(), filled, handle, b, l);
+        return;
+    }
+    const ir::FunctionId    id = function_id(*ctor); // splices `this` as formal 0
     std::vector<CopyOutArg> outs;
     // A defaulted constructor argument evaluates against the object under
     // construction (LRM 8.7 + 13.5.3): its implicit `this` is `handle`, typed
     // as the class DECLARING the constructor — a base ctor's default sees the
     // base class, not the most-derived one being built.
     std::vector<ir::Operand> args =
-      build_call_args(formals, filled, outs, b, l, CtorThis{ .handle = handle, .cls = lower_type(clt) });
+      build_call_args(written, filled, outs, b, l, CtorThis{ .handle = handle, .cls = lower_type(clt) });
     args.insert(args.begin(), handle);
     b.call(id, args, l); // the constructor is void
     emit_call_copyouts(outs, b, l);
@@ -1272,10 +1330,32 @@ void Lowerer::emit_base_construction(const slang::ast::ClassType& clt,
             emit_ctor_call(base_clt, std::get<0>(cc->subroutine), cc->arguments(), handle, b, l);
             return;
         }
-        // `super.new()` to a ctor-less base: fall through to no-arg construction.
+        // `super.new()` to a ctor-less base: fall through.
+    }
+    const SubroutineSymbol* base_ctor = base_clt.getConstructor();
+    const SubroutineSymbol* own       = clt.getConstructor();
+    // A constructor with a `default` argument that passes the superclass nothing
+    // else passes it what `default` expanded to: with `super.new(default)`, with
+    // no super.new and with `extends B(default)` alike (LRM 8.17). This is the
+    // entry of that constructor, so its formals are in scope; the call is lowered
+    // as if it named each of them.
+    if (own != nullptr && base_ctor != nullptr && own->flags.has(slang::ast::MethodFlags::DefaultedSuperArg) &&
+        !is_implicit_default_ctor(*own)) {
+        // A deque: `args` points into it.
+        std::deque<slang::ast::NamedValueExpression> names;
+        std::vector<const Expression*>               args;
+        for (const slang::ast::FormalArgumentSymbol* formal : base_ctor->getArguments()) {
+            const slang::ast::FormalArgumentSymbol* mine = formal_named(*own, formal->name);
+            if (mine == nullptr) {
+                internal_error("internal: a `default` constructor argument list lacks a superclass argument");
+            }
+            args.push_back(&names.emplace_back(*mine, slang::SourceRange{ mine->location, mine->location }));
+        }
+        emit_ctor_call(base_clt, base_ctor, args, handle, b, l);
+        return;
     }
     // Implicit no-arg base construction (base's own defaults applied already).
-    emit_ctor_call(base_clt, base_clt.getConstructor(), {}, handle, b, l);
+    emit_ctor_call(base_clt, base_ctor, {}, handle, b, l);
 }
 
 // Apply a class's non-static property default initializers to a freshly-new'd
