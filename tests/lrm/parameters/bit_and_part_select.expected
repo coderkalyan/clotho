@@ -1,0 +1,6 @@
+literal 1 a 9
+declared 1 0 c 3
+from a range 1 c
+literal 1 a 9
+declared 0 1 3 c
+from a range 0 3

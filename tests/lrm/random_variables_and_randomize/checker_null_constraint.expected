@@ -1,0 +1,3 @@
+holds: ok=1 x=3 y=9
+fails: ok=0 x=3 y=2
+fails: pre=1 post=0

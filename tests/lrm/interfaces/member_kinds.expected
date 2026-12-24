@@ -1,0 +1,6 @@
+queue size awaited until 1
+struct: a=8 s=ab
+array: m[2]=3a
+queue: size=2 q[1]=6
+real: x=1.5
+wide: w=0000000abc000000000000000

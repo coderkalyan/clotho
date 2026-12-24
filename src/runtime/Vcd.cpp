@@ -44,8 +44,7 @@ struct VcdVar {
     // named event (LRM 15.5): no value, only occurrences. `mm` points at the
     // event's 64-bit last-trigger tick, so the ordinary shadow diff detects a
     // trigger, and the emitted change is the bare pulse `1<id>`.
-    bool           is_event    = false;
-    bool           seen        = false;   // shadow valid (a value has been dumped)
+    bool is_event = false;
     // Shadow of the last dumped *raw* slot: mm_bytes of the mm field, then z_bytes
     // of the z field. The diff is a memcmp of these against the live slot; the
     // planes are assembled (vcd_read_planes) only when they differ.
@@ -56,11 +55,17 @@ struct VcdVar {
     std::string suffix;
 };
 
+// The sections of a dump (LRM §21.7.2.3): a keyword, value changes, `$end`.
+enum class VcdSection : uint8_t { Vars, Off, On, All };
+constexpr std::string_view kVcdSectionKeyword[] = { "$dumpvars\n", "$dumpoff\n", "$dumpon\n", "$dumpall\n" };
+
 // The producer -> sink record stream is a byte buffer of self-describing records,
 // so a value of any width travels inline and the sink stays stateless. A record is
 // a tag byte followed by:
-//   tag 1 (time):   u64 tick
-//   tag 0 (change): u32 idx, u32 nwords, then nwords u64 each of must, may, z
+//   tag 1 (time):        u64 tick
+//   tag 0 (change):      u32 idx, u32 nwords, then nwords u64 each of must, may, z
+//   tag 2 (section):     u8 VcdSection
+//   tag 3 (section end): nothing
 // Keeping the planes in the record (not a shadow reference) is what lets the sink
 // run on another thread or format an alternate backend (FST, viewer).
 
@@ -86,10 +91,10 @@ struct VcdEngine {
     uint64_t written = 0;
     uint32_t max_nwords = 1;    // widest variable, in words (sizes scratch / buffers)
     uint32_t next_id    = 0;    // next VCD identifier index (assigned per registration)
-    bool started        = false;   // header finished ($enddefinitions written)
-    bool active         = false;   // dumping (cleared by $dumpoff)
-    bool force_all      = false;   // next flush emits every var ($dumpall / $dumpon / initial)
-    bool pending_off    = false;   // next flush emits an all-x checkpoint, then deactivates
+    bool     started    = false; // header finished ($enddefinitions written)
+    // The sections the next flush writes, in order (vcd_queue_section).
+    std::array<VcdSection, 4> sections{};
+    uint8_t                   nsections = 0;
 
     static constexpr size_t iobuf_size = 1u << 20;   // 1 MiB
 };
@@ -270,7 +275,7 @@ void vcd_read_planes(const VcdVar& v, uint64_t* out) {
 // The decimal is the shortest round-tripping form (std::to_chars), so a reader's
 // strtod recovers the exact bits; iverilog's %.16g can lose the last ulp.
 // A real has no x/z, so the only way `may` can differ from `must` is the all-x
-// $dumpoff checkpoint (rt_vcd_flush), which prints as NaN -- iverilog's spelling,
+// $dumpoff section (vcd_scan_section), which prints as NaN -- iverilog's spelling,
 // and the one value no real can otherwise round-trip to.
 void vcd_emit_real(const VcdVar& v, const uint64_t* must, const uint64_t* may) {
     char   buf[40];
@@ -323,68 +328,51 @@ void vcd_emit(const VcdVar& v, const uint64_t* must, const uint64_t* may, const 
         vcd_puts(v.suffix);
         return;
     }
-    // One capacity check for the whole line: 'b' + up to width digits + suffix. Then
-    // write through a local pointer, no per-character bounds check.
-    const size_t need = static_cast<size_t>(v.width) + v.suffix.size() + 2;
-    if (g_vcd.out_len + need > VcdEngine::iobuf_size) {
-        vcd_flush_out();
-    }
-    char* wp = g_vcd.iobuf + g_vcd.out_len;
+    // Append the digits of bits [0, n), high first, a buffer's worth at a time: a
+    // vector may be wider than the buffer. No per-character bounds check.
+    const auto put_bits = [&](uint32_t n) {
+        while (n != 0) {
+            if (g_vcd.out_len == VcdEngine::iobuf_size) {
+                vcd_flush_out();
+            }
+            const size_t take = std::min<size_t>(n, VcdEngine::iobuf_size - g_vcd.out_len);
+            char*        wp   = g_vcd.iobuf + g_vcd.out_len;
+            for (size_t k = 0; k < take; ++k) {
+                wp[k] = bitc(--n);
+            }
+            g_vcd.out_len += take;
+        }
+    };
     if (v.width == 1) {
-        *wp++ = bitc(0);
+        vcd_put(bitc(0));
     } else {
-        *wp++          = 'b';
+        vcd_put('b');
         const char msb = bitc(v.width - 1);
-        if (msb == '0') {
-            int hi = -1;
-            for (int i = static_cast<int>(v.width) - 1; i >= 0; --i) {
-                if (bitc(static_cast<uint32_t>(i)) != '0') {
-                    hi = i;
-                    break;
-                }
-            }
-            if (hi < 0) {
-                *wp++ = '0';
-            } else {
-                if (bitc(static_cast<uint32_t>(hi)) != '1') {
-                    *wp++ = '0';
-                }
-                for (int i = hi; i >= 0; --i) {
-                    *wp++ = bitc(static_cast<uint32_t>(i));
-                }
-            }
-        } else if (msb == '1') {
-            for (int i = static_cast<int>(v.width) - 1; i >= 0; --i) {
-                *wp++ = bitc(static_cast<uint32_t>(i));
-            }
+        if (msb == '1') {
+            put_bits(v.width);
         } else {
-            // x / z MSB: one marker char forces the reader's left-extension, then the
-            // bits below the leading run (every bit above `hi` equals the marker).
-            *wp++  = msb;
-            int hi = -1;
-            for (int i = static_cast<int>(v.width) - 2; i >= 0; --i) {
-                if (bitc(static_cast<uint32_t>(i)) != msb) {
-                    hi = i;
-                    break;
-                }
+            // `n` bits lie below the leading run of `msb`. One `msb` stands for the
+            // run, except a 0 above a 1, which the reader's left-extension gives.
+            uint32_t n = v.width - 1;
+            while (n != 0 && bitc(n - 1) == msb) {
+                --n;
             }
-            for (int i = hi; i >= 0; --i) {
-                *wp++ = bitc(static_cast<uint32_t>(i));
+            if (msb != '0' || n == 0 || bitc(n - 1) != '1') {
+                vcd_put(msb);
             }
+            put_bits(n);
         }
     }
     // Precomputed suffix: scalar idcode+"\n", vector " "+idcode+"\n".
-    std::memcpy(wp, v.suffix.data(), v.suffix.size());
-    wp += v.suffix.size();
-    g_vcd.out_len = static_cast<size_t>(wp - g_vcd.iobuf);
+    vcd_puts(v.suffix);
 }
 
 // -- Producer / sink seam --
 //
 // The producer (rt_vcd_flush, on the sim thread) diffs against the shadow and
-// appends records; the sink (vcd_drain) turns records into VCD text. Splitting the
-// two here is what lets a later step move vcd_drain onto a writer thread, or swap
-// in an FST / viewer sink, without touching the producer.
+// appends records; the sink (vcd_write_records, on the writer thread) turns records
+// into VCD text. The split lets an FST / viewer sink replace it without touching the
+// producer.
 
 // Grow recbuf by `n` and return a pointer to the fresh region. recbuf is reserved
 // to a whole handoff batch at start, so resize never reallocates -- far cheaper
@@ -420,8 +408,8 @@ bool vcd_scan_var(uint32_t i, bool force) {
     uint8_t* sh = v.shadow.data();
     // Cheap diff on the raw slot bytes (no plane assembly). Assemble the planes
     // only when the value actually changed.
-    if (!force && v.seen && std::memcmp(v.mm, sh, v.mm_bytes) == 0
-        && (v.z_bytes == 0 || std::memcmp(v.z, sh + v.mm_bytes, v.z_bytes) == 0)) {
+    if (!force && std::memcmp(v.mm, sh, v.mm_bytes) == 0 &&
+        (v.z_bytes == 0 || std::memcmp(v.z, sh + v.mm_bytes, v.z_bytes) == 0)) {
         return false;
     }
     uint64_t* scan = g_vcd.scratch.data();
@@ -431,8 +419,74 @@ bool vcd_scan_var(uint32_t i, bool force) {
     if (v.z_bytes != 0) {
         std::memcpy(sh + v.mm_bytes, v.z, v.z_bytes);
     }
-    v.seen = true;
     return true;
+}
+
+// Append one section: every variable's value, or x under $dumpoff (LRM 21.7.1.3).
+// A section no variable has a value in (events alone, none triggered) is left out.
+// Returns whether it was appended.
+bool vcd_scan_section(VcdSection s) {
+    const size_t mark     = g_vcd.recbuf.size();
+    uint8_t*     d        = vcd_rec_grow(2);
+    d[0]                  = 2;
+    d[1]                  = static_cast<uint8_t>(s);
+    uint64_t* const scan  = g_vcd.scratch.data();
+    const uint32_t  nvars = static_cast<uint32_t>(g_vcd.vars.size());
+    bool            any   = false;
+    for (uint32_t i = 0; i < nvars; ++i) {
+        VcdVar& v = g_vcd.vars[i];
+        if (s == VcdSection::Off) {
+            // An event has no value to make unknown, and `1<id>` here would read as
+            // a trigger that never happened.
+            if (v.is_event) {
+                continue;
+            }
+            const uint32_t nw = v.nwords;
+            std::memset(scan, 0, static_cast<size_t>(3) * nw * 8); // must = 0, z = 0
+            for (uint32_t k = 0; k < nw; ++k) {
+                scan[nw + k] = ~0ull; // may = all ones (x)
+            }
+            scan[2 * nw - 1] &= vcd_topmask(v.width);
+            // The shadow is left stale: only a section resumes the dump, and it
+            // states every value and rewrites the shadows.
+            vcd_rec_change(i, scan, nw);
+            any = true;
+        } else if (!v.is_event) {
+            any |= vcd_scan_var(i, true);
+        } else if (g_vcd.epoch[i] != 0) {
+            // An event has no current value: it shows only if it triggered in this step
+            // while the dump was on, which is when rt_vcd_touch marks it.
+            any |= vcd_scan_var(i, false);
+        } else {
+            // A trigger missed while dumping was off must not surface as a pulse later.
+            std::memcpy(v.shadow.data(), v.mm, v.mm_bytes);
+        }
+    }
+    if (!any) {
+        g_vcd.recbuf.resize(mark);
+        return false;
+    }
+    *vcd_rec_grow(1) = 3;
+    return true;
+}
+
+// Add a section to those this time step ends with. 21.7.1.3 makes a checkpoint where
+// $dumpoff and $dumpon execute, but the file holds one settled value per variable per
+// time (21.7.1.2 starts the dump at the end of the time unit), so the sections are
+// written when the step ends and each appears at most once. A section leaves the dump
+// off ($dumpoff) or on (the rest), so a task run again restores the state its earlier
+// section left, and the sections after that one are dropped. $dumpoff and $dumpon
+// therefore alternate, and the last one run decides. Dumping is switched here, at
+// the call, as the section says.
+void vcd_queue_section(VcdSection s) {
+    rt_vcd_active = s != VcdSection::Off;
+    for (uint8_t i = 0; i < g_vcd.nsections; ++i) {
+        if (g_vcd.sections[i] == s) {
+            g_vcd.nsections = static_cast<uint8_t>(i + 1);
+            return;
+        }
+    }
+    g_vcd.sections[g_vcd.nsections++] = s;
 }
 
 // Writer-thread scratch for the aligned plane copy (only the writer touches it).
@@ -469,11 +523,14 @@ bool vcd_limit_reached() {
 // and the read-only var table (no diff / shadow state), so it runs on the writer
 // thread while the sim thread fills the next buffer.
 void vcd_write_records(const std::vector<uint8_t>& buf) {
+    if (vcd_limit_hit.load(std::memory_order_relaxed)) {
+        return; // capped: a buffer may begin inside the instant that was dropped
+    }
     size_t p = 0;
     while (p < buf.size()) {
         const uint8_t tag = buf[p++];
         if (tag == 1) {
-            if (vcd_limit_hit.load(std::memory_order_relaxed) || vcd_limit_reached()) {
+            if (vcd_limit_reached()) {
                 return;   // capped: this instant and everything after it is dropped
             }
             uint64_t tick = 0;
@@ -482,6 +539,10 @@ void vcd_write_records(const std::vector<uint8_t>& buf) {
             vcd_put('#');
             vcd_put_dec(tick);
             vcd_put('\n');
+        } else if (tag == 2) {
+            vcd_puts(kVcdSectionKeyword[buf[p++]]);
+        } else if (tag == 3) {
+            vcd_puts("$end\n");
         } else {
             uint32_t idx = 0, nw = 0;
             std::memcpy(&idx, &buf[p], sizeof(idx));
@@ -547,7 +608,8 @@ void vcd_writer_loop() {
     }
 }
 
-// Hand the current record buffer to the writer and take a recycled one. Blocks
+// Hand the current record buffer to the writer and take a recycled one. A buffer
+// ends between instants or between sections, never inside one. Blocks
 // only if every pooled buffer is in flight (backpressure). A no-op on an empty
 // buffer.
 void vcd_handoff() {
@@ -573,10 +635,8 @@ bool vcd_capped() {
     if (!vcd_limit_hit.load(std::memory_order_acquire)) {
         return false;
     }
-    g_vcd.active      = false;
-    rt_vcd_active     = 0;
-    g_vcd.pending_off = false;
-    g_vcd.force_all   = false;
+    rt_vcd_active   = 0;
+    g_vcd.nsections = 0;
     g_vcd.recbuf.clear();
     return true;
 }
@@ -645,8 +705,7 @@ static void vcd_register(std::string_view ref, uint32_t width, uint32_t flags, c
         // object that variable names now: its 64-bit last-trigger tick, not a value
         // slot. Diff all eight bytes, and seed the shadow with the never-triggered
         // sentinel an object starts with, so a trigger at tick 0 still reads as a
-        // change. `seen` starts true for the same reason -- there is no power-on
-        // value to dump, only occurrences.
+        // change.
         //
         // The object learns its dump index here, so a trigger reached through any
         // handle marks this variable dirty, and it is kept for the run because `mm`
@@ -666,7 +725,6 @@ static void vcd_register(std::string_view ref, uint32_t width, uint32_t flags, c
         }
         v.mm_bytes = sizeof(uint64_t);
         v.z_bytes  = 0;
-        v.seen     = true;
         v.shadow.assign(v.mm_bytes, 0xFF);
     } else {
         v.shadow.assign(static_cast<size_t>(v.mm_bytes) + v.z_bytes, 0);
@@ -699,9 +757,10 @@ static void vcd_register(std::string_view ref, uint32_t width, uint32_t flags, c
     g_vcd.vars.push_back(std::move(v));
 }
 
-// Mirror of g_vcd.active exposed as a plain external byte (global scope so the
-// symbol matches the JIT's external reference) so the JIT can inline the "is VCD
-// dumping active?" check and skip the rt_vcd_touch call entirely when it is not.
+// Whether the dump is on: set by $dumpvars / $dumpon, cleared by $dumpoff and at
+// close. A plain external byte (global scope so the symbol matches the JIT's
+// external reference) so the JIT can inline the check and skip the rt_vcd_touch
+// call entirely when it is not.
 extern "C" {
 unsigned char rt_vcd_active = 0;
 }
@@ -727,13 +786,13 @@ static void vcd_alias(std::string_view name, uint32_t width, uint32_t flags, uin
 extern "C" void rt_vcd_touch(uint32_t idx) {
     // idx >= epoch.size() covers a not-dumped NBA target passed as (uint32_t)-1.
     // Setting the flag is idempotent, so no dedup / list bookkeeping is needed.
-    if (g_vcd.active && idx < g_vcd.epoch.size()) {
+    if (rt_vcd_active && idx < g_vcd.epoch.size()) {
         g_vcd.epoch[idx] = 1;
     }
 }
 
 extern "C" void rt_vcd_touch_range(uint32_t base, uint32_t count) {
-    if (!g_vcd.active) {
+    if (!rt_vcd_active) {
         return;
     }
     uint32_t end = base + count;
@@ -793,11 +852,11 @@ static void vcd_start() {
     g_vcd.epoch.assign(g_vcd.vars.size(), 0);
     vcd_writer_scratch.reserve(static_cast<size_t>(3) * g_vcd.max_nwords);
     // Size every record buffer to hold a full handoff batch plus one more whole
-    // instant, so the producer never allocates and never splits an instant
-    // across buffers. A worst-case instant is a full-dump change for every
-    // variable plus one time marker. Spawn the writer only after the header is
-    // fully written on this (sim) thread, so file access never overlaps.
-    size_t instant_bytes = 1 + sizeof(uint64_t); // one time marker
+    // instant or section, so the producer never allocates. The worst case is a
+    // full-dump change for every variable plus a time marker and the two section
+    // records. Spawn the writer only after the header is fully written on this
+    // (sim) thread, so file access never overlaps.
+    size_t instant_bytes = 1 + sizeof(uint64_t) + 3; // time marker, section open and end
     for (const VcdVar& v : g_vcd.vars) {
         instant_bytes += 1 + 2 * sizeof(uint32_t) + static_cast<size_t>(3) * v.nwords * 8;
     }
@@ -818,97 +877,44 @@ static void vcd_start() {
 }
 
 extern "C" void rt_vcd_dumpvars(void* wheel, uint64_t tick_fs, const rt_vcd_row* rows, uint32_t n) {
-    if (!g_vcd.started) {
-        if (!vcd_begin(wheel, tick_fs)) {
-            return;
-        }
-        for (uint32_t i = 0; i < n; ++i) {
-            vcd_row(rows[i]);
-        }
-        vcd_start();
+    // Only the first call starts the dump. A later one changes nothing: a dump that
+    // $dumpoff suspended is resumed by $dumpon alone (21.7.1.3), and the variables of
+    // a running one are all dumped already. A call at a later time, which 21.7.1.2
+    // does not allow, is ignored the same way.
+    if (g_vcd.started || !vcd_begin(wheel, tick_fs)) {
+        return;
     }
-    if (vcd_capped()) {
-        return;   // the cap was already reached: $dumpvars does not restart the dump
+    for (uint32_t i = 0; i < n; ++i) {
+        vcd_row(rows[i]);
     }
-    g_vcd.active    = true;
-    rt_vcd_active   = 1;
-    g_vcd.force_all = true;   // the first flush emits every variable's initial value
+    vcd_start();
+    vcd_queue_section(VcdSection::Vars); // the step lists every variable's value
 }
 
 extern "C" void rt_vcd_flush(uint64_t tick) {
-    if (g_vcd.file == nullptr || vcd_capped()) {
+    if (g_vcd.file == nullptr || vcd_capped() || (!rt_vcd_active && g_vcd.nsections == 0)) {
         return;
     }
-    uint64_t* const scan  = g_vcd.scratch.data();
-    const uint32_t  nvars = static_cast<uint32_t>(g_vcd.vars.size());
-    if (g_vcd.pending_off) {
-        // $dumpoff checkpoint: mark every variable all-x at this instant. An event
-        // is skipped -- it has no value to make unknown, and `1<id>` here would
-        // read as a trigger that never happened.
-        const size_t cmark = g_vcd.recbuf.size();
-        vcd_rec_time(tick);
-        bool checkpointed = false;
-        for (uint32_t i = 0; i < nvars; ++i) {
-            VcdVar& v = g_vcd.vars[i];
-            if (v.is_event) {
-                g_vcd.epoch[i] = 0;
-                continue;
-            }
-            const uint32_t nw = v.nwords;
-            std::memset(scan, 0, static_cast<size_t>(3) * nw * 8);   // must = 0, z = 0
-            for (uint32_t k = 0; k < nw; ++k) {
-                scan[nw + k] = ~0ull;   // may = all ones (x)
-            }
-            scan[2 * nw - 1] &= vcd_topmask(v.width);
-            vcd_rec_change(i, scan, nw);
-            checkpointed = true;
-            // The shadow (raw slot) is left stale: $dumpon re-arms a full dump
-            // (force_all), which re-emits every variable and rewrites the shadow.
-            v.seen         = true;
-            g_vcd.epoch[i] = 0;
-        }
-        if (!checkpointed) {
-            // Nothing to make unknown (a design whose only dumped variables are
-            // events): drop the marker rather than write a bare `#tick`.
-            g_vcd.recbuf.resize(cmark);
-        }
-        g_vcd.pending_off = false;
-        g_vcd.active      = false;
-        rt_vcd_active     = 0;
-        vcd_handoff();
-        return;
-    }
-    if (!g_vcd.active) {
-        return;
-    }
-    // Produce a time marker followed by the changed variables; drop the marker if
-    // nothing changed (no-change instants emit nothing). Scan in index order,
-    // reading + diffing only the variables the dirty set marked. No per-instant
-    // sort: index order is byte-identical to a full scan for free, and the epoch
-    // check skips the expensive read/diff for the rest.
+    const uint32_t nvars = static_cast<uint32_t>(g_vcd.vars.size());
+    // Produce a time marker followed by this step's sections, or else by the changed
+    // variables; drop the marker if there is neither (no-change instants emit
+    // nothing). Scan in index order, reading + diffing only the variables the dirty
+    // set marked. No per-instant sort: index order is byte-identical to a full scan
+    // for free, and the epoch check skips the expensive read/diff for the rest.
     const size_t mark = g_vcd.recbuf.size();
     vcd_rec_time(tick);
     bool any = false;
-    if (g_vcd.force_all) {
-        for (uint32_t i = 0; i < nvars; ++i) {
-            const bool touched = g_vcd.epoch[i] != 0;
-            g_vcd.epoch[i]     = 0;
-            VcdVar& v          = g_vcd.vars[i];
-            if (v.is_event) {
-                // A forced dump ($dumpvars / $dumpall / $dumpon) states current
-                // values, and an event has none -- it is emitted only when it
-                // actually triggers. So pulse only if it triggered this instant,
-                // and otherwise resync the shadow, which keeps a trigger that
-                // happened while dumping was off from surfacing as a pulse here.
-                if (touched) {
-                    any |= vcd_scan_var(i, false);
-                } else {
-                    std::memcpy(v.shadow.data(), v.mm, v.mm_bytes);
+    if (g_vcd.nsections != 0) {
+        for (uint8_t k = 0; k < g_vcd.nsections; ++k) {
+            if (vcd_scan_section(g_vcd.sections[k])) {
+                any = true;
+                if (g_vcd.recbuf.size() >= kVcdHandoffBytes) {
+                    vcd_handoff(); // a buffer has room for one section past the mark
                 }
-                continue;
             }
-            any |= vcd_scan_var(i, true);
         }
+        std::fill(g_vcd.epoch.begin(), g_vcd.epoch.end(), uint8_t{ 0 });
+        g_vcd.nsections = 0;
     } else {
         // Hot loop over one dense byte array (no fat-struct access): scan a var
         // iff it was written this instant.
@@ -923,32 +929,31 @@ extern "C" void rt_vcd_flush(uint64_t tick) {
     if (!any) {
         g_vcd.recbuf.resize(mark);
     }
-    g_vcd.force_all = false;
     // Hand the batch to the writer once it is large enough; small instants
     // accumulate to amortize the handoff. The remainder flushes at $dumpflush /
-    // close.
-    if (g_vcd.recbuf.size() >= kVcdHandoffBytes) {
+    // close. A step that leaves the dump off hands off at once, as no later step
+    // adds to the batch.
+    if (!rt_vcd_active || g_vcd.recbuf.size() >= kVcdHandoffBytes) {
         vcd_handoff();
     }
 }
 
 extern "C" void rt_vcd_off(void) {
-    if (g_vcd.active) {
-        g_vcd.pending_off = true;
+    if (rt_vcd_active) {
+        vcd_queue_section(VcdSection::Off);
     }
 }
 
 extern "C" void rt_vcd_on(void) {
-    if (g_vcd.started && !vcd_capped()) {
-        g_vcd.active    = true;
-        rt_vcd_active   = 1;
-        g_vcd.force_all = true;
+    // No effect on a dump that is running.
+    if (g_vcd.started && !rt_vcd_active && !vcd_capped()) {
+        vcd_queue_section(VcdSection::On);
     }
 }
 
 extern "C" void rt_vcd_all(void) {
-    if (g_vcd.active) {
-        g_vcd.force_all = true;
+    if (rt_vcd_active) {
+        vcd_queue_section(VcdSection::All);
     }
 }
 
@@ -1002,7 +1007,7 @@ extern "C" void rt_vcd_close(void) {
         g_vcd = VcdEngine{};
         return;
     }
-    if (g_vcd.active || g_vcd.pending_off) {
+    if (rt_vcd_active || g_vcd.nsections != 0) {
         const uint64_t now = g_vcd.wheel != nullptr ? unwrap(g_vcd.wheel)->now() : 0;
         rt_vcd_flush(now);
     }
@@ -1012,5 +1017,6 @@ extern "C" void rt_vcd_close(void) {
     std::fflush(g_vcd.file);
     std::fclose(g_vcd.file);
     std::free(g_vcd.iobuf);
-    g_vcd = VcdEngine{};      // reset for the next simulation in this process
+    g_vcd         = VcdEngine{}; // reset for the next simulation in this process
+    rt_vcd_active = 0;
 }

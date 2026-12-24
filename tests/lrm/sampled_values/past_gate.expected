@@ -1,0 +1,3 @@
+one gated tick back: holds at ticks 111111
+two gated ticks back: holds at ticks 111111
+ungated: holds at ticks 111111

@@ -1,0 +1,8 @@
+default: option 1 100 [] 1 0 1
+default: type 1 100 []
+no instance: type 4 70 [type]
+one instance: type 4 70 [type]
+two instances: type 4 70 [type]
+g1 option: 7 60 [cross] 8 9
+g2 option: 1 100 [] 1 0
+type goal assigned by g1: by type 50, by g2 50

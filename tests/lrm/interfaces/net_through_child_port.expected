@@ -1,0 +1,4 @@
+none low: b0=1 b1=1 d1 reads 1
+d0 low: b0=0 b1=1 d1 reads 0
+d1 low: b0=0 b1=1 d1 reads 0
+d2 low: b0=1 b1=0 d1 reads 1

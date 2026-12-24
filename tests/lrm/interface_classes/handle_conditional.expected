@@ -1,0 +1,4 @@
+class first, true: C
+interface first, true: D
+class first, false: D
+interface first, false: C

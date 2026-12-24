@@ -1,0 +1,5 @@
+a[2] off: modes 1 1 0 1
+ok=20 changed 1 1 0 1
+a off: modes 0 0 0 0
+a[3] on: modes 0 0 0 1
+a on: modes 1 1 1 1

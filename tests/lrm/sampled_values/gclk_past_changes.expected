@@ -1,0 +1,4 @@
+$rose_gclk at ticks 010
+$fell_gclk at ticks 100
+$stable_gclk at ticks 001
+$changed_gclk at ticks 110

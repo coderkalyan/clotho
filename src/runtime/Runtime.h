@@ -1027,7 +1027,7 @@ typedef struct rt_vcd_row {
 void rt_vcd_open(const char* path_buf, uint32_t path_len, uint32_t forward);
 
 // $dumpvars (LRM 21.7.1.2): the first call opens the file, writes the header from the
-// `n` rows and arms the initial full dump; a later one only re-arms it. `wheel` is
+// `n` rows and arms the initial full dump; a later one does nothing. `wheel` is
 // cached for the close-time flush; `tick_fs` sets the timescale.
 void rt_vcd_dumpvars(void* wheel, uint64_t tick_fs, const rt_vcd_row* rows, uint32_t n);
 
@@ -1047,15 +1047,16 @@ void rt_vcd_touch(uint32_t idx);
 void rt_vcd_touch_range(uint32_t base, uint32_t count);
 
 // Postponed-region sample at a settled instant, called from the sim loop before
-// the wheel advances (`tick` is rt_wheel_now). Emits changed variables under one
-// `#tick` marker; a no-change instant emits nothing. A no-op when dumping is not
-// active. Also services a pending $dumpoff / $dumpall / $dumpon at this instant.
+// the wheel advances (`tick` is rt_wheel_now). Under one `#tick` marker it emits
+// the step's sections ($dumpvars / $dumpoff / $dumpon / $dumpall), or else the
+// changed variables; a step with neither emits nothing.
 void rt_vcd_flush(uint64_t tick);
 
-// $dumpoff / $dumpon / $dumpall / $dumpflush (LRM §21.7.1.3-6). off/on/all only
-// set a deferred flag serviced by the next rt_vcd_flush, so rt_vcd_flush stays the
-// sole writer and the change lands at the correct instant; dumpflush drains the
-// output buffer to disk immediately.
+// $dumpoff / $dumpon / $dumpall / $dumpflush (LRM §21.7.1.3-6). $dumpoff and
+// $dumpon switch dumping at the call, so the last one run in a time step decides.
+// They and $dumpall each add a section (21.7.2.3) that the step's rt_vcd_flush
+// writes with the values the step settled on, so rt_vcd_flush stays the sole
+// producer of records. dumpflush drains the output buffer to disk immediately.
 void rt_vcd_off(void);
 void rt_vcd_on(void);
 void rt_vcd_all(void);

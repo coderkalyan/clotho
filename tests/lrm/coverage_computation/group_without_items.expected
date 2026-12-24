@@ -1,0 +1,6 @@
+weights 1 inst 0.00 0 0
+weights 1 type 0.00 0 0
+option.weight 0 inst 100.00 0 0
+option.weight 0 type 0.00 0 0
+type_option.weight 0 inst 0.00 0 0
+type_option.weight 0 type 100.00 0 0

@@ -1,0 +1,5 @@
+if 8
+else 4
+before return 1
+without return 2
+loop 7

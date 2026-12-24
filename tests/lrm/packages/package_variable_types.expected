@@ -1,0 +1,12 @@
+0 real 1.5
+0 string ab
+0 wide 0000000000000000000000001
+0 array 1 2 3
+0 queue 2 5
+0 struct 7 x
+2 real 2.5
+2 string abcd
+2 wide f000000000000000000000001
+2 array 1 20 3
+2 queue 3 6
+2 struct 8 x

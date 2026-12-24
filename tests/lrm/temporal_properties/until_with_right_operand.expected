@@ -1,0 +1,2 @@
+a up to the tick of b: pass=1 fail=0
+a up to the tick before b: pass=0 fail=1

@@ -1,0 +1,5 @@
+not always, a ends: pass=1 fail=0
+not until, a ends without b: pass=1 fail=0
+not until, a up to b: pass=0 fail=1
+not s_eventually, a at the third tick: pass=0 fail=1
+not nexttime, a at the next tick: pass=0 fail=1

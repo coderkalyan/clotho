@@ -1,0 +1,5 @@
+unset: average 50.00
+unset, assigned 1: union 100.00
+defined as 1: union 100.00
+defined as 1, assigned 0: average 75.00
+defined as 1, assigned 0: first instance 50.00

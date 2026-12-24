@@ -1,0 +1,2 @@
+high only at the second tick after: pass=1 fail=0
+low only at that tick: pass=0 fail=1

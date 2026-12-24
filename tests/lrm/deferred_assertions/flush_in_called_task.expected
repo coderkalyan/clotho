@@ -1,0 +1,8 @@
+queued before the call: 0
+queued in the task before the nested call: 0
+queued after the return: 1
+queued before a virtual task that waits: 0
+queued before a task with only #0: 1
+queued before a task with a wait statement: 0
+queued in a function, then an event control: 0
+queued in a function, then only #0: 1

@@ -1,0 +1,3 @@
+with std::: failed=0 hooks=0
+bits seen 1: ffffffff, seen 0: ffffffff
+without std::: ok=1 hooks=2
