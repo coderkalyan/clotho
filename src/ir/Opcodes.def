@@ -8,7 +8,7 @@
 // exactly the rows whose PayloadKind has one.
 //
 // ir/MirOpcodes.def and hir/HirOpcodes.def hold the rows only one IR has; an opcode changes
-// sides by moving its row. ir/OpcodeSet.inc alone includes these files.
+// sides by moving its row.
 
 // -- Leaves --
 OPCODE(Constant,              "constant",                 Ref,         fx::synth,   ty::declared)

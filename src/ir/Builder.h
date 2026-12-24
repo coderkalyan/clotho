@@ -929,7 +929,7 @@ public:
     explicit Builder(Module& m)
       : BasicBuilder(m) {}
 
-    // The value of a formal. Only MIR has it: lowering copies a formal into a Local.
+    // The value of a formal. Only MIR has it: lowering reads the formal's Local.
     Index arg(uint32_t position, Ref type, SourceLoc loc);
 
     using BasicBuilder::finish; // $finish
