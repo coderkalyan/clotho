@@ -124,7 +124,7 @@ TEST_CASE("tagged union: reading a member the tag does not select is a fatal (LR
 
 TEST_CASE("tagged union: a compound or concat member write is checked too (LRM 11.9)") {
     // Both reach the member lvalue through paths that used to skip the tag entirely
-    // (lower_compound_assign / store_concat), so both silently wrote a payload under
+    // (lower_compound_assign / write_target), so both silently wrote a payload under
     // a stale tag before the guard moved into lower_member_lvalue.
     const std::string compound = "module m;\n"
                                  "    typedef union tagged packed { void Invalid; int Valid; } opt_t;\n"

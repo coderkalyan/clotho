@@ -5,37 +5,31 @@
 # below targets the right tree with no path passed in.
 #
 # The set is globbed and sorted rather than listed, so adding a patch is one file
-# and no build-system edit. Patches must therefore touch disjoint hunks; they are
-# applied independently, in name order.
+# and no build-system edit. The patches are applied in name order, and one may
+# change lines at or next to those an earlier one changed.
 #
-# Idempotent by construction rather than by assumption: CMake reruns a
-# FetchContent dependency's patch step whenever the step's recorded command
-# hash changes (for example, editing this script or a patch file), not only
-# on a fully clean fetch -- and on that rerun the checkout already carries the
-# patches from the previous run. `git apply --reverse --check` on a clean git
-# checkout is the standard idiom for "is this patch already applied?": it
-# succeeds silently (exit 0) exactly when reversing it would be a no-op error,
-# i.e. the patch is present, so plain `git apply` only runs when it is not.
+# CMake reruns a FetchContent dependency's patch step whenever the step's recorded
+# command hash changes (for example, editing this script or a patch file), and CI
+# restores the sources from a cache, so the checkout may already carry all of the
+# patches or some of them. A patch that a later one overlaps cannot be recognized
+# until the later one is off, so the patches that are present first come off in
+# reverse order, and then all of them go on.
 file(GLOB patch_files "${PATCH_DIR}/slang-*.patch")
 list(SORT patch_files)
 if(patch_files STREQUAL "")
   message(FATAL_ERROR "No slang-*.patch found in ${PATCH_DIR}")
 endif()
+set(reversed_files ${patch_files})
+list(REVERSE reversed_files)
+
+foreach(patch_file IN LISTS reversed_files)
+  # Fails, and changes nothing, when the patch is not there.
+  execute_process(COMMAND git apply --reverse "${patch_file}" OUTPUT_QUIET ERROR_QUIET)
+endforeach()
 
 foreach(patch_file IN LISTS patch_files)
-  execute_process(
-    COMMAND git apply --reverse --check "${patch_file}"
-    RESULT_VARIABLE already_applied
-    OUTPUT_QUIET
-    ERROR_QUIET
-  )
-  if(NOT already_applied EQUAL 0)
-    execute_process(
-      COMMAND git apply "${patch_file}"
-      RESULT_VARIABLE apply_result
-    )
-    if(NOT apply_result EQUAL 0)
-      message(FATAL_ERROR "Failed to apply ${patch_file} to slang's vendored source")
-    endif()
+  execute_process(COMMAND git apply "${patch_file}" RESULT_VARIABLE apply_result)
+  if(NOT apply_result EQUAL 0)
+    message(FATAL_ERROR "Failed to apply ${patch_file} to slang's vendored source")
   endif()
 endforeach()

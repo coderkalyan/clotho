@@ -944,3 +944,25 @@ TEST_CASE("ref to a module signal is never stale") {
     )",
                        "21\n");
 }
+
+// A port connection is a continuous assignment (LRM 23.3.3), which converts to its
+// target's type (10.8, 6.3.1): x and z become 0 in a 2-state member of a 4-state packed
+// struct (7.2.1), and the other members stay.
+TEST_CASE("data model: an output port copies into a 2-state member of a 4-state packed struct") {
+    CHECK(run_capture(R"(
+        module sub(input logic [31:0] i, output logic [31:0] o);
+            assign o = i;
+        endmodule
+        module m;
+            struct packed { logic [3:0] hi; bit [31:0] f; logic [3:0] lo; } s;
+            logic [31:0] v;
+            sub u(.i(v), .o(s.f));
+            initial begin
+                s.hi = 4'h9;
+                s.lo = 4'h6;
+                v = 32'h0000_x5z3;
+                #1 $display("%h", s);
+            end
+        endmodule
+    )") == "9000005036\n");
+}
