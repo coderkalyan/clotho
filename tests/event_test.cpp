@@ -1,5 +1,7 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
+
 #include <format>
 
 #include <cstdio>
@@ -484,5 +486,7 @@ TEST_CASE("@* cannot be an intra-assignment event control (9.4.2.2)") {
           lower_text(std::format("module m; int a, b; string s, t; event e; task u(); {} endtask endmodule", stmt));
         INFO(stmt);
         clotho::test::check_error(r, ErrorReason::Illegal, "@* is only allowed before a statement");
+        // And nothing else is said about it: `@*` is an event control, under `repeat` too.
+        CHECK(std::ranges::count(r.diagnostics, Severity::Error, &Diagnostic::severity) == 1);
     }
 }

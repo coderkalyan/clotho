@@ -399,7 +399,8 @@ FetchContent_Declare(
   #
   # slang-foreach-extra-variables: LRM 12.7.3, "The number of loop variables shall not be
   # greater than the number of dimensions". slang stopped only at a scalar, so a variable past
-  # the last dimension of an array of reals, structs or handles was accepted. Not upstream.
+  # the last dimension of an array of reals, structs, handles or 1-bit enums was accepted. Not
+  # upstream.
   #
   # slang-implicit-event-no-statement: `@*` waits for what the statement it controls reads
   # (LRM 9.4.2.2). slang also accepted it inside an assignment or a `->>`, where there is no

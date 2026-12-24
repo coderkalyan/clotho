@@ -3225,3 +3225,14 @@ and these have none, so the form has no defined meaning.
 
 Ruled by the maintainer. Code: `patches/slang-implicit-event-no-statement.patch`.
 Tests: `tests/event_test.cpp` ("@* cannot be an intra-assignment event control").
+
+## 194. Which places of a `foreach` list need a dimension (12.7.3, 20.7)
+
+Every place counts, filled or not: `foreach (e[i,])` over `real e[2]` is illegal, because the
+second place names a dimension the array does not have. An element that is a scalar `bit`, a
+real, a class handle or an enum over a scalar adds no dimension; a predefined integer type and a
+`string` add one.
+
+Inferred; the leading form `e[, j]` is settled by the text. Code:
+`patches/slang-foreach-extra-variables.patch`. Tests: `tests/loop_test.cpp` ("foreach with more
+loop variables than dimensions is illegal").

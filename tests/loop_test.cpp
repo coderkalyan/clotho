@@ -1385,6 +1385,8 @@ TEST_CASE("a loop that formats a string does not grow the stack") {
 TEST_CASE("foreach with more loop variables than dimensions is illegal (12.7.3)") {
     for (const char* const body :
          { "initial foreach (a[, j]) $display(j);",
+           "initial foreach (a[i, ]) $display(i);",
+           "typedef enum logic { X, Y } e_t; e_t e[2]; initial foreach (e[i, j]) $display(j);",
            "function int f(); foreach (a[i, j]) f++; endfunction localparam int P = f(); initial $display(P);",
            "task t(); foreach (h[i, j]) $display(i); endtask" }) {
         const LowerResult r =
