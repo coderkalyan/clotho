@@ -339,10 +339,10 @@ void BodyEmitter::notify_container_mutation(const LValueInfo& lv) {
         if (!silent_stores_) {
             if (lv.is_signal) {
                 CtxOverride ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
-                service_signal_container_mutation(lv.sig);
+                service_level_change(lv.sig, b_.getTrue());
             } else if (lv.mut_sig_valid) {
                 CtxOverride ov(*this, lv.vif_ctx, design_.slot_of(lv.mut_sig).anchor);
-                service_signal_container_mutation(lv.mut_sig);
+                service_level_change(lv.mut_sig, b_.getTrue());
             }
         }
         return;
@@ -420,7 +420,7 @@ void BodyEmitter::str_chg_after(const Guarded& lv, llvm::Value* snap) {
         // Table 9-2.
         lv.when_valid(b_, [&](const LValue& v) {
             CtxOverride ov(*this, v.vif_ctx, design_.lvalue_ctx_anchor(v));
-            service_signal_container_mutation(v.sig);
+            service_level_change(v.sig, b_.getTrue());
         });
     }
     b_.CreateBr(cont);

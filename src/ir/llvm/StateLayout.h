@@ -19,6 +19,14 @@
 
 namespace clotho::ir::backend {
 
+// The planes of a leaf. Leaves of one shape have one slot type.
+struct LeafShape {
+    llvm::StructType* slot_ty    = nullptr;
+    uint32_t          width      = 0;
+    bool              four_state = false;
+    bool              has_z      = false;
+};
+
 // A leaf of a signal whose nonblocking updates wait in the shadow (NbaRoute::Shadow).
 struct ShadowLeaf {
     uint32_t              leaf = 0; // NbaPlan::leaf_of

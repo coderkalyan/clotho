@@ -7652,27 +7652,51 @@ TEST_CASE("the edge keyword fires on posedge or negedge, not x<->z") {
     CHECK(run_capture(src) == "2\n");
 }
 
-TEST_CASE("NBA commits classify x/z edges and z-only changes the same way") {
-    // The nonblocking commit path has its own edge-fact emission; the clock
-    // sequence has two posedges (0->x, x->1), and the level wait on s must
-    // wake for the x->z NBA commit.
-    const std::string_view src = R"(
-        module m;
-            reg clk, s;
-            integer n, k;
-            initial begin n = 0; k = 0; end
-            always @(posedge clk) n = n + 1;
-            always @(s) k = k + 1;
-            initial begin
-                #1 clk <= 1'b0;
-                #1 clk <= 1'bx;
-                #1 clk <= 1'b1;
-                #1 s <= 1'bz;
-                #1 $display("%0d %0d", n, k);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "2 1\n");
+// LRM 9.4.2 and Table 9-2. The value of the target goes 0, 0, x, x, z, 1, 1, z, x, 0 from x.
+TEST_CASE("a nonblocking update is an event exactly when it changes the value, by Table 9-2") {
+    const auto counts = [](std::string watch, std::string target, std::string control) {
+        return run_capture(R"(
+            typedef struct { logic [7:0] f; int g; } st_t;
+            interface ifc; logic [7:0] d; logic [7:0] m [2]; st_t s; endinterface
+            module top;
+              logic [7:0] x, y; logic [7:0] m [2]; st_t s, r [2];
+              ifc b(); virtual ifc v = b;
+              event e; int i = 1, k = 9, na, np, nn, nc;
+              always @()" + watch +
+                           R"() na++;
+              always @(posedge )" +
+                           watch + R"() np++;
+              always @(negedge )" +
+                           watch + R"() nn++;
+              always @* begin y = )" +
+                           watch + R"(; nc++; end
+              task put(input logic val);
+                )" + target +
+                           " <= " + control + R"( val; #1 -> e; #1;
+              endtask
+              initial begin
+                #1 put(0); put(0); put('x); put('x); put('z);
+                put(1); put(1); put('z); put('x); put(0);
+                $display("%0d %0d %0d %0d", na, np, nn, nc);
+              end
+            endmodule)");
+    };
+    const std::pair<const char*, const char*> targets[] = {
+        { "x", "x" },           { "m[0]", "m[0]" },         { "m[i]", "m[i]" },
+        { "m[0]", "m[0][0]" },  { "m[i]", "m[i][0 +: 1]" }, { "s.f", "s.f" },
+        { "r[0].f", "r[0].f" }, { "r[i].f", "r[i].f" },     { "b.d", "v.d" },
+        { "b.m[0]", "v.m[0]" }, { "b.s.f", "v.s.f" },
+    };
+    for (const char* control : { "", "#1", "@e" }) {
+        for (const auto& [watch, target] : targets) {
+            if (*control != '\0' && *target == 'v') {
+                continue; // https://github.com/coderkalyan/clotho/issues/510
+            }
+            INFO(std::string(target), " <= ", std::string(control));
+            CHECK(counts(watch, target, control) == "7 2 3 7\n");
+        }
+        CHECK(counts("m[0]", "m[k]", control) == "0 0 0 0\n"); // k = 9: LRM 7.4.5
+    }
 }
 
 // -- Real (floating-point) backend tests --

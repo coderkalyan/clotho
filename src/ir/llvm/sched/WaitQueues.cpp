@@ -1432,7 +1432,17 @@ void BodyEmitter::emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr, c
     b_.SetInsertPoint(done);
 }
 
-void BodyEmitter::service_signal_container_mutation(Signal sig) {
+void BodyEmitter::service_level_change(Signal sig, llvm::Value* changed) {
+    llvm::BasicBlock* cont = nullptr;
+    if (!llvm::isa<llvm::ConstantInt>(changed)) {
+        auto* fn   = b_.GetInsertBlock()->getParent();
+        auto* wake = llvm::BasicBlock::Create(ctx_, "level.wake", fn);
+        cont       = llvm::BasicBlock::Create(ctx_, "level.cont", fn);
+        b_.CreateCondBr(changed, wake, cont);
+        b_.SetInsertPoint(wake);
+    } else if (llvm::cast<llvm::ConstantInt>(changed)->isZero()) {
+        return;
+    }
     const auto i = static_cast<uint32_t>(sig);
     const auto e = static_cast<uint32_t>(Edge::Any);
     if (trace_on()) {
@@ -1453,6 +1463,10 @@ void BodyEmitter::service_signal_container_mutation(Signal sig) {
         emit_event_wake_list(vif_head_ptr(sig, e), { .kind = RT_TRACE_VIF, .sig = sig, .fact = e });
     }
     fire_event_trigger(sig, e);
+    if (cont != nullptr) {
+        b_.CreateBr(cont);
+        b_.SetInsertPoint(cont);
+    }
 }
 
 } // namespace clotho::ir::backend

@@ -457,7 +457,11 @@ private:
 
     uint32_t str_buf_idx(Signal sig) const;
 
-    uint32_t agg_max_leaf_bytes(Ref type);
+    void collect_leaf_shapes(Ref type, std::vector<LeafShape>& out);
+
+    std::vector<LeafShape> leaf_shapes(const SignalSlot& s);
+
+    llvm::ArrayType* leaf_bytes_ty(const SignalSlot& s);
 
     llvm::StructType* agg_rec_ty(const SignalSlot& s);
 

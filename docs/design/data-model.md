@@ -126,10 +126,13 @@ through one converges. A container inside counts as changed without a comparison
 **Nonblocking writes** to an aggregate depend on whether the target leaf's
 address is known at compile time. Such a leaf gets its own staging slot, as a
 scalar signal does. A leaf behind a run-time index instead stages a record
-(destination address, size, bytes, and a mask for a partial write such as
-`s.f[3:0] <= v`), and the NBA region replays the records in the order they were
-made, so the later write wins. The record holds the leaf's raw slot bytes, so
-one replay loop serves every leaf type. One aggregate may use both paths.
+(destination address, shape of the leaf, value, and a mask for a partial write
+such as `s.f[3:0] <= v`), and the NBA region replays the records in the order
+they were made, so the later write wins. The shape is the leaf's width and
+whether it has x and z: one replay loop serves every leaf type, and compares the
+old value with the new one, not the bytes between and after its bits. A replay
+wakes the readers of the aggregate only if a record changed something. One
+aggregate may use both paths.
 
 **Waiting** on an aggregate is whole-value: any change wakes `@(s)`. An edge on
 a member, `@(posedge s.f)`, watches a net synthesized and continuously assigned
