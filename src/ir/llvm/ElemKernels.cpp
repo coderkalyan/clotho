@@ -78,12 +78,6 @@ bool owns_heap(uint32_t kind) {
     return kind != rt_elem_pod && kind != rt_elem_event;
 }
 
-// Leaves a construction has work for beyond the prototype image: an event binds a
-// new object (LRM Table 6-7), which no constant can say.
-bool is_event(uint32_t kind) {
-    return kind == rt_elem_event;
-}
-
 bool any_leaf(uint32_t /*kind*/) {
     return true;
 }
@@ -225,39 +219,6 @@ void BodyEmitter::emit_leaf_dispatch(const std::vector<const llvm::GlobalVariabl
     }
     b_.CreateBr(join);
     b_.SetInsertPoint(join);
-}
-
-// An aggregate's proto image covers every leaf with a constant power-on value, so
-// per-leaf re-initialization of string and container leaves is left out.
-void BodyEmitter::emit_elem_init(const llvm::Constant* ops, llvm::Value* p) {
-    const ElemOpsView v = view_of(ops);
-    if (v.kind == rt_elem_event) {
-        // The element form, which never collects: `p` is a slot of a container
-        // operation in progress, and what that operation has built so far is in
-        // a buffer no collection would find.
-        b_.CreateStore(b_.CreateCall(RUNTIME_FN(rt_event_new_elem)), p);
-        return;
-    }
-    b_.CreateMemCpy(p, llvm::MaybeAlign(), v.proto, llvm::MaybeAlign(), v.stride);
-    if (!v.looped()) {
-        for (uint32_t i = 0; i < v.nleaves; ++i) {
-            if (is_event(view_of(v.leaf_ops(i)).kind)) {
-                emit_elem_init(v.leaf_ops(i), elem_byte_ptr(p, v.leaf_offset(i)));
-            }
-        }
-        return;
-    }
-    const std::vector<const llvm::GlobalVariable*> events = leaf_types(v, is_event);
-    if (events.empty()) {
-        return;
-    }
-    emit_leaf_loop(
-      v.table, v.nleaves, b_.getInt64(0), [&](llvm::Value* offset, llvm::Value* leaf_ops, llvm::Value* carried) {
-          emit_leaf_dispatch(events, leaf_ops, [&](const llvm::GlobalVariable* leaf) {
-              emit_elem_init(leaf, b_.CreateInBoundsGEP(b_.getInt8Ty(), p, offset));
-          });
-          return carried;
-      });
 }
 
 void BodyEmitter::emit_elem_copy(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site) {
@@ -410,7 +371,11 @@ llvm::Function* BodyEmitter::elem_copy_kernel(const llvm::Constant* ops) {
     fn->getArg(1)->setName("src");
     fn->getArg(2)->setName("site");
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn));
-    emit_elem_init(ops, fn->getArg(0));
+    // The prototype image leaves the slot's strings and containers empty for the copy to
+    // assign. No event is made: the copy gives the slot the source's handle. The kernel
+    // therefore allocates no collected object, which its callers rely on.
+    const ElemOpsView v = view_of(ops);
+    b_.CreateMemCpy(fn->getArg(0), llvm::MaybeAlign(), v.proto, llvm::MaybeAlign(), v.stride);
     emit_elem_copy(ops, fn->getArg(0), fn->getArg(1), fn->getArg(2));
     b_.CreateRetVoid();
     return fn;

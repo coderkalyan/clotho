@@ -327,19 +327,17 @@ extern "C" void rt_urandom_seed(uint64_t* state, uint64_t seed) {
 // -- randc cyclic randomization (LRM §18.6) -----------------------------------
 //
 // One cyclic draw against a randc property's 256-bit remaining-value bitmap. The
-// bitmap is fixed at four words because the frontend caps a randc at 8 bits, so
-// `nvals` never needs a fifth; the cap is what keeps the exact cyclic semantics
+// bitmap is fixed at four words because the frontend caps a randc at 256 values,
+// so `nvals` never needs a fifth; the cap is what keeps the exact cyclic semantics
 // affordable as a bitmap instead of a shuffled permutation array.
 extern "C" uint32_t rt_randc_next(uint64_t* seen, uint32_t nvals, uint64_t* rng) {
     assert(seen != nullptr && "randc needs a seen bitmap");
     assert(rng != nullptr && "randc needs an object RNG");
-    assert(nvals >= 2 && "randc has at least two values");
-    assert(nvals <= 256 && "randc is capped at 8 bits");
-    assert(std::has_single_bit(nvals) && "randc value count is a power of two");
+    assert(nvals >= 1 && "randc has at least one value");
+    assert(nvals <= 256 && "randc is capped at 256 values");
 
-    // The bits each word actually owns: full below `nvals`, empty above it. A
-    // power-of-two `nvals` is either a multiple of 64 or smaller than one word,
-    // so the shift below is never the UB `1 << 64`.
+    // The bits each word actually owns: full below `nvals`, empty above it. The
+    // shift is by less than 64, so never the UB `1 << 64`.
     uint64_t live[4];
     for (uint32_t w = 0; w < 4; ++w) {
         const uint32_t lo = 64 * w;

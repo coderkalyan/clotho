@@ -6,6 +6,7 @@
 
 // Dynamic arrays, queues and associative arrays.
 
+#include "Gc.h"
 #include "RuntimeInternal.h"
 #include "Sequence.h"
 
@@ -29,9 +30,8 @@ void rt_elem_init(const rt_elem_ops* o, void* p) {
         // LRM Table 6-7: an event's default value is a NEW event, so every element
         // slot gets its own object. This is the one kind whose power-on image is
         // not a constant, which is why init cannot be a blind copy of `proto`.
-        // The element form of the allocation, because `p` is usually in a buffer
-        // its container does not name yet.
-        auto h = rt_event_new_elem();
+        // Making it can collect (elem_init_unpublished).
+        auto h = rt_event_new();
         std::memcpy(p, &h, sizeof h);
         return;
     }
@@ -147,7 +147,9 @@ void elem_copy_construct(const rt_elem_ops* o, void* dst, const void* src, const
     } else if (o->copy != nullptr) {
         o->copy(dst, src, site);
     } else {
-        rt_elem_init(o, dst);
+        // The prototype image, not rt_elem_init: a copy of an event names the source's
+        // (LRM 15.5.5), so none is made.
+        std::memcpy(dst, o->proto, static_cast<size_t>(o->stride));
         rt_elem_copy(o, dst, src, site);
     }
 }
@@ -175,6 +177,39 @@ bool proto_is_zero(const rt_elem_ops* o) {
         }
     }
     return true;
+}
+
+// Whether default-constructing an element allocates from the collector: it makes a new
+// object for each event in it (LRM Table 6-7). The leaf table is flattened.
+bool elem_makes_events(const rt_elem_ops* o) {
+    if (o->kind == rt_elem_event) {
+        return true;
+    }
+    for (uint32_t i = 0; i < o->nleaves; ++i) {
+        if (o->leaves[i].ops->kind == rt_elem_event) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Default-constructs the elements [first, count) of `buf`, whose elements before `first`
+// are already constructed. Where constructing allocates from the collector, the rest is
+// zeroed and the buffer is a root until the last element is made.
+void elem_init_unpublished(const rt_elem_ops* o, uint8_t* buf, uint64_t first, uint64_t count) {
+    const bool rooted = first < count && elem_makes_events(o);
+    if (rooted) {
+        std::memset(buf + first * o->stride, 0, static_cast<size_t>((count - first) * o->stride));
+        rt_gc_build_begin(buf, count * o->stride);
+    }
+    for (uint64_t i = first; i < count; ++i) {
+        // rt_elem_init, not a memcpy of the prototype: a managed element may need
+        // per-slot construction (an event element binds its own object).
+        rt_elem_init(o, buf + i * o->stride);
+    }
+    if (rooted) {
+        rt_gc_build_end(buf);
+    }
 }
 
 // -- What dynamic arrays and queues have in common --
@@ -298,11 +333,7 @@ extern "C" void rt_dynarr_new(rt_dynarr* h, const rt_elem_ops* ops, int64_t n,
         return;
     }
     auto* buf = static_cast<uint8_t*>(rt_alloc_elems_checked(count, stride, site, rt_diag_now()));
-    for (uint64_t i = 0; i < count; ++i) {
-        // rt_elem_init, not a memcpy of the prototype: a managed element may need
-        // per-slot construction (an event element binds its own object).
-        rt_elem_init(ops, buf + i * stride);
-    }
+    elem_init_unpublished(ops, buf, 0, count);
     adopt(h, buf, count);
 }
 
@@ -326,9 +357,7 @@ extern "C" void rt_dynarr_new_copy(rt_dynarr* h, const rt_elem_ops* ops, int64_t
                : rt_alloc_elems_checked(count, stride, site, rt_diag_now()));
     copy_elements(buf, sequence_of(src, stride), copy, ops, site);
     if (!zeroed) {
-        for (uint64_t i = copy; i < count; ++i) {
-            rt_elem_init(ops, buf + i * stride);
-        }
+        elem_init_unpublished(ops, buf, copy, count);
     }
     clear(h, ops);
     adopt(h, buf, count);
@@ -1083,13 +1112,18 @@ extern "C" void* rt_assoc_put_ptr(rt_assoc* h, const rt_elem_ops* ops, const uin
         // ref valid, and it does not touch the epoch.
         return it->second.data();
     }
-    auto& slot = m->entries[Key(key)];
+    // The entry holds its key while its element is built, so that a collection in the
+    // build finds what the key names; its slot stays empty until the element is whole,
+    // so that no collection walks a part of one.
+    auto&   slot = m->entries[Key(key)];
+    SlotVec built;
     if (m->default_given) {
-        slot_copy_construct(slot, ops, m->default_slot.data(), site);
+        slot_copy_construct(built, ops, m->default_slot.data(), site);
     } else {
-        slot.resize(static_cast<size_t>(ops->stride));
-        rt_elem_init(ops, slot.data());
+        built.resize(static_cast<size_t>(ops->stride));
+        elem_init_unpublished(ops, built.data(), 0, 1);
     }
+    slot = std::move(built);
     m->order_insert(static_cast<uint32_t>(m->entries.size() - 1));
     // Creating an entry changes num(), the first/next traversal order and which
     // keys resolve. Slot buffers are separately owned and do not move, so the
@@ -1108,7 +1142,7 @@ extern "C" void* rt_assoc_default_ptr(rt_assoc* h, const rt_elem_ops* ops, int g
     }
     if (!m->has_default) {
         m->default_slot.resize(static_cast<size_t>(ops->stride));
-        rt_elem_init(ops, m->default_slot.data());
+        elem_init_unpublished(ops, m->default_slot.data(), 0, 1);
         m->has_default = true;
         // Creating the default changes what a read of an absent key resolves to.
         // Writing through the returned pointer afterwards does not, so only the
@@ -1235,7 +1269,6 @@ extern "C" void rt_assoc_visit(const rt_assoc* h,
     }
     [[maybe_unused]] const size_t entries_before = m->entries.size();
     for (auto& kv : m->entries) {
-        assert(kv.second.data() != nullptr && "a live entry owns its element slot");
         visit(kv.second.data(), reinterpret_cast<const uint8_t*>(kv.first.data()),
               static_cast<uint32_t>(kv.first.size()), ctx);
     }

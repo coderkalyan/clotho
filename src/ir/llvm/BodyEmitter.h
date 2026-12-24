@@ -105,7 +105,6 @@ private:
         return gc_mut_ptr_at(gc_mut_off(rt_types::field_index<M>), nm);
     }
     llvm::Value* gc_mut_ptr_at(uint32_t off, const char* nm);
-    void emit_elem_init(const llvm::Constant* ops, llvm::Value* p);
     void emit_elem_copy(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site);
     void emit_elem_copy_aggregate(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site);
     void emit_elem_deinit(const llvm::Constant* ops, llvm::Value* p);
