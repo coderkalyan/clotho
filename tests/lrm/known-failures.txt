@@ -562,11 +562,8 @@ bug "strings/conditional_literal" #756 `?:` of two string literals merges their 
 bug "strings/hextoa" #741 `hextoa`, `octtoa` and `bintoa` write a sign and magnitude, not the bits
 bug "strings/itoa_unknown" #741 `hextoa`, `octtoa` and `bintoa` write a sign and magnitude, not the bits
 bug "strings/repl_zero" #383 legal code rejected
-bug "enumerations/base_wide" #291 an enumeration variable holding x or z prints as a named member
 bug "enumerations/illegal_increment_operator" #504 illegal code accepted
 bug "enumerations/next_named_argument" #383 legal code rejected
-bug "enumerations/name_xz" #291 an enumeration variable holding x or z prints as a named member
-bug "enumerations/nonmember_x" #291 an enumeration variable holding x or z prints as a named member
 bug "enumerations/scope_struct" #383 legal code rejected
 bug "structures/default_associative_element" #225 member initializers ignored in array elements, and #272 the default value of a type is computed in eight places that disagree
 bug "structures/default_function_result" #272 the default value of a type is computed in eight places that disagree
