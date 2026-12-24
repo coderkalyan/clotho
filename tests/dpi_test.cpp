@@ -456,13 +456,14 @@ TEST_CASE("DPI import: inout 100-bit element (unaligned wide write-back)") {
 // A dynamic-array actual (LRM 7.5) passed to an open-array formal: the runtime
 // { data, len } handle drives the descriptor — nelem is the runtime size, and a
 // named-scalar (int) element is zero-copy (the descriptor points at the heap
-// buffer, read and output-written in place). Same C fns as the fixed-array tests;
-// only the actual's storage kind differs.
+// buffer, read and written in place). Same C fns as the fixed-array tests; only the
+// actual's storage kind differs. The writing formal is `inout`: LRM 7.7 forbids a
+// dynamic array for an `output` one.
 TEST_CASE("DPI import: dynamic-array actual is zero-copy (runtime size)") {
     constexpr std::string_view src = R"(
         module m;
           import "DPI-C" function int  dpi_oa_sum_int(input int a[]);
-          import "DPI-C" function void dpi_oa_fill_sq(output int a[]);
+          import "DPI-C" function void dpi_oa_fill_sq(inout int a[]);
           int da[];
           initial begin
             da = new[5];
