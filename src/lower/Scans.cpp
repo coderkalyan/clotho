@@ -643,6 +643,9 @@ void CalleeReadScan::enter(const SubroutineSymbol& sub) {
         ++depth;
         sub.getBody().visit(*this);
         --depth;
+        if (const ClassType* clt = constructed_class(sub)) {
+            construct_base(*clt);
+        }
     }
     if (overrides == nullptr) {
         return;
@@ -651,6 +654,19 @@ void CalleeReadScan::enter(const SubroutineSymbol& sub) {
         for (const SubroutineSymbol* impl : it->second) {
             enter(*impl);
         }
+    }
+}
+
+void CalleeReadScan::construct_base(const ClassType& clt) {
+    ++depth;
+    visit_base_construction(clt, *this, [this](const SubroutineSymbol& ctor) { enter(ctor); });
+    --depth;
+}
+
+void CalleeReadScan::handle(const slang::ast::NewClassExpression& nc) {
+    visitDefault(nc);
+    if (const ClassType* clt = constructed_class(nc)) {
+        construct_base(*clt);
     }
 }
 
@@ -665,7 +681,7 @@ void CalleeReadScan::handle(const CallExpression& call) {
         (call.thisClass() != nullptr ? call.thisClass()->type->getCanonicalType().isClass() : sub.thisVar != nullptr)) {
         out->method_call = true;
     }
-    if (!sub.flags.has(slang::ast::MethodFlags::BuiltIn)) {
+    if (!sub.flags.has(slang::ast::MethodFlags::BuiltIn) || is_implicit_default_ctor(sub)) {
         enter(sub);
         return;
     }

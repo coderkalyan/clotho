@@ -218,6 +218,64 @@ bool is_sync_builtin_class(const slang::ast::ClassType& clt);
 // Whether `clt` is `std::process` (LRM 9.7).
 bool is_process_class(const slang::ast::ClassType& clt);
 
+// Whether `ctor` is the implicit `new` of a class that says `extends B(default)`
+// and writes none: its arguments are the superclass's and it does nothing but
+// `super.new(default)` (LRM 8.17). slang gives it no body and no `this`.
+bool is_implicit_default_ctor(const slang::ast::SubroutineSymbol& ctor);
+
+// The base construction that is part of constructing a class (LRM 8.7, 8.13, 8.15,
+// 8.17), however it is spelled.
+struct BaseConstruction {
+    // Null for a class with no base.
+    const slang::ast::ClassType* base = nullptr;
+    // Null when the base declares no constructor; its own base construction follows.
+    const slang::ast::SubroutineSymbol* ctor = nullptr;
+    // One per formal of `ctor`. A scan, which passes nothing on, gets none for a
+    // formal without a default that the implicit constructor would have passed.
+    std::vector<const Expression*> actuals;
+    // The references `default` stands for, which `actuals` points into.
+    std::deque<slang::ast::NamedValueExpression> forwarded;
+};
+
+// `passed` is what `clt`'s constructor was given; only the implicit constructor of
+// `extends B(default)` passes it on as it is.
+BaseConstruction base_construction(const slang::ast::ClassType& clt, std::span<const Expression* const> passed);
+
+// What constructing the base part of a `clt` object runs, for a scan of called code:
+// `visitor` sees the arguments and `follow` the constructor.
+template<class Visitor, class Follow>
+void visit_base_construction(const slang::ast::ClassType& clt, Visitor& visitor, Follow&& follow) {
+    for (const slang::ast::ClassType* k = &clt;;) {
+        const BaseConstruction construction = base_construction(*k, {});
+        if (construction.base == nullptr) {
+            return;
+        }
+        for (const Expression* actual : construction.actuals) {
+            actual->visit(visitor);
+        }
+        if (construction.ctor != nullptr) {
+            follow(*construction.ctor);
+            return;
+        }
+        k = construction.base;
+    }
+}
+
+// The class whose base a scan has yet to construct after reading the body of `sub`,
+// or null when `sub` is no constructor.
+inline const slang::ast::ClassType* constructed_class(const slang::ast::SubroutineSymbol& sub) {
+    return sub.flags.has(slang::ast::MethodFlags::Constructor)
+             ? &sub.getParentScope()->asSymbol().as<slang::ast::ClassType>()
+             : nullptr;
+}
+
+// The same for a `new` that calls nothing, its class declaring no constructor.
+inline const slang::ast::ClassType* constructed_class(const slang::ast::NewClassExpression& nc) {
+    return !nc.isSuperClass && nc.constructorCall() == nullptr
+             ? &nc.type->getCanonicalType().as<slang::ast::ClassType>()
+             : nullptr;
+}
+
 // Whether `sub` is one of weak_reference's four built-in methods.
 bool is_weak_reference_method(const slang::ast::SubroutineSymbol& sub);
 
@@ -344,6 +402,8 @@ struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGo
     void take(const slang::ast::Symbol& sym);
 
     void handle(const CallExpression& call);
+    void handle(const slang::ast::NewClassExpression& nc);
+    void construct_base(const slang::ast::ClassType& clt);
     void handle(const slang::ast::NamedValueExpression& e);
     void handle(const slang::ast::HierarchicalValueExpression& e);
     void handle(const MemberAccessExpression& ma);
@@ -6058,7 +6118,13 @@ private:
                         ir::Builder&                       b,
                         ir::SourceLoc                      l);
 
-    void emit_base_construction(const slang::ast::ClassType& clt, ir::Index handle, ir::Builder& b, ir::SourceLoc l);
+    void emit_base_construction(const slang::ast::ClassType&       clt,
+                                ir::Index                          handle,
+                                ir::Builder&                       b,
+                                ir::SourceLoc                      l,
+                                std::span<const Expression* const> passed = {});
+
+    void check_default_base_ctor(const slang::ast::ClassType& clt);
 
     void emit_class_property_inits(const slang::ast::ClassType& clt,
                                    ir::Index                    handle,
