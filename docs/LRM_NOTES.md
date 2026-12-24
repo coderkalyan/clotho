@@ -3353,8 +3353,7 @@ limit. Against it, no clause states the width of the intermediate integer. Devia
 saturates NaN and infinity (#754).
 - An integer beside a `shortreal` is rounded to `shortreal` first: with `int i = 16777217;` and a
 `shortreal f` of 1.0, `i + f` is 16777216. 11.4.11 says for `?:` that "the integral expression is
-cast to shortreal". Against it, 11.8.2 says "converted to real", which gives 16777218. Deviation:
-a `real` target widens the operands (#476).
+cast to shortreal". Against it, 11.8.2 says "converted to real", which gives 16777218.
 - `case (r) inside 2.5: ...` is legal with a real selector: 11.4.13 compares nonintegral
 expressions with `==`. Against it, 12.5 words `case` matching as a comparison of bits.
 - `a dist {1.5 := 1, 2.5 := 3}` is legal for a `rand real`: 18.5.3 allows "integral or real
