@@ -41,10 +41,6 @@ public:
 
     void build_enqueue_trampoline();
 
-    llvm::Function* elem_copy_kernel(const llvm::Constant* ops);
-
-    llvm::Function* elem_destroy_kernel(const llvm::Constant* ops);
-
     llvm::Constant* class_finalizer_fn(Ref class_ref);
 
 private:
@@ -105,18 +101,6 @@ private:
         return gc_mut_ptr_at(gc_mut_off(rt_types::field_index<M>), nm);
     }
     llvm::Value* gc_mut_ptr_at(uint32_t off, const char* nm);
-    void emit_elem_copy(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site);
-    void emit_elem_copy_aggregate(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site);
-    void emit_elem_deinit(const llvm::Constant* ops, llvm::Value* p);
-    llvm::Value* elem_byte_ptr(llvm::Value* base, uint64_t offset);
-    llvm::Value* emit_leaf_loop(
-      const llvm::GlobalVariable* table,
-      uint32_t                    nleaves,
-      llvm::Value*                carried_init,
-      const std::function<llvm::Value*(llvm::Value* offset, llvm::Value* leaf_ops, llvm::Value* carried)>& body);
-    void emit_leaf_dispatch(const std::vector<const llvm::GlobalVariable*>&         types,
-                            llvm::Value*                                            leaf_ops,
-                            const std::function<void(const llvm::GlobalVariable*)>& arm);
     void emit_handle_assign(llvm::Value* dst, llvm::Value* src, Ref type,
                             const SourceText& at = SourceText{ .where = "<unknown>" }, std::string_view name = {});
     void emit_handle_delete(llvm::Value* handle, Ref type);
@@ -174,13 +158,13 @@ private:
 
     llvm::Value* shadow_ptr(const SignalSlot& owner, uint32_t field);
 
-    llvm::Value* ctx_field(Anchor& a, RecordPart part, uint32_t k = 0);
+    llvm::Value* ctx_field(uint32_t anchor, RecordPart part, uint32_t k = 0);
 
-    llvm::Value* ctx_field_ptr(Anchor& a, RecordPart part, uint32_t k = 0);
+    llvm::Value* ctx_field_ptr(uint32_t anchor, RecordPart part, uint32_t k = 0);
 
     llvm::Value* record_ptr(const SignalSlot& s, llvm::Value* vif_ctx);
 
-    // The record may serve only signals of that anchor: a different anchor's ctx_ty is a
+    // The record may serve only signals of that anchor: a different anchor's record_ty is a
     // different layout, and GEP off the wrong record gives a plausible but wrong offset.
     class CtxOverride {
     public:
@@ -233,10 +217,6 @@ private:
 
     // -- Functions --
 
-    void push_scalar_arg(std::vector<llvm::Value*>& argv, Plane pl, Ref formal);
-
-    void push_scalar_out_arg(std::vector<llvm::Value*>& argv, const LValue& lv, Ref formal);
-
     // A caller that names the record of another instance by its symbol cannot be shared (taint).
     llvm::Value* callee_record(FunctionId fid);
 
@@ -246,7 +226,7 @@ private:
 
     void deinit_body_strings();
 
-    void emit_agg_copyin(const Function& f);
+    void emit_agg_copyin();
 
     // -- Bodies --
 
@@ -257,13 +237,17 @@ private:
 
     void arm_body_ctx();
 
-    void bind_ref_formals(const Function& f);
+    void bind_ref_formals();
 
-    void emit_copyin(const Function& f);
+    void emit_copyin();
 
     Plane formal_plane(uint32_t k);
 
-    void emit_copyout(const Function& f);
+    void emit_copyout();
+
+    // What a function and a task do alike: before the entry block, and once frame_ is allocated.
+    void begin_subroutine(FunctionId id);
+    void open_frame();
 
     llvm::Value* awaiter();
 
@@ -559,9 +543,36 @@ private:
         llvm::Value* track = nullptr;
     };
 
-    // Append the wake thunk and context for ref actual `lv` to `argv` (design_ref_wake_ only).
-    // True when the callee wakes at each write, so the call must not service at its return.
-    bool push_ref_wake(std::vector<llvm::Value*>& argv, const Guarded& lv, Ref formal_type);
+    // What a subroutine is passed of the thread that calls it.
+    struct Caller {
+        llvm::Value* rng     = nullptr;
+        llvm::Value* wheel   = nullptr; // for a task
+        llvm::Value* process = nullptr;
+        llvm::Value* home    = nullptr;
+    };
+    // This body's.
+    Caller this_caller();
+
+    struct CallArgs {
+        const Signature&          sig;
+        std::vector<llvm::Value*> argv; // by parameter; emit_call wants each of them
+        // The places the callee may write, whose waiters service_call wakes when it has returned.
+        std::vector<std::pair<Guarded, ServiceSnapshot>> written;
+    };
+    // `resume` is Signature::caller of a task.
+    CallArgs begin_call(const Signature& sig, const Caller& caller, llvm::Value* resume = nullptr);
+    void     pass_value(CallArgs& call, const Formal& formal, Plane value);
+    void     pass_actuals(CallArgs& call, const std::string& callee, std::span<const Index> actuals);
+
+    // `record` is Signature::record. The same arguments can go to several callees.
+    llvm::CallInst* emit_call(CallArgs& call, llvm::Value* callee, llvm::Value* record);
+    // The planes a function returned (Passing::Value).
+    Plane call_result(const Signature& sig, llvm::Value* returned);
+    void  service_call(const CallArgs& call);
+
+    // Passes what wakes the waiters of the ref actual `lv`. True when the callee does so at
+    // each write, so the call must not at its return.
+    bool pass_wake(CallArgs& call, const Formal& formal, const Guarded& lv);
 
     llvm::Function* emit_ref_wake_thunk(const LValueInfo& lv);
     void emit_ref_wake_body(llvm::Function* th, const LValueInfo& lv, uint32_t anchor);
@@ -1543,8 +1554,7 @@ private:
 
     void lower_virtual_call_inst(Index i);
 
-    void lower_call_common(Index i, const Function& f, llvm::FunctionType* fnty,
-                           llvm::Value* callee, llvm::Value* record, ExtraSlice arg_slice);
+    void lower_call_common(Index i, FunctionId id, llvm::Value* callee, llvm::Value* record, ExtraSlice actuals);
 
     llvm::Value* dpi_spill_words(llvm::Value* plane, uint32_t nchunks);
     llvm::Value* dpi_load_words(llvm::Value* buf, uint32_t nchunks, uint32_t w);
@@ -2055,9 +2065,8 @@ private:
     llvm::Value* gen_slot_ = nullptr;
     // Whether that counter is this fork child's own (rt_gen_cell_alloc).
     bool owns_gen_cell_ = false;
-    // LLVM arg index of each formal (see param_indices) -- string formals make
-    // the stride non-uniform.
-    std::vector<uint32_t> param_llvm_index_;
+    // Of the subroutine, else null.
+    const Signature* sig_ = nullptr;
     // The subroutine's locals: one field of frame_ty_ each, in order.
     llvm::StructType*       frame_ty_ = nullptr;
     llvm::Value*            frame_    = nullptr;

@@ -23,8 +23,9 @@ void DesignEmitter::build_sched_flags() {
     sched_state_.proc_sched_anchor.assign(std::max<size_t>(procs.size(), 1), ~0u);
     sched_state_.proc_sched_ord.assign(std::max<size_t>(procs.size(), 1), 0);
     sched_state_.wake_slot.assign(std::max<size_t>(procs.size(), 1), 0);
-    std::vector<uint32_t> owned(anchors_.size(), 0);
-    uint32_t              n_root = 0;
+    std::vector<uint32_t>& owned = sched_state_.n_owned;
+    owned.assign(tree_.size(), 0);
+    uint32_t n_root = 0;
     for (uint32_t k = 0; k < procs.size(); ++k) {
         if (const uint32_t aid = process_anchor(procs[k]); aid != SignalSlot::no_anchor) {
             sched_state_.proc_sched_anchor[k] = aid;
@@ -34,15 +35,15 @@ void DesignEmitter::build_sched_flags() {
         }
     }
     uint32_t next = 0;
-    for (uint32_t a = 0; a < anchors_.size(); ++a) {
-        anchors_[a].n_owned   = owned[a];
-        anchors_[a].wake_base = next;
-        next += owned[a];
+    for (const uint32_t n : owned) {
+        sched_state_.wake_base.push_back(next);
+        next += n;
     }
     const uint32_t root_base = next;
     for (uint32_t k = 0; k < procs.size(); ++k) {
         const uint32_t aid = sched_state_.proc_sched_anchor[k];
-        sched_state_.wake_slot[k]      = (aid != SignalSlot::no_anchor ? anchors_[aid].wake_base : root_base) + sched_state_.proc_sched_ord[k];
+        sched_state_.wake_slot[k] =
+          (aid != SignalSlot::no_anchor ? sched_state_.wake_base[aid] : root_base) + sched_state_.proc_sched_ord[k];
     }
     sched_state_.n_wake = std::max<uint32_t>(root_base + n_root, 1);
     auto* const wake_arr = llvm::ArrayType::get(wake_ty(), sched_state_.n_wake);
@@ -62,8 +63,7 @@ llvm::StructType* Emitter::wake_ty() {
 llvm::Value* BodyEmitter::wake_slot_value(uint32_t m) {
     const uint32_t aid = design_.sched_state_.proc_sched_anchor[m];
     if (aid != SignalSlot::no_anchor && aid == own_anchor_) {
-        Anchor&            a    = design_.anchors_[aid];
-        llvm::Value* const base = ctx_field(a, RecordPart::WakeBase);
+        llvm::Value* const base = ctx_field(aid, RecordPart::WakeBase);
         return b_.CreateAdd(base, b_.getInt32(design_.sched_state_.proc_sched_ord[m]));
     }
     if (aid != SignalSlot::no_anchor) {

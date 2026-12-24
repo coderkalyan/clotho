@@ -3208,7 +3208,20 @@ output, or inout" (13.5.2). Against it, 19.3 names "output or inout" where 19.8.
 
 Ruled by the LRM judges (Inferred).
 
-## 192. A coverage bin range with one signed and one unsigned end (19.5.7, 11.8.1)
+## 192. What converts to a string without a cast (6.16, Table 6-9, 11.4.11, 11.4.13, 11.10)
+
+A string literal does, and so does a concatenation, replication or `?:` built only from string
+literals. An operator that computes with a literal treats it as a number (11.10), so its result
+needs a cast, and so does a form with a number in any part: `s = -"a"`, `s == ("a" ^ "b")`,
+`s = c ? "a" : 8'h41`, `s = {8'h41, "c"}`, `s inside {["a" : 8'h7a]}` and `{s, "0" + n}`
+are illegal. So is a tolerance range in a string comparison, `[A +/- B]` or `[A +%- B]`, whose
+bounds are computed (11.4.13).
+
+Inferred, except the `?:` and concatenation assignments, which the text settles. Code:
+`patches/slang-literal-operator-result.patch`. Tests: `tests/string_test.cpp` ("a number does
+not convert to a string without a cast").
+
+## 193. A coverage bin range with one signed and one unsigned end (19.5.7, 11.8.1)
 
 19.5.7 casts each expression of a range to the coverpoint's type and takes the intersection of
 the range with the values that type expresses. It does not say in which type a range whose ends
