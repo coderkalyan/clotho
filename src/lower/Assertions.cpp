@@ -2225,6 +2225,8 @@ void Lowerer::finalize_preponed() {
     }
     for (Body& body : bodies) {
         add_process(ir::Process{ .activation = ir::Activation::Preponed, .ir = body.b->finish(), .scope = body.scope });
+        // finish() copies the body, so this one's HIR goes before the next is converted.
+        body.b.reset();
     }
     sva_shadow_pairs_.clear();
     preponed_clears_.clear();
