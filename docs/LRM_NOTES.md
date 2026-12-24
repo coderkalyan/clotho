@@ -1301,9 +1301,13 @@ Ruled by the LRM judges (Inferred). Code: `src/lower/Assign.cpp`.
 
 A negative `goal` or `at_least` is legal, and a negative `at_least` covers every bin from the
 start. `auto_bin_max = 0` is legal and creates no automatic bins. In a covergroup definition
-Clotho refuses all of these as unsupported.
+Clotho refuses a negative `goal` or `at_least` as unsupported.
 
-Ruled by the LRM judges (Inferred). Code: `src/lower/Coverage.cpp`.
+A negative `auto_bin_max` has no meaning in 19.5.3 or 19.7, and neither forbids it. Clotho
+reports an error that names the option and its value when a coverpoint needs automatic bins.
+Where none does, the value has no effect.
+
+Ruled by the LRM judges (Inferred), except for the error. Code: `src/lower/Coverage.cpp`.
 
 ## 88. Characters of a number in `$fscanf`, `$sscanf` and `$value$plusargs` (21.3.4.3, 21.6, 5.7.1, 11.4.3)
 

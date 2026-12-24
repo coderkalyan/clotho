@@ -375,7 +375,12 @@ void Lowerer::cover_auto_bins(const slang::ast::Type& type,
                               const CoverSpace&       space,
                               const CoverOpts&        opts,
                               ir::CoverPoint&         cp) {
-    cp.is_auto                 = true;
+    // LRM 19.5.3 and 19.7 give a negative auto_bin_max no meaning and do not forbid it. It
+    // is an error only here, where a coverpoint needs automatic bins.
+    if (opts.auto_bin_max < 0) {
+        illegal("coverage option 'auto_bin_max' is " + std::to_string(opts.auto_bin_max) + ", and coverpoint '" +
+                cp.name + "' needs automatic bins, which take a value of zero or more (LRM 19.5.3, 19.7)");
+    }
     const slang::ast::Type& ct = type.getCanonicalType();
     if (ct.isEnum()) {
         const auto& et = ct.as<slang::ast::EnumType>();
@@ -396,9 +401,9 @@ void Lowerer::cover_auto_bins(const slang::ast::Type& type,
         return;
     }
     const uint64_t cardinality = space.cardinality;
-    const uint64_t nbins       = std::min<uint64_t>(opts.auto_bin_max, cardinality);
+    const uint64_t nbins       = std::min<uint64_t>(static_cast<uint64_t>(opts.auto_bin_max), cardinality);
     if (nbins == 0) {
-        unsupported("option.auto_bin_max of 0, which creates no automatic bins, is not supported");
+        return; // auto_bin_max of 0: no automatic bins.
     }
     if (nbins > kCoverMaxBins) {
         unsupported("option.auto_bin_max above " + std::to_string(kCoverMaxBins) + " is not supported");
@@ -486,7 +491,8 @@ void Lowerer::cover_apply_option(const slang::ast::CoverageOptionSetter& set, Co
         return;
     }
     if (name == "auto_bin_max") {
-        opts.auto_bin_max = as_u32("coverage option 'auto_bin_max'");
+        // Whether a negative value is usable depends on the coverpoint (cover_auto_bins).
+        opts.auto_bin_max = static_cast<int32_t>(cover_const(rhs, "coverage option 'auto_bin_max'", CoverExpr::Option));
         return;
     }
     if (name == "per_instance") {

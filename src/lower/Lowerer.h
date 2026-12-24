@@ -6214,7 +6214,7 @@ private:
         uint32_t                   type_goal      = 100;
         uint32_t                   goal           = 100;
         uint32_t                   at_least       = 1;
-        uint32_t                   auto_bin_max   = 64; // LRM Table 19-1's default
+        int32_t                    auto_bin_max   = 64; // LRM Table 19-1's default
         bool                       per_instance   = false;
         bool                       detect_overlap = false;
         // Read back by `h.option.get_inst_coverage`; it changes no number.
