@@ -588,11 +588,6 @@ extern "C" int32_t rt_ferror_str(int32_t fd, rt_string* dst, const rt_alloc_site
 }
 namespace {
 
-// The base of a numeric conversion code.
-int conv_base(char conv) {
-    return conv == 'd' ? 10 : conv == 'o' ? 8 : conv == 'b' ? 2 : 16;
-}
-
 // A character source for the scan engine: a file ($fscanf) or an in-memory buffer
 // ($sscanf), with one character of pushback.
 struct ScanSource {
@@ -763,8 +758,7 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
             // when its first digit is x or z, which the LRM leaves open.
             skip_ws(src);
             const auto   planes = [&] { return NumberPlanes{ must.data(), may.data(), z.data(), words }; };
-            NumberReader number(
-              conv_base(conv), (conv == 'd' ? NumberReader::kSign : 0) | NumberReader::kUnknown, planes());
+            NumberReader number = NumberReader::conversion(conv, planes());
             uint32_t used = 0; // characters of the field, which the width limits
             int      c;
             while ((c = src.get()) != EOF && (maxw == 0 || used < maxw)) {
@@ -1354,9 +1348,7 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
             ++i;
             uint64_t at_bits = 0;
             NumberReader address(16, NumberReader::kDigits, { &at_bits, nullptr, nullptr, 1 });
-            while (i < n && address.take(buf[i])) {
-                ++i;
-            }
+            i      = static_cast<size_t>(address.read(buf.data() + i, buf.data() + n) - buf.data());
             saw_at = true;
             // The address has to lie in the range the task names (LRM 21.4); one outside it
             // ends the load, and what was loaded before it stays.
@@ -1378,9 +1370,7 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
         }
         const size_t token = i;
         NumberReader number(a.hex ? 16 : 2, NumberReader::kUnknown, { must.data(), may.data(), z.data(), words });
-        while (i < n && number.take(buf[i])) {
-            ++i;
-        }
+        i = static_cast<size_t>(number.read(buf.data() + i, buf.data() + n) - buf.data());
         if (number.digits() == 0) {
             i = std::max(i, token + 1); // an unrecognized character; skip it and continue
             continue;
@@ -1780,17 +1770,15 @@ namespace {
 // (LRM Table 21-7), but all of the remainder has to be the number: with any other character in
 // it the value is 'bx, and with no digits it is 0 (LRM 21.6). Returns the bits its digits stand for.
 uint32_t value_plusargs_numeric(std::string_view rem, char conv, const NumberPlanes& planes) {
-    NumberReader number(conv_base(conv), (conv == 'd' ? NumberReader::kSign : 0) | NumberReader::kUnknown, planes);
-    for (const char c : rem) {
-        if (!number.take(c)) {
-            std::fill_n(planes.must, planes.words, 0);
-            std::fill_n(planes.may, planes.words, ~uint64_t{ 0 });
-            std::fill_n(planes.z, planes.words, 0);
-            return 0;
-        }
+    NumberReader      number = NumberReader::conversion(conv, planes);
+    const char* const end    = rem.data() + rem.size();
+    if (number.read(rem.data(), end) == end) {
+        return number.digit_bits();
     }
-    number.finish();
-    return number.digit_bits();
+    std::fill_n(planes.must, planes.words, 0);
+    std::fill_n(planes.may, planes.words, ~uint64_t{ 0 });
+    std::fill_n(planes.z, planes.words, 0);
+    return 0;
 }
 
 } // namespace

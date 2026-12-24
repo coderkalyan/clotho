@@ -79,6 +79,22 @@ public:
         }
     }
 
+    // A number of the numeric conversion `conv` of $fscanf, $sscanf and $value$plusargs (LRM
+    // Table 21-7).
+    static NumberReader conversion(char conv, NumberPlanes planes) {
+        const int base = conv == 'd' ? 10 : conv == 'o' ? 8 : conv == 'b' ? 2 : 16;
+        return { base, static_cast<uint8_t>(base == 10 ? kSign | kUnknown : kUnknown), planes };
+    }
+
+    // Read the number that the text [first, last) begins with, and return its end.
+    const char* read(const char* first, const char* last) {
+        while (first < last && take(*first)) {
+            ++first;
+        }
+        finish();
+        return first;
+    }
+
     // Take `c` as the next character of the number. False when it is not part of it.
     [[gnu::always_inline]] bool take(int c) {
         if (at_ == At::End) {
@@ -136,7 +152,7 @@ public:
     // Continue in larger planes, which hold the value read so far.
     void widen(NumberPlanes planes) { planes_ = planes; }
 
-    // Call once after the last character: applies the sign and completes the planes.
+    // Call once after the last character taken, unless read() took them: applies the sign and completes the planes.
     void finish() {
         if (bits_ != 0 || at_ == At::End) {
             return;

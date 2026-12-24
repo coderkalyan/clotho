@@ -314,9 +314,7 @@ namespace {
 int32_t str_atoi_base(const rt_string* s, int base) {
     uint64_t     value = 0;
     NumberReader number(base, NumberReader::kDigits, { &value, nullptr, nullptr, 1 });
-    const char*  p = str_data(s);
-    for (const char* const end = p + str_len(s); p < end && number.take(*p); ++p) {
-    }
+    number.read(str_data(s), str_data(s) + str_len(s));
     return static_cast<int32_t>(static_cast<uint32_t>(value));
 }
 

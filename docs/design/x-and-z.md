@@ -191,9 +191,9 @@ The fact starts at *seeds*, the constructs that can introduce z:
 - an undriven net (LRM 6.6), and net resolution, where every driver may be
   high-impedance;
 - a constant with z bits;
-- inputs Clotho cannot see into: `$readmem`, `$fscanf`/`$sscanf` with `%h`,
-  `%b` or `%o`, DPI imports, and the arguments native code passes to an exported
-  subroutine.
+- inputs Clotho cannot see into: `$readmem`, the numbers `$fscanf`, `$sscanf` and
+  `$value$plusargs` read, DPI imports, and the arguments native code passes to an
+  exported subroutine.
 
 The seed list is the soundness argument. A construct that can produce z but is
 missing from it gives a silently wrong value, not a crash, so every new such
