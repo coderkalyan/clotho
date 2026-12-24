@@ -1,0 +1,9 @@
+active literal concat=0 0
+zero first=2
+x first=2
+rounded first=2
+zero last=1
+literal first=2
+literal last=1
+zero concat first=3 4
+literal concat=a b

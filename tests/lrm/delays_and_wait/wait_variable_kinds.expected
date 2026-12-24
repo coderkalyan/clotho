@@ -1,0 +1,9 @@
+string 1
+struct 2
+fixed array 3
+associative array 4
+inner queue 5
+bits of queue 6
+wide vector 7
+queue delete 8
+dynamic array 9

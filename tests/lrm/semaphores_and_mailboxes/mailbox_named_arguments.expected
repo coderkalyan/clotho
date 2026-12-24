@@ -1,0 +1,5 @@
+try_put: 0
+peek: 7
+try_peek: 1
+get: 7
+try_get: 0

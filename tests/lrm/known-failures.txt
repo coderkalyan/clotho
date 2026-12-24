@@ -92,6 +92,60 @@ bug "assignment_operators/value_real" #479 crash on a real target
 bug "assignment_operators/value_shortreal" #479 crash on a real target
 bug "set_membership_and_streaming/inside_tolerance_real_value" #471 the type of a tolerance range is ignored
 bug "set_membership_and_streaming/inside_constant_absolute_tolerance" #470 a tolerance is rounded
+bug "always_procedures/comb_blocking_task" #383 legal code rejected
+bug "always_procedures/always_shared_variable" #450 the block also runs for another block's signal
+bug "always_procedures/ff_nonblocking_event" #504 illegal code accepted
+bug "always_procedures/ff_task_and_fork" #383 legal code rejected
+bug "always_procedures/ff_wait" #504 illegal code accepted
+bug "always_procedures/sens_assertion_action" #452 reads in an action block are in the sensitivity
+bug "always_procedures/sens_constant_index" #451 whole variables in the sensitivity
+bug "always_procedures/sens_part_select" #451 whole variables in the sensitivity
+bug "always_procedures/sens_read_contexts" #453 reads in a declaration initializer are missing
+bug "always_procedures/sens_struct_member" #451 whole variables in the sensitivity
+bug "always_procedures/sens_two_instances" #451 whole variables in the sensitivity
+bug "always_procedures/sens_variable_index" #451 whole variables in the sensitivity
+bug "always_procedures/sens_written_bits" #451 whole variables in the sensitivity
+bug "always_procedures/sens_written_element" #451 whole variables in the sensitivity
+bug "always_procedures/writers_comb_other_task" #504 illegal code accepted
+bug "always_procedures/writers_comb_loop_index" #500 illegal code accepted
+bug "always_procedures/writers_static_function" #383 legal code rejected
+bug "delays_and_wait/delay_select_illegal" #504 illegal code accepted
+bug "delays_and_wait/zero_delay_by_value" #467 internal error
+bug "event_control/clocking_index" #459 the index is read again
+bug "event_control/object_chain" #457 a re-pointed handle is ignored
+bug "event_control/object_replaced" #457 a re-pointed handle is ignored
+bug "event_control/pulse_of_method" #458 a change undone in the same time step is missed
+bug "event_control/star_task_argument" #460 an `output` argument is missing from `@*`
+bug "event_control/star_wait_and_delay_inside" #461 the condition of an inner `wait` is in `@*`
+bug "event_control/vif_itself" #504 illegal code accepted
+bug "event_control/vif_replaced" #457 a re-pointed handle is ignored
+bug "process_control/kill_finished_descendants" #455 the children of a finished process are lost or adopted
+bug "process_control/kill_parent" #275 a killed process runs on
+bug "process_control/kill_self_in_function" #256 the caller runs on
+bug "process_control/suspend_misses_change" #320 an event during the suspension is lost or wakes the process
+bug "process_control/suspend_misses_event" #320 an event during the suspension is lost or wakes the process
+bug "process_control/suspend_in_queue" #465 a waiter behind the first one is never served
+bug "process_control/wait_fork_not_descendants" #455 the children of a finished process are lost or adopted
+bug "semaphores_and_mailboxes/handover_is_immediate" #464 the key or message can be taken by another process
+bug "semaphores_and_mailboxes/mailbox_peek_after_get" #466 `peek` overtakes an earlier `get`
+bug "semaphores_and_mailboxes/semaphore_small_request_passes" #465 a waiter behind the first one is never served
+bug "named_events/compare_logical" #383 legal code rejected
+bug "named_events/illegal_compare_wildcard" #504 illegal code accepted
+bug "named_events/illegal_wait_order_select" #504 illegal code accepted
+bug "named_events/merge_blocked_state_wait" #463 the wait follows the variable to a new event
+bug "named_events/nb_trigger_order_two" #512 the condition is read after both events
+bug "named_events/order_same_step" #456 an event is missed
+bug "named_events/order_same_step_fail" #456 an event is missed
+bug "named_events/triggered_end_of_step" #462 only the first trigger wakes
+bug "intra_assignment_timing/illegal_class_new" #486 illegal code accepted
+bug "intra_assignment_timing/illegal_compound_assignment" #504 illegal code accepted
+bug "intra_assignment_timing/nba_automatic_count" #383 legal code rejected
+bug "intra_assignment_timing/nba_program_region" #484 the update comes in the NBA region
+bug "intra_assignment_timing/repeat_or_events_block" #492 two events at one time count once
+bug "intra_assignment_timing/repeat_unknown_nba" #485 the assignment waits for events
+bug "event_control/selected_object_replaced" #457 a re-pointed handle is ignored
+bug "named_events/order_nonblocking" #456 an event is missed
+bug "intra_assignment_timing/nba_automatic_delay" #383 legal code rejected
 refused "selection_statements/case_inside_array" #425 array as an item
 refused "selection_statements/report_flush_deferred_same_process" TODO: Deferred immediate assertion reports: `$display` as the action
 refused "selection_statements/violation_reports_off" TODO: Assertion control state for every assertion kind: `$assertcontrol` of violation reports
@@ -157,3 +211,43 @@ refused "set_membership_and_streaming/inside_queue_of_arrays" TODO: By-value agg
 refused "set_membership_and_streaming/stream_dynamic_target_partial" TODO: Bit-level stream buffer: Width not a multiple of the destination granule
 refused "set_membership_and_streaming/stream_queue_from_itself_reversed" TODO: Bit-level stream buffer: Block reversal of a dynamically sized stream
 refused "set_membership_and_streaming/stream_unpack_from_itself" TODO: Bit-level stream buffer: Unpack from a dynamically sized source
+refused "delays_and_wait/delay_1step" #454 `#1step` as a delay
+refused "delays_and_wait/wait_object_property_union" TODO: Unpacked union storage
+refused "event_control/iff_precedence" TODO: Event control that knows which term woke it and waits on storage that is not a static signal
+refused "event_control/list_terms" TODO: Event control that knows which term woke it and waits on storage that is not a static signal
+refused "event_control/parenthesized_events" TODO: Event control that knows which term woke it and waits on storage that is not a static signal
+refused "event_control/ref_argument" TODO: Event control that knows which term woke it and waits on storage that is not a static signal
+refused "block_statements/hier_sibling_blocks" #73 hierarchical name of a local
+refused "block_statements/illegal_ref_in_nested_initializer" #504 illegal code accepted
+refused "block_statements/ref_in_fork_join" #143 `ref` argument in `fork ... join`
+refused "block_statements/ref_static_in_fork" #141 `ref static` argument in a fork
+refused "semaphores_and_mailboxes/message_four_state_wide" #81 typeless mailbox
+refused "semaphores_and_mailboxes/message_object_handle" #81 typeless mailbox
+refused "semaphores_and_mailboxes/typeless_aggregate" #81 typeless mailbox
+refused "semaphores_and_mailboxes/typeless_class_types" #81 typeless mailbox
+refused "semaphores_and_mailboxes/typeless_enum" #81 typeless mailbox
+refused "semaphores_and_mailboxes/typeless_equivalent_types" #81 typeless mailbox
+refused "semaphores_and_mailboxes/typeless_literal_types" #81 typeless mailbox
+refused "semaphores_and_mailboxes/typeless_mixed_types" #81 typeless mailbox
+refused "semaphores_and_mailboxes/typeless_try_get_mismatch" #81 typeless mailbox
+refused "named_events/nb_trigger_list" TODO: Event control that knows which term woke it and waits on storage that is not a static signal
+refused "named_events/nb_trigger_repeat_none" TODO: Event control that knows which term woke it and waits on storage that is not a static signal
+refused "intra_assignment_timing/block_aggregates" #483 the target is emptied, and TODO: Blocking intra-assignment onto a string, a whole unpacked array or an assignment-pattern lvalue
+refused "intra_assignment_timing/block_automatic_event" TODO: Event expression reading a subroutine's local or formal
+refused "intra_assignment_timing/block_nonintegral" TODO: Blocking intra-assignment onto a string, a whole unpacked array or an assignment-pattern lvalue
+refused "intra_assignment_timing/block_pattern_late" TODO: Blocking intra-assignment onto a string, a whole unpacked array or an assignment-pattern lvalue
+refused "intra_assignment_timing/block_slice_late" TODO: Blocking intra-assignment onto a string, a whole unpacked array or an assignment-pattern lvalue
+refused "intra_assignment_timing/block_stream_late" #503 stream in a legal position
+refused "intra_assignment_timing/illegal_array_new" #486 illegal code accepted
+refused "intra_assignment_timing/legal_with_clocking" TODO: Cycle-delayed drive `cb.sig <= ##n expr`
+refused "intra_assignment_timing/nba_dynamic_aggregates" TODO: String or whole-container target of a timed form
+refused "intra_assignment_timing/nba_handle_early" TODO: Class property target
+refused "intra_assignment_timing/nba_keeps_object" TODO: Class property target
+refused "intra_assignment_timing/nba_nonintegral" TODO: String or whole-container target of a timed form, and TODO: Deferred record with an owned payload or a target that is not a signal
+refused "intra_assignment_timing/nba_repeat_string" TODO: String or whole-container target of a timed form
+refused "intra_assignment_timing/nba_slice_early" TODO: Indexed array-slice target in a timed form
+refused "intra_assignment_timing/repeat_iff" TODO: `iff` on a nonblocking intra-assignment event
+refused "event_control/member_randomized" TODO: Constraint solver and the random-variable model
+refused "semaphores_and_mailboxes/typeless_event" #81 typeless mailbox
+refused "intra_assignment_timing/nba_string" TODO: String or whole-container target of a timed form
+refused "intra_assignment_timing/nba_struct_string" TODO: String or whole-container target of a timed form

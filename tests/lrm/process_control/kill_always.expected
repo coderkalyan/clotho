@@ -1,0 +1,4 @@
+passes with a delay in the body: 1 KILLED
+passes of always @: 1 KILLED
+passes of always_ff: 1 KILLED
+output of always_comb: 1 KILLED

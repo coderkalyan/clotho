@@ -1,0 +1,10 @@
+edge 1 real=0.00
+edge 1 concat=0 0
+edge 1 struct=0 0
+edge 1 array=0 0
+edge 1 wide=0 0
+edge 2 real=1.50
+edge 2 concat=2 3
+edge 2 struct=4 5
+edge 2 array=6 7
+edge 2 wide=a 5
