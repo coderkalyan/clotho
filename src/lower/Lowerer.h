@@ -6801,8 +6801,7 @@ private:
     static constexpr uint32_t         kSemQTail     = 2;
     // The built-in `std::weak_reference #(T)` class (LRM 8.30): the referent, and
     // after it the referent's change notifier when some `@` or `wait` in the design
-    // reads `get()`. The notifier takes the `$chg.` prefix every change notifier
-    // has, which is what keeps a shallow copy from sharing it.
+    // reads `get()`.
     static constexpr std::string_view kWeakReferentField = "$referent";
     static constexpr std::string_view kWeakNotifyField   = "$chg.$referent";
     static constexpr uint32_t         kWeakReferent      = 0;

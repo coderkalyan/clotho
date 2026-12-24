@@ -442,9 +442,9 @@ uint32_t Lowerer::reserve_change_notifiers(const slang::ast::ClassPropertySymbol
 }
 
 // The field rows for one property's notifiers, in the index order
-// reserve_change_notifiers handed out. Named `$chg.` so they cannot collide with
-// a declared property (a SystemVerilog identifier has no `$`), the same way the
-// rand block's `$rand.` rows are kept out of the user's namespace.
+// reserve_change_notifiers handed out. The names only label them in printed IR:
+// an escaped identifier can spell any of them, so what marks a row as a notifier
+// is the ir::ChangeNotify that names its index.
 //
 // `names` owns the composed strings, because ir::FieldRow::name is a
 // string_view the pool copies only at set_struct_fields -- a temporary here
@@ -1150,13 +1150,20 @@ void Lowerer::emit_class_body_copy(ir::Index dst, ir::Index src, ir::Ref class_r
     // source-level existence at all). Copying the source's handle over the
     // destination's would alias one waiter list into two objects AND orphan every
     // waiter already parked on the destination's own notifier -- a silent hang for
-    // a process that was correctly waiting. Skipped by name, the one thing that
-    // marks these rows apart from properties.
-    const auto is_notifier = [&](uint32_t i) {
-        return module_.pool.field_name(module_.pool.struct_fields(t.fields_id)[i]).starts_with("$chg.");
-    };
+    // a process that was correctly waiting. The layout records each one against
+    // the property it notifies.
+    std::vector<bool> notifier(n);
     for (uint32_t i = 0; i < n; ++i) {
-        if (is_notifier(i)) {
+        if (const ir::ChangeNotify* cn = module_.change_notify(class_ref, i)) {
+            for (const uint32_t at : cn->field) {
+                if (at != ir::kNoNotify) {
+                    notifier[at] = true;
+                }
+            }
+        }
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        if (notifier[i]) {
             continue;
         }
         // Re-read the row each iteration: emit_agg_copy can intern a type and
