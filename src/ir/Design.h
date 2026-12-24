@@ -294,8 +294,12 @@ public:
     std::vector<ChangeNotify>             change_notifies;
     std::vector<WeakClass>                weak_classes;
     // Units whose every instance a virtual interface handle can name; flatten
-    // turns them into Module::vif_scopes.
-    std::vector<UnitId> vif_units;
+    // turns them into Module::vif_scopes. The instances of a unit have one type.
+    struct VifUnit {
+        UnitId   unit{};
+        uint32_t type = 0; // VifScope::type
+    };
+    std::vector<VifUnit> vif_units;
 
     Unit& unit(UnitId id) {
         return units[static_cast<uint32_t>(id)];

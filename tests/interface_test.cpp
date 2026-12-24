@@ -1997,7 +1997,7 @@ TEST_CASE("nonblocking writes through handles to two specializations of an inter
 }
 
 // LRM 25.9: what a design connects to an instance is no part of the interface's type.
-TEST_CASE("a handle's nonblocking write reaches an instance whatever drives its nets") {
+TEST_CASE("a handle's nonblocking write reaches an instance whether or not its net has a pullup") {
     CHECK(run_capture(R"(
         interface i2c; wire sda; logic oe; logic [3:0] m [2]; string s; assign sda = oe ? 1'b0 : 1'bz; endinterface
         module top;
@@ -2010,6 +2010,27 @@ TEST_CASE("a handle's nonblocking write reaches an instance whatever drives its 
           end
         endmodule
     )") == "0 3 a, 0 5 b 7\n");
+}
+
+// LRM 6.22: a type declared in the interface is another one in each instance. The handle's type is
+// still the same (25.9).
+TEST_CASE("a handle's nonblocking write reaches an instance whose signals have types local to it") {
+    for (const std::string local : { "class K; int y; endclass K k;", "typedef struct { int a; } t_t; t_t k [$];" }) {
+        const std::string out = run_capture(R"(
+            interface ifc;
+              )" + local + R"(
+              string n; logic [7:0] m [2]; struct { logic [7:0] f; int g; } s;
+            endinterface
+            module top;
+              ifc b0(); ifc b1(); virtual ifc v;
+              initial begin
+                v = b0; v.n <= "5"; v.s.f <= 6; v.m[1] <= 7;
+                #1 v = b1; v.n <= "9"; v.s.f <= 10; v.m[1] <= 11;
+                #1 $display("%s %0d %0d, %s %0d %0d", b0.n, b0.s.f, b0.m[1], b1.n, b1.s.f, b1.m[1]);
+              end
+            endmodule)");
+        CHECK_MESSAGE(out == "5 6 7, 9 10 11\n", local << " gave " << out);
+    }
 }
 
 // LRM 9.4.2, 25.9.

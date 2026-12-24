@@ -158,8 +158,8 @@ void DesignEmitter::run() {
     }
     const std::vector<llvm::Function*> sched_fns = BodyEmitter(*this).emit_sched_entries(group_fns);
     // LRM 25.9. The virtual interface handle is the instance's context record address.
-    for (const uint32_t sc : mod_.vif_scopes) {
-        if (const uint32_t a = tree_.of_scope(sc); a != InstanceTree::none) {
+    for (const VifScope& v : mod_.vif_scopes) {
+        if (const uint32_t a = tree_.of_scope(v.scope); a != InstanceTree::none) {
             ensure_ctx(anchors_[a]);
         }
     }

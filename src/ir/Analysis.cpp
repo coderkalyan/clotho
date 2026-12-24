@@ -1995,7 +1995,7 @@ std::vector<bool> vif_reachable(const Module& m) {
         const InstanceScope* s = work.back();
         work.pop_back();
         all.push_back(s);
-        if (std::ranges::contains(m.vif_scopes, s->id)) {
+        if (std::ranges::contains(m.vif_scopes, s->id, &VifScope::scope)) {
             defs.push_back(s->def_name);
         }
         for (const InstanceScope& c : s->children) {
@@ -2033,7 +2033,7 @@ std::vector<std::vector<Signal>> vif_member_sets(const Module& m) {
         const InstanceScope* s = work.back();
         work.pop_back();
         all.push_back(s);
-        if (std::ranges::contains(m.vif_scopes, s->id) && !std::ranges::contains(defs, std::string_view{ s->def_name })) {
+        if (std::ranges::contains(m.vif_scopes, s->id, &VifScope::scope) && !std::ranges::contains(defs, std::string_view{ s->def_name })) {
             defs.push_back(s->def_name);
         }
         for (const InstanceScope& c : s->children) {

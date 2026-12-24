@@ -122,34 +122,6 @@ inline uint32_t array_dim(const Type& t) {
     return static_cast<uint32_t>((span >= 0 ? span : -span) + 1);
 }
 
-// Whether the types are one but for which `logic` parts can hold z, which the analysis decides for
-// each variable (InternPool::with_z).
-inline bool same_but_z(const InternPool& pool, Ref a, Ref b) {
-    if (a == b) {
-        return true;
-    }
-    const Type& x = type_of(pool, a);
-    const Type& y = type_of(pool, b);
-    if (storage_class(pool, a) != storage_class(pool, b)) {
-        return false;
-    }
-    if (x.kind == Type::Kind::UnpackedArray && y.kind == Type::Kind::UnpackedArray) {
-        return array_dim(x) == array_dim(y) && same_but_z(pool, x.element, y.element);
-    }
-    if (is_aggregate(pool, a)) {
-        return x.kind == y.kind &&
-               std::ranges::equal(pool.struct_fields(x.fields_id),
-                                  pool.struct_fields(y.fields_id),
-                                  [&](const Field& f, const Field& g) { return same_but_z(pool, f.type, g.type); });
-    }
-    if (storage_class(pool, a) != StorageClass::Plane) {
-        return false;
-    }
-    const Layout p = pool.layout(a);
-    const Layout q = pool.layout(b);
-    return p.domain == Domain::Four && q.domain == Domain::Four && p.width == q.width;
-}
-
 // Zero-based storage position along one unpacked-array dimension of the
 // declared-range index `index`, normalized the way the backend's fixed_elem_pos
 // does for a run-time index: an ascending `[l:r]` counts up from `l`, a

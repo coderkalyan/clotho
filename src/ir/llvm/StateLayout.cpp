@@ -834,19 +834,6 @@ llvm::Value* BodyEmitter::lv_z_ptr(const LValue& lv) {
     return lv_field_ptr(lv, 1);
 }
 
-namespace {
-
-// Whether one virtual interface handle can name both instances of a definition (LRM 25.9). Their
-// parameters are not kept, but any that matters here shows in the type of a declared signal. The
-// storage the compiler adds to an instance, as for a second driver of a net, does not count.
-bool one_interface_type(const Module& m, const InstanceScope& a, const InstanceScope& b) {
-    return a.def_name == b.def_name && std::ranges::equal(a.signals, b.signals, [&](Signal s, Signal t) {
-               return types::same_but_z(m.pool, m.signal(s).type, m.signal(t).type);
-           });
-}
-
-} // namespace
-
 void DesignEmitter::assign_id_fields() {
     const size_t n = mod_.signals().size();
     id_val_.assign(n, [] {
@@ -877,34 +864,26 @@ void DesignEmitter::assign_id_fields() {
     // A member a handle writes (SignalSlot::vif_rec) is staged under the ids of the
     // representative the code names, and the code reads them through the record of
     // whichever instance the handle named, at the representative's ordinals. So the
-    // representative's ids are in the record of every instance a handle of its type can
-    // name, in the same fields. Those of another specialization have queues of their own:
+    // representative's ids are in the record of every instance the handle can name, in
+    // the same fields. The instances of another type of handle have queues of their own:
     // their members can differ in type, and their records in layout.
     using Ids = std::array<uint32_t, kIdFamilies>;
     Ids blank;
     blank.fill(no_id);
-    struct IfaceType {
-        const InstanceScope* first;
-        std::vector<Ids>     ids; // by a signal's position
-    };
-    ankerl::unordered_dense::map<std::string, std::vector<IfaceType>> iface_types;
-    const auto                                                        each_id = [&](const auto& visit) {
-        for (uint32_t a = 0; a < tree_.size(); ++a) {
-            const InstanceScope&       sc   = tree_[a].decl;
-            const std::vector<Signal>& sigs = sc.signals;
-            if (std::ranges::none_of(sigs, [&](Signal sig) { return slot_of(sig).vif_rec; })) {
+    ankerl::unordered_dense::map<uint32_t, std::vector<Ids>> rep_ids; // by VifScope::type
+    const auto each_id = [&](const auto& visit) {
+        for (const VifScope& v : mod_.vif_scopes) {
+            const uint32_t a = tree_.of_scope(v.scope);
+            if (a == InstanceTree::none) {
                 continue;
             }
-            std::vector<IfaceType>& known = iface_types[sc.def_name];
-            auto                    type =
-              std::ranges::find_if(known, [&](const IfaceType& t) { return one_interface_type(mod_, *t.first, sc); });
-            if (type == known.end()) {
-                type = known.insert(known.end(), { &sc, std::vector<Ids>(sigs.size(), blank) });
-            }
+            const std::vector<Signal>& sigs = tree_[a].decl.signals;
+            std::vector<Ids>&          reps = rep_ids[v.type];
+            reps.resize(std::max(reps.size(), sigs.size()), blank);
             for (uint32_t k = 0; k < sigs.size(); ++k) {
                 const auto si = static_cast<uint32_t>(sigs[k]);
                 for (uint32_t f = 0; slots_[si].vif_rec && f < kIdFamilies; ++f) {
-                    visit(type->ids[k][f], id_val_[si][f]);
+                    visit(reps[k][f], id_val_[si][f]);
                 }
             }
         }

@@ -1086,12 +1086,13 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         // The set is design-wide and only complete now, after every top: an
         // instance under one top can be handed to a class the next top constructs.
         for (const VifInstance& inst : vif_defs.insts) {
-            const bool wanted = std::ranges::any_of(
+            const auto type = std::ranges::find_if(
               vif_defs.wanted, [&](const slang::ast::InstanceBodySymbol* w) {
                   return inst.body->hasSameType(*w);
               });
-            if (wanted) {
-                module->vif_scopes.push_back(inst.scope);
+            if (type != vif_defs.wanted.end()) {
+                module->vif_scopes.push_back(
+                  { .scope = inst.scope, .type = static_cast<uint32_t>(type - vif_defs.wanted.begin()) });
             }
         }
         // Interface classes (LRM 8.26): the two design-wide extents every

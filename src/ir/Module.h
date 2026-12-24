@@ -1025,6 +1025,14 @@ struct WeakClass {
     uint32_t referent_field = 0;
 };
 
+// An interface instance a virtual interface handle can name, by InstanceScope::id. `type` tells
+// the types of handle apart: definition and parameter values (LRM 25.9). A handle that can name
+// one instance can name all of the same type, and no other.
+struct VifScope {
+    uint32_t scope = 0;
+    uint32_t type  = 0;
+};
+
 class Module {
     // Owner of `pool`. Declared first so it is constructed before the reference.
     std::unique_ptr<InternPool> pool_owner_;
@@ -1063,12 +1071,11 @@ public:
     // Femtoseconds per wheel tick (the design's finest time unit). Used by %t to
     // convert a tick-valued time argument to real time. 1 when unitless.
     uint64_t tick_fs = 1;
-    // InstanceScope ids of the interface instances a virtual interface handle can
-    // name (LRM 25.9). Every instance of the same definition must then present one
+    // The interface instances a virtual interface handle can name (LRM 25.9). Every instance of the same definition must then present one
     // runtime context record and one canonical signal shape, because an access
     // through a handle is emitted once for the definition. Empty when the design
     // declares no virtual interface.
-    std::vector<uint32_t> vif_scopes;
+    std::vector<VifScope> vif_scopes;
     // Per flat signal, 1 when it is the storage a child's port is bound to
     // (Import::Kind::Port: a bound value port, an inout): code of the child's unit
     // reaches it through a binding in every instance, so it takes one shape and
