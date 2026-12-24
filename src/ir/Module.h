@@ -1020,6 +1020,16 @@ struct WeakClass {
     uint32_t referent_field = 0;
 };
 
+// The state of a variable that a `force` or procedural `assign` statement targets (LRM 10.6):
+// hidden 2-state i32 signals, each 0 while the variable is free of that kind of statement and
+// otherwise the id of the one that holds it. A blocking or nonblocking assignment updates the
+// variable only while both are 0, a procedural `assign` only while `force_site` is.
+struct ForceState {
+    Signal force_site{ 0 };
+    // Only for a target of a procedural `assign` (LRM 10.6.1).
+    std::optional<Signal> assign_site;
+};
+
 class Module {
     // Owner of `pool`. Declared first so it is constructed before the reference.
     std::unique_ptr<InternPool> pool_owner_;
@@ -1112,6 +1122,16 @@ public:
     // named block per elaborated instance, so this is the length of the backend's
     // per-target occupant tables. Zero for a design with no `disable`.
     uint32_t disable_targets = 0;
+
+    // Keyed by flat signal. Lowering fills it before it finishes any body that assigns one of
+    // these variables (hir::Builder::finish reads it). Empty in a design that forces nothing.
+    ankerl::unordered_dense::map<uint32_t, ForceState> force_states;
+
+    // The state of `s`, or null when no `force` or procedural `assign` targets it.
+    [[nodiscard]] const ForceState* force_state(Signal s) const {
+        const auto it = force_states.find(static_cast<uint32_t>(s));
+        return it == force_states.end() ? nullptr : &it->second;
+    }
 
     // Append a signal; the returned Signal handle is its index in `signals`.
     Signal add_signal(SignalInfo info) {
