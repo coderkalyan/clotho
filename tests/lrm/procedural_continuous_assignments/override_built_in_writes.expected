@@ -1,0 +1,9 @@
+$cast 7
+peek 7
+try_peek 7
+get 7
+try_get 7 left 0
+randomize 7
+$random 7
+$dist_uniform 7
+released 42
