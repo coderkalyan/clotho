@@ -1,5 +1,5 @@
 // The calling convention: the parameters of a function or task, and how each argument and the
-// result go between it and its caller. Declarations and bodies follow a Signature.
+// result go between it and its caller. Declarations, bodies and calls all follow a Signature.
 
 #pragma once
 
@@ -51,6 +51,7 @@ struct Signature {
     // How a function returns its result; nothing for a void function or a task. Only a Value is
     // returned as such. The others go to the address in parameter `result`.
     std::optional<Passing> returns;
+    Ref                    return_type = Ref::Invalid;
     uint32_t               result = none;
     // A task's: the address of the record that names the coroutine to resume when it ends.
     uint32_t caller = none;
@@ -61,5 +62,8 @@ struct Signature {
 
 // `ref_wake` says whether a store through a ref formal may have waiters to wake.
 Signature calling_convention(const Module& mod, const Function& f, bool ref_wake);
+
+// Of a task without formals: what the runtime keeps by address and starts.
+Signature plain_task_convention(const Module& mod);
 
 } // namespace clotho::ir

@@ -80,6 +80,7 @@ Signature calling_convention(const Module& mod, const Function& f, bool ref_wake
         }
     }
 
+    sig.return_type = f.return_type;
     if (f.is_task) {
         sig.caller = add(Signature::address);
     } else if (f.return_type != pool.void_type) {
@@ -89,6 +90,13 @@ Signature calling_convention(const Module& mod, const Function& f, bool ref_wake
         }
     }
     return sig;
+}
+
+Signature plain_task_convention(const Module& mod) {
+    Function f;
+    f.is_task     = true;
+    f.return_type = mod.pool.void_type;
+    return calling_convention(mod, f, false);
 }
 
 } // namespace clotho::ir

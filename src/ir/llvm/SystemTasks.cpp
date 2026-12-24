@@ -152,11 +152,10 @@ void BodyEmitter::lower_strobe_pend(Index i) {
     const auto      info = ir_->extra_data<StrobePendInfo>(ir_->payload(i).extra);
     llvm::Function* cf   = design_.sym(design_.fn_decls_[static_cast<uint32_t>(info.func)]);
 
-    std::vector<llvm::Value*> argv{ callee_record(info.func), rng_slot_, wheel_ };
-    argv.push_back(proc_arg());
-    argv.push_back(callee_home());
-    argv.push_back(design_.pend_record_slot());
-    llvm::Value* hdl = b_.CreateCall(cf->getFunctionType(), cf, argv);
+    llvm::Value* const record  = callee_record(info.func);
+    CallArgs           call    = begin_call(design_.signature(info.func), record, this_caller());
+    call.argv[call.sig.caller] = design_.pend_record_slot();
+    llvm::Value* hdl           = emit_call(call, cf);
     emit_trace_spawn(b_, hdl, RT_TRACE_ORG_STROBE, trace_here(), in_coroutine_body() ? coro().handle : nullptr);
     b_.CreateCall(RUNTIME_FN(rt_strobe_pend), { hdl });
 }
@@ -166,12 +165,14 @@ void BodyEmitter::lower_reactive_pend(Index i) {
     const auto      info = ir_->extra_data<StrobePendInfo>(ir_->payload(i).extra);
     llvm::Function* cf   = design_.sym(design_.fn_decls_[static_cast<uint32_t>(info.func)]);
 
-    std::vector<llvm::Value*> argv{ callee_record(info.func), rng_slot_, wheel_ };
-    argv.push_back(proc_arg());
+    llvm::Value* const record = callee_record(info.func);
     // LRM 4.4.2.5. Action blocks are always reactive-home, not inherited from Observed.
-    argv.push_back(b_.getInt8(kReactiveHomeTag));
-    argv.push_back(design_.pend_record_slot());
-    llvm::Value* hdl = b_.CreateCall(cf->getFunctionType(), cf, argv);
+    CallArgs call =
+      begin_call(design_.signature(info.func),
+                 record,
+                 { .rng = rng_slot_, .wheel = wheel_, .process = proc_arg(), .home = b_.getInt8(kReactiveHomeTag) });
+    call.argv[call.sig.caller] = design_.pend_record_slot();
+    llvm::Value* hdl           = emit_call(call, cf);
     emit_trace_spawn(b_, hdl, RT_TRACE_ORG_PEND, trace_here(), in_coroutine_body() ? coro().handle : nullptr);
     emit_trace_wake(b_, hdl, { .kind = RT_TRACE_PEND, .ring = b_.getInt32(RT_TRACE_QUEUE_REACTIVE) });
     emit_reactive_push(b_, hdl);

@@ -2172,6 +2172,50 @@ TEST_CASE("an aggregate output argument's copy-out wakes the actual's waiters") 
            "seen_s=1 seen_q=1\n");
 }
 
+// LRM 13.5, 4.9.7, 9.4.2: the copy-out at the return is an assignment, and nothing makes it depend
+// on what the function returns.
+TEST_CASE("the copy-out of an output argument wakes its waiters for every kind of result") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef struct { int a; int b; } s_t;
+            typedef int a2_t [0:1];
+            typedef int q_t[$];
+            int d[]; int q[$];
+            int i; string str, s; s_t r; a2_t ra; q_t rq;
+            function automatic void   fv(output int o[]); o = new[1]; endfunction
+            function automatic int    fi(output int o[]); o = new[2]; return 0; endfunction
+            function automatic string ft(output int o[]); o = new[3]; return "x"; endfunction
+            function automatic s_t    fs(output int o[]); o = new[4]; return '{1, 2}; endfunction
+            function automatic a2_t   fa(output int o[]); o = new[5]; return '{3, 4}; endfunction
+            function automatic q_t    fq(output int o[]); q_t x; o = new[6]; x.push_back(7); return x; endfunction
+            function automatic s_t    gs(inout int io[$]); io.push_back(9); return '{5, 6}; endfunction
+            function automatic s_t    hs(output string o); o = "go"; return '{5, 6}; endfunction
+            always @(d.size()) $display("d %0d @%0t", d.size(), $time);
+            always @(q.size()) $display("q %0d @%0t", q.size(), $time);
+            always @(s) $display("s %s @%0t", s, $time);
+            initial begin
+                #1 fv(d);
+                #1 i = fi(d);
+                #1 str = ft(d);
+                #1 r = fs(d);
+                #1 ra = fa(d);
+                #1 rq = fq(d);
+                #1 r = gs(q);
+                #1 r = hs(s);
+                #1 $display("end %0d %0d %0d", d.size(), q.size(), r.a);
+            end
+        endmodule
+    )") == "d 1 @1\n"
+           "d 2 @2\n"
+           "d 3 @3\n"
+           "d 4 @4\n"
+           "d 5 @5\n"
+           "d 6 @6\n"
+           "q 1 @7\n"
+           "s go @8\n"
+           "end 6 1 5\n");
+}
+
 // A string-bearing aggregate now passes by value: the copy is per leaf, so the
 // callee's copy is independent of the caller's and neither frees the other's heap.
 TEST_CASE("string-bearing aggregate passes to a task by value") {
