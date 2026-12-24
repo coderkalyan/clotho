@@ -4884,7 +4884,21 @@ private:
 
     ir::Index read_target(const AssignTarget& target, hir::Builder& b, ir::SourceLoc l);
 
-    void write_target(const AssignTarget& target, ir::Index value, hir::Builder& b, ir::SourceLoc l);
+    void write_target(const AssignTarget&  target,
+                      ir::Index            value,
+                      hir::Builder&        b,
+                      ir::SourceLoc        l,
+                      hir::Inst::Tag       tag = hir::Inst::Tag::Store,
+                      const IntraNbTiming* nbt = nullptr);
+
+    void reject_string_operand(const Expression& op);
+
+    void scatter_bits(ir::Index                                      value,
+                      size_t                                         count,
+                      slang::function_ref<const Expression&(size_t)> operand,
+                      slang::function_ref<void(size_t, ir::Index)>   store,
+                      hir::Builder&                                  b,
+                      ir::SourceLoc                                  l);
 
     void write_target_from(const AssignTarget&     target,
                            ir::Place               from,
@@ -6330,6 +6344,14 @@ private:
     // `bins b[] = {[0:$]}` on a 32-bit coverpoint would otherwise try to name four
     // billion of them.
     static constexpr uint64_t kCoverMaxBins = 1u << 16;
+
+    // TODO: a dynamic array or queue bound to a fixed-size array formal (input or inout), and a
+    // fixed-size array bound to an output or inout container formal (LRM 13.5 over 7.6). The
+    // copy into the fixed-size side is an assignment whose sizes are compared at run time,
+    // which is not lowered as a statement either ("whole unpacked array assignment").
+    static constexpr std::string_view kMixedArrayArgument =
+      "binding a dynamic array or queue to a fixed-size array formal, or a fixed-size array to an output "
+      "or inout dynamic array or queue formal, is not supported";
 
     // One output / inout argument's copy-back record: the caller temp holding the
     // formal's value, the actual to assign it to at completion, and the formal's type.

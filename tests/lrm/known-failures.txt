@@ -82,7 +82,6 @@ bug "set_membership_and_streaming/stream_local_members_inside" #475 the handle i
 bug "set_membership_and_streaming/stream_net_target" #504 illegal code accepted
 bug "set_membership_and_streaming/stream_unpack_class" #383 legal code rejected
 bug "set_membership_and_streaming/stream_unpack_excess" #383 legal code rejected
-bug "assignment_operators/illegal_compound_delay" #504 illegal code accepted
 bug "assignment_operators/illegal_enum_increment" #504 illegal code accepted
 bug "assignment_operators/illegal_module_initializer" #504 illegal code accepted
 bug "assignment_operators/illegal_new_array" #486 illegal code accepted
@@ -138,7 +137,6 @@ bug "named_events/order_same_step" #456 an event is missed
 bug "named_events/order_same_step_fail" #456 an event is missed
 bug "named_events/triggered_end_of_step" #462 only the first trigger wakes
 bug "intra_assignment_timing/illegal_class_new" #486 illegal code accepted
-bug "intra_assignment_timing/illegal_compound_assignment" #504 illegal code accepted
 bug "intra_assignment_timing/nba_automatic_count" #383 legal code rejected
 bug "intra_assignment_timing/nba_program_region" #484 the update comes in the NBA region
 bug "intra_assignment_timing/repeat_or_events_block" #492 two events at one time count once

@@ -1766,6 +1766,9 @@ void Lowerer::check_subroutine_nba_target(const Expression& lhs, bool through_ha
 // `y = (x = 5)`) can recover its value; the caller truncates to the LHS type.
 // Statement callers discard the return.
 ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b) {
+    if (a.isCompound() && a.timingControl != nullptr) {
+        illegal("a delay or event control in an operator assignment is not legal (LRM Syntax 10-2)");
+    }
     // `h.option.f = e` (LRM 19.7): runtime state of a covergroup instance, not a variable.
     if (const auto opt = cover_option_ref(a.left())) {
         return lower_cover_option_write(a, *opt, b);
@@ -1787,7 +1790,8 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             return ir::Index{};
         }
     }
-    if (ForceInfo* fi = pca_info_of_lvalue(a.left())) {
+    // A compound assignment gates its own write-back (write_target).
+    if (ForceInfo* fi = a.isCompound() ? nullptr : pca_info_of_lvalue(a.left())) {
         if (a.timingControl != nullptr) {
             // TODO: intra-assignment timing (`x = #5 e` / `x <= @e2 e`) on a
             // write to a force target. LRM 10.6.2 suppresses the update, which
@@ -1798,9 +1802,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             unsupported("intra-assignment timing on a write to a force-target variable "
                         "is not supported");
         }
-        if (!a.isCompound()) { // whose write-back write_target gates
-            return gated_store(a, *fi, b);
-        }
+        return gated_store(a, *fi, b);
     }
     if (a.left().kind == ExpressionKind::MemberAccess &&
         a.left().as<MemberAccessExpression>().value().type->getCanonicalType().isVirtualInterface() &&
@@ -2097,21 +2099,12 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         unsupported("whole unpacked array assignment is not supported");
     }
 
-    // s[i] = c writes one character in place; out-of-range or a zero byte is
-    // a no-op (LRM 6.16.2). The LHS element is byte-typed, so detect it via
-    // the selected base.
+    // `s[i] = c` (LRM 6.16.2). The element has type byte, so the selected base tells it apart.
     if (a.left().kind == ExpressionKind::ElementSelect &&
         is_string_expr(a.left().as<ElementSelectExpression>().value())) {
-        if (a.isNonBlocking()) {
-            // TODO: nonblocking assignment to strings (needs a string-aware
-            // NBA staging path).
-            unsupported("nonblocking assignment to a string is not supported");
-        }
-        const ElementSelectExpression& es  = a.left().as<ElementSelectExpression>();
-        const ir::Place                str = lower_lvalue(es.value(), b, Access::Write);
-        const ir::Index                idx = lower_index(es.selector(), b);
-        const ir::Index                chr = lower_expr(a.right(), b);
-        b.str_putc(str, idx, chr, loc(a));
+        const AssignTarget target = bind_target(a.left(), b);
+        const ir::Index    chr    = lower_expr(a.right(), b);
+        write_target(target, chr, b, loc(a), a.isNonBlocking() ? hir::Inst::Tag::StoreNb : hir::Inst::Tag::Store);
         return chr;
     }
     if (is_string_expr(a.left()) && a.isNonBlocking() && !is_string_nba_place(a.left())) {
@@ -2196,12 +2189,9 @@ ir::Index Lowerer::lower_compound_assign(const AssignmentExpression& a, hir::Bui
     return rhs;
 }
 
-// Distribute a value across a concatenation lvalue, `{a, b, c} = rhs` (LRM
-// §11.4.12). The leftmost operand takes the most-significant slice; operand
-// widths partition the RHS bits. Lowered to one store per operand: the slice
-// is `rhs >> offset` truncated to the operand width via resize (the upper bits
-// are discarded by the narrowing store). The RHS is sampled once by the caller,
-// so a nonblocking concat assignment keeps single-evaluation semantics.
+// Assign a value to a concatenation, `{a, b, c} = rhs` (LRM §11.4.12). The RHS is
+// sampled once by the caller, so a nonblocking concat assignment keeps
+// single-evaluation semantics.
 void Lowerer::store_concat(const ConcatenationExpression& cc,
                            ir::Index                      rhs,
                            hir::Inst::Tag                 tag,
@@ -2211,32 +2201,22 @@ void Lowerer::store_concat(const ConcatenationExpression& cc,
     store_concat_ops(cc.operands(), rhs, tag, b, l, nbt);
 }
 
-// Shared slice-and-scatter loop for a packed concatenation lvalue (LRM
-// §11.4.12) and a positional assignment-pattern lvalue over a packed
-// right-hand side (LRM 10.9, see store_pattern below): the RHS's bits
-// divide MSB-first by each operand's own width — for a packed struct or
-// vector, field/element declaration order already equals concatenation
-// order, so a pattern lvalue over one needs no separate structural walk.
-// A nested concat or (positional-only) pattern operand recurses.
+// The operands of a packed concatenation lvalue (LRM §11.4.12) or of a
+// positional assignment-pattern lvalue over a packed right-hand side (LRM 10.9,
+// see store_pattern below): for a packed struct or vector, field/element
+// declaration order already equals concatenation order, so a pattern lvalue
+// over one needs no separate structural walk. An operand is evaluated when it is
+// written, the last one first. A nested concat or (positional-only) pattern
+// operand recurses.
 void Lowerer::store_concat_ops(std::span<const Expression* const> ops,
                                ir::Index                          rhs,
                                hir::Inst::Tag                     tag,
                                hir::Builder&                      b,
                                ir::SourceLoc                      l,
                                const IntraNbTiming*               nbt) {
-    uint32_t offset = 0;
-    for (size_t k = ops.size(); k-- > 0;) {
-        const Expression& op = unwrap_lvalue_elem(*ops[k]);
-        if (is_string_expr(op)) {
-            illegal("a concatenation with a string operand is not legal as an lvalue: \"String "
-                    "concatenation is not allowed on the left-hand side of an assignment\" (LRM 11.4.12.2)");
-        }
-        ir::Index chunk = rhs;
-        if (offset != 0) {
-            const ir::Index sh = b.constant(module_.pool.put_int(make_int_type(32, false), offset), l);
-            chunk              = b.binary(hir::Inst::Tag::Srl, rhs, sh, l);
-        }
-        const ir::Index val = b.convert(chunk, lower_type(*op.type), op.type->isSigned(), l);
+    const auto operand = [&](size_t k) -> const Expression& { return unwrap_lvalue_elem(*ops[k]); };
+    const auto store   = [&](size_t k, ir::Index val) {
+        const Expression& op = operand(k);
         if (op.kind == ExpressionKind::Concatenation) {
             store_concat(op.as<ConcatenationExpression>(), val, tag, b, l, nbt);
         } else if (const auto* nested = as_assignment_pattern(op)) {
@@ -2245,15 +2225,12 @@ void Lowerer::store_concat_ops(std::span<const Expression* const> ops,
             }
             store_concat_ops(nested->elements(), val, tag, b, l, nbt);
         } else {
-            // Each operand carries its own force/assign state, so the scatter
-            // gates per operand: a forced operand keeps its forced value while
-            // its siblings still take their slice (LRM 10.6.2, matching
-            // iverilog 13). Unforced operands lower to a plain store.
-            const ir::Place lv = lower_lvalue(op, b, Access::Write);
-            store_or_gate(pca_info_of_lvalue(op), tag, lv, val, b, l, nbt);
+            // Each operand carries its own force/assign state: a forced operand keeps
+            // its value while its siblings take theirs (LRM 10.6.2).
+            write_target(bind_target(op, b), val, b, l, tag, nbt);
         }
-        offset += op.type->getBitWidth();
-    }
+    };
+    scatter_bits(rhs, ops.size(), operand, store, b, l);
 }
 
 // LRM 10.9 on an assignment pattern in an lvalue: "the positional notation

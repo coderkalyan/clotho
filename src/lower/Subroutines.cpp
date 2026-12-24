@@ -2333,18 +2333,6 @@ const slang::ast::ClassType* Lowerer::class_of_ref(ir::Ref ref) {
     internal_error("internal: class ref without a symbol");
 }
 
-namespace {
-
-// TODO: a dynamic array or queue bound to a fixed-size array formal (input or inout), and a
-// fixed-size array bound to an output or inout container formal (LRM 13.5 over 7.6). The
-// copy into the fixed-size side is an assignment whose sizes are compared at run time,
-// which is not lowered as a statement either ("whole unpacked array assignment").
-constexpr std::string_view kMixedArrayArgument =
-  "binding a dynamic array or queue to a fixed-size array formal, or a fixed-size array to an output "
-  "or inout dynamic array or queue formal, is not supported";
-
-} // namespace
-
 // Build the call-argument operands for a user function / task (LRM 13.5): an
 // input passes a value resized to the formal; a ref passes the actual's lvalue;
 // an output / inout uses a fresh caller temp (copied in from the actual for

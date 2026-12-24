@@ -5,7 +5,7 @@
 namespace clotho::lower {
 
 // Evaluates the index expressions of `target` once and binds the places they name, however many
-// reads and writes follow (LRM 11.4.1, 11.4.2, 13.5). Those of a Slice are left to its write.
+// reads and writes follow (LRM 11.4.1, 11.4.2). Those of a Slice are left to its write.
 Lowerer::AssignTarget Lowerer::bind_target(const Expression& target, hir::Builder& b) {
     if (is_positional_array_slice(target)) {
         return { &target, AssignTarget::Slice{ &target.as<RangeSelectExpression>() } };
@@ -16,10 +16,7 @@ Lowerer::AssignTarget Lowerer::bind_target(const Expression& target, hir::Builde
         concat.operands.reserve(ops.size());
         for (const Expression* e : ops) {
             const Expression& op = unwrap_lvalue_elem(*e);
-            if (is_string_expr(op)) {
-                illegal("a concatenation with a string operand is not legal as an lvalue: \"String "
-                        "concatenation is not allowed on the left-hand side of an assignment\" (LRM 11.4.12.2)");
-            }
+            reject_string_operand(op);
             concat.operands.push_back(bind_target(op, b));
         }
         return { &target, std::move(concat) };
@@ -54,26 +51,65 @@ ir::Index Lowerer::read_target(const AssignTarget& target, hir::Builder& b, ir::
     return parts.size() == 1 ? parts.front() : b.concat(parts, l);
 }
 
+void Lowerer::reject_string_operand(const Expression& op) {
+    if (is_string_expr(op)) {
+        illegal("a concatenation with a string operand is not legal as an lvalue: \"String "
+                "concatenation is not allowed on the left-hand side of an assignment\" (LRM 11.4.12.2)");
+    }
+}
+
+// Splits `value` over the `count` operands of a concatenation target, the last one taking the
+// least significant bits (LRM 11.4.12), and hands each its part, converted to its type.
+void Lowerer::scatter_bits(ir::Index                                      value,
+                           size_t                                         count,
+                           slang::function_ref<const Expression&(size_t)> operand,
+                           slang::function_ref<void(size_t, ir::Index)>   store,
+                           hir::Builder&                                  b,
+                           ir::SourceLoc                                  l) {
+    uint32_t offset = 0;
+    for (size_t k = count; k-- > 0;) {
+        const Expression& op = operand(k);
+        reject_string_operand(op);
+        const ir::Index bits =
+          offset == 0 ? value : b.binary(hir::Inst::Tag::Srl, value, int_const(offset, 32, b, l), l);
+        store(k, b.convert(bits, lower_type(*op.type), op.type->isSigned(), l));
+        offset += op.type->getBitWidth();
+    }
+}
+
 // Assigns `value`, which is of the target's type, except where a force holds (LRM 10.6.2).
-void Lowerer::write_target(const AssignTarget& target, ir::Index value, hir::Builder& b, ir::SourceLoc l) {
+// `tag` and `nbt` say when, as for store_leaf.
+void Lowerer::write_target(const AssignTarget&  target,
+                           ir::Index            value,
+                           hir::Builder&        b,
+                           ir::SourceLoc        l,
+                           hir::Inst::Tag       tag,
+                           const IntraNbTiming* nbt) {
     if (const auto* place = std::get_if<ir::Place>(&target.storage)) {
-        store_or_gate(pca_info_of_lvalue(*target.expr), hir::Inst::Tag::Store, *place, value, b, l);
+        store_or_gate(pca_info_of_lvalue(*target.expr), tag, *place, value, b, l, nbt);
         return;
     }
     if (const auto* c = std::get_if<AssignTarget::StringChar>(&target.storage)) {
+        if (tag != hir::Inst::Tag::Store) {
+            // TODO: nonblocking assignment to strings (needs a string-aware NBA staging path).
+            throw LowerError{ ErrorReason::Unsupported,
+                              "nonblocking assignment to a string is not supported",
+                              to_source_span(target.expr->sourceRange) };
+        }
         // An index outside the string, or a zero byte, leaves it unchanged (LRM 6.16.2).
         b.str_putc(c->str, c->index, value, l);
         return;
     }
     const auto* concat = std::get_if<AssignTarget::Concat>(&target.storage);
     assert(concat != nullptr && "a slice of an array is not written as a value");
-    uint32_t offset = 0;
-    for (const AssignTarget& op : concat->operands | std::views::reverse) {
-        const ir::Index bits =
-          offset == 0 ? value : b.binary(hir::Inst::Tag::Srl, value, int_const(offset, 32, b, l), l);
-        write_target(op, b.convert(bits, lower_type(*op.expr->type), op.expr->type->isSigned(), l), b, l);
-        offset += op.expr->type->getBitWidth();
-    }
+    const auto& ops = concat->operands;
+    scatter_bits(
+      value,
+      ops.size(),
+      [&](size_t k) -> const Expression& { return *ops[k].expr; },
+      [&](size_t k, ir::Index bits) { write_target(ops[k], bits, b, l, tag, nbt); },
+      b,
+      l);
 }
 
 // Assigns the variable `from` of type `type`, as a subroutine's output is (LRM 13.5).
@@ -85,6 +121,9 @@ void Lowerer::write_target_from(const AssignTarget&     target,
     const ir::Ref from_ty = lower_type(type);
     const ir::Ref to_ty   = lower_type(*target.expr->type);
     if (is_handle_ref(from_ty)) {
+        if (!is_handle_ref(to_ty)) {
+            unsupported(std::string(kMixedArrayArgument));
+        }
         emit_container_place_copy(std::get<ir::Place>(target.storage), to_ty, from, from_ty, b, l);
         return;
     }

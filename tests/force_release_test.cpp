@@ -399,9 +399,3 @@ module t;
 endmodule
 )") == "15\n13 4\n13 5\n77 9\n71\n");
 }
-
-// LRM 10.4.1, Syntax 10-2: an operator assignment takes no delay.
-TEST_CASE("force: a compound assignment with a delay is rejected") {
-    const LowerResult r = lower_text("module t; int x = 1; initial begin force x = 5; x += #5 1; end endmodule\n");
-    CHECK_FALSE(r.ok);
-}
