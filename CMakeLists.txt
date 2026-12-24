@@ -1123,6 +1123,7 @@ if(clotho_rt_bitcode_built)
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/BitcodeImage.cpp" -o "${clotho_rt_bitcode}"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/BitcodeImage.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Queue.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/AssocKey.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Runtime.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Sequence.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Gc.h"
     VERBATIM)
   set(clotho_rt_bitcode_image "alignas(16) const unsigned char kImage[] = {\n#embed \"${clotho_rt_bitcode}\"\n};\n")
