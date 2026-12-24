@@ -837,26 +837,32 @@ void BodyEmitter::emit_gc_safepoint(llvm::Value* wheel) {
                     llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
 
     b_.SetInsertPoint(collect);
-    b_.CreateCall(RUNTIME_FN(rt_gc_safepoint_slow), {});
     const bool weak_waits = std::ranges::any_of(mod_.weak_classes(), [&](const WeakClass& weak) {
         return mod_.change_notify(weak.class_ref, weak.referent_field) != nullptr;
     });
-    if (weak_waits) {
+    if (!weak_waits) {
+        b_.CreateCall(RUNTIME_FN(rt_gc_safepoint_slow), {});
+    } else {
+        // The collection links the notifiers of the weak references it cleared in front of
+        // the NBA pending chain. Those alone fire here: what the chain held already, a
+        // `->> #d e` due now among it, waits for the NBA region (LRM 15.5.1).
         auto*        ptr   = llvm::PointerType::getUnqual(ctx_);
         auto*        null  = llvm::ConstantPointerNull::get(ptr);
         auto*        walk  = llvm::BasicBlock::Create(ctx_, "gc.weak.walk", fn);
         auto*        fire  = llvm::BasicBlock::Create(ctx_, "gc.weak.fire", fn);
         auto*        fired = llvm::BasicBlock::Create(ctx_, "gc.weak.fired", fn);
         llvm::Value* headp = design_.sym(design_.sched_state_.event_pend_head_gv);
+        llvm::Value* held  = b_.CreateLoad(ptr, headp);
+        b_.CreateCall(RUNTIME_FN(rt_gc_safepoint_slow), {});
         llvm::Value* first = b_.CreateLoad(ptr, headp);
-        b_.CreateStore(null, headp);
+        b_.CreateStore(held, headp);
         auto* entry = b_.GetInsertBlock();
         b_.CreateBr(walk);
 
         b_.SetInsertPoint(walk);
         llvm::PHINode* n = b_.CreatePHI(ptr, 2);
         n->addIncoming(first, entry);
-        b_.CreateCondBr(b_.CreateICmpNE(n, null), fire, fired);
+        b_.CreateCondBr(b_.CreateICmpNE(n, held), fire, fired);
 
         b_.SetInsertPoint(fire);
         llvm::Value* next = b_.CreateLoad(ptr, event_field<&rt_event::next_pend>(n));
