@@ -72,6 +72,19 @@ std::string body_of(const std::string& vcd) {
     return vcd.substr(vcd.find('\n', pos) + 1);
 }
 
+// The body without the lines that open and close a section (LRM 21.7.2.3), for a test
+// about values and times rather than about the dump tasks.
+std::string changes_of(const std::string& vcd) {
+    std::istringstream in(body_of(vcd));
+    std::string        out;
+    for (std::string line; std::getline(in, line);) {
+        if (!line.starts_with("$")) {
+            out += line + "\n";
+        }
+    }
+    return out;
+}
+
 bool contains(const std::string& hay, std::string_view needle) {
     return hay.find(needle) != std::string::npos;
 }
@@ -152,7 +165,7 @@ TEST_CASE("vcd: scalar + vector value changes, with no-change suppression") {
           end
         endmodule
     )";
-    const std::string body = body_of(run_vcd(src));
+    const std::string body = changes_of(run_vcd(src));
 
     // The full trace is deterministic. Note the compressed vectors (b100, not
     // b0100) and that #10/#20/#30 carry only the clock edge — count/next did not
@@ -707,8 +720,11 @@ TEST_CASE("vcd: $dumpoff writes an all-x checkpoint, $dumpon resumes") {
     )";
     const std::string body = body_of(run_vcd(src));
     // #0 x, #5 the assignment, #10 the dumpoff all-x checkpoint, #15 the dumpon
-    // re-dump of the current value.
-    const std::string expected = "#0\nbx !\n#5\nb10 !\n#10\nbx !\n#15\nb10 !\n";
+    // re-dump of the current value; each dump in its section (LRM 21.7.2.3, 21.7.2.4).
+    const std::string expected = "#0\n$dumpvars\nbx !\n$end\n"
+                                 "#5\nb10 !\n"
+                                 "#10\n$dumpoff\nbx !\n$end\n"
+                                 "#15\n$dumpon\nb10 !\n$end\n";
     CHECK(body == expected);
 }
 
@@ -850,7 +866,7 @@ TEST_CASE("vcd: wide four-state value renders x then the settled bits") {
           end
         endmodule
     )";
-    const std::string body = body_of(run_vcd(src));
+    const std::string body = changes_of(run_vcd(src));
     CHECK(contains(body, "#0\nbx "));         // uninitialized 71-bit reg is all-x
     CHECK(contains(body, "#5\nb1011010 "));   // 0x5A, leading zeros dropped
 }
@@ -1000,8 +1016,8 @@ TEST_CASE("vcd: dump opened from a task traces the whole run") {
           end
         endmodule
     )";
-    const std::string body = body_of(run_vcd(in_task));
-    CHECK(body == body_of(run_vcd(inline_)));
+    const std::string body    = changes_of(run_vcd(in_task));
+    CHECK(body == changes_of(run_vcd(inline_)));
     CHECK(body == "#0\nb0 !\n#5\nb1 !\n#10\nb10 !\n#15\nb11 !\n");
 }
 
@@ -1029,10 +1045,9 @@ TEST_CASE("vcd: reals dump as $var real with decimal values") {
     // The size field is meaningless for a real, and is 64 for both widths.
     CHECK(contains(vcd, "$var real 64 ! r $end"));
     CHECK(contains(vcd, "$var real 64 \" s $end"));
-    CHECK(body_of(vcd)
-          == "#0\nr1.5 !\nr2.5 \"\n"
-             "#5\nr-0.125 !\n"
-             "#10\nr0.3333333333333333 !\n");
+    CHECK(changes_of(vcd) == "#0\nr1.5 !\nr2.5 \"\n"
+                             "#5\nr-0.125 !\n"
+                             "#10\nr0.3333333333333333 !\n");
 }
 
 TEST_CASE("vcd: a real powers on at zero and checkpoints as NaN under $dumpoff") {
@@ -1051,7 +1066,7 @@ TEST_CASE("vcd: a real powers on at zero and checkpoints as NaN under $dumpoff")
           end
         endmodule
     )";
-    CHECK(body_of(run_vcd(src)) == "#0\nr0 !\n#5\nr1.5 !\n#10\nrNaN !\n#15\nr1.5 !\n");
+    CHECK(changes_of(run_vcd(src)) == "#0\nr0 !\n#5\nr1.5 !\n#10\nrNaN !\n#15\nr1.5 !\n");
 }
 
 TEST_CASE("vcd: real memories and nonblocking real targets are dumped per change") {
@@ -1076,7 +1091,7 @@ TEST_CASE("vcd: real memories and nonblocking real targets are dumped per change
     const std::string vcd = run_vcd(src);
     CHECK(contains(vcd, "$var real 64 \" mem[0] $end"));
     CHECK(contains(vcd, "$var real 64 # mem[1] $end"));
-    CHECK(body_of(vcd) == "#0\n0!\nr0.5 \"\nr-1 #\nr0 $\n#5\n1!\nr2.5 $\n");
+    CHECK(changes_of(vcd) == "#0\n0!\nr0.5 \"\nr-1 #\nr0 $\n#5\n1!\nr2.5 $\n");
 }
 
 TEST_CASE("vcd: $dumplimit stops the dump at an instant boundary and says so") {
@@ -1159,7 +1174,7 @@ TEST_CASE("vcd: a named event declares $var event and pulses at each trigger") {
         endmodule
     )";
     const std::string vcd  = run_vcd(src);
-    const std::string body = body_of(vcd);
+    const std::string body = changes_of(vcd);
     CHECK(contains(vcd, "$var event 1 ! e $end"));
     // #0 states r only -- an event has no power-on value to dump, so the initial
     // $dumpvars must not pulse it.
@@ -1216,7 +1231,11 @@ TEST_CASE("vcd: a forced dump does not invent an event trigger") {
     // #0 r=0; #5 $dumpall re-states r alone; #10 the $dumpoff checkpoint makes r
     // unknown (the event is skipped, it has nothing to make unknown); #15 $dumpon
     // re-states r; #20 the real trigger.
-    CHECK(body == "#0\n0\"\n#5\n0\"\n#10\nx\"\n#15\n0\"\n#20\n1!\n");
+    CHECK(body == "#0\n$dumpvars\n0\"\n$end\n"
+                  "#5\n$dumpall\n0\"\n$end\n"
+                  "#10\n$dumpoff\nx\"\n$end\n"
+                  "#15\n$dumpon\n0\"\n$end\n"
+                  "#20\n1!\n");
 }
 
 TEST_CASE("vcd: an event triggering at the dumpvars instant still pulses") {
@@ -1234,7 +1253,7 @@ TEST_CASE("vcd: an event triggering at the dumpvars instant still pulses") {
           end
         endmodule
     )";
-    const std::string body = body_of(run_vcd(src));
+    const std::string body = changes_of(run_vcd(src));
     CHECK(body == "#0\n1!\n");
 }
 
@@ -1289,7 +1308,7 @@ TEST_CASE("vcd: a $dumpvars in the body of twin instances dumps both instances' 
     CHECK(contains(vcd, "$scope module u0 $end\n$var reg 32 ! k $end\n$var event 1 # e $end\n"
                         "$var event 1 $ f $end\n$upscope $end\n$scope module u1 $end\n"
                         "$var reg 32 \" k $end\n$var event 1 % e $end\n$var event 1 & f $end\n"));
-    CHECK(body_of(vcd) == "#1\nb1 !\nb100 \"\n#2\n1#\n#3\n1#\n#5\n1%\n#6\n1%\n");
+    CHECK(changes_of(vcd) == "#1\nb1 !\nb100 \"\n#2\n1#\n#3\n1#\n#5\n1%\n#6\n1%\n");
 }
 
 TEST_CASE("vcd: a checkpoint with nothing to checkpoint writes no time marker") {
@@ -1461,39 +1480,39 @@ TEST_CASE("vcd: a write through a ref argument after a delay is dumped at its ti
         const std::string src = "module t; int x;\n"
                                 "task automatic tk(ref int r); #1 r = 5; #4 r = 6; endtask" +
                                 tail;
-        CHECK(body_of(run_vcd(src)) == "#0\nb0 !\n#1\nb101 !\n#5\nb110 !\n");
+        CHECK(changes_of(run_vcd(src)) == "#0\nb0 !\n#1\nb101 !\n#5\nb110 !\n");
     }
     SUBCASE("the task returns after its last write") {
         const std::string src = "module t; int x;\n"
                                 "task automatic tk(ref int r); #1 r = 5; #4 r = 6; #3; endtask" +
                                 tail;
-        CHECK(body_of(run_vcd(src)) == "#0\nb0 !\n#1\nb101 !\n#5\nb110 !\n");
+        CHECK(changes_of(run_vcd(src)) == "#0\nb0 !\n#1\nb101 !\n#5\nb110 !\n");
     }
     SUBCASE("a write reverted before the return") {
         const std::string src = "module t; int x;\n"
                                 "task automatic tk(ref int r); #1 r = 5; #1 r = 0; #2; endtask" +
                                 tail;
-        CHECK(body_of(run_vcd(src)) == "#0\nb0 !\n#1\nb101 !\n#2\nb0 !\n");
+        CHECK(changes_of(run_vcd(src)) == "#0\nb0 !\n#1\nb101 !\n#2\nb0 !\n");
     }
     SUBCASE("an element of a fixed array") {
         const std::string src = "module t; int x; int a[3];\n"
                                 "task automatic tk(ref int r); #1 r = 5; #4 r = 6; endtask\n"
                                 "initial begin $dumpfile(\"OUT.vcd\"); $dumpvars(0, t); tk(a[1]); end\n"
                                 "endmodule\n";
-        CHECK(body_of(run_vcd(src)) == "#0\nb0 !\nb0 \"\nb0 #\nb0 $\n#1\nb101 #\n#5\nb110 #\n");
+        CHECK(changes_of(run_vcd(src)) == "#0\nb0 !\nb0 \"\nb0 #\nb0 $\n#1\nb101 #\n#5\nb110 #\n");
     }
     SUBCASE("a four-state variable") {
         const std::string src = "module t; logic [3:0] x;\n"
                                 "task automatic tk(ref logic [3:0] r); #1 r = 4'b1x0z; #4 r = 4'd6; endtask" +
                                 tail;
-        CHECK(body_of(run_vcd(src)) == "#0\nbx !\n#1\nb1x0z !\n#5\nb110 !\n");
+        CHECK(changes_of(run_vcd(src)) == "#0\nbx !\n#1\nb1x0z !\n#5\nb110 !\n");
     }
     SUBCASE("a ref passed on to a second task") {
         const std::string src = "module t; int x;\n"
                                 "task automatic leaf(ref int r); #1 r = 5; #4 r = 6; endtask\n"
                                 "task automatic tk(ref int r); leaf(r); endtask" +
                                 tail;
-        CHECK(body_of(run_vcd(src)) == "#0\nb0 !\n#1\nb101 !\n#5\nb110 !\n");
+        CHECK(changes_of(run_vcd(src)) == "#0\nb0 !\n#1\nb101 !\n#5\nb110 !\n");
     }
     SUBCASE("two instances share one compiled task") {
         // Same parameters, different port values: one task body serves both instances, so
@@ -1512,9 +1531,9 @@ TEST_CASE("vcd: a write through a ref argument after a delay is dumped at its ti
         )";
         // Codes: w0.d `!`, w1.d `"`, w0.x `#`, w1.x `$` (the writer numbers the ports first);
         // both x write at 1 and 5.
-        CHECK(body_of(run_vcd(src)) == "#0\nb11110 !\nb101000 \"\nb0 #\nb0 $\n"
-                                       "#1\nb11110 #\nb101000 $\n"
-                                       "#5\nb11111 #\nb101001 $\n");
+        CHECK(changes_of(run_vcd(src)) == "#0\nb11110 !\nb101000 \"\nb0 #\nb0 $\n"
+                                          "#1\nb11110 #\nb101000 $\n"
+                                          "#5\nb11111 #\nb101001 $\n");
     }
     SUBCASE("an actual that has waiters") {
         const std::string src = "module t; int x;\n"
@@ -1522,6 +1541,6 @@ TEST_CASE("vcd: a write through a ref argument after a delay is dumped at its ti
                                 "always @(x) $display(\"%0d\", x);\n"
                                 "initial begin $dumpfile(\"OUT.vcd\"); $dumpvars(0, t); tk(x); end\n"
                                 "endmodule\n";
-        CHECK(body_of(run_vcd(src)) == "#0\nb0 !\n#1\nb101 !\n#5\nb110 !\n");
+        CHECK(changes_of(run_vcd(src)) == "#0\nb0 !\n#1\nb101 !\n#5\nb110 !\n");
     }
 }
