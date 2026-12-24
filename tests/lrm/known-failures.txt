@@ -58,7 +58,6 @@ bug "logic_operators/conditional_x_class" #477 one of the two handles is returne
 bug "logic_operators/real_compared_with_x" #482 0 or 1 instead of x
 bug "logic_operators/precedence_logical" #478 wrong precedence
 bug "selects_and_concatenation/array_read_invalid" #225 member initializers ignored in array elements
-bug "selects_and_concatenation/concat_target_index" #468 an index is read after the target's other parts are written
 bug "selects_and_concatenation/illegal_concat_unsized_based" #469 illegal code accepted, with a warning
 bug "selects_and_concatenation/illegal_concat_unsized_decimal" #469 illegal code accepted, with a warning
 bug "selects_and_concatenation/illegal_concat_unsized_parenthesized" #469 illegal code accepted, with a warning

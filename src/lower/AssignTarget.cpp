@@ -4,8 +4,17 @@
 
 namespace clotho::lower {
 
+// The variable, or part of one, that `target` names.
+Lowerer::AssignTarget Lowerer::bind_place(const Expression& target, hir::Builder& b) {
+    return { &target, lower_lvalue(target, b, Access::Write) };
+}
+
 // Evaluates the index expressions of `target` once and binds the places they name, however many
 // reads and writes follow (LRM 11.4.1, 11.4.2). Those of a Slice are left to its write.
+//
+// The operands of a concatenation or of an assignment pattern are all bound before any of them is
+// written: in `{i, v[i]} = x` the index is the old `i` (LRM 4.9.3, "The values at the time the
+// process resumes are used to determine the target(s)").
 Lowerer::AssignTarget Lowerer::bind_target(const Expression& target, hir::Builder& b) {
     if (is_positional_array_slice(target)) {
         return { &target, AssignTarget::Slice{ &target.as<RangeSelectExpression>() } };
@@ -16,8 +25,36 @@ Lowerer::AssignTarget Lowerer::bind_target(const Expression& target, hir::Builde
         concat.operands.reserve(ops.size());
         for (const Expression* e : ops) {
             const Expression& op = unwrap_lvalue_elem(*e);
-            reject_string_operand(op);
+            if (is_string_expr(op)) {
+                illegal("a concatenation with a string operand is not legal as an lvalue: \"String "
+                        "concatenation is not allowed on the left-hand side of an assignment\" (LRM 11.4.12.2)");
+            }
             concat.operands.push_back(bind_target(op, b));
+        }
+        return { &target, std::move(concat) };
+    }
+    if (const auto* pattern = as_assignment_pattern(target)) {
+        if (target.kind != ExpressionKind::SimpleAssignmentPattern) {
+            illegal("a keyed or replicated assignment pattern is not legal as an lvalue: \"the positional "
+                    "notation shall be required\" (LRM 10.9)");
+        }
+        AssignTarget::Concat concat;
+        concat.operands.reserve(pattern->elements().size());
+        for (const Expression* e : pattern->elements()) {
+            const Expression& op  = unwrap_lvalue_elem(*e);
+            if (op.type->isFloating()) {
+                illegal("a real operand of an assignment pattern is not legal as an lvalue: \"each member "
+                        "expression shall have a bit-stream data type\" (LRM 10.9)");
+            }
+            const ValueCat    cat = value_cat(lower_type(*op.type));
+            if (cat == ValueCat::string || cat == ValueCat::handle) {
+                // TODO: string / queue / dynamic-array / associative-array element in
+                // an assignment-pattern lvalue.
+                unsupported("string or queue/dynamic-array/associative-array element in an "
+                            "assignment-pattern lvalue is not supported");
+            }
+            // bind_place refuses a slice whose indices bind_target would leave to its write.
+            concat.operands.push_back(is_positional_array_slice(op) ? bind_place(op, b) : bind_target(op, b));
         }
         return { &target, std::move(concat) };
     }
@@ -27,7 +64,7 @@ Lowerer::AssignTarget Lowerer::bind_target(const Expression& target, hir::Builde
         const ir::Place str = lower_lvalue(es.value(), b, Access::Write);
         return { &target, AssignTarget::StringChar{ str, lower_index(es.selector(), b) } };
     }
-    return { &target, lower_lvalue(target, b, Access::Write) };
+    return bind_place(target, b);
 }
 
 // The value `target` holds, which is of an integral, real or string type.
@@ -49,32 +86,6 @@ ir::Index Lowerer::read_target(const AssignTarget& target, hir::Builder& b, ir::
           std::holds_alternative<AssignTarget::Concat>(op.storage) ? v : narrow_to_declared(v, *op.expr->type, b, l));
     }
     return parts.size() == 1 ? parts.front() : b.concat(parts, l);
-}
-
-void Lowerer::reject_string_operand(const Expression& op) {
-    if (is_string_expr(op)) {
-        illegal("a concatenation with a string operand is not legal as an lvalue: \"String "
-                "concatenation is not allowed on the left-hand side of an assignment\" (LRM 11.4.12.2)");
-    }
-}
-
-// Splits `value` over the `count` operands of a concatenation target, the last one taking the
-// least significant bits (LRM 11.4.12), and hands each its part, converted to its type.
-void Lowerer::scatter_bits(ir::Index                                      value,
-                           size_t                                         count,
-                           slang::function_ref<const Expression&(size_t)> operand,
-                           slang::function_ref<void(size_t, ir::Index)>   store,
-                           hir::Builder&                                  b,
-                           ir::SourceLoc                                  l) {
-    uint32_t offset = 0;
-    for (size_t k = count; k-- > 0;) {
-        const Expression& op = operand(k);
-        reject_string_operand(op);
-        const ir::Index bits =
-          offset == 0 ? value : b.binary(hir::Inst::Tag::Srl, value, int_const(offset, 32, b, l), l);
-        store(k, b.convert(bits, lower_type(*op.type), op.type->isSigned(), l));
-        offset += op.type->getBitWidth();
-    }
 }
 
 // Assigns `value`, which is of the target's type, except where a force holds (LRM 10.6.2).
@@ -100,49 +111,95 @@ void Lowerer::write_target(const AssignTarget&  target,
         b.str_putc(c->str, c->index, value, l);
         return;
     }
+    // The last operand takes the least significant bits (LRM 11.4.12).
     const auto* concat = std::get_if<AssignTarget::Concat>(&target.storage);
     assert(concat != nullptr && "a slice of an array is not written as a value");
-    const auto& ops = concat->operands;
-    scatter_bits(
-      value,
-      ops.size(),
-      [&](size_t k) -> const Expression& { return *ops[k].expr; },
-      [&](size_t k, ir::Index bits) { write_target(ops[k], bits, b, l, tag, nbt); },
-      b,
-      l);
+    const auto& ops    = concat->operands;
+    uint32_t    offset = 0;
+    for (size_t k = ops.size(); k-- > 0;) {
+        const slang::ast::Type& type = *ops[k].expr->type;
+        const ir::Index         bits =
+          offset == 0 ? value : b.binary(hir::Inst::Tag::Srl, value, int_const(offset, 32, b, l), l);
+        write_target(ops[k], b.convert(bits, lower_type(type), type.isSigned(), l), b, l, tag, nbt);
+        offset += type.getBitWidth();
+    }
 }
 
-// Assigns the variable `from` of type `type`, as a subroutine's output is (LRM 13.5).
+// Assigns the variable `from` of type `type`, as a subroutine's output is (LRM 13.5). `tag` and
+// `nbt` say when, as for store_leaf; a container is assigned at once.
 void Lowerer::write_target_from(const AssignTarget&     target,
                                 ir::Place               from,
                                 const slang::ast::Type& type,
                                 hir::Builder&           b,
-                                ir::SourceLoc           l) {
+                                ir::SourceLoc           l,
+                                hir::Inst::Tag          tag,
+                                const IntraNbTiming*    nbt) {
     const ir::Ref from_ty = lower_type(type);
     const ir::Ref to_ty   = lower_type(*target.expr->type);
     if (is_handle_ref(from_ty)) {
         if (!is_handle_ref(to_ty)) {
             unsupported(std::string(kMixedArrayArgument));
         }
+        assert(tag == hir::Inst::Tag::Store);
         emit_container_place_copy(std::get<ir::Place>(target.storage), to_ty, from, from_ty, b, l);
         return;
     }
     if (!is_agg_abi_ref(from_ty)) {
         const ir::Index value = b.load(from, l);
-        write_target(target, is_string_ref(to_ty) ? value : coerce(value, type, to_ty, b, l), b, l);
+        write_target(target, is_string_ref(to_ty) ? value : coerce(value, type, to_ty, b, l), b, l, tag, nbt);
         return;
     }
     if (const auto* slice = std::get_if<AssignTarget::Slice>(&target.storage)) {
+        assert(tag == hir::Inst::Tag::Store);
         // A position out of range takes no write (LRM 7.4.5).
         emit_indexed_slice_copy(*slice->expr, from, /*into_slice=*/true, hir::Inst::Tag::Store, b, l);
         return;
     }
+    if (const auto* concat = std::get_if<AssignTarget::Concat>(&target.storage)) {
+        write_pattern_from(*concat, from, type, b, l, tag, nbt);
+        return;
+    }
     const ir::Place to = std::get<ir::Place>(target.storage);
     if (is_handle_ref(to_ty)) {
+        assert(tag == hir::Inst::Tag::Store);
         // A dynamic array or queue takes the size of the array it is assigned (LRM 7.5.1, 7.10.2).
         emit_fixed_place_into_container(to, to_ty, from, from_ty, b, l);
     } else {
-        emit_agg_copy(to, from, from_ty, hir::Inst::Tag::Store, b, l);
+        emit_agg_copy(to, from, from_ty, tag, b, l, nbt);
+    }
+}
+
+// Assigns each member or element of the unpacked `from` to the target in its position (LRM
+// 10.9.1, 10.9.2).
+void Lowerer::write_pattern_from(const AssignTarget::Concat& pattern,
+                                 ir::Place                   from,
+                                 const slang::ast::Type&     type,
+                                 hir::Builder&               b,
+                                 ir::SourceLoc               l,
+                                 hir::Inst::Tag              tag,
+                                 const IntraNbTiming*        nbt) {
+    const auto&             ops     = pattern.operands;
+    const ir::Ref           from_ty = lower_type(type);
+    const slang::ast::Type& ct      = type.getCanonicalType();
+    if (const auto* st = ct.as_if<slang::ast::UnpackedStructType>()) {
+        if (ops.size() != st->fields.size()) {
+            illegal("assignment-pattern lvalue element count does not match the right-hand struct's "
+                    "member count: \"Every member shall be covered\" (LRM 10.9.2)");
+        }
+        for (uint32_t i = 0; i < ops.size(); ++i) {
+            write_target_from(ops[i], b.member_select(from, i, from_ty, l), st->fields[i]->getType(), b, l, tag, nbt);
+        }
+        return;
+    }
+    const auto& array = ct.as<slang::ast::FixedSizeUnpackedArrayType>();
+    if (ops.size() != array.range.width()) {
+        illegal("assignment-pattern lvalue element count does not match the right-hand array's size: "
+                "\"The expressions shall match element for element\" (LRM 10.9.1)");
+    }
+    const ir::Type t = std::get<ir::Type>(module_.pool.get(from_ty));
+    for (uint32_t i = 0; i < ops.size(); ++i) {
+        write_target_from(
+          ops[i], b.elem_select(from, elem_coord_const(t, i, b, l), from_ty, l), array.elementType, b, l, tag, nbt);
     }
 }
 
@@ -159,13 +216,13 @@ void Lowerer::write_task_result(const AssignTarget& target, ir::Index value, hir
         write_target(target, b.convert(value, ty, /*sign_extend=*/false, l), b, l);
         return;
     }
-    if (const auto* slice = std::get_if<AssignTarget::Slice>(&target.storage)) {
-        const ir::Place text = make_canonical_agg_temp(ty, b, l);
-        emit_string_array_store(text, ty, value, b, l);
-        emit_indexed_slice_copy(*slice->expr, text, /*into_slice=*/true, hir::Inst::Tag::Store, b, l);
+    if (const auto* place = std::get_if<ir::Place>(&target.storage)) {
+        emit_string_array_store(*place, ty, value, b, l);
         return;
     }
-    emit_string_array_store(std::get<ir::Place>(target.storage), ty, value, b, l);
+    const ir::Place text = make_canonical_agg_temp(ty, b, l);
+    emit_string_array_store(text, ty, value, b, l);
+    write_target_from(target, text, type, b, l);
 }
 
 // Assigns the result a system task left in `from`, only where its signed `result` is above
