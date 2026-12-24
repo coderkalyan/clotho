@@ -63,7 +63,7 @@ llvm::Value* BodyEmitter::wake_slot_value(uint32_t m) {
     const uint32_t aid = design_.sched_state_.proc_sched_anchor[m];
     if (aid != SignalSlot::no_anchor && aid == own_anchor_) {
         Anchor&            a    = design_.anchors_[aid];
-        llvm::Value* const base = ctx_field(a, a.ctx_wake_base, b_.getInt32Ty());
+        llvm::Value* const base = ctx_field(a, RecordPart::WakeBase);
         return b_.CreateAdd(base, b_.getInt32(design_.sched_state_.proc_sched_ord[m]));
     }
     if (aid != SignalSlot::no_anchor) {

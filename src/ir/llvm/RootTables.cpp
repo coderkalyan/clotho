@@ -62,17 +62,20 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
         for (uint32_t f = 0; f < a.ctx_ty->getNumElements(); ++f) {
             r.fields.push_back(llvm::Constant::getNullValue(a.ctx_ty->getElementType(f)));
         }
-        for (uint32_t p = 0; p < a.n_port; ++p) {
-            auto* const pty  = llvm::cast<llvm::StructType>(a.ctx_ty->getElementType(a.ctx_port_base + p));
+        for (uint32_t p = 0; p < a.record->count(RecordPart::Port); ++p) {
+            auto* const pty  = llvm::cast<llvm::StructType>(a.ctx_ty->getElementType(a.record->field(RecordPart::Port, p)));
             auto&       port = r.ports.emplace_back();
             for (uint32_t e = 0; e < pty->getNumElements(); ++e) {
                 port.push_back(llvm::Constant::getNullValue(pty->getElementType(e)));
             }
         }
     }
-    const auto set = [&](uint32_t ai, uint32_t field, llvm::Constant* v) {
+    const auto set_field = [&](uint32_t ai, uint32_t field, llvm::Constant* v) {
         assert(records[ai].fields[field]->getType() == v->getType() && "a record field takes a value of its own type");
         records[ai].fields[field] = v;
+    };
+    const auto set = [&](uint32_t ai, RecordPart part, uint32_t k, llvm::Constant* v) {
+        set_field(ai, anchors_[ai].record->field(part, k), v);
     };
     const auto set_port = [&](uint32_t ai, uint32_t rank, uint32_t elem, llvm::Constant* v) {
         assert(records[ai].ports[rank][elem]->getType() == v->getType() && "a port element takes a value of its own type");
@@ -92,42 +95,42 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
             continue;
         }
         const uint32_t ai = anchor_index(a);
-        set(ai, kCtxState, sym(a.state_gv));
+        set(ai, RecordPart::State, 0, sym(a.state_gv));
         if (a.shadow_ty != nullptr) {
-            set(ai, kCtxShadow, sym(a.shadow_gv));
+            set(ai, RecordPart::Shadow, 0, sym(a.shadow_gv));
         }
         if (a.first_vcd >= 0) {
-            set(ai, kCtxFirstVcd, b_.getInt32(static_cast<uint32_t>(a.first_vcd)));
+            set(ai, RecordPart::FirstDump, 0, b_.getInt32(static_cast<uint32_t>(a.first_vcd)));
         }
-        set(ai, a.ctx_name_base, sym(inst_path_global(ai)));
+        set(ai, RecordPart::Name, 0, sym(inst_path_global(ai)));
         for (uint32_t k = 0; k < a.inst.decl.disable_locals.size(); ++k) {
-            set(ai, a.ctx_dis_base + k, b_.getInt32(a.inst.decl.disable_locals[k]));
+            set(ai, RecordPart::Disable, k, b_.getInt32(a.inst.decl.disable_locals[k]));
         }
         for (uint32_t k = 0; k < a.inst.decl.cover_locals.size(); ++k) {
-            set(ai, a.ctx_cov_base + k, b_.getInt32(a.inst.decl.cover_locals[k]));
+            set(ai, RecordPart::Cover, k, b_.getInt32(a.inst.decl.cover_locals[k]));
         }
         for (uint32_t k = 0; k < a.inst.expects.size(); ++k) {
-            set(ai, a.ctx_expect_base + k, sym(expect_queue(a.inst.expects[k])));
+            set(ai, RecordPart::Expect, k, sym(expect_queue(a.inst.expects[k])));
         }
         for (uint32_t k = 0; k < a.inst.dpi_context_imports.size(); ++k) {
             const Function& fn = mod_.function(a.inst.dpi_context_imports[k]);
-            set(ai, a.ctx_dpi_base + k, b_.getInt32(dpi_scope_of(fn, fn.dpi_scope)));
+            set(ai, RecordPart::DpiScope, k, b_.getInt32(dpi_scope_of(fn, fn.dpi_scope)));
         }
         for (uint32_t k = 0; k < a.bind_used.size(); ++k) {
             if (a.bind_used[k] == 0) {
                 continue;
             }
             const SignalSlot& s = slot_of(a.inst.externs[k]);
-            set(ai, a.ctx_bind_base + 3 * k, storage_address(s));
-            set(ai, a.ctx_bind_base + 3 * k + 1,
+            set(ai, RecordPart::Bind, bind_field(k, BindField::Storage), storage_address(s));
+            set(ai, RecordPart::Bind, bind_field(k, BindField::Record),
                 s.anchor != SignalSlot::no_anchor ? static_cast<llvm::Constant*>(sym(anchors_[s.anchor].ctx_gv)) : null);
-            set(ai, a.ctx_bind_base + 3 * k + 2, port_of(s) != nullptr ? port_address(s) : null);
+            set(ai, RecordPart::Bind, bind_field(k, BindField::Port), port_of(s) != nullptr ? port_address(s) : null);
         }
         for (uint32_t k = 0; k < a.fbind_used.size(); ++k) {
             if (a.fbind_used[k] == 0) {
                 continue;
             }
-            set(ai, a.ctx_fbind_base + k, sym(anchors_[subroutine_anchor(mod_.function(a.inst.decl.fn_externs[k]))].ctx_gv));
+            set(ai, RecordPart::FunctionRecord, k, sym(anchors_[subroutine_anchor(mod_.function(a.inst.decl.fn_externs[k]))].ctx_gv));
         }
         for (const Signal sj : anchor_signals_[ai]) {
             if (sj == Signal{ ~0u }) {
@@ -139,7 +142,7 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
             if (pl == nullptr) {
                 continue;
             }
-            const uint32_t rank = port_field_[si];
+            const uint32_t rank = ports_->position(sj);
             const auto     put  = [&](uint32_t elem, llvm::Constant* v) { set_port(ai, rank, elem, v); };
             const bool canon = uniform(sj);
             for (uint32_t f = 0; f < kIdFamilies; ++f) {
@@ -155,7 +158,7 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
                 put(pl->vcd, b_.getInt32(~0u));
             }
             if (pl->mask != no_port_elem) {
-                const uint32_t mask = wake_mask(si, *pl);
+                const uint32_t mask = wake_mask(si);
                 assert((mask & ~pl->need) == 0 && (pl->all & ~mask) == 0 &&
                        "an instance's wake mask lies within its port's joined bits");
                 put(pl->mask, b_.getInt32(mask));
@@ -180,23 +183,23 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
     }
     for (const auto& [aid, field, first_id] : ctx_blk_fills_) {
         assert(anchors_[aid].ctx_gv != nullptr && "a block id is filled into a record that exists");
-        set(aid, field, b_.getInt32(first_id));
+        set_field(aid, field, b_.getInt32(first_id));
     }
     for (uint32_t k = 0; k < mod_.processes().size(); ++k) {
         const uint32_t pa = sched_state_.proc_sched_anchor[k];
-        if (pa != SignalSlot::no_anchor && anchors_[pa].ctx_gv != nullptr && anchors_[pa].n_proc != 0) {
-            set(pa, anchors_[pa].ctx_proc_base + sched_state_.proc_sched_ord[k], b_.getInt32(k));
+        if (pa != SignalSlot::no_anchor && anchors_[pa].ctx_gv != nullptr && anchors_[pa].record->count(RecordPart::ProcessIndex) != 0) {
+            set(pa, RecordPart::ProcessIndex, sched_state_.proc_sched_ord[k], b_.getInt32(k));
         }
     }
     for (uint32_t inst = 0; inst < sched_state_.program_inst_procs.size(); ++inst) {
         const uint32_t pa = program_inst_anchor(inst);
         if (pa != SignalSlot::no_anchor && anchors_[pa].ctx_gv != nullptr) {
-            set(pa, anchors_[pa].ctx_prog_base, b_.getInt32(inst));
+            set(pa, RecordPart::Program, 0, b_.getInt32(inst));
         }
     }
     for (uint32_t ai = 0; ai < anchors_.size(); ++ai) {
         if (anchors_[ai].ctx_gv != nullptr) {
-            set(ai, anchors_[ai].ctx_wake_base, b_.getInt32(anchors_[ai].wake_base));
+            set(ai, RecordPart::WakeBase, 0, b_.getInt32(anchors_[ai].wake_base));
         }
     }
     auto* const                  wty = wake_ty();
@@ -247,9 +250,9 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
             continue;
         }
         Record& r = records[ai];
-        for (uint32_t p = 0; p < a.n_port; ++p) {
-            auto* const pty = llvm::cast<llvm::StructType>(a.ctx_ty->getElementType(a.ctx_port_base + p));
-            r.fields[a.ctx_port_base + p] = llvm::ConstantStruct::get(pty, r.ports[p]);
+        for (uint32_t p = 0; p < a.record->count(RecordPart::Port); ++p) {
+            auto* const pty = llvm::cast<llvm::StructType>(a.ctx_ty->getElementType(a.record->field(RecordPart::Port, p)));
+            r.fields[a.record->field(RecordPart::Port, p)] = llvm::ConstantStruct::get(pty, r.ports[p]);
         }
         a.ctx_gv->setInitializer(llvm::ConstantStruct::get(a.ctx_ty, r.fields));
     }

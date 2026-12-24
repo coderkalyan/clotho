@@ -244,9 +244,11 @@ void BodyEmitter::block_register(Signal sig, const BlockLeaf& leaf, const NbaHol
         body.blocks.back().anchor = own_anchor_;
         llvm::Value* id           = nullptr;
         if (in_group) {
-            Anchor& a              = design_.anchors_[own_anchor_];
-            body.first_block_field = in_subroutine() ? a.ctx_subblk_base + cur_sub_ordinal_ : a.ctx_blk_base + own_ordinal_;
-            id = b_.CreateAdd(ctx_field(a, body.first_block_field, b_.getInt32Ty()), b_.getInt32(cur_block_));
+            Anchor&          a     = design_.anchors_[own_anchor_];
+            const RecordPart part  = in_subroutine() ? RecordPart::SubroutineBlock : RecordPart::Block;
+            const uint32_t   k     = in_subroutine() ? cur_sub_ordinal_ : own_ordinal_;
+            body.first_block_field = a.record->field(part, k);
+            id                     = b_.CreateAdd(ctx_field(a, part, k), b_.getInt32(cur_block_));
         } else {
             // Only its instance runs it: `keep` registers its blocks next.
             id = b_.getInt32(static_cast<uint32_t>(design_.block_commits_.size()) + cur_block_);

@@ -201,7 +201,7 @@ llvm::Value* BodyEmitter::expect_queue_ptr(uint32_t monitor) {
         return design_.sym(design_.expect_queue(monitor));
     }
     design_.ensure_reactive_queue();
-    return own_field(design_.anchors_[owner].ctx_expect_base + ordinal, llvm::PointerType::getUnqual(ctx_));
+    return own_field(RecordPart::Expect, ordinal);
 }
 
 llvm::Value* BodyEmitter::expect_trace_id(uint32_t monitor) {
@@ -496,7 +496,7 @@ llvm::Value* BodyEmitter::cover_type_value(uint32_t t) {
     }
     if (owner == own_anchor_ && own_ctx_ != nullptr) {
         Anchor& a = design_.anchors_[owner];
-        return ctx_field(a, a.ctx_cov_base + ordinal, b_.getInt32Ty());
+        return ctx_field(a, RecordPart::Cover, ordinal);
     }
     design_.taint("names a covergroup type of another instance");
     return b_.getInt32(t);
@@ -1624,8 +1624,9 @@ llvm::Value* BodyEmitter::defer_gen_ptr_for(uint32_t g) {
             design_.taint("names the deferred-assertion counter of another instance");
             rec = design_.ensure_ctx(a);
         }
+        const uint32_t process = design_.sched_state_.proc_sched_ord[design_.sched_state_.groups[g].front()];
         return b_.CreateInBoundsGEP(
-          a.ctx_ty, rec, { b_.getInt32(0), b_.getInt32(a.ctx_defer_base + design_.sched_state_.proc_sched_ord[design_.sched_state_.groups[g].front()]) });
+          a.ctx_ty, rec, { b_.getInt32(0), b_.getInt32(a.record->field(RecordPart::DeferGeneration, process)) });
     }
     if (decls_.defer_gen_gv.size() <= g) {
         decls_.defer_gen_gv.resize(g + 1, nullptr);

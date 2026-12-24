@@ -168,9 +168,12 @@ private:
 
     const PortLayout* port_of(const SignalSlot& s) const;
 
-    uint32_t wake_mask(uint32_t si, const PortLayout& pl) const;
+    llvm::StructType* port_ty(const PortLayout& port) const;
 
-    void build_ports();
+    // The wake bits of a signal itself (PortLayout::mask_sta...).
+    uint32_t wake_mask(uint32_t si) const;
+
+    std::vector<PortFacts> port_facts() const;
 
     llvm::GlobalVariable* anchor_shadow_base(Anchor& a);
 
@@ -267,7 +270,7 @@ private:
 
     void build_wait_queues();
 
-    void build_instance_ctx_layout();
+    void build_records();
 
     void compute_subscription_order();
 
@@ -527,14 +530,11 @@ private:
     std::vector<std::unique_ptr<ModuleEnv>>                       unit_envs_;
     std::vector<std::unique_ptr<llvm::Module>>                    unit_modules_;
     std::map<std::pair<uint32_t, llvm::StructType*>, ModuleEnv*> unit_env_of_;
-    std::vector<std::array<bool, kIdFamilies>>     id_has_;
     std::vector<std::array<uint32_t, kIdFamilies>> id_val_;
-    static constexpr uint32_t no_port = ~0u;
-    std::vector<PortLayout>   port_layouts_;
-    std::vector<uint32_t>     port_idx_;
-    std::vector<uint32_t>     port_field_;
-    // Each state type's port field types, in the order of its record's port fields.
-    ankerl::unordered_dense::map<llvm::StructType*, std::vector<llvm::Type*>> ty_ports_;
+    // Known once the wait queues are.
+    std::optional<PortPlan>        ports_;
+    std::optional<RecordPlan>      records_;
+    std::vector<llvm::StructType*> port_tys_; // by PortLayout::index
     // The body being lowered, else null. The functions emitted for it (its commit functions,
     // a helper made on first use) count as it.
     LoweredBody* recording_ = nullptr;
@@ -644,8 +644,6 @@ private:
     bool design_ref_wake_ = false;
     // Per function: a body the runtime ramps on its own, which publishes no generation.
     std::vector<uint8_t> gen_root_;
-    // Whether any process of the design holds a deferred assertion (sizes the records).
-    bool any_defer_ = false;
     // Prefixed with "i:" (instance) or "g:" (package/$unit) to avoid name collisions.
     std::vector<std::string>                            dpi_scope_names_;
     ankerl::unordered_dense::map<std::string, uint32_t> dpi_scope_index_;

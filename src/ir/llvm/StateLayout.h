@@ -14,6 +14,7 @@
 #include "ir/llvm/LValue.h"
 #include "ir/plan/InstanceTree.h"
 #include "ir/plan/NbaPlan.h"
+#include "ir/plan/RecordLayout.h"
 #include "ir/plan/StateLayout.h"
 
 namespace clotho::ir::backend {
@@ -87,40 +88,6 @@ struct SignalSlot {
     }
 };
 
-enum class IdFamily : uint32_t { Arr, Agg, Handle, Str, Intra, TrigPos, TrigNeg, TrigAny };
-inline constexpr uint32_t kIdFamilies = 8;
-inline constexpr uint32_t no_id       = ~0u;
-
-// Writer-facing per-signal struct; keeps unit code independent of the owner's record layout.
-inline constexpr uint32_t no_port_elem = ~0u;
-struct PortLayout {
-    static constexpr std::array<uint32_t, kIdFamilies> none_ids = { no_port_elem, no_port_elem, no_port_elem, no_port_elem,
-                                                                    no_port_elem, no_port_elem, no_port_elem, no_port_elem };
-    llvm::StructType* ty = nullptr;
-    std::array<uint32_t, kIdFamilies> id = none_ids;
-    uint32_t vcd = no_port_elem;
-    uint32_t shadow   = no_port_elem;
-    uint32_t n_shadow = 0;
-    // Indexed [Edge::Any, Positive, Negative]. no_port_elem for absent buckets.
-    std::array<uint32_t, 3> sta = { no_port_elem, no_port_elem, no_port_elem };
-    struct Dynamic {
-        uint32_t base = no_port_elem;
-        uint32_t len  = no_port_elem;
-        uint32_t cap  = no_port_elem;
-    };
-    std::array<Dynamic, 3> dyn;
-    std::array<uint32_t, 3> vif = { no_port_elem, no_port_elem, no_port_elem };
-    // Bits: e=static, 3+e=dynamic, 6+e=`<= @` trigger, 9=dumped.
-    uint32_t mask = no_port_elem;
-    static constexpr uint32_t mask_sta  = 0;
-    static constexpr uint32_t mask_dyn  = 3;
-    static constexpr uint32_t mask_trig = 6;
-    static constexpr uint32_t mask_vcd  = 9;
-    // Joined over all bindings a unit's shared code can reach.
-    uint32_t need = ~0u;
-    uint32_t all  = 0;
-};
-
 // LRM 10.6. no_hold means ungated.
 struct NbaHold {
     static constexpr Signal no_hold = static_cast<Signal>(UINT32_MAX);
@@ -129,11 +96,6 @@ struct NbaHold {
 
     bool operator==(const NbaHold&) const = default;
 };
-
-inline constexpr uint32_t kCtxFirstVcd = 0;
-inline constexpr uint32_t kCtxShadow   = 1;
-inline constexpr uint32_t kCtxState    = 2;
-inline constexpr uint32_t kCtxFixed    = 3;
 
 inline constexpr uint64_t kExpectHandlesOffset = 8;
 
@@ -154,37 +116,13 @@ struct Anchor {
     // -1 when none.
     int32_t first_vcd = -1;
 
-    // Per-instance record `@clotho.inst.<hier>.ctx` (fields 0=vcd, 1=shadow, 2=state,
-    // followed by ctx_*_base sections).
-    llvm::StructType*     ctx_ty         = nullptr;
-    llvm::GlobalVariable* ctx_gv         = nullptr;
-    uint32_t              ctx_blk_base   = 0;
-    uint32_t              ctx_wake_base  = 0;
-    uint32_t              ctx_port_base  = 0;
-    uint32_t n_blk  = 0;
-    uint32_t n_port = 0;
-    // Three ptr fields per binding: storage, owner record, port (null for no instance).
-    uint32_t ctx_bind_base = 0;
-    uint32_t                                         ctx_fbind_base = 0;
-    uint32_t                                         n_fbind        = 0;
-    std::vector<uint8_t> fbind_used; // empty when none is
-    uint32_t ctx_name_base = 0;
-    // LRM 16.4.2.
-    uint32_t ctx_defer_base = 0;
-    uint32_t n_defer        = 0;
-    uint32_t ctx_proc_base = 0;
-    uint32_t n_proc        = 0;
-    // LRM 24.3.
-    uint32_t ctx_prog_base = 0;
-    uint32_t n_prog        = 0;
-    uint32_t              ctx_dis_base = 0;
-    uint32_t              ctx_cov_base = 0;
-    uint32_t              ctx_subblk_base = 0;
-    uint32_t              ctx_expect_base = 0;
-    // LRM 35.5.3.
-    uint32_t                ctx_dpi_base = 0;
-    uint32_t n_bind        = 0;
-    std::vector<uint8_t> bind_used; // empty when none is
+    // Per-instance record `@clotho.inst.<hier>.ctx`.
+    const RecordLayout*   record = nullptr;
+    llvm::StructType*     ctx_ty = nullptr;
+    llvm::GlobalVariable* ctx_gv = nullptr;
+    // The imports that code of the instance uses; empty when none is.
+    std::vector<uint8_t> bind_used;
+    std::vector<uint8_t> fbind_used;
 };
 
 } // namespace clotho::ir::backend

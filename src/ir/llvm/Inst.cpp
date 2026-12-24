@@ -1668,7 +1668,7 @@ llvm::Value* BodyEmitter::inst_path_handle(uint32_t scope) {
     }
     if (own_ctx_ != nullptr && anchor == own_anchor_) {
         Anchor& a = design_.anchors_[anchor];
-        return ctx_field(a, a.ctx_name_base, llvm::PointerType::getUnqual(ctx_));
+        return ctx_field(a, RecordPart::Name);
     }
     if (own_anchor_ != SignalSlot::no_anchor) {
         design_.taint("reads the name of an instance it has no record of");

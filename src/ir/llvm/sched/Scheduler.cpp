@@ -238,7 +238,7 @@ llvm::Value* BodyEmitter::program_inst_value(uint32_t inst) {
     const uint32_t pa = design_.program_inst_anchor(inst);
     if (pa != SignalSlot::no_anchor && pa == own_anchor_ && own_ctx_ != nullptr) {
         Anchor& a = design_.anchors_[pa];
-        return ctx_field(a, a.ctx_prog_base, b_.getInt32Ty());
+        return ctx_field(a, RecordPart::Program);
     }
     if (pa != SignalSlot::no_anchor) {
         design_.taint("names a program instance of another instance");

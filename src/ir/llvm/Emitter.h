@@ -178,6 +178,8 @@ protected:
 
     llvm::IntegerType* sched_word_ty();
 
+    llvm::Type* cell_ty(Cell cell);
+
     // `{ i64 wake word, ptr handle, ptr entry, ptr record }`, the element of clotho.wake.
     llvm::StructType* wake_ty();
 
