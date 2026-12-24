@@ -45,12 +45,13 @@ constexpr Design kDesigns[] = {
         module m;
           integer fd, n, a, b;
           string s;
+          reg [63:0] v;
           initial begin
             fd = $fopen("clotho_operands_test_missing.txt", "r");
             n = $fscanf(fd, "%d %d", a, b);
             n = $sscanf("1 2", "%d %d", a, b);
             $fdisplay(fd, "a=%0d", a);
-            $sformat(s, "a=%0d", a);
+            $sformat(v, "a=%0d", a);
             s = $sformatf("b=%0d", b);
             $fclose(fd);
           end
