@@ -4546,6 +4546,23 @@ TEST_CASE("a boolean that never holds still lets a sequence match") {
     }
 }
 
+// `b[->1]` is `!b[*0:$] ##1 b`, so no real trace matches this, while F.5's `T` letter does.
+TEST_CASE("a legal sequence that no trace matches lowers") {
+    for (const std::string_view property : { "b[*2] intersect b[->1]",
+                                             "(b[*2] intersect b[->1]) |-> a",
+                                             "(b[*2] intersect b[->1]) |=> a",
+                                             "(b[*2] intersect b[->1]) #-# a",
+                                             "a |-> (b[*2] intersect b[->1])",
+                                             "strong(b[*2] intersect b[=1])",
+                                             "accept_on(a) (b[*2] intersect b[->1])" }) {
+        CAPTURE(property);
+        const std::string source = "module m; bit clk, a, b; assert property (@(posedge clk) " + std::string(property) +
+                                   "); initial #1 $finish; endmodule";
+        const LowerResult r      = lower_text(source);
+        CHECK_MESSAGE(r.ok, r.diagnostic_text());
+    }
+}
+
 TEST_CASE("cover sequence of a sequence that can never match counts no match") {
     // Legal: the sequence is used as neither a property nor an antecedent (LRM 16.12.22).
     const LowerResult r = lower_text(R"(

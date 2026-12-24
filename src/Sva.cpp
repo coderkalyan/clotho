@@ -738,16 +738,12 @@ public:
                 break;
         }
         // Anything else is a sequence used as a property.
-        auto seq = sequence(expr);
-        if (seq && !admits_match(*seq)) {
-            if (cover_sequence_) {
-                seq = never_holding(expr);
-            } else {
-                return reject_degenerate(expr);
-            }
-        }
+        const auto seq = sequence(expr);
         if (!seq) {
             return std::nullopt;
+        }
+        if (!cover_sequence_ && !admits_match(*seq)) {
+            return reject_degenerate(expr);
         }
         sva_node node = 0;
         if (sva_prop_sequence(ir_, strength, *seq, &node) != SVA_OK) {
@@ -1708,24 +1704,6 @@ public:
         return node;
     }
 
-    // What `cover sequence` covers for a sequence with no match: its attempts are counted and
-    // never matched. libsva has no automaton without states, so this is `e && !e` over one of the
-    // sequence's own booleans, which libsva reads as two unrelated atoms.
-    std::optional<sva_node> never_holding(const AssertionExpr& blame) {
-        const Expression& any   = *out_.atoms.front().expr;
-        const auto        holds = atom(any, nullptr, false, &blame);
-        const auto        fails = atom(any, nullptr, true, &blame);
-        if (!holds || !fails) {
-            return std::nullopt;
-        }
-        sva_node both = 0;
-        sva_node node = 0;
-        if (sva_bool_and(ir_, *holds, *fails, &both) != SVA_OK || sva_seq_boolean(ir_, both, &node) != SVA_OK) {
-            return out_of_memory("sequence", &blame);
-        }
-        return node;
-    }
-
     std::optional<sva_node> one_cycle_true(const AssertionExpr& blame) {
         sva_node always = 0;
         sva_node node = 0;
@@ -1781,6 +1759,27 @@ void read_automaton(const sva_monitor* monitor, const sva_automaton* from,
         std::memcpy(into.guard_states.data() + static_cast<size_t>(guard) * into.words, row,
                     static_cast<size_t>(into.words) * sizeof(uint64_t));
     }
+}
+
+// libsva drops the states that no trace can enter, which can be all of them: `b[*2] intersect
+// b[->1]` matches only with the letter of F.5 that satisfies every boolean, and a `cover sequence`
+// may have no match at all. One state that is never entered is the same automaton to a monitor.
+void fill_if_empty(ir::AssertionAutomaton& automaton, ir::AssertionMonitor& built) {
+    if (automaton.state_count != 0) {
+        return;
+    }
+    if (built.cubes.empty()) {
+        built.cubes.push_back({ .start = static_cast<uint32_t>(built.literals.size()), .len = 0 });
+    }
+    automaton.state_count = 1;
+    automaton.words       = 1;
+    automaton.guard_of    = { 0 };
+    automaton.follow      = { 0 };
+    automaton.first       = { 0 };
+    automaton.last        = { 0 };
+    automaton.dead        = { 0 };
+    automaton.guard_states.assign(built.cubes.size(), 0);
+    automaton.guard_states[0] = 1;
 }
 
 // Rebuild the boolean expression of each root as a flat forest the caller can
@@ -2113,6 +2112,17 @@ Result lower(const Request& request) {
             .covers_trigger = sva_monitor_abort_covers_trigger(monitor, i),
             .mask = std::vector<uint64_t>(mask, mask + built.obligation.words),
         });
+    }
+
+    if (built.obligation.state_count == 0) {
+        fill_if_empty(built.obligation, built);
+        built.depth = std::max(built.depth, 1u);
+        for (ir::AssertionAbort& abort : built.aborts) {
+            abort.mask.resize(built.obligation.words);
+        }
+    }
+    if (built.has_trigger) {
+        fill_if_empty(built.trigger, built);
     }
 
     // Root expressions, in the monitor's order. The caller emits one 1-bit

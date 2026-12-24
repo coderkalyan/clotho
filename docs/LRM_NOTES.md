@@ -3217,11 +3217,12 @@ Inferred, except the `?:` and concatenation assignments, which the text settles.
 `patches/slang-literal-operator-result.patch`. Tests: `tests/string_test.cpp` ("a number does
 not convert to a string without a cast").
 
-## 193. Where a sequence must be able to match (16.12.22, 16.9.12, 16.14.3)
+## 193. Where a sequence must be able to match (16.12.22, 16.12.9, 16.14.3)
 
 A sequence that admits no match is illegal as a property and as the left operand of `|->`, `|=>`,
 `#-#` and `#=#`; the last two are defined by the implications (16.12.9). `cover sequence` uses its
-sequence as neither, so such a sequence is legal there.
+sequence as neither, so such a sequence is legal there, although 16.14.3 counts its matches as
+if it were an antecedent.
 
 Inferred. Code: `src/Sva.cpp`. Tests: `tests/sva_test.cpp` ("a sequence that can never match is
 neither a property nor an antecedent").
