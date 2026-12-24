@@ -1,6 +1,5 @@
 // prune_self_waits: take out of an always procedure's event control the
-// variables that only its own blocking assignments change
-// (docs/design/scheduler-rules.md, S31).
+// variables that only its own blocking assignments change.
 
 #include <cstdint>
 #include <string>

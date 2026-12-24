@@ -1,6 +1,6 @@
-# Test cases whose designs break a rule of the scheduler (docs/design/scheduler-trace.md, the
-# trace check that every design the suite simulates runs through in a CLOTHO_EXTRA_ASSERTS
-# build) and are understood. Read by tests/TraceCheck.h: a
+# Test cases whose designs break a rule of the scheduler and are understood. A
+# CLOTHO_EXTRA_ASSERTS build checks every design the suite simulates against the rules in
+# src/runtime/TraceCheck.cpp. Read by tests/TraceCheck.h: a
 # listed test case is not failed for a violation of its rule, and a run in which a listed test
 # case passes without breaking its rule fails, so an entry is deleted when its cause is gone.
 #
@@ -10,11 +10,9 @@
 # case with several designs is listed once. An entry covers only its own rule: a violation of
 # another rule still fails the test.
 #
-#   bug    A real Clotho bug that the fix of is not landed: a row in docs/design/
-#          scheduler-rules.md or an entry in docs/TODO.md says which.
+#   bug    A Clotho bug that is not fixed yet. Names its GitHub issue or its entry in
+#          docs/TODO.md.
 #   rule   The LRM allows what the predicate refuses. Names the rule of
-#          docs/design/scheduler-rules.md to reword.
-#
-# The wording of LRM clauses cited here is not yet checked against the LRM text.
+#          src/runtime/TraceCheck.cpp to reword.
 
 bug "lrm/procedural_continuous_assignments/override_ref_argument" R14.1 a write through a `ref` argument passes the override (#493)
