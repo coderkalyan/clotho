@@ -1291,26 +1291,8 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
         // Must match declare_task's parameter list.
         auto* rampty = llvm::FunctionType::get(
           ptr_ty, { ptr_ty, ptr_ty, ptr_ty, ptr_ty, llvm::Type::getInt8Ty(ctx_), ptr_ty }, false);
-        // LRM 9.7. Under process control a task body links itself into its thread's
-        // control block, and a function it calls may name it (process::self()). The
-        // monitor has no calling thread, so it has a static block of its own.
-        llvm::Value* proc = llvm::ConstantPointerNull::get(ptr_ty);
-        if (design_.design_uses_process_) {
-            auto* pcb = new llvm::GlobalVariable(root_env_.llmod,
-                                                 pcb_ty(),
-                                                 false,
-                                                 llvm::GlobalValue::InternalLinkage,
-                                                 pcb_image(RT_PROC_RUNNING | RT_PROC_STATIC),
-                                                 "clotho.monitor_pcb");
-            proc      = design_.sym(pcb);
-            b_.CreateStore(design_.sym(design_.rng_global_), pcb_field<&rt_proc::rng>(proc));
-        }
-        std::vector<llvm::Value*> margv{ b_.CreateCall(RUNTIME_FN(rt_monitor_active_record), {}),
-                                         design_.sym(design_.rng_global_),
-                                         wheel,
-                                         proc,
-                                         b_.getInt8(0),
-                                         record };
+        std::vector<llvm::Value*> margv{ b_.CreateCall(RUNTIME_FN(rt_monitor_active_record), {}), design_.sym(design_.rng_global_), wheel,
+                                         llvm::ConstantPointerNull::get(ptr_ty), b_.getInt8(0), record };
         llvm::Value* hdl = b_.CreateCall(rampty, ramp, margv);
         emit_trace_spawn(b_, hdl, RT_TRACE_ORG_MONITOR, "<$monitor>", nullptr);
         emit_trace_dispatch(b_, hdl, RT_TRACE_RUN_ONCE);
