@@ -1,0 +1,5 @@
+struct: a=8 s=ab
+array: m[2]=5a
+queue: size=1 q[0]=5
+real: 1.5
+wide: 0000000abc000000000000000

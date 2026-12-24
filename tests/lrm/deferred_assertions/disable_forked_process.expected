@@ -1,0 +1,5 @@
+child, its own block disabled: 0
+child, parent's outermost block disabled: 0
+parent, its inner block disabled: 1
+child, parent's inner block disabled: 0
+child, task that forked it disabled: 0

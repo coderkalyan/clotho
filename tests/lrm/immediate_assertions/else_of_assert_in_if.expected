@@ -1,0 +1,10 @@
+a=0 b=0
+two elses: if not taken
+a=0 b=1
+two elses: if not taken
+a=1 b=0
+one else: assert failed
+two elses: assert failed
+pass and else: assert failed
+a=1 b=1
+pass and else: assert passed

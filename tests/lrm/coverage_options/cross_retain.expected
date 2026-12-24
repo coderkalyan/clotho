@@ -1,0 +1,7 @@
+group 0, explicit bin: 0 of 1
+group 0, no bins: 1 of 4
+group 0, only ignore_bins: 1 of 3
+group 0, only illegal_bins: 1 of 3
+group 0, cross 1, explicit bin: 1 of 4
+default, explicit bin: 1 of 4
+default, cross 0, explicit bin: 0 of 1

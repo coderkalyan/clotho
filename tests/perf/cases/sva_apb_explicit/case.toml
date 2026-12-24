@@ -1,5 +1,5 @@
 name = "sva_apb_explicit"
-description = "sva_apb with an explicit `disable iff (!presetn)` on every assert property and cover property in the checker (no `default disable iff`): same slave and testbench (referenced through ../sva_apb), same model (../sva_apb/ref.py), same expected lines. Measures the assertion cost on a Clotho that ignores default disable iff (see sva_apb)."
+description = "sva_apb with an explicit `disable iff (!presetn)` on every assert property and cover property in the checker (no `default disable iff`): same slave and testbench (referenced through ../sva_apb), same model (../sva_apb/ref.py), same expected lines. Measures the assertion cost with the clause written out, against sva_apb's default."
 top = "tb_apb"
 tier = 8
 tags = []

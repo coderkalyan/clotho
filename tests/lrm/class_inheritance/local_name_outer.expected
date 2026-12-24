@@ -1,0 +1,3 @@
+in base: property 1 method 2
+in subclass: property 5
+in subclass: method 6

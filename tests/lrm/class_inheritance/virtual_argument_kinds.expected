@@ -1,0 +1,3 @@
+real in, string out: 1.5
+ref queue: size 2 elements 4 1
+inout struct: kept 11

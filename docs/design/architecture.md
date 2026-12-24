@@ -168,14 +168,13 @@ them in step.
 - One container engine is written once, in the runtime's C++. It is also
   compiled to LLVM bitcode that the backend links into each design module that
   calls it, so the element descriptor each call passes is a constant the optimizer
-  folds. Per-element-type behaviour (copy and destroy) is generated code stored as
-  constant function pointers in that descriptor, and becomes a direct call once
-  inlined. Single-element operations inline, loops stay one copy per layout, and
+  folds. Copying and destroying an element is part of that C++, and gets a copy per
+  element type. Single-element operations inline, loops stay one copy per layout, and
   sites that run once and memory management stay runtime calls
   (`containers.md`, "The queue engine is compiled into the design"). The queue uses
-  it, and the encoder of struct and container keys; everything else in dynamic
-  arrays, associative arrays and strings interprets a layout descriptor in the
-  runtime.
+  it, and so do the encoder of struct and container keys and whole-container copies
+  of structs; everything else in dynamic arrays, associative arrays and strings
+  interprets a layout descriptor in the runtime.
 - Associative arrays are a hash map with a sorted index rebuilt after each
   insert or delete.
 - Every associative-array key is serialized to bytes.

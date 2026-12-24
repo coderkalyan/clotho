@@ -1,0 +1,3 @@
+all true: ok=1 a=1 b=2
+one false: ok=0 a=1 b=2
+no constraint: ok=1 a=1 b=2

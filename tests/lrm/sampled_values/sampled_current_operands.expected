@@ -1,0 +1,3 @@
+const cast: sampled=12
+automatic: sampled=12
+function body: sampled=12

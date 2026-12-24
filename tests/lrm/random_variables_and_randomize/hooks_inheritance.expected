@@ -1,0 +1,7 @@
+silent
+  base pre
+  base post
+skips
+  skips pre
+  skips post
+ok=2

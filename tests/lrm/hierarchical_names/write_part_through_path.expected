@@ -1,0 +1,5 @@
+bit 08
+part 0beef00000000000000000000
+packed member 5a00
+element 7 0
+unpacked member 9

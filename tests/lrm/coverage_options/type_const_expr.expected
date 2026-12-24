@@ -1,0 +1,8 @@
+P=1 weight=3
+P=1 point goal=11
+P=1 comment=one
+P=1 assigned comment=one late
+P=2 weight=5
+P=2 point goal=12
+P=2 comment=two
+P=2 assigned comment=two late

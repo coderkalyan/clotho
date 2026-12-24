@@ -1,0 +1,2 @@
+condition 0: pass=0 fail=1
+condition 1: pass=1 fail=0

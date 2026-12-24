@@ -1,0 +1,8 @@
+only at the lower bound, eventually: pass=1 fail=0
+only at the lower bound, s_eventually: pass=1 fail=0
+only at the upper bound, eventually: pass=1 fail=0
+only at the upper bound, s_eventually: pass=1 fail=0
+only outside the range, eventually: pass=0 fail=1
+only outside the range, s_eventually: pass=0 fail=1
+throughout, eventually: pass=1 fail=0
+throughout, s_eventually: pass=1 fail=0

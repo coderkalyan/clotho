@@ -192,9 +192,9 @@ event control or `wait`, including one inside a task or function-called task the
 thread entered (the generation travels with the call). So a
 zero-delay glitch of the condition reports nothing, as a deferred assertion's does.
 A fork child is a thread of its own and flushes its own reports. Not gated. The
-resumes from `wait fork` and `wait_order` are not flush points, as note 54 says for
-deferred assertions, but a process that holds only unique/priority reports is not
-refused them: its reports there are kept. A `unique` or `priority` case that takes its
+resumes from `wait fork` and `wait_order` are flush points too when the process was
+suspended, as note 54 says.
+Deviation: Clotho keeps a `unique` or `priority` report across them (#704). A `unique` or `priority` case that takes its
 `default` matches, and has no no-match violation: 12.5.3 says of these checks that "it is
 not necessary to code a default case to trap unexpected case values".
 
@@ -225,10 +225,12 @@ nothing when it is false. The LRM gives it no statistics format, so Clotho count
 hits (the expression found true) of each site, per instance, and lists them in the
 `--coverage` report; a deferred `cover #0` / `cover final` counts at maturation, so a
 hit a later activation of its process supersedes is not one. `cover property` and
-`cover sequence` list attempts and matches. The report layout is Clotho's. Without
+`cover sequence` list attempts and matches. 16.3 also requires an immediate cover's "Number of times
+evaluated", and 16.14.3 a property cover's "Number of times succeeded because of vacuity".
+Deviation: Clotho lists neither (#706). The report layout is Clotho's. Without
 `--coverage` nothing is printed.
 
-Code: `src/lower/Assertions.cpp` (`lower_immediate_assertion`, `lower_deferred_assertion`, `add_cover_report`), `src/lower/SvaMonitor.cpp` (`emit_cover_attempt`), `src/runtime/Reports.cpp` (`cover_file`, `cover_sites_write`). Tests: `tests/severity_test.cpp` ("immediate cover runs the pass action when true", "immediate cover does nothing when false: no pass action, no report"), `tests/coverage_test.cpp` ("coverage: an immediate cover counts its hits ..."). Design: `docs/design/functional-coverage.md` (Cover statements).
+Code: `src/lower/Assertions.cpp` (`lower_immediate_assertion`, `lower_deferred_assertion`, `add_cover_report`), `src/lower/SvaMonitor.cpp` (`emit_cover_attempt`), `src/runtime/Reports.cpp` (`cover_file`, `cover_sites_write`). Tests: `tests/lrm/immediate_assertions/cover_action`, `tests/coverage_test.cpp` ("coverage: an immediate cover counts its hits ..."). Design: `docs/design/functional-coverage.md` (Cover statements).
 
 ## 22. `disable` of a procedure's outermost block (16.4.4)
 
@@ -244,11 +246,11 @@ Code: `src/ir/Ir.h` (`DeferFlush`). Tests: `tests/loop_test.cpp` ("a fork child'
 The LRM does not say whether an attempt whose antecedent matches more than once
 owes one verdict or one per obligation. Clotho gives the attempt one: it fails at
 its first failing obligation and passes when all of its obligations have passed,
-and `cover property` counts attempts, not obligations. A monitor on the counted
-discipline still reports per obligation, because a counted obligation has no
+and `cover property` counts attempts, not obligations. A vacuously true attempt has one verdict too and runs the pass statement once. Deviation: a
+monitor on the counted discipline reports per obligation, because a counted obligation has no
 bounded lifetime to carry an attempt id through.
 
-Code: `src/lower/Lowerer.cpp` (`attempt_ring_size`). Tests: `tests/sva_test.cpp` ("a twice-matching attempt reports only its first failing obligation", "a cover of an implication counts a twice-matching attempt once"), `tests/sva/diff_attemptverdict.sv`, `tests/sva/diff_multimatch.sv`. Design: `docs/design/concurrent-assertions.md` (What this document does not establish).
+Code: `src/lower/Lowerer.cpp` (`attempt_ring_size`). Tests: `tests/lrm/concurrent_statements/implication_one_result`, `tests/sva/diff_attemptverdict.sv`, `tests/sva/diff_multimatch.sv`. Design: `docs/design/concurrent-assertions.md` (What this document does not establish).
 
 ## 24. Attempts that share an obligation (16.14.1)
 
@@ -275,8 +277,9 @@ Code: `src/runtime/Random.cpp` (`rt_urandom_seed`). Tests: `tests/sysfunc_test.c
 
 18.16 forms the weight sum with unsigned addition at the widest weight's
 precision. Clotho applies that literally, so a sum that does not fit wraps
-(`8'd200 + 8'd100` is 44 in 8 bits, and the first branch always wins), and an
-all-zero sum takes no branch. The same holds past 32 bits: `64'hFFFF_FFFF_FFFF_FFFF
+(`8'd200 + 8'd100` is 44 in 8 bits, and the first branch always wins). "If all randcase_items
+specify zero weights, then no branch is taken" (18.16), so a sum that wraps to zero takes the first
+branch with a nonzero weight. Deviation: Clotho takes no branch for such a sum. The same holds past 32 bits: `64'hFFFF_FFFF_FFFF_FFFF
 + 64'd2` is 1, and a negative `longint` weight is its unsigned value.
 
 The draw over a sum of at most 32 bits is one `$urandom_range(sum - 1, 0)`. A wider
@@ -285,10 +288,11 @@ to handle numbers greater than 32 bits") without fixing it: `ceil(width / 32)`
 `$urandom` words are stitched, masked to the bit length of `sum - 1` and redrawn
 while the result is not below the sum, which keeps the split exactly uniform. The
 draw count is then data-dependent (under two attempts on average) but a function of
-the process stream alone, so it stays thread-stable. `randsequence` rule weights
-(18.17.1) share the draw.
+the process stream alone, so it stays thread-stable. `randsequence` rule weights share the draw, but
+18.17.1 makes a probability "proportional to its specified weight" with no precision rule, so their
+sum does not wrap. Deviation: Clotho forms that sum as for `randcase`, so it wraps.
 
-Code: `src/lower/Random.cpp` (`lower_randcase`, `emit_weight_draw`). Tests: `tests/randcase_test.cpp` ("randcase sum precision is the widest weight (LRM 18.16)", "randcase sum wraps at the weight precision (LRM 18.16)", "randcase weights wider than 32 bits split by their ratio (LRM 18.16)", "randcase wide weights are unsigned and the sum wraps (LRM 18.16)"), `tests/randsequence_test.cpp` ("randsequence rule weights wider than 32 bits (LRM 18.17.1)").
+Code: `src/lower/Random.cpp` (`lower_randcase`, `emit_weight_draw`). Tests: `tests/lrm/randcase_and_randsequence` (`rc_sum_precision`, `rc_weight_unsigned`, `rc_wide_weights`), `tests/randsequence_test.cpp` ("randsequence rule weights wider than 32 bits (LRM 18.17.1)").
 
 ## 27. `$bits` of a string (20.6.2)
 
@@ -384,16 +388,17 @@ an `always` block sensitive to a variable it stored, runs before the implicit
 `$finish`. Clotho stops at once and empties the run queues exactly as an explicit
 `$finish` does, so that work does not run.
 
-Code: `src/ir/llvm/Scheduler.cpp` (`emit_program_end`), `src/ir/llvm/SystemTasks.cpp` (`lower_finish`). Tests: `tests/program_test.cpp` ("implicit finish does not drain work the last program initial woke").
+Code: `src/ir/llvm/Scheduler.cpp` (`emit_program_end`), `src/ir/llvm/SystemTasks.cpp` (`lower_finish`). Tests: `tests/lrm/programs/finish_drops_slot`.
 
-## 36. Re-export through `export p::*` (26.4)
+## 36. Re-export through `export p::*` (26.6)
 
 A package's own imports are not visible through a further import of that package
-unless it exports them. `export p::*` re-exports a name when the package's own
-body also references that name somewhere. Clotho takes this resolution from
+unless it exports them. `export p::*` exports "all declarations that were actually imported from"
+`p` at package level: by an explicit import, referenced or not, or by a wildcard import that a
+reference used. What only a function of the package imported is not exported (26.6, 26.3). Clotho takes this resolution from
 slang as it is, and the fully general case has no independent confirmation.
 
-Tests: `tests/package_test.cpp` ("package-internal import does not leak without export", "export re-export via a further import").
+Tests: `tests/lrm/packages` (`not_exported_wildcard`, `export_package_star`).
 
 ## 37. Weak L and H results of three-state gates and MOS switches (28.6, 28.7)
 
@@ -524,7 +529,7 @@ Code: `src/lower/Subroutines.cpp` (`declare_static_return`, `implicit_return_ref
 - an **input** port whose net the module drives itself (an `assign`, a gate output, a child's output port): the outer net sees that driver when coerced and does not when copied;
 - an **output** port whose outer net has other drivers (another assignment, gate or output port reaching the same bits, or the pull of a `tri0` / `tri1` / supply net), when the module **reads** its own net: it sees the resolved value when coerced and only its own drivers when copied. "The same bits" is decided as the driver tracking decides it: constant and genvar selects of a packed, multi-dimensional or unpacked-array net (an element, a part select, an indexed `+:` / `-:` select) are told apart per instance, so the instances of a generate loop that each drive their own slice of one net, as basejump_stl's `bsg_wormhole_concentrator_in` does with `.data_o(fifo_data_lo[i])`, do not count against each other. A net's continuous drivers cannot be indexed at run time (slang rejects it), so the whole-net fallback covers only a shape the tracking cannot place.
 
-A module that only drives its output net cannot tell, and any number of output ports driving one net is the multiple-driver case 23.3.3.2 permits, so those are accepted. A variable port is never coerced (23.3.3.2), and an unconnected port has no outer net. The message says which case it is and names `--allow-port-coercion`.
+A module that only drives its output net cannot tell, and any number of output ports driving one net is the multiple-driver case 23.3.3.2 permits, so those are accepted. A variable port is never coerced (23.3.3.2), and an unconnected port has no outer net. The message says which case it is and names `--allow-port-coercion`. A modport port is not copied: it names the interface's own item, "a local name for a hierarchical reference" (25.5). Of modport ports, only a net listed as `input` or `output` can meet these two cases.
 
 `--allow-port-coercion` coerces exactly those ports: the inner net takes the outer net's storage, as for an `inout` port, so every driver of both resolves together. It needs a port connected to a whole net of its own width; a variable, a select, a concatenation, an expression or another width is an error. slang's own `port-coercion` warnings ("coerced to 'inout'") are not shown, since they flag every net with a port driver beside another driver and claim a coercion that did not happen. iverilog always coerces, so it matches the flag and not the default.
 
@@ -643,6 +648,8 @@ Code: `src/lower/Nets.cpp` (`emit_wire_resolvers`, `release_net`). Tests: `tests
 
 Clotho keeps the copy and the `assign` in the Reactive region, where 24.3.1 and 24.3.2 put them, and picks the order 4.7 leaves open: every queued reactive continuous process (a program's port copy, its `assign`, and the resolver of a net it drives) runs before any program procedural code, at the start of the region and again each time program code wakes one. A program thread therefore never reads a port or continuous assign that has an update pending: `initial $display(a)` on an input port prints the design's value at time zero, not `x`, and a `#5` read in the slot where the design writes the port's source reads the new value. Settling the copy in the Active region would give the same reads but contradicts 24.3.1. The first-in-first-out order used before made both reads depend on seed order and wake order.
 
+Deviation: a net that a program drives has one resolver, which Clotho runs in the Reactive region whichever driver changed. 24.3.2 puts resolution in the reactive region set "immediately after an event causes a change to a driver on a program net", and a design driver is not one, so its change resolves in the Active region (4.9.1). In Clotho a design driver's change reaches such a net only after the active region set has drained.
+
 Code: `src/ir/llvm/Scheduler.cpp` (`emit_active_run`, `emit_wake_push`, `ensure_reactive_cont_queue`), `src/ir/llvm/BodyEmitter.h` (`kReactiveContTag`). Tests: `tests/program_test.cpp` ("a program initial reads an input port settled at time zero", "a program thread resuming in the slot of a design write reads the port settled", "a program waiter on an input port wakes on the design change, not the settle", "a program initial reads its own assign of an input port settled", "a port copy woken behind a queued program thread still settles before it reads"). Oracle: Verilator 5.050 agrees on every case; iverilog 13 agrees except where the program resumes in the slot of the design write, where it prints the old value because it runs program code in the Active region (`docs/design/program-blocks.md`). Design: `docs/design/program-blocks.md`.
 
 ## 51. Order of a timed nonblocking update against other nonblocking updates (4.6, 10.4.2, 15.5.1)
@@ -734,9 +741,9 @@ before it matures in the instant it is in), for a delay (`#n`, `#0`), or for a c
 `##n`: the clause names only event controls and wait statements, and its own a3 / a4
 example relies on a delay not flushing.
 
-`wait fork` and `wait_order` are `wait_statement`s in the grammar (A.6.5), but the clause does
-not say it means them, and whether a `wait fork` that finds no child suspended is not known
-to the frontend, so a process that holds a deferred assertion is refused both. A task the
+`wait fork` and `wait_order` are wait statements too (9.4.3 gives "the wait statement" all the forms
+of Syntax 9-5), so they flush when they suspended the process. Deviation: a process that holds a
+deferred assertion is refused both. A task the
 process calls that waits on an event control flushes the process's reports where it
 resumes, as the process's own event control does: the generation of the calling thread is
 published through the call, for a virtual task and a task reached through other tasks too.
@@ -749,10 +756,11 @@ disable and not because its event occurred, and 16.4.2's first bullet, read alon
 flush it. Clotho takes 16.4.4's explicit sentence. Disabling "a specific deferred assertion"
 by its label cancels its reports; that is refused (docs/TODO.md).
 
-A fork child is a process, and a `disable` of its own outermost block flushes its reports.
-16.4.2 does not say what happens to them when something else ends the child: `disable fork`,
-`process::kill`, or a `disable` of a block around the fork. None of these disables the child's
-outermost scope, so Clotho lets the reports mature.
+A fork child is a process, and a `disable` of its own outermost block flushes its reports, as does a
+`disable` of a block or task that lies around the whole child (16.4.2, 9.6.2). `disable fork` and
+`process::kill` are not flush points. Against it, 16.4.4 says disabling a task or an inner scope
+does not flush "any pending reports". Deviation: Clotho lets the child's reports mature when a
+block around the fork is disabled (#705).
 
 Code: `src/lower/Timing.cpp` (`flush_deferred_on_resume`, `lower_event_wait`, `lower_wait_stmt`, `lower_wait_order`), `src/lower/Assertions.cpp` (`design_has_reports`, `task_flushes_reports`), `src/lower/Statements.cpp` (`lower_disable`, the `wait fork` case), `src/ir/llvm/Inst.cpp` (`DeferFlush` in a task). Tests: `tests/severity_test.cpp` ("deferred assertion: resuming from an event control or a wait statement flushes the report", "deferred assertion: what is not a resume from an event control keeps the pending report", "deferred assertion: wait fork and wait_order are refused", "deferred assertion: a wait inside a called task flushes the calling process's report"), `tests/loop_test.cpp` ("a disable flushes a deferred report only at the outermost scope, for every deferred statement", "a disabled block's process parked on an event keeps its pending report unless it is the outermost"). Oracle: none; iverilog rejects deferred assertions and Verilator reports at the point of execution.
 
@@ -856,6 +864,11 @@ expression where the wait begins, so a null handle in any term of a list, or in 
 compound term, is a located fatal at the wait, as for `@(obj.x)`. An inferred `@*` is
 different (note 57): it reads nothing until its body runs, so it waits on the handle.
 
+Only ordinary members follow a handle that is assigned during the wait. `@(v.e)` on a named event,
+`@(v.cb)` and `@(v.cb.d)` stay with the instance found when the wait starts: `cb` is an event
+(14.10), and 14.15 has dynamic indices "evaluated once when the @ expression executes". Against it,
+9.4.2 has ordinary expressions follow the handle.
+
 Code: `src/lower/Timing.cpp` (`classify_event_control`, `lower_sampled_event_wait`), `src/lower/Scans.cpp` (`event_expr_reads_heap`, `WaitPropScan::handle(EventListControl)`). Tests: `tests/lrm/event_control` (`list_*`, `own_member_list`), `tests/interface_test.cpp` ("virtual interface: an event list over member expressions" and the four after it). No oracle parses these designs; the plain-signal analogs of the edge and list traces agree with iverilog 13.
 
 ## 59. `$bits` of a class data type (20.6.2, 6.24.3)
@@ -897,9 +910,12 @@ Code: `src/lower/Coverage.cpp` (`cover_report_overlaps`). Tests: `tests/coverage
 
 ## 62. `start()` and `stop()` on a coverpoint (19.8, Table 19-5)
 
-Table 19-5 gives `start()` and `stop()` to covergroup, coverpoint and cross, as "Starts collecting coverage information" and "Stops collecting coverage information", and says no more. Clotho reads the covergroup's switch and each coverpoint's as independent: a coverpoint counts a sample only while both are on, and neither call undoes the other.
+Table 19-5 gives `start()` and `stop()` to covergroup, coverpoint and cross, as "Starts collecting coverage information" and "Stops collecting coverage information", and says no more. Clotho reads the covergroup's switch and each coverpoint's as independent: a coverpoint counts a sample only while both are on, and neither call undoes the other. At a sample taken while stopped an item sees nothing, as with a
+false `iff`: a cross of a stopped coverpoint cannot count, and no transition spans the sample, its
+values not being at "two successive sample points" (19.5.2). Against it, Table 19-5 gives a cross
+its own switch.
 
-Code: `src/runtime/Coverage.cpp` (`rt_cover_start_point`, `rt_cover_hit`). Tests: `tests/coverage_test.cpp` ("coverage: stop and start on a coverpoint").
+Code: `src/runtime/Coverage.cpp` (`rt_cover_start_point`, `rt_cover_hit`). Tests: `tests/lrm/coverage_computation/stop_coverpoint`.
 
 ## 63. Which objects own an RNG (18.14.1, 18.14.2, 18.13.3-18.13.5)
 
@@ -1323,7 +1339,8 @@ Ruled by the LRM judges (Inferred). Code: `src/lower/Assign.cpp`.
 ## 87. Coverage option values the standard gives no range (19.7, 19.10, 19.5.3)
 
 A negative `goal` or `at_least` is legal, and a negative `at_least` covers every bin from the
-start. `auto_bin_max = 0` is legal and creates no automatic bins. In a covergroup definition
+start. `auto_bin_max = 0` is legal and creates no automatic bins for a coverpoint that is not of an enum type; an enum has one bin per
+constant whatever the option says (19.5.3). In a covergroup definition
 Clotho refuses all of these as unsupported.
 
 Ruled by the LRM judges (Inferred). Code: `src/lower/Coverage.cpp`.
@@ -1942,3 +1959,1260 @@ assign w.b = en ? d : 1'bz;        // en = 0, in place of g: w is z0
   same bit then reads differently by name and by index. (Text)
 
 Ruled by the LRM judges (Inferred; reading the member is Text).
+
+## 127. Non-ANSI port declarations (23.2.1, 23.2.2.1-23.2.2.3)
+
+- `module m(q); output logic q; ... endmodule` declares a variable, completely, so a later
+  `logic q;` is an error. 23.2.2.3 makes an output with an explicit data type a variable, and
+  23.2.2.2 gives the two styles "the same syntax". Against it, 23.2.2.3 states its rules for ANSI
+  lists.
+- A body may not declare a port that the list lacks: `module m(a); input a; input b; endmodule` is
+  an error on `b`. 23.2.2.1 has the body give "declarations of the port characteristics", and there
+  is no port to give them for. Against it, no sentence forbids it, and Example 1 of 23.2.3 omits a
+  listed port.
+- The two declarations of a port must agree in range: `output [7:0] q; logic q;` is an error, and so
+  is `output q; logic [7:0] q;`. 23.2.2.1 requires the two ranges to "be identical". Against it,
+  that sentence opens "If the net or variable is declared as a vector", and here one side is scalar.
+- `output [31:0] q; integer q;` is legal, and so is a typedef with the same bit range for `[7:0]`.
+  7.4.1 calls `integer` the "same as logic signed [31:0]". `output q; integer q;` and a `[0:7]` type
+  against `[7:0]` are errors. Against it, the variable's declaration writes no range.
+- Unpacked dimensions must appear in both declarations and agree: `output q [0:1]; logic q [2];` is
+  legal, `output q [0:1]; logic q;` is not. 23.2.2.3 likewise has unpacked dimensions "repeated".
+  Against it, 23.2.2.1 states its matching rule for vector ranges.
+- The net or variable may be declared first: `logic q; output q;`. 23.2.2.1 says the name "shall
+  also be declared in the body of the module" and gives no order. Against it, it says a port not
+  completely declared "can be again declared", which suggests that the port comes first.
+- A port reference may select a structure member or an array element, as in
+  `module m(.p(s.a), .r(s.b));`: `port_reference` takes a `constant_select` (A.8.4). Against it,
+  23.2.2.1 says a port reference "can be one of" a list without members or elements.
+
+Ruled by the LRM judges (Inferred).
+
+## 128. ANSI port lists: inheritance, patterns, defaults and queues (23.2.2.2-23.2.2.4)
+
+- After an interface port, a bare name is another port of that interface: `module m(bus a, b)`. In
+  `module n(bus a, logic b)`, `b` is an `inout` wire. 23.2.2.3 inherits from the previous port only
+  when direction, kind and type "are all omitted"; an interface port has no direction to give, so
+  the first-port rule applies, "it shall default to inout". Against it, a silent `inout` hides a
+  forgotten direction.
+- An assignment pattern may not be a port expression: `input .p(T'{a, b})` is an error. 10.9 says
+  such an expression "shall not be used in a port expression in a module, interface, or program
+  declaration". Against it, 23.2.2.2 lists patterns as allowed.
+- An unpacked array input cannot have a default. 23.2.2.4 gives defaults to "each singular input
+  port", and an unpacked array is not singular (6.4). Against it, the syntax allows one.
+- A top-level module's inputs take their defaults: `module top(input logic a = 1'b1);` sees 1.
+  23.3.1 has a top-level module "implicitly instantiated", with every port omitted. Against it,
+  23.2.2.4 speaks of omission "from the instantiation", and none is written.
+- A whole queue or dynamic array may be an input or output port if the port is a variable:
+  `input var int p[$]`. 7.6 defines whole-array assignment, and 6.21 restricts only "elements". A
+  net port, or one element as a connection, is illegal. Against it, assigning the array writes its
+  elements.
+
+Ruled by the LRM judges (Inferred).
+
+## 129. Two ports with one name (23.2.2.1, 23.2.2.2)
+
+- `module m(a, a); input a;` is legal, and each connection drives `a`: `m u(1'b1, 1'b0);` leaves it
+  x. Example 6 of 23.2.2.1 says "This is legal". The ban in the same subclause on a second port
+  "with this same name" covers names given explicitly, so `(.a(i), .a(j))` is an error. Against it,
+  a "shall not" outranks an example if the two conflict.
+- A named connection `.a(x)` to such a module connects `x` once, to both ports, which "are tied
+  together". Neither port counts as unconnected, so `` `unconnected_drive `` pulls neither.
+  `.a(x), .a(y)` is an error. Against it, a name that fits two ports could be called ambiguous.
+
+Ruled by the LRM judges (Inferred).
+
+## 130. Named, `.name` and `.*` port connections (23.3.2, 23.3.3.5)
+
+- Naming a port twice is an error even when both connections are empty: `m u(.q(), .q());`. 23.3.2
+  says "Multiple module instance port connections are not allowed", and `.p()` is an "empty named
+  port connection" (23.3.2.2). Against it, two empty entries do not conflict in effect.
+- A packed connection as wide as the port goes whole to every instance of an instance array, even if
+  its type differs: `logic signed [7:0] x; m u[1:0](x);` with an `[7:0]` port. 28.3.6 compares only
+  the port expression's width with "the bit length of each single-instance port or terminal".
+  Against it, 23.3.3.5 compares the "size and type" of port and connection.
+- `.name` connects to any name visible by ordinary lookup, in an enclosing scope too. 23.3.2.3
+  connects it when "the instance port name matches the connecting port name", with equivalent types,
+  and names no scope. Against it, the same clause errs on a signal that "does not exist in the
+  instantiating module".
+- `.*` on a port with a default connects a visible name, takes the default when there is no such
+  name, and is an error when the module declares the name later. 23.3.2.4 uses the default "if the
+  name does not exist in the instantiating scope"; a later declaration exists, and 23.3.2.3 wants it
+  declared "prior". A `$unit` declaration after the module is not searched, so the default is used.
+  Against it, "instantiating scope" could mean only the generate block that holds the instance.
+
+Ruled by the LRM judges (Inferred).
+
+## 131. What an `extern` module declaration decides (23.5, 23.10.2.1)
+
+- Where the `extern` and the module give a parameter different defaults, the module's applies:
+  23.10.2.1 means the value assigned "within the module definition". With `module m(.*);` the
+  `extern` list becomes the module's own, default included. Against it, a separate compilation may
+  see only the `extern`.
+- An `extern` written inside a module may describe an outermost module, and must then match it. 23.5
+  says such declarations "can appear at any level". A nested module of that name is matched first,
+  and such an `extern` cannot supply the list of an outermost `module m(.*)`, which cannot see it.
+  Against it, a declaration inside a module normally declares something local.
+
+Ruled by the LRM judges (Inferred).
+
+## 132. What a `bind` statement's connections and instance list mean (23.11, 6.10)
+
+- An undeclared name in the connections of a bind creates an implicit net in the target:
+  `bind t chk c(nosuch);`. 23.11 has the instance act as if it "was present at the very end of the
+  target scope", where 6.10 makes a net. The `` `default_nettype `` in force at the bind applies.
+  Binds that name the net share it; `.nosuch` or `.*` of another bind does not see it, since the
+  order of binds must not matter. Against it, a bind is meant not to intrude on the target.
+- An instance of another module in the target list is an error: with `b x();` in `top`,
+  `bind a : top.x c i();` fails. The list selects "specified instances of the target scope" (23.11).
+  Against it, the list could be read as a filter that selects nothing.
+
+Ruled by the LRM judges (Inferred).
+
+## 133. Nets joined through ports (23.3.3, 4.9.6)
+
+- Across an `inout` port between a `wire` and a `wand`, a merged net is a `wand` (Table 23-1), and
+  unmerged each net applies its own table to all the drivers. With the outer `wire` driven 1 and the
+  `wand` port driven 0, the two sides read `0 0` merged and `x 0` unmerged. Merging is only
+  "permissible" (23.3.3.7), so a portable test accepts both. Against it, the `tran` that 4.9.6
+  describes might pass each net's resolved value and not its drivers.
+- Merged nets of one type with different delays take the external delay: the wire/wire cell of
+  Table 23-1 is "external", and the merged net has "the delay specified for that net". Against it,
+  the clause is titled "dissimilar net types".
+- A `force` on a net reaches the other side of an `inout` port: the port still conducts, and 10.6.2
+  has a `force` on a net "override all drivers of the net". Against it, 10.6.2 speaks only of the
+  net named.
+- The bits of an `inout` connection of another width join from the least significant end, and the
+  extra bits join nothing: a 4-bit net on an 8-bit port reads `zzzz1010`. 10.7 aligns assignments at
+  the low bit, and item 8 of 37.16 speaks of an expression "not connected to any of the bits of the
+  port" on a size mismatch. Against it, 10.7 covers assignments, and `alias`, the other two-way
+  join, requires equal sizes.
+
+Ruled by the LRM judges (Inferred).
+
+## 134. Unconnected ports and unconnected interconnect (22.9, 23.3.3)
+
+- An unconnected input takes its net type's own value, not always z: `tri0`, `tri1`, `trireg`,
+  `supply0`, `supply1` and `wire` inputs read `01x01z`. The `'z` of 23.3.3.3 is what the missing
+  connection supplies, and the net then resolves it: "Nets with drivers shall assume the output
+  value of their drivers", and a `trireg` starts at x (6.6.5, 6.6.6, 6.7.1). Against it, 23.3.3.3
+  says the input "shall have the value 'z".
+- `` `unconnected_drive `` goes by where the module is defined, not where it is instantiated, and
+  pulls unconnected variable ports too, "instead of the normal default" (22.9). A `real` port is not
+  pulled, and a port that takes its default is connected. Against it, 23.3.3.2 gives an unconnected
+  variable its initial value, and pulls belong to nets.
+- An `interconnect` net connected to nothing is an error at the end of elaboration. 23.3.3.7.1 makes
+  it "illegal for the type of a simulated net" to be an interconnect then, and a net that merges
+  with nothing is its own simulated net. Against it, 23.3.3.7 defines a simulated net as the result
+  of a merge.
+
+Ruled by the LRM judges (Inferred).
+
+## 135. Expressions connected to output ports (23.2.2.2, 23.3.3)
+
+- An output may connect to a concatenation that mixes nets and variables: `m u({w, v});` with a wire
+  `w` and a variable `v`. 23.3.3.3 allows "a concatenation of nets or variables". Against it, a port
+  connection is a continuous assignment, whose syntax does not mix the two.
+- An output's port expression may be `a + b`, as in `output .p(a + b)`: an output is driven "from a
+  local output expression" (4.9.6). The expression is self-determined, so its carry is lost. The
+  same expression on the instance side of an output, or on an input's port expression, is a target
+  and is illegal. Against it, 23.2.2.2 names only elements, concatenations and assignment patterns.
+
+Ruled by the LRM judges (Inferred).
+
+## 136. `defparam` and parameter overrides (23.10, 6.20.1)
+
+- Of several `defparam`s of one parameter in one file, the last wins. 23.10.1 says so and keeps
+  "undefined" for multiple source files. Against it, C.4.1 says two `defparam`s give "undefined
+  results" without that limit.
+- A `defparam` does not supply a required value: `module m #(parameter P)();` needs an override at
+  the instance. 6.20.1 has the value "specified in every instantiation", and 23.10.3 says it
+  "requires an instantiation override". Against it, 23.10 counts `defparam` as an override.
+- `defparam d[0].P = 7;` changes only that element of the instance array `d`, and
+  `defparam d.P = 7;` is an error. A path with a select names one element, and 23.10.1 keeps a
+  `defparam` in an element from changing "a parameter value outside that hierarchy". A connection
+  spread across the array to a port whose width then differs between elements is an error (28.3.6).
+  Against it, 28.3.5 says instances of an array differ "only by the index".
+- `#(.P(), .P(2))` is an error, in either order: with `.P()` "the parameter retains its default
+  value" (23.10.2.2), which `.P(2)` would make false. Against it, `.P()` is "without assigning
+  anything to it", so there is only one assignment.
+- A `defparam` whose target never exists is an error. 23.10.4.1 defers it only "until the next
+  iteration", and after the last one the name refers to nothing. One inside an uninstantiated block
+  does not exist. Against it, no sentence states the error.
+
+Ruled by the LRM judges (Inferred).
+
+## 137. Types and values of parameters (6.20.2, 6.20.3, 6.20.6)
+
+- An integral value makes an untyped parameter "a logic vector of the same size" (6.20.2), even if
+  it came from an enum: its sign follows the value, and `P.name()` is illegal. Against it, 23.10
+  says it takes the "type" of the value.
+- `parameter logic signed B = 8'hFF;` is one bit, -1; `int A = 8'hFF` is 255 in 32 bits and
+  `signed C = 8'hFF` is 8 bits, -1. 6.9 has `logic` "without a range specification" be one bit, and
+  only the bare `signed` leaves the size to the value. Against it, `logic signed` can be called "a
+  signed type specification" with no range.
+- `parameter P = '1;` is 32 bits of ones, as note 45 says: 6.20.2 gives an unsized value an MSB "of
+  at least 31". Against it, 10.8 does not make this an assignment-like context, and a
+  self-determined `'1` is one bit.
+- `parameter signed P = 3.7;` is an integer of at least 32 bits, here 4. `signed` rules out a real
+  parameter, the value is rounded (6.12.1), and a real has no size, so 6.20.2's rule for an
+  "unsized" value gives the width. Against it, "unsized" is defined only for integer literals.
+- `const int c = v;` is illegal for a static `c` and a variable `v`: 6.20.6 lists what a static
+  constant can be set to, without variables, and gives only automatic ones "any expression". Against
+  it, the list says "can", not "can only".
+- A `parameter type class` does not accept an interface class, and `type interface class` does not
+  accept a class. 6.20.3 restricts a type parameter by the keyword of a "basic data type", listing
+  `class` and `interface class` apart. Against it, an interface class is loosely a kind of class.
+
+Ruled by the LRM judges (Inferred).
+
+## 138. Hierarchical names (23.6, 23.8, 23.9, 6.21)
+
+- A static variable of an automatic function can be read by path, `top.f.s`. 6.21 permits
+  hierarchical names for "static variables declared inside automatic tasks and functions". Against
+  it, 23.6 says without exception that objects in automatic subroutines "cannot be accessed by
+  hierarchical name references".
+- An automatic variable can never be read by path, in a static task or block either. A path names
+  one object that exists for the whole simulation, and 6.21 makes it "permissible to hierarchically
+  reference any static variable". Against it, no sentence bans this case outright.
+- `u[0].v` is illegal when `u` is a single instance. 23.6 allows a select only after names that
+  "refer to instance arrays or loop generate blocks". Against it, the grammar allows it.
+- An upward reference takes a module name at a nearer level before an instance name farther up:
+  names are "searched first at the current level and then in higher level modules" (23.9). Instance
+  precedence settles a tie within one level. Against it, the sentence that gives instances
+  precedence states no such limit.
+- A loop generate block with no iterations still ends the search in its own module: `g[0].v` there
+  is an error, not a `g` farther up. 27.4 has the array "considered to be declared", and under 23.8
+  a) a name found in the module is a downward reference from there. In a module above the reference
+  the failed match continues upward. An unselected conditional block declares nothing (27.5).
+  Against it, 23.8 looks for a scope, and none exists.
+
+Ruled by the LRM judges (Inferred).
+
+## 139. What generate constructs may contain and how blocks are named (27.2-27.6, A.1)
+
+- A module, interface or program may not be declared in a generate block. Footnote 35 makes the item
+  "only be legal" as a `module_or_generate_item`. Against it, 27.2 lists its exclusions and these
+  are not among them.
+- `generate` regions are legal in interfaces, programs and checkers, never nested: A.1.6 to A.1.8
+  each include `generate_region`. Against it, 27.3 says regions "only occur directly within a
+  module".
+- An end name on an unnamed block is illegal: `if (1) begin int v; end : g`. 9.3.4 allows a
+  "matching block name", and there is nothing to match. Against it, the stated error is for a name
+  that is "different".
+- A directly nested construct takes no number: after `if (1) if (1) begin ... end` the next block is
+  `genblk2`. 27.5 has the nested blocks "treated as if they belong to the outer construct". Against
+  it, 27.6 numbers each generate construct in the scope.
+- `genblk1.v` written inside that block is illegal; write `v`. 27.6 says "an unnamed generate block
+  has no name that can be used in a hierarchical name", and the assigned name is for "external
+  interfaces". Against it, 23.6 and 27.5 allow hierarchical names from inside the block.
+
+Ruled by the LRM judges (Inferred; `genblk1.v` is Text).
+
+## 140. How generate schemes are evaluated (27.3-27.5)
+
+- A case-generate matches as a `case` statement does (12.5, note 19 for reals): x and z compare
+  exactly, the first match wins and a second `default` is an error. 27.3 gives it the syntax of the
+  statement. Against it, 27.5 does not refer to 12.5.
+- A genvar declared in the loop header is local to that loop, so two loops may each declare `i`, and
+  a later loop cannot use it undeclared. 12.7.1 has a `for` loop declaration make "the variables
+  local to the loop scope". Against it, 12.7.1 does it through an implicit block, which 27.4 does
+  not mention.
+- A generate condition is true when it is known and nonzero: `if (1'bx)` takes the `else` and
+  `2'b1x` is true, as in 12.4, where true is "a nonzero known value". Against it, an x here is
+  probably a mistake, and 27.4 makes an x genvar an error.
+- In an uninstantiated block only syntax errors and duplicate names must be reported. 23.9 forbids
+  duplicates "regardless of whether the generate block is instantiated", which implies that other
+  checks follow instantiation. Against it, an undeclared simple name can be found from the text.
+- A genvar behaves as an `integer`: it wraps, and a real assigned to it rounds, so `i = i + 0.4`
+  from 1 repeats a value and is an error. 27.4 has a genvar "used as an integer". Against it,
+  "integer" may mean a mathematical integer, or that reals are illegal.
+
+Ruled by the LRM judges (Inferred).
+
+## 141. Net aliasing (10.11)
+
+- `wire` and `tri` are one type for `alias`, as are `wand` and `triand`, `wor` and `trior`: 6.6.1
+  says wire and tri nets "shall be identical" in syntax and functions. Against it, Table 6-1 gives
+  a list of "distinct types".
+- An alias repeats another when it names an unordered pair of bits again:
+  `alias a = b; alias b = a;` is an error, `alias a = b; alias b = c; alias a = c;` is legal, and
+  `alias a = b = c;` already pairs `a` with `b`. 10.11 bans specifying a pair "more than once", not
+  implying it. Against it, the VPI list of aliases in 37.76 does not show `a = b`.
+- Two different bits of one vector may be aliased, `alias bus[1] = bus[0];`. The ban is on a signal
+  aliased "to itself", and each bit resolves independently (6.6.7). Against it, the comment in the
+  illegal example of 10.11 says "the bits of bus16 are being aliased to itself".
+- One alias may join pairs of different types if each pair matches: with `wire a, c; wand b, d;`,
+  `alias {a, b} = {c, d};` is legal. The rule is about "the nets connected". Against it, it can be
+  read to cover every net of the statement.
+- Aliased nets with different delays or charge strengths are an error: an alias names "the same
+  physical net", which has one of each, and no side is external. A delay in a net declaration
+  assignment belongs to the assignment (10.3.3). Against it, 10.11 does not list this error.
+- Whole unpacked arrays may be aliased, element by element from the left. A net may have "A
+  fixed-size unpacked array" type (6.7.1), and assignments (7.6) and ports (23.3.3.5) pair left to
+  left. Against it, 10.11 overlays by packed-union rules, and a packed union holds no unpacked
+  member.
+- Parts of a user-defined nettype net may not be aliased: such a net is atomic, "a single connection
+  point" (6.6.7). A whole element of an array of such nets may. Against it, 10.11 does not mention
+  it.
+- A constant select outside the vector is an error, wholly or partly: an alias names "the same
+  physical net, or bits within a net", there is none, and 11.5.1 defines only reads and writes.
+  Against it, by 11.5.1 the missing bit could simply join nothing.
+
+Ruled by the LRM judges (Inferred).
+
+## 142. Interface ports and their types (23.3.3.4, 25.3, 25.4, 25.9)
+
+- A port `bus p` accepts an instance of `bus` with any parameter values, and takes them from it:
+  after `bus #(16) i();`, `p.d` has 16 bits. 25.9 puts parameters into the type "used in the
+  instantiation of an interface or the declaration of a virtual interface variable", and a port
+  header is neither. Against it, `virtual PBus v8` with no parameters means the defaults (25.9), so
+  a port could too.
+- A generic `interface a` port may be connected by position; only `.a` and `.*` are errors. 25.3.3
+  says "A named port shall be used" against an implicit one, and 25.5.3 connects generic ports by
+  position. Against it, that "shall" is normative and examples are not.
+- `p.W` through an interface port is a constant, usable in a `localparam` and a range. 23.7 a) makes
+  a name that starts at an interface port "a select of that" port, not a hierarchical name, which
+  6.20.2 would forbid; `i.W` through the instance name stays illegal there. Against it,
+  `constant_primary` (A.8.4) has no form for a parameter reached through a port.
+- What follows an interface port (see the note on ANSI port lists) takes its modport too:
+  `bus.mp a, b` makes `b` a `bus.mp`. Array dimensions are not inherited, so in `bus a[4], b` `b` is
+  a single `bus`. `var logic b` after one is an error, as it would be an `inout`. 23.2.2.3 says that
+  parts which "are all omitted" are inherited from the previous port. Against it, its rule "If the
+  direction is omitted, it shall be inherited from the previous port" could make any `logic b` there
+  an error.
+- `extern interface` and `interface bus (.*);` work as for modules, and programs do the same. Syntax
+  25-1 has both forms, and 25.4 gives ports the "syntax and semantics" of modules'. Against it, 23.5
+  says "module" throughout.
+
+Ruled by the LRM judges (Inferred).
+
+## 143. Interface instances: arrays, nesting and `defparam` (23.3.3.5, 23.4, 23.6, 25)
+
+- A `defparam` is not allowed inside an interface; write `sub #(4) s();`. `parameter_override`
+  belongs to `module_or_generate_item`, and `interface_or_generate_item` (A.1.6) omits it. Against
+  it, 25.9 speaks of a `defparam` "declared outside the interface", as if one could be inside.
+- Interface arrays connect left to left: `bus arr[0:3]` on `bus p[3:0]` makes `p[3]` be `arr[0]`.
+  23.3.3.5 matches "left index to left index" for instance arrays, and 7.6 uses "left-to-right
+  order". Against it, the sentence of 23.3.3.5 on array ports gives no order.
+- A constant slice such as `arr[3:2]` may be connected to a port array of two, within range and in
+  the declared direction. 7.4.5 defines a slice of "an array", and 28.3.5 selects an instance "in
+  the same manner as referencing an element of an array". Against it, 23.6 gives instance arrays
+  only a single index, the "instance select".
+- The index of a port array must be constant: `p[k].v` with a variable `k` is an error. 23.6 takes
+  "a constant expression" for a name of an instance array, and the port names one; run-time choice
+  is what virtual interfaces are for. Against it, 23.7 a) calls `p[k]` a select, and array selects
+  may vary.
+- A nested interface sees the names around it, except in its modport lists. 23.4 makes "The outer
+  name space is visible to the inner module" for one declared and instantiated in the same scope,
+  and 25.5 bans names "declared by another enclosing interface" from modports. Against it, 23.9
+  stops the search for a variable at a module boundary.
+
+Ruled by the LRM judges (Inferred).
+
+## 144. What a modport port is (25.5.4, 23.3.3)
+
+- A modport port names the interface's item and copies nothing: 25.5 has it give "a local name for a
+  hierarchical reference". So an `input` of a variable is a variable port, to which assigning is an
+  error, and an `input` net is a net port, which 23.3.3.1 governs. An expression follows its
+  operands. Against it, 25.5.4 gives a port only a type, and 23.2.2.3 makes a plain `input` a net.
+- An `output` is the interface's own variable, not a copy driven by a continuous assignment: a write
+  shows at once under every name, and two instances may use one modport. An implied assignment would
+  make those two drivers of one variable, and 6.5 makes it "an error to have multiple continuous
+  assignments", yet 25.7.4 connects two such modules. The rules of 6.5 still apply to the writes
+  actually made. Against it, 23.3.3.2 implies an assignment "when a variable is connected to the
+  output port of an instance".
+- The bits of `.P(r[7:4])` are numbered 3 down to 0, `P[3]` being `r[7]`, since "The self-determined
+  type of the port expression becomes the type for the port". A whole variable, member or element
+  keeps its range, and an unpacked slice its indices (note 67). Against it, note 67's rule for
+  slices suggests that a packed part-select keeps `[7:4]` too.
+- One bit of an output that names a concatenation may be written: `p.P[0] = 1` for
+  `output .P({a, b})` writes `b`. 11.4.12 bans writing to a select "of a concatenation", and this
+  selects a port whose type is a vector. Against it, 11.4.12 extends its ban to "any equivalent
+  use".
+- An output may be a typed assignment pattern, `.P(T'{a, b})`, and assigning `P` writes `a` and `b`:
+  25.5.4 allows "assignment pattern expressions of elements". An untyped `'{a, b}` has no type and
+  is illegal. Against it, 10.9 bans one "in a port expression in a module, interface, or program
+  declaration", and a modport is part of an interface declaration.
+- `.P()` declares a port without a type, so using `p.P` is an error. 23.2.2.3 does not extend its
+  default of `logic` to such ports: "The preceding rules do not apply". Against it, ports "that do
+  not connect to anything" (25.5.4) could be writable ports whose writes vanish.
+- A queue may be listed as `input` or `output`, and `p.q.push_back(4)` through an `output` changes
+  the interface's queue. No continuous assignment exists, so 6.21 is not triggered; `.P(q[0])` is
+  illegal, as references to elements "shall be limited to procedural blocks". Against it, 25.5.4
+  refers to 23.3.3, where a port is a continuous assignment.
+
+Ruled by the LRM judges (Inferred).
+
+## 145. Access and names through a modport (23.6, 25.5, 25.7, 25.10)
+
+- `arr.mp` on a whole interface array is illegal; name the modport in the header, `bus.mp p[4]`.
+  25.5 calls the modport name "hierarchical from the interface instance", and 23.6 says of an array
+  name that is not last in a path, "the instance select expression is required". `p.mp` on a port
+  array is illegal for the same reason (inferred). Against it, the grammar admits the name as a port
+  connection.
+- A modport restriction follows the port down the hierarchy: a module that receives `p` of type
+  `bus.mp` and passes it to a plain `bus q` port gives `q` only the modport. What is passed is the
+  restricted view, and a modport serves to restrict access to objects "referenced through a port
+  connection or virtual interface". Against it, 25.5 makes everything accessible if "no modport is
+  specified in the module header or in the port connection".
+- An imported prototype must also match in argument directions, return type and task against
+  function. 25.7 has it specify "the types and directions of the arguments and the return value".
+  Against it, the sentence on imports asks only for number, types and names.
+- A nested interface instance stays accessible when the modport does not mention it, `p.s.x`. 25.10
+  keeps "objects that are not permissible to be listed in a modport" accessible, and an instance
+  cannot be listed. Tasks and clocking blocks can, so unlisted ones are closed. Against it, if
+  "object" means data object, nothing is said of instances.
+- A modport expression may use package constants and types, and `sub.x` through an instance the
+  interface declares, but no name of an enclosing scope and no package variable. 25.5 excludes names
+  "in particular" of "another enclosing interface". Against it, it also says "All of the names used
+  in a modport declaration shall be declared by the same interface".
+
+Ruled by the LRM judges (Inferred; `arr.mp` is Text).
+
+## 146. Operations on virtual interfaces (25.9)
+
+25.9 allows "Only the following operations" on a virtual interface variable.
+
+- An instance that any `defparam` reaches cannot be assigned to a virtual interface, and no
+  `defparam` can be inside the interface, so `defparam i.W = 16;` rules `i` out; write
+  `bus #(16) i();`. 25.9 bars an instance holding values affected by a `defparam` "declared outside
+  the interface". Against it, that wording implies that one could be declared inside.
+- `v <= b;` is legal and updates the handle in the NBA region: it is the listed assignment,
+  deferred, and 10.4.2 bars only nonblocking assignments "to automatic variables or to elements of
+  dynamically sized array variables". Against it, the list writes the operator "( = )".
+- `v.P`, a name a modport expression defines, is legal only if the type of `v` selects that modport.
+  25.5.4 makes it "visible only through the modport connection". Against it, "connection" can be
+  read as ports only.
+- `m = v.mon;` is legal and means `m = v;` for a `virtual bus.mon m`: a handle stands for an
+  instance, and 25.9 lets one "with no modport selected" be assigned where one is selected. A null
+  `v` gives a null `m`, and a `v` of another modport is an error. Against it, the list of sources
+  does not mention this form.
+- A whole instance array may be assigned to an array of handles, `va = arr;`, left to left: each
+  element assignment is the allowed one, from "An interface instance of the same type", and 7.6
+  pairs equal sizes. Against it, the standard never uses an instance array as a value, and its own
+  example writes `'{ b1, b2 }`.
+
+Ruled by the LRM judges (Inferred).
+
+## 147. Where a virtual interface member may be used (10.6, 16.12, 25.9)
+
+- `force x = v.y;` and a procedural `assign x = v.y;` are legal and follow both `v` and `v.y`. 25.9
+  has components "used in procedural statements", 10.6 says these "are procedural statements", and
+  re-evaluates on a change of "any variable on the right-hand side". Against it, 10.6 treats the
+  right side "just as a continuous assignment", where 25.9 forbids components.
+- `v.cb.p` in a concurrent assertion is illegal, inside a procedure too; through an interface port,
+  `b1.sb.p`, it is legal. Outside a procedure 25.9 has components "only be used in procedural
+  statements"; inside one, a named property is replaced by its body before simulation (16.12,
+  F.4.1), which needs a known instance. Against it, 25.9 makes "all the components" available, and
+  an embedded assertion is a procedural statement.
+
+Ruled by the LRM judges (Inferred).
+
+## 148. Reassigning a virtual interface under a wait or a drive (9.4.2, 14.15, 14.16)
+
+- `@(v.e)` on a named event keeps waiting on the event of the instance `v` named when the wait
+  began. 15.5.1 unblocks "all processes currently waiting on that event" (note 115).
+  `wait (v.e.triggered)` and `@(v.x)` on a data member follow the new handle. Against it, the
+  example of 9.4.2 that follows a new handle could be extended to events.
+- `@(v.cb)` and `@(v.cb.d)` keep waiting on the old instance: `cb` is an event (14.10), and 14.15
+  has dynamic indices "evaluated once when the @ expression executes". Against it, 14.15 says this
+  of slices, and 9.4.2 has ordinary expressions follow the handle.
+- `v.cb.q <= e;` drives the instance `v` named when the statement ran. 10.4.2 evaluates a "virtual
+  interface reference" of the target with the right-hand side, and 14.16 delays only "the processing
+  of the drive". Against it, 14.16.1 says drives and nonblocking assignments "are not the same".
+
+Ruled by the LRM judges (Inferred).
+
+## 149. The end of a simulation with programs (9.2.3, 9.6.1, 24.3, 24.7)
+
+- After the implicit `$finish` only `final` procedures run: a pending nonblocking update, a woken
+  `always` and a `$strobe` are later events and are dropped (note 35). 24.3 terminates "immediately
+  after" the program threads end, and `$finish` "causes the simulator to exit" (20.2). Against it,
+  9.2.3 puts `final` "at the end of simulation time", and nothing says the current slot is
+  abandoned.
+- A nonblocking update already scheduled by a program happens although its program has ended, while
+  the simulation goes on. 24.3 ends a program by having it "terminate all descendant threads", as
+  24.7 does for `$exit`: and an update is an event of its own (4.9.4). Against it, 9.6.2 leaves such
+  updates unspecified for a disabled task.
+- `final` runs when events run out, even if a program still waits. 9.6.1 ends simulation "when there
+  is no further activity of any kind", and 9.2.3 puts `final` at its end. Against it, 9.2.3 also
+  names the end "due to an explicit or implicit call to $finish", and 9.6.1 names no call.
+
+Ruled by the LRM judges (Inferred).
+
+## 150. Regions, visibility and time units of programs (24.3, 24.5, 24.6)
+
+- A program's input port follows the design in the Reactive region (note 50): the connection is a
+  continuous assignment to a "program-scope object" (24.3.2), and 24.3.1 puts such an `assign`
+  there. Against it, 23.3.3.7 permits merging a net port with the outer net, which would then follow
+  in Active.
+- A net that a program and the design both drive resolves in the region of the driver that changed:
+  Active for a design driver, Reactive for a program driver. 24.3.2 puts resolution in the reactive
+  set "immediately after an event causes a change to a driver on a program net", and a design driver
+  is not one (4.9.1). Against it, the sentence before speaks of "resolution of nets on the other
+  side" without that limit.
+- A module that calls a program class's method through a base-class handle gets a run-time error and
+  the method does not run. 24.5 says "Calling program subroutines from within design modules is
+  illegal and shall result in an error", and 24.3.1 relies on it. Against it, the reason 24.5 gives
+  is that the design be unaware of the testbench, which such a module is.
+- A program's parameters, types and named blocks are closed to the design: `$display(p.W)` and
+  `disable p.b` are errors, while `defparam` and `#(...)` overrides work (23.10.1). 24.6 makes
+  program data "accessible only to programs". Against it, the error stated in 24.3 covers "program
+  signals".
+- A nested program takes the time unit and precision of the module or interface around it. 3.14.2.3
+  leaves programs out of that rule because they "cannot be nested", and 24.3 nests them. Against it,
+  rule a) names modules and interfaces only.
+
+Ruled by the LRM judges (Inferred).
+
+## 151. Package imports and exports (26.3, 26.6)
+
+- An explicit import after a wildcard use of the same item is legal:
+  `import p::*; int a = c; import p::c;`. 26.3 says "Importing an identifier from the same package
+  multiple times is allowed". Against it, 26.5 makes a later explicit import of a wildcard-imported
+  identifier an error, without that limit; its example has two packages.
+- A package cannot export under one package's name what it imported under another's: after
+  `import p2::x;`, `export p1::x;` is an error, and `export p2::x;` is meant. 26.6 requires the
+  declaration "imported from the same package_name used in the export". Against it, an import
+  through an export is "equivalent to an import of the original declaration".
+- Importing a name the package does not offer is an error at the import, used or not: 26.3 has an
+  explicit import import "the symbols specifically referenced", and there is none. `import p::*` of
+  an empty package is legal. Against it, 26.3 states no such error, while 26.6 does for exports.
+- `export p1::*` does not export what only a function of the package imported: an import is not to
+  be "visible outside that importing scope" (26.3), and 26.6 exports what was imported "within the
+  context of the exporting package". A wildcard import at package level that a function's reference
+  uses does import into the package. Against it, that "context" can be read to include nested
+  scopes.
+
+Ruled by the LRM judges (Inferred).
+
+## 152. `$unit::`, `p::` and items of the compilation unit (3.12.1, 23.7.1, 26.2)
+
+- `$unit::x` is illegal when `x` is only imported into `$unit`, though a bare `x` finds it. 3.12.1
+  gives the scope "all declarations that lie outside any other scope", and `x` is declared in its
+  package. Against it, the search of that scope includes "any identifiers made available through
+  package import declarations".
+- `p::x` is illegal where another visible name `p` hides the package: with `int p;`, 23.7.1 has "::"
+  denote the class scope operator once the prefix resolves, and a variable is not a class. Against
+  it, Table 26-1 makes a package item reached by `::` visible "in any scope".
+- A net declaration assignment is illegal in `$unit`: the scope takes items "that can be defined
+  within a package" (3.12.1), and 26.2 excludes this one from packages. Against it, 3.12.1 does not
+  say only those, and the grammar permits it.
+- `p::x` is legal inside `p` for an item already declared, and an error for one declared later.
+  Table 26-1 makes it visible "in any scope". Against it, 3.12 requires a package to be compiled
+  before references to it.
+
+Ruled by the LRM judges (Inferred).
+
+## 153. Property initialization, wildcard equality and weak-reference copies (8.7, 8.12, 11.4.6)
+
+- The initializers of one class's properties run in declaration order: `int a = 1; int b = a + 1;`
+  gives 2. 10.5 calls an initializer "a special case of procedural assignment". Against it, 8.7 says
+  only that "each property defined in the class shall be initialized" and names no order.
+- Static properties of one class are initialized in declaration order too; between two classes the
+  standard gives no order, only that all "shall occur before any initial or always procedures are
+  started" (6.8, 10.5). Against it, 10.5 states no order even within a class.
+- `==?`, `!=?` and `inside` are legal on handles and compare as `==` does. 11.4.6 says the wildcard
+  operator "is equivalent to the logical equality operator" for class handles, interface class
+  handles, chandles and `null`. Against it, 8.4 lists "Only the following operators" without them.
+- A shallow copy of a `weak_reference` refers to the same object, and clearing one does not clear
+  the other. 8.12 copies "All class properties, including the internal states". Against it, 8.30.3
+  defines `get()` by the value "used to initialize the weak reference", and a copy runs no
+  constructor.
+
+Ruled by the LRM judges (Inferred).
+
+## 154. Constructors and constant properties (8.15, 8.17, 8.19)
+
+- A local variable declared before `super.new` already has its initial value there: after
+  `int t = a * 2;`, `super.new(t)` passes it. 8.15 requires the call to be the first "statement",
+  and a declaration is not one; 6.21 initializes automatic variables "on each entry to the call".
+  Against it, 8.17 runs `super.new` "before any code defined in the function is evaluated".
+- The single assignment that a `const` property allows in the constructor counts executions: one
+  assignment in each branch of an `if` is legal, and a second execution is an error. 8.19 says "the
+  assignment can only be done once". A method called from `new` may not assign it. Against it, the
+  comment in the example, "one assignment in new -> OK", can be read as counting statements.
+- Default values that `function new(default);` brings in keep the meaning they have in the
+  superclass, even if the subclass declares the same name. 8.17 gives "the same" default values, and
+  13.5.3 evaluates a default "in the scope containing the subroutine declaration". Against it, 8.17
+  forbids defaults that name a local member, which hints at textual copying.
+
+Ruled by the LRM judges (Inferred).
+
+## 155. Local and pure virtual methods, hidden names (8.18, 8.20, 8.21, 23.9)
+
+- A `local virtual` method is overridden by a subclass method of the same name, which must match it,
+  `local` included: a base method calling `f()` reaches the subclass's `f`. 8.20 says "A virtual
+  method shall override a method in all of its base classes". Against it, local members "are not
+  visible within subclasses" (8.18), so the two might be unrelated.
+- A name that is `local` in the base class is skipped, and the search continues outward: a subclass
+  method reading `x` finds a `$unit` `x` behind the base's `local int x`. 8.18 says these members
+  "are not visible within subclasses". `super.x` and `this.x` are errors. Against it, 8.13 makes all
+  base members part of the subclass, which suggests finding the name and reporting access.
+- `super.f()` is an error when `f` is pure virtual in the base, even if an implementation exists
+  higher up: `super` selects the base's own version, and 8.21 says a pure virtual method has no
+  implementation, unlike an empty body, "a legal, callable method". Against it, no clause states the
+  error.
+
+Ruled by the LRM judges (Inferred).
+
+## 156. Out-of-block methods and the class scope operator (8.23, 8.24)
+
+- An `extern` method without a body is an error, called or not: `extern` says the body "is to be
+  found outside the declaration" (8.24). Against it, 8.24 states errors for duplicates and
+  mismatches and none for a missing body.
+- A prototype and its out-of-block declaration must match by meaning: `int a` may be restated as
+  `bit signed [31:0] a`, but not renamed. 25.7 reads "exactly match" through the type matching of
+  6.22.1. Default values must be "syntactically identical", and each identifier must resolve to the
+  same declaration. Against it, 8.24 lists even an added class scope on the return type as an
+  exception.
+- The body of a nested class's method goes beside `Inner`, inside `Outer`, as `Inner::f`; writing
+  `Outer::Inner::f` outside is an error. 8.24 wants it "in the same scope as the class declaration".
+  Against it, the grammar accepts `Outer::Inner::` as a class scope outside.
+- `A::vm()` in a derived class calls `A`'s version of a virtual method: the operator "uniquely
+  identifies a member" of "a particular class" (8.23), as `super` does. Against it, 8.20 says "there
+  is only one implementation of a virtual method per class hierarchy".
+
+Ruled by the LRM judges (Inferred).
+
+## 157. Specializations and forward declarations of classes (6.18, 8.25, 8.27)
+
+- `C#(8'd1)` and `C#(8'sd1)` are different specializations of `class C #(p = 0)`, with separate
+  static members: an untyped parameter takes "the type and range of the final value" (6.20.2), and
+  signed and unsigned vectors do not match (6.22.1). Against it, 6.20.2 also says "a logic vector of
+  the same size", with no sign.
+- An ordinary class may extend a class that only `typedef class B;` has declared, if `B` is defined
+  later; a cycle is an error. 8.25 lets a typedef name be a base class if it "shall resolve to a
+  class type after elaboration". Against it, 8.26.4 requires declaration first for interface
+  classes.
+- `typedef class I;` is an error when `I` is an interface class; write `typedef interface class I;`.
+  6.18 lists the two basic types and errs on a definition that "does not conform". Against it, the
+  standard often counts an interface class as a kind of class.
+
+Ruled by the LRM judges (Inferred).
+
+## 158. Casting to and implementing interface classes (8.16, 8.20, 8.26)
+
+- `$cast` from a superclass handle to an interface class succeeds when the actual object implements
+  it. 8.26.5 allows the cast "if the actual object implements the interface class type". Against it,
+  8.16 lists "only three cases".
+- A typedef of a complete interface class may follow `implements` and `extends`: 8.26.4 bans type
+  parameters and forward typedefs, so that the class "shall be declared before it is implemented or
+  extended". Against it, A.2.2.1 asks for a class identifier.
+- On a method that only implements an interface class prototype, `:extends` is an error and
+  `:initial` is legal. 8.20 ties both to a method of a "base class" or "subclass", and from an
+  interface class "nothing is inherited" (8.26.2). Against it, 8.26.6.1 calls such a method "a valid
+  override".
+- An override may return an interface class that extends the original return type, not a class that
+  only implements it. 8.20 allows "a derived class type", and 8.13 makes derived classes
+  "extensions". Against it, 8.26.5 lets the implementing class be assigned to the original type, the
+  point of covariance.
+- In a diamond where one side redeclares a method, the joining interface class must redeclare it
+  too: 8.26.6.3 merges only the copies from "any single interface class", and here two classes
+  supply the name (8.26.6.1). Against it, one declaration already overrides the other, so nothing is
+  ambiguous.
+
+Ruled by the LRM judges (Inferred).
+
+## 159. A `randc` value that the constraints cannot take (18.4.2, 18.5.9)
+
+- The call fails when the next `randc` value leaves the `rand` variables no solution: with
+  `constraint c { x > y; }`, `randc bit [1:0] y` and `rand bit [1:0] x`, one call in four fails.
+  18.4.2 solves `randc` first, "and this can sometimes cause randomize() to fail". Constraints
+  without `rand` variables do filter the permutation. Against it, 18.3 says "If a solution exists,
+  the constraint solver shall find it".
+- A `randc` value taken in a failed call counts as used; if it were kept, every later call would
+  fail. 18.4.2 hands values out "in order on successive calls". Against it, the variable then does
+  not "cycle through all the values".
+
+Ruled by the LRM judges (Inferred).
+
+## 160. Names in an inline constraint block (8.11, 18.7)
+
+- `randomize() with () { x == 3; }` is unrestricted, as `with { ... }` is. 18.7 restricts a block
+  with a "parenthesized identifier_list", and the grammar has no empty list. Against it, `(x, y)`,
+  `(x)`, `()` suggests that nothing is listed, which would make every name local.
+- `this.y` names the randomized object's `y`, in a restricted block too; `local::this.y` names the
+  caller's. 8.11 makes `this` "the object that was used to invoke the subroutine", and 18.7.1 binds
+  names qualified by `this` "to the class of the object handle". Against it, 18.7 starts "all other
+  names" than the listed ones in the scope of the call.
+
+Ruled by the LRM judges (Inferred).
+
+## 161. Array sizes, hooks, modes and failures in `randomize` (18.4, 18.5.8, 18.6, 18.8)
+
+- The size of a dynamic array switched off as a whole by `rand_mode(0)` is not random, so a
+  constraint on it must hold already. 18.8 treats an inactive variable "the same as if it had not
+  been declared rand". Switching elements off one by one leaves the size random. Against it, the
+  call without an index affects "all the elements", and the array has no mode of its own.
+- `pre_randomize` and `post_randomize` run once per object, however many handles or rings reach it:
+  18.5.8 collects "the set of objects". Against it, 18.6.2 speaks of "all of its random object
+  members", which could count handles.
+- A `rand_mode` or `constraint_mode` changed in `pre_randomize()` applies to the call in progress:
+  the hook exists to "set preconditions before the object is randomized". Against it, Tables 18-3
+  and 18-4 say "on subsequent calls".
+- After a failed call a variable keeps the value `pre_randomize()` gave it: 18.6.3 has "random
+  variables retain their previous values" against the solver, and nothing undoes the hook. Against
+  it, to the caller the "previous values" are those before the call.
+- An object removed when `randomize` shrinks a queue gets `pre_randomize()` only, unless another
+  active handle reaches it; new null elements get neither. 18.6.2 calls each hook on the members at
+  its own time, the second "After the new random values are computed and assigned", and only
+  retained objects are randomized (18.4). Against it, the hooks look like a pair.
+
+Ruled by the LRM judges (Inferred).
+
+## 162. `std::randomize` (18.11, 18.12, A.8.2)
+
+- The parentheses may be omitted: `std::randomize with { a > 0; }`. A.8.2 and G.5 make them
+  optional. Against it, Syntax 18-11 in 18.12, the clause that defines the feature, does not make
+  them optional.
+- A false soft constraint in a call without arguments is legal and the call returns 1: 18.5.13.1
+  says a call that "only involves soft constraints" can never fail. Against it, 18.12 says a
+  constraint that "evaluates to false (0)" makes the call return 0.
+- A class handle as argument randomizes the object's variables under its constraints, with the
+  thread's generator: 18.12 "behaves exactly the same as a class randomize method", and 18.14.2
+  gives `std::randomize` to the thread. The handle is unchanged and the object's own RNG does not
+  move. Against it, 18.12 presents the function for data "that do not belong to a class".
+- A method may pass a property of its class to `std::randomize`; the class's constraints, modes and
+  hooks play no part. 18.12 takes "the variables that are visible in the scope". Against it, it
+  offers the function "instead of class member variables".
+- `local::` is legal in a scope randomize and names the scope of the call, where plain names already
+  resolve. Footnote 43 says what "shall be illegal" there and omits it. Against it, `local::` exists
+  to bypass an object's class, and there is none.
+
+Ruled by the LRM judges (Inferred).
+
+## 163. Random stability, random values and `$urandom_range` (18.3, 18.13, 18.14)
+
+- Named and empty arguments to `$urandom_range` are legal, `.minval(3), .maxval(3)` or `(0, )`:
+  18.13.2 gives a prototype, and 13.5.4 lets arguments "be bound by name". `$urandom_range(, 3)` is
+  an error, since `maxval` has no default. This holds for any system function with a prototype.
+  Against it, no clause applies prototype names to system functions.
+- A shallow copy does not advance the thread's generator: the draw of 18.14.1 seeds a new RNG, and
+  under 8.12 the RNG state is instead "copied to the new object". Against it, 18.14.1 speaks of an
+  object "created using new", and `new p` uses `new`.
+- A contained `rand` object is randomized with the outer object's generator: an object's RNG is
+  "used exclusively by its randomize() method" (18.15), and the inner method is not called. Against
+  it, 18.14.1 gives each object an RNG "for all randomization methods in the class".
+- A child thread's sequence may not be a shifted copy of its parent's or sibling's: 18.14.1 gives
+  each thread "an independent RNG", seeded "with a unique value". Against it, the algorithm is open,
+  and a shifted copy is unaffected by other threads.
+- A randomized 4-state variable never holds x or z, with `std::randomize` too: 18.3 says
+  "Constraints support only 2-state values". Against it, 18.3 allows "any value in their declared
+  range".
+
+Ruled by the LRM judges (Inferred).
+
+## 164. Weights of `randcase` and `randsequence` (18.16, 18.17.1)
+
+- A `randcase` sum that wraps to zero takes the first branch with a nonzero weight: 8'd128 and
+  8'd128 always run the first. 18.16 has "smaller random numbers correspond to the first (top)
+  weight statements", and takes no branch only if "all randcase_items specify zero weights". Against
+  it, a weight "divided by the sum" is undefined here.
+- A weight or repeat count with an x or z bit counts as zero, and so does a negative repeat count.
+  12.7.2 treats one that is "negative, unknown or high-impedance" as zero; a weight is unsigned.
+  Against it, weights must be "non-negative integral values", so an error could be argued.
+- A real weight is a compile-time error, `2.0` included: weights are "integral" (6.11.1), and a
+  weight is not an assignment that would convert it. `repeat (1.5)` of a production is an error too.
+  Against it, 6.12 lists where reals are prohibited without weights.
+- `randsequence` weights are exactly proportional, do not wrap, and are evaluated once per
+  selection: 8'd200 and 8'd100 give 2/3 and 1/3. 18.17.1 makes the probability "proportional to its
+  specified weight", with no precision rule. Against it, 18.16 is the closest relative and sets one.
+- A list without `|` is generated whatever its weight, `Q : A := 0;`, since 18.17.1 says "A weight
+  is only meaningful when assigned to alternative productions". If all alternatives weigh zero,
+  nothing is generated, as in 18.16. Against it, 18.17.1 does not cover that case.
+
+Ruled by the LRM judges (Inferred; the lone list is Text).
+
+## 165. Jumps, `case`, `rand join` and values in `randsequence` (18.17)
+
+- `break` in a code block ends the `randsequence` only, and a `continue` aimed at a loop outside it
+  is illegal. 18.17.6 has `break` force "a jump out of the randsequence block". Against it, 12.8
+  asks only that `continue` be "in a loop".
+- `case` items after the match are still evaluated: 18.17.3 says they are "all of which are
+  evaluated and compared in the order in which they are given", and follows 12.5 only "except as
+  noted". Against it, the sentence may loosely restate 12.5's rule on order.
+- `rand join` interleaves the whole elements of each chosen production list, each one step: with
+  `S2 : repeat (2) C;` the repeat stays together. 18.17.5 interleaves "to depth of 1". A code block,
+  `if`, `case`, `repeat` or nested `rand join` counts as one. Against it, length is counted in
+  "productions not yet interleaved", and a code block is not a production.
+- `rand join (1)` is legal and means 1.0, and `rand join (2)` is out of range. In an operation with
+  a real, an integral value is "converted to real" (11.3.1). Against it, "shall be a real number"
+  may mean the type.
+- A production's return value may be read anywhere later in the rule, in arguments and in `if`,
+  `case` and `repeat` expressions: 18.17.7 declares the variable "Within a rule". Before the
+  production is generated the value is undefined. Against it, 18.17.7 names only code blocks as
+  where it "can be read".
+- A typed production that ends without `return` has its type's default value, 0 for `int` and x for
+  `logic`, as an unassigned variable does (Table 6-7); 8.21 notes of a function that sets nothing,
+  "Will return 'x". Against it, 18.17.7 calls the value "undefined" for a production not generated,
+  and this one was.
+- Two productions with one name are illegal: "All production identifiers are local to the scope"
+  (18.17), and an identifier declares "only one item within a scope" (23.9). No passage speaks
+  against it.
+
+Ruled by the LRM judges (Inferred; two productions with one name is Text).
+
+## 166. Immediate assertions: a dangling `else`, and failures in constant functions (16.3, 13.4.3)
+
+- In `if (a) assert (b) s1; else s2;` the `else` belongs to the `assert`, the nearest construct that
+can still take one, as 12.4 has it for "the closest previous if". In `if (a) cover (b) s; else t;`
+it is the `if`'s, since `cover` takes none. Against it, 12.4 speaks only of `if`.
+- A severity task reached in a constant function call, a failing assertion's default `$error`
+included, reports at elaboration, and `$error` or `$fatal` stops the simulation from starting.
+13.4.3 ignores system tasks "except for the elaboration severity system tasks". Against it,
+20.10.1 says elaboration tasks "shall be called outside procedural code".
+
+Ruled by the LRM judges (Inferred).
+
+## 167. What a deferred assertion's action may be, and when its operands are read (16.4)
+
+- A nonvoid function is a legal action, with a warning when called bare, and so is `void'(f())`: the
+16.4.2 example calls one. Against it, 16.4 lists void functions and examples are informative.
+- A subroutine with an `output` or `inout` formal is illegal as the action: 16.4 offers arguments
+"by value as an input" or "by reference as a ref or const ref". Against it, the sentence says
+"may".
+- A whole queue, dynamic or associative array, a class handle, an element of a dynamic container, a
+non-static class property and a plain `ref` formal may not be passed by reference. 16.4 forbids
+"automatic or dynamic variables", and Annex P counts queues and class handles as dynamic. Against
+it, Annex P is informative.
+- In `show(arr[i])` the `i`, and the `obj` of `obj.method()`, are fixed when the assertion executes,
+and `arr[i]` is read later: 16.4.2 has "the subroutine arguments of the action block" evaluated on
+each failure. Against it, a reference is read with "the current values of the underlying variables
+in the Reactive region", which could include `i`.
+- A `final` action may write its call's automatic variables, not static locals or outside variables.
+4.4.2.9 forbids writing "any net or variable"; variables of the call alone are no part of the
+settled state. Against it, a static formal is written by the copy-in and persists too.
+- `cover #0 (a) begin ... end` is illegal: a deferred cover is a deferred assertion, and only a
+single call can be queued. Against it, the "shall" sentence of 16.4 names the `action_block`,
+which `cover` does not have.
+
+Ruled by the LRM judges (Inferred).
+
+## 168. The time step of a `$past` gate (16.9.3, 16.5.2)
+
+`expression2` of `$past`, as in `$past(v, , en)`, is read with its current value when the clock
+event occurs, as the `iff` of a gated clock is; it is not sampled. So `en` falling in a time step
+before the edge drops that tick. The same holds in procedural code and with an explicit or inferred
+clock, and `$past(v, , $sampled(en))` asks for the sampled gate. 16.9.3 counts the time steps "in
+which the event ev iff expression2 occurred", and 9.4.2.3 says of `iff` that the event "only
+triggers if the expression after the iff is true". Against it, the normative F.6.2 puts `e2` in the
+sequence beside the clock, as a sampled Boolean.
+
+Ruled by the LRM judges (Inferred).
+
+## 169. When `expect`, `restrict` and `$finish` leave an action unrun (16.14, 16.17)
+
+- A disabled `expect` unblocks in the time step of the disable and runs neither action. The process
+continues once the property "completes its evaluation", and a disabled one is over. Against it,
+16.17 blocks "until the given property succeeds or fails".
+- `restrict property` is illegal in an action block: it has "the same semantics" as
+`assume property` (16.14.4), which is banned there. Against it, the prohibitions do not name it.
+- After an `expect` in module code the next statement runs in the Active region, in a program in the
+Reactive region. 14.10 has a module process woken from the Observed region execute "in the first
+Active region after the Observed region". Against it, the pass and fail code is Reactive, and no
+sentence moves the thread back.
+- An attempt still undecided at `$finish` runs no action and no default `$error`, whether it waits
+on `s_eventually`, `always` or a clock that stopped; a deferred report not yet matured is dropped.
+40.5.2 counts attempts "that have not yet reached any conclusion" as in progress. Against it,
+16.12.3 says of a finished trace that "the assertion a1 will fail". Deviation: Clotho runs the
+fail action of an undecided attempt (#665).
+
+Ruled by the LRM judges (Inferred).
+
+## 170. Concurrent assertions in procedures and terminated processes (16.14.6, 9.2.2.2.1)
+
+- A plain static operand of a concurrent assertion in `always_comb` is in the sensitivity list; its
+clocking event and action block are not. 9.2.2.2.1 takes what is read in the block, with no
+exception for these operands, and 16.14.6.2 advises not to "use consts in this example". Against
+it, the procedure reads only constant and automatic values when it queues the assertion.
+Deviation: `always_comb` is also sensitive to reads in the action block (#452).
+- A concurrent assertion is illegal in a task, function, class method or `final` procedure; a `fork`
+block in `initial` or `always` may hold one. 16.14 lists where one may stand. Against it, the
+grammar allows it and the list says "may".
+- Pending instances and deferred reports of a process ended by `disable fork` or `kill` still
+mature: neither is a flush point, and 9.6.3 separates them from `disable`. Against it, `disable`
+of the child's block flushes, so two ways of ending one process differ.
+- Disabling a forked child's outermost block, or a block or task around it, flushes the child's
+queue: 16.4.2 and 16.14.6.2 list "The outermost scope of the process is disabled". Against it,
+16.4.4 says
+disabling a task or an inner scope does not flush "any pending reports". Deviation: a `disable`
+leaves pending procedural concurrent assertions queued (#414).
+- A `const'(s)` cast in `disable iff` keeps the value saved when the instance was queued: 16.14.6.1
+saves const expressions and automatic variables. Against it, 16.12 takes the values "in the
+current simulation cycle".
+- An instance queued from a reactive region matures in the same time step, and starts in it if the
+clock ticked: a pending instance is Observed-region work (4.5). Against it, no clause calls a
+queue entry an event.
+
+Ruled by the LRM judges (Inferred).
+
+## 171. Which clock a procedural or generated assertion takes (16.13, 16.14.7, 16.16)
+
+- `$inferred_clock` in a property instantiated under `@(negedge clk) p` is the negedge, whatever the
+default clocking: it follows "clock flow rules to the point where $inferred_clock is called".
+Against it, a top-level property takes its event "at the location of the assertion statement".
+- `triggered` in a disable condition may refer to a sequence on another clock if the sequence is
+explicitly clocked: no clock flows into a disable condition (16.13.3). Against it, 16.9.11 says
+the clocks "shall always be the same".
+- A multiclocked property may take its leading clock from the default clocking and not from the
+procedure: the `a3` example of 16.16 is illegal as its comment says, and writing the clock makes
+it legal. Against it, rule c of 16.16 treats the inferred clock "as though it had been written".
+
+Ruled by the LRM judges (Inferred).
+
+## 172. A default clocking in a generate block (14.11, 14.12, 16.16)
+
+A default clocking in an instantiated generate block is the default of the whole module, interface,
+program or checker, for `##n` and for assertion clocks alike. Two in one module are an error,
+whether in two blocks, two loop iterations, or a block and the module; `if (N) ... else ...` may
+choose one. 14.12 says the scope "includes the module, interface, program, or checker that contains
+the declaration", and 14.11 asks about the "current module". 27.3 does not make the block a module
+here: a default does not reach instantiated modules, so the module's own would not reach into it.
+Against it, 14.12 first limits the default to "the scope containing the default clocking
+specification statement", and 16.15 gives `default disable iff` a scope per generate block.
+
+Ruled by the LRM judges (Inferred).
+
+## 173. Which instances an assertion control call reaches (20.11)
+
+- `$assertoff(1)` without a list affects the assertions in the top-level modules only: calls with no
+list "affect the whole design", and levels count from its tops. Against it, levels are defined
+below a specified module instance.
+- Only instances count as levels: generate and named blocks of a listed module belong to its level,
+and levels do not apply to an assertion listed by name. 21.7.1.2 counts so for `$dumpvars`.
+Against it, 23.6 calls each generate block and task a "hierarchical level".
+- A variable in the scope list is an error: the arguments name "any scopes or individual
+assertions". Against it, the syntax admits any hierarchical identifier.
+- A real argument is illegal, `$assertcontrol(4.0)`: each "shall be an integer expression". Against
+it, the term is undefined and reals convert elsewhere.
+- A call with a value outside the tables, an x bit or a negative level does nothing, with a warning;
+a mask of 0 selects nothing. The tables give the "valid values". Against it, unknown mask bits
+could simply be ignored.
+
+Ruled by the LRM judges (Inferred).
+
+## 174. What switching assertions off or their actions off reaches (20.11)
+
+- Off or Kill in the Active region prevents that tick's attempt: "Concurrent assertions are
+evaluated in the Observed region" (16.5), and after Off "No new attempts will be started".
+- A procedural instance already queued survives Off and not Kill, and after Off a matured instance
+starts at its next clock: pending instances "may still mature". Against it, Off also says no new
+attempts start.
+- Neither Off nor Kill in the Reactive region stops an action already decided, since a matured
+report "may no longer be flushed" (16.4.1). Against it, Kill aborts what is executing.
+- PassOff and FailOff leave pending instances and deferred reports alone: what is "already
+executing" is not affected. Against it, a pending instance has evaluated nothing.
+- With its action switched off a deferred assertion does not evaluate the action's arguments, and
+switching it on later in the step does not bring the report back: they are evaluated when "a
+pending assertion report is queued". Against it, 16.4.2 also evaluates them "even though the
+action block itself is not executed".
+- After PassOff and then NonvacuousOn an immediate assertion's pass action runs, and VacuousOff
+never affects it: a plain expression is never vacuous. Against it, 16.14.8 defines vacuity only
+for properties.
+- An `expect` counts as executing from the moment it is reached, before its first tick. Against it,
+its first evaluation is "on the next clocking event".
+
+Ruled by the LRM judges (Inferred; Off or Kill in the Active region is Text).
+
+## 175. An event trigger in a function called from a continuous assignment (13.4.4)
+
+A function that executes `-> e` may be called from a continuous assignment or a static initializer;
+one that executes `->> e` may not. 13.4.4 restricts events that "cannot become active until after
+that function returns", and `->` acts at once (15.5.1). Against it, 13.4.4 lists event triggers
+beside three deferred constructs.
+
+Ruled by the LRM judges (Inferred).
+
+## 176. The pass action of a vacuous success (16.12.7, 16.14, 16.17, 20.11)
+
+- An attempt of `assert`, `assume` or `cover property` that succeeds vacuously runs the pass
+statement once, unless an assertion control has turned vacuous pass actions off. 20.11: "By
+default, the pass action is executed on vacuous success." Against it, 16.14.8 says such a success
+"is not considered a pass or a failure". Deviation: Clotho does not run it (#526).
+- `expect` runs its pass statement and then goes on: the implication "succeeds and returns true"
+(16.12.7), and the process unblocks "When the property succeeds or fails". With vacuous pass
+actions off the statement is skipped and the process still goes on. Against it, the same sentence
+of 16.14.8.
+- The operator that made the attempt vacuous does not matter: a true attempt runs the pass
+statement, a false one the fail statement, a disabled one neither. 16.14.1 runs the pass
+statements when the property "is evaluated to be true". Against it, 16.14.8 keeps vacuous
+successes apart in what it counts.
+
+Ruled by the LRM judges (Text).
+
+## 177. Sampled values without a history, in action blocks and in aborts (16.5.1, 16.9)
+
+- Before the first tick, `$past` of an automatic variable or const cast is its current value:
+`$past(b[i])` in a loop is bit `i` of the initial `b`. 16.9.3 says that loop returns "the past
+value of the i-th bit of b". Against it, 16.5.1 gives "any other variable" its type's default,
+which would make `i` 0.
+- A clocking block input that has not sampled has its type's default, x for `logic`, whatever the
+signal's initial value, in `$past(cb.a)`: a clockvar is an object of its own and its declaration
+assigns none. Against it, 16.18 calls assertions on `a` and `cb.a` equivalent.
+- In a delayed action block `$sampled` and the past value functions give the values of the tick
+where the attempt ended, since there they "are evaluated in the same context as in the assertion";
+a plain signal is read when the block runs. Against it, 16.9.3 counts `$past` back from the step
+"in which $past is evaluated".
+- Future functions are legal in an abort condition and illegal in a clocking event or `disable iff`:
+16.9.4 allows them "only in property_expr or in sequence_expr". Against it, by the grammar an
+inner clocking event is inside `property_expr`. Deviation: `accept_on` and `reject_on` read the
+current value of their condition, not the sampled one (#538).
+- `const'(x)` in a module-level assertion is read once, when the attempt starts, and keeps that
+value for the attempt: 6.24.1 treats it "as though it had been used to define a const variable".
+Against it, 16.5.1 says only "the current value of its argument".
+
+Ruled by the LRM judges (Inferred).
+
+## 178. Sequence operators (16.7, 16.9)
+
+- An x operand neither matches nor ends `b[->n]` or `b[=n]`: 16.9.2 asks for "no match of the
+operand strictly in between". Against it, the equivalence there is written with `!b`, and `!x` is
+x.
+- `empty ##1 empty` is empty, so `(1[*0] ##1 1[*0]) ##1 b` matches `b`: `##1` is associative
+(F.3.4). Against it, 16.9.2.1 states its rule for a `seq` that "may be empty or nonempty" in a way
+that needs an end point.
+- `a within seq` gives a match for each place `a` fits in each match of `seq`: 16.9.10 defines it
+through `intersect`, where "Each such pair results in a match". Against it, the same clause asks
+only for "some subinterval". Deviation: `cover sequence` reports only the first match of an
+attempt (#528).
+- `a ##1 e throughout b` is an error without parentheses: `##` binds tighter (Table 16-1), so the
+left operand of `throughout` would be a sequence. Against it, the grammar has one derivation, the
+legal one.
+- A delay, repetition count, tick range or `$past` tick count with an x or z bit is an error: 16.7
+wants "an integer value" that "can only be 0 or greater". Against it, `#x` is zero (9.4.1).
+
+Ruled by the LRM judges (Inferred).
+
+## 179. Sequence and property declarations and their operands (16.6, 16.8, 16.10)
+
+- An array, structure or string may be a whole assertion expression, true if its packed bits are:
+16.6 asks only that the type be "cast compatible with an integral type". Class handles, chandles
+and unpacked unions have no such cast. Against it, 12.4 defines truth for numbers only.
+- A module-level assertion may read elements of dynamic arrays, queues and associative arrays: 16.6
+says how sampled elements stay alive and uses `q[0]` in a property. Against it, 6.21 limits such
+references "to procedural blocks".
+- A formal written `[3:0] x` has type `logic [3:0]`, to which the actual is cast, as a declaration
+with only a range has (6.7.1, 6.8). Against it, 16.8 says "There is no default type for a formal
+argument". Deviation: an actual is not cast before it replaces the formal (#645).
+- Too many actuals, an unknown name and a formal bound twice are errors: actuals are "bound to
+formal arguments by name or by position", and an extra one has nothing to bind to. Against it,
+16.8 lists its errors without these.
+
+Ruled by the LRM judges (Inferred).
+
+## 180. Recursive properties (16.12.17, F.7)
+
+- A strong operator may not be applied to a property that depends on a recursive one: after
+flattening it instantiates one (16.12). Against it, the sentence of 16.12.17 on dependent
+properties names only `not`.
+- A cycle of mutual recursion needs an advance in time somewhere, not at every instance: F.7 gives
+the "precise versions" of the restrictions, and 16.12.17 declares such a `p3`/`p4` pair legal.
+Against it, the prose wants all recursive instances "after positive advances in time".
+- A recursive property may be the right operand of `implies`, not its left, nor an operand of `iff`,
+`#-#` or `#=#`, which hide a `not` or a strong `nexttime` (F.3.4.3). Against it, the restriction
+lists its operators without these, and `reject_on` shows that a hidden `not` is not always fatal.
+
+Ruled by the LRM judges (Inferred).
+
+## 181. Property operators, ranges and aborts (16.12)
+
+- `not a |-> b` and `a implies b |-> c` are errors without parentheses: `not` and `implies` bind
+tighter than `|->` (Table 16-3), and an antecedent is a sequence. Against it, the grammar's only
+derivation is the legal one.
+- An `else` in a property belongs to the nearest `if` that lacks one, as in 12.4 and in generate
+constructs, where it "always belongs to the nearest if construct". Against it, neither rule is
+stated for properties.
+- A real `case` expression in a property compares by value, so `-0.0` matches `0.0` and NaN nothing:
+16.12.16 takes the comparison from 12.5. Against it, F.3.4.3.5 defines it through `===`, which
+Table 11-1 forbids for a real.
+- `eventually [3:1]` and `eventually [-1:1]` are errors, like every other reversed or negative tick
+range, since F.3.4.3.9 defines `s_always` through `eventually`. Against it, the restriction stands
+in the clause on `always`.
+- `s |=> accept_on (r) @(posedge c2) p` sees an `r` that pulses before the first `c2` tick: the
+consequent starts one step after the match and `accept_on` has no clock of its own (F.5.1.2).
+Against it, 16.12.7 starts the consequent at "the clock tick after the end point". Deviation: an
+asynchronous abort takes effect only at the next clock tick (#654).
+
+Ruled by the LRM judges (Inferred).
+
+## 182. What a clocking input samples (14.3, 14.13)
+
+- Before the first clocking event, and for a skew that reaches before time 0, an input reads the
+declared initial value of the static signal, else the type's default. 14.13 makes it "the signal's
+sampled value". Against it, a clockvar could be storage nothing has written.
+- With an edge skew, a change in the time step of that edge is included: 14.13 samples at "the
+Postponed region of the time step skew time units prior to the clocking event". Against it, an
+edge skew could mean just before the edge, as `#1step` does.
+- `negedge #1` is one unit after the edge for an output and one before it for an input: "Input skews
+are implicitly negative". Against it, it reads as after the edge both times.
+- A skew that names the clock's own edge is that edge at distance zero, like `#0`. Against it, 14.3
+puts inputs "before the clock", but the default output skew is already 0.
+
+Ruled by the LRM judges (Inferred; the change in the time step of a numeric skew is Text).
+
+## 183. Clocking block declarations (14.3, 14.4)
+
+- Two defaults for one direction are an error: 14.3 says "A single skew can be specified for the
+  entire block". Against
+it, the grammar allows two.
+- A name declared twice in one direction is an error, even identically: each declaration "defines a
+clockvar"; `input a; output a;` is what `inout` says. Against it, the name rules do not list a
+clocking block as a scope.
+- A skew that evaluates to 0, a parameter or a literal that rounds to 0, is an explicit `#0`: 14.4
+lets a skew "be specified as a parameter". Against it, explicit could mean the literal token.
+Deviation: a `#0ns` skew is misreported (#657).
+
+Ruled by the LRM judges (Inferred).
+
+## 184. When a synchronous drive happens and what it writes (14.11, 14.16)
+
+- `#1 cb.v <= ##2 e` after cycle 1 lands in cycle 4: a drive between events acts "as if they had
+executed at the time of the next clocking event". Against it, the example of 14.16.2 says cycle 3,
+and examples are informative.
+- Drives to different bits of one variable all take effect: 14.16.2 speaks of "the last value", and
+each drive updates the bits it names. Against it, read literally one drive is kept.
+- The index and handle of the target are evaluated when the drive executes, as in a nonblocking
+assignment (10.4.2), and so is a variable count in `##n`, read once. Against it, 14.16 calls only
+the right-hand side "evaluated immediately".
+- A structure member may be driven, `cb.s.valid <= 1;`: `clockvar_expression` takes a select, which
+includes members (A.8.4). Against it, 14.16 lists only "a bit-select, slice, or the entire
+clocking block output".
+- A constant count that is fractional, negative, x or z is an error, and such a value at run time
+counts as 0; a real 2.0 is legal. 14.11 asks for "a non-negative integer value", and `repeat`
+treats such counts as zero (12.7.2). Against it, `#2.5` is rounded and a negative delay wraps.
+- A module's default clocking also applies in a program nested in it that has none, not in an
+instantiated program. 14.12 omits programs from both of its lists. Against it, it says the default
+is valid "only within" the scope.
+
+Ruled by the LRM judges (Inferred).
+
+## 185. When covergroup events occur and which object they see (19.3, 19.4)
+
+- `return`, `break` and `continue` trigger `@@(end f)` for each named block or subroutine they
+leave, innermost first: only "disabled" blocks are excluded. Against it, 9.6.2 likens `disable` to
+these jumps.
+- `@@(end go)` in an embedded covergroup sees only calls on its own object, the one `obj` names at
+the call. 19.4 samples "on every change of data member m_z". Against it, one method declaration
+serves all objects.
+- `end` of a named fork block comes when the parent may continue, at once for `join_none`, and an
+empty named block triggers `begin` and `end`: "the finish time is controlled by the type of join
+construct used" (9.3.3). Against it, statements of the block run after that.
+- A derived covergroup may be assigned in the constructor of the class that declares it: the classes
+of the 19.4 examples have no base class, so "parent class" is not the base. Against it, the 19.4.1
+example assigns only in the base.
+- A virtual interface may stand in the clocking event: an `input` argument keeps the handle given to
+`new`, a `ref` argument or property follows it, and null is fatal. 19.3 lets the event "refer to
+arguments". Against it, 25.9 keeps components to procedural statements.
+
+Ruled by the LRM judges (Inferred).
+
+## 186. Which value bins a coverpoint has (19.5)
+
+- An enum coverpoint has one automatic bin per constant, and `auto_bin_max` does not limit it: "For
+an enum coverage point, N is the cardinality of the enumeration". Against it, 19.11.1 gives a
+formula with `auto_bin_max` for all automatic bins, which would make 100% unreachable.
+- A bin value with x matches a sample with x in the same position, with a warning, on a 4-state
+coverpoint; a 2-state one drops it, and a range with an x bound is always dropped. 19.5.4: "the
+comparison is done using ===". Against it, 19.5.7 exempts only wildcard bins from dropping.
+- `bins a[] = {3.5, 3.5};` is one bin, as a repeated integral value is. Against it, 19.5.1 asks for
+  "a separate bin for each individually-specified value". Deviation: `bins b[]` makes a bin for each
+repeat (#662).
+- Two bins of one name in a coverpoint are an error: a coverpoint "creates a hierarchical scope",
+and an identifier declares "only one item within a scope". Against it, 23.9 does not list
+coverpoints.
+- An unpacked array inside a bin's braces stands for its elements, as in an `inside` set, to which
+19.5.1 refers (11.4.13). Against it, 19.5.1.2 already has a form for arrays.
+
+Ruled by the LRM judges (Inferred).
+
+## 187. The size of a fixed bin array (19.5.1)
+
+The bracketed size of `bins b[n]` must be known and greater than zero, judged as written. A constant
+zero, negative or x size is a compile error; one that depends on a covergroup argument or instance
+constant is a run-time error at `new`, which creates no instance. It never means no bins. 19.5.1
+asks for "a single positive integral expression", and `int a[0];` is an error for the like wording
+of 7.4.2. Against it, the sentence has no "shall", and 19.5.7 only warns about bad bin values.
+
+Ruled by the LRM judges (Inferred).
+
+## 188. Where coverage options may be set and what they accept (19.7, 19.10)
+
+- `cross_retain_auto_bins` belongs to a covergroup or cross definition, not a coverpoint: Table 19-2
+gives a coverpoint no such member. Against it, 19.7 says "covergroup or coverpoint definition" of
+a group of options.
+- With automatic cross bins removed, a cross's total is its user-defined bins: the removed bins "are
+removed" (Table 19-1). `ignore_bins` or `illegal_bins` alone remove none, as 19.5.3 excepts
+"ignored or illegal bins" for coverpoints. Against it, 19.11.2 counts them among user-defined
+cross bins.
+- A new `distribute_first` affects only instances created afterwards: 19.5.1.1 evaluates the bins
+"at the time the covergroup instance is constructed". Against it, an option may be assigned "at
+any time".
+- `type_option.comment` takes any constant string expression in the definition and any string
+procedurally, as its syntax says. Against it, Table 19-3 says `string_literal`.
+- A constant weight of 2.5 is a compile error, a variable one a run-time error that changes nothing,
+and 2.0 is legal; `goal` and `at_least` round. "The specified weight shall be a non-negative
+integral value." Against it, the member is an `int`, to which a real converts.
+- A `real_interval` of zero or less is an error: it is a width. Against it, no sentence states a
+limit.
+
+Ruled by the LRM judges (Inferred).
+
+## 189. What merged and unmerged instances report (19.8, 19.11)
+
+- Clearing `merge_instances` gives the average over each instance's whole history.
+  `get_inst_coverage` "Only applies when the merge_instances type option is set" (Table 19-1), and
+  19.11.3 averages the instances. Against it, that option "Enables the tracking", so the data might
+  not exist.
+- When merging, `get_inst_coverage`'s two arguments receive the type's numbers, as its returned
+value is the type's (Table 19-1). Against it, 19.8 takes a covergroup's numbers from "the same
+instance".
+- Merged bin counts are the union of the bins by name; unmerged counts are a sum over instances.
+19.11.3 counts "2 out of 3 type bins". Against it, 19.8 says "aggregated numbers of bins" without
+a condition.
+- Without merging each instance uses its own `at_least`; the maximum applies when merged. 19.11.3
+averages "the coverage of a covergroup instance". Against it, 19.11.1 says "cumulative coverage".
+- Instances no longer referenced still count and keep sampling: 19.8 counts "all instances". Against
+it, nothing says an instance outlives its last handle.
+
+Ruled by the LRM judges (Inferred).
+
+## 190. Weights, empty items and what is left out of a score (19.11)
+
+- `get_coverage()` looks at `type_option.weight` and `get_inst_coverage()` at `option.weight` to
+choose 0.0 or 100.0 for an empty item: a type method has no instance. Against it, 19.11 says "the
+covergroup's weight" for both. Deviation: a coverpoint's `get_inst_coverage()` ignores the
+instance's weight (#294).
+- If all unmerged instance weights are 0 the result is 0.0, or 100.0 if the type weight is 0: "Any
+zero denominator in the coverage calculation". Against it, 19.11.1 says this of coverpoints only
+for no bins.
+- An instance with nothing to cover is left out of the average, and `$get_coverage` is 100.0 when
+every type is excluded: such a covergroup "does not contribute". Against it, the average's formula
+has no exclusion.
+- A cross bin with no products, or only ignored ones, is not counted: the total counts bins "that
+contribute towards coverage". Against it, 19.11.2 names only `ignore_bins` and `illegal_bins` as
+excluded.
+
+Ruled by the LRM judges (Inferred).
+
+## 191. `ref` and `inout` formals of `sample` (19.3, 19.8.1)
+
+A `ref` formal of `sample()` is legal and read-only, and an `inout` one is an error: formals "shall
+not designate an output direction", and `inout` copies out, while `ref` is "different from input,
+output, or inout" (13.5.2). Against it, 19.3 names "output or inout" where 19.8.1 names only output.
+
+Ruled by the LRM judges (Inferred).
+
+## 192. What converts to a string without a cast (6.16, Table 6-9, 11.4.11, 11.4.13, 11.10)
+
+A string literal does, and so does a concatenation, replication or `?:` built only from string
+literals. An operator that computes with a literal treats it as a number (11.10), so its result
+needs a cast, and so does a form with a number in any part: `s = -"a"`, `s == ("a" ^ "b")`,
+`s = c ? "a" : 8'h41`, `s = {8'h41, "c"}`, `s inside {["a" : 8'h7a]}` and `{s, "0" + n}`
+are illegal. So is a tolerance range in a string comparison, `[A +/- B]` or `[A +%- B]`, whose
+bounds are computed (11.4.13).
+
+Inferred, except the `?:` and concatenation assignments, which the text settles. Code:
+`patches/slang-literal-operator-result.patch`. Tests: `tests/string_test.cpp` ("a number does
+not convert to a string without a cast").

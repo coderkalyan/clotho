@@ -1,0 +1,6 @@
+g1 name=renamed
+g1 group 2 90 [group] 3 4
+g1 point a 5 80 [point] 6
+g1 point b at_least=5
+g2 group 1 50 [] 1 0
+g2 point a 1 100 [] 1

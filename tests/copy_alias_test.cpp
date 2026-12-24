@@ -230,5 +230,5 @@ TEST_CASE("copy alias: the VCD dump declares each alias on its target's identifi
     CHECK(vcd.find("$var reg 1 ! a $end\n$var wire 1 ! b $end\n$var wire 1 ! c $end\n") != std::string::npos);
     const auto defs = vcd.find("$enddefinitions");
     REQUIRE(defs != std::string::npos);
-    CHECK(vcd.substr(vcd.find('\n', defs) + 1) == "#0\n0!\n#1\n1!\n");
+    CHECK(vcd.substr(vcd.find('\n', defs) + 1) == "#0\n$dumpvars\n0!\n$end\n#1\n1!\n");
 }

@@ -1,6 +1,7 @@
 // Runtime ABI: helpers and LLVM mirrors of the runtime's C structs.
 
 #include "ir/llvm/BodyEmitter.h"
+#include "ir/llvm/RuntimeBitcode.h"
 
 namespace clotho::ir::backend {
 
@@ -80,7 +81,7 @@ llvm::StructType* Emitter::scan_arg_struct_ty() {
 
 llvm::StructType* Emitter::elem_ops_ty() {
     if (decls_.elem_ops_ty == nullptr) {
-        decls_.elem_ops_ty = rt_mirror<rt_elem_ops>("clotho.elemops");
+        decls_.elem_ops_ty = rt_mirror<rt_elem_ops>(kElemOpsTypeName);
     }
     return decls_.elem_ops_ty;
 }

@@ -1,0 +1,4 @@
+no abort, a holds, passes: accept_on=1 sync_accept_on=1 reject_on=1 sync_reject_on=1
+at the second tick, a fails, passes: accept_on=1 sync_accept_on=1 reject_on=0 sync_reject_on=0
+between ticks, a holds, passes: accept_on=1 sync_accept_on=1 reject_on=0 sync_reject_on=1
+between ticks, a fails, passes: accept_on=1 sync_accept_on=0 reject_on=0 sync_reject_on=0

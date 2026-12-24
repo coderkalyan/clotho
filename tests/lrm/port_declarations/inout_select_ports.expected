@@ -1,0 +1,6 @@
+in  selects 1001
+in  concat 1 10
+in  ANSI selects 1001
+out selects 01 10
+out concat 011
+out ANSI selects 01 10

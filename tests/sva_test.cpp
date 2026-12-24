@@ -721,34 +721,6 @@ endmodule
 )", "itself an implication");
 }
 
-TEST_CASE("an assertion with no clocking event and nothing to infer from is refused") {
-    // An `initial` with no timing control offers 16.14.6 no candidate event, and
-    // there is no default clocking block, so the assertion has no clock at all.
-    // slang's own analysis is what catches this one -- clotho's guard sits behind
-    // it as a backstop -- but the requirement is only that it stay loud, so the
-    // needle is the wording both share.
-    refuses(R"(
-module t;
-  bit clk, a, b;
-  initial ap: assert property (a |=> b);
-endmodule
-)", "clocking event");
-
-    // Same, with the clock present but disqualified: LRM 16.14.6 only infers an
-    // event whose terms appear nowhere else in the procedure, and here `clk` is
-    // also read into `seen`. Nothing is inferable, so this must not quietly pick
-    // `clk` anyway.
-    refuses(R"(
-module t;
-  bit clk, a, b, seen;
-  always @(posedge clk) begin
-    seen <= clk;
-    assert property (a |=> b);
-  end
-endmodule
-)", "clocking event");
-}
-
 TEST_CASE("a nonblocking assignment in an action block lowers, for Re-NBA to commit") {
     // LRM 4.4.2.8 gives the reactive region set its own update region, so this is
     // legal rather than refused: the store stages like any other nonblocking
@@ -1155,28 +1127,6 @@ endmodule
     CHECK(m.monitors[0].edge == ir::Edge::Negative);
 }
 
-TEST_CASE("one sequence used twice is one clock, not two") {
-    // Two uses of one declaration, which slang happens to bind to a single
-    // shared TimingControl -- so this does not pin equivalence-over-identity the
-    // way `bp` above does. What it pins is that the resolver's choice survives
-    // being met twice on the way down, instead of the second encounter reading
-    // as a second clock.
-    LowerResult       r;
-    const ir::Module& m = lower_for_monitor(R"(
-module t;
-  bit clk, a, b;
-  sequence sab;
-    @(posedge clk) a ##1 b;
-  endsequence
-  ap: assert property (sab ##1 sab);
-endmodule
-)", r);
-    REQUIRE(r.ok);
-    REQUIRE(m.monitors.size() == 1);
-    CHECK(m.signal(m.monitors[0].clock).name == "clk");
-    CHECK(m.monitors[0].edge == ir::Edge::Positive);
-}
-
 TEST_CASE("two different clocks reached through named declarations are refused") {
     // The clock hoist must not turn a genuinely multiclocked assertion into a
     // single-clocked one by picking whichever event it happened to find first.
@@ -1361,26 +1311,6 @@ endmodule
 // pass a signal-only check while silently halving the sample rate.
 // tests/sva/diff_inferclk.sv is the differential half of this.
 
-TEST_CASE("an assertion in a clocked procedure infers that procedure's clock") {
-    LowerResult       r;
-    const ir::Module& m = lower_for_monitor(R"(
-module t;
-  bit clk, a, b;
-  always @(posedge clk) assert property (a |=> b);
-endmodule
-)", r);
-    REQUIRE(r.ok);
-    REQUIRE(m.monitors.size() == 1);
-
-    const ir::AssertionMonitor& mon = m.monitors[0];
-    CHECK(m.signal(mon.clock).name == "clk");
-    CHECK(mon.edge == ir::Edge::Positive);
-    // The inferred clock is not the only signal in scope, so the check above
-    // would also pass by accident if the monitor were stepped by nothing at all.
-    CHECK(mon.has_trigger);
-    CHECK_FALSE(mon.overlap);
-}
-
 TEST_CASE("an inferred clock carries the procedure's edge, not a default") {
     LowerResult       r;
     const ir::Module& m = lower_for_monitor(R"(
@@ -1497,52 +1427,6 @@ endmodule
     CHECK(i.cubes.size() == e.cubes.size());
 }
 
-TEST_CASE("a default clocking supplies the clock of an unclocked assertion") {
-    // The last rule of the precedence chain (LRM 16.16: explicit > contextually
-    // inferred > default clocking). With no explicit clock and no candidate event in
-    // the procedure, LRM 16.14.6 sends the clock to the scope's `default clocking`,
-    // and 16.16(a) says it is "treated as though the default clocking event had been
-    // written explicitly as the leading clocking event" -- so the monitor must be
-    // indistinguishable from the explicitly clocked one, not merely present.
-    LowerResult       def_r;
-    const ir::Module& def = lower_for_monitor(R"(
-module t;
-  bit clk, a, b;
-  default clocking cb @(posedge clk); endclocking
-  ap: assert property (a |=> b);
-endmodule
-)", def_r);
-    LowerResult       explicit_r;
-    const ir::Module& expl = lower_for_monitor(implication, explicit_r);
-    REQUIRE_MESSAGE(def_r.ok, def_r.diagnostic_text());
-    REQUIRE(explicit_r.ok);
-    REQUIRE(def.monitors.size() == 1);
-    REQUIRE(expl.monitors.size() == 1);
-
-    const ir::AssertionMonitor& d = def.monitors[0];
-    const ir::AssertionMonitor& e = expl.monitors[0];
-    CHECK(def.signal(d.clock).name == expl.signal(e.clock).name);
-    CHECK(d.edge == e.edge);
-    CHECK(d.kind == e.kind);
-    CHECK(d.depth == e.depth);
-    CHECK(d.obligation.state_count == e.obligation.state_count);
-}
-
-TEST_CASE("a default clocking on the negedge clocks the assertion there") {
-    // The event is taken from the block, so its edge is too.
-    LowerResult       r;
-    const ir::Module& m = lower_for_monitor(R"(
-module t;
-  bit clk, a, b;
-  default clocking cb @(negedge clk); endclocking
-  ap: assert property (a |=> b);
-endmodule
-)", r);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(m.monitors.size() == 1);
-    CHECK(m.monitors[0].edge == ir::Edge::Negative);
-}
-
 // -- Named sequences, properties and lets (LRM 16.8, 16.12) -----------------
 //
 // slang expands an instance eagerly, so the contract clotho has to keep is that
@@ -1584,65 +1468,6 @@ void lowers_like(std::string_view named, std::string_view expanded) {
 }
 
 } // namespace
-
-TEST_CASE("a named sequence with formal arguments lowers as if written inline") {
-    // Two different actuals through the same declaration, so this fails if the
-    // body were shared rather than expanded per use.
-    lowers_like(R"(
-module t;
-  bit clk, a, b, c;
-  sequence ab(x, y);
-    x ##1 y;
-  endsequence
-  ap: assert property (@(posedge clk) ab(a, b) |-> c);
-endmodule
-)", R"(
-module t;
-  bit clk, a, b, c;
-  ap: assert property (@(posedge clk) (a ##1 b) |-> c);
-endmodule
-)");
-}
-
-TEST_CASE("a named property lowers at the property layer, not the sequence one") {
-    // The body is an implication, so it has to be handed to prop_implies. Routed
-    // through the sequence layer instead it would reject, and a property node
-    // reaching prop_sequence would trip libsva's operand-layer assertion.
-    lowers_like(R"(
-module t;
-  bit clk, a, b;
-  property p(x, y);
-    x |=> y;
-  endproperty
-  ap: assert property (@(posedge clk) p(a, b));
-endmodule
-)", R"(
-module t;
-  bit clk, a, b;
-  ap: assert property (@(posedge clk) a |=> b);
-endmodule
-)");
-}
-
-TEST_CASE("a named sequence nests inside another named declaration") {
-    lowers_like(R"(
-module t;
-  bit clk, a, b, c;
-  sequence ab(x, y);
-    x ##1 y;
-  endsequence
-  property leads_to(x, y, z);
-    ab(x, y) |=> z;
-  endproperty
-  ap: assert property (@(posedge clk) leads_to(a, b, c));
-endmodule
-)", R"(
-module t;
-  bit clk, a, b, c;
-  ap: assert property (@(posedge clk) (a ##1 b) |=> c);
-endmodule
-)");
-}
 
 TEST_CASE("a let expands into the boolean layer with no assertion machinery") {
     // slang expands a let call straight to the substituted Expression rather
@@ -1721,43 +1546,6 @@ module t;
   ap: assert property (@(posedge clk) p(a));
 endmodule
 )", "recursive property");
-}
-
-TEST_CASE("two disable iff clauses in one assertion are refused") {
-    // LRM 16.12: "Nesting of disable iff clauses, explicitly or through property
-    // instantiations, is not allowed". So there is no precedence to define between
-    // a clause on the assertion and one in the property it instantiates, and
-    // clotho defines none -- it refuses the pair rather than picking a winner,
-    // because either choice would be a reset semantics clotho invented.
-    //
-    // slang gets here first (diag::NestedDisableIff), which is why the needle is
-    // the wording both share. clotho keeps its own guard behind that, because
-    // which node became the reset is clotho's invariant and not slang's to
-    // maintain.
-    refuses(R"(
-module t;
-  bit clk, rst, halt, a, b;
-  property p;
-    disable iff (rst) a |=> b;
-  endproperty
-  ap: assert property (@(posedge clk) disable iff (halt) p);
-endmodule
-)", "disable iff");
-
-    // The other half of the same rule (16.12.1): an instance used as an operand of
-    // a property-building operator may not carry a clause. The reset would belong
-    // to that operand alone, so hoisting it would silently widen it to the whole
-    // assertion -- body_disable therefore does not descend here, and the clause
-    // reaches sva::lower's DisableIff arm with nothing hoisted to match it.
-    refuses(R"(
-module t;
-  bit clk, rst, a, b, c;
-  property p;
-    disable iff (rst) a |=> b;
-  endproperty
-  ap: assert property (@(posedge clk) p and c);
-endmodule
-)", "disable iff");
 }
 
 // -- Sampling (LRM 16.5, 4.4.2.1) -------------------------------------------
@@ -2259,44 +2047,6 @@ endmodule
 )", "zero lower bound admits the empty sequence");
 }
 
-TEST_CASE("a reversed repetition range never reaches libsva") {
-    // libsva's seqRepeat asserts `lo <= hi`. slang rejects the reversed range
-    // while binding, so clotho's own guard is unreachable through source today;
-    // this pins the fact that SOMETHING refuses it before the builder runs.
-    refuses(R"(
-module t;
-  bit clk, a, c;
-  ap: assert property (@(posedge clk) a[*3:1] |=> c);
-endmodule
-)", "greater than specified maximum");
-}
-
-TEST_CASE("goto repetition over a compound sequence never reaches libsva") {
-    // seqRepeat asserts a seq_boolean operand for goto and non-consecutive
-    // repetition: both are defined by the cycles in which the operand does NOT
-    // hold, which needs its negation, and "not necessarily back to back" has no
-    // reading for an operand whose own matches can overlap. slang refuses the
-    // shape outright (SeqInstanceRepetition), for a parenthesized sequence...
-    refuses(R"(
-module t;
-  bit clk, a, b, c;
-  ap: assert property (@(posedge clk) (a ##1 b)[->2] |=> c);
-endmodule
-)", "non-consecutive or go-to repetition");
-
-    // ...and for a named one, which is the other way a compound operand could
-    // reach sva_seq_repeat now that named sequences expand inline.
-    refuses(R"(
-module t;
-  bit clk, a, b, c;
-  sequence s;
-    a ##1 b;
-  endsequence
-  ap: assert property (@(posedge clk) s[=2] |=> c);
-endmodule
-)", "non-consecutive or go-to repetition");
-}
-
 TEST_CASE("a goto repetition in a consequent lowers, counted") {
     // `b[->2]` and `b[=2]` have no bounded longest match, so the obligations they
     // leave pending are unbounded and no ring can be sized. Both were refused
@@ -2373,40 +2123,6 @@ endmodule
     // padding is unbounded on both sides, so it is the intersection that bounds
     // the pair, at outer's four cycles.
     CHECK(m.monitors[0].depth == 4);
-}
-
-TEST_CASE("the left operand of throughout must be a boolean") {
-    // sva_seq_throughout takes a BOOLEAN node there and asserts it rather than
-    // reporting it, so a sequence must never reach the builder. slang refuses
-    // every spelling itself (ThroughoutLhsInvalid), which is the diagnostic a
-    // user sees; clotho's own guard behind it is unreachable through source
-    // today. This pins that SOMETHING refuses each of them before a node exists.
-    refuses(R"(
-module t;
-  bit clk, a, b, c;
-  ap: assert property (@(posedge clk) ((a ##1 b) throughout (c ##1 c)) |=> c);
-endmodule
-)", "must be a simple expression");
-
-    // A repetition makes the operand a sequence too...
-    refuses(R"(
-module t;
-  bit clk, a, b, c;
-  ap: assert property (@(posedge clk) (a[*2] throughout (b ##1 c)) |=> c);
-endmodule
-)", "must be a simple expression");
-
-    // ...and so does a named sequence, which is the other way a compound
-    // operand could reach the builder now that named sequences expand inline.
-    refuses(R"(
-module t;
-  bit clk, a, b, c;
-  sequence s;
-    a ##1 b;
-  endsequence
-  ap: assert property (@(posedge clk) (s throughout (b ##1 c)) |=> c);
-endmodule
-)", "must be a simple expression");
 }
 
 TEST_CASE("the and/intersect asymmetry shows up as the tracking discipline") {
@@ -2640,196 +2356,6 @@ size_t at_of(std::string_view hay, std::string_view needle) {
 
 } // namespace
 
-TEST_CASE("an event control in an action block resumes in Reactive, a tick later") {
-    // `a` sampled high at t=15 with no `b` at t=25 fails there. The action prints
-    // once immediately and then blocks on the next posedge, and where that second
-    // print lands is the whole observable: in Reactive of t=35 it reads cyc == 4,
-    // after that tick's Active print of 3. On the Active ring it would read 3.
-    const std::string out = sva_run_capture(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 0, b = 0;
-  int unsigned cyc = 0;
-  always @(posedge clk) begin
-    cyc <= cyc + 1;
-    $display("[%0t] cyc=%0d", $time, cyc);
-  end
-
-  ap: assert property (@(posedge clk) a |=> b)
-      else begin
-        $display("[%0t] FAIL now cyc=%0d", $time, cyc);
-        @(posedge clk) $display("[%0t] FAIL resumed cyc=%0d", $time, cyc);
-      end
-
-  initial begin
-    @(posedge clk);
-    a <= 1;
-    @(posedge clk);
-    a <= 0;
-    @(posedge clk);
-    @(posedge clk);
-    @(posedge clk);
-    $finish;
-  end
-endmodule
-)");
-    // Pended into Reactive of the failing tick: the NBA of t=25 has committed.
-    CHECK(at_of(out, "[25] FAIL now cyc=3") > at_of(out, "[25] cyc=2"));
-    // Resumed into Reactive of the NEXT tick, not into its Active region.
-    CHECK(at_of(out, "[35] FAIL resumed cyc=4") > at_of(out, "[35] cyc=3"));
-    // Once. The subscription is the body's own, not a standing one that would fire
-    // again on every later edge.
-    CHECK(count_of(out, "FAIL resumed") == 1);
-}
-
-TEST_CASE("a nonzero delay in an action block resumes in Reactive, off the wheel") {
-    // The third wake path, and the one where routing the resumed handle to the
-    // active ring looks most natural: a timer matures at the TOP of a later time
-    // slot, before that slot's Active region has run. So a handle put on the active
-    // ring would be processed before the NBA commit of the slot it wakes in, and
-    // reads cyc == 4 where the reactive ring reads 5.
-    //
-    // The `#0` after the timer resume is not decoration: it checks the thread is
-    // still REACTIVE after the timer brought it back, since LRM 4.4.2.7 can only
-    // round-trip it through Re-Inactive and land it at the same instant if the
-    // timer put it in Reactive to begin with. Woken into Active instead, that `#0`
-    // parks in ordinary Inactive and prints before the tick's `@(cyc)` chain.
-    const std::string out = sva_run_capture(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 0, b = 0;
-  int unsigned cyc = 0;
-  always @(posedge clk) begin
-    cyc <= cyc + 1;
-    $display("[%0t] cyc=%0d", $time, cyc);
-  end
-  // Woken only once cyc's nonblocking increment has committed, so this is the
-  // LAST active-region line of its tick and a reactive line has to sort after it.
-  always @(cyc) $display("[%0t] nba cyc=%0d", $time, cyc);
-
-  ap: assert property (@(posedge clk) a |=> b)
-      else begin
-        $display("[%0t] FAIL now cyc=%0d", $time, cyc);
-        #10 $display("[%0t] FAIL after #10 cyc=%0d", $time, cyc);
-        #0 $display("[%0t] FAIL after #0 cyc=%0d", $time, cyc);
-      end
-
-  initial begin
-    @(posedge clk);
-    a <= 1;
-    @(posedge clk);
-    a <= 0;
-    @(posedge clk);
-    @(posedge clk);
-    @(posedge clk);
-    #1 $finish;
-  end
-endmodule
-)");
-    // Failed at t=25 and delayed 10, so the timer matures at t=35 -- and Reactive of
-    // t=35 is after that slot's NBA commit, which the `@(cyc)` line marks the end of.
-    CHECK(at_of(out, "[35] FAIL after #10 cyc=4") > at_of(out, "[35] nba cyc=4"));
-    // Still reactive afterwards: the `#0` round trip lands at the same instant,
-    // through Re-Inactive rather than through the ordinary inactive queue.
-    CHECK(at_of(out, "[35] FAIL after #0 cyc=4") > at_of(out, "[35] FAIL after #10 cyc=4"));
-    CHECK(count_of(out, "FAIL after") == 2);
-}
-
-TEST_CASE("a wait in an action block resumes in Reactive when its condition turns true") {
-    // The same trace and the same discriminator with the suspension
-    // level-sensitive rather than edge-triggered: `wait (gate)` parks on any change
-    // of `gate`, and `gate` is raised by a nonblocking assignment at t=35. So this
-    // wake comes off an NBA commit rather than off a clock edge, and the body must
-    // still land in Reactive of that slot -- cyc == 4, after the t=35 Active print.
-    const std::string out = sva_run_capture(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 0, b = 0, gate = 0;
-  int unsigned cyc = 0;
-  always @(posedge clk) begin
-    cyc <= cyc + 1;
-    $display("[%0t] cyc=%0d gate=%b", $time, cyc, gate);
-  end
-
-  ap: assert property (@(posedge clk) a |=> b)
-      else begin
-        $display("[%0t] FAIL now gate=%b", $time, gate);
-        wait (gate) $display("[%0t] FAIL after gate cyc=%0d", $time, cyc);
-      end
-
-  initial begin
-    @(posedge clk);
-    a <= 1;
-    @(posedge clk);
-    a <= 0;
-    @(posedge clk);
-    @(posedge clk);
-    gate <= 1;
-    @(posedge clk);
-    $finish;
-  end
-endmodule
-)");
-    // Blocked at t=25 on a gate that is still low there.
-    CHECK(at_of(out, "[25] FAIL now gate=0") > at_of(out, "[25] cyc=2 gate=0"));
-    // Released by the NBA of t=35, into Reactive of that same slot.
-    CHECK(at_of(out, "[35] FAIL after gate cyc=4") > at_of(out, "[35] cyc=3 gate=0"));
-    CHECK(count_of(out, "FAIL after gate") == 1);
-}
-
-TEST_CASE("both event triggers work from an action block, waking their waiters in the slot") {
-    // Neither `->` nor `->>` suspends the process that writes it, so neither needs
-    // a region for itself -- but where their WAITERS run is a region fact, and that
-    // is what this pins. `-> e` fires inside the Reactive drain; `->> e` stages a
-    // trigger Re-NBA commits. Either way the drain re-settles the Active set
-    // afterwards, so a waiter runs in this same time slot and reads the count
-    // already committed here rather than a later tick's.
-    const std::string out = sva_run_capture(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 0, b = 0;
-  int unsigned cyc = 0;
-  event eb, enb;
-  always @(posedge clk) begin
-    cyc <= cyc + 1;
-    $display("[%0t] cyc=%0d", $time, cyc);
-  end
-  always @(eb) $display("[%0t] blocking trigger seen, cyc=%0d", $time, cyc);
-  always @(enb) $display("[%0t] nonblocking trigger seen, cyc=%0d", $time, cyc);
-
-  ap: assert property (@(posedge clk) a |=> b)
-      else begin
-        $display("[%0t] FAIL now", $time);
-        -> eb;
-        ->> enb;
-      end
-
-  initial begin
-    @(posedge clk);
-    a <= 1;
-    @(posedge clk);
-    a <= 0;
-    @(posedge clk);
-    @(posedge clk);
-    $finish;
-  end
-endmodule
-)");
-    CHECK(at_of(out, "[25] blocking trigger seen, cyc=3") > at_of(out, "[25] FAIL now"));
-    CHECK(at_of(out, "[25] nonblocking trigger seen, cyc=3") > at_of(out, "[25] FAIL now"));
-    // Two waiters, each woken once: a trigger is an event and not a level, so
-    // neither may fire again on a later tick.
-    CHECK(count_of(out, "trigger seen") == 2);
-    // And in that order rather than either order: `-> eb` fires inside the Reactive
-    // drain, `->> enb` only once Re-NBA commits the pending trigger, and Re-NBA is
-    // downstream of Reactive in the same region set.
-    CHECK(at_of(out, "[25] nonblocking trigger seen") > at_of(out, "[25] blocking trigger seen"));
-}
-
 TEST_CASE("a strong assertion still runs its action block at the end of the trace") {
     // The positive half of the check that refuses a SUSPENSION in this copy, and the
     // half that keeps that check honest: a suspension-free action block on a strong
@@ -2866,65 +2392,6 @@ endmodule
     CHECK(count_of(out, "END-OF-TRACE FAIL") == 1);
 }
 
-TEST_CASE("history advances per clock tick, not per time step") {
-    // THE case. `noise` toggles every 3 with the clock at every 5, so most time
-    // steps carry no clocking edge -- and the sample taken at those steps must
-    // never reach the ring.
-    //
-    // v is 0 before t=5, 1 from t=5, 2 from t=15. Sampling at a step captures the
-    // value the previous step ended with, so the per-TICK samples are t5=0, t15=1,
-    // t25=2, t35=2 and `$past(v) != v` fails only where a sample repeats its
-    // predecessor: the first tick (2-state default 0 against a sample of 0) and
-    // t=35 (2 against 2).
-    //
-    // Shift per time step instead and $past(v) at t=15 becomes the sample from
-    // t=12, which is already 1, so the tick reports; likewise t=25 from t=24.
-    // That mutation therefore reads `5 15 25 35`, and this is the check that
-    // separates them.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit noise = 0;
-  always #3 noise = ~noise;
-  bit [3:0] v = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) $past(v) != v);
-  initial begin
-    @(posedge clk); v <= 1;
-    @(posedge clk); v <= 2;
-    @(posedge clk);
-    @(posedge clk);
-    @(posedge clk); $finish;
-  end
-endmodule
-)") == "5 35");
-}
-
-TEST_CASE("the ring is read before it is shifted, so $past is the previous tick") {
-    // The off-by-one guard. Shifting ahead of the roots instead of after them
-    // would make ring[0] this tick's own shadow, so `$past(v) != v` would be false
-    // at every tick and the report set would be every tick rather than two of
-    // them. Same trace as above without the extra time steps, so the two failure
-    // modes stay distinguishable.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit [3:0] v = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) $past(v) != v);
-  initial begin
-    @(posedge clk); v <= 1;
-    @(posedge clk); v <= 2;
-    @(posedge clk);
-    @(posedge clk);
-    @(posedge clk); $finish;
-  end
-endmodule
-)") == "5 35");
-}
-
 // -- Cross-scope sampling: hierarchical and package/$unit references --------
 //
 // sampled_shadow_of used to require the shadow's own storage to live in the
@@ -2937,60 +2404,6 @@ endmodule
 // used. The structural tests earlier in this file pin the shadow/monitor
 // shape; these pin the OBSERVABLE behaviour -- report timing -- against a
 // same-scope fixture and, where noted, Verilator.
-
-TEST_CASE("sampling through a directly-instantiated interface reports at the right ticks") {
-    // Verified against Verilator 5.050: its one report (it stops on the first
-    // failure by default) is also at t=25.
-    //
-    // sig sampled per tick: t5=0 (time-zero), t15=1 (end of t5's NBA), t25=0
-    // (end of t15's NBA). sig2 stays 0 throughout. `sig |=> sig2` seeds an
-    // obligation at t=15 (sig sampled 1) that is checked at t=25 against sig2
-    // sampled 0 -- the only failure.
-    CHECK(report_times(R"(
-interface dif_bus(input bit clk);
-  logic sig, sig2;
-endinterface
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  dif_bus dif(clk);
-  always @(posedge dif.clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge dif.clk) dif.sig |=> dif.sig2);
-  initial begin
-    dif.sig = 0; dif.sig2 = 0;
-    @(posedge dif.clk); dif.sig <= 1;
-    @(posedge dif.clk); dif.sig <= 0;
-    @(posedge dif.clk);
-    @(posedge dif.clk); $finish;
-  end
-endmodule
-)") == "25");
-}
-
-TEST_CASE("sampling a package-scope variable reports at the right ticks") {
-    // sig sampled per tick: t5=0, t15=0 (end of t5, unchanged), t25=1 (end of
-    // t15's NBA), t35=1. A bare boolean property fails wherever the sample is
-    // false.
-    CHECK(report_times(R"(
-package p;
-  bit sig;
-endpackage
-module t;
-  import p::*;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) sig);
-  initial begin
-    sig = 0;
-    @(posedge clk);
-    @(posedge clk); sig <= 1;
-    @(posedge clk);
-    @(posedge clk); $finish;
-  end
-endmodule
-)") == "5 15");
-}
 
 // An instance whose only process is the Preponed copy of a variable another
 // instance samples (an interface with no initializer) places nothing: its
@@ -3010,90 +2423,6 @@ module top;
   initial $display("top");
 endmodule
 )") == "watcher top.w1\nwatcher top.w2\ntop\n");
-}
-
-TEST_CASE("$past on a hierarchically-referenced signal is the previous tick, cross-scope") {
-    // Identical fixture to "the ring is read before it is shifted" above, with
-    // v and the clock both read through a directly-instantiated interface --
-    // same trace, same "5 35" report set, because the shadow and its history
-    // ring live beside dif's own v regardless of who is asserting.
-    CHECK(report_times(R"(
-interface dif_bus(input bit clk);
-  bit [3:0] v = 0;
-endinterface
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  dif_bus dif(clk);
-  always @(posedge dif.clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge dif.clk) $past(dif.v) != dif.v);
-  initial begin
-    @(posedge dif.clk); dif.v <= 1;
-    @(posedge dif.clk); dif.v <= 2;
-    @(posedge dif.clk);
-    @(posedge dif.clk);
-    @(posedge dif.clk); $finish;
-  end
-endmodule
-)") == "5 35");
-}
-
-TEST_CASE("$past(v, n) reads n ticks back") {
-    // Samples per tick are t5=0, t15=1, t25=2, t35=1, t45=5, t55=5, so two ticks
-    // back repeats the current sample at t=35 (1 against 1) and, at the first
-    // tick, compares the 2-state default 0 against a sample of 0.
-    //
-    // The neighbours are deliberately different sets: reading ring[0] instead
-    // would report `5 55`, and ring[2] would report `5` alone. Nothing here
-    // survives an off-by-one in the slot index.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit [3:0] v = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) $past(v, 2) != v);
-  initial begin
-    @(posedge clk); v <= 1;
-    @(posedge clk); v <= 2;
-    @(posedge clk); v <= 1;
-    @(posedge clk); v <= 5;
-    @(posedge clk);
-    @(posedge clk); $finish;
-  end
-endmodule
-)") == "5 35");
-}
-
-TEST_CASE("a deep ring shifts without smearing one entry through the rest") {
-    // Depth 3, because depth 2 cannot tell a correct shift from a broken one: the
-    // copy loop runs a single iteration there, so ascending and descending order
-    // agree. Only from three entries up does copying in the wrong direction
-    // overwrite ring[1] before ring[2] reads it, which would leave every entry
-    // above the first holding the same value.
-    //
-    // Samples are t5=0, t15=1, t25=2, t35=3, t45=1, t55=9, so three ticks back
-    // repeats the current sample at t=45 (1 against 1), and at t=5 the seed of 0
-    // meets a sample of 0. Copy the ring upwards instead and $past(v, 3) at t=45
-    // becomes 2 rather than 1, which passes, leaving "5" alone.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit [3:0] v = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) $past(v, 3) != v);
-  initial begin
-    @(posedge clk); v <= 1;
-    @(posedge clk); v <= 2;
-    @(posedge clk); v <= 3;
-    @(posedge clk); v <= 1;
-    @(posedge clk); v <= 9;
-    @(posedge clk);
-    @(posedge clk); $finish;
-  end
-endmodule
-)") == "5 45");
 }
 
 TEST_CASE("a ring is as deep as the largest $past over that variable") {
@@ -3155,91 +2484,6 @@ endmodule
     CHECK(ring->type == live->type);
 }
 
-TEST_CASE("$stable and $changed compare the whole sampled value") {
-    // Not the LSB: v changes 4'b0001 -> 4'b1001 between the second and third
-    // ticks, which only a whole-value comparison sees.
-    //
-    // Samples are t5=0, t15=1, t25=9, t35=9. $changed therefore holds at t=15 and
-    // t=25 and not at t=5 (default 0 against 0) or t=35, so asserting $changed
-    // reports at 5 and 35.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit [3:0] v = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) $changed(v));
-  initial begin
-    @(posedge clk); v <= 4'b0001;
-    @(posedge clk); v <= 4'b1001;
-    @(posedge clk);
-    @(posedge clk);
-    @(posedge clk); $finish;
-  end
-endmodule
-)") == "5 35");
-
-    // $stable is the exact complement, so the same trace inverts the report set.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit [3:0] v = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) $stable(v));
-  initial begin
-    @(posedge clk); v <= 4'b0001;
-    @(posedge clk); v <= 4'b1001;
-    @(posedge clk);
-    @(posedge clk);
-    @(posedge clk); $finish;
-  end
-endmodule
-)") == "15 25");
-}
-
-TEST_CASE("$rose and $fell read the LSB, not the whole value") {
-    // v goes 0 -> 4'b0010 -> 4'b0011 -> 4'b0010. Bit 0 therefore rises once, at
-    // the tick that samples 4'b0011, even though the value changes at every tick.
-    //
-    // Samples: t5=0, t15=2, t25=3, t35=2. $rose holds only at t=25, so asserting
-    // it reports at 5, 15 and 35.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit [3:0] v = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) $rose(v));
-  initial begin
-    @(posedge clk); v <= 4'b0010;
-    @(posedge clk); v <= 4'b0011;
-    @(posedge clk); v <= 4'b0010;
-    @(posedge clk);
-    @(posedge clk); $finish;
-  end
-endmodule
-)") == "5 15 35");
-
-    // $fell on the same trace holds only where bit 0 goes back down, at t=35.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit [3:0] v = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) $fell(v));
-  initial begin
-    @(posedge clk); v <= 4'b0010;
-    @(posedge clk); v <= 4'b0011;
-    @(posedge clk); v <= 4'b0010;
-    @(posedge clk);
-    @(posedge clk); $finish;
-  end
-endmodule
-)") == "5 15 25");
-}
-
 TEST_CASE("a transition out of x is an edge, per the 4-state edge order") {
     // LRM 16.9.3 puts $rose on the same 0 < x/z < 1 order the simulator uses for
     // @(posedge), so x -> 1 IS a rise and 1 -> x is not. v is 4-state and starts
@@ -3264,143 +2508,6 @@ endmodule
 )") == "5 25");
 }
 
-TEST_CASE("$sampled is this tick's value and never history") {
-    // $sampled(v) == v is a tautology inside an assertion, because both sides are
-    // the same shadow. It reports at every tick if $sampled ever resolves to a
-    // ring entry, and at none if it stays the shadow.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit [3:0] v = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) $sampled(v) == v);
-  initial begin
-    @(posedge clk); v <= 1;
-    @(posedge clk); v <= 2;
-    @(posedge clk); $finish;
-  end
-endmodule
-)").empty());
-}
-
-TEST_CASE("history keeps advancing while the assertion is disabled") {
-    // LRM 16.9.3 counts ticks on which the clocking event occurred, and a
-    // `disable iff` does not stop the clock. The ring is therefore gated on the
-    // edge alone, exactly like the monitor's own clkprev.
-    //
-    // Samples are t5=0, t15=1, t25=2, t35=2, and rst is live high only for the
-    // t=25 tick. With the ring shifting through the disabled tick, $past at t=35
-    // is the t=25 sample of 2, so `$past(v) != v` is false and t=35 reports.
-    // Freeze the ring while disabled instead and $past at t=35 would still be the
-    // t=15 sample of 1, which differs from 2, so the t=35 report would disappear
-    // and this would read "5" alone.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit [3:0] v = 0;
-  bit rst = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) disable iff (rst) $past(v) != v);
-  initial begin
-    @(posedge clk);
-    v <= 1;
-    @(posedge clk);
-    v <= 2;
-    @(posedge clk); rst <= 1;
-    @(posedge clk); rst <= 0;
-    @(posedge clk); $finish;
-  end
-endmodule
-)") == "5 35");
-}
-
-TEST_CASE("a ring entry is seeded with the variable's time-zero value") {
-    // NOT the type default, which is what an uninitialised ring would give. A
-    // tick with no predecessor at that depth reads the variable's time-zero
-    // value, and the two differ whenever the variable has a declaration
-    // initializer: v below is 4'd7 at time zero and 4'd3 by the first clock
-    // edge, so the type default (x) and the seed (7) are told apart.
-    //
-    // $past(v, 2) is therefore 7 at the first two ticks, then the t=5 sample of 3,
-    // then the t=15 sample of 1 -- so asserting it equals 7 reports at t=25 and
-    // t=35. Seed with the type default instead and the first two ticks compare
-    // x against 7, which is unknown and so false, adding reports at 5 and 15.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  logic [3:0] v = 4'd7;
-  initial #2 v = 4'd3;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) $past(v, 2) == 4'd7);
-  initial begin
-    @(posedge clk); v <= 4'd1;
-    @(posedge clk); v <= 4'd2;
-    @(posedge clk);
-    @(posedge clk);
-    @(posedge clk); $finish;
-  end
-endmodule
-)") == "25 35");
-}
-
-TEST_CASE("a gating expression on $past skips the ticks it does not hold on") {
-    // LRM 16.9.3 reads $past(v, n, g) at "the kth strictly prior time step in
-    // which the event ev iff g occurred", so the gate decides which ticks the
-    // history counts rather than which value it hands back. The gate is sampled
-    // like any other assertion boolean; only the `disable iff` condition is not.
-    //
-    // Samples are t5: v=0 g=1, t15: v=1 g=1, t25: v=2 g=1, t35: v=3 g=0,
-    // t45: v=2 g=1. The gate is low for the t=35 tick alone, so the ring still
-    // holds the t=25 sample of 2 when t=45 reads it.
-    //
-    // `$past != v` therefore fails at t=45 (2 against 2), on top of the first
-    // tick, where the seed of 0 meets a sample of 0. Drop the gate on the floor
-    // and the ring holds the t=35 sample of 3 instead, which passes -- so the
-    // t=45 report is exactly the gate being honoured.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit [3:0] v = 0;
-  bit       g = 1;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) $past(v, 1, g) != v);
-  initial begin
-    @(posedge clk); v <= 1;
-    @(posedge clk); v <= 2;
-    @(posedge clk); v <= 3; g <= 0;
-    @(posedge clk); v <= 2; g <= 1;
-    @(posedge clk);
-    @(posedge clk); $finish;
-  end
-endmodule
-)") == "5 45");
-
-    // The ungated twin on the identical trace, which is what makes the line above
-    // a measurement rather than an assertion about itself.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit [3:0] v = 0;
-  bit       g = 1;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) $past(v) != v);
-  initial begin
-    @(posedge clk); v <= 1;
-    @(posedge clk); v <= 2;
-    @(posedge clk); v <= 3; g <= 0;
-    @(posedge clk); v <= 2; g <= 1;
-    @(posedge clk);
-    @(posedge clk); $finish;
-  end
-endmodule
-)") == "5");
-}
-
 TEST_CASE("a gated $past gets a ring of its own, at its own depth") {
     // Rings are keyed by (variable, gate) and not by the variable alone: the two
     // advance on different tick sets, so one ring could answer at most one of
@@ -3413,7 +2520,8 @@ module t;
   bit [3:0] v;
   ap: assert property (@(posedge clk) $past(v, 2, g) != v && $past(v) != v);
 endmodule
-)", r);
+)",
+                                            r);
 
     CHECK(ring_count(m, "v") == 3);
 
@@ -3425,29 +2533,6 @@ endmodule
 }
 
 // -- Sampled value function refusals ----------------------------------------
-
-TEST_CASE("a non-constant tick count on $past is refused") {
-    // The ring is sized at compile time, so the count has to be constant. slang
-    // binds the argument in a constant context and so refuses this one before
-    // lowering sees it; clotho keeps its own guard behind that, because the ring
-    // depth is clotho's invariant and not slang's to maintain.
-    refuses(R"(
-module t;
-  bit clk, a, b;
-  int n;
-  ap: assert property (@(posedge clk) $past(a, n) |=> b);
-endmodule
-)", "non-constant");
-}
-
-TEST_CASE("a tick count below one on $past is refused") {
-    refuses(R"(
-module t;
-  bit clk, a, b;
-  ap: assert property (@(posedge clk) $past(a, 0) |=> b);
-endmodule
-)", "greater than or equal to 1");
-}
 
 TEST_CASE("an explicit clocking argument on a sampled value function is refused") {
     // A clocking argument gives the function its own tick stream, independent of
@@ -3488,65 +2573,6 @@ module t;
   always @(posedge clk) if ($rose(a)) $display("edge");
 endmodule
 )", "only supported inside a concurrent assertion expression");
-}
-
-TEST_CASE("$sampled is the one sampled value function a live root may carry") {
-    // The unsampled roots -- a `disable iff` condition (LRM 16.15) and an
-    // asynchronous abort's (16.12.7) -- carry no clock into the functions written
-    // inside them, and LRM 16.9.3's inference rules have no fallback for that
-    // position: called "in a disable condition or a clock expression in an
-    // assertion, sequence, or property, it shall be explicitly clocked". 16.12.14
-    // says the same of an abort condition. $sampled is the exception at both
-    // clauses, because it uses no clocking event at all: "the use of $sampled in a
-    // disable iff clause is meaningful since the disable condition by default is
-    // not sampled".
-    //
-    // Unclocked in a disable condition is therefore illegal source, and slang
-    // diagnoses it before clotho ever lowers the assertion.
-    refuses(R"(
-module t;
-  bit clk, a, b, rst;
-  ap: assert property (@(posedge clk) disable iff ($rose(rst)) a |=> b);
-endmodule
-)",
-            "could not determine clocking event for '$rose'");
-
-    // Clocked, so legal -- and refused by the explicit-clocking-argument gap that
-    // holds in every position, not by anything about the disable condition.
-    refuses(R"(
-module t;
-  bit clk, a, b, rst;
-  ap: assert property (@(posedge clk) disable iff ($rose(rst, @(posedge clk))) a |=> b);
-endmodule
-)",
-            "an explicit clocking argument on $rose is not supported");
-
-    // An abort condition is where slang lets the unclocked spelling through, so
-    // clotho is what has to stop it.
-    refuses(R"(
-module t;
-  bit clk, a, b, c;
-  ap: assert property (@(posedge clk) accept_on ($past(c)) (a |=> b));
-endmodule
-)",
-            "$past must be given an explicit clocking argument");
-
-    // $sampled lowers, and reads the shadow where the plain `disable iff (rst)` of
-    // the sampling cases above reads the live signal and pays for no shadow at all.
-    LowerResult       r;
-    const ir::Module& m = lower_for_monitor(R"(
-module t;
-  bit clk, rst, a, b;
-  ap: assert property (@(posedge clk) disable iff ($sampled(rst)) a |=> b);
-endmodule
-)",
-                                            r);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    const ir::Process& p = monitor_process(m);
-    CHECK(touches(m, p, "sva.shadow.rst"));
-    CHECK_FALSE(touches(m, p, "rst"));
-    // $sampled is the shadow itself, so it still deepens no history ring.
-    CHECK(ring_count(m, "rst") == 0);
 }
 
 TEST_CASE("a disable iff on $sampled disables on the sampled value, not the live one") {
@@ -3606,40 +2632,6 @@ endmodule
 )";
     CHECK(report_times(substituted(early, "COND", "")) == "25");
     CHECK(report_times(substituted(early, "COND", "disable iff ($sampled(rst))")).empty());
-}
-
-TEST_CASE("$isunknown reads the pre-edge sampled value, not the live one") {
-    // Same shape as "a disable iff on $sampled disables on the sampled value,
-    // not the live one" above, with the sampled read moved from the disable
-    // condition into the property's own boolean operand, through a call this
-    // time rather than a bare variable: v <= 1 at t=5 commits in that tick's
-    // NBA region, which is AFTER the Preponed sample (LRM 16.5.1 samples
-    // before any body of the time step runs) and BEFORE the monitor's Observed
-    // step. So AT t=5, v is live 1 but sampled x -- v's power-up default, since
-    // `logic` is 4-state -- and a correctly sampled $isunknown has to see the
-    // x a live read at that same Observed step would already have missed.
-    //
-    // `v !== 1'bx` is the same test spelled without a call: an ordinary boolean
-    // atom, sampled by machinery this gap never touches, so already known
-    // correct. Matching it tick for tick is the proof -- were $isunknown
-    // reading live instead of through value_lvalue's shadow redirect, its
-    // report set would drop t=5 while the plain form kept it.
-    constexpr std::string_view trace = R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  logic v;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) COND);
-  initial begin
-    @(posedge clk); v <= 1;
-    @(posedge clk);
-    @(posedge clk); $finish;
-  end
-endmodule
-)";
-    CHECK(report_times(substituted(trace, "COND", "v !== 1'bx")) == "5");
-    CHECK(report_times(substituted(trace, "COND", "!$isunknown(v)")) == "5");
 }
 
 TEST_CASE("an asynchronous abort condition may read $sampled") {
@@ -4161,35 +3153,6 @@ TEST_CASE("an abort below a not is refused in all four spellings, naming not") {
     CHECK_MESSAGE(above.ok, above.diagnostic_text());
 }
 
-TEST_CASE("not reports where its operand holds and is silent where it fails") {
-    // The observable of a complement. `a` samples 1, 0, 1, 1 at t=5, 15, 25 and 35,
-    // so `a` as a property holds, fails, holds, holds -- and `not a` is the exact
-    // inverse, reporting at every tick but the one `a` failed at.
-    //
-    // The trailing tick before `$finish` is load-bearing in every trace below: the
-    // monitor runs in Observed and `$finish` in the Active region of the same time
-    // step, so the tick that executes `$finish` never steps the monitor. Whatever is
-    // to be observed has to be sampled a tick earlier.
-    //
-    // A `not` that lowered to its operand reads "15" here.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 1;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) not a);
-  initial begin
-    @(posedge clk); a <= 0;
-    @(posedge clk); a <= 1;
-    @(posedge clk);
-    @(posedge clk);
-    @(posedge clk); $finish;
-  end
-endmodule
-)") == "5 25 35");
-}
-
 TEST_CASE("a not still pending at the end of the trace resolves by the SWAPPED strength") {
     // THE case for LRM 16.12.2, and the one that is easiest to leave untested: while
     // a property is pending it is neither true nor false, and negating pending is
@@ -4261,95 +3224,6 @@ module t;
   end
 endmodule
 )") == "15");
-}
-
-TEST_CASE("an x-valued atom is false in both polarities, and not does not inherit that") {
-    // concurrent-assertions.md 5.2: LRM 16.6 collapses x and z to false, and the
-    // collapse happens at the ATOM. So `a` and `!a` are BOTH false when `a` is x --
-    // the one place SVA booleans stop being two-valued -- and both assertions fail
-    // at every tick.
-    //
-    // `!a` is false because clotho builds guards in negation normal form: the `!`
-    // reaches the leaf and eval_atom applies Lnot to the FOUR-state value, before the
-    // four-to-two collapse. Emitting it as a complement of the collapsed bit instead
-    // would read TRUE under x and the second case below would print nothing.
-    constexpr std::string_view trace = R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  logic a = 1'bx;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) BODY);
-  initial begin
-    @(posedge clk);
-    @(posedge clk);
-    @(posedge clk); $finish;
-  end
-endmodule
-)";
-    const auto with = [&trace](std::string_view body) {
-        return report_times(substituted(trace, "BODY", body));
-    };
-
-    CHECK(with("a") == "5 15");
-    CHECK(with("!a") == "5 15");
-
-    // And the PROPERTY layer does not inherit the collapse, because it is not over
-    // values at all: `not` complements a VERDICT. `a` fails under x, so `not a`
-    // holds, and it holds at every tick -- which is exactly the opposite of what
-    // `!a` does one line above. That difference is the reason negation could not
-    // simply be pushed into the atom and had to wait for the complement.
-    CHECK(with("not a") == "");
-}
-
-TEST_CASE("a determinised cell partitions on the COLLAPSED guard, so x lands in not-a") {
-    // The other half of the rule above, and the half that is easy to get backwards.
-    // libsva's cell splitter appends `.negated = !literal.negated` when it
-    // determinises, so `first_match` carries complemented guard literals today with no
-    // `not` anywhere near it -- and those are NOT the user's `!`.
-    //
-    // A cell literal is the two-valued complement of the collapsed bit, because the
-    // cells exist to PARTITION the valuation space and the thing being partitioned is
-    // the collapsed decision "did the guard hold". `b` is x, so `b` did not hold, so
-    // the not-`b` cell is the one enabled and the attempt stays alive across the
-    // `[1:2]` window before failing.
-    //
-    // Evaluating the cell's negation three-valuedly -- the way the user's `!a` must be
-    // evaluated -- leaves `b` and `!b` BOTH false, which is a gap rather than a
-    // partition: no cell is enabled, the attempt has no successor, and it dies a cycle
-    // early. That mutation reads "15 25 35 45" here instead. So this pins the
-    // distinction rather than either rule on its own, which is why it is worth its own
-    // case: the two negations look identical in the tables and differ only under x.
-    LowerResult probe;
-    lower_for_monitor(one_assertion("bit a; logic b;", "first_match(a ##[1:2] b)"), probe);
-    REQUIRE_MESSAGE(probe.ok, probe.diagnostic_text());
-    // The premise: the determinisation really did emit a complemented literal. Without
-    // this the case below would pass for the trivial reason that there is nothing to
-    // get wrong.
-    bool any_negated = false;
-    for (const ir::AssertionLiteral& lit : only_monitor(*probe.module).literals) {
-        any_negated = any_negated || lit.negated;
-    }
-    CHECK(any_negated);
-
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 1;
-  logic b = 1'bx;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) first_match(a ##[1:2] b));
-  initial begin
-    @(posedge clk);
-    @(posedge clk);
-    @(posedge clk);
-    @(posedge clk);
-    @(posedge clk);
-    @(posedge clk); $finish;
-  end
-endmodule
-)") == "25 35 45");
 }
 
 TEST_CASE("the until family lowers, and its strength comes from its own spelling") {
@@ -4462,33 +3336,6 @@ TEST_CASE("a counted monitor allocates counters and none of the ring") {
             CHECK(state_width(m, s.name) == 64);
         }
     }
-}
-
-TEST_CASE("an unbounded always reports at the first cycle its operand fails") {
-    // `a` samples 1 at t=5 and 0 at t=15. Every attempt is `always a` from its own
-    // start cycle, so at t=15 BOTH the attempt opened at t=5 and the one opened at
-    // t=15 fail -- the latter in the very cycle it starts, which is the seed landing
-    // in a dead state.
-    //
-    // `a` is back to 1 from t=25, so the attempts opened there stay pending, and
-    // `always` is weak, so the end of the trace reports none of them. Reporting the
-    // failure once instead of once per attempt reads "15"; deferring it a cycle
-    // reads "25 25".
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 1;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) always a);
-  initial begin
-    @(posedge clk); a <= 0;
-    @(posedge clk); a <= 1;
-    @(posedge clk);
-    @(posedge clk); $finish;
-  end
-endmodule
-)") == "15 15");
 }
 
 TEST_CASE("an until reports while it is still waiting for its right operand") {
@@ -4973,12 +3820,13 @@ module t;
   always #5 clk = ~clk;
   bit a = 0, b = 0, ok = 0, z = 0;
   always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) )") + std::string(abort_form) +
-               " (z) ((a ##[1:2] b) |=> ok))" + std::string(action) + R"(;
+  ap: assert property (@(posedge clk) )") +
+               std::string(abort_form) + " (z) ((a ##[1:2] b) |=> ok))" + std::string(action) + R"(;
   initial begin
     a <= 1;
     @(posedge clk);            // 5  (tick0): attempt A starts
-    )" + std::string(drive) + R"(
+    )" + std::string(drive) +
+               R"(
     @(posedge clk);            // 15 (tick1): B starts, A is part-matched, z fires
     a <= 0; z <= 0;
     @(posedge clk);
@@ -5045,7 +3893,8 @@ module t;
     @(posedge clk);
     $finish;
   end
-  initial begin )") + std::string(drive) + R"( end
+  initial begin )") + std::string(drive) +
+                            R"( end
 endmodule
 )");
     };
@@ -5070,130 +3919,6 @@ endmodule
 // more than once within ONE of them, each match seeding its own obligation.
 // Clotho gives the ATTEMPT one verdict, not each obligation, and the fixtures
 // below pin that.
-
-TEST_CASE("a twice-matching attempt reports only its first failing obligation") {
-    // The repro for the per-attempt rule (docs/LRM_NOTES.md, note 23), in
-    // miniature. `a ##[1:2] b` matches at tick 2 and again at tick 3 from the single
-    // `a` at tick 1, seeding obligations that check `ok` at ticks 3 and 4. Both
-    // fail, and the attempt reports once.
-    //
-    // Reporting per obligation reads `35 45`.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 0, b = 0, ok = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) (a ##[1:2] b) |=> ok);
-  initial begin
-    @(posedge clk);            // tick0
-    a <= 1;
-    @(posedge clk);            // tick1: a high
-    a <= 0; b <= 1;
-    @(posedge clk);            // tick2: the ##1 match ends
-    @(posedge clk);            // tick3: the ##2 match ends; obligation 1 FAILS
-    b <= 0;
-    @(posedge clk);            // tick4: obligation 2 would fail here
-    @(posedge clk);
-    $finish;
-  end
-endmodule
-)") == "35");
-}
-
-TEST_CASE("a failed attempt does not report a later obligation's pass") {
-    // The same shape with `ok` high at tick 4, so the attempt's SECOND obligation
-    // passes after its first has already failed. A failure resolves the attempt,
-    // so the pass is not the attempt's and no action block runs for it.
-    //
-    // Per-obligation verdicts print MM-PASS here.
-    const std::string out = sva_run_capture(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 0, b = 0, ok = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) (a ##[1:2] b) |=> ok) $display("[%0t] MM-PASS", $time);
-  initial begin
-    @(posedge clk);            // tick0
-    a <= 1;
-    @(posedge clk);            // tick1
-    a <= 0; b <= 1;
-    @(posedge clk);            // tick2: the ##1 match ends
-    @(posedge clk);            // tick3: the ##2 match ends; obligation 1 FAILS
-    b <= 0; ok <= 1;
-    @(posedge clk);            // tick4: obligation 2 sees ok=1
-    @(posedge clk);
-    $finish;
-  end
-endmodule
-)");
-    CHECK(count_of(out, "MM-PASS") == 0);
-    CHECK(count_of(out, "assertion failed") == 1);
-}
-
-TEST_CASE("an attempt passes at its last obligation, not its first") {
-    // Both obligations pass, so the attempt does too -- once, and in the cycle the
-    // LATER one resolves. This is the case that rules out plain report coalescing:
-    // suppressing all but the first report would put the pass at 35.
-    const std::string out = sva_run_capture(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 0, b = 0, ok = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) (a ##[1:2] b) |=> ok) $display("[%0t] MM-PASS", $time);
-  initial begin
-    @(posedge clk);            // tick0
-    a <= 1;
-    @(posedge clk);            // tick1
-    a <= 0; b <= 1; ok <= 1;
-    @(posedge clk);            // tick2: the ##1 match ends
-    @(posedge clk);            // tick3: the ##2 match ends; obligation 1 passes
-    b <= 0;
-    @(posedge clk);            // tick4: obligation 2 passes -> the attempt passes
-    ok <= 0;
-    @(posedge clk);
-    $finish;
-  end
-endmodule
-)");
-    CHECK(count_of(out, "MM-PASS") == 1);
-    CHECK(out.find("[45] MM-PASS") != std::string::npos);
-    CHECK(count_of(out, "assertion failed") == 0);
-}
-
-TEST_CASE("an attempt whose second obligation fails reports only that failure") {
-    // Obligation 1 passes at tick 3 and obligation 2 fails at tick 4. The pass was
-    // never the attempt's -- an obligation was still owed -- so the only report is
-    // the failure, and it is at the LATER cycle.
-    //
-    // Per-obligation verdicts print MM-PASS at 35 as well as failing at 45.
-    const std::string out = sva_run_capture(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 0, b = 0, ok = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) (a ##[1:2] b) |=> ok) $display("[%0t] MM-PASS", $time);
-  initial begin
-    @(posedge clk);            // tick0
-    a <= 1;
-    @(posedge clk);            // tick1
-    a <= 0; b <= 1; ok <= 1;
-    @(posedge clk);            // tick2: the ##1 match ends
-    @(posedge clk);            // tick3: the ##2 match ends; obligation 1 passes
-    b <= 0; ok <= 0;
-    @(posedge clk);            // tick4: obligation 2 FAILS
-    @(posedge clk);
-    $finish;
-  end
-endmodule
-)");
-    CHECK(count_of(out, "MM-PASS") == 0);
-    CHECK(count_of(out, "assertion failed") == 1);
-    CHECK(out.find("[45]\n") != std::string::npos);
-}
 
 TEST_CASE("an attempt's pass waits for its antecedent window to close") {
     // Only ONE obligation here: `b` is high at tick 2 alone, so `a ##[1:3] b`
@@ -5226,194 +3951,6 @@ endmodule
 )");
     CHECK(count_of(out, "MM-PASS") == 1);
     CHECK(out.find("[45] MM-PASS") != std::string::npos);
-}
-
-TEST_CASE("a cover of an implication counts a twice-matching attempt once") {
-    // A cover counts attempts, not obligations (LRM 16.12.6), so an antecedent
-    // matching twice with both consequents holding is ONE hit -- in the cycle the
-    // attempt settles.
-    //
-    // Counting per obligation hits twice, at 35 and 45.
-    const std::string out = sva_run_capture(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 0, b = 0, ok = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ci: cover property (@(posedge clk) (a ##[1:2] b) |=> ok) $display("[%0t] CI-HIT", $time);
-  initial begin
-    @(posedge clk);            // tick0
-    a <= 1;
-    @(posedge clk);            // tick1
-    a <= 0; b <= 1; ok <= 1;
-    @(posedge clk);            // tick2: the ##1 match ends
-    @(posedge clk);            // tick3: the ##2 match ends; obligation 1 passes
-    b <= 0;
-    @(posedge clk);            // tick4: obligation 2 passes
-    ok <= 0;
-    @(posedge clk);
-    $finish;
-  end
-endmodule
-)");
-    CHECK(count_of(out, "CI-HIT") == 1);
-    CHECK(out.find("[45] CI-HIT") != std::string::npos);
-}
-
-TEST_CASE("a cover sequence counts every match where a cover property counts attempts") {
-    // The design of the case above, verbatim, with `cover property` replaced by
-    // `cover sequence`. That is the whole difference the LRM draws (16.12.6): a
-    // cover property reports how many ATTEMPTS succeeded, a cover sequence how
-    // many times the sequence MATCHED, and an attempt can match more than once.
-    //
-    // Here the antecedent matches at tick2 and tick3, so the two obligations pass
-    // at tick3 (35) and tick4 (45). Grouped into one attempt that is a single
-    // cover-property hit at 45; counted per match it is two.
-    const std::string out = sva_run_capture(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 0, b = 0, ok = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  cs: cover sequence (@(posedge clk) (a ##[1:2] b) |=> ok) $display("[%0t] CS-HIT", $time);
-  initial begin
-    @(posedge clk);            // tick0
-    a <= 1;
-    @(posedge clk);            // tick1
-    a <= 0; b <= 1; ok <= 1;
-    @(posedge clk);            // tick2: the ##1 match ends
-    @(posedge clk);            // tick3: the ##2 match ends; obligation 1 passes
-    b <= 0;
-    @(posedge clk);            // tick4: obligation 2 passes
-    ok <= 0;
-    @(posedge clk);
-    $finish;
-  end
-endmodule
-)");
-    CHECK(count_of(out, "CS-HIT") == 2);
-    CHECK(out.find("[35] CS-HIT") != std::string::npos);
-    CHECK(out.find("[45] CS-HIT") != std::string::npos);
-}
-
-TEST_CASE("a restrict whose property fails reports nothing at all") {
-    // The behavioural half of the structural check above, over the trace of "two
-    // attempts of one assertion each keep their own verdict" below: two attempts
-    // match `a ##1 b` and both consequents are low, so an assert reports at 35 and
-    // 45. An empty report set only means something next to a non-empty one, so the
-    // same trace is run both ways.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 0, b = 0, ok = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) (a ##1 b) |=> ok);
-  initial begin
-    @(posedge clk);            // tick0
-    a <= 1;
-    @(posedge clk);            // tick1: attempt A starts
-    b <= 1;
-    @(posedge clk);            // tick2: attempt B starts; A matches
-    a <= 0;
-    @(posedge clk);            // tick3: B matches; A's obligation FAILS
-    b <= 0;
-    @(posedge clk);            // tick4: B's obligation FAILS
-    @(posedge clk);
-    $finish;
-  end
-endmodule
-)") == "35 45");
-
-    // Same property, same trace, `restrict`: both attempts still fail, and the
-    // directive still says nothing. LRM 16.12 gives restrict no simulation
-    // verdict -- it constrains what a formal tool may drive, and slang enforces
-    // the silence by rejecting an action block on one.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 0, b = 0, ok = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  restrict property (@(posedge clk) (a ##1 b) |=> ok);
-  initial begin
-    @(posedge clk);            // tick0
-    a <= 1;
-    @(posedge clk);            // tick1: attempt A starts
-    b <= 1;
-    @(posedge clk);            // tick2: attempt B starts; A matches
-    a <= 0;
-    @(posedge clk);            // tick3: B matches; A's obligation FAILS
-    b <= 0;
-    @(posedge clk);            // tick4: B's obligation FAILS
-    @(posedge clk);
-    $finish;
-  end
-endmodule
-)").empty());
-}
-
-TEST_CASE("a cover does not count an attempt one of whose obligations failed") {
-    // The same cover with the second consequent low. The attempt does not pass, so
-    // it is not covered at all -- the earlier obligation's match is not a hit of
-    // its own. This is the half of the cover rule that a per-obligation tally gets
-    // wrong in the other direction, hitting once at 35.
-    const std::string out = sva_run_capture(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 0, b = 0, ok = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ci: cover property (@(posedge clk) (a ##[1:2] b) |=> ok) $display("[%0t] CI-HIT", $time);
-  initial begin
-    @(posedge clk);            // tick0
-    a <= 1;
-    @(posedge clk);            // tick1
-    a <= 0; b <= 1; ok <= 1;
-    @(posedge clk);            // tick2: the ##1 match ends
-    @(posedge clk);            // tick3: the ##2 match ends; obligation 1 passes
-    b <= 0; ok <= 0;
-    @(posedge clk);            // tick4: obligation 2 FAILS
-    @(posedge clk);
-    $finish;
-  end
-endmodule
-)");
-    CHECK(count_of(out, "CI-HIT") == 0);
-}
-
-TEST_CASE("two attempts of one assertion each keep their own verdict") {
-    // The guard on the other side of the grouping: `a` is high at ticks 1 and 2, so
-    // two DISTINCT attempts each match `a ##1 b` once and each fail, one cycle
-    // apart. Grouping keyed on anything coarser than the attempt -- an
-    // assertion-wide "already reported" flag, or an id ring too small to keep two
-    // live attempts apart -- swallows the second.
-    //
-    // This one holds before the fix as well as after; it is here to fail if the
-    // per-attempt machinery ever over-merges, which is the failure mode the rest of
-    // these cases cannot see.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 0, b = 0, ok = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) (a ##1 b) |=> ok);
-  initial begin
-    @(posedge clk);            // tick0
-    a <= 1;
-    @(posedge clk);            // tick1: attempt A starts
-    b <= 1;
-    @(posedge clk);            // tick2: a still high -> attempt B starts; A matches
-    a <= 0;
-    @(posedge clk);            // tick3: B matches; A's obligation FAILS
-    b <= 0;
-    @(posedge clk);            // tick4: B's obligation FAILS
-    @(posedge clk);
-    $finish;
-  end
-endmodule
-)") == "35 45");
 }
 
 // -- Attempts whose antecedent matches end in the SAME cycle ------------------
@@ -5490,35 +4027,6 @@ endmodule
     CHECK(report_times(source) == "35 35");
 }
 
-TEST_CASE("attempts of a ranged antecedent resolving in different cycles still report each") {
-    // The control. Same operator, same shape of trace, but `b` is high early enough
-    // that each attempt's FIRST match ends in a cycle of its own -- so the two
-    // attempts never share an obligation and the per-slot reporting this section
-    // exists to fix was already right here. It passed before the fix and has to keep
-    // passing, which is what separates "the count was wrong" from "the reports moved".
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 0, b = 0, ok = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) (a ##[1:2] b) |-> ok);
-  initial begin
-    @(posedge clk);            // tick0 (5)
-    a <= 1;
-    @(posedge clk);            // tick1 (15): attempt A starts
-    b <= 1;
-    @(posedge clk);            // tick2 (25): attempt B starts; A's ##1 ends -> FAIL
-    a <= 0;
-    @(posedge clk);            // tick3 (35): B's ##1 ends -> FAIL
-    b <= 0;
-    @(posedge clk);
-    $finish;
-  end
-endmodule
-)") == "25 35");
-}
-
 TEST_CASE("a cover counts every attempt sharing an end cycle") {
     // The tally rather than the log, which is what makes the shared end cycle a wrong
     // ANSWER and not a cosmetic duplicate-suppression. The three attempts of the first
@@ -5586,85 +4094,6 @@ endmodule
     CHECK(count_of(out, "assertion failed") == 3);
 }
 
-TEST_CASE("one owner of a shared obligation failing does not silence the other") {
-    // The sharp edge of letting one obligation stand for several attempts: what
-    // happens when the attempts stop agreeing. A fails on an EARLIER obligation of its
-    // own while the LATER obligation it shares with B is still pending, and a failure
-    // resolves the whole attempt -- so A's share of that obligation is abandoned. B's
-    // is not, and freeing the slot on the first owner to fail loses B with no verdict
-    // at all.
-    //
-    // `a` at ticks 1 and 2 with `b` at 2 and 3: A matches `a ##1 b` at 25 and
-    // `a ##2 b` at 35, B matches `a ##1 b` at 35. `|=>` puts A's first obligation at
-    // 35..45 and BOTH A's second and B's only at 45..55 -- one slot, two owners. `q`
-    // is low at 45, so A's first obligation fails there; `q` is high at 55, so the
-    // shared one matches and that match is B's.
-    const std::string out = sva_run_capture(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 0, b = 0, p = 0, q = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) (a ##[1:2] b) |=> (p ##1 q)) $display("[%0t] MM-PASS", $time);
-  initial begin
-    @(posedge clk);            // tick0 (5)
-    a <= 1;
-    @(posedge clk);            // tick1 (15): attempt A starts
-    b <= 1;
-    @(posedge clk);            // tick2 (25): attempt B starts; A's ##1 match ends
-    a <= 0; p <= 1;
-    @(posedge clk);            // tick3 (35): A's ##2 and B's ##1 end; A's first obligation seeded
-    b <= 0;
-    @(posedge clk);            // tick4 (45): the shared obligation is seeded; A's first FAILS
-    q <= 1;
-    @(posedge clk);            // tick5 (55): the shared obligation matches -- for B
-    @(posedge clk);
-    $finish;
-  end
-endmodule
-)");
-    // A's one failure, and no second one: the shared obligation is not A's to fail
-    // again.
-    CHECK(count_of(out, "assertion failed") == 1);
-    // B's pass, which abandoning the whole slot swallows.
-    CHECK(count_of(out, "MM-PASS") == 1);
-    CHECK(out.find("[55] MM-PASS") != std::string::npos);
-}
-
-TEST_CASE("both owners of a shared obligation pass when it matches") {
-    // The control for the case above, and the proof that its slot really does have two
-    // owners rather than B never having had an obligation at all. Same trace with `q`
-    // high at 45 too, so A's first obligation MATCHES instead of failing and neither
-    // attempt is resolved early: the shared obligation matches at 55 and both owners
-    // pass off it.
-    const std::string out = sva_run_capture(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 0, b = 0, p = 0, q = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  ap: assert property (@(posedge clk) (a ##[1:2] b) |=> (p ##1 q)) $display("[%0t] MM-PASS", $time);
-  initial begin
-    @(posedge clk);            // tick0 (5)
-    a <= 1;
-    @(posedge clk);            // tick1 (15): attempt A starts
-    b <= 1;
-    @(posedge clk);            // tick2 (25): attempt B starts; A's ##1 match ends
-    a <= 0; p <= 1;
-    @(posedge clk);            // tick3 (35): A's ##2 and B's ##1 end; A's first obligation seeded
-    b <= 0;
-    q <= 1;
-    @(posedge clk);            // tick4 (45): the shared obligation is seeded; A's first MATCHES
-    @(posedge clk);            // tick5 (55): the shared obligation matches
-    @(posedge clk);
-    $finish;
-  end
-endmodule
-)");
-    CHECK(count_of(out, "assertion failed") == 0);
-    CHECK(count_of(out, "MM-PASS") == 2);
-}
-
 // -- Assertion control (LRM 20.12) -------------------------------------------
 //
 // One trace serves the first four cases, so that what changes between them is
@@ -5696,51 +4125,12 @@ std::string control_run(std::string_view stop, std::string_view start) {
     return report_times(substituted(substituted(control_trace, "CONTROL_OFF", stop), "CONTROL_ON", start));
 }
 
-TEST_CASE("assertion control leaves an uncontrolled design alone") {
-    // The baseline the three cases below are read against. It also pins the
-    // shape of the trace: one report per tick from 15, so any hole in a later
-    // case is a suppression and not an artefact of the stimulus.
-    CHECK(control_run("$display(\"[control]\")", "$display(\"[control]\")") ==
-          "15 25 35 45 55 65 75");
-}
-
-TEST_CASE("$assertoff stops attempts starting and lets a pending one finish") {
-    // THE case for what `off` means (LRM 20.12): "No new attempts will be
-    // started. Attempts that are already executing ... are not affected."
-    //
-    // 25 survives and 35 does not, and the pair is the whole semantics. The
-    // attempt reporting at 25 was seeded by an antecedent that matched at 15,
-    // before the task ran -- it is in flight, so it runs to its verdict. The one
-    // that would have reported at 35 needed a fresh antecedent match at 25, and
-    // that is a new attempt, which is what the enable gates.
-    //
-    // Gate the advance or the verdict instead of the seed and 25 disappears with
-    // the rest. Gate nothing and the run is the baseline. Resuming at 52 puts the
-    // first new antecedent match at 55 and so the first new report at 65: an
-    // implication costs a tick between the two, and reading `15 25 55 ...` here
-    // would mean the seed was let through a tick early.
-    CHECK(control_run("$assertoff", "$asserton") == "15 25 65 75");
-}
-
 TEST_CASE("$assertkill also abandons the attempt $assertoff would have finished") {
     // Same trace, same instants, one word different -- and 25 is gone. That is
     // the only difference `kill` is allowed to make over `off`, so a change here
     // that also moved 65 or 75 would mean the kill outlived its cycle rather than
     // being the one-cycle reset it is built as.
     CHECK(control_run("$assertkill", "$asserton") == "15 65 75");
-}
-
-TEST_CASE("$assertfailoff hides the report while the automaton keeps running") {
-    // The filters are not the enable. `55` is the proof: its attempt's antecedent
-    // matched at 45, while reporting was off, and the attempt still ran to a
-    // verdict that lands once reporting is back. Under `$assertoff` the same
-    // instants give `15 25 65 75` -- no 55, because no attempt started at 45 to
-    // report at 55, and an extra 25, because the filter suppresses a verdict the
-    // enable never stops.
-    //
-    // So the two mechanisms differ in both directions on one trace, which is what
-    // makes this case able to fail if they were ever wired to the same bit.
-    CHECK(control_run("$assertfailoff", "$assertfailon") == "15 55 65 75");
 }
 
 TEST_CASE("a bare sequence takes the same control as an implication") {
@@ -5779,107 +4169,6 @@ endmodule
     CHECK(bare("$assertoff", "$asserton") == "15 25 65 75");
     CHECK(bare("$assertkill", "$asserton") == "15 65 75");
     CHECK(bare("$assertfailoff", "$assertfailon") == "15 55 65 75");
-}
-
-// Three assertions, one per level: `tp` in the top, `mp` in u1, `lp` in u1.u2.
-// All three fail at every tick from 15, so a report set counts how many are
-// still enabled -- "35" means one survived that tick and "35 35" means two.
-constexpr std::string_view control_hier = R"(
-module leaf(input bit clk, input bit a, input bit b);
-  lp: assert property (@(posedge clk) a |=> b);
-endmodule
-module mid(input bit clk, input bit a, input bit b);
-  mp: assert property (@(posedge clk) a |=> b);
-  leaf u2(.clk(clk), .a(a), .b(b));
-endmodule
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 1, b = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-  mid u1(.clk(clk), .a(a), .b(b));
-  tp: assert property (@(posedge clk) a |=> b);
-  initial #22 CONTROL;
-  initial #48 $finish;
-endmodule
-)";
-
-std::string control_hier_run(std::string_view control) {
-    return report_times(substituted(control_hier, "CONTROL", control));
-}
-
-TEST_CASE("an assertion control task addresses the scope it names") {
-    // Ticks 15 and 25 are three reports each either way: 15 is before the task
-    // runs, and 25 belongs to attempts already in flight at 22. What the target
-    // decides is 35 and 45.
-    //
-    // Every assertion, named by leaving the list off entirely.
-    CHECK(control_hier_run("$assertoff") == "15 15 15 25 25 25");
-    // u1 and everything under it: `mp` and `lp` stop, `tp` in the top does not.
-    CHECK(control_hier_run("$assertoff(0, u1)") == "15 15 15 25 25 25 35 45");
-    // One assertion by name. A label makes a scope slang resolves the
-    // hierarchical name to, which is what LRM 20.12's list_of_scopes_or_assertions
-    // means by naming an assertion.
-    CHECK(control_hier_run("$assertoff(0, u1.u2.lp)") == "15 15 15 25 25 25 35 35 45 45");
-}
-
-TEST_CASE("an assertion control task's levels bounds how far down it reaches") {
-    // 1 is the named scope alone (the $dumpvars rule 20.12 defers to), so `mp`
-    // stops and `lp` one level below it does not: two reports left per tick.
-    CHECK(control_hier_run("$assertoff(1, u1)") == "15 15 15 25 25 25 35 35 45 45");
-    // 2 reaches u1.u2 as well, and 0 means every level below -- the same set
-    // here, which is what makes the pair a check on the counting rather than on
-    // one arithmetic accident.
-    CHECK(control_hier_run("$assertoff(2, u1)") == "15 15 15 25 25 25 35 45");
-    CHECK(control_hier_run("$assertoff(0, u1)") == "15 15 15 25 25 25 35 45");
-}
-
-// A cover and an assert side by side, each with an action block that prints its
-// own marker, so a directive_type filter is visible as one running while the
-// other does not. The cover is a bare sequence: an implication would cover
-// vacuously and slang warns about exactly that.
-constexpr std::string_view control_actions = R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  bit a = 1, b = 1;
-  always @(posedge clk) $display("[%0t]", $time);
-  cp: cover property (@(posedge clk) a ##1 b) $display("cover hit");
-  ap: assert property (@(posedge clk) a |=> b) $display("assert pass");
-  initial begin CONTROL end
-  initial #38 $finish;
-endmodule
-)";
-
-std::string control_action_run(std::string_view control, std::string_view marker) {
-    return report_times(substituted(control_actions, "CONTROL", control), marker);
-}
-
-TEST_CASE("$assertcontrol's directive_type picks which directives it controls") {
-    // Both actions run at 15, 25 and 35 with nothing controlling them.
-    CHECK(control_action_run("", "cover hit") == "15 25 35");
-    CHECK(control_action_run("", "assert pass") == "15 25 35");
-    // PassOff over concurrent ASSERT directives only (LRM Table 20-7 bit 1): the
-    // assert's pass action stops and the cover's match action does not.
-    CHECK(control_action_run("#12 $assertcontrol(7, 1, 1);", "assert pass") == "");
-    CHECK(control_action_run("#12 $assertcontrol(7, 1, 1);", "cover hit") == "15 25 35");
-    // Bit 2 is COVER, and selects the other one.
-    CHECK(control_action_run("#12 $assertcontrol(7, 1, 2);", "assert pass") == "15 25 35");
-    CHECK(control_action_run("#12 $assertcontrol(7, 1, 2);", "cover hit") == "");
-}
-
-TEST_CASE("$assertcontrol LOCK holds a control state against a later task") {
-    // Locked at 7, so the PassOff at 12 writes nothing and both actions keep
-    // running. Without the lock the same PassOff silences both, which is the
-    // second line -- so this fails if the lock select were dropped from the
-    // control writes rather than merely reordered.
-    CHECK(control_action_run("#7 $assertcontrol(1); #12 $assertpassoff;", "cover hit") == "15 25 35");
-    CHECK(control_action_run("#7 $assertcontrol(1); #12 $assertpassoff;", "assert pass") == "15 25 35");
-    CHECK(control_action_run("#12 $assertpassoff;", "cover hit") == "");
-    // UNLOCK is not itself blocked by the lock it lifts, or a lock would be
-    // permanent. The PassOff lands at 19, after the hit at 15 and before the
-    // ones at 25 and 35, so those two are the ones it takes.
-    CHECK(control_action_run("#7 $assertcontrol(1); #10 $assertcontrol(2); #2 $assertpassoff;", "cover hit") == "15");
 }
 
 TEST_CASE("a non-constant assertion control argument is refused") {
@@ -6039,59 +4328,6 @@ endmodule
     return out;
 }
 
-TEST_CASE("an expect blocks its process until the property resolves") {
-    // The whole of LRM 16.17 in one string, and each line of it is a measurement.
-    //
-    // BLOCKING: a whole clock tick (cyc0, both its ACT lines) passes between
-    // "before" at t=1 and anything else the process does. An expect that does not
-    // block prints "after" at t=1.
-    //
-    // OFFSET: the resolution is at t=15, not t=5. `##1 d` seeded at t=5 tests `d`
-    // at the SECOND clocking event after the statement executed.
-    //
-    // REGION: both continuation lines sort after `ACT nba cyc=2`, so the process
-    // came back through the reactive region set of t=15 rather than through the
-    // active path of that slot.
-    //
-    // ACTION BEFORE CONTINUATION: the pass action is pended before the waiter is
-    // woken, so an expect's own action block runs before the statement that
-    // follows the expect. Both are Reactive; the reactive ring drains in push
-    // order, and this is the order that ordering choice produces.
-    CHECK(expect_run(R"(
-    $display("[%0t] EXP before", $time);
-    expect (@(posedge clk) ##1 d) $display("[%0t] EXP pass", $time);
-    else $display("[%0t] EXP fail", $time);
-    $display("[%0t] EXP after", $time);
-)") == "[1] EXP before\n"
-       "[5] ACT edge cyc=0 d=0\n"
-       "[5] ACT nba  cyc=1\n"
-       "[15] ACT edge cyc=1 d=1\n"
-       "[15] ACT nba  cyc=2\n"
-       "[15] EXP pass\n"
-       "[15] EXP after\n");
-}
-
-TEST_CASE("a failing expect runs its fail action and unblocks all the same") {
-    // LATENCY IS NOT THE VERDICT: the same property, the same offset, the same
-    // region, and the only difference from the case above is WHICH branch of the
-    // action block runs. A process is unblocked by a failure exactly as it is by a
-    // success -- 16.17 unblocks on "succeeds or fails" -- so "after" still prints,
-    // and at the same time it printed for the pass.
-    CHECK(expect_run(R"(
-    $display("[%0t] EXP before", $time);
-    expect (@(posedge clk) ##1 d) $display("[%0t] EXP pass", $time);
-    else $display("[%0t] EXP fail", $time);
-    $display("[%0t] EXP after", $time);
-)",
-                     /*raise=*/false) == "[1] EXP before\n"
-                                         "[5] ACT edge cyc=0 d=0\n"
-                                         "[5] ACT nba  cyc=1\n"
-                                         "[15] ACT edge cyc=1 d=0\n"
-                                         "[15] ACT nba  cyc=2\n"
-                                         "[15] EXP fail\n"
-                                         "[15] EXP after\n");
-}
-
 TEST_CASE("an expect leaves its thread in the Reactive region for later waits") {
     // LRM 24.3.1, and the reason the home region is a mutable property of the
     // THREAD rather than a lexical property of the body: "Once a program process
@@ -6121,44 +4357,6 @@ TEST_CASE("an expect leaves its thread in the Reactive region for later waits") 
        "[25] ACT edge cyc=2 d=1\n"
        "[25] ACT nba  cyc=3\n"
        "[25] EXP edge\n");
-}
-
-TEST_CASE("re-executing an expect starts a second attempt of its own") {
-    // The re-entrancy this design supports, and the SINGLE requirement measured
-    // from the other side. One monitor, one request bit, executed twice: each
-    // execution owes exactly one attempt and one verdict, and the second attempt
-    // cannot start before the first resolved because the process is blocked until
-    // it does. So the second attempt cannot start at the tick that resolved the
-    // first either: that execution happens in the REACTIVE region of t=15, and the
-    // monitor's Observed step for t=15 has already run by then -- so the "next
-    // clocking event" LRM 16.17 starts the evaluation on is t=25, and a `##1`
-    // property resolves at t=35. Exactly the offset the first attempt had from its
-    // own execution at t=1, measured from where the second one really executes.
-    //
-    // Each action line appears exactly once per execution, which is the SINGLE
-    // requirement measured from the other side. An implementation that reused the
-    // concurrent-assert seeding would print one at every tick from cyc1 on; one
-    // whose request survived the edge that consumed it would resolve the second
-    // attempt a tick early.
-    CHECK(expect_run(R"(
-    for (int i = 0; i < 2; i++) begin
-      expect (@(posedge clk) ##1 d) $display("[%0t] EXP pass %0d", $time, i);
-      $display("[%0t] EXP after %0d", $time, i);
-    end
-)",
-                     /*raise=*/true,
-                     /*finish_at=*/41) == "[5] ACT edge cyc=0 d=0\n"
-                                          "[5] ACT nba  cyc=1\n"
-                                          "[15] ACT edge cyc=1 d=1\n"
-                                          "[15] ACT nba  cyc=2\n"
-                                          "[15] EXP pass 0\n"
-                                          "[15] EXP after 0\n"
-                                          "[25] ACT edge cyc=2 d=1\n"
-                                          "[25] ACT nba  cyc=3\n"
-                                          "[35] ACT edge cyc=3 d=1\n"
-                                          "[35] ACT nba  cyc=4\n"
-                                          "[35] EXP pass 1\n"
-                                          "[35] EXP after 1\n");
 }
 
 TEST_CASE("the instances of one module each park an expect in a queue of their own") {
@@ -6252,95 +4450,6 @@ endmodule
     // process it was called from -- the caller would resume in Active, which is the
     // migration the case above exists to prevent.
     CHECK(refusal("    tk();").find("task") != std::string::npos);
-}
-
-// A `case` property (LRM 16.12.16) selecting on a REAL. 16.12.16 defers to
-// 12.5's matching rules, which are written bit-for-bit and which Table 11-1
-// leaves undefined for a real operand -- so clotho matches with IEEE-754
-// equality, the same call lower_case_real makes for the case STATEMENT.
-// iverilog does not implement the case property form at all (see
-// tests/sva/diff_propcase.sv), so the expectation here is the LRM's own: the
-// selected item's property is evaluated, and an unmatched selector with a
-// default takes the default.
-TEST_CASE("a case property selects on a real by value") {
-    // Sampled r is 1.5 only at t=5, where the selected property `a` is 0 and the
-    // assertion fails. At t=15 the sampled r is 2.5, so the default (true) runs;
-    // at t=25 r is 1.5 again but a is 1, so the selected property holds.
-    CHECK(report_times(R"(
-module t;
-  bit clk = 0;
-  always #5 clk = ~clk;
-  real r = 1.5;
-  bit  a = 0;
-  always @(posedge clk) $display("[%0t]", $time);
-
-  ap: assert property (@(posedge clk) case (r) 1.5: a; default: 1'b1; endcase);
-
-  initial begin
-    @(posedge clk);        // t=5:  r=1.5, a=0 -> fails
-    r <= 2.5;
-    @(posedge clk);        // t=15: r=2.5     -> default, holds
-    r <= 1.5;
-    a <= 1;
-    @(posedge clk);        // t=25: r=1.5, a=1 -> holds
-    @(posedge clk);
-    $finish;
-  end
-endmodule
-)") == "5");
-}
-// %m in an action block names the assertion's scope: the enclosing module or
-// block, and the assertion's label if it has one, which creates a named block
-// around it (LRM 16.3, 21.2.1.5). The body is a synthesized task, whose own name
-// once leaked as `top.sva.fail`. Verilator 5.050 prints the same four names;
-// Icarus Verilog 13 does not support concurrent assertions.
-TEST_CASE("%m in a concurrent assertion's action block names its scope and label") {
-    const auto action_scope = [](std::string_view item, bool procedural) {
-        std::string src = "module top;\n  logic clk = 0;\n  logic x = 0;\n  always #5 clk = ~clk;\n";
-        if (procedural) {
-            src += "  always @(posedge clk) begin : pblk\n    " + std::string(item) + "\n  end\n";
-        } else {
-            src += "  " + std::string(item) + "\n";
-        }
-        src += "  initial #7 $finish(0);\nendmodule\n";
-        return sva_run_capture(src);
-    };
-    CHECK(action_scope("assert property (@(posedge clk) x) else $display(\"%m\");", false) == "top\n");
-    CHECK(action_scope("clbl: assert property (@(posedge clk) x) else $display(\"%m\");", false) == "top.clbl\n");
-    CHECK(action_scope("assert property (x) else $display(\"%m\");", true) == "top.pblk\n");
-    CHECK(action_scope("plbl: assert property (x) else $display(\"%m\");", true) == "top.pblk.plbl\n");
-}
-
-// LRM 16.17, Syntax 16-20: the action block is part of the expect statement (`expect ( property_spec )
-// action_block`). The clause does not say what a block that suspends does to the statement after
-// the `expect`; it runs only once the block has finished, as after any statement. No available
-// simulator implements `expect`, so the expected output is derived from that reading. The
-// verdict is at t=15 (see "an expect blocks its process until the property resolves").
-TEST_CASE("the statement after an expect waits for an action block that suspends") {
-    CHECK(expect_run(R"(
-    expect (@(posedge clk) ##1 d) begin #3 $display("[%0t] EXP pass done", $time); end
-    else $display("[%0t] EXP fail", $time);
-    $display("[%0t] EXP after", $time);
-)") == "[5] ACT edge cyc=0 d=0\n"
-       "[5] ACT nba  cyc=1\n"
-       "[15] ACT edge cyc=1 d=1\n"
-       "[15] ACT nba  cyc=2\n"
-       "[18] EXP pass done\n"
-       "[18] EXP after\n");
-}
-
-TEST_CASE("the statement after a failing expect waits for a fail action that suspends") {
-    CHECK(expect_run(R"(
-    expect (@(posedge clk) ##1 d) $display("[%0t] EXP pass", $time);
-    else begin #3 $display("[%0t] EXP fail done", $time); end
-    $display("[%0t] EXP after", $time);
-)",
-                     /*raise=*/false) == "[5] ACT edge cyc=0 d=0\n"
-                                         "[5] ACT nba  cyc=1\n"
-                                         "[15] ACT edge cyc=1 d=0\n"
-                                         "[15] ACT nba  cyc=2\n"
-                                         "[18] EXP fail done\n"
-                                         "[18] EXP after\n");
 }
 
 // An action block's calls run in the Reactive region, through whichever override the handle

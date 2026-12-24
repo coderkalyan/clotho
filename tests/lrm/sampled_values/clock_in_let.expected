@@ -1,0 +1,6 @@
+a at 10: past=0 two back=0
+b at 20: past=0 two back=0
+a at 30: past=1 two back=0
+b at 40: past=2 two back=0
+a at 50: past=3 two back=1
+b at 60: past=4 two back=2
