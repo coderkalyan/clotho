@@ -1,0 +1,4 @@
+antecedent pending, no match later, failures: accept_on=0 sync_accept_on=0 reject_on=2 sync_reject_on=2
+antecedent fails at the tick of r, failures: accept_on=0 sync_accept_on=0 reject_on=1 sync_reject_on=1
+antecedent pending, match later, failures: accept_on=0 sync_accept_on=0 reject_on=2 sync_reject_on=2
+consequent at the tick of r, failures: accept_on=0 sync_accept_on=0 reject_on=2 sync_reject_on=2

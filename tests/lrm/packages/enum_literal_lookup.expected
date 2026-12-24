@@ -1,0 +1,2 @@
+type only: q::FALSE 1, FALSE 0
+type and literal: FALSE 1

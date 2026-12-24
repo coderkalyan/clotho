@@ -1,0 +1,3 @@
+.name: 11
+.*: 11
+.* with a default: 11

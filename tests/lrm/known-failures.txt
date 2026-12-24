@@ -178,6 +178,397 @@ bug "gate_and_net_delays/vector_net_delay_staggered" #498 one pending change for
 bug "gates_and_switches/cmos_values" #506 x instead of the driven value
 bug "procedural_continuous_assignments/force_static_property" #494 legal code rejected
 bug "gate_and_net_delays/net_delay_inertial" #498 one pending change for all bits
+bug "port_declarations/ansi_duplicate_explicit_name" #504 illegal code accepted
+bug "port_declarations/ansi_empty_explicit" #383 legal code rejected, and #123
+bug "port_declarations/assignment_pattern_port" #504 illegal code accepted
+bug "port_declarations/default_nettype_none_port" #504 illegal code accepted
+bug "port_declarations/default_on_array" #504 illegal code accepted
+bug "port_declarations/default_top_level" #587 defaults of a top-level module
+bug "port_declarations/explicit_expression_port" #383 legal code rejected, and TODO: Net merging and aliasing below a whole net
+bug "port_declarations/interconnect_ports" #383 legal code rejected, and TODO: Generic interconnect
+bug "port_declarations/net_type_then_reg" #504 illegal code accepted
+bug "port_declarations/nonansi_declaration_pairs" #383 legal code rejected
+bug "port_declarations/nonansi_dimension_only_on_variable" #504 illegal code accepted
+bug "port_declarations/nonansi_duplicate_name" #504 illegal code accepted
+bug "port_declarations/nonansi_element_ports" #383 legal code rejected
+bug "port_declarations/nonansi_integer_without_range" #504 illegal code accepted
+bug "port_declarations/nonansi_range_only_on_variable" #504 illegal code accepted
+bug "port_declarations/null_ports" #383 legal code rejected, and #123
+bug "module_instances/array_packed_two_dimensions" #541 a vector over an array of instances
+bug "module_instances/bind_implicit_net_dotname" #504 illegal code accepted
+bug "module_instances/bind_implicit_net_none" #504 illegal code accepted
+bug "module_instances/dotname_array_split" #504 illegal code accepted
+bug "module_instances/extern_equivalent" #383 legal code rejected
+bug "module_instances/extern_outermost_mismatch" #504 illegal code accepted
+bug "module_instances/extern_parameter_default" #383 legal code rejected
+bug "port_connections/explicit_ports_same_name" #504 illegal code accepted
+bug "port_connections/interconnect_primitive" #383 legal code rejected, and TODO: Generic interconnect
+bug "port_connections/interconnect_vector" #383 legal code rejected, and TODO: Generic interconnect
+bug "port_connections/nettype_renamed" #383 legal code rejected, and TODO: User-defined nettypes
+bug "port_connections/port_expression_output" #383 legal code rejected, and TODO: Net merging and aliasing below a whole net
+bug "port_connections/ref_unconnected" #504 illegal code accepted
+bug "parameters/block_params" #383 legal code rejected
+bug "parameters/class_scope_type_param_illegal" #504 illegal code accepted
+bug "parameters/const_from_variable_illegal" #504 illegal code accepted
+bug "parameters/defparam_array_port_width_illegal" #504 illegal code accepted
+bug "parameters/defparam_rhs_package_illegal" #504 illegal code accepted
+bug "parameters/defparam_sibling_array_instance_illegal" #504 illegal code accepted
+bug "parameters/instance_array_params" #550 defparam inside an instance array
+bug "parameters/no_default_defparam_illegal" #504 illegal code accepted
+bug "parameters/program_defparam" #383 legal code rejected
+bug "parameters/type_param_hierarchical_illegal" #504 illegal code accepted
+bug "hierarchical_names/duplicate_in_unselected_generate" #504 illegal code accepted
+bug "hierarchical_names/empty_loop_in_ancestor" #383 legal code rejected
+bug "hierarchical_names/local_scope_no_fallback" #504 illegal code accepted
+bug "generate_constructs/const_ref_into_block" #383 legal code rejected
+bug "generate_constructs/region_bare_block" #504 illegal code accepted
+bug "net_aliasing/element_member_range" #383 legal code rejected, and #542 and TODO: Net merging and aliasing below a whole net
+bug "net_aliasing/interconnect_alias" #383 legal code rejected, and TODO: Generic interconnect and #542
+bug "net_aliasing/interface_port_member" #383 legal code rejected, and #542
+bug "net_aliasing/matching_net_types" #383 legal code rejected, and #542
+bug "net_aliasing/nettype_array_element" #383 legal code rejected, and TODO: User-defined nettypes and #542
+bug "net_aliasing/nettype_resolution" #383 legal code rejected, and TODO: User-defined nettypes and #542
+bug "interfaces/connect_through_generate_illegal" #504 illegal code accepted
+bug "interfaces/connect_through_instance_array_illegal" #504 illegal code accepted
+bug "interfaces/generic_any_type" #383 legal code rejected
+bug "interfaces/generic_dot_name_illegal" #504 illegal code accepted
+bug "interfaces/method_static_storage" #175 static formals do not persist
+bug "modports/export_per_interface_instance" #383 legal code rejected, and #79
+bug "modports/export_task" #383 legal code rejected, and #79
+bug "modports/expression_nested_item" #383 legal code rejected
+bug "modports/expression_package_names" #383 legal code rejected, and TODO: Modport expression over a select or concatenation
+bug "modports/illegal_default_not_in_prototype" #504 illegal code accepted
+bug "modports/illegal_default_without_prototype" #504 illegal code accepted
+bug "modports/illegal_named_without_prototype" #504 illegal code accepted
+bug "modports/illegal_modport_of_array" #504 illegal code accepted
+bug "modports/illegal_push_to_input_queue" #504 illegal code accepted
+bug "modports/import_default_scope" #383 legal code rejected
+bug "modports/import_default_from_prototype" #546 the prototype's default argument
+bug "modports/inout_net_resolves" #545 drivers through a modport
+bug "virtual_interfaces/assign_follows_handle" #383 legal code rejected
+bug "virtual_interfaces/clocking_event_rebind" #437 a clocking block through a handle
+bug "virtual_interfaces/clocking_event" #437 a clocking block through a handle
+bug "virtual_interfaces/force_follows_handle" #383 legal code rejected
+bug "virtual_interfaces/force_release" #494 legal code rejected
+bug "virtual_interfaces/illegal_assertion_procedural" TODO: Assertion item declared inside a clocking block, and #586
+bug "virtual_interfaces/illegal_assertion_property" TODO: Assertion item declared inside a clocking block, and #586
+bug "virtual_interfaces/illegal_modport_compare" #504 illegal code accepted
+bug "virtual_interfaces/illegal_param_value_type" #504 illegal code accepted
+bug "virtual_interfaces/modport_from_handle" #383 legal code rejected
+bug "virtual_interfaces/procedural_assign" #494 legal code rejected
+bug "packages/declare_after_nested_use" #560 reported at the use
+bug "packages/explicit_import_after_wildcard_use" #560 reported at the use
+bug "packages/export_original_name" #504 illegal code accepted
+bug "packages/export_star_original_name" #504 illegal code accepted
+bug "packages/export_star_other_package" #504 illegal code accepted
+bug "packages/export_through_two" #383 legal code rejected
+bug "packages/import_before_package" #504 illegal code accepted
+bug "packages/not_exported_qualified" #504 illegal code accepted
+bug "packages/not_exported_explicit" #504 illegal code accepted
+bug "packages/package_names_itself_early" #504 illegal code accepted
+bug "packages/package_task_overlap" #175 static formals do not persist
+bug "packages/reference_before_package" #504 illegal code accepted
+bug "packages/std_redefined_after_use" #504 illegal code accepted
+bug "packages/unit_forward_reference" #504 illegal code accepted
+bug "packages/unit_import_after_use" #504 illegal code accepted
+bug "packages/unit_net_assignment" #504 illegal code accepted
+bug "packages/unit_prefix_forward" #504 illegal code accepted
+bug "packages/unit_prefix_imported" #504 illegal code accepted
+bug "packages/wildcard_binding_stays" #383 legal code rejected
+bug "packages/variable_hides_package" #504 illegal code accepted
+bug "programs/exit_in_function" TODO: Abort of a call chain suspended in, or owned by, another frame
+bug "programs/exit_in_module_task" TODO: Abort of a call chain suspended in, or owned by, another frame
+bug "programs/illegal_anonymous_reads_program" #504 illegal code accepted
+bug "programs/port_design_change" #584 a shared net resolves in Reactive
+bug "programs/program_defparam" #383 legal code rejected
+bug "class_objects/construction_order" #554 properties are initialized before the base constructor
+bug "class_objects/copy_covergroup" #555 a shallow copy keeps the covergroup
+bug "class_objects/parameter_of_result" #633 the call is skipped
+bug "class_objects/property_set_too_early" #554 properties are initialized before the base constructor
+bug "class_objects/this_in_initializer" #504 illegal code accepted
+bug "class_inheritance/cast_non_class" #556 `$cast` of a handle into an integer succeeds
+bug "class_inheritance/const_instance_in_subclass" #504 illegal code accepted
+bug "class_inheritance/chain_property_after_super" #554 properties are initialized before the base constructor
+bug "class_inheritance/chain_order" #554 properties are initialized before the base constructor
+bug "class_inheritance/const_instance_twice" #504 illegal code accepted
+bug "class_inheritance/default_argument_implicit_call" #350 `new(default)` drops the arguments
+bug "class_inheritance/default_name_clash" #562 a name clash is reported at the wrong place
+bug "class_inheritance/local_name_outer" #383 legal code rejected
+bug "class_inheritance/override_const_ref" #504 illegal code accepted
+bug "class_inheritance/scoped_pure_virtual" #382 a call of a pure virtual method is accepted
+bug "class_inheritance/super_new_not_first" #561 an extra error for the base arguments
+bug "class_inheritance/super_pure_redeclared" #382 a call of a pure virtual method is accepted
+bug "class_inheritance/super_pure_virtual" #382 a call of a pure virtual method is accepted
+bug "class_inheritance/super_virtual_chain" #667 the call is dispatched virtually
+bug "class_inheritance/default_expanded_scope" #355 `extends Base(default)` fails
+bug "class_inheritance/extends_arguments_property" #355 `extends Base(default)` fails
+bug "class_inheritance/extends_arguments_order" #355 `extends Base(default)` fails, and #554 properties are initialized before the base constructor
+bug "class_scope_and_parameters/extern_type_names" #504 illegal code accepted
+bug "class_scope_and_parameters/extern_type_rebinding" #504 illegal code accepted
+bug "class_scope_and_parameters/match_types_vector" #558 one specialization is taken for two
+bug "class_scope_and_parameters/match_value_type" #559 two specializations are taken for one
+bug "class_scope_and_parameters/param_scope_nested" #383 legal code rejected
+bug "class_scope_and_parameters/scope_superclass_virtual" #667 the call is dispatched virtually
+bug "interface_classes/conflict_derived_return" #383 legal code rejected
+bug "interface_classes/hooks_called_directly" #696 the empty method of the interface runs
+bug "interface_classes/illegal_conflict_redeclared_in_diamond" #504 illegal code accepted
+bug "interface_classes/illegal_default_not_constant" #504 illegal code accepted
+bug "interface_classes/illegal_default_value" #504 illegal code accepted
+bug "interface_classes/illegal_implements_class_scope" #504 illegal code accepted
+bug "interface_classes/illegal_inherited_mismatch" #549 reported on the base class
+bug "interface_classes/return_extending_interface" #383 legal code rejected
+bug "random_variables_and_randomize/args_unconstrained" #383 legal code rejected
+bug "random_variables_and_randomize/hooks_inactive_object" #564 `rand_mode` acts on the object, not the handle
+bug "random_variables_and_randomize/hooks_rand_mode" #564 `rand_mode` acts on the object, not the handle
+bug "random_variables_and_randomize/hooks_super" #563 the `super` hook is skipped
+bug "random_variables_and_randomize/hooks_shared_object" #568 hooks run in the wrong order or recurse
+bug "random_variables_and_randomize/illegal_rand_mode_query_array" #566 a query of a whole array is accepted
+bug "random_variables_and_randomize/object_handle_inactive" #564 `rand_mode` acts on the object, not the handle, and TODO: Constraint blocks, and TODO: Inline constraints
+bug "random_variables_and_randomize/rand_mode_handle_element" #564 `rand_mode` acts on the object, not the handle, and TODO: rand_mode() on a subelement, and TODO: Constraint blocks
+bug "random_variables_and_randomize/rand_static" #157 a `static rand` property is not randomized
+bug "random_variables_and_randomize/randc_enum_narrow" #191 `randc` on an enumeration leaves its names
+bug "random_variables_and_randomize/randc_static" #157 a `static rand` property is not randomized
+bug "random_variables_and_randomize/rand_mode_handle_variable" #564 `rand_mode` acts on the object, not the handle
+bug "random_variables_and_randomize/mode_argument_is_bit" #565 the argument of `rand_mode` is not converted to `bit`
+bug "random_generation_and_stability/object_contained" #682 a contained object uses its own RNG
+bug "random_generation_and_stability/range_named_arguments" #383 legal code rejected
+bug "random_generation_and_stability/scope_local_qualifier" #383 legal code rejected, and TODO: Inline constraints
+bug "random_generation_and_stability/static_initializer" #571 no initialization RNG per instance
+bug "random_generation_and_stability/static_process_per_instance" #571 no initialization RNG per instance
+bug "random_generation_and_stability/static_object" #571 no initialization RNG per instance
+bug "randcase_and_randsequence/rc_no_items" #504 illegal code accepted
+bug "randcase_and_randsequence/rc_sum_wraps_to_zero" #684 a sum of zero takes no branch
+bug "randcase_and_randsequence/rs_break_nested" #569 a nested `randsequence` crashes the compiler
+bug "randcase_and_randsequence/rs_case_evaluation" #686 items after the match are not evaluated
+bug "randcase_and_randsequence/rs_rand_join_out_of_range" #504 illegal code accepted
+bug "randcase_and_randsequence/rs_value_in_expressions" #383 legal code rejected
+bug "randcase_and_randsequence/rs_unknown_weight" #683 unknown bits are cleared one by one
+bug "randcase_and_randsequence/rc_unknown_bit" #683 unknown bits are cleared one by one
+bug "randcase_and_randsequence/rs_weight_sum" #685 the sum of the weights wraps
+bug "immediate_assertions/elab_info_in_package" #504 illegal code accepted
+bug "immediate_assertions/else_after_cover_in_if" #383 legal code rejected
+bug "immediate_assertions/fatal_constant_finish_number" #678 `$fatal` accepts any first argument as its finish number
+bug "immediate_assertions/fatal_empty_parentheses" #678 `$fatal` accepts any first argument as its finish number
+bug "immediate_assertions/fatal_finish_number_3" #678 `$fatal` accepts any first argument as its finish number
+bug "immediate_assertions/fatal_message_first" #678 `$fatal` accepts any first argument as its finish number
+bug "concurrent_statements/action_clocks_assertion" TODO: Iteration from the reactive region set back through Observed
+bug "concurrent_statements/assert_null_fail_statement" #669 `else ;` still prints the default assertion error
+bug "concurrent_statements/assert_vacuous_success" #526 the pass action does not run when an assertion succeeds vacuously
+bug "concurrent_statements/attempts_finish_together" #652 a `|->` with a ranged antecedent reports its pass one tick late
+bug "concurrent_statements/cover_sequence_empty_match" #383 legal code rejected, and TODO: Sequence automaton beyond one clock and no data
+bug "concurrent_statements/cover_property_vacuous_success" #526 the pass action does not run when an assertion succeeds vacuously
+bug "concurrent_statements/cover_sequence_multiplicity" #528 `cover sequence` reports only the first match of an attempt
+bug "concurrent_statements/expect_next_clocking_event" #671 `expect` starts on a clock tick that is already under way
+bug "concurrent_statements/expect_concurrent_calls" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
+bug "concurrent_statements/expect_automatic_argument" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
+bug "concurrent_statements/illegal_cover_sequence_of_property" #504 illegal code accepted
+bug "concurrent_statements/immediate_in_cover_statement" #383 legal code rejected
+bug "concurrent_statements/immediate_in_fail_statement" #383 legal code rejected
+bug "concurrent_statements/immediate_in_pass_statement" #383 legal code rejected
+bug "concurrent_statements/pending_at_end" #665 an assertion still undecided at `$finish` runs its fail action
+bug "concurrent_statements/vacuity_abort" #673 an attempt accepted by `accept_on` counts as a nonvacuous success
+bug "concurrent_statements/expect_wide_automatic" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
+bug "concurrent_statements/vacuity_always_range" #652 a `|->` with a ranged antecedent reports its pass one tick late
+bug "procedural_assertions/action_writes_automatic_illegal" #504 illegal code accepted
+bug "procedural_assertions/action_const_cast" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/action_automatic" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/always_comb_operand_sensitivity" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/auto_in_clock_legal" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/automatic_property_argument" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/clock_and_disable_per_instance" #414 `disable` leaves pending procedural concurrent assertions in the queue, and #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/clock_control_after_assertion" #681 the default clocking overrides the clock inferred in `initial`
+bug "procedural_assertions/clock_earlier_in_step" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/clock_in_assertion" #383 legal code rejected
+bug "procedural_assertions/clock_initial" #681 the default clocking overrides the clock inferred in `initial`
+bug "procedural_assertions/condition_current" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/cover_sequence_queued" #515 a procedural concurrent assertion is checked even when the procedure does not reach it, and #528 `cover sequence` reports only the first match of an attempt
+bug "procedural_assertions/const_cast_saved" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/disable_iff_const_cast" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/disable_iff_automatic" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/disable_from_other_process" #414 `disable` leaves pending procedural concurrent assertions in the queue, and #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/disable_forked_child" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/disable_outermost_itself" #414 `disable` leaves pending procedural concurrent assertions in the queue, and #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/disable_outermost" #414 `disable` leaves pending procedural concurrent assertions in the queue, and #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/explicit_clock_next_tick" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/flush_always_latch" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/flush_always_comb" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/flush_event_control" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/flush_in_task" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/flush_not_forked_child" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/flush_wait" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/flush_wait_fork_and_order" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/matured_accumulate" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/instance_per_execution" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/reactive_glitch" #515 a procedural concurrent assertion is checked even when the procedure does not reach it, and TODO: Iteration from the reactive region set back through Observed
+bug "procedural_assertions/saved_per_attempt" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/static_loop_variable" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "assertion_clock_and_disable/clock_from_sequence" #679 a clock written under `not` stops with an internal error
+bug "assertion_clock_and_disable/clocking_block_outside_unclocked" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+bug "assertion_clock_and_disable/clocking_input_equivalence" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+bug "assertion_clock_and_disable/clocking_input_skew" #504 illegal code accepted
+bug "assertion_clock_and_disable/default_clocking_nested_module" #383 legal code rejected
+bug "assertion_clock_and_disable/default_clocking_leads_multiclock" #680 a clock after `##1` replaces the default clock of the whole assertion, and TODO: Sequence automaton beyond one clock and no data
+bug "assertion_clock_and_disable/default_disable_after" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/default_disable_cover_property" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/default_disable_cover_sequence" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/default_disable_generate_override" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/default_disable_generate" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/default_disable_name_scope" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/default_disable_nested_override" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/default_disable_nested_module" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/default_disable_procedural" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/defaults_per_instance" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/disable_iff_automatic" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "assertion_clock_and_disable/disable_iff_between_ticks" #674 `disable iff` misses a condition that holds only between clock ticks
+bug "assertion_clock_and_disable/disable_iff_const_cast" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "assertion_clock_and_disable/disable_iff_kinds" #674 `disable iff` misses a condition that holds only between clock ticks
+bug "assertion_clock_and_disable/disable_iff_not_sampled" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/inferred_in_checker" #383 legal code rejected, and TODO: Checkers
+bug "assertion_clock_and_disable/procedure_clock_multiclocked" #504 illegal code accepted
+bug "assertion_clock_and_disable/late_clock_sampled" TODO: Iteration from the reactive region set back through Observed
+bug "assertion_clock_and_disable/procedure_clock_vs_sequence" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "assertion_control/action_procedural_pending" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "assertion_control/empty_assertion_type" #383 legal code rejected, and TODO: Assertion control state for every assertion kind
+bug "assertion_control/expect_failoff" #677 `$assertpassoff`, `$assertfailoff` and the like skip `expect`, and TODO: Assertion control state for every assertion kind
+bug "assertion_control/expect_passoff_in_progress" #677 `$assertpassoff`, `$assertfailoff` and the like skip `expect`, and TODO: Assertion control state for every assertion kind
+bug "assertion_control/expect_passoff" #677 `$assertpassoff`, `$assertfailoff` and the like skip `expect`, and TODO: Assertion control state for every assertion kind
+bug "assertion_control/failoff_attempt_in_progress" #675 `$assertfailoff` and `$assertpassoff` affect attempts already running
+bug "assertion_control/kill_attempt_in_progress" #676 `$assertkill` then `$asserton` also kills the next attempt
+bug "assertion_control/levels_empty" #383 legal code rejected
+bug "assertion_control/levels_no_list" #688 `$assertoff(1)` without a scope list ignores the number of levels
+bug "assertion_control/matured_procedural" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "assertion_control/nonvacuouson_from_default" #526 the pass action does not run when an assertion succeeds vacuously
+bug "assertion_control/off_procedural_pending" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "assertion_control/overlapping_attempts" #675 `$assertfailoff` and `$assertpassoff` affect attempts already running
+bug "assertion_control/passoff_passon" #526 the pass action does not run when an assertion succeeds vacuously
+bug "assertion_control/pass_attempt_in_progress" #675 `$assertfailoff` and `$assertpassoff` affect attempts already running
+bug "assertion_control/scope_expect" #677 `$assertpassoff`, `$assertfailoff` and the like skip `expect`, and TODO: Assertion control state for every assertion kind
+bug "sampled_values/change_four_state" #643 `$rose` and `$fell` count a change to x or z as a rise or fall
+bug "sampled_values/empty_clock_argument" #383 legal code rejected
+bug "sampled_values/past_gate_same_step" #666 `$past` samples its gating expression instead of reading it at the edge
+bug "sampled_values/sampled_const_cast_in_assertion" #690 a `const` cast in a module-level assertion is evaluated again at every tick
+bug "sampled_values/change_real" #644 `$stable` or `$changed` of a real variable crashes the compiler
+bug "sequence_operators/and_match_pairs" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/counts_constant_expression" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/delay_min_typ_max" #504 illegal code accepted
+bug "sequence_operators/delay_shorthand" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/delay_unbounded_range" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/evaluations_own_state" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/first_match_per_evaluation" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/first_match_ties" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/goto_range" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/intersect_match_pairs" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/matches_with_multiplicity" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/nonconsecutive_range" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/or_all_matches" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/repetition_open_range" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/repetition_unbounded_range" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_declarations/bool_aggregate" #383 legal code rejected
+bug "sequence_declarations/automatic_actual" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "sequence_declarations/declared_in_clocking_block" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+bug "sequence_declarations/default_scope" #646 a sequence formal's default reads another formal, not the outer name
+bug "sequence_declarations/event_formal_comma" #383 legal code rejected, and TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+bug "sequence_declarations/illegal_cycle_actual" #504 illegal code accepted
+bug "sequence_declarations/illegal_disable_increment" #504 illegal code accepted
+bug "sequence_declarations/illegal_formal_chandle" #504 illegal code accepted
+bug "sequence_declarations/optional_syntax" #383 legal code rejected
+bug "sequence_declarations/typed_cast_context" #645 a sequence or property actual is not cast before it replaces the formal
+bug "sequence_declarations/untyped_self_determined" #645 a sequence or property actual is not cast before it replaces the formal
+bug "property_declarations/declared_in_clocking_block" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+bug "property_declarations/recursion_after_other_advances" #383 legal code rejected, and TODO: Sequence automaton beyond one clock and no data
+bug "property_declarations/undecided_at_finish" #665 an assertion still undecided at `$finish` runs its fail action
+bug "property_declarations/declared_outside_modules" #648 asserting two package variables of one name crashes the compiler
+bug "property_operators/case_after_implication" #526 the pass action does not run when an assertion succeeds vacuously
+bug "property_operators/case_signed" #650 a `case` property decides signedness per item, not over all items
+bug "property_operators/if_condition_after_implication" #526 the pass action does not run when an assertion succeeds vacuously
+bug "property_operators/if_condition_x" #649 a property `if` with an x or z condition takes neither branch
+bug "property_operators/if_condition_x_without_else" #649 a property `if` with an x or z condition takes neither branch
+bug "property_operators/implication_consequent_per_match" #526 the pass action does not run when an assertion succeeds vacuously, and #652 a `|->` with a ranged antecedent reports its pass one tick late
+bug "property_operators/implication_nonoverlapped_start" #526 the pass action does not run when an assertion succeeds vacuously
+bug "property_operators/implication_overlapped_start" #526 the pass action does not run when an assertion succeeds vacuously
+bug "property_operators/implication_overlapping_consequents" #526 the pass action does not run when an assertion succeeds vacuously
+bug "property_operators/legal_boolean_antecedent" #526 the pass action does not run when an assertion succeeds vacuously
+bug "property_operators/legal_named_sequence_antecedent" #526 the pass action does not run when an assertion succeeds vacuously
+bug "property_operators/operand_truth" #526 the pass action does not run when an assertion succeeds vacuously
+bug "property_operators/pending_when_clock_stops" #665 an assertion still undecided at `$finish` runs its fail action
+bug "property_operators/precedence_or_overlapped" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/abort_of_unbounded" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/abort_sampled_condition" #538 `accept_on` and `reject_on` read the current value of their condition, not the sampled one
+bug "temporal_properties/abort_over_implication" #653 `reject_on` misses an attempt whose antecedent fails at that tick
+bug "temporal_properties/accept_on_sampled_function" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/accept_on_overlap" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/accept_on" #526 the pass action does not run when an assertion succeeds vacuously, and #654 an asynchronous abort takes effect only at the next clock tick
+bug "temporal_properties/illegal_abort_rose_unclocked" #504 illegal code accepted
+bug "temporal_properties/illegal_nonoverlapped_antecedent" #655 a sequence that can never match is an internal error, not an illegal design
+bug "temporal_properties/illegal_no_match_intersect" #655 a sequence that can never match is an internal error, not an illegal design
+bug "temporal_properties/initial_always" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "temporal_properties/nested_abort_sync_outside" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/nested_abort_accept_outside" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/nested_abort_reject_outside" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/reject_on_condition_truth" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/reject_on_consequent" #654 an asynchronous abort takes effect only at the next clock tick
+bug "temporal_properties/reject_on_in_or" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/reject_on_precedence" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/reject_on" #526 the pass action does not run when an assertion succeeds vacuously, and #654 an asynchronous abort takes effect only at the next clock tick
+bug "temporal_properties/sync_accept_on" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/sync_reject_on" #526 the pass action does not run when an assertion succeeds vacuously
+bug "clocking_blocks/clock_from_program" #137 a clock from a program
+bug "clocking_blocks/clock_pulse" #656 a clocking block misses same-step pulses and edges to x
+bug "clocking_blocks/illegal_skew_unknown" #657 clocking skews: x is accepted, real and `#0ns` are misreported
+bug "clocking_blocks/input_and_output_item_skews" #383 legal code rejected
+bug "clocking_blocks/input_and_output_items" #383 legal code rejected, and TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+bug "clocking_drives/cycle_delay_forms" #383 legal code rejected
+bug "clocking_drives/cycle_delay_negative" #504 illegal code accepted
+bug "clocking_drives/cycle_delay_unknown" #504 illegal code accepted
+bug "clocking_drives/default_nested_module" #383 legal code rejected
+bug "clocking_drives/default_nested_program" #383 legal code rejected
+bug "clocking_drives/drive_struct_member" #383 legal code rejected
+bug "clocking_drives/drive_two_blocks_together" #689 drives of one variable from two clocking blocks follow the block order
+bug "clocking_drives/event_index_once" #459 the index is read again
+bug "clocking_drives/global_is_event_expression" #658 `@($global_clock)` waits for the block event, not the clock edge
+bug "clocking_drives/variable_force" #504 illegal code accepted
+bug "clocking_drives/variable_procedural_assign" #504 illegal code accepted
+bug "covergroups/block_event_objects" #383 legal code rejected
+bug "covergroups/derived_overrides_cross" #383 legal code rejected, and #117 `covergroup extends` hides inherited coverpoints, and TODO: Functional coverage beyond constant integral bins sampled by one event
+bug "covergroups/derived_overrides_default" #117 `covergroup extends` hides inherited coverpoints, and #117 `covergroup extends` hides inherited coverpoints
+bug "covergroups/embedded_this" #383 legal code rejected, and TODO: Functional coverage beyond constant integral bins sampled by one event
+bug "covergroups/illegal_assign_in_derived_new" #504 illegal code accepted
+bug "coverpoint_value_bins/bins_array_in_list" #383 legal code rejected
+bug "coverpoint_value_bins/bins_class_variable" #663 covergroup definition errors are reported at `new`, not at their line
+bug "coverpoint_value_bins/bins_function_state" #504 illegal code accepted
+bug "coverpoint_value_bins/bins_module_variable" #663 covergroup definition errors are reported at `new`, not at their line
+bug "coverpoint_value_bins/bins_size_variable" #663 covergroup definition errors are reported at `new`, not at their line
+bug "coverpoint_value_bins/cp_type_enum" #660 a coverpoint declared integral over an enum gets the enum's bins
+bug "coverpoint_value_bins/cp_type_implicit" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/default_only" #661 a coverpoint with only a `default` bin also gets automatic bins
+bug "coverpoint_value_bins/range_dollar_signed" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/open_array_duplicates" #662 `bins b[]` makes one bin for each repeat of a value
+bug "coverpoint_value_bins/resolve_coverpoint_type" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/resolve_distribution" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/resolve_range_clipped" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/resolve_range_outside" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/resolve_range_low_end_signed" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/resolve_range_low_end" #292 Coverage `bins` values wrap to the width of the coverpoint, and #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/resolve_same_width" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/resolve_signed" #292 Coverage `bins` values wrap to the width of the coverpoint, and #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/resolve_single_value" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/set_name_visibility" #383 legal code rejected, and TODO: Functional coverage beyond constant integral bins sampled by one event
+bug "coverpoint_value_bins/set_module_variable" #663 covergroup definition errors are reported at `new`, not at their line
+bug "coverpoint_value_bins/with_module_variable" #663 covergroup definition errors are reported at `new`, not at their line
+bug "coverage_options/cross_option_struct_order" #383 legal code rejected
+bug "coverage_options/illegal_assign_weight_real" #504 illegal code accepted
+bug "coverage_options/illegal_type_weight_negative" #663 covergroup definition errors are reported at `new`, not at their line
+bug "coverage_options/illegal_weight_negative" #663 covergroup definition errors are reported at `new`, not at their line
+bug "coverage_options/illegal_weight_real" #504 illegal code accepted
+bug "coverage_options/option_struct_order" #664 reading a covergroup's whole `option` or `type_option` fails, and #383 legal code rejected, and TODO: Bit-level stream buffer, and TODO: Functional coverage beyond constant integral bins sampled by one event
+bug "coverage_computation/illegal_one_count_argument" #504 illegal code accepted
+bug "coverage_computation/point_auto_bins_ignored" #293 ignored and illegal values stay in other bins
+bug "coverage_computation/point_bin_ignored" #293 ignored and illegal values stay in other bins
+bug "coverage_computation/point_excluded_from_group" #293 ignored and illegal values stay in other bins
+bug "coverage_computation/point_weight_reassigned" #294 a coverpoint's `get_inst_coverage()` ignores the weight assigned to the instance
+bug "coverage_computation/point_zero_denominator" #293 ignored and illegal values stay in other bins
+bug "coverage_computation/stop_clocking_event" #659 a covergroup's clocking event samples in Observed, not at the event
+bug "deferred_assertions/legal_ref_static_formal" #383 legal code rejected
 refused "selection_statements/case_inside_array" #425 array as an item
 refused "selection_statements/report_flush_deferred_same_process" TODO: Deferred immediate assertion reports: `$display` as the action
 refused "selection_statements/violation_reports_off" TODO: Assertion control state for every assertion kind: `$assertcontrol` of violation reports
@@ -444,3 +835,829 @@ refused "gate_and_net_delays/wide_values_rise_fall" TODO: Rise, fall and turn-of
 refused "gate_and_net_delays/zero_delay_value" TODO: Rise, fall and turn-off delays
 refused "continuous_assignments/delay_unknown" TODO: Rise, fall and turn-off delays
 refused "nonblocking_assignments/nba_whole_queue_by_instance_name_forked" #490 hierarchical name as the target
+refused "port_declarations/ansi_explicit_ports" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/ansi_explicit_elements" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/ansi_port_name_space" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/ansi_same_object" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/default_string" TODO: Port copies of strings, containers and aggregates
+refused "port_declarations/explicit_concat_port" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/explicit_port_inheritance" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/explicit_port_type" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/implicit_concat_port" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/inout_select_ports" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/mixed_direction" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/nettype_port" TODO: User-defined nettypes
+refused "port_declarations/port_dynamic_by_value" TODO: Port copies of strings, containers and aggregates
+refused "port_declarations/port_struct_union" TODO: Unpacked union storage
+refused "port_declarations/same_net_inout_join" TODO: Net merging and aliasing below a whole net
+refused "port_declarations/specify_block" TODO: Specify blocks, timing checks and back-annotation
+refused "module_instances/array_inout" TODO: Net merging and aliasing below a whole net
+refused "module_instances/array_string" TODO: Port copies of strings, containers and aggregates
+refused "module_instances/bind_checker" TODO: Checkers
+refused "module_instances/bind_to_program" TODO: Checkers, and #504
+refused "module_instances/top_instance_name" TODO: One signal map across top-level modules
+refused "port_connections/array_slice" #543 an array slice on a port
+refused "port_connections/inout_concatenation" TODO: Net merging and aliasing below a whole net
+refused "port_connections/inout_strength" TODO: Per-bit strength on net values
+refused "port_connections/inout_supply_strength" TODO: Per-bit strength on net values
+refused "port_connections/inout_width" TODO: Net merging and aliasing below a whole net
+refused "port_connections/interconnect_isolated" TODO: Generic interconnect, and #504
+refused "port_connections/interconnect_mixed_array" TODO: Generic interconnect, and TODO: User-defined nettypes
+refused "port_connections/interconnect_untyped" TODO: Generic interconnect, and #504
+refused "port_connections/interconnect_wand" TODO: Generic interconnect
+refused "port_connections/nettype_merged" TODO: User-defined nettypes
+refused "port_connections/nettype_one_side" TODO: User-defined nettypes
+refused "port_connections/pull_net_inout" TODO: Per-bit strength on net values
+refused "port_connections/string_ports" TODO: Port copies of strings, containers and aggregates
+refused "port_connections/supply_net_inout" TODO: Per-bit strength on net values
+refused "port_connections/trireg_inout" TODO: Per-bit strength on net values
+refused "port_connections/trireg_with_pull" TODO: Per-bit strength on net values
+refused "port_connections/unconnected_pull" #75 an undriven input of another kind
+refused "port_connections/unconnected_nettype" TODO: User-defined nettypes
+refused "port_connections/unconnected_trireg" TODO: Per-bit strength on net values
+refused "port_connections/port_select_inout" TODO: Net merging and aliasing below a whole net
+bug "port_connections/ref_clocked_bit_select" #434 the shared code fits only one instance
+refused "parameters/defparam_last_wins" #114 the first defparam wins
+refused "parameters/defparam_untyped_target" #72 defparam of an untyped parameter
+refused "parameters/dollar_literal" #164 `$+1` as an index
+refused "parameters/isunbounded_hierarchical" #116 `$isunbounded` of a path
+refused "parameters/unbounded_value_range" #474 a `$` parameter as a bound
+refused "hierarchical_names/checker_instance" #138 checkers
+refused "hierarchical_names/formal_by_path" #73 a formal reached by path, and #175
+refused "hierarchical_names/imported_scope" #73 a formal reached by path
+refused "hierarchical_names/unit_call_into_top" TODO: One signal map across top-level modules
+refused "hierarchical_names/upward_block_names" #73 a formal reached by path
+refused "hierarchical_names/upward_named_block" #73 a formal reached by path
+refused "generate_constructs/checker_generate" #138 checkers
+refused "generate_constructs/module_level_specify" TODO: Specify blocks, timing checks and back-annotation
+refused "generate_constructs/ref_unselected" #504 illegal code accepted
+refused "generate_constructs/region_in_checker" #138 checkers
+refused "net_aliasing/array_shape" #542 `alias`, and #504
+refused "net_aliasing/bit_outside" #542 `alias`, and #504
+refused "net_aliasing/array_with_vector" #542 `alias`, and #504
+refused "net_aliasing/byte_swap" TODO: Net merging and aliasing below a whole net, and #542
+refused "net_aliasing/charges_differ" TODO: Per-bit strength on net values, and #542 and #504
+refused "net_aliasing/delays_differ" #542 `alias`, and #504
+refused "net_aliasing/event_on_overlap" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/force_overlap" #542 `alias`, and TODO: Net merging and aliasing below a whole net and TODO: Force and procedural continuous assignment beyond a whole variable or net
+refused "net_aliasing/implicit_default_nettype" #542 `alias`
+refused "net_aliasing/generate_loop" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/implicit_in_concat" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/implicit_generate_scope" #542 `alias`
+refused "net_aliasing/implicit_every_member" #542 `alias`
+refused "net_aliasing/in_interface" #542 `alias`
+refused "net_aliasing/input_logic_port" #542 `alias`
+refused "net_aliasing/instance_parameters" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/joins_two_groups" #542 `alias`
+refused "net_aliasing/list_of_three" #542 `alias`
+refused "net_aliasing/library_cell" #542 `alias`
+refused "net_aliasing/near_repeats" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/net_delay" #542 `alias`
+refused "net_aliasing/nettype_one_driver" TODO: User-defined nettypes, and #542
+refused "net_aliasing/nettype_two_drivers" TODO: User-defined nettypes, and #542 and #504
+refused "net_aliasing/overlap_forms" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/package_net" #542 `alias`, and #544
+refused "net_aliasing/part_partly_outside" #542 `alias`, and #504
+refused "net_aliasing/position_not_index" #542 `alias`
+refused "net_aliasing/single_driver" #542 `alias`, and TODO: User-defined nettypes and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/signedness_kept" #542 `alias`
+refused "net_aliasing/single_member" #542 `alias`, and #504
+refused "net_aliasing/strength_shared" #542 `alias`, and TODO: Per-bit strength on net values
+refused "net_aliasing/tri1_pull_kept" #542 `alias`, and TODO: Per-bit strength on net values
+refused "net_aliasing/trireg_charge_shared" #542 `alias`, and TODO: Per-bit strength on net values
+refused "net_aliasing/uneven_concats" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/typed_pattern" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/uwire_two_drivers" #542 `alias`, and #504
+refused "net_aliasing/wide_vector" #542 `alias`, and TODO: Net merging and aliasing below a whole net
+refused "net_aliasing/whole_array" #542 `alias`
+refused "net_aliasing/wired_net_resolution" #542 `alias`
+refused "interfaces/extern_task" #426 extern methods of an interface
+refused "modports/expression_bit_numbers" TODO: Modport expression over a select or concatenation
+refused "modports/expression_concat_output" TODO: Modport expression over a select or concatenation
+refused "modports/expression_concat_select" TODO: Modport expression over a select or concatenation
+refused "modports/expression_elements" TODO: Modport expression over a select or concatenation
+refused "modports/expression_concat_select_write" TODO: Modport expression over a select or concatenation
+refused "modports/expression_event_control" TODO: Modport expression over a select or concatenation
+refused "modports/expression_net_slices" TODO: Modport expression over a select or concatenation
+refused "modports/expression_pattern_output" TODO: Modport expression over a select or concatenation
+refused "modports/expression_pattern" TODO: Modport expression over a select or concatenation
+refused "modports/expression_per_instance" TODO: Modport expression over a select or concatenation
+refused "modports/expression_per_modport" TODO: Modport expression over a select or concatenation
+refused "modports/expression_sign_of_select" TODO: Modport expression over a select or concatenation
+refused "modports/expression_variable_index" TODO: Modport expression over a select or concatenation
+refused "modports/expression_width" TODO: Modport expression over a select or concatenation
+refused "modports/expression_write_forms" TODO: Modport expression over a select or concatenation
+refused "modports/forkjoin_concurrent" #426 extern methods of an interface, and #79
+refused "modports/forkjoin_calls_every_exporter" #426 extern methods of an interface, and #79
+refused "modports/forkjoin_disable_by_module" #426 extern methods of an interface, and #79
+refused "modports/forkjoin_disable_by_interface" #426 extern methods of an interface, and #79
+refused "virtual_interfaces/array_concat_null" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "virtual_interfaces/assign_instance_array" #585 an instance array assigned to handles
+refused "virtual_interfaces/assign_instance_slice" #585 an instance array assigned to handles
+refused "virtual_interfaces/clocking_cycle_delay" TODO: Cycle-delayed drive cb.sig <= ##n expr, and #437
+refused "virtual_interfaces/clocking_drive_net" TODO: Net-typed clocking output
+refused "virtual_interfaces/clocking_modport" TODO: Net-typed clocking output, and #437
+refused "virtual_interfaces/event_list_mixed" TODO: Method call, class-property, virtual-interface-member or string term in a list with a signal or a named event
+refused "virtual_interfaces/member_as_ref" #548 a handle member as a `ref` actual
+refused "virtual_interfaces/modport_expression" TODO: Modport expression port, and TODO: Modport expression over a select or concatenation
+refused "virtual_interfaces/nested_instance_array" TODO: Member or clocking block of an interface instantiated inside the interface a handle names
+refused "virtual_interfaces/nested_interface" TODO: Member or clocking block of an interface instantiated inside the interface a handle names
+refused "virtual_interfaces/nonblocking_event" TODO: Such a term as the control of <= @(...) or ->> @(...), or as a clocking event
+refused "virtual_interfaces/nonblocking_pulse" TODO: Such a term as the control of <= @(...) or ->> @(...), or as a clocking event
+bug "virtual_interfaces/method_fork_join" #431 the fork acts on the wrong instance
+bug "virtual_interfaces/method_fork_none" #431 the fork acts on the wrong instance
+bug "virtual_interfaces/static_property_method" #432 the static property of the interface is not the one written
+refused "virtual_interfaces/name_write_wakes_handle" #490 a nonblocking write by hierarchical name in a task
+bug "virtual_interfaces/handle_string_wakes_name" #276 a write through a handle does not wake a waiter by name
+bug "virtual_interfaces/handle_delayed_element_wakes_name" #510 a timed write through a handle in shared code
+bug "virtual_interfaces/object_wait_own_class" #430 properties after a waited one are read at the wrong place
+refused "packages/package_checker" TODO: Checkers
+refused "packages/package_covergroup" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "packages/package_net" #544 a net outside a module
+refused "packages/package_nettype" TODO: User-defined nettypes
+refused "packages/unit_hierarchical_reference" TODO: One signal map across top-level modules
+refused "packages/unit_net" #544 a net outside a module
+refused "programs/assertion_program_clock" #137 a clock from a program, and TODO: One signal map across top-level modules
+refused "programs/anonymous_reads_module" TODO: One signal map across top-level modules
+refused "programs/checker_in_program" #138 checkers, and TODO: One signal map across top-level modules
+refused "programs/legal_alias" #542 `alias`
+refused "programs/legal_specify" TODO: Specify blocks, timing checks and back-annotation
+refused "programs/legal_static_deferred_assertion" TODO: Deferred immediate assertion reports, and #441
+refused "programs/legal_udp_instance" TODO: User-defined primitives
+refused "programs/port_string_in_reactive" TODO: Port copies of strings, containers and aggregates
+refused "programs/top_level_references" TODO: One signal map across top-level modules
+refused "class_objects/object_kept_by_nonblocking" TODO: Deferred record with an owned payload or a target that is not a signal
+refused "class_objects/object_kept_pending_value" #557 a timed nonblocking assignment to a class handle
+refused "class_inheritance/default_argument_next_type" #350 `new(default)` drops the arguments
+refused "class_inheritance/default_argument_placement" #350 `new(default)` drops the arguments
+refused "class_inheritance/extends_default" #350 `new(default)` drops the arguments, and #355 `extends Base(default)` fails
+refused "class_inheritance/super_new_initialized_local" #668 a local before `super.new` is refused
+refused "interface_classes/randomize_classes_and_instances" TODO: Constraint blocks
+refused "interface_classes/randomize_inline_scope" TODO: Constraint blocks, and TODO: Inline constraints
+refused "interface_classes/randomize_inline_state" TODO: Constraint blocks, and TODO: Inline constraints
+refused "interface_classes/randomize_object_modes" TODO: Constraint blocks, and TODO: constraint_mode()
+refused "random_variables_and_randomize/args_array" #567 an inactive variable is not randomized, and TODO: Inline constraints, and TODO: randomize(x) naming a non-rand property, and TODO: rand_mode() on a subelement
+refused "random_variables_and_randomize/args_override_rand_mode" #567 an inactive variable is not randomized, and TODO: Inline constraints
+refused "random_variables_and_randomize/args_enum" TODO: randomize(x) naming a non-rand property, and TODO: Inline constraints
+refused "random_variables_and_randomize/args_object" TODO: Constraint blocks, and TODO: randomize(x) naming a non-rand property
+refused "random_variables_and_randomize/args_set" TODO: Constraint blocks, and TODO: randomize(x) naming a non-rand property
+refused "random_variables_and_randomize/args_scope" TODO: Inline constraints, and TODO: randomize(x) naming a non-rand property
+refused "random_variables_and_randomize/array_associative" #182 `rand` property of an unsupported type, and TODO: Constraint blocks
+refused "random_variables_and_randomize/array_resize" #182 `rand` property of an unsupported type, and TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_variables_and_randomize/array_elements" #182 `rand` property of an unsupported type, and TODO: Constraint blocks
+refused "random_variables_and_randomize/array_resize_handles" #182 `rand` property of an unsupported type, and TODO: Constraint blocks
+refused "random_variables_and_randomize/array_resize_rand_mode" #182 `rand` property of an unsupported type, and TODO: Constraint blocks, and TODO: rand_mode() on a subelement
+refused "random_variables_and_randomize/array_size_inactive" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/array_size_discarded_soft" #182 `rand` property of an unsupported type, and TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_variables_and_randomize/checker_no_random" TODO: Constraint blocks
+refused "random_variables_and_randomize/checker_null_inline" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/checker_null_constraint" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/checker_null_object_constraint" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/constraint_mode_argument_is_bit" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/constraint_mode_object" TODO: Constraint blocks, and TODO: Inline constraints, and TODO: constraint_mode()
+refused "random_variables_and_randomize/constraint_mode_replaced" TODO: Constraint blocks, and TODO: Inline constraints, and TODO: constraint_mode()
+refused "random_variables_and_randomize/constraint_mode_per_object" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/constraint_mode_state" TODO: Constraint blocks, and TODO: Inline constraints, and TODO: constraint_mode()
+refused "random_variables_and_randomize/dynamic_constraints" TODO: Constraint blocks
+refused "random_variables_and_randomize/enum_domain_nested_constrained" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/enum_domain_constrained" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/enum_domain_struct_constrained" #182 `rand` property of an unsupported type, and TODO: Inline constraints
+refused "random_variables_and_randomize/enum_domain_struct" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/enum_state_outside" TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_variables_and_randomize/failure_keeps_pre_value" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/failure_retains" #182 `rand` property of an unsupported type, and TODO: Inline constraints
+refused "random_variables_and_randomize/hidden_name_constraint" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/hooks_around_solve" #568 hooks run in the wrong order or recurse, and TODO: Constraint blocks
+refused "random_variables_and_randomize/hooks_build_members" #182 `rand` property of an unsupported type, and TODO: Constraint blocks
+refused "random_variables_and_randomize/hooks_constraint_mode" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/hidden_members" TODO: Constraint blocks
+refused "random_variables_and_randomize/hooks_nested_call" TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_variables_and_randomize/hooks_resized_array" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/illegal_rand_mode_query_struct" #182 `rand` property of an unsupported type, and #566 a query of a whole array is accepted
+refused "random_variables_and_randomize/inline_adds" TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_variables_and_randomize/inline_base_handle" TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_variables_and_randomize/inline_dotted" TODO: Inline constraints
+refused "random_variables_and_randomize/inline_forms" TODO: Inline constraints
+refused "random_variables_and_randomize/inline_local" TODO: Inline constraints
+refused "random_variables_and_randomize/inline_local_object" TODO: Inline constraints
+refused "random_variables_and_randomize/inline_local_types" TODO: Inline constraints
+refused "random_variables_and_randomize/inline_restricted" TODO: Inline constraints
+refused "random_variables_and_randomize/inline_restricted_edges" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/inline_this_super" TODO: Inline constraints
+refused "random_variables_and_randomize/inline_scope" TODO: Inline constraints
+refused "random_variables_and_randomize/legal_calls" TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_variables_and_randomize/object_handle" TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_variables_and_randomize/object_ring" #568 hooks run in the wrong order or recurse, and TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_variables_and_randomize/packed_enum_member" TODO: Inline constraints
+refused "random_variables_and_randomize/rand_four_state_constrained" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/rand_mode_array" TODO: Inline constraints, and TODO: rand_mode() on a subelement
+refused "random_variables_and_randomize/rand_mode_element_in_constraint" TODO: rand_mode() on a subelement, and TODO: Inline constraints
+refused "random_variables_and_randomize/rand_mode_in_constraint" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/rand_mode_static" #157 a `static rand` property is not randomized, and TODO: Inline constraints
+refused "random_variables_and_randomize/rand_mode_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints, and TODO: rand_mode() on a subelement
+refused "random_variables_and_randomize/rand_mode_struct_in_constraint" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/rand_range" TODO: Inline constraints
+refused "random_variables_and_randomize/rand_real" #182 `rand` property of an unsupported type, and TODO: Constraint blocks
+refused "random_variables_and_randomize/rand_spread_dynamic" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/rand_spread_struct" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/rand_uniform_real" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/randc_array" #139 `randc` on an array property
+refused "random_variables_and_randomize/randc_constrained_cycle" TODO: Constraint blocks
+refused "random_variables_and_randomize/randc_constraint_change" TODO: Inline constraints
+refused "random_variables_and_randomize/randc_enum" #52 `randc` wider than 8 bits, and #191 `randc` on an enumeration leaves its names
+refused "random_variables_and_randomize/randc_failure" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/randc_solved_first" TODO: Constraint blocks
+refused "random_variables_and_randomize/randomize_virtual" TODO: Constraint blocks
+refused "random_variables_and_randomize/shallow_copy_constraint_mode" TODO: Constraint solver and the random-variable model
+refused "random_variables_and_randomize/solver_finds_solution" TODO: Constraint blocks
+refused "random_variables_and_randomize/state_string" TODO: Constraint blocks
+refused "random_variables_and_randomize/unpacked_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints
+refused "random_generation_and_stability/object_constrained" TODO: Constraint solver and the random-variable model
+refused "random_generation_and_stability/object_without_rand" TODO: randomize(x) naming a non-rand property
+refused "random_generation_and_stability/process_srandom_constrained" TODO: Constraint solver and the random-variable model
+refused "random_generation_and_stability/scope_array_size" #182 `rand` property of an unsupported type, and TODO: Inline constraints
+refused "random_generation_and_stability/scope_call_legal" TODO: Inline constraints
+refused "random_generation_and_stability/scope_class_handle" TODO: Constraint solver and the random-variable model
+refused "random_generation_and_stability/scope_class_handle_rng" TODO: std::randomize of a class handle
+refused "random_generation_and_stability/scope_constrained_values" TODO: Inline constraints
+refused "random_generation_and_stability/scope_constraint_forms" TODO: Inline constraints
+refused "random_generation_and_stability/scope_failure_keeps_values" TODO: Inline constraints
+refused "random_generation_and_stability/scope_fixed_array" TODO: Inline constraints
+refused "random_generation_and_stability/scope_four_state" TODO: Inline constraints
+refused "random_generation_and_stability/scope_in_class_method" TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_generation_and_stability/scope_in_expression" TODO: Inline constraints
+refused "random_generation_and_stability/scope_no_arguments" #570 `std::randomize()` without arguments, and TODO: Inline constraints
+refused "random_generation_and_stability/scope_omitted_parentheses" TODO: Constraint solver and the random-variable model
+refused "random_generation_and_stability/scope_real" #182 `rand` property of an unsupported type, and TODO: Inline constraints
+refused "random_generation_and_stability/scope_related_variables" TODO: Inline constraints
+refused "random_generation_and_stability/scope_select_illegal" #504 illegal code accepted, and TODO: Inline constraints
+refused "random_generation_and_stability/scope_soft_no_arguments" TODO: Constraint solver and the random-variable model
+refused "random_generation_and_stability/scope_state_variables" TODO: Inline constraints
+refused "random_generation_and_stability/scope_update_event" TODO: Inline constraints
+refused "random_generation_and_stability/scope_unqualified" TODO: Inline constraints
+refused "random_generation_and_stability/scope_variable_kinds" TODO: Inline constraints
+refused "random_generation_and_stability/scope_class_property_constrained" TODO: Constraint solver and the random-variable model
+refused "randcase_and_randsequence/rs_rand_join_nested" #68 nested `rand join`
+refused "concurrent_statements/action_nonblocking_assignment" #110 intra-assignment timing in an action block
+refused "concurrent_statements/assert_dist_ignores_weight" #651 `dist` in a concurrent assertion is refused
+refused "concurrent_statements/assume_dist" #651 `dist` in a concurrent assertion is refused
+refused "concurrent_statements/clock_current_gate" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "concurrent_statements/expect_abandoned" TODO: expect statement beyond one plain property per process
+refused "concurrent_statements/expect_disabled" TODO: expect statement beyond one plain property per process
+refused "concurrent_statements/expect_in_task" TODO: expect statement beyond one plain property per process
+refused "concurrent_statements/expect_next_statement_region" #490 hierarchical name as the target
+refused "concurrent_statements/expect_vacuous_success" TODO: expect statement beyond one plain property per process
+refused "concurrent_statements/in_checker" TODO: Checkers
+refused "concurrent_statements/in_program" TODO: Iteration from the reactive region set back through Observed
+refused "concurrent_statements/sequence_clock_same_step" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "concurrent_statements/sequence_clock_sampled" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "concurrent_statements/vacuity_case" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_connectives" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_eventually" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_followed_by" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_if" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_implication_any_match" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_implication_consequent" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_nonoverlapped_followed_by" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_nonoverlapped_implication" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_not" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_until" TODO: Property layer with per-state obligations
+refused "procedural_assertions/clock_as_clocking_event" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "procedural_assertions/clock_edge_per_procedure" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "procedural_assertions/clock_event_variable" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "procedural_assertions/clock_iff_kept" #515 a procedural concurrent assertion is checked even when the procedure does not reach it, and TODO: Event control that knows which term woke it and waits on storage that is not a static signal, and TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "procedural_assertions/forked_child_saved" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+refused "procedural_assertions/no_clock_legal" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "procedural_assertions/past_of_automatic" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "procedural_assertions/queued_in_program" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "procedural_assertions/saved_index_sampled_element" #515 a procedural concurrent assertion is checked even when the procedure does not reach it, and TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "procedural_assertions/saved_types" #515 a procedural concurrent assertion is checked even when the procedure does not reach it, and TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "assertion_clock_and_disable/clocking_block_outside_same_clock" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "assertion_clock_and_disable/clocking_block_property_vs_default" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "assertion_clock_and_disable/disable_iff_beside_local_variable" TODO: Sequence automaton beyond one clock and no data
+refused "assertion_clock_and_disable/disable_iff_triggered_other_clock" TODO: Sequence automaton beyond one clock and no data
+refused "assertion_clock_and_disable/disable_iff_triggered" TODO: Sequence automaton beyond one clock and no data
+refused "assertion_clock_and_disable/gated_clock" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "assertion_clock_and_disable/inferred_clock_flow" TODO: Sequence automaton beyond one clock and no data
+refused "assertion_clock_and_disable/inferred_clock_in_sequence" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "assertion_clock_and_disable/inferred_clock_in_procedure" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "assertion_clock_and_disable/inferred_clock" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "assertion_clock_and_disable/inferred_disable_at_instance" #627 `$inferred_disable` is not supported
+refused "assertion_clock_and_disable/inferred_disable_none" #627 `$inferred_disable` is not supported
+refused "assertion_clock_and_disable/inferred_disable" #627 `$inferred_disable` is not supported
+refused "assertion_clock_and_disable/procedure_explicit_multiclocked" TODO: Sequence automaton beyond one clock and no data
+refused "assertion_clock_and_disable/sequence_as_clock" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "assertion_control/action_deferred_arguments" TODO: Assertion control state for every assertion kind
+refused "assertion_control/action_deferred" TODO: Assertion control state for every assertion kind
+refused "assertion_control/action_deferred_pending" TODO: Deferred immediate assertion reports
+refused "assertion_control/default_directive" TODO: Assertion control state for every assertion kind
+refused "assertion_control/deferred_module_item" TODO: Deferred immediate assertion reports
+refused "assertion_control/directive_and_name" TODO: Assertion control state for every assertion kind
+refused "assertion_control/directive_immediate" TODO: Assertion control state for every assertion kind
+refused "assertion_control/expect_ignores_directive" TODO: Assertion control state for every assertion kind
+refused "assertion_control/expect_kill" TODO: Assertion control state for every assertion kind
+refused "assertion_control/expect_lock" TODO: Assertion control state for every assertion kind
+refused "assertion_control/expect_off" TODO: Assertion control state for every assertion kind
+refused "assertion_control/expect_vacuousoff" TODO: expect statement beyond one plain property per process
+refused "assertion_control/failoff_default" TODO: Assertion control state for every assertion kind
+refused "assertion_control/failoff_failon" TODO: Assertion control state for every assertion kind
+refused "assertion_control/illegal_empty_parentheses" TODO: Assertion control state for every assertion kind
+refused "assertion_control/immediate_off_on" TODO: Assertion control state for every assertion kind
+refused "assertion_control/kill_deferred_one" TODO: Deferred immediate assertion reports
+refused "assertion_control/kill_deferred_other_process" TODO: Deferred immediate assertion reports
+refused "assertion_control/kill_in_reactive" TODO: Assertion control state for every assertion kind
+refused "assertion_control/kill_deferred" TODO: Deferred immediate assertion reports
+refused "assertion_control/levels_blocks" TODO: Assertion control state for every assertion kind
+refused "assertion_control/lock_actions" TODO: Assertion control state for every assertion kind
+refused "assertion_control/lock_one" TODO: Assertion control state for every assertion kind
+refused "assertion_control/lock_twice" TODO: Assertion control state for every assertion kind
+refused "assertion_control/lock_while_off" TODO: Assertion control state for every assertion kind
+refused "assertion_control/lock_type" TODO: Assertion control state for every assertion kind
+refused "assertion_control/lock_while_on" TODO: Assertion control state for every assertion kind
+refused "assertion_control/mask_zero" TODO: Assertion control state for every assertion kind
+refused "assertion_control/nonvacuouson_immediate" TODO: Assertion control state for every assertion kind
+refused "assertion_control/off_expression" TODO: Assertion control state for every assertion kind
+refused "assertion_control/off_deferred_pending" TODO: Deferred immediate assertion reports
+refused "assertion_control/on_keeps_passoff" TODO: Assertion control state for every assertion kind
+refused "assertion_control/passoff_cover" TODO: Assertion control state for every assertion kind
+refused "assertion_control/passon_keeps_off" TODO: Assertion control state for every assertion kind
+refused "assertion_control/scope_default_no_instance" TODO: Assertion control state for every assertion kind
+refused "assertion_control/scope_named_block" TODO: Assertion control state for every assertion kind
+refused "assertion_control/type_concurrent" TODO: Assertion control state for every assertion kind
+refused "assertion_control/type_immediate" TODO: Assertion control state for every assertion kind
+refused "assertion_control/type_expect" TODO: Assertion control state for every assertion kind
+refused "assertion_control/unlock_one" TODO: Assertion control state for every assertion kind
+refused "assertion_control/vacuousoff" TODO: Assertion control state for every assertion kind
+refused "assertion_control/violation_asserton" TODO: Assertion control state for every assertion kind
+refused "assertion_control/violation_ignores_directive" TODO: Assertion control state for every assertion kind
+refused "assertion_control/violation_kill" TODO: Assertion control state for every assertion kind
+refused "assertion_control/violation_lock" TODO: Assertion control state for every assertion kind
+refused "assertion_control/violation_scope" TODO: Assertion control state for every assertion kind
+refused "assertion_control/violation_types" TODO: Assertion control state for every assertion kind
+refused "sampled_values/abort_past_clocked" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/change_before_first_tick" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/change_other_clock" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/change_string" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/clock_expression_clocked" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/clock_expression_unclocked" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/clock_from_procedure_iff" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/clock_from_default" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/clock_from_procedure" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/clock_in_action_block" TODO: Sequence automaton beyond one clock and no data
+refused "sampled_values/clock_in_function" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/clock_in_let" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/clock_in_multiclocked" TODO: Sequence automaton beyond one clock and no data
+refused "sampled_values/disable_iff_clocked" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/explicit_clock_forms" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_action_time_multicycle" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_action_values" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_as_disable_condition" #504 illegal code accepted, and TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_changes" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_disable_iff" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_in_abort" #504 illegal code accepted, and TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_in_sequence" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_kill" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_value" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_past_changes" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_past_in_action_block" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_past_in_disable_iff" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_past" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_past_in_procedure" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_beside_local" TODO: Sequence automaton beyond one clock and no data
+refused "sampled_values/past_current_operands_first_tick" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_current_operands" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_default_of_expression" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_event_triggered" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_gate_explicit_clock" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_of_rose" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_queue_element" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_sequence_triggered" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_static_index" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_strictly_prior" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_string" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_struct_member" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/sampled_clocking_input_skew" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "sampled_values/sampled_clocking_input" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/sampled_current_operands" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/sampled_function_call" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/sampled_in_action_block" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/sampled_in_time_step" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_operators/and_empty_operand" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/empty_after_delay" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/empty_before_delay" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/empty_fusion" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/empty_twice" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/first_match_empty" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/first_match_item" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/goto_inside_match_item" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/goto_zero" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/nonconsecutive_zero" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/precedence_delay_left" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/repetition_antecedent" TODO: Property layer with per-state obligations
+refused "sequence_operators/repetition_shorthand" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/throughout_empty" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/unknown_repetition" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_declarations/assign_untyped_formal" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_declarations/bool_dynamic_elements" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/bool_static_class_member" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/declared_in_checker" TODO: Checkers
+refused "sequence_declarations/element_actual_index" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/event_formal_iff" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/event_formal_named" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/formal_string" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/formal_struct" #647 selecting a member or bits of a typed sequence formal is refused
+refused "sequence_declarations/formal_unpacked_array" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/function_const_ref" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/function_static_stateless" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/illegal_function_side_effect" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/illegal_function_state" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/instance_empty_match" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_declarations/local_variable_actual" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_declarations/triggered_untyped_formal" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_declarations/typed_part_select" #647 selecting a member or bits of a typed sequence formal is refused
+refused "property_declarations/declared_in_checker" TODO: Checkers
+refused "property_declarations/disable_around_recursion" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/empty_operand_property" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/helper_in_recursive_property" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/implies_recursive" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/mutual_recursion_one_advance" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/mutual_recursion" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/not_in_recursive_actual" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/past_of_formal" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "property_declarations/property_formal" TODO: Property layer with per-state obligations
+refused "property_declarations/recursion_after_empty_match" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursion_in_branches" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursion_through_actual" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursion_with_aborts" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_actual_without_formals" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_always" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_followed_by" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_formals_swapped" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_iff" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_implies" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_local_formals" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_overlapping_attempts" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_weak_until" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_overlapping_local_formals" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/sequence_formal_triggered" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/unbounded_actual" TODO: Property layer with per-state obligations
+refused "property_operators/and_implications" TODO: Property layer with per-state obligations
+refused "property_operators/case_string" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "property_operators/followed_by_nonoverlapped_empty_or_match" TODO: Sequence automaton beyond one clock and no data
+refused "property_operators/followed_by_overlapped_empty_match" TODO: Sequence automaton beyond one clock and no data
+refused "property_operators/if_condition_dist" #651 `dist` in a concurrent assertion is refused
+refused "property_operators/iff_operands_finish_apart" TODO: Property layer with per-state obligations
+refused "property_operators/implication_nested_overlapped" TODO: Property layer with per-state obligations
+refused "property_operators/implication_nested" TODO: Property layer with per-state obligations
+refused "property_operators/implies_operands_finish_apart" TODO: Property layer with per-state obligations
+refused "property_operators/implies_right_associative" TODO: Property layer with per-state obligations
+refused "property_operators/implies_same_start" TODO: Property layer with per-state obligations
+refused "property_operators/lower_operator_as_operand" TODO: Property layer with per-state obligations
+refused "property_operators/nonoverlapped_empty_or_match" TODO: Sequence automaton beyond one clock and no data
+refused "property_operators/not_implication_matches" TODO: Property layer with per-state obligations
+refused "property_operators/not_of_and_or" TODO: Property layer with per-state obligations
+refused "property_operators/not_of_implies_iff" TODO: Property layer with per-state obligations
+refused "property_operators/operand_truth_implies_iff" TODO: Property layer with per-state obligations
+refused "property_operators/or_implications" TODO: Property layer with per-state obligations
+refused "property_operators/pending_iff_when_clock_stops" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_else_implies" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_followed_by_implies" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_followed_by_nonoverlapped_implies" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_iff_implies" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_if_implies" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_not_and" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_nonoverlapped_implies" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_not_or" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_or_and" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_or_iff" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_overlapped_implies" TODO: Property layer with per-state obligations
+refused "property_operators/property_in_branches" TODO: Property layer with per-state obligations
+refused "property_operators/vacuous_followed_by_consequent" TODO: Property layer with per-state obligations
+refused "property_operators/vacuous_implication_operands" TODO: Property layer with per-state obligations
+refused "property_operators/vacuous_operands_implies_iff" TODO: Property layer with per-state obligations
+refused "temporal_properties/abort_of_unbounded_under_and" TODO: Property layer with per-state obligations
+refused "temporal_properties/abort_under_and" TODO: Property layer with per-state obligations
+refused "temporal_properties/accept_on_before_clock" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/accept_on_immediate" TODO: Property layer with per-state obligations
+refused "temporal_properties/accept_on_in_and" TODO: Property layer with per-state obligations
+refused "temporal_properties/always_of_accept_on" TODO: Property layer with per-state obligations
+refused "temporal_properties/always_of_eventually" TODO: Property layer with per-state obligations
+refused "temporal_properties/always_precedence" TODO: Property layer with per-state obligations
+refused "temporal_properties/always_range" TODO: Property layer with per-state obligations
+refused "temporal_properties/clock_alignment" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/eventually_equal_bounds" TODO: Property layer with per-state obligations
+refused "temporal_properties/eventually_range" TODO: Property layer with per-state obligations
+refused "temporal_properties/followed_by_antecedent_empty" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/illegal_abort_triggered" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/illegal_no_match_fusion" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/implication_operand" TODO: Property layer with per-state obligations
+refused "temporal_properties/nexttime_index" TODO: Property layer with per-state obligations
+refused "temporal_properties/nexttime" TODO: Property layer with per-state obligations
+refused "temporal_properties/nondegenerate_sequences" TODO: Property layer with per-state obligations
+refused "temporal_properties/nonoverlapped_antecedent_empty" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/not_accept_on" TODO: Property layer with per-state obligations
+refused "temporal_properties/not_temporal" TODO: Property layer with per-state obligations
+refused "temporal_properties/overlapped_antecedent_empty" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/pending_strong" TODO: Property layer with per-state obligations
+refused "temporal_properties/reject_on_local_in_operand" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/reject_on_triggered_in_operand" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/s_always_equal_bounds" TODO: Property layer with per-state obligations
+refused "temporal_properties/s_always_from_zero" TODO: Property layer with per-state obligations
+refused "temporal_properties/s_eventually_operand" TODO: Property layer with per-state obligations
+refused "temporal_properties/s_eventually_unbounded" TODO: Property layer with per-state obligations
+refused "temporal_properties/s_eventually" TODO: Property layer with per-state obligations
+refused "temporal_properties/s_eventually_precedence" TODO: Property layer with per-state obligations
+refused "temporal_properties/sync_reject_on_clock" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/sync_accept_on_rose" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "temporal_properties/until_left_operand" TODO: Property layer with per-state obligations
+refused "temporal_properties/until" TODO: Property layer with per-state obligations
+refused "temporal_properties/until_with" TODO: Property layer with per-state obligations
+refused "temporal_properties/weak_sequence" TODO: Property layer with per-state obligations
+refused "clocking_blocks/clock_iff" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/clock_named_event" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/clock_or" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/default_output_skew_only" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/default_skew_after_items" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/default_skew_override" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/default_skew_separate_items" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/edge_skew_input" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/edge_skew_no_edge_clock" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/edge_skew_own_edge" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/edge_skew_output" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/edge_skew_with_delay" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/illegal_skew_real" #657 clocking skews: x is accepted, real and `#0ns` are misreported
+refused "clocking_blocks/in_checker" TODO: Checkers
+refused "clocking_blocks/in_generate_loop" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/inout_default_skews" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/input_expression" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/input_skew_longer_than_period" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/input_skew_number" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/output_expression" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/program_ports" #137 a clock from a program
+refused "clocking_blocks/sampled_types" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/second_event_in_time_step" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/signal_in_several_blocks" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/skew_parameter" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/skew_fraction_literal" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/skew_timescale" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/value_without_history" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/zero_skew_observed" #657 clocking skews: x is accepted, real and `#0ns` are misreported
+refused "clocking_drives/default_from_global" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/default_in_generate" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/default_in_program" #137 a clock from a program
+refused "clocking_drives/drive_between_events_skew" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_bits_in_one_cycle" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_cycles_at_clock_edge" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_cycles_between_events" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_cycles_forms" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_cycles_negative" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_cycles_of_target" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_cycles_skew" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_cycles" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_operands_when_executed" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_pending_region" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_repeated_statement" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drives_in_different_cycles" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drives_maturing_together" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_two_instances" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_types" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_zero_cycles" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/global_in_checker_argument" TODO: Checkers
+refused "clocking_drives/global_in_property" TODO: Sequence automaton beyond one clock and no data
+refused "clocking_drives/global_in_program" #137 a clock from a program
+refused "clocking_drives/global_in_property_two_clocks" TODO: Sequence automaton beyond one clock and no data
+refused "clocking_drives/global_in_task_any_change" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/global_two_signals" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/last_drive_net" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/net_before_drive" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/net_bit_drive" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/net_conflict" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/net_delayed_drive" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/net_holds_and_releases" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/net_strength" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/net_two_blocks" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/variable_select_drive" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/variable_select_pending" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/zero_run_time" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "covergroups/arg_default" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/arg_input_snapshot" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/arg_handle" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/arg_input_types" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/arg_ref_targets" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/arg_named" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/arg_ref_to_function" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/arg_ref_types" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_begin_end" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_each_execution" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/arg_virtual_interface" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_end_disabled" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_end_finish" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_end_outer_disabled" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_end_jump" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_end_outputs" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_end_task_disabled" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_fork" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_function_args" #73 a formal reached by path, and TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_instance" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_method_override" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_method" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_task_or" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/clock_event_arg" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/clock_iff" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/clock_instant" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/clock_or" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/clock_ref_arg" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/clock_twice_in_step" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/clock_virtual_interface" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_base_args" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_base_event" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_base_sample" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_cross_of_base_point" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_chain" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_hidden_properties" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_inherits_option" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_keeps_base_points" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_keeps_base_cross" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_overrides_option" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_overrides_point" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_own_constructor" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_separate_type" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_replaces_base" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_skips_class" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/embedded_args" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/embedded_block_event" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/embedded_clock_in_member" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/embedded_clock_replaced" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/embedded_clock_per_object" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/embedded_guard" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/embedded_option" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/embedded_two" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/in_checker" TODO: Checkers
+refused "covergroups/instances_from_one_new" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/module_instances" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/sample_args" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/strobe_not_block_event" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/strobe_not_sample_method" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/auto_bins_wide" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bin_iff" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_bits_of_variable" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_class_constant_fork" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_class_constant_late" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_class_constant_loop" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_class_constants" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_from_arguments" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_function_const_ref" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_function_outer_variable" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_module_const" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_ref_argument" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_size_argument" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_system_function" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_wide_value" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/cp_iff" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/cp_name_from_variable" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/cp_name_visibility" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/cp_type_real" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/default_array_not_counted" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/fixed_array_size_zero" #351 an illegal size is reported as unsupported, and #663 covergroup definition errors are reported at `new`, not at their line
+refused "coverpoint_value_bins/fixed_array_wide" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/range_tolerance" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_default" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_dollar" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_fixed_array" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_integer_bounds" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_interval_option" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_interval_short_last" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_interval_single" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_intervals" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_open_array_merge" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_open_array_values" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_range" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_tolerance" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/resolve_set" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/resolve_x" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/set_fixed_array" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/set_function" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/set_parameter_array" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/set_queue_argument" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_before_distribution" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_argument" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_coverpoint_name" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_distribute_first" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_function" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_iff" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_item_type" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_keeps_duplicates" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_not_integral" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_truth" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/assign_forms" #367 writes other than a plain assignment to an option
+refused "coverage_options/auto_bin_max_instances" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/cross_at_least" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/cross_option_access" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/cross_option_levels" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/cross_type_option_struct_order" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/cross_retain" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/distribute_first" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/get_inst_coverage_merged" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/illegal_real_interval_negative" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/illegal_real_interval_zero" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/inst_levels" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/member_types" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/option_eval_time" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/merge_procedural" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/real_interval_levels" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/strobe_final_value" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/strobe_once_per_slot" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/type_defaults" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/type_levels" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/type_procedural" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/weight_inst_or_type" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/weight_zero" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/counts_inst" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/counts_type_arguments" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/cross_empty_user_bins" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/cross_excluded_from_group" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/cross_zero_denominator" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/group_implicit_coverpoints" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/group_weighted_average_cross" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_auto_bins_emptied" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_auto_bins_ignored" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_auto_bins" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_fixed_bins" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_cross_bins" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_greatest_at_least" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_single_bins" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_transition_bins" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_user_cross_bins" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_value_bins" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_wide_names" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_zero_denominator" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/overall_merged_type" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/overall_type_weights" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_and_new_formals" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_formal_default" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_formal_embedded" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_formal_guard" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_formal_kinds" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_formal_nonintegral" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_formal_ref" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_formal_scope" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_formal_type" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_from_automatic_function" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_from_property" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/set_coverage_db_name" #112 the coverage database tasks
+refused "coverage_computation/set_inst_name" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/stop_cross" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/stop_interaction" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/stop_transition" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/type_average_at_least" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/type_average_excluded_instance" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/type_average_weights" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/type_average_zero_weights" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "deferred_assertions/disable_assertion" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/disable_assertion_all_processes" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/cover_deferred" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/action_in_reactive_set" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/disable_forked_process" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/disable_non_outermost" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/final_procedure_no_report" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/disable_outermost_from_other" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/final_reported_once" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/finish_drops_reports" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/final_ref_arg" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/flush_forked_processes" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/flush_intra_assignment_event" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/flush_in_called_task" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/flush_only_own_process" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/flush_procedure_forms" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/flush_per_instance" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/flush_wait" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/flush_without_reexecution" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/forked_process_queue" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/function_arg_called_at_once" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/illegal_final_object_property" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/illegal_final_static_local" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/illegal_final_nonblocking" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/illegal_final_writes" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/illegal_ref_class_handle" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/illegal_ref_dynamic_element" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/illegal_ref_whole_queue" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/legal_actuals" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/legal_forms" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/legal_ref_static" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/legal_final_reads" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/matured_not_flushed" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/loop_queues_each_report" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/method_action" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/no_flush" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/observed_reported_each_pass" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/observed_ref_arg" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/program_report" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/ref_index_and_object_captured" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/static_action_args_no_trigger" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/scope_name_in_action" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/static_in_generate" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/static_in_interface" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/static_like_always_comb" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/system_task_args_captured" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/value_args_by_type" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/task_action_with_delay" TODO: Deferred immediate assertion reports

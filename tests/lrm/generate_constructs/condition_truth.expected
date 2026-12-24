@@ -1,0 +1,5 @@
+x: else
+1x: then
+bit 32: then
+loop until x: 0
+loop until x: 1

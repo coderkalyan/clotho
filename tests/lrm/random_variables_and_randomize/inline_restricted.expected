@@ -1,0 +1,5 @@
+(x) y: ok=1 x=50
+(x, y) y: ok=1 x=5
+(x) cfg.lim: ok=1 x=60
+(x, cfg) cfg.lim: ok=1 x=6
+(x) local::x: ok=1 x=77

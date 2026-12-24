@@ -1,0 +1,6 @@
+driven 1
+  a to b 1, b to a 1
+  opposite drivers: x x
+driven 0
+  a to b 0, b to a 0
+  opposite drivers: x x

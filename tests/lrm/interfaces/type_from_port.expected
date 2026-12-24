@@ -1,0 +1,2 @@
+default: bits=8 x=ff total=16
+override: bits=16 x=ffff total=48

@@ -1,0 +1,3 @@
+join_any: 1=100 others=0
+join_none: 1=100 others=0
+empty: begin=100 end=100

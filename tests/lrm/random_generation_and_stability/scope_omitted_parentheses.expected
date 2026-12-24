@@ -1,0 +1,3 @@
+constraint true: ok=1 a=1 b=2
+constraint false: ok=0 a=1 b=2
+no constraint: ok=1

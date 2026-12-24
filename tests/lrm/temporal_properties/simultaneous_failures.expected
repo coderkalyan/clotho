@@ -1,0 +1,3 @@
+always: fail=3
+until: fail=3
+reject_on: fail=3

@@ -1,0 +1,16 @@
+group weight=1
+group goal=100
+group comment=[]
+group at_least=1
+group auto_bin_max=64
+group cross_num_print_missing=0
+group cross_retain_auto_bins=1
+group detect_overlap=0
+group per_instance=0
+group get_inst_coverage=0
+point weight=1
+point goal=100
+point comment=[]
+point at_least=1
+point auto_bin_max=64
+point detect_overlap=0

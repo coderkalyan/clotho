@@ -1,0 +1,6 @@
+called on y
+  x: last=0 runs=0 seen=0
+  y: last=5 runs=1 1 1 seen=205 205 205
+called on x
+  x: last=6 runs=1 seen=106
+  y: last=5 runs=1 1 1 seen=205 205 205

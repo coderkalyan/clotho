@@ -1,8 +1,8 @@
 # Program blocks (IEEE 1800 Clause 24)
 
 Clause 24 is implemented. Normative for this tier. Verification
-is the LRM text against clotho's own region order (`tests/program_test.cpp`):
-iverilog 13 is not an oracle for Clause 24 (it runs a program `initial` ahead
+is the LRM text against clotho's own region order (`tests/lrm/programs`,
+`tests/program_test.cpp`): iverilog 13 is not an oracle for Clause 24 (it runs a program `initial` ahead
 of an Active `always` on the signal it waits on, and never performs 24.3's
 implicit `$finish` or descendant termination), and Verilator is excluded by
 policy.

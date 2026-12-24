@@ -1,0 +1,4 @@
+local property 1
+static property 2
+inherited property 3
+type 8

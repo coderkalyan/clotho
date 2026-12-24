@@ -1,0 +1,14 @@
+b at the start, a never, until: pass=1 fail=0 at=0
+b at the start, a never, s_until: pass=1 fail=0 at=0
+a up to the tick before b, until: pass=1 fail=0 at=3
+a up to the tick before b, s_until: pass=1 fail=0 at=3
+a ends one tick too early, until: pass=0 fail=1 at=2
+a ends one tick too early, s_until: pass=0 fail=1 at=2
+a so far, no b, until: pass=0 fail=0 at=-1
+a so far, no b, s_until: pass=0 fail=0 at=-1
+then a ends, until: pass=0 fail=1 at=2
+then a ends, s_until: pass=0 fail=1 at=2
+two attempts before b, until: pass=2 fail=0 at=2
+two attempts before b, s_until: pass=2 fail=0 at=2
+one before b, one after, until: pass=1 fail=1 at=3
+one before b, one after, s_until: pass=1 fail=1 at=3
