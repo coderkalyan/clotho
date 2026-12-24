@@ -197,13 +197,6 @@ void DesignEmitter::build_slots() {
     for (uint32_t i = 0; i < sigs.size(); ++i) {
         slots_[i].anchor = tree_.owner(Signal{ i });
     }
-    // Before classification: which members a handle nonblocking-writes decides
-    // their staging path, and every writer of such a member must agree on it.
-    for (uint32_t i = 0; i < sigs.size(); ++i) {
-        slots_[i].vif_rec = facts_.vif_nba[i];
-    }
-    nba_classify();
-
     // An undriven 4-state net powers up z (LRM 6.6); a partially-driven net uses this mask.
     const std::vector<bool>& undriven = facts_.undriven;
     uniform_.assign(sigs.size(), 0);
@@ -213,6 +206,8 @@ void DesignEmitter::build_slots() {
         const Type&  ty  = std::get<Type>(mod_.pool.get(sigs[i].type));
 
         SignalSlot& slot = slots_[i];
+        slot.vif_rec     = facts_.vif_nba[i];
+        slot.rec_masked  = nba_.masks_records(Signal{ i });
         slot.ir_type     = sigs[i].type;
         slot.storage_ty  = agg_storage_ty(sigs[i].type);
         slot.width       = lay.width == 0 ? 1 : lay.width;
@@ -234,8 +229,6 @@ void DesignEmitter::build_slots() {
             (sigs[i].force_agg && is_agg_abi(sigs[i].type))) {
             slot.is_agg = true;
             slot.has_z  = false;
-            std::vector<uint32_t> path;
-            collect_static_leaves(sigs[i].type, path, slot.static_leaves);
             continue;
         }
         if (ty.kind == Type::Kind::DynArray) {
@@ -276,6 +269,7 @@ void DesignEmitter::build_slots() {
             slot.elem_count = array_leaf_count(sigs[i].type);
         }
     }
+    nba_classify();
 }
 
 llvm::StructType* DesignEmitter::region_ty(const StateRegion& region, const std::string& name) {
@@ -326,85 +320,67 @@ void DesignEmitter::build_state_types() {
     }
 }
 
+// Shadow staging fields for NBA targets. Per-scope fields go into per-definition
+// sub-structs so sh_* indices are def-local and twin instances stage through
+// identical constants.
 void DesignEmitter::build_shadow_types() {
-    const auto sigs = mod_.signals();
-    // Shadow staging fields for NBA targets. Per-scope fields go into per-definition
-    // sub-structs so sh_* indices are def-local and twin instances stage through
-    // identical constants.
-    if (n_nba_ > 0) {
-        const auto add_slot_fields = [&](SignalSlot& slot, std::vector<llvm::Type*>& sf) {
-            // An aggregate target shadows each static leaf's mm (and z, for a
-            // 4-state leaf) plane; the commit selects leaves by the block's
-            // static-leaf-set mask. A runtime-path-only aggregate (deferred
-            // records) needs no block shadow at all.
-            if (slot.is_agg) {
-                if (slot.nba_agg) {
-                    for (AggLeaf& m : slot.static_leaves) {
-                        m.sh_mm_field = static_cast<uint32_t>(sf.size());
-                        sf.push_back(int_ty(m.four_state ? 2 * m.width : m.width));
-                        if (m.has_z) {
-                            m.sh_z_field = static_cast<uint32_t>(sf.size());
-                            sf.push_back(int_ty(m.width));
-                        }
-                    }
-                }
-                return;
-            }
-            slot.sh_mm_field = static_cast<uint32_t>(sf.size());
-            sf.push_back(int_ty(slot.four_state ? 2 * slot.width : slot.width));
-            if (slot.has_z) {
-                slot.sh_z_field = static_cast<uint32_t>(sf.size());
-                sf.push_back(int_ty(slot.width));
-            }
-            // Only a dynamic-select target needs a runtime dirty-mask field; a
-            // static-select target's mask is a compile-time immediate in its
-            // block commit.
-            if (slot.nba_dyn) {
-                slot.sh_mask_field = static_cast<uint32_t>(sf.size());
-                sf.push_back(int_ty(slot.width));
-            }
+    // A signal's fields are contiguous: a writer of another unit finds each
+    // one's address in the signal's port, by its place in the group.
+    const auto add_fields = [&](Signal sig, std::vector<llvm::Type*>& sf) {
+        const std::span<const NbaLeaf> plan = nba_.of(sig);
+        if (std::ranges::none_of(plan, [](const NbaLeaf& l) { return l.route == NbaRoute::Shadow; })) {
+            return;
+        }
+        SignalSlot&           slot = slots_[static_cast<uint32_t>(sig)];
+        uint32_t              leaf = 0;
+        std::vector<uint32_t> path;
+        collect_shadow(slot.ir_type, plan, leaf, path, slot.shadow);
+        slot.sh_first  = static_cast<uint32_t>(sf.size());
+        const auto add = [&](uint32_t bits) {
+            sf.push_back(int_ty(bits));
+            return static_cast<uint32_t>(sf.size()) - 1;
         };
-        // A signal's fields are contiguous: a writer of another unit finds each
-        // one's address in the signal's port, by its place in the group.
-        const auto add_fields = [&](SignalSlot& slot, std::vector<llvm::Type*>& sf) {
-            slot.sh_first = static_cast<uint32_t>(sf.size());
-            add_slot_fields(slot, sf);
-            slot.sh_count = static_cast<uint32_t>(sf.size()) - slot.sh_first;
-        };
+        for (ShadowLeaf& m : slot.shadow) {
+            m.mm_field = add(m.four_state ? 2 * m.width : m.width);
+            if (m.has_z) {
+                m.z_field = add(m.width);
+            }
+            if (m.run_time_bits) {
+                m.mask_field = add(m.width);
+            }
+        }
+        slot.sh_count = static_cast<uint32_t>(sf.size()) - slot.sh_first;
+    };
 
-        std::vector<llvm::Type*> sf;
-        std::vector<std::tuple<llvm::StructType*, std::vector<llvm::Type*>, llvm::StructType*>>
-          shadow_defs;
-        for (uint32_t a = 0; a < anchors_.size(); ++a) {
-            std::vector<llvm::Type*> af;
-            for (const Signal sig : tree_[a].signals) {
-                if (SignalSlot& slot = slots_[static_cast<uint32_t>(sig)]; slot.nba) {
-                    add_fields(slot, af);
-                }
-            }
-            if (af.empty()) {
-                continue;
-            }
-            Anchor& an = anchors_[a];
-            for (const auto& [ty, flds, st] : shadow_defs) {
-                if (ty == an.ty && flds == af) {
-                    an.shadow_ty = st;
-                    break;
-                }
-            }
-            if (an.shadow_ty == nullptr) {
-                an.shadow_ty = llvm::StructType::create(ctx_, af, an.ty->getName().str() + ".shadow");
-                shadow_defs.emplace_back(an.ty, std::move(af), an.shadow_ty);
+    std::vector<std::tuple<llvm::StructType*, std::vector<llvm::Type*>, llvm::StructType*>> shadow_defs;
+    for (uint32_t a = 0; a < anchors_.size(); ++a) {
+        std::vector<llvm::Type*> af;
+        for (const Signal sig : tree_[a].signals) {
+            add_fields(sig, af);
+        }
+        if (af.empty()) {
+            continue;
+        }
+        Anchor& an = anchors_[a];
+        for (const auto& [ty, flds, st] : shadow_defs) {
+            if (ty == an.ty && flds == af) {
+                an.shadow_ty = st;
+                break;
             }
         }
-        for (uint32_t i = 0; i < sigs.size(); ++i) {
-            if (slots_[i].anchor == SignalSlot::no_anchor && slots_[i].nba) {
-                add_fields(slots_[i], sf);
-            }
+        if (an.shadow_ty == nullptr) {
+            an.shadow_ty = llvm::StructType::create(ctx_, af, an.ty->getName().str() + ".shadow");
+            shadow_defs.emplace_back(an.ty, std::move(af), an.shadow_ty);
         }
-        if (!sf.empty()) {
-            shadow_ty_ = llvm::StructType::create(ctx_, sf, "clotho.nba.shadow");
+    }
+    std::vector<llvm::Type*> sf;
+    for (uint32_t i = 0; i < slots_.size(); ++i) {
+        if (slots_[i].anchor == SignalSlot::no_anchor) {
+            add_fields(Signal{ i }, sf);
         }
+    }
+    if (!sf.empty()) {
+        shadow_ty_ = llvm::StructType::create(ctx_, sf, "clotho.nba.shadow");
     }
 }
 
@@ -431,8 +407,10 @@ uint32_t BodyEmitter::binding_of(const SignalSlot& s) {
     return it->second;
 }
 
-llvm::Value* BodyEmitter::own_field(uint32_t field, llvm::Type* ty) {
-    Anchor& a = design_.anchors_[own_anchor_];
+llvm::Value* BodyEmitter::own_field(RecordPart part, uint32_t k) {
+    Anchor&           a     = design_.anchors_[own_anchor_];
+    const uint32_t    field = a.record->field(part, k);
+    llvm::Type* const ty    = cell_ty(*cell_of(part));
     if (own_ctx_ != nullptr) {
         return b_.CreateLoad(ty, b_.CreateInBoundsGEP(a.ctx_ty, own_ctx_, { b_.getInt32(0), b_.getInt32(field) }));
     }
@@ -455,11 +433,11 @@ llvm::Constant* DesignEmitter::storage_address(const SignalSlot& s) {
 
 llvm::Constant* DesignEmitter::port_address(const SignalSlot& s) {
     assert(s.anchor != SignalSlot::no_anchor && port_of(s) != nullptr);
-    const auto si = static_cast<size_t>(&s - slots_.data());
-    Anchor&    a  = anchors_[s.anchor];
+    const auto     sig   = static_cast<Signal>(&s - slots_.data());
+    Anchor&        a     = anchors_[s.anchor];
+    const uint32_t field = a.record->field(RecordPart::Port, ports_->position(sig));
     return llvm::ConstantExpr::getInBoundsGetElementPtr(
-      a.ctx_ty, ensure_ctx(a),
-      llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(a.ctx_port_base + port_field_[si]) });
+      a.ctx_ty, ensure_ctx(a), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(field) });
 }
 
 llvm::Value* BodyEmitter::bound_record(const SignalSlot& s) {
@@ -467,7 +445,7 @@ llvm::Value* BodyEmitter::bound_record(const SignalSlot& s) {
     if (k == no_bind || s.anchor == SignalSlot::no_anchor) {
         return nullptr;
     }
-    return own_field(design_.anchors_[own_anchor_].ctx_bind_base + 3 * k + 1, llvm::PointerType::getUnqual(ctx_));
+    return own_field(RecordPart::Bind, bind_field(k, BindField::Record));
 }
 
 llvm::Value* BodyEmitter::bound_port(const SignalSlot& s) {
@@ -478,15 +456,12 @@ llvm::Value* BodyEmitter::bound_port(const SignalSlot& s) {
     if (k == no_bind) {
         return nullptr;
     }
-    return own_field(design_.anchors_[own_anchor_].ctx_bind_base + 3 * k + 2, llvm::PointerType::getUnqual(ctx_));
+    return own_field(RecordPart::Bind, bind_field(k, BindField::Port));
 }
 
 const PortLayout* DesignEmitter::port_of(const SignalSlot& s) const {
     const auto si = static_cast<size_t>(&s - slots_.data());
-    if (si >= port_idx_.size() || port_idx_[si] == no_port) {
-        return nullptr;
-    }
-    return &port_layouts_[port_idx_[si]];
+    return ports_.has_value() && si < slots_.size() ? ports_->of(static_cast<Signal>(si)) : nullptr;
 }
 
 bool DesignEmitter::uniform(Signal sig) const {
@@ -504,11 +479,14 @@ llvm::Value* BodyEmitter::port_elem_ptr(const SignalSlot& s, uint32_t elem) {
     assert(pl != nullptr && elem != no_port_elem);
     llvm::Value* port = bound_port(s);
     if (port == nullptr) {
-        const auto si = static_cast<size_t>(&s - design_.slots_.data());
-        Anchor&    a  = design_.anchors_[s.anchor];
-        port          = ctx_field_ptr(a, a.ctx_port_base + design_.port_field_[si]);
+        const auto sig = static_cast<Signal>(&s - design_.slots_.data());
+        port           = ctx_field_ptr(design_.anchors_[s.anchor], RecordPart::Port, design_.ports_->position(sig));
     }
-    return b_.CreateStructGEP(pl->ty, port, elem);
+    return b_.CreateStructGEP(design_.port_ty(*pl), port, elem);
+}
+
+llvm::Value* BodyEmitter::port_cell(const PortLayout& pl, llvm::Value* port, uint32_t cell) {
+    return b_.CreateLoad(cell_ty(pl.cells[cell]), b_.CreateStructGEP(design_.port_ty(pl), port, cell));
 }
 
 llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
@@ -535,7 +513,7 @@ llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
         return v;
     };
     if (const uint32_t k = binding_of(s); k != no_bind) {
-        return mark(own_field(design_.anchors_[own_anchor_].ctx_bind_base + 3 * k, llvm::PointerType::getUnqual(ctx_)), false);
+        return mark(own_field(RecordPart::Bind, bind_field(k, BindField::Storage)), false);
     }
     const std::array<llvm::Value*, 2> idx{ b_.getInt32(0), b_.getInt32(s.element) };
     if (s.anchor == SignalSlot::no_anchor) {
@@ -543,7 +521,7 @@ llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
     }
     Anchor&      a    = design_.anchors_[s.anchor];
     const bool   own  = own_anchor_ != SignalSlot::no_anchor && &a == &design_.anchors_[own_anchor_] && ctx_override_ == nullptr;
-    llvm::Value* base = def_relative_for(s) ? mark(ctx_field(a, kCtxState, llvm::PointerType::getUnqual(ctx_)), own)
+    llvm::Value* base = def_relative_for(s) ? mark(ctx_field(a, RecordPart::State), own)
                                             : static_cast<llvm::Value*>(design_.sym(a.state_gv));
     return b_.CreateInBoundsGEP(a.ty, base, idx);
 }
@@ -557,9 +535,9 @@ llvm::Value* BodyEmitter::vif_head_ptr(Signal sig, uint32_t edge) {
     Anchor&      a    = design_.anchors_[s.anchor];
     if (llvm::Value* port = bound_port(s); port != nullptr && design_.port_of(s)->vif[edge] != no_port_elem) {
         const PortLayout& pl = *design_.port_of(s);
-        return b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), b_.CreateStructGEP(pl.ty, port, pl.vif[edge]));
+        return port_cell(pl, port, pl.vif[edge]);
     }
-    llvm::Value* base = def_relative_for(s) ? ctx_field(a, kCtxState, llvm::PointerType::getUnqual(ctx_))
+    llvm::Value* base = def_relative_for(s) ? ctx_field(a, RecordPart::State)
                                             : static_cast<llvm::Value*>(design_.sym(a.state_gv));
     return b_.CreateInBoundsGEP(a.ty, base, { b_.getInt32(0), b_.getInt32(element_of(a.ty, head)) });
 }
@@ -588,12 +566,12 @@ llvm::Value* BodyEmitter::shadow_ptr(const SignalSlot& owner, uint32_t field) {
         if (llvm::Value* port = bound_port(owner); port != nullptr) {
             const PortLayout& pl = *design_.port_of(owner);
             assert(field >= owner.sh_first && field - owner.sh_first < pl.n_shadow);
-            return b_.CreateLoad(ptr, b_.CreateStructGEP(pl.ty, port, pl.shadow + (field - owner.sh_first)));
+            return port_cell(pl, port, pl.shadow + (field - owner.sh_first));
         }
         // An NBA target's anchor always carries a shadow struct (the
         // fields were assigned per anchor in build_shadow_types).
         Anchor&      a    = design_.anchors_[owner.anchor];
-        llvm::Value* base = def_relative_for(owner) ? ctx_field(a, kCtxShadow, ptr) : b_.CreateLoad(ptr, design_.anchor_shadow_base(a));
+        llvm::Value* base = def_relative_for(owner) ? ctx_field(a, RecordPart::Shadow) : b_.CreateLoad(ptr, design_.anchor_shadow_base(a));
         return b_.CreateInBoundsGEP(a.shadow_ty, base, { b_.getInt32(0), b_.getInt32(field) });
     }
     llvm::Value* base = b_.CreateLoad(ptr, design_.shadow_base_gv());
@@ -655,8 +633,9 @@ llvm::GlobalVariable* DesignEmitter::ensure_ctx(Anchor& a) {
 
 // Address of one instance-record field. `ctx_override_` redirects to an instance
 // chosen at run time — a virtual interface access (LRM 25.9).
-llvm::Value* BodyEmitter::ctx_field_ptr(Anchor& a, uint32_t field) {
-    llvm::Value* rec = nullptr;
+llvm::Value* BodyEmitter::ctx_field_ptr(Anchor& a, RecordPart part, uint32_t k) {
+    const uint32_t field = a.record->field(part, k);
+    llvm::Value*   rec   = nullptr;
     if (ctx_override_ != nullptr && ctx_override_anchor_ != SignalSlot::no_anchor &&
         &a == &design_.anchors_[ctx_override_anchor_]) {
         rec = ctx_override_;
@@ -670,8 +649,8 @@ llvm::Value* BodyEmitter::ctx_field_ptr(Anchor& a, uint32_t field) {
       a.ctx_ty, design_.ensure_ctx(a), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(field) });
 }
 
-llvm::Value* BodyEmitter::ctx_field(Anchor& a, uint32_t field, llvm::Type* ty) {
-    return b_.CreateLoad(ty, ctx_field_ptr(a, field));
+llvm::Value* BodyEmitter::ctx_field(Anchor& a, RecordPart part, uint32_t k) {
+    return b_.CreateLoad(cell_ty(*cell_of(part)), ctx_field_ptr(a, part, k));
 }
 
 llvm::Value* BodyEmitter::record_ptr(const SignalSlot& s, llvm::Value* vif_ctx) {
@@ -703,7 +682,7 @@ void BodyEmitter::materialize_group_ctx() {
         return;
     }
     Anchor&            a    = design_.anchors_[own_anchor_];
-    llvm::Value* const slot = b_.CreateAdd(ctx_field(a, a.ctx_wake_base, b_.getInt32Ty()), b_.getInt32(own_ordinal_));
+    llvm::Value* const slot = b_.CreateAdd(ctx_field(a, RecordPart::WakeBase), b_.getInt32(own_ordinal_));
     sched_ptr_ = b_.CreateInBoundsGEP(wake_ty(), design_.sym(design_.sched_state_.wake_gv), { slot, b_.getInt32(0) });
 }
 
@@ -862,7 +841,6 @@ void DesignEmitter::assign_id_fields() {
         a.fill(no_id);
         return a;
     }());
-    id_has_.assign(n, {});
     const auto note = [&](const std::vector<Signal>& sigs, IdFamily f, uint32_t base) {
         for (uint32_t k = 0; k < sigs.size(); ++k) {
             id_val_[static_cast<uint32_t>(sigs[k])][static_cast<uint32_t>(f)] = base + k;
@@ -931,245 +909,28 @@ void DesignEmitter::assign_id_fields() {
             spread(spread, top);
         }
     }
-    // The instances that share a state type (a definition) lay their ports out
-    // alike: an id is there for a member if any of them has it. Code lowered
-    // against one instance of a definition runs on another's record when a handle
-    // names it (CtxOverride), and the units of two instances of a definition can
-    // differ in which of their members have ids.
-    using Presence = std::vector<std::array<bool, kIdFamilies>>;
-    ankerl::unordered_dense::map<llvm::StructType*, Presence> present;
-    for (uint32_t ai = 0; ai < anchors_.size(); ++ai) {
-        Presence&   p    = present[anchors_[ai].ty];
-        const auto& sigs = anchor_signals_[ai];
-        if (p.size() < sigs.size()) {
-            p.resize(sigs.size(), {});
-        }
-        for (uint32_t pos = 0; pos < sigs.size(); ++pos) {
-            if (sigs[pos] == Signal{ ~0u }) {
-                continue;
-            }
-            for (uint32_t f = 0; f < kIdFamilies; ++f) {
-                p[pos][f] = p[pos][f] || id_val_[static_cast<uint32_t>(sigs[pos])][f] != no_id;
-            }
-        }
-    }
-    for (uint32_t ai = 0; ai < anchors_.size(); ++ai) {
-        const Presence& p    = present.at(anchors_[ai].ty);
-        const auto&     sigs = anchor_signals_[ai];
-        for (uint32_t pos = 0; pos < sigs.size(); ++pos) {
-            if (sigs[pos] != Signal{ ~0u }) {
-                id_has_[static_cast<uint32_t>(sigs[pos])] = p[pos];
-            }
-        }
-    }
 }
 
-void DesignEmitter::build_ports() {
-    const size_t n = mod_.signals().size();
-    port_layouts_.clear();
-    ty_ports_.clear();
-    port_idx_.assign(n, no_port);
-    port_field_.assign(n, no_port);
-
-    struct Facts {
-        std::array<bool, 3>           sta{};
-        std::array<bool, 3>           dyn{};
-        std::array<bool, 3>           vif{};
-        std::array<bool, kIdFamilies> id{};
-        bool                          vcd      = false;
-        bool                          canon    = false;
-        uint32_t                      n_shadow = 0;
-    };
-    ankerl::unordered_dense::map<llvm::StructType*, std::vector<Facts>> joined;
-    for (uint32_t ai = 0; ai < anchors_.size(); ++ai) {
-        std::vector<Facts>& facts = joined[anchors_[ai].ty];
-        const auto&         sigs  = anchor_signals_[ai];
-        if (facts.size() < sigs.size()) {
-            facts.resize(sigs.size());
-        }
-        for (uint32_t pos = 0; pos < sigs.size(); ++pos) {
-            if (sigs[pos] == Signal{ ~0u }) {
-                continue;
-            }
-            const auto si = static_cast<uint32_t>(sigs[pos]);
-            Facts&     f  = facts[pos];
-            for (uint32_t e = 0; e < 3; ++e) {
-                f.sta[e] = f.sta[e] || sched_state_.sta_has[si][e];
-                f.dyn[e] = f.dyn[e] || sched_state_.wait_dyn_gv[si][e] != nullptr;
-                f.vif[e] = f.vif[e] || facts_.vif_wait[si][e];
-            }
-            for (uint32_t k = 0; k < kIdFamilies; ++k) {
-                f.id[k] = f.id[k] || id_has_[si][k];
-            }
-            f.vcd      = f.vcd || (design_uses_vcd_ && vcd_index_[si] >= 0);
-            f.n_shadow = std::max(f.n_shadow, slots_[si].sh_count);
-            if (uniform(sigs[pos])) {
-                // The canonical port of bound storage: a wake mask, every bucket,
-                // every id, the dump-var index whenever the design dumps, and a
-                // shadow address for each field the slot can stage (mm, z, dirty
-                // mask), so a child's code finds one layout whichever signal it is
-                // bound to. What this instance lacks the record leaves null or no_id.
-                f.canon = true;
-                f.sta.fill(true);
-                f.dyn.fill(true);
-                f.id.fill(true);
-                f.vcd      = f.vcd || design_uses_vcd_;
-                f.n_shadow = std::max(f.n_shadow, slots_[si].four_state ? 3u : 2u);
-            }
-        }
-    }
-
-    auto* ptr = llvm::PointerType::getUnqual(ctx_);
-    auto* i32 = b_.getInt32Ty();
-    // Port elements are a function of the facts alone.
-    const auto lay_out = [&](const Facts& f) {
-        PortLayout               pl;
-        std::vector<llvm::Type*> el;
-        const auto               add = [&](llvm::Type* t) {
-            el.push_back(t);
-            return static_cast<uint32_t>(el.size() - 1);
-        };
-        if (f.canon) {
-            pl.mask = add(i32);
-        }
+std::vector<PortFacts> DesignEmitter::port_facts() const {
+    std::vector<PortFacts> facts(slots_.size());
+    for (uint32_t si = 0; si < facts.size(); ++si) {
+        PortFacts& f = facts[si];
         for (uint32_t e = 0; e < 3; ++e) {
-            if (f.sta[e]) {
-                pl.sta[e] = add(ptr);
-            }
-            if (f.dyn[e]) {
-                pl.dyn[e] = { .base = add(ptr), .len = add(ptr), .cap = add(i32) };
-            }
+            f.dyn[e] = sched_state_.wait_dyn_gv[si][e] != nullptr;
         }
         for (uint32_t k = 0; k < kIdFamilies; ++k) {
-            if (f.id[k]) {
-                pl.id[k] = add(i32);
-            }
+            f.id[k] = id_val_[si][k] != no_id;
         }
-        for (uint32_t e = 0; e < 3; ++e) {
-            if (f.vif[e]) {
-                pl.vif[e] = add(ptr);
-            }
-        }
-        if (f.vcd) {
-            pl.vcd = add(i32);
-        }
-        if (f.n_shadow != 0) {
-            pl.shadow   = static_cast<uint32_t>(el.size());
-            pl.n_shadow = f.n_shadow;
-            for (uint32_t k = 0; k < f.n_shadow; ++k) {
-                add(ptr);
-            }
-        }
-        if (!el.empty()) {
-            pl.ty = llvm::StructType::get(ctx_, el);
-        }
-        return pl;
-    };
-
-    ankerl::unordered_dense::map<llvm::StructType*, std::vector<std::pair<uint32_t, uint32_t>>> placed;
-    for (const auto& [ty, facts] : joined) {
-        auto& at = placed[ty];
-        for (const Facts& f : facts) {
-            PortLayout pl = lay_out(f);
-            if (pl.ty == nullptr) {
-                at.emplace_back(no_port, no_port);
-                continue;
-            }
-            auto& types = ty_ports_[ty];
-            at.emplace_back(static_cast<uint32_t>(port_layouts_.size()), static_cast<uint32_t>(types.size()));
-            types.push_back(pl.ty);
-            port_layouts_.push_back(std::move(pl));
-        }
+        f.sta     = sched_state_.sta_has[si];
+        f.dumped  = signal_dumped(Signal{ si });
+        f.uniform = uniform(Signal{ si });
+        f.shadow  = slots_[si].sh_count;
+        f.wake    = wake_mask(si);
     }
-    for (uint32_t ai = 0; ai < anchors_.size(); ++ai) {
-        const auto& at   = placed.at(anchors_[ai].ty);
-        const auto& sigs = anchor_signals_[ai];
-        for (uint32_t pos = 0; pos < sigs.size(); ++pos) {
-            if (sigs[pos] == Signal{ ~0u }) {
-                continue;
-            }
-            const auto si  = static_cast<uint32_t>(sigs[pos]);
-            port_idx_[si]   = at[pos].first;
-            port_field_[si] = at[pos].second;
-        }
-    }
-
-    // The wake bits each canonical port's code decides from (PortLayout::need,
-    // all). Code that stores to a port is shared two ways: the instances of the
-    // port's own unit share their code, and the instances of a unit that imports
-    // the signal share theirs, reaching whatever signal binding k names in each
-    // through the record (bound_port). The layout of a parent's signal is per
-    // position in the parent, so two instances of one child can be bound to
-    // signals of different layouts, and code lowered for the first must be right
-    // for the second. So the bits are joined over every signal of the layout, and
-    // then over every layout a binding ordinal of a unit names in any instance.
-    if (!config_.port_wake_needs) {
-        return;
-    }
-    std::vector<uint8_t> seen(port_layouts_.size(), 0);
-    for (uint32_t si = 0; si < n; ++si) {
-        if (port_idx_[si] == no_port || slots_[si].anchor == SignalSlot::no_anchor) {
-            continue;
-        }
-        PortLayout& pl = port_layouts_[port_idx_[si]];
-        if (pl.mask == no_port_elem) {
-            continue;
-        }
-        const uint32_t mask = wake_mask(si, pl);
-        if (seen[port_idx_[si]] == 0) {
-            seen[port_idx_[si]] = 1;
-            pl.need             = 0;
-            pl.all              = ~0u;
-        }
-        pl.need |= mask;
-        pl.all &= mask;
-    }
-
-    std::vector<uint32_t> root(port_layouts_.size());
-    std::iota(root.begin(), root.end(), 0u);
-    const auto find = [&](uint32_t p) {
-        while (root[p] != p) {
-            root[p] = root[root[p]];
-            p       = root[p];
-        }
-        return p;
-    };
-    // Per unit, the layout its binding k names in the first instance seen.
-    ankerl::unordered_dense::map<uint32_t, std::vector<uint32_t>> first;
-    for (const Anchor& a : anchors_) {
-        if (a.inst.decl.unit == InstanceScope::no_unit) {
-            continue;
-        }
-        std::vector<uint32_t>& at = first[a.inst.decl.unit];
-        if (at.size() < a.inst.externs.size()) {
-            at.resize(a.inst.externs.size(), no_port);
-        }
-        for (uint32_t k = 0; k < a.inst.externs.size(); ++k) {
-            const auto si = static_cast<uint32_t>(a.inst.externs[k]);
-            if (slots_[si].anchor == SignalSlot::no_anchor || port_idx_[si] == no_port ||
-                port_layouts_[port_idx_[si]].mask == no_port_elem) {
-                continue;
-            }
-            if (at[k] == no_port) {
-                at[k] = port_idx_[si];
-            } else {
-                root[find(port_idx_[si])] = find(at[k]);
-            }
-        }
-    }
-    std::vector<uint32_t> need(port_layouts_.size(), 0);
-    std::vector<uint32_t> all(port_layouts_.size(), ~0u);
-    for (uint32_t p = 0; p < port_layouts_.size(); ++p) {
-        need[find(p)] |= port_layouts_[p].need;
-        all[find(p)] &= port_layouts_[p].all;
-    }
-    for (uint32_t p = 0; p < port_layouts_.size(); ++p) {
-        port_layouts_[p].need = need[find(p)];
-        port_layouts_[p].all  = all[find(p)];
-    }
+    return facts;
 }
 
-uint32_t DesignEmitter::wake_mask(uint32_t si, const PortLayout& pl) const {
+uint32_t DesignEmitter::wake_mask(uint32_t si) const {
     uint32_t mask = 0;
     for (uint32_t e = 0; e < 3; ++e) {
         const uint32_t trig = static_cast<uint32_t>(IdFamily::TrigPos) + e;
@@ -1177,85 +938,81 @@ uint32_t DesignEmitter::wake_mask(uint32_t si, const PortLayout& pl) const {
         mask |= (sched_state_.wait_dyn_gv[si][e] != nullptr ? 1u : 0u) << (PortLayout::mask_dyn + e);
         mask |= (id_val_[si][trig] != no_id ? 1u : 0u) << (PortLayout::mask_trig + e);
     }
-    mask |= (pl.vcd != no_port_elem && vcd_index_[si] >= 0 ? 1u : 0u) << PortLayout::mask_vcd;
+    mask |= (signal_dumped(Signal{ si }) ? 1u : 0u) << PortLayout::mask_vcd;
     return mask;
 }
 
-// Runs after fusion grouping, trigger colouring, wait-queue sizing and
-// build_sched_flags, before lowering. The block-id field of a group function
-// is indexed by the def-local ordinal of its front process.
-void DesignEmitter::build_instance_ctx_layout() {
-    assign_id_fields();
-    build_ports();
-    // Twin instances own the same number of processes; size blk fields by the
-    // definition-wide maximum so layouts agree even if one of them degenerated
-    // (they should be equal by construction).
-    ankerl::unordered_dense::map<llvm::StructType*, uint32_t> def_blk;
-    for (const Anchor& a : anchors_) {
-        auto& n = def_blk[a.ty];
-        n       = std::max(n, a.n_owned);
+llvm::Type* Emitter::cell_ty(Cell cell) {
+    switch (cell) {
+        case Cell::Int32:
+            return b_.getInt32Ty();
+        case Cell::Int64:
+            return b_.getInt64Ty();
+        case Cell::Pointer:
+            return raw_ptr_ty();
     }
+    llvm_unreachable("a cell has a type");
+}
 
-    auto* ptr = llvm::PointerType::getUnqual(ctx_);
-    any_defer_ = std::any_of(facts_.processes.begin(), facts_.processes.end(),
-                             [](const auto& p) { return p.gen_counter; });
-    const bool any_rng = queries_->any_proc_draws_rng();
-    const bool any_program = queries_->has_program_initial();
-    auto* i32 = b_.getInt32Ty();
-    // Per unit, not per state type: two units can lay their own signals out
-    // alike (the same definition at different parameters) yet import different
-    // things, and the record is as much a unit's as its code is.
-    std::map<std::pair<llvm::StructType*, uint32_t>, llvm::StructType*> def_ctx;
-    for (Anchor& a : anchors_) {
-        a.n_blk          = def_blk[a.ty];
-        a.n_bind         = static_cast<uint32_t>(a.inst.externs.size());
-        a.n_fbind        = static_cast<uint32_t>(a.inst.decl.fn_externs.size());
-        a.n_defer        = any_defer_ ? a.n_blk : 0;
-        a.n_proc         = design_uses_process_ || any_rng ? a.n_blk : 0;
-        a.n_prog         = any_program ? 1 : 0;
-        a.n_port         = static_cast<uint32_t>(ty_ports_[a.ty].size());
-        a.ctx_blk_base   = kCtxFixed;
-        a.ctx_wake_base  = a.ctx_blk_base + a.n_blk;
-        // The wake base, then the ports: the fields that lead are the ones every
-        // body reads, and the ports of a definition are the same for every unit of it.
-        a.ctx_port_base   = a.ctx_wake_base + 1;
-        a.ctx_bind_base   = a.ctx_port_base + a.n_port;
-        a.ctx_fbind_base  = a.ctx_bind_base + 3 * a.n_bind;
-        a.ctx_name_base   = a.ctx_fbind_base + a.n_fbind;
-        a.ctx_defer_base  = a.ctx_name_base + 1;
-        a.ctx_proc_base   = a.ctx_defer_base + a.n_defer;
-        a.ctx_prog_base   = a.ctx_proc_base + a.n_proc;
-        a.ctx_dis_base    = a.ctx_prog_base + a.n_prog;
-        a.ctx_cov_base    = a.ctx_dis_base + static_cast<uint32_t>(a.inst.decl.disable_locals.size());
-        a.ctx_subblk_base = a.ctx_cov_base + static_cast<uint32_t>(a.inst.decl.cover_locals.size());
-        a.ctx_expect_base = a.ctx_subblk_base + static_cast<uint32_t>(a.inst.decl.fn_locals.size());
-        a.ctx_dpi_base    = a.ctx_expect_base + static_cast<uint32_t>(a.inst.expects.size());
-        const auto [it, fresh] = def_ctx.try_emplace({ a.ty, a.inst.decl.unit }, nullptr);
-        if (fresh) {
-            std::vector<llvm::Type*> f{ i32, ptr, ptr };
-            static_assert(kCtxFixed == 3 && kCtxFirstVcd == 0 && kCtxShadow == 1 && kCtxState == 2,
-                          "the record's leading fields are first_vcd, shadow, state");
-            f.insert(f.end(), a.n_blk, i32);
-            f.push_back(i32); // the index of the first wake slot (ctx_wake_base)
-            f.insert(f.end(), ty_ports_[a.ty].begin(), ty_ports_[a.ty].end()); // the ports (ctx_port_base)
-            f.insert(f.end(), 3 * a.n_bind, ptr);
-            f.insert(f.end(), a.n_fbind, ptr);
-            f.push_back(ptr); // the instance's name handle (ctx_name_base)
-            f.insert(f.end(), a.n_defer, b_.getInt64Ty());
-            f.insert(f.end(), a.n_proc, i32);
-            f.insert(f.end(), a.n_prog, i32);
-            f.insert(f.end(), a.inst.decl.disable_locals.size(), i32);
-            f.insert(f.end(), a.inst.decl.cover_locals.size(), i32);
-            f.insert(f.end(), a.inst.decl.fn_locals.size(), i32);
-            f.insert(f.end(), a.inst.expects.size(), ptr);
-            f.insert(f.end(), a.inst.dpi_context_imports.size(), i32);
-            it->second = llvm::StructType::create(
-              ctx_, f, a.ty->getName().str() + ".ctx");
+llvm::StructType* DesignEmitter::port_ty(const PortLayout& port) const {
+    return port_tys_[port.index];
+}
+
+// Runs after fusion grouping, trigger colouring, wait-queue sizing and build_sched_flags, before
+// lowering.
+void DesignEmitter::build_records() {
+    assign_id_fields();
+    ports_.emplace(mod_, tree_, *layout_, port_facts(), design_uses_vcd_, config_.port_wake_needs);
+    std::vector<uint32_t> owned;
+    owned.reserve(anchors_.size());
+    for (const Anchor& a : anchors_) {
+        owned.push_back(a.n_owned);
+    }
+    records_.emplace(tree_, *layout_, *ports_, owned,
+                     RecordPlan::Uses{
+                       .defer     = std::ranges::any_of(facts_.processes, [](const auto& p) { return p.gen_counter; }),
+                       .processes = design_uses_process_ || queries_->any_proc_draws_rng(),
+                       .program   = queries_->has_program_initial(),
+                     });
+
+    // LLVM lays out a struct that is not packed for itself, so its offsets are held to the plan's.
+    [[maybe_unused]] const auto agree = [&](llvm::StructType* st, const FieldLayout& fields) {
+        const llvm::StructLayout* of = root_env_.llmod.getDataLayout().getStructLayout(st);
+        bool                      ok = of->getSizeInBytes() == fields.extent().bytes;
+        for (uint32_t f = 0; f < fields.size(); ++f) {
+            ok = ok && of->getElementOffset(f) == fields.offset(f);
         }
-        a.ctx_ty = it->second;
-        assert(a.ctx_ty->getNumElements() ==
-                 a.ctx_dpi_base + a.inst.dpi_context_imports.size() &&
-               "instances of one unit lay their records out alike");
+        return ok;
+    };
+    for (const PortLayout& port : ports_->layouts()) {
+        std::vector<llvm::Type*> cells;
+        for (const Cell cell : port.cells) {
+            cells.push_back(cell_ty(cell));
+        }
+        port_tys_.push_back(llvm::StructType::get(ctx_, cells));
+        assert(agree(port_tys_.back(), port.fields()) && "LLVM puts a port's cells where the plan does");
+    }
+    std::vector<llvm::StructType*> types;
+    for (const RecordLayout& record : records_->layouts()) {
+        std::vector<llvm::Type*> fields;
+        fields.reserve(record.fields().size());
+        for (size_t p = 0; p < kRecordParts; ++p) {
+            const auto part = static_cast<RecordPart>(p);
+            if (const std::optional<Cell> cell = cell_of(part)) {
+                fields.insert(fields.end(), record.count(part), cell_ty(*cell));
+                continue;
+            }
+            for (const uint32_t port : record.ports()) {
+                fields.push_back(port_tys_[port]);
+            }
+        }
+        types.push_back(
+          llvm::StructType::create(ctx_, fields, anchors_[record.instance()].ty->getName().str() + ".ctx"));
+        assert(agree(types.back(), record.fields()) && "LLVM puts a record's fields where the plan does");
+    }
+    for (uint32_t a = 0; a < anchors_.size(); ++a) {
+        anchors_[a].record = &records_->layouts()[records_->of(a)];
+        anchors_[a].ctx_ty = types[records_->of(a)];
     }
 }
 

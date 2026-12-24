@@ -655,9 +655,10 @@ public:
     Index fseek(Index fd, Index offset, Index operation, SourceLoc loc);
     // $fgets: read a line from descriptor `fd` into the packed vector at `dst`.
     // Yields the character count.
-    Index fgets(Place dst, Index fd, SourceLoc loc);
-    // $sformat / $swrite: format `args` per `fmt` and store the result into the
-    // string at `dst`. No value.
+    // `limit` bounds a read into a string; 0 reads the whole line.
+    Index fgets(Place dst, Index fd, uint32_t limit, SourceLoc loc);
+    // $sformat / $swrite into a vector: format `args` per `fmt` and store the result into the
+    // vector at `dst`. No value.
     Index sformat(Place dst, std::string_view fmt, std::span<const FmtArg> args, SourceLoc loc);
     // $sformatf: format `args` per `fmt`. Yields a new string value.
     Index sformatf(std::string_view fmt, std::span<const FmtArg> args, SourceLoc loc);
@@ -678,13 +679,8 @@ public:
     Index ferror(Place dst, Index fd, SourceLoc loc);
     // $fscanf / $sscanf: parse `source` (an FD value, or a packed string value when
     // `is_string`) per `fmt` into the output places `args`. Yields the conversion
-    // count. `is_string` selects the Sscanf tag. `convs` is the conversion character of each output.
-    Index scanf(Index                  source,
-                bool                   is_string,
-                std::string_view       fmt,
-                std::span<const Place> args,
-                std::string_view       convs,
-                SourceLoc              loc);
+    // count. `is_string` selects the Sscanf tag.
+    Index scanf(Index source, bool is_string, std::string_view fmt, std::span<const Place> args, SourceLoc loc);
     // $fread(reg, fd): read raw bytes from `fd` into the packed vector at `dst`.
     // Yields the byte count.
     Index fread_word(Place dst, Index fd, SourceLoc loc);

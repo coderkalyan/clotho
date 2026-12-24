@@ -1300,6 +1300,16 @@ struct FseekInfo {
     static constexpr auto fields = std::tuple{ &FseekInfo::offset, &FseekInfo::operation };
 };
 
+// Extra payload for `fgets`; the variable it writes is the instruction's op.
+struct FgetsInfo {
+    // The file descriptor operand.
+    Index fd;
+    // The most characters read into a string, 0 for no limit. A vector limits the read itself.
+    uint32_t limit;
+
+    static constexpr auto fields = std::tuple{ &FgetsInfo::fd, &FgetsInfo::limit };
+};
+
 // Extra payload for `real_math_binary`: the second real operand plus the
 // ir::RealMathOp selecting the routine (Pow / Atan2 / Hypot); the first
 // operand is the instruction's op.
@@ -1424,13 +1434,10 @@ struct ScanfInfo {
     Index source;
     // Output lvalue operands, one per conversion, in order.
     ExtraRun<Index> args;
-    // First extra word of the packed conversion characters, one byte per output in
-    // `args`: the conversion each is scanned by (`d`, `s`, ...).
-    ExtraIndex convs;
 
     // The outputs are walked before the source.
     static constexpr auto fields =
-      std::tuple{ &ScanfInfo::fmt, &ScanfInfo::fmt_len, &ScanfInfo::args, &ScanfInfo::source, &ScanfInfo::convs };
+      std::tuple{ &ScanfInfo::fmt, &ScanfInfo::fmt_len, &ScanfInfo::args, &ScanfInfo::source };
 };
 
 // Extra payload for `fread_mem`: $fread(mem, fd[, start[, count]]) reads raw bytes

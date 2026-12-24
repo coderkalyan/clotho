@@ -99,7 +99,7 @@ void DesignEmitter::run() {
     build_vcd_index();       // before build_nba_state: fills vcd_index_ / design_uses_vcd_
     build_wait_queues();
     build_dpi_scopes();          // the anchors are built; the records below hold the scope indices
-    build_instance_ctx_layout(); // after build_wait_queues (ctx sizes need wait slots) and build_sched_flags
+    build_records(); // after build_wait_queues (ports name the wait lists) and build_sched_flags
     build_nba_state();
 
     // Must precede declarations because ref wakeup widens ref formal parameters.
@@ -386,7 +386,7 @@ Emitter::LoweredBody DesignEmitter::for_instance(const SharedBody& rep, uint32_t
             if (bs.hold.assign != NbaHold::no_hold) {
                 hold.assign = map(bs.hold.assign);
             }
-            bc.sigs.push_back({ map(bs.sig), bs.mask, bs.dynamic, hold });
+            bc.sigs.push_back({ map(bs.sig), bs.leaves, hold });
         }
         body.blocks.push_back(std::move(bc));
     }

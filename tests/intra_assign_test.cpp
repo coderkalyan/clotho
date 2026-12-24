@@ -1713,6 +1713,23 @@ TEST_CASE("a plain NBA executed after the trigger commits after an event-control
 // The destination shapes the deferred record encodes. A plain write after the trigger
 // has to win on exactly the bits it writes and leave the update's other bits alone.
 TEST_CASE("a plain NBA after the trigger, per target shape") {
+    SUBCASE("unpacked-struct field, one of the two writing a part of it") {
+        CHECK(run_capture_finish(R"(
+            module m;
+                struct { logic [7:0] f; } s, t; event e;
+                initial begin
+                    s.f = 8'hff; t.f = 8'hff;
+                    s.f[3:0] <= @e 4'h5;
+                    t.f      <= @e 8'h00;
+                    #1;
+                    -> e;
+                    s.f    <= 8'h00;
+                    t.f[0] <= 1'b1;
+                    #1 $display("%h %h", s.f, t.f);
+                    $finish;
+                end
+            endmodule)") == "00 01\n");
+    }
     SUBCASE("whole write after a part-select update") {
         CHECK(run_capture_finish(R"(
             module m;

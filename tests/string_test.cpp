@@ -465,22 +465,40 @@ TEST_CASE("atoi family scans leading digits per LRM 6.16.9") {
     CHECK(run_capture(src) == "123\n0\n123\n12\n0\n123\n255\n15\n5\n");
 }
 
-// atoreal (LRM 6.16.10): unlike the atoi family, leading whitespace and an
-// optional '+' are accepted (iverilog-verified); 0.0 if no digits matched.
-TEST_CASE("atoreal parses a real-literal prefix per LRM 6.16.10") {
-    constexpr std::string_view src = R"(
-        module m;
-            string s;
-            real r;
-            initial begin
-                s = "3.14"; r = s.atoreal(); $display("%f", r);
-                s = "  -3.14"; r = s.atoreal(); $display("%f", r);
-                s = "+3.14"; r = s.atoreal(); $display("%f", r);
-                s = "abc"; r = s.atoreal(); $display("%f", r);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "3.140000\n-3.140000\n3.140000\n0.000000\n");
+// LRM 6.16.10, with the extension of docs/LRM_NOTES.md note 89: white space, a sign and a missing
+// side of the point. A character that does not fit ends the number.
+TEST_CASE("atoreal reads the real number a string begins with") {
+    CHECK(run_capture(R"(
+module m;
+  string s[17] = '{"3.14", "  -3.14", "+3.14", "-1.5", ".5", "-.5", "5.", "4.E3", "1e", "12abc",
+                   "abc", "", "-", "+-5", "0x10", "inf", "-nan"};
+  string t;
+  initial begin
+    foreach (s[k]) $display("%g", s[k].atoreal());
+    t.realtoa(-1.5); $display("%g", t.atoreal());
+  end
+endmodule
+)") == "3.14\n-3.14\n3.14\n-1.5\n0.5\n-0.5\n5\n4000\n1\n12\n0\n0\n0\n0\n0\n0\n0\n-1.5\n");
+}
+
+// LRM 5.7.2: an underscore may follow a digit and is ignored.
+TEST_CASE("atoreal ignores underscores after a digit") {
+    CHECK(run_capture(R"(
+module m;
+  string s[7] = '{"1_000.5", "1_.5", "1e3_0", "236.123_763_e-12", "_1.5", "1._5", "1e_3"};
+  initial foreach (s[k]) $display("%g", s[k].atoreal());
+endmodule
+)") == "1000.5\n1.5\n1e+30\n2.36124e-10\n0\n1\n1\n");
+}
+
+// LRM 6.16.9: digits and underscores only, whatever else a number may hold elsewhere.
+TEST_CASE("atoi family stops at a character that is no digit") {
+    CHECK(run_capture(R"(
+module m;
+  string a = "1x", b = "1?", c = "+5", d = "_12";
+  initial $display("%0d %0d %0d %0d", a.atohex(), b.atobin(), c.atoi(), d.atoi());
+endmodule
+)") == "1 1 0 12\n");
 }
 
 // itoa/hextoa/octtoa/bintoa (LRM 6.16.11-6.16.14): sign + magnitude in the
@@ -2427,6 +2445,164 @@ TEST_CASE("string methods and system tasks that write a string wake a wait on it
     )";
     CHECK(run_capture(src) == "putc at 1\nsformat at 2\nitoa at 3\nsscanf at 4\npattern at 5\n"
                               "reverse at 6\nqueue at 7\nend\n");
+}
+
+// LRM 10.6.2: a force overrides a procedural assignment until the release. The task still
+// runs and returns what it read.
+TEST_CASE("system task output arguments: a forced variable keeps its value") {
+    const std::string path =
+      (std::filesystem::temp_directory_path() / (clotho::test::detail::unique_stem() + ".dat")).generic_string();
+    const std::string src = R"(
+module t;
+  logic [15:0] v;
+  int rc, fd;
+  initial begin
+    fd = $fopen(")" + path + R"(", "w"); $fwrite(fd, "ABCD7 "); $fclose(fd);
+    fd = $fopen(")" + path + R"(", "r");
+    force v = 16'h0011;
+    $sformat(v, "AB");                  $display("%h", v);
+    $swrite(v, "AB");                   $display("%h", v);
+    rc = $ferror(fd, v);                $display("%h", v);
+    rc = $sscanf("99", "%h", v);        $display("%h %0d", v, rc);
+    rc = $sscanf("99", "%h", v[15:8]);  $display("%h %0d", v, rc);
+    rc = $fgets(v, fd);                 $display("%h %0d", v, rc);
+    rc = $fread(v, fd);                 $display("%h %0d", v, rc);
+    rc = $fscanf(fd, "%h", v);          $display("%h %0d", v, rc);
+    release v;
+    rc = $sscanf("99", "%h", v);        $display("%h %0d", v, rc);
+  end
+endmodule
+)";
+    CHECK(run_capture(src) == R"(0011
+0011
+0011
+0011 1
+0011 1
+0011 2
+0011 2
+0011 1
+0099 1
+)");
+    std::remove(path.c_str());
+}
+
+// LRM 21.3.3: "Character ordering of the unpacked array is from left bound to right bound",
+// by the rules of 5.9: "If the size differs, it is left justified."
+TEST_CASE("system task output arguments: an unpacked array of byte") {
+    const std::string path =
+      (std::filesystem::temp_directory_path() / (clotho::test::detail::unique_stem() + ".dat")).generic_string();
+    const std::string src = R"(
+module t;
+  byte up [0:3], down [3:0], two [0:1];
+  int rc, fd;
+  initial begin
+    $sformat(up, "abcd");  $display("%p", up);
+    $sformat(down, "abcd"); $display("%0d %0d", down[3], down[0]);
+    $swrite(up, "ab");     $display("%p", up);
+    $sformat(two, "abc");  $display("%p", two);
+    fd = $fopen(")" + path + R"(", "w"); $fwrite(fd, "abcde\n"); $fclose(fd);
+    fd = $fopen(")" + path + R"(", "r");
+    rc = $fgets(up, fd);   $display("%0d %p", rc, up);
+    rc = $fgets(up, fd);   $display("%0d %p", rc, up);
+    rc = $fgets(up, fd);   $display("%0d %p", rc, up);
+  end
+endmodule
+)";
+    CHECK(run_capture(src) == R"('{97, 98, 99, 100}
+97 100
+'{97, 98, 0, 0}
+'{97, 98}
+4 '{97, 98, 99, 100}
+2 '{101, 10, 0, 0}
+0 '{101, 10, 0, 0}
+)");
+    std::remove(path.c_str());
+}
+
+// LRM 7.4.5: a slice is an unpacked array, whose elements out of range take no write.
+TEST_CASE("system task output arguments: a slice of an array of byte") {
+    CHECK(run_capture(R"(
+module t;
+  byte d[], f[0:4];
+  int i = 1;
+  function automatic void in_frame();
+    byte e[] = new[3];
+    $swrite(e[0:1], "pq"); $display("%p", e);
+  endfunction
+  initial begin
+    d = new[4];
+    $sformat(d[1:2], "xyz");   $display("%p", d);
+    $sformat(d[i+:2], "a");    $display("%p", d);
+    $sformat(d[3+:2], "mn");   $display("%p", d);
+    $sformat(f[1:2], "xy");    $display("%p", f);
+    $sformat(f[i+2+:2], "ab"); $display("%p", f);
+    in_frame();
+  end
+endmodule
+)") == "'{0, 120, 121, 0}\n'{0, 97, 0, 0}\n'{0, 97, 0, 109}\n'{0, 120, 121, 0, 0}\n'{0, 120, 121, 97, 98}\n"
+       "'{112, 113, 0}\n");
+}
+
+TEST_CASE("system task output arguments: a queue or dynamic array of byte is rejected") {
+    for (const char* target : { "byte t[$];", "byte t[];" }) {
+        CAPTURE(target);
+        const LowerResult r =
+          lower_text(std::string("module m; ") + target + " initial $sformat(t, \"ab\"); endmodule\n");
+        CHECK_FALSE(r.ok);
+        CHECK(r.diagnostic_text().find("into a dynamic array or queue of byte is not supported") != std::string::npos);
+    }
+}
+
+// A NUL read from a file is a character of the array (LRM 5.9), unlike of a string (6.16).
+TEST_CASE("system task output arguments: $fgets keeps a NUL in an array of byte") {
+    const std::string path =
+      (std::filesystem::temp_directory_path() / (clotho::test::detail::unique_stem() + ".dat")).generic_string();
+    const std::string src = R"(
+module t;
+  byte up [0:3];
+  int rc, fd;
+  initial begin
+    fd = $fopen(")" + path + R"(", "w"); $fwrite(fd, "%c%c%c", 8'd97, 8'd0, 8'd98); $fclose(fd);
+    fd = $fopen(")" + path + R"(", "r");
+    rc = $fgets(up, fd); $display("%0d %p", rc, up);
+  end
+endmodule
+)";
+    CHECK(run_capture(src) == "3 '{97, 0, 98, 0}\n");
+    std::remove(path.c_str());
+}
+
+// LRM 10.6.2, 9.4.3.
+TEST_CASE("system task output arguments: a forced string, a forced concatenation operand, a waiter") {
+    CHECK(run_capture(R"(
+module t;
+  string s;
+  logic [7:0] a, b;
+  byte up [0:3];
+  int rc;
+  initial begin
+    force a = 8'haa;
+    rc = $sscanf("ff12", "%h", {a, b}); $display("%h %h %0d", a, b, rc);
+    #1 $sformat(up, "abcd");
+  end
+  initial begin
+    wait (up[1] == "b"); $display("woke %0t", $time);
+  end
+endmodule
+)") == "aa 12 1\nwoke 1\n");
+}
+
+TEST_CASE("system task output arguments: a concatenation (LRM 11.4.12)") {
+    CHECK(run_capture(R"(
+module t;
+  logic [7:0] a, b;
+  int rc;
+  initial begin
+    rc = $sscanf("ff12", "%h", {a, b}); $display("%h %h", a, b);
+    $sformat({a, b}, "xy");             $display("%h %h", a, b);
+  end
+endmodule
+)") == "ff 12\n78 79\n");
 }
 
 // A select, member or odd-width output argument is stored as an assignment to it would be.
