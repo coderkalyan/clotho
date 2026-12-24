@@ -1,0 +1,4 @@
+array off: ok=0 size=3
+array on: ok=1 size=5
+object off: ok=0 size=5
+elements off: ok=1 size=6

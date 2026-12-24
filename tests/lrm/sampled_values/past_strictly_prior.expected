@@ -1,0 +1,6 @@
+10, before the edge: past=1
+10, after the edge: past=1
+15: past=2
+20, before the edge: past=2
+20, after the edge: past=2
+25: past=3

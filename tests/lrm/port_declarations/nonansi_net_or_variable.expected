@@ -1,0 +1,6 @@
+variable 6
+wand 0
+tri1 1
+variable initializer 5
+net assignment c
+net assignment 3

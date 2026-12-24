@@ -1,0 +1,6 @@
+no instance: group 2 90 [group] 1 1
+no instance: point 3 80 [point]
+one instance: group 2 90 [group] 1 1
+one instance: point 3 80 [point]
+two instances: group 2 90 [group] 1 1
+two instances: point 3 80 [point]

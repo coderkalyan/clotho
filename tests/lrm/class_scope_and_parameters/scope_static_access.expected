@@ -1,0 +1,12 @@
+assign 6
+increment 7
+output 42
+ref 43
+struct 0 8
+array 0 9
+handle 10
+part-select a5
+queue 2 12
+string text
+nonblocking, before 1
+nonblocking, after 2

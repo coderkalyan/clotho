@@ -1,0 +1,5 @@
+before: port 1 outside 1
+forced: port 2 outside 2
+source changed: port 2 outside 2
+released: port 2 outside 2
+assigned: port 4 outside 4

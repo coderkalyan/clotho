@@ -1,0 +1,4 @@
+wire and tri: x x
+wand and triand: 0 0
+wor and trior: 1 1
+wire pair beside wand pair: x0 x0

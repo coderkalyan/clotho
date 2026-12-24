@@ -1,0 +1,4 @@
+only at the starting tick: pass=1 fail=0 at=0
+not yet: pass=0 fail=0 at=-1
+then twice: pass=1 fail=0 at=2
+three attempts: pass=3 fail=0 at=4

@@ -1,0 +1,6 @@
+g=0: guarded 0 of 1
+g=0: other 1 of 1
+g=x: guarded 0 of 1
+g=x: other 1 of 1
+g=2: guarded 1 of 1
+g=2: other 1 of 1
