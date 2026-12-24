@@ -444,84 +444,6 @@ TEST_CASE("a constant x index into a one-bit vector reads x and writes nothing (
           "0\n");
 }
 
-TEST_CASE("array query functions (LRM 20.7): $size/$dimensions/$left/... fold to constants") {
-    // All eight are constant type/bounds queries for a fixed-size operand, so
-    // slang folds them; every string below matches iverilog v13 exactly (it
-    // supports these on fixed arrays, unlike a multi-dim packed *select*).
-    constexpr std::string_view src = R"(
-        module t;
-            logic [15:0]     v;
-            logic [0:7]      asc;              // ascending, negative increment
-            logic [3:0][7:0] a;                // packed 2-D
-            logic [7:0]      mem [0:15];       // unpacked 1-D
-            logic [7:0]      m2  [3:0][0:9];   // unpacked 2-D
-            initial begin
-                $display("v L%0d R%0d H%0d Lo%0d I%0d S%0d D%0d",
-                         $left(v), $right(v), $high(v), $low(v), $increment(v), $size(v), $dimensions(v));
-                $display("asc L%0d R%0d H%0d Lo%0d I%0d",
-                         $left(asc), $right(asc), $high(asc), $low(asc), $increment(asc));
-                $display("a S%0d D%0d bits%0d", $size(a), $dimensions(a), $bits(a));
-                $display("a2 L%0d R%0d S%0d", $left(a, 2), $right(a, 2), $size(a, 2));
-                $display("mem S%0d L%0d H%0d D%0d UD%0d",
-                         $size(mem), $left(mem), $high(mem), $dimensions(mem), $unpacked_dimensions(mem));
-                $display("m2 S%0d Sd2%0d D%0d UD%0d",
-                         $size(m2), $size(m2, 2), $dimensions(m2), $unpacked_dimensions(m2));
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) ==
-          "v L15 R0 H15 Lo0 I1 S16 D1\n"
-          "asc L0 R7 H7 Lo0 I-1\n"
-          "a S4 D2 bits32\n"
-          "a2 L7 R0 S8\n"
-          "mem S16 L0 H15 D2 UD1\n"
-          "m2 S4 Sd210 D3 UD2\n");
-}
-
-// $left/$right/$low/$high/$increment (LRM 20.7) do not fold for a runtime
-// dynamic array or queue (slang's own ArrayQueryFunction::getDim always
-// evaluates the operand's value, even for $left / $low / $increment, whose
-// results never actually depend on it), so they reach Clotho's own runtime
-// lowering below, alongside $size's existing path. $left / $low = 0 and
-// $increment = -1 are LRM 20.7's own UNCONDITIONAL rule for a queue or
-// dynamic array dimension -- not a runtime $left-vs-$right comparison, and
-// not special-cased for an empty (or single-element) collection: neither is
-// special, $increment stays -1. Only $right / $high (= size - 1) need the
-// runtime size. Cross-checked against Verilator 5.050 (byte-identical).
-TEST_CASE("array query functions (LRM 20.7): dynamic array / queue runtime path") {
-    constexpr std::string_view src = R"(
-        module t;
-            int d[]; int q[$];
-            function automatic int sum_bounds(int a[]);
-                return $left(a) + $right(a) + $low(a) + $high(a) + $increment(a) + $size(a);
-            endfunction
-            initial begin
-                d = new [5]; q = {1,2,3};
-                $display("d: size=%0d left=%0d right=%0d low=%0d high=%0d inc=%0d dims=%0d ud=%0d",
-                         $size(d), $left(d), $right(d), $low(d), $high(d), $increment(d), $dimensions(d),
-                         $unpacked_dimensions(d));
-                $display("q: size=%0d left=%0d right=%0d low=%0d high=%0d inc=%0d dims=%0d ud=%0d",
-                         $size(q), $left(q), $right(q), $low(q), $high(q), $increment(q), $dimensions(q),
-                         $unpacked_dimensions(q));
-                d = new [0];
-                $display("empty: size=%0d right=%0d high=%0d inc=%0d", $size(d), $right(d), $high(d), $increment(d));
-                d = new [1];
-                $display("one: right=%0d inc=%0d", $right(d), $increment(d));
-                d = new [4];
-                $display("dim1: left=%0d right=%0d", $left(d, 1), $right(d, 1));
-                $display("formal: %0d", sum_bounds(d));
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) ==
-          "d: size=5 left=0 right=4 low=0 high=4 inc=-1 dims=2 ud=1\n"
-          "q: size=3 left=0 right=2 low=0 high=2 inc=-1 dims=2 ud=1\n"
-          "empty: size=0 right=-1 high=-1 inc=-1\n"
-          "one: right=0 inc=-1\n"
-          "dim1: left=0 right=3\n"
-          "formal: 9\n");
-}
-
 // A dimension argument out of range for the operand's total dimension count
 // is a slang FRONTEND diagnostic ("N is not a valid dimension for '...'"),
 // not a runtime 'x, for a dynamically-sized operand exactly as for a fixed
@@ -559,13 +481,6 @@ TEST_CASE("array query functions (LRM 20.7): a non-constant dimension argument o
         endmodule
     )");
     clotho::test::check_error(r, ErrorReason::Unsupported, "non-constant dimension argument");
-}
-
-// LRM 20.7.1 makes this one constant dimension an error: it names a variable-sized
-// dimension other than the first.
-TEST_CASE("array query functions (LRM 20.7.1): a variable-sized inner dimension is illegal") {
-    const LowerResult r = lower_text("module t; int a[3][][5]; initial $display($size(a, 2)); endmodule");
-    clotho::test::check_error(r, ErrorReason::Illegal, "dynamically sized dimension");
 }
 
 // The `iff` guard (LRM 9.4.2.3) must be honored, not dropped: a posedge with the

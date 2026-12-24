@@ -213,114 +213,6 @@ test::DesignRun run_captured_linking(std::string_view source, std::string_view o
 
 } // namespace
 
-// An `int` DPI import maps to C `int` (i32) by value: the SV call passes the
-// value plane and reads the C return straight back (LRM 35.5.6). libc `abs`.
-TEST_CASE("DPI import: int argument and return") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" function int abs(input int x);
-          initial $display("%0d", abs(-7) + 1);
-        endmodule)";
-    CHECK(run_capture(src) == "8\n"); // abs(-7) == 7, used in arithmetic
-}
-
-// A `longint` maps to C `long long` (i64). libc `llabs`.
-TEST_CASE("DPI import: longint round-trips 64 bits") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" function longint llabs(input longint x);
-          initial $display("%0d", llabs(-64'd5000000000));
-        endmodule)";
-    CHECK(run_capture(src) == "5000000000\n");
-}
-
-// `real` maps to C `double`; the value rides the fp form across the boundary.
-// libm `sqrt` / `pow`, result narrowed to int to keep the assertion exact.
-TEST_CASE("DPI import: real argument and return") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" function real sqrt(input real x);
-          import "DPI-C" function real pow(input real b, input real e);
-          initial begin
-            $display("%0d", int'(sqrt(144.0)));
-            $display("%0d", int'(pow(2.0, 10.0)));
-          end
-        endmodule)";
-    CHECK(run_capture(src) == "12\n1024\n");
-}
-
-// A `pure` import (LRM 35.6) is marked readnone/willreturn; it must still
-// produce the right value. abs is effectively pure.
-TEST_CASE("DPI import: pure function runs correctly") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" pure function int abs(input int x);
-          initial $display("%0d", abs(-4));
-        endmodule)";
-    CHECK(run_capture(src) == "4\n");
-}
-
-// An `output` scalar (Phase 2): the C writes through a pointer; the backend
-// copies the C scratch back into the caller temp, which the CopyOutArg path
-// stores to the actual. libm `frexp(x, int* e)` returns the mantissa and writes
-// the exponent through its output pointer. 8.0 = 0.5 * 2^4.
-//
-// The paths libc cannot reach are exercised at the CLI instead: scalar `inout`;
-// scalar `logic` output/return incl. svLogic X/Z (exercises the z-elision fix in
-// Analysis.cpp); and Phase 3 packed vectors — `bit[N]` in/out/inout (svBitVecVal),
-// `logic[N]` carrying 0/1/x/z (svLogicVecVal, the aval/bval marshal), across
-// multi-chunk and non-32-aligned widths.
-TEST_CASE("DPI import: output argument") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" function real frexp(input real x, output int e);
-          initial begin
-            real mant; int ex;
-            mant = frexp(8.0, ex);
-            $display("%0d %0d", ex, int'(mant * 1000.0));
-          end
-        endmodule)";
-    CHECK(run_capture(src) == "4 500\n");
-}
-
-// A `chandle` (LRM 6.14) round-trips an opaque C pointer: it is lowered as a
-// 2-state i64 and marshaled to/from `void*`. libc `malloc`/`free` are the ideal
-// no-.so probe — malloc returns a chandle, free takes one; `null` / `==` / `!=`
-// are integer ops on the handle bits.
-TEST_CASE("DPI import: chandle round-trips an opaque pointer") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" function chandle malloc(input longint size);
-          import "DPI-C" function void    free(input chandle p);
-          chandle h;
-          initial begin
-            h = malloc(64);
-            $display("%b", h != null);   // malloc(64) succeeds -> non-null handle
-            free(h);
-            h = null;
-            $display("%b", h == null);    // 1
-          end
-        endmodule)";
-    CHECK(run_capture(src) == "1\n1\n");
-}
-
-// An `input string` passes the handle's bytes as a NUL-terminated `const char*`
-// (zero-copy — the rt_string NUL invariant makes rt_string_data a valid C string).
-// libc strlen is the no-.so probe. The return-string path (C returns char* ->
-// rt_dpi_str_out) is covered at the CLI instead; libc has no deterministic
-// char*-returning function.
-TEST_CASE("DPI import: input string passes a NUL-terminated char*") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" function longint strlen(input string s);
-          initial begin
-            $display("%0d", strlen("hello world"));   // 11
-            $display("%0d", strlen(""));               // 0 (empty-string NUL)
-          end
-        endmodule)";
-    CHECK(run_capture(src) == "11\n0\n");
-}
-
 // An open-array (`[]`) input formal (LRM 35.5.6.2) arrives as an svOpenArrayHandle
 // whose bounds come from the actual. A named-scalar (`int`) element is zero-copy —
 // Clotho's narrow `[N x i32]` element storage is already the C `int[]`, so the
@@ -537,36 +429,6 @@ TEST_CASE("DPI import: unsupported forms are rejected") {
     }
 }
 
-// `context` (LRM 35.5.3) is accepted and lowers like a plain import — Clotho's
-// single flat design state needs no svScope. Here it lowers and runs (libc strlen).
-TEST_CASE("DPI import: context is accepted") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" context function longint strlen(input string s);
-          initial $display("%0d", strlen("hello"));   // 5
-        endmodule)";
-    CHECK(run_capture(src) == "5\n");
-}
-
-// A DPI import TASK (LRM 35.8), end to end against libc. `puts` is the exact
-// shape a task import needs from the harness: it takes the `input string` the
-// import path already marshals zero-copy, and it returns `int` -- which is what
-// an import task's C prototype returns anyway (35.8's disable channel), and which
-// the SV side never sees. So this covers the whole T1 import path with no
-// --dpi-lib: the i32 C return is declared and discarded, and the call site stays
-// an ordinary plain call rather than growing a task ramp.
-TEST_CASE("DPI import: a task lowers, runs, and discards its int return") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" context puts = task sv_puts(input string s);
-          initial begin
-            sv_puts("from a DPI import task");
-            $display("back in SV");
-          end
-        endmodule)";
-    CHECK(run_capture(src) == "from a DPI import task\nback in SV\n");
-}
-
 // The C declaration an import task gets: `int`-returning (LRM 35.8) even though
 // the SV task has no result, and reached by a plain `call` -- no coroutine ramp,
 // no task record -- because T1's import call site cannot suspend.
@@ -578,52 +440,6 @@ TEST_CASE("DPI import: a task declares an int-returning C prototype") {
         endmodule)";
     const std::string ir = emit_llvm_text(src);
     CHECK(ir.find("declare i32 @t(i32)") != std::string::npos);
-}
-
-// export "DPI-C" (LRM 35.5): the SV function is exposed as a C-callable thunk and
-// still works as an ordinary SV function. The full C-calls-into-SV round-trip
-// needs a .o linked via addObjectFile, so it is the verilator CLI cross-check
-// (docs/design/dpi-c.md); here we confirm the export directive lowers, the thunk
-// emits, and the design runs.
-TEST_CASE("DPI export: a design with export directives lowers and runs") {
-    // Exercises thunk emission for output/inout, packed-vector, and string export
-    // formals (the SV functions also work SV-side). The C-calls-into-SV round-trip
-    // for all these is the verilator CLI cross-check.
-    constexpr std::string_view src = R"(
-        module m;
-          export "DPI-C" function dbl;
-          export "DPI-C" function dm;
-          export "DPI-C" function bvid;
-          export "DPI-C" function slen;
-          function int  dbl(input int x); return x * 2; endfunction
-          function void dm(input int a, input int b, output int q, inout int r);
-            q = a / b; r = r + a % b;
-          endfunction
-          function int  bvid(input bit [15:0] v); return v[7:0]; endfunction
-          function int  slen(input string s); return s.len(); endfunction
-          int rr;
-          initial begin
-            rr = 1; dm(17, 5, rr, rr);            // SV-side use of the exports
-            $display("%0d %0d", dbl(21), rr);      // 42 3  (r = 1 + 17%5 = 3)
-          end
-        endmodule)";
-    CHECK(run_capture(src) == "42 3\n");
-}
-
-// An exported function may draw from the RNG (LRM 18.13) even though the C entry
-// that calls it has no calling process: the thunk passes the module-wide state,
-// which main seeds at startup. Emitting the thunk is what this covers -- the
-// C-calls-into-SV half is the verilator CLI cross-check -- plus the SV-side use,
-// where the draws come from the calling process instead.
-TEST_CASE("DPI export: an exported function may draw from the RNG") {
-    constexpr std::string_view src = R"(
-        module m;
-          export "DPI-C" function rnd;
-          function int rnd(); return $urandom; endfunction
-          int a, b;
-          initial begin a = rnd(); b = rnd(); $display("%0d", a != b); end
-        endmodule)";
-    CHECK(run_capture(src) == "1\n");
 }
 
 // Export out-of-scope forms loud-fail (collect_dpi_exports guards).
@@ -672,32 +488,6 @@ TEST_CASE("DPI export: unsupported forms are rejected") {
             endmodule)";
         CHECK(lower_fail(src).find("output/inout string") != std::string::npos);
     }
-}
-
-// export "DPI-C" task (LRM 35.8): the SV task is exposed as a C-callable thunk and
-// still works as an ordinary SV task. As for exported functions, the C-calls-into-
-// SV round trip needs a .o linked through addObjectFile, which the doctest harness
-// does not wire -- that half is the verilator CLI cross-check recorded in
-// docs/design/dpi-c.md (measured byte-identical). Here: the directive lowers, the
-// thunk emits, and the design runs.
-TEST_CASE("DPI export: a design with an exported task lowers and runs") {
-    constexpr std::string_view src = R"(
-        module m;
-          export "DPI-C" task sv_note;
-          export "DPI-C" function get_base;
-          int base;
-          task sv_note(input int v, output int doubled);
-            doubled = v * 2 + base;
-          endtask
-          function int get_base(); return base; endfunction
-          int r;
-          initial begin
-            base = 100;
-            sv_note(4, r);                       // SV-side use of the exported task
-            $display("%0d %0d", r, get_base());  // 108 100
-          end
-        endmodule)";
-    CHECK(run_capture(src) == "108 100\n");
 }
 
 // The export-TASK thunk's shape, which is where T1 actually lives. Four things
@@ -837,74 +627,6 @@ TEST_CASE("DPI export: an exported function's thunk is unchanged by the task pat
     CHECK(thunk.find("rt_dpi_export_task_suspended") == std::string::npos);
     CHECK(thunk.find("rt_dpi_export_task_no_task_frame") == std::string::npos);
     CHECK(thunk.find("clotho.dpi.caller_proc") == std::string::npos);
-}
-
-// A multi-top design (LRM 23.3.1) may export from every top. slang hands Clotho one
-// entry per c_identifier, and each is collected by the Lowerer of the top that owns
-// it, so its thunk calls that top's own lowered function, handing it that instance's
-// record (@clotho.inst.<top>.ctx) -- nothing is resolved by scope at the C boundary.
-TEST_CASE("DPI export: multi-top design exports from each top") {
-    constexpr std::string_view src = R"(
-        module ta;
-          int va;
-          export "DPI-C" function ta_get;
-          function int ta_get(); return va; endfunction
-          initial begin va = 7; #1 $display("ta %0d", ta_get()); end
-        endmodule
-        module tb;
-          int vb;
-          export "DPI-C" function tb_get;
-          function int tb_get(); return vb; endfunction
-          initial begin vb = 9; #2 $display("tb %0d", tb_get()); end
-        endmodule)";
-    // Both tops lower and run, each function reading its own module's signal.
-    CHECK(run_capture(src) == "ta 7\ntb 9\n");
-
-    // One thunk per export, each reaching only its own top's state. A c_identifier
-    // collected twice would have been renamed `<name>.1` by llvm::Function::Create,
-    // so the absence of a rename is the routing invariant the frontend's duplicate
-    // check also guards.
-    const std::string ir_text = emit_llvm_text(src);
-    CHECK(ir_text.find("@ta_get.1") == std::string::npos);
-    CHECK(ir_text.find("@tb_get.1") == std::string::npos);
-
-    const std::string ta_thunk = llvm_definition(ir_text, "ta_get");
-    CHECK((ta_thunk.find("clotho.inst.ta.") != std::string::npos || ta_thunk.find(".fn.ta_get") != std::string::npos));
-    CHECK(ta_thunk.find("clotho.inst.tb.") == std::string::npos);
-    CHECK(ta_thunk.find(".fn.tb_get") == std::string::npos);
-
-    const std::string tb_thunk = llvm_definition(ir_text, "tb_get");
-    CHECK((tb_thunk.find("clotho.inst.tb.") != std::string::npos || tb_thunk.find(".fn.tb_get") != std::string::npos));
-    CHECK(tb_thunk.find("clotho.inst.ta.") == std::string::npos);
-    CHECK(tb_thunk.find(".fn.ta_get") == std::string::npos);
-}
-
-// A `$unit`- or package-scope export has no instance multiplicity (LRM 6.8): it
-// lowers once through the shared globals Lowerer, so exactly one top may collect it.
-// Collecting it per top would trip the duplicate-c_identifier guard, and unguarded
-// would let llvm::Function::Create rename the second thunk and bind C to whichever
-// won.
-TEST_CASE("DPI export: a $unit-scope export is collected once in a multi-top design") {
-    constexpr std::string_view src = R"(
-        function int u_get(); return 5; endfunction
-        export "DPI-C" function u_get;
-        module ta;
-          int va;
-          export "DPI-C" function ta_get;
-          function int ta_get(); return va + u_get(); endfunction
-          initial begin va = 7; #1 $display("ta %0d", ta_get()); end
-        endmodule
-        module tb;
-          export "DPI-C" function tb_get;
-          function int tb_get(); return u_get() * 2; endfunction
-          initial begin #2 $display("tb %0d", tb_get()); end
-        endmodule)";
-    CHECK(run_capture(src) == "ta 12\ntb 10\n");
-
-    const std::string ir_text = emit_llvm_text(src);
-    CHECK(ir_text.find("@u_get.1") == std::string::npos);
-    // The one $unit thunk belongs to no instance, so it reaches no instance state.
-    CHECK(llvm_definition(ir_text, "u_get").find("clotho.inst.") == std::string::npos);
 }
 
 // A design with NO top module at all (a bare package, or -- the real-world

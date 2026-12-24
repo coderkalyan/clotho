@@ -181,7 +181,7 @@ Table 11-4 gives x for `0 ** n` with a negative `n`. A 2-state result converts
 that x to 0 as 6.3.1 does for any 4-state value, and a 4-state result keeps the
 x.
 
-Code: `src/ir/llvm/Ops.cpp` (`lower_pow`). Tests: `tests/llvm_backend_test.cpp` ("0 ** negative coerces X to 0 in a 2-state result").
+Code: `src/ir/llvm/Ops.cpp` (`lower_pow`). Tests: `tests/lrm/arithmetic_operators/power_operand_kinds.sv`, `tests/lrm/arithmetic_operators/power_zero_base_negative_exponent.sv`.
 
 ## 17. Strings in conditions and logical operators (12.4, Table 11-1)
 
@@ -315,7 +315,7 @@ Code: `src/lower/Random.cpp` (`lower_randcase`, `emit_weight_draw`). Tests: `tes
 `$bits` of a `string` is evaluated at run time as 8 bits per current character,
 so the empty string gives 0.
 
-Code: `src/lower/SystemTasks.cpp` (`lower_bit_query`). Tests: `tests/sysfunc_test.cpp` ("$bits of a dynamic string is 8 per character").
+Code: `src/lower/SystemTasks.cpp` (`lower_bit_query`). Tests: `tests/lrm/query_functions/bits_string.sv`.
 
 ## 28. Severity report layout (20.10)
 
@@ -366,7 +366,7 @@ In the clause's examples, `%3h` of `32'h5` prints `005`. A width given in the
 format overrides the automatic sizing: Clotho reduces the value to its minimal digits, zero-pads it
 to the width, and never truncates.
 
-Code: `src/runtime/Format.cpp` (`render_arg`). Tests: `tests/display_test.cpp` ("explicit field widths pad and expand per LRM 21.2.1.2", "display operands wider than 64 bits (LRM 21.2)").
+Code: `src/runtime/Format.cpp` (`render_arg`). Tests: `tests/lrm/display_formatting/field_width_numeric.sv`, `tests/lrm/display_formatting/field_width_string.sv`, `tests/lrm/display_formatting/wide_vectors.sv`.
 
 ## 32. `%p` output (21.2.1.6)
 
@@ -376,7 +376,7 @@ the implementation's, and Clotho separates them with `, `. A tagged union whose
 tag is x, z or names no member has no valid member, so its whole value prints as
 one decimal leaf.
 
-Code: `src/lower/SystemTasks.cpp` (`expand_p_lvalue`, `expand_p_packed`), `src/runtime/Containers.cpp` (`rt_tagged_format_p`). Tests: `tests/display_test.cpp` ("%p renders unpacked aggregates as assignment patterns (LRM 21.2.1.6)"), `tests/struct_test.cpp` ("whole unpacked struct as a $display %p operand renders a pattern", "%p of a tagged union whose tag is x falls back to the flat value"). Design: `docs/design/data-model.md` (tagged unions).
+Code: `src/lower/SystemTasks.cpp` (`expand_p_lvalue`, `expand_p_packed`), `src/runtime/Containers.cpp` (`rt_tagged_format_p`). Tests: `tests/display_test.cpp` ("%p renders unpacked aggregates as assignment patterns (LRM 21.2.1.6)"), `tests/struct_test.cpp` ("%p of a tagged union whose tag is x falls back to the flat value"), `tests/lrm/display_formatting/pattern_struct.sv`. Design: `docs/design/data-model.md` (tagged unions).
 
 ## 33. Leading NUL bytes under `%s` (21.2.1.7)
 
@@ -389,7 +389,7 @@ Deviation: Clotho prints it as a space.
 
 Ruled by the LRM judges (Inferred).
 
-Code: `src/runtime/Format.cpp` (`render_arg`). Tests: `tests/display_test.cpp` ("%s drops leading NUL bytes of a packed operand").
+Code: `src/runtime/Format.cpp` (`render_arg`). Tests: `tests/lrm/display_formatting/string_integral.sv`, `tests/lrm/display_formatting/field_width_string.sv`.
 
 ## 34. `$fread` reaching end of file inside an element (21.3.4)
 
@@ -463,7 +463,7 @@ and the continuous-assignment, gate and net delays (10.3.3, 28.16) take the same
 `delay_value` without restating it. A compile-time unknown nonblocking
 intra-assignment delay is a plain `<=`, as a compile-time `#0` is.
 
-Code: `src/lower/SystemTasks.cpp` (`scaled_delay`), `src/lower/Assign.cpp` (`intra_nb_delay_is_const_zero`). Tests: `tests/llvm_backend_test.cpp` ("a delay with an x or z bit is a zero delay", "an unknown delay is zero before the time unit multiplier"), `tests/lrm/delays_and_wait/delay_unknown_value`, `tests/continuous_assign_delay_test.cpp`, `tests/gate_test.cpp` and `tests/net_delay_test.cpp` (one case each). Oracle: iverilog 13 for the procedural, intra-assignment, `assign` and gate forms; it implements no net delay and no `->>`.
+Code: `src/lower/SystemTasks.cpp` (`scaled_delay`), `src/lower/Assign.cpp` (`intra_nb_delay_is_const_zero`). Tests: `tests/lrm/delays_and_wait/delay_unknown_value.sv`, `tests/lrm/intra_assignment_timing/unknown_delay.sv`, `tests/lrm/delays_and_wait/delay_unknown_value`, `tests/continuous_assign_delay_test.cpp`, `tests/gate_test.cpp` and `tests/net_delay_test.cpp` (one case each). Oracle: iverilog 13 for the procedural, intra-assignment, `assign` and gate forms; it implements no net delay and no `->>`.
 
 ## 40. Sign and range of a `%t` operand (21.2.1.1, 20.4.3)
 
@@ -754,7 +754,7 @@ the operand's x bits into 0: `n = 8'bx; $clog2(n)` is 0 and `8'b0000_1x01` reads
 so a constant gave a number and `logic [$clog2(8'bx)-1:0]` was a two-bit vector.
 `patches/slang-clog2-unknown.patch` makes it x, as the run-time lowering already was.
 
-Code: `patches/slang-clog2-unknown.patch` (slang's `Clog2Function::eval`), `src/ir/llvm/Ops.cpp` (`lower_clog2`). Tests: `tests/llvm_backend_test.cpp` ("$clog2 propagates X when the operand has unknown bits", "$clog2 of a constant with an x or z bit is x in a localparam", "$clog2 of a constant with an x or z bit is x in a procedural statement", "an x result of $clog2 where a known value is required is an error at the declaration"). Oracle: iverilog 13; Verilator 5.050 differs at run time.
+Code: `patches/slang-clog2-unknown.patch` (slang's `Clog2Function::eval`), `src/ir/llvm/Ops.cpp` (`lower_clog2`). Tests: `tests/llvm_backend_test.cpp` ("$clog2 of a constant with an x or z bit is x in a localparam", "$clog2 of a constant with an x or z bit is x in a procedural statement", "an x result of $clog2 where a known value is required is an error at the declaration"), `tests/lrm/math_and_bit_functions/clog2_result.sv`. Oracle: iverilog 13; Verilator 5.050 differs at run time.
 
 ## 54. What flushes a deferred assertion's reports (16.4.2, 16.4.4, 9.4.3, 9.6.1, 14.11)
 
@@ -821,7 +821,7 @@ own signedness). `reg [7:0] s = 200` is address 200, not -56; that was also wron
 
 What a short final element holds is note 34, which the clause does not decide either.
 
-Code: `src/runtime/Io.cpp` (`rt_fread`), `src/runtime/Reports.cpp` (`rt_fread_range_report`), `src/lower/SystemTasks.cpp` (`lower_address_arg`), `src/ir/llvm/SystemTasks.cpp` (`lower_fread_mem`). Tests: `tests/llvm_backend_test.cpp` ("$fread with a start address outside the memory reads nothing and warns", "$fread start and count follow the declared address range", "$fread and $readmem take an unsigned start as an address"). Oracle: iverilog 13 (`ivltests/fread.v`).
+Code: `src/runtime/Io.cpp` (`rt_fread`), `src/runtime/Reports.cpp` (`rt_fread_range_report`), `src/lower/SystemTasks.cpp` (`lower_address_arg`), `src/ir/llvm/SystemTasks.cpp` (`lower_fread_mem`). Tests: `tests/llvm_backend_test.cpp` ("$fread with a start address outside the memory reads nothing and warns", "$fread start and count follow the declared address range"), `tests/lrm/file_input/fread_start_unsigned.sv`, `tests/lrm/memory_files/load_from_task.sv`. Oracle: iverilog 13 (`ivltests/fread.v`).
 
 ## 56. Negative, NaN and infinite real delays (9.4.1, 6.12.1)
 
@@ -1009,7 +1009,7 @@ takes `start`, `finish`, `count` and `@` as flat leaf indices (`$readmemh(f, m, 
 `m[0:2][0:3]` loads leaves 1 and 2, where Clotho loads rows 1 and 2). The LRM is the source
 of truth here, so the tests that name an address are derived from it.
 
-Code: `src/runtime/Io.cpp` (`RowOrder`, `rt_readmem`, `rt_fread`), `src/ir/llvm/SystemTasks.cpp` (`mem_inner_dims`). Tests: `tests/llvm_backend_test.cpp` ("$readmemh fills a whole multi-dimensional memory row-major", "$readmem fills a multi-dimensional 4-state, 2-state and wide memory", "$fread fills a whole multi-dimensional memory row-major", "a data file address names a word of the highest dimension", "$readmem start and finish name words of the highest dimension", "$fread start and count are words of the highest dimension"). Oracle: iverilog 13 where it agrees.
+Code: `src/runtime/Io.cpp` (`RowOrder`, `rt_readmem`, `rt_fread`), `src/ir/llvm/SystemTasks.cpp` (`mem_inner_dims`). Tests: `tests/llvm_backend_test.cpp` ("$fread start and count are words of the highest dimension"), `tests/lrm/memory_files/multi_three_dimensions.sv`, `tests/lrm/memory_files/multi_reversed.sv`, `tests/lrm/memory_files/element_kinds_2state.sv`. Oracle: iverilog 13 where it agrees.
 
 ## 67. Slices, elements and invalid targets of `$readmem*` and `$fread` (21.4, 7.4.5, 11.5.1)
 
@@ -1041,7 +1041,7 @@ the tests take as oracle its load of the whole memory that places the same words
 (`a[2:5]` is `a` with start 2 and finish 5, `m[1]` leaves 4 to 7), and derive the rest
 from the clauses above.
 
-Code: `src/lower/SystemTasks.cpp` (`lower_mem_target`), `src/ir/llvm/SystemTasks.cpp` (`resolve_mem_target`), `src/runtime/Io.cpp` (`rt_readmem`, `rt_fread`). Tests: `tests/llvm_backend_test.cpp` ("$readmemh into a constant slice of a memory", "$readmemh into an element or a slice of an element of a multi-dimensional memory", "$readmemh into a slice at a variable position", "$readmemh through an invalid index loads nothing", "$fread into a slice or an element of a memory"), `tests/runtime_test.cpp` ("rt_readmem loads the words that exist and drops the others").
+Code: `src/lower/SystemTasks.cpp` (`lower_mem_target`), `src/ir/llvm/SystemTasks.cpp` (`resolve_mem_target`), `src/runtime/Io.cpp` (`rt_readmem`, `rt_fread`). Tests: `tests/llvm_backend_test.cpp` ("$readmemh into a slice at a variable position", "$fread into a slice or an element of a memory"), `tests/lrm/memory_files/slice_read.sv`, `tests/lrm/memory_files/slice_start_finish.sv`, `tests/lrm/memory_files/slice_variable_position.sv`, `tests/runtime_test.cpp` ("rt_readmem loads the words that exist and drops the others").
 
 ## 68. Dynamic arrays and queues as the target of `$readmem*` and `$fread` (21.4.1, 21.3.4.4, 20.7)
 
@@ -1082,7 +1082,7 @@ iverilog 13 takes neither container as a memory argument ("$readmemh's second ar
 must be a memory"), so the tests take as oracle its load of the fixed memory `[0:n-1]`
 with the same file and arguments, and derive the rest from the clauses above.
 
-Code: `src/lower/SystemTasks.cpp` (`is_mem_target_shape`, `lower_mem_target`, `lower_queue_slice_target`), `src/ir/llvm/SystemTasks.cpp` (`resolve_mem_target`, `finish_mem_load`), `src/runtime/Io.cpp` (`MemDest`, `rt_readmem`, `rt_fread`). Tests: `tests/llvm_backend_test.cpp` ("$readmemh into a dynamic array or a queue takes the addresses 0 to size - 1", "$fread into a dynamic array or a queue fills the words it holds", "$readmem into a dynamic array or a queue of 4-state, 2-state and wide elements", "$readmemh into a slice of a dynamic array places its words like a fixed memory", "$readmemh into a slice of a queue loads the elements it selects, by queue index", "$readmemh into a slice of a queue that selects no element does nothing", "$readmemh into a slice of a queue takes start, finish and file addresses inside the slice", "$fread into a slice of a queue fills the elements it selects", "$readmem into a slice of a queue of 4-state, 2-state, wide and array elements", "a load into a slice of a queue wakes the waiters of its elements", "$readmem and $fread into a slice of a queue held by a struct, a class, a ref argument or another container", "$readmemh into a dynamic array of fixed arrays, an element or a slice of one", "a load into an empty dynamic array or queue does nothing", "a load into a dynamic array or a queue wakes the waiters of its elements", "a load into a dynamic array local to a task"), `tests/runtime_test.cpp` ("rt_readmem walks the words of a queue's ring from its head slot").
+Code: `src/lower/SystemTasks.cpp` (`is_mem_target_shape`, `lower_mem_target`, `lower_queue_slice_target`), `src/ir/llvm/SystemTasks.cpp` (`resolve_mem_target`, `finish_mem_load`), `src/runtime/Io.cpp` (`MemDest`, `rt_readmem`, `rt_fread`). Tests: `tests/llvm_backend_test.cpp` ("$fread into a dynamic array or a queue fills the words it holds", "$readmemh into a slice of a queue loads the elements it selects, by queue index", "$readmemh into a slice of a queue that selects no element does nothing", "$readmemh into a slice of a queue takes start, finish and file addresses inside the slice", "$fread into a slice of a queue fills the elements it selects", "$readmem and $fread into a slice of a queue held by a struct, a class, a ref argument or another container"), `tests/lrm/memory_files/container_addresses.sv`, `tests/lrm/memory_files/dynamic_no_resize.sv`, `tests/lrm/memory_files/queue_no_resize.sv`, `tests/runtime_test.cpp` ("rt_readmem walks the words of a queue's ring from its head slot").
 
 ## 69. File addresses and word counts against the range a `$readmem*` names (21.4)
 
@@ -1124,7 +1124,7 @@ the flat leaves and warns differently there.
 iverilog 13 has no slice, so the slice tests take the whole-memory load with the same
 addresses as oracle for the words placed, and derive the errors from the clause.
 
-Code: `src/runtime/Io.cpp` (`rt_readmem`), `src/runtime/Reports.cpp` (`mem_load_report`), `src/ir/llvm/SystemTasks.cpp` (`lower_readmem`). Tests: `tests/llvm_backend_test.cpp` ("$readmem ends the load at a file address outside the range the task names", "$readmem into a slice with a start or finish outside its range loads nothing", "$readmem warns of a file with fewer or more words than its range unless it has addresses"). Oracle: iverilog 13 for the first and the third.
+Code: `src/runtime/Io.cpp` (`rt_readmem`), `src/runtime/Reports.cpp` (`mem_load_report`), `src/ir/llvm/SystemTasks.cpp` (`lower_readmem`). Tests: `tests/llvm_backend_test.cpp` ("$readmem into a slice with a start or finish outside its range loads nothing", "$readmem warns of a file with fewer or more words than its range unless it has addresses"), `tests/lrm/memory_files/file_address_outside_range.sv`, `tests/lrm/memory_files/file_address_below_start.sv`, `tests/lrm/memory_files/file_address_below_range.sv`. Oracle: iverilog 13 for the first and the third.
 
 ## 70. Associative arrays as the target of `$readmem*` and `$fread` (21.4.1, 21.3.4.4, 7.8, 21.4.3)
 
@@ -1179,7 +1179,7 @@ fixed memory the same addresses name (the element at address `n` is word `n` of 
 `[0:max]`, with the same file and the same start and finish), compared in the design, and derive
 the rest from the clauses above.
 
-Code: `src/runtime/Io.cpp` (`AssocWords`, `load_words`, `read_words`, `rt_readmem_assoc`, `rt_fread_assoc`), `src/ir/llvm/SystemTasks.cpp` (`resolve_mem_target`, `lower_readmem`, `lower_fread_mem`), `src/lower/SystemTasks.cpp` (`is_mem_target_shape`). Tests: `tests/llvm_backend_test.cpp` ("$readmemh into an associative array creates the elements the addresses name", "$readmemh into an associative array addresses the values of its index type", "$readmem into an associative array of 4-state, 2-state, wide and array elements", "$readmemh into an entry of an associative array of arrays or of associative arrays", "$readmemh into an associative array that is a property, a member, an element or an interface member", "a load into an associative array wakes the waiters of its elements", "$fread into an associative array creates the elements the bytes fill", "a memory load into an associative array that names no element or no file creates none", "a $fread into an associative array without an integral index is refused").
+Code: `src/runtime/Io.cpp` (`AssocWords`, `load_words`, `read_words`, `rt_readmem_assoc`, `rt_fread_assoc`), `src/ir/llvm/SystemTasks.cpp` (`resolve_mem_target`, `lower_readmem`, `lower_fread_mem`), `src/lower/SystemTasks.cpp` (`is_mem_target_shape`). Tests: `tests/llvm_backend_test.cpp` ("$readmemh into an associative array addresses the values of its index type", "$readmemh into an entry of an associative array of arrays or of associative arrays", "$fread into an associative array creates the elements the bytes fill", "a memory load into an associative array that names no element or no file creates none", "a $fread into an associative array without an integral index is refused"), `tests/lrm/memory_files/assoc_read.sv`, `tests/lrm/memory_files/assoc_no_address.sv`, `tests/lrm/memory_files/assoc_start_finish.sv`.
 
 ## 71. An x or z bit of an associative-array index that the cast to the index type drops (7.8.4, 7.8.6)
 

@@ -600,20 +600,6 @@ TEST_CASE(
     }
 }
 
-// $size(q) on a runtime queue lowers to .size() (LRM 20.7).
-TEST_CASE("queue $size") {
-    constexpr std::string_view src = R"(
-        module m;
-            int q[$];
-            initial begin
-                q.push_back(1); q.push_back(2); q.push_back(3);
-                $display("%0d", $size(q));
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "3\n");
-}
-
 // -- Composition: heap-handle leaves inside aggregates (recursive lifecycle) --
 //
 // Queue / dynamic-array members of unpacked structs and class bodies, and

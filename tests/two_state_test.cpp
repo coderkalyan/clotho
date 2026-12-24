@@ -94,83 +94,6 @@ TEST_CASE("2-state operators lower to native iW ops") {
     CHECK(ir.find("arith.x") == std::string::npos);
 }
 
-// Arithmetic / bitwise / shift / compare / reduction results agree with the
-// iverilog oracle (values checked against iverilog 13).
-TEST_CASE("2-state arithmetic and logic behavior") {
-    const std::string out = run_capture(prog(
-      "bit [7:0] a, b;",
-      R"(
-        a = 8'd200; b = 8'd7;
-        $display("%0d %0d %0d %0d %0d", a+b, a-b, a*b, a/b, a%b);
-        $display("%0d %0d %0d %0d", a&b, a|b, a^b, ~a);
-        $display("%0d %0d %0d %0d", a<<2, a>>2, a<b, a>=b);
-        $display("%0d %0d %0d %0d", &a, |a, ^a, (a&&b));
-        $display("%0d %0d", {a,b}, {2{b}});
-      )"));
-    CHECK(out ==
-          "207 193 120 28 4\n"
-          "0 207 207 55\n"
-          "32 50 0 1\n"
-          "0 1 1 1\n"
-          "51207 1799\n");
-}
-
-// A signed 2-state value uses the signed native ops (ashr / sdiv / signed
-// compares) and prints negative under %0d.
-TEST_CASE("2-state signed operators") {
-    const std::string out = run_capture(prog(
-      "int a, b;",
-      R"(
-        a = -40; b = 3;
-        $display("%0d %0d %0d", a/b, a%b, a>>>1);
-        $display("%0d %0d", a<b, a<0);
-      )"));
-    CHECK(out ==
-          "-13 -1 -20\n"
-          "1 1\n");
-}
-
-// LRM 6.3.1: assigning a 4-state value to a 2-state target drops x/z to 0.
-TEST_CASE("4-state to 2-state conversion drops x and z") {
-    const std::string out = run_capture(prog(
-      "bit [7:0] a; logic [7:0] lg;",
-      R"(
-        lg = 8'b1010_xz01;
-        a = lg;
-        $display("%0d", a);
-      )"));
-    // 1010_xz01 with x/z -> 0 gives 1010_0001 = 0xA1 = 161.
-    CHECK(out == "161\n");
-}
-
-// A 2-state value widened to 4-state carries no x/z (round-trips cleanly).
-TEST_CASE("2-state to 4-state conversion") {
-    const std::string out = run_capture(prog(
-      "bit [7:0] a; logic [7:0] lg;",
-      R"(
-        a = 8'd42;
-        lg = a;
-        $display("%0d %b", lg, lg);
-      )"));
-    CHECK(out == "42 00101010\n");
-}
-
-// The sized integer aliases lower to the underlying bit/logic type with the
-// right width, signedness, and 2-state vs 4-state domain.
-TEST_CASE("sized integer aliases: width, signedness, domain") {
-    const std::string out = run_capture(prog(
-      "byte sb; shortint sh; int si; longint sl; integer ig; bit b1;",
-      R"(
-        sb = -8'sd5; sh = -30000; si = -1234; sl = -64'sd5000000000; ig = -7;
-        $display("%0d %0d %0d %0d %0d", sb, sh, si, sl, ig);
-        // byte is 8 bits signed: 200 wraps to -56.
-        sb = 8'd200; $display("%0d", sb);
-      )"));
-    CHECK(out ==
-          "-5 -30000 -1234 -5000000000 -7\n"
-          "-56\n");
-}
-
 // `integer` is 4-state (can hold x), unlike the 2-state `int`.
 TEST_CASE("integer is 4-state, int is 2-state") {
     const std::string ir = emit(R"(
@@ -282,38 +205,6 @@ TEST_CASE("2-state array NBA target narrows") {
     CHECK(out == "3 15\n");
 }
 
-// posedge / negedge detection works on a 2-state (bit) clock.
-TEST_CASE("edge sensitivity on a bit clock") {
-    const std::string out = run_capture(R"(
-        module m;
-            bit clk;
-            int pos, neg;
-            initial begin
-                clk = 0;
-                #1 clk = 1; #1 clk = 0; #1 clk = 1; #1 clk = 0; #1;
-                $display("%0d %0d", pos, neg);
-                $finish;
-            end
-            always @(posedge clk) pos = pos + 1;
-            always @(negedge clk) neg = neg + 1;
-        endmodule
-    )");
-    CHECK(out == "2 2\n");
-}
-
-// A 2-state value is truthy iff nonzero (no x path).
-TEST_CASE("2-state truthiness in if / while") {
-    const std::string out = run_capture(prog(
-      "bit [3:0] a; int hit;",
-      R"(
-        a = 4'd0;  if (a) hit = 1; else hit = 2;
-        $display("%0d", hit);
-        a = 4'd5;  if (a) hit = 3; else hit = 4;
-        $display("%0d", hit);
-      )"));
-    CHECK(out == "2\n3\n");
-}
-
 // Runtime pointer-ABI write-backs into narrow 2-state slots must write only the
 // iW value word. Before the narrow flag was threaded through, each of these
 // wrote the packed i(2W) word (or 2*capacity bytes), overrunning the slot into
@@ -401,70 +292,6 @@ TEST_CASE("$fgets into a narrow 2-state slot does not overrun (canary)") {
     )");
     CHECK(out == "3 0068690a deadbeef\n");
     std::remove(path);
-}
-
-// Regression: a 2-state NBA target commits through a NARROW bucket whose slot
-// word is a single iW. The Table 9-2 edge classifier derives the may plane via
-// LShr(word, width), which reads 0 on an iW word — posedge waiters on a bit
-// clock driven by `<=` then never fire. emit_nba_service must select the plain
-// 0<->1 classifier for a narrow bucket.
-TEST_CASE("a 2-state NBA clock fires posedge and negedge waiters") {
-    const std::string out = run_capture(R"(
-        module m;
-            bit clk;
-            int pos = 0, neg = 0;
-            always @(posedge clk) pos = pos + 1;
-            always @(negedge clk) neg = neg + 1;
-            initial begin
-                repeat (3) begin
-                    #1 clk <= 1'b1;
-                    #1 clk <= 1'b0;
-                end
-                #1 $display("pos=%0d neg=%0d", pos, neg);
-                $finish;
-            end
-        endmodule
-    )");
-    CHECK(out == "pos=3 neg=3\n");
-}
-
-// Regression: lower_arith/lower_divmod/lower_bitwise dispatched their native
-// (2-state) fast path solely on the LEFT operand's domain (then a `two` flag on its plane),
-// blindly using the right operand's .mm as if it were also a bare iW value.
-// A 2-state left operand (`int`) mixed with a 4-state right operand (`logic`)
-// fed an i(2W) value where an iW was assumed (or vice versa): malformed LLVM
-// IR (mismatched-width icmp/select/binop operands), which crashed inside
-// LLVM's constant folder for a large enough design (sv-tests ivtest
-// comp1000/comp1001) rather than just miscompiling. Verified vs iverilog 13.
-TEST_CASE("arithmetic/bitwise ops mix a 2-state and a 4-state operand correctly") {
-    const std::string out = run_capture(R"(
-        module m;
-            int a;
-            logic [7:0] b;
-            initial begin
-                a = 17;
-                b = 5;
-                $display("%0d %0d %0d %0d %0d %0d %0d", a % b, a / b, a & b, a | b, a ^ b,
-                         a + b, a - b);
-            end
-        endmodule
-    )");
-    CHECK(out == "2 3 1 21 20 22 12\n");
-}
-
-TEST_CASE("arithmetic/bitwise ops mix a 4-state left operand with a 2-state right operand") {
-    const std::string out = run_capture(R"(
-        module m;
-            logic [7:0] a;
-            int b;
-            initial begin
-                a = 17;
-                b = 5;
-                $display("%0d %0d %0d %0d %0d", a % b, a / b, a & b, a | b, a ^ b);
-            end
-        endmodule
-    )");
-    CHECK(out == "2 3 1 21 20\n");
 }
 
 // The call ABI is by domain:

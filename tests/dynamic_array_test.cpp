@@ -104,17 +104,6 @@ TEST_CASE("dynamic array return value used inline") {
     CHECK(run_capture(src) == "5 3\n");
 }
 
-// $size(a) on a runtime dynamic array lowers to .size() (LRM 20.7).
-TEST_CASE("dynamic array $size") {
-    constexpr std::string_view src = R"(
-        module m;
-            int a[];
-            initial begin a = new[5]; $display("%0d", $size(a)); end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "5\n");
-}
-
 // Whole-dynamic-array nonblocking assignment from a `'{...}` literal or a
 // `new[n]` expression (LRM 10.4.2, 7.5): neither RHS is a copyable handle --
 // a pattern literal fills element-by-element and `new[n]` allocates -- so the
