@@ -1,0 +1,8 @@
+driven: 0
+forced: 1
+gate changed while forced: 1
+assignment changed while forced: 1
+module changed while forced: 1
+released, gate drives 0: x
+all drive 1: 1
+all drive 0: 0

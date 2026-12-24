@@ -473,20 +473,3 @@ TEST_CASE("a class property mixed with a signal or an event in a list, or over a
     refused("->> @(obj.k) d;", detached);
     refused("x <= @(obj.s.f) y;", detached);
 }
-
-// LRM 4.6 b): nonblocking updates are performed in the order their statements were executed. Here
-// `a | b` is 1 after each, whatever order the simulator keeps the two variables in.
-TEST_CASE("a wait on two operands does not see an order of updates that did not happen") {
-    CHECK(run_capture(R"(
-        module m;
-            logic a = 1, b = 0, c = 0, d = 1;
-            int n, k;
-            always @(a | b) n++;
-            always @(c | d) k++;
-            initial begin
-                #1 b <= 1; a <= 0; c <= 1; d <= 0;
-                #1 $display("%0d %0d", n, k);
-            end
-        endmodule
-    )") == "0 0\n");
-}

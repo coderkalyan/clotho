@@ -1,0 +1,7 @@
+variable forced: a 0 5
+source changed above bit 128: c
+written above bit 64: 0
+released and written: c f
+net bits 135:120 forced: 0beef0
+driver changed: fbeeff
+net released: ffffff
