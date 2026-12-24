@@ -1,0 +1,4 @@
+before 1
+forced 2, port 1
+source changed 2, port 3
+released 3

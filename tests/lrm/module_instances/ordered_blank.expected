@@ -1,0 +1,2 @@
+blank input: a=11 b=zz c=33
+blank output: a=11 b=22 c=33

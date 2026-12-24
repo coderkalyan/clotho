@@ -1,8 +1,8 @@
 # Clocking blocks (IEEE 1800-2023 Clause 14)
 
 Scope: input sampling, synchronous drives, cycle delays and clocking-block
-clock sources of an assertion. Normative. Tests: `tests/clocking_test.cpp`,
-`tests/sva_test.cpp`.
+clock sources of an assertion. Normative. Tests: `tests/lrm/clocking_blocks`,
+`tests/lrm/clocking_drives`, `tests/clocking_test.cpp`, `tests/sva_test.cpp`.
 
 ## Model
 

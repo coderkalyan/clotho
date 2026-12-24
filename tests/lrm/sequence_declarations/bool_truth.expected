@@ -1,0 +1,4 @@
+scalar:      01001
+vector:      01110
+real:        01100
+wide vector: 01000

@@ -1,0 +1,13 @@
+Factory#(int) 101
+Factory#(bit) 101
+Factory#(Packet) 101
+Maker#(Packet) 201
+package function 301
+package class 401
+module function 501
+module class 601
+Factory#(int) 102
+Factory#(Packet) 102
+Maker#(Packet) 202
+type int 128
+type byte -128

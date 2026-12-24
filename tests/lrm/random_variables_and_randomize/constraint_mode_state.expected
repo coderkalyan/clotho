@@ -1,0 +1,3 @@
+initial lo=1 hi=1: 5 0, 15 1, 25 0
+lo off lo=0 hi=1: 5 1, 15 1, 25 0
+lo on lo=1 hi=1: 5 0, 15 1, 25 0

@@ -1,0 +1,2 @@
+a, then b until c: pass=1 fail=0
+a and b take turns until c: pass=0 fail=1

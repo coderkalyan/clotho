@@ -4,7 +4,7 @@
 #include <vector>
 
 #include "Lower.h"
-#include "ir/Builder.h"
+#include "hir/Builder.h"
 #include "ir/Module.h"
 
 using namespace clotho;
@@ -182,7 +182,7 @@ TEST_CASE("a structural failure still aborts with no module") {
 // body. Rollback has to restore the region depth, not just the instruction count.
 TEST_CASE("Builder::rollback discards a partial emission including open regions") {
     ir::Module  m;
-    ir::Builder b(m);
+    hir::Builder b(m);
 
     const ir::Ref   i4 = ir::Ref{};
     const ir::Index k0 = b.constant(i4, ir::SourceLoc{});
@@ -190,7 +190,7 @@ TEST_CASE("Builder::rollback discards a partial emission including open regions"
     CHECK(static_cast<uint32_t>(k0) == 0);
     CHECK(static_cast<uint32_t>(k1) == 1);
 
-    const ir::Builder::Mark mark = b.mark();
+    const hir::Builder::Mark mark = b.mark();
     CHECK(mark.insts == 2);
 
     // Emit into an abandoned region, exactly as a guard tripping inside a nested
@@ -211,10 +211,10 @@ TEST_CASE("Builder::rollback discards a partial emission including open regions"
 // common case: most guards fire before touching the shared builder at all.
 TEST_CASE("Builder::rollback to the current position changes nothing") {
     ir::Module  m;
-    ir::Builder b(m);
+    hir::Builder b(m);
 
     b.constant(ir::Ref{}, ir::SourceLoc{});
-    const ir::Builder::Mark mark = b.mark();
+    const hir::Builder::Mark mark = b.mark();
     b.rollback(mark);
 
     const ir::Ir ir = b.finish();

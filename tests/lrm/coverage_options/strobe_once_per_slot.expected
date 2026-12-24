@@ -1,0 +1,5 @@
+two events in one slot: strobe 0.00
+two events in one slot: strobe, second instance 0.00
+two events in one slot: no strobe 100.00
+one more slot: strobe 100.00
+one more slot: strobe, second instance 100.00

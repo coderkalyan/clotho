@@ -1,0 +1,4 @@
+handles 1 0 0 1
+instance right 0 1
+instance left 0 1
+instance != 1 0

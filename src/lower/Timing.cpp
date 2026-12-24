@@ -315,7 +315,7 @@ void Lowerer::refuse_detached_member_event(const TimingControl& tc) {
 ir::Index Lowerer::prop_notifier_handle(const Expression&                      e,
                                         const slang::ast::ClassPropertySymbol& prop,
                                         ir::Edge                               edge,
-                                        ir::Builder&                           b,
+                                        hir::Builder&                          b,
                                         bool                                   null_ok) {
     const ir::SourceLoc l    = to_source_loc(e.sourceRange.start());
     const auto          slot = prop_notify_.find(&prop);
@@ -363,7 +363,7 @@ ir::Index Lowerer::prop_notifier_handle(const Expression&                      e
     const ir::Signal idle = declare_temp(evt, "null_notifier");
     b.store(cell.lv(b, l), b.load(b.signal(idle, l), l), l);
     const ir::Index live =
-      b.binary(ir::Inst::Tag::Ne, handle, b.constant(module_.pool.put_int(make_int_type(64, false), 0), l), l);
+      b.binary(hir::Inst::Tag::Ne, handle, b.constant(module_.pool.put_int(make_int_type(64, false), 0), l), l);
     b.open_region();
     b.store(cell.lv(b, l), notifier(), l);
     const ir::ExtraSlice present = b.close_region();
@@ -572,7 +572,7 @@ ir::Signal Lowerer::synth_event_net(const Expression& e) {
     const ir::Signal    tmp = declare_temp(ty, "event");
     const ir::SourceLoc l   = loc(e);
 
-    ir::Builder     b(module_);
+    hir::Builder    b(module_);
     const ir::Place dst = b.signal(tmp, l);
     const ir::Index rhs = b.convert(lower_expr(e, b), ty, e.type->isSigned(), l);
     b.store(dst, rhs, l);
@@ -608,7 +608,7 @@ uint32_t Lowerer::anon_local(ir::Ref type) {
 // overwriting each other is exactly LRM 14.16.2.
 void Lowerer::lower_vif_clocking_drive(const MemberAccessExpression& ma,
                                        const AssignmentExpression&   a,
-                                       ir::Builder&                  b) {
+                                       hir::Builder&                 b) {
     const auto& cv = ma.member.as<slang::ast::ClockVarSymbol>();
     if (!a.isNonBlocking()) {
         // slang refuses it (diag::ClockVarSyncDrive).
@@ -649,7 +649,7 @@ void Lowerer::lower_vif_clocking_drive(const MemberAccessExpression& ma,
 // controls and wait statements, and a report queued ahead of a delay matures in the Observed
 // region the delay lets pass (the LRM's own a3 / a4 example under 16.4.2). Whether `##n`, which
 // waits for clocking events, should count as an event control is not said.
-void Lowerer::flush_deferred_on_resume(ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::flush_deferred_on_resume(hir::Builder& b, ir::SourceLoc l) {
     if ((proc_flushes_ && fn_ctx_ == nullptr) || task_flushes_reports()) {
         b.defer_flush(ir::kNoDisableTarget, l);
     }
@@ -659,7 +659,7 @@ void Lowerer::flush_deferred_on_resume(ir::Builder& b, ir::SourceLoc l) {
 // multi-signal list (@(a or posedge b)) registers the process on every listed
 // (signal, edge) queue at once; it wakes when any of them fires. A control some
 // of whose terms read heap state is a sampled wait instead (classify_event_control).
-void Lowerer::lower_event_wait(const TimingControl& tc, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::lower_event_wait(const TimingControl& tc, hir::Builder& b, ir::SourceLoc l) {
     std::vector<const SignalEventControl*> sampled;
     switch (classify_event_control(tc, &sampled)) {
         case EventWait::Sampled:
@@ -681,7 +681,7 @@ void Lowerer::lower_event_wait(const TimingControl& tc, ir::Builder& b, ir::Sour
     std::vector<ir::WaitEvent> events;
     // Handle expressions in this list lower into `b`, immediately before the
     // Wait, so an `@(ev[i])` parks on the object `ev[i]` names right now.
-    ir::Builder* const saved = wait_builder_;
+    hir::Builder* const saved = wait_builder_;
     wait_builder_            = &b;
     const Expression* iff    = collect_wait_events(tc, events);
     wait_builder_            = saved;
@@ -723,7 +723,7 @@ void Lowerer::lower_event_wait(const TimingControl& tc, ir::Builder& b, ir::Sour
 // no event never triggers: the process parks for the rest of the run, as `always
 // @*` over such a body never runs and `wait (0)` parks (iverilog 13 agrees: "@*
 // found no sensitivities so it will never trigger").
-void Lowerer::lower_implicit_event_wait(const Statement& body, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::lower_implicit_event_wait(const Statement& body, hir::Builder& b, ir::SourceLoc l) {
     emit_inferred_park(body, SensitivityMode::ImplicitEvent, b, l);
     flush_deferred_on_resume(b, l);
 }
@@ -733,7 +733,7 @@ void Lowerer::lower_implicit_event_wait(const Statement& body, ir::Builder& b, i
 // where the handle points right now (the handle is evaluated here, so a re-pointed
 // one is re-read on every pass, as for `wait`). The handle itself is among the
 // signals, so re-pointing it wakes the wait too.
-void Lowerer::emit_inferred_park(const Statement& body, SensitivityMode mode, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::emit_inferred_park(const Statement& body, SensitivityMode mode, hir::Builder& b, ir::SourceLoc l) {
     std::vector<ir::WaitEvent> events;
     HandleReads                handles;
     collect_inferred_sensitivity(body, mode, events, &handles);
@@ -765,7 +765,7 @@ void Lowerer::emit_inferred_park(const Statement& body, SensitivityMode mode, ir
 // the body on each wake (LRM 9.4.2.2); `always_comb` runs it once at time zero and
 // then after each wake (9.2.2.2). The process is self-starting and starts late, so the
 // time-zero run is the one note 44 fixes: after every other process has started.
-void Lowerer::lower_inferred_loop(const Statement& body, bool comb, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::lower_inferred_loop(const Statement& body, bool comb, hir::Builder& b, ir::SourceLoc l) {
     b.open_region();
     const ir::Index      lpred = true_const(b, l);
     const ir::ExtraSlice lcond = b.close_region();
@@ -809,7 +809,7 @@ void Lowerer::lower_inferred_loop(const Statement& body, bool comb, ir::Builder&
 // Stage 0 additionally accepts the PERSISTENT triggered state before waiting,
 // which the LRM allows for the first event only ("only the first event in the
 // list can wait for the persistent triggered event").
-void Lowerer::lower_wait_order(const slang::ast::WaitOrderStatement& s, ir::Builder& b) {
+void Lowerer::lower_wait_order(const slang::ast::WaitOrderStatement& s, hir::Builder& b) {
     const ir::SourceLoc l = loc(s);
     if (proc_defers_ && fn_ctx_ == nullptr) {
         // TODO: LRM 16.4.2 makes a process resuming from "an event control or wait statement" a
@@ -827,13 +827,13 @@ void Lowerer::lower_wait_order(const slang::ast::WaitOrderStatement& s, ir::Buil
 
     for (size_t k = 0; k < n; ++k) {
         // if (!failed) { ...stage k... }
-        const ir::Index not_failed = b.unary(ir::Inst::Tag::Bnot, b.load(failed.lv(b, l), l), l);
+        const ir::Index not_failed = b.unary(hir::Inst::Tag::Bnot, b.load(failed.lv(b, l), l), l);
         b.open_region();
         {
             // Stage 0 may be satisfied by the persistent triggered state.
             b.open_region();
             const ir::Index lpred =
-              k == 0 ? b.unary(ir::Inst::Tag::Bnot, b.event_triggered(event_handle(*s.events[0], b), l), l)
+              k == 0 ? b.unary(hir::Inst::Tag::Bnot, b.event_triggered(event_handle(*s.events[0], b), l), l)
                      : true_const(b, l);
             const ir::ExtraSlice lcond = b.close_region();
 
@@ -900,7 +900,7 @@ void Lowerer::lower_wait_order(const slang::ast::WaitOrderStatement& s, ir::Buil
 // Lower `if (guard) body` as an entire process body: the `iff` qualifier on a
 // top-level sensitivity list (LRM 9.4.2.3). The guard predicate is evaluated
 // in the body's own scope, so it sees the event-time values.
-void Lowerer::emit_guarded_body(const Statement& body, const Expression& guard, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::emit_guarded_body(const Statement& body, const Expression& guard, hir::Builder& b, ir::SourceLoc l) {
     const ir::Index c = lower_predicate(guard, b);
     b.open_region();
     lower_stmt(body, b);
@@ -915,7 +915,7 @@ void Lowerer::emit_guarded_body(const Statement& body, const Expression& guard, 
 // The guard is re-tested on every wake, so a fire with C false parks again.
 void Lowerer::emit_guarded_wait(const std::vector<ir::WaitEdge>& edges,
                                 const Expression&                guard,
-                                ir::Builder&                     b,
+                                hir::Builder&                    b,
                                 ir::SourceLoc                    l) {
     b.open_region();
     const ir::Index      lpred = true_const(b, l);
@@ -947,10 +947,10 @@ void Lowerer::emit_guarded_wait(const std::vector<ir::WaitEdge>& edges,
 // event control waits for its child event N times (count evaluated once,
 // N <= 0 falls through with no wait). The nonblocking form is not routed
 // here — it needs a detached scheduled update (see lower_assign).
-void Lowerer::lower_intra_timing(const TimingControl& tc, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::lower_intra_timing(const TimingControl& tc, hir::Builder& b, ir::SourceLoc l) {
     switch (tc.kind) {
         case TimingControlKind::Delay:
-            b.unary(ir::Inst::Tag::Delay, scaled_delay(tc.as<DelayControl>().expr, b), l);
+            b.unary(hir::Inst::Tag::Delay, scaled_delay(tc.as<DelayControl>().expr, b), l);
             return;
         case TimingControlKind::SignalEvent:
         case TimingControlKind::EventList:
@@ -983,7 +983,7 @@ void Lowerer::lower_intra_timing(const TimingControl& tc, ir::Builder& b, ir::So
             const ir::Index      cur  = b.load(counter.lv(b, l), l);
             const ir::Index      lim  = b.load(bound.lv(b, l), l);
             const ir::Index      pred = b.binary(
-              rec.expr.type->isFloating() || rec.expr.type->isSigned() ? ir::Inst::Tag::SLt : ir::Inst::Tag::ULt,
+              rec.expr.type->isFloating() || rec.expr.type->isSigned() ? hir::Inst::Tag::SLt : hir::Inst::Tag::ULt,
               cur,
               lim,
               l);
@@ -997,7 +997,7 @@ void Lowerer::lower_intra_timing(const TimingControl& tc, ir::Builder& b, ir::So
             const ir::Index sc   = b.load(counter.lv(b, l), l);
             const ir::Index one  = b.constant(module_.pool.put_int(ty, 1), l);
             const ir::Place slot = counter.lv(b, l);
-            const ir::Index next = b.binary(ir::Inst::Tag::Add, sc, one, l);
+            const ir::Index next = b.binary(hir::Inst::Tag::Add, sc, one, l);
             b.store(slot, next, l);
             const ir::ExtraSlice step = b.close_region();
 
@@ -1036,7 +1036,7 @@ ir::Signal Lowerer::trigger_target(const Expression& target) {
 // declared event reads its signal, an array element reads its element, a class
 // property reads its field, a formal reads its frame slot -- so no event-shaped
 // resolver is needed and every target form works the same way.
-ir::Index Lowerer::event_handle(const Expression& e, ir::Builder& b) {
+ir::Index Lowerer::event_handle(const Expression& e, hir::Builder& b) {
     if (!e.type->isEvent()) {
         // Defensive: slang types a trigger target and a `.triggered` receiver as
         // an event already.
@@ -1066,7 +1066,7 @@ uint32_t Lowerer::repeat_count_const(const Expression& e) {
 }
 
 // Lower `-> e` / `->> e` / `->> #d e` (LRM 15.5.1).
-void Lowerer::lower_event_trigger(const EventTriggerStatement& ev, ir::Builder& b) {
+void Lowerer::lower_event_trigger(const EventTriggerStatement& ev, hir::Builder& b) {
     if (ev.timing != nullptr) {
         // Only `->>` carries a timing control (grammar), so a delayed trigger
         // is always nonblocking. A fixed delay `->> #d e` schedules a detached
@@ -1468,7 +1468,7 @@ void Lowerer::lower_clocking_block(const ClockingBlockSymbol& cb) {
     const ir::Signal           clock = event_signal(ev.expr);
     const ir::Edge             edge  = to_edge(ev.edge);
 
-    ir::Builder b(module_);
+    hir::Builder b(module_);
     // This slot's clocking signal against the value it held at the previous
     // slot's Observed point -- the detection a monitor uses, for the same
     // reason. Taking it at the settled point is what makes the block step once
@@ -1476,8 +1476,8 @@ void Lowerer::lower_clocking_block(const ClockingBlockSymbol& cb) {
     const ir::Index clk_now = b.convert(load_signal(clock, b, l), module_.pool.bit_type, false, l);
     const ir::Index clk_was = load_signal(st.clkprev, b, l);
     const ir::Index fired   = edge == ir::Edge::Positive
-                                ? b.binary(ir::Inst::Tag::Band, clk_now, bit_not(clk_was, b, l), l)
-                                : b.binary(ir::Inst::Tag::Band, clk_was, bit_not(clk_now, b, l), l);
+                                ? b.binary(hir::Inst::Tag::Band, clk_now, bit_not(clk_was, b, l), l)
+                                : b.binary(hir::Inst::Tag::Band, clk_was, bit_not(clk_now, b, l), l);
     b.store(b.signal(st.clkprev, l), clk_now, l);
 
     // "This block's clocking event occurred in the current time step": sticky
@@ -1486,7 +1486,7 @@ void Lowerer::lower_clocking_block(const ClockingBlockSymbol& cb) {
     // makes a drive mature at a clocking event rather than at every settled
     // point (LRM 14.16), and what `##0` tests (LRM 14.11).
     const ir::Place fired_lv  = b.signal(st.fired, l);
-    const ir::Index fired_val = b.binary(ir::Inst::Tag::Bor, load_signal(st.fired, b, l), fired, l);
+    const ir::Index fired_val = b.binary(hir::Inst::Tag::Bor, load_signal(st.fired, b, l), fired, l);
     b.store(fired_lv, fired_val, l);
 
     b.open_region();
@@ -1547,7 +1547,7 @@ void Lowerer::lower_clocking_drives(const ClockingBlockSymbol& cb) {
     const ClockingBlockState& st = it->second;
     const ir::SourceLoc       l  = to_source_loc(cb.location);
 
-    ir::Builder     b(module_);
+    hir::Builder    b(module_);
     const ir::Index fired = load_signal(st.fired, b, l);
     b.open_region();
     for (const ClockVarState& cv : st.vars) {
@@ -1616,7 +1616,7 @@ const Lowerer::ClockingBlockState& Lowerer::default_clocking_state() {
 // calls requireIntegral, so `##(2.5)` is diag::ExprMustBeIntegral and never
 // reaches lowering). A real here would be a clotho bug, not a source error,
 // and would silently intern a float type into the counter cells below.
-void Lowerer::lower_cycle_delay(const CycleDelayControl& cd, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::lower_cycle_delay(const CycleDelayControl& cd, hir::Builder& b, ir::SourceLoc l) {
     const ClockingBlockState& st = default_clocking_state();
     if (cd.expr.type->isFloating()) {
         internal_error("internal: a real cycle delay count reached lowering");
@@ -1634,7 +1634,7 @@ void Lowerer::lower_cycle_delay(const CycleDelayControl& cd, ir::Builder& b, ir:
 
     const ir::Index bound_val = b.load(bound.lv(b, l), l);
     const ir::Index zero      = b.constant(module_.pool.put_int(ty, 0), l);
-    const ir::Index n_is_zero = b.binary(ir::Inst::Tag::Eq, bound_val, zero, l);
+    const ir::Index n_is_zero = b.binary(hir::Inst::Tag::Eq, bound_val, zero, l);
 
     // ##0: synchronise to this cycle's event, or continue if it already happened.
     b.open_region();
@@ -1657,7 +1657,7 @@ void Lowerer::lower_cycle_delay(const CycleDelayControl& cd, ir::Builder& b, ir:
         const ir::Index      cur = b.load(counter.lv(b, l), l);
         const ir::Index      lim = b.load(bound.lv(b, l), l);
         const ir::Index      pred =
-          b.binary(cd.expr.type->isSigned() ? ir::Inst::Tag::SLt : ir::Inst::Tag::ULt, cur, lim, l);
+          b.binary(cd.expr.type->isSigned() ? hir::Inst::Tag::SLt : hir::Inst::Tag::ULt, cur, lim, l);
         const ir::ExtraSlice cond = b.close_region();
 
         b.open_region();
@@ -1668,7 +1668,7 @@ void Lowerer::lower_cycle_delay(const CycleDelayControl& cd, ir::Builder& b, ir:
         const ir::Index sc   = b.load(counter.lv(b, l), l);
         const ir::Index one  = b.constant(module_.pool.put_int(ty, 1), l);
         const ir::Place slot = counter.lv(b, l);
-        const ir::Index next = b.binary(ir::Inst::Tag::Add, sc, one, l);
+        const ir::Index next = b.binary(hir::Inst::Tag::Add, sc, one, l);
         b.store(slot, next, l);
         const ir::ExtraSlice step = b.close_region();
 
@@ -1734,7 +1734,7 @@ const TimingControl& Lowerer::clocking_event_of(const TimingControl& tc) {
 // this is two ordinary stores into that block's per-clockvar state, and a
 // second drive in the same cycle simply overwrites them, which is LRM 14.16.2's
 // "the last value is the only value driven".
-void Lowerer::lower_clocking_drive(const ClockVarSymbol& cv, const AssignmentExpression& a, ir::Builder& b) {
+void Lowerer::lower_clocking_drive(const ClockVarSymbol& cv, const AssignmentExpression& a, hir::Builder& b) {
     const auto& cb = cv.getParentScope()->asSymbol().as<ClockingBlockSymbol>();
     const ClockingBlockState& st = clocking_state(cb);
     const ClockVarState*      var = nullptr;
@@ -1911,7 +1911,7 @@ void Lowerer::add_callee_wait_events(const Expression& e, std::vector<ir::WaitEv
 // The edges of `deps`, lowered where the caller has its region open: a handle is
 // evaluated at the park, so a reassigned one is re-read on every pass.
 void Lowerer::push_wait_edges(const ExprWaitDeps&        deps,
-                              ir::Builder&               b,
+                              hir::Builder&              b,
                               ir::SourceLoc              l,
                               std::vector<ir::WaitEdge>& edges) {
     for (const ir::WaitEvent& e : deps.reads) {
@@ -2088,9 +2088,9 @@ ir::Index Lowerer::sampled_event_hit(ir::Index            old,
                                      ir::Index            cur,
                                      ir::Ref              ty,
                                      slang::ast::EdgeKind edge,
-                                     ir::Builder&         b,
+                                     hir::Builder&        b,
                                      ir::SourceLoc        l) {
-    using T = ir::Inst::Tag;
+    using T = hir::Inst::Tag;
     if (edge == slang::ast::EdgeKind::None) {
         if (module_.pool.is_float(ty)) {
             // The bit patterns, as a real signal's store compares them: a NaN is the
@@ -2176,7 +2176,7 @@ ir::Index Lowerer::sampled_event_hit(ir::Index            old,
 // of 25.9. An inferred `@*` is different: it reads nothing until its body runs
 // (LRM_NOTES 57).
 void Lowerer::lower_sampled_event_wait(std::span<const SignalEventControl* const> members,
-                                       ir::Builder&                               b,
+                                       hir::Builder&                              b,
                                        ir::SourceLoc                              l) {
     struct Member {
         const SignalEventControl* ev;
@@ -2304,7 +2304,7 @@ void Lowerer::lower_sampled_event_wait(std::span<const SignalEventControl* const
 // warns at elaboration). Verified against iverilog 13: zero-time
 // passthrough, false->true resume, X-blocks, and const-false permanent park
 // all match.
-void Lowerer::lower_wait_stmt(const WaitStatement& w, ir::Builder& b) {
+void Lowerer::lower_wait_stmt(const WaitStatement& w, hir::Builder& b) {
     const ir::SourceLoc l = loc(w);
     const ExprWaitDeps  deps = expr_wait_deps(w.cond);
     if (deps.unnotified_box != nullptr) {

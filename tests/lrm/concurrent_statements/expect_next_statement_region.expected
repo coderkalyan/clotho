@@ -1,0 +1,3 @@
+module, no action: acted=0
+module, after an action: q=1
+program, after an action: r=0

@@ -1,0 +1,10 @@
+struct: one 1, two 2, two 2
+queue sizes: 2, 3, 3
+queue ends: 1 2, 7 9, 7 9
+string: one, two, two
+real: 1.5, 2.5, 2.5
+vector one: a 3c 5
+vector two: x c3 6
+vector two through One: x c3 6
+queue used in base: 3, 24, 24
+string used in base: one!, two!, two!
