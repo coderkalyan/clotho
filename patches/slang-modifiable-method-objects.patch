@@ -28,7 +28,15 @@ diff --git a/include/slang/ast/SystemSubroutine.h b/include/slang/ast/SystemSubr
 diff --git a/source/ast/SystemSubroutine.cpp b/source/ast/SystemSubroutine.cpp
 --- a/source/ast/SystemSubroutine.cpp
 +++ b/source/ast/SystemSubroutine.cpp
-@@ -107,10 +107,22 @@
+@@ -10,6 +10,7 @@
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/EvalContext.h"
+ #include "slang/ast/Expression.h"
++#include "slang/ast/expressions/SelectExpressions.h"
+ #include "slang/ast/symbols/VariableSymbols.h"
+ #include "slang/ast/types/Type.h"
+ #include "slang/diagnostics/ExpressionsDiags.h"
+@@ -107,10 +108,43 @@
      if (!checkArgCount(context, isMethod, args, range, requiredArgs, argTypes.size()))
          return comp.getErrorType();
  
@@ -45,11 +53,32 @@ diff --git a/source/ast/SystemSubroutine.cpp b/source/ast/SystemSubroutine.cpp
  }
  
 +bool SystemSubroutine::requireModifiable(const Expression& object, const ASTContext& context) {
-+    if (object.kind == ExpressionKind::Call) {
++    // A member or element of a call's result is part of that variable.
++    const Expression* root = &object;
++    while (true) {
++        if (root->kind == ExpressionKind::ElementSelect)
++            root = &root->as<ElementSelectExpression>().value();
++        else if (root->kind == ExpressionKind::RangeSelect)
++            root = &root->as<RangeSelectExpression>().value();
++        else if (root->kind == ExpressionKind::MemberAccess)
++            root = &root->as<MemberAccessExpression>().value();
++        else
++            break;
++    }
++    if (root->kind == ExpressionKind::Call) {
 +        registerLValue(object, context);
 +        return true;
 +    }
-+    return object.requireLValue(context);
++    // requireLValue reports nothing for a pattern, which is a value here.
++    if (root->kind == ExpressionKind::SimpleAssignmentPattern) {
++        context.addDiag(diag::ExpressionNotAssignable, object.sourceRange);
++        return false;
++    }
++    // The object is not the target of the statement around the call, so the rule for such a
++    // target in a continuous assignment, a constant index (11.5.3), does not apply.
++    ASTContext procedural = context;
++    procedural.flags &= ~ASTFlags::NonProcedural;
++    return object.requireLValue(procedural);
 +}
 +
  } // namespace slang::ast
@@ -158,41 +187,64 @@ diff --git a/source/ast/builtins/ArrayMethods.cpp b/source/ast/builtins/ArrayMet
 diff --git a/source/ast/builtins/NonConstFuncs.cpp b/source/ast/builtins/NonConstFuncs.cpp
 --- a/source/ast/builtins/NonConstFuncs.cpp
 +++ b/source/ast/builtins/NonConstFuncs.cpp
-@@ -235,8 +235,9 @@
+@@ -12,6 +12,7 @@
+ #include "slang/ast/expressions/MiscExpressions.h"
+ #include "slang/ast/symbols/VariableSymbols.h"
+ #include "slang/ast/types/Type.h"
++#include "slang/diagnostics/ExpressionsDiags.h"
+ #include "slang/diagnostics/SysFuncsDiags.h"
+ #include "slang/syntax/AllSyntax.h"
  
- class DistributionFunc : public SystemSubroutine {
- public:
--    DistributionFunc(KnownSystemName knownNameId, size_t numArgs) :
--        SystemSubroutine(knownNameId, SubroutineKind::Function), numArgs(numArgs) {
-+    DistributionFunc(KnownSystemName knownNameId, size_t numArgs, size_t optional = 0) :
-+        SystemSubroutine(knownNameId, SubroutineKind::Function), numArgs(numArgs),
-+        optional(optional) {
-         hasOutputArgs = true;
+@@ -233,6 +234,48 @@
      }
- 
-@@ -250,10 +251,10 @@
-     const Type& checkArguments(const ASTContext& context, const Args& args, SourceRange range,
-                                const Expression*) const final {
-         auto& comp = context.getCompilation();
--        if (!checkArgCount(context, false, args, range, numArgs, numArgs))
-+        if (!checkArgCount(context, false, args, range, numArgs - optional, numArgs))
-             return comp.getErrorType();
- 
--        for (size_t i = 0; i < numArgs; i++) {
-+        for (size_t i = 0; i < args.size(); i++) {
-             if (!args[i]->type->isIntegral())
-                 return badArg(context, *args[i]);
-         }
-@@ -269,6 +270,8 @@
- 
- private:
-     size_t numArgs;
-+    // How many of the trailing arguments may be left out.
-+    size_t optional;
  };
  
- class SampledFunc : public SystemSubroutine {
-@@ -590,7 +593,6 @@
++/// $random, whose seed may be left out (IEEE 1800-2023 20.14.1). A seed is written back, so a
++/// call with one is restricted as any function with an output argument is (13.4); one without
++/// is not.
++class RandomFunc : public SystemSubroutine {
++public:
++    RandomFunc() : SystemSubroutine(KnownSystemName::Random, SubroutineKind::Function) {}
++
++    const Expression& bindArgument(size_t argIndex, const ASTContext& context,
++                                   const ExpressionSyntax& syntax, const Args& args) const final {
++        if (argIndex == 0)
++            return Expression::bindLValue(syntax, context);
++        return SystemSubroutine::bindArgument(argIndex, context, syntax, args);
++    }
++
++    const Type& checkArguments(const ASTContext& context, const Args& args, SourceRange range,
++                               const Expression*) const final {
++        auto& comp = context.getCompilation();
++        if (!checkArgCount(context, false, args, range, 0, 1))
++            return comp.getErrorType();
++
++        if (args.empty())
++            return comp.getIntType();
++
++        if (!args[0]->type->isIntegral())
++            return badArg(context, *args[0]);
++
++        if (context.flags.has(ASTFlags::NonProcedural))
++            context.addDiag(diag::NonProceduralFuncArg, range);
++        else if (context.flags.has(ASTFlags::EventExpression))
++            context.addDiag(diag::EventExpressionFuncArg, range);
++        else if (context.flags.has(ASTFlags::AssertionExpr))
++            context.addDiag(diag::AssertionFuncArg, range);
++        return comp.getIntType();
++    }
++
++    ConstantValue eval(EvalContext& context, const Args&, SourceRange range,
++                       const CallExpression::SystemCallInfo&) const final {
++        notConst(context, range);
++        return nullptr;
++    }
++};
++
+ class DistributionFunc : public SystemSubroutine {
+ public:
+     DistributionFunc(KnownSystemName knownNameId, size_t numArgs) :
+@@ -590,7 +633,6 @@
      REGISTER(KnownSystemName::Time, timeType);
      REGISTER(KnownSystemName::STime, uintType);
      REGISTER(KnownSystemName::RealTime, realTimeType);
@@ -200,12 +252,11 @@ diff --git a/source/ast/builtins/NonConstFuncs.cpp b/source/ast/builtins/NonCons
      REGISTER(KnownSystemName::URandom, uintType, 0, intArg);
      REGISTER(KnownSystemName::URandomRange, uintType, 1,
               std::vector<const Type*>{&uintType, &uintType});
-@@ -612,6 +614,9 @@
+@@ -612,6 +654,8 @@
  
  #undef REGISTER
  
-+    // $random's seed, like that of a distribution, is one it writes back (IEEE 1800-2023 20.14.1).
-+    addSystemSubroutine(std::make_shared<DistributionFunc>(KnownSystemName::Random, 1, 1));
++    addSystemSubroutine(std::make_shared<RandomFunc>());
 +
  #define FUNC(name, numArgs) addSystemSubroutine(std::make_shared<DistributionFunc>(name, numArgs))
      FUNC(KnownSystemName::DistUniform, 3);

@@ -1254,8 +1254,8 @@ TEST_CASE("a method cannot change a constant, a net or the value of an operator"
 }
 
 // A function's result is a variable of its own (13.4.1), and a const handle keeps its object
-// changeable (8.26).
-TEST_CASE("a method may change a call's result and what a const handle refers to") {
+// changeable (6.20.6). A call of $random without a seed writes nothing (20.14.1).
+TEST_CASE("a method may change a call's result, its parts, and what a const handle refers to") {
     const LowerResult r = lower_text(R"(
         module m;
             typedef int q_t[$];
@@ -1275,7 +1275,16 @@ TEST_CASE("a method may change a call's result and what a const handle refers to
                 f().sort();
                 c.q.sort();
                 $display($random(seed));
+                g().q.sort();
             end
+            typedef struct { int q[$]; } s_t;
+            function s_t g();
+            endfunction
+            wire [31:0] w = $random;
+            int qs[2][$];
+            int i = 1;
+            int y;
+            assign y = qs[i].pop_front();
         endmodule
     )");
     CHECK_MESSAGE(r.ok, r.diagnostic_text());
