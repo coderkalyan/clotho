@@ -693,16 +693,16 @@ ir::Ref Lowerer::text_temp_type(const Expression& actual) {
 }
 
 // Binds the output argument of a system task, which assign_output assigns the result to as the
-// return of a subroutine would (LRM 13.5). The actual is evaluated here, once.
+// return of a subroutine would (LRM 13.5). The actual is evaluated here, once, or for a slice
+// with no place of its own when it is assigned.
 Lowerer::TaskOutput Lowerer::bind_output(const Expression& actual, ir::Builder& b) {
     if (is_positional_array_slice(actual)) {
-        return { .actual = &actual }; // names no storage of its own: assign_output copies into it
+        return { &actual, &actual.as<RangeSelectExpression>() };
     }
-    TaskOutput out{ .actual = &actual, .rmw = bind_rmw_place(actual, b) };
-    if (!out.rmw.has_value()) {
-        out.at = lower_lvalue(actual, b, Access::Write);
+    if (std::optional<RmwPlace> parts = bind_rmw_place(actual, b)) {
+        return { &actual, *std::move(parts) };
     }
-    return out;
+    return { &actual, lower_lvalue(actual, b, Access::Write) };
 }
 
 // The same for a task that writes a variable: `temp`, a new one of type `temp_type`.
@@ -717,29 +717,30 @@ void Lowerer::assign_output(const TaskOutput& out, ir::Builder& b, ir::SourceLoc
 }
 
 void Lowerer::assign_output(const TaskOutput& out, ir::Index value, ir::Builder& b, ir::SourceLoc l) {
-    const Expression& to = *out.actual;
-    if (is_unpacked_array(to)) {
-        const ir::Ref   type  = lower_type(*to.type);
-        const bool      slice = is_positional_array_slice(to);
-        const ir::Place array = slice ? make_canonical_agg_temp(type, b, l) : *out.at;
+    const Expression& to   = *out.actual;
+    const ir::Ref     type = lower_type(*to.type);
+    if (const auto* slice = std::get_if<const RangeSelectExpression*>(&out.target)) {
+        const ir::Place array = make_canonical_agg_temp(type, b, l);
         emit_string_array_store(array, type, value, b, l);
-        if (slice) {
-            emit_indexed_slice_copy(
-              to.as<RangeSelectExpression>(), array, /*into_slice=*/true, ir::Inst::Tag::Store, b, l);
-        }
+        emit_indexed_slice_copy(**slice, array, /*into_slice=*/true, ir::Inst::Tag::Store, b, l);
+        return;
+    }
+    if (is_unpacked_array(to)) {
+        emit_string_array_store(std::get<ir::Place>(out.target), type, value, b, l);
         return;
     }
     if (!to.type->isString()) {
-        value = b.convert(value, lower_type(*to.type), /*sign_extend=*/false, l);
+        value = b.convert(value, type, /*sign_extend=*/false, l);
     }
-    if (out.rmw.has_value()) {
-        out.rmw->write(value, b, l);
+    if (const auto* parts = std::get_if<RmwPlace>(&out.target)) {
+        parts->write(value, b, l);
         return;
     }
+    const ir::Place at = std::get<ir::Place>(out.target);
     store_or_gate(pca_info_of_lvalue(to),
                   ir::Inst::Tag::Store,
-                  *out.at,
-                  to.type->isString() ? value : in_lvalue_domain(*out.at, value, b, l),
+                  at,
+                  to.type->isString() ? value : in_lvalue_domain(at, value, b, l),
                   b,
                   l);
 }
