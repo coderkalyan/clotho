@@ -38,7 +38,7 @@ concept NamesNoInstruction = (std::is_enum_v<T> && !std::is_same_v<T, ir::Index>
 // a word two records view is converted once however often it is visited.
 class Conversion {
 public:
-    Conversion(std::span<const uint32_t> from, std::span<uint32_t> to, size_t insts)
+    Conversion(std::span<const uint32_t> from, std::vector<uint32_t>& to, size_t insts)
       : from_(from)
       , to_(to) {
         mir_.reserve(insts);
@@ -51,7 +51,11 @@ public:
 
     // The MIR index of the HIR index `i`; kNoIndex names no instruction and stays.
     ir::Index operator()(ir::Index i) const {
-        return i == ir::kNoIndex ? i : mir_[static_cast<uint32_t>(i)];
+        if (i == ir::kNoIndex) {
+            return i;
+        }
+        assert(static_cast<uint32_t>(i) < mir_.size() && "an instruction names one that does not precede it");
+        return mir_[static_cast<uint32_t>(i)];
     }
 
     // A run of operands.
@@ -102,7 +106,8 @@ public:
 
 private:
     std::span<const uint32_t> from_;
-    std::span<uint32_t>       to_;
+    // The vector itself: a MIR emit function may grow it.
+    std::vector<uint32_t>& to_;
     // MIR index of each HIR instruction converted so far.
     std::vector<ir::Index> mir_;
 };
@@ -170,9 +175,11 @@ ir::Ir Builder::finish() {
     for (const ir::Index i : scratch_) {
         mir.scratch_.push_back(convert(i));
     }
+    mir.ends_.reserve(ends_.size());
     for (const auto& [i, end] : ends_) {
         mir.set_end(convert(static_cast<ir::Index>(i)), end);
     }
+    mir.override_marks_.reserve(override_marks_.size());
     for (const auto& [i, mark] : override_marks_) {
         mir.override_marks_.emplace(
           static_cast<uint32_t>(convert(static_cast<ir::Index>(i))),
