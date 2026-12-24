@@ -350,14 +350,14 @@ void DesignEmitter::compute_fusion_groups() {
 
     std::vector<Unit> units;
     {
-        std::vector<std::vector<uint32_t>> by_anchor(anchors_.size());
+        std::vector<std::vector<uint32_t>> by_anchor(tree_.size());
         std::vector<uint32_t>              of_none;
         for (uint32_t k = 0; k < nprocs; ++k) {
             const uint32_t a = sched_state_.proc_sched_anchor[k];
             (a == SignalSlot::no_anchor ? of_none : by_anchor[a]).push_back(k);
         }
         ankerl::unordered_dense::map<uint32_t, uint32_t> of_design_unit;
-        for (uint32_t a = 0; a < anchors_.size(); ++a) {
+        for (uint32_t a = 0; a < tree_.size(); ++a) {
             if (by_anchor[a].empty()) {
                 continue;
             }
@@ -773,7 +773,7 @@ std::vector<llvm::Function*> BodyEmitter::emit_sched_entries(const std::vector<l
 
         for (const uint32_t r : sg.rows) {
             const uint32_t aid = design_.sched_state_.group_unit_anchor[r];
-            llvm::Value*   rec = aid != SignalSlot::no_anchor ? static_cast<llvm::Value*>(design_.ensure_ctx(design_.anchors_[aid]))
+            llvm::Value*   rec = aid != SignalSlot::no_anchor ? static_cast<llvm::Value*>(design_.ensure_ctx(aid))
                                                               : llvm::ConstantPointerNull::get(ptr_ty);
             std::vector<llvm::Value*> args{ rec, wheel_ };
             if (!one) {
