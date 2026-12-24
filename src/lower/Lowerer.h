@@ -6180,18 +6180,15 @@ private:
                         hir::Builder&                      b,
                         ir::SourceLoc                      l);
 
-    void emit_base_construction(const slang::ast::ClassType&       clt,
-                                ir::Index                          handle,
-                                hir::Builder&                      b,
-                                ir::SourceLoc                      l,
-                                std::span<const Expression* const> passed = {});
+    void emit_construction_start(const slang::ast::ClassType&       clt,
+                                 ir::Index                          handle,
+                                 hir::Builder&                      b,
+                                 ir::SourceLoc                      l,
+                                 std::span<const Expression* const> passed = {});
 
     void check_default_base_ctor(const slang::ast::ClassType& clt);
 
-    void emit_class_property_inits(const slang::ast::ClassType& clt,
-                                   ir::Index                    handle,
-                                   ir::Ref                      class_ref,
-                                   hir::Builder&                b);
+    void emit_class_property_inits(const slang::ast::ClassType& clt, ir::Index handle, hir::Builder& b);
 
     std::optional<ir::Index> lower_process_method(const CallExpression&   call,
                                                   const SubroutineSymbol& sub,
@@ -7042,7 +7039,7 @@ private:
     // layout. LRM 8.7 runs those initializers as part of construction ("each
     // property defined in the class shall be initialized to its explicit default
     // value"), so `this` is in scope there and a bare `f()` in an initializer is an
-    // ordinary method call. emit_class_property_inits lowers them at the `new` site
+    // ordinary method call. emit_class_property_inits can lower them at a `new` site
     // though, which has no method frame to carry `this` — and whose frame `this`, if
     // it has one, belongs to a DIFFERENT object. Nullopt outside a property
     // initializer; scoped by Restore, never assigned bare.
