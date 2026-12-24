@@ -1,3 +1,20 @@
+--- a/source/ast/expressions/MiscExpressions.cpp
++++ b/source/ast/expressions/MiscExpressions.cpp
+@@ -568,6 +568,14 @@
+ 
+     comp.noteReference(*symbol, context.flags.has(ASTFlags::LValue));
+ 
++    // A simple name found in a module above is an upward reference too, and lookup
++    // marks only a dotted name as hierarchical. Unnoted, it lets a later instance
++    // of this body reuse this one's binding, with no diagnostics of its own.
++    if (result.upwardCount > 0 && !result.flags.has(LookupResultFlags::IsHierarchical)) {
++        result.flags |= LookupResultFlags::IsHierarchical;
++        result.path.emplace_back(*symbol);
++    }
++
+     auto hierRef = HierarchicalReference::fromLookup(comp, result);
+     return *comp.emplace<ArbitrarySymbolExpression>(*context.scope, *symbol, comp.getVoidType(),
+                                                     &hierRef, syntax.sourceRange());
 --- a/source/ast/statements/MiscStatements.cpp
 +++ b/source/ast/statements/MiscStatements.cpp
 @@ -25,7 +25,10 @@

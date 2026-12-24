@@ -430,7 +430,9 @@ FetchContent_Declare(
   #
   # slang-disable-upward-name: LRM 23.9 searches the modules above for a task or named
   # block that a module does not declare. slang did so for a `disable` of a hierarchical
-  # name only, so a simple name was undeclared. Not upstream.
+  # name only, so a simple name was undeclared. A simple name found above is also
+  # recorded as an upward reference, as a dotted one is, so that a later instance of the
+  # same body is not taken for a copy of this one. Not upstream.
   #
   PATCH_COMMAND  ${CMAKE_COMMAND} "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches"
                  "-DPATCH_SET_HASH=${clotho_slang_patch_hash}"
