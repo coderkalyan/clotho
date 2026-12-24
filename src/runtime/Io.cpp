@@ -310,12 +310,12 @@ void write_raw(int32_t desc, const std::string& out) {
 
 } // namespace
 
-extern "C" void rt_fwrite(int32_t desc, const char* fmt, uint32_t argc, const rt_arg* argv) {
+extern "C" void rt_fwrite(int32_t desc, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_arg* argv) {
     io_ensure_init();
     // Write raw: `out` may contain '%' or '{}' that printf/std::print would treat
     // as format syntax.
     std::string out;
-    render(out, fmt, argc, argv);
+    render(out, { fmt, fmt_len }, argc, argv);
     write_raw(desc, out);
 }
 
@@ -386,7 +386,7 @@ std::string monitor_key_image(uint32_t argc, const rt_arg* argv) {
 // $monitor's print (LRM 21.2.2): a monitor prints when an argument other than
 // $time, $stime or $realtime changes value, and once when it is armed or
 // re-enabled (`primed`). Change is a change of value, not of rendered text.
-extern "C" void rt_monitor_emit(int32_t desc, const char* fmt, uint32_t argc, const rt_arg* argv) {
+extern "C" void rt_monitor_emit(int32_t desc, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_arg* argv) {
     io_ensure_init();
     std::string key = monitor_key_image(argc, argv);
     if (g_monitor.primed && key == g_monitor.last) {
@@ -395,7 +395,7 @@ extern "C" void rt_monitor_emit(int32_t desc, const char* fmt, uint32_t argc, co
     g_monitor.primed = true;
     g_monitor.last   = std::move(key);
     std::string out;
-    render(out, fmt, argc, argv);
+    render(out, { fmt, fmt_len }, argc, argv);
     write_raw(desc, out);
 }
 
@@ -593,22 +593,39 @@ extern "C" int32_t rt_fgets(uint8_t* mm, uint8_t* z, uint32_t width, int32_t fd,
     return static_cast<int32_t>(count);
 }
 
-extern "C" void rt_sformat(uint8_t* mm, uint8_t* z, uint32_t width, const char* fmt, uint32_t argc,
-                           const rt_arg* argv, uint32_t flags, const rt_fmt_dyn* dyn) {
+extern "C" void rt_sformat(uint8_t*          mm,
+                           uint8_t*          z,
+                           uint32_t          width,
+                           const char*       fmt,
+                           uint32_t          fmt_len,
+                           uint32_t          argc,
+                           const rt_arg*     argv,
+                           uint32_t          flags,
+                           const rt_fmt_dyn* dyn) {
     // $sformat / $swrite: render like $display, then store the result into the
     // destination string variable (LRM §21.3.3). An oversized result keeps its low
     // (rightmost) bytes, matching a string-to-narrower-reg assignment.
     std::string out;
-    render(out, fmt, argc, argv, dyn);
+    render(out, { fmt, fmt_len }, argc, argv, dyn);
     store_string_planes(mm, z, width, reinterpret_cast<const uint8_t*>(out.data()),
                         static_cast<uint32_t>(out.size()), (flags & 1u) != 0);
 }
 
-extern "C" void rt_sformat_str(rt_string* dst, const char* fmt, uint32_t argc, const rt_arg* argv,
-                               const rt_alloc_site* site, const rt_fmt_dyn* dyn) {
+extern "C" void rt_sformat_str(rt_string*           dst,
+                               const char*          fmt,
+                               uint32_t             fmt_len,
+                               uint32_t             argc,
+                               const rt_arg*        argv,
+                               const rt_alloc_site* site,
+                               const rt_fmt_dyn*    dyn,
+                               uint32_t             keep_nul) {
     std::string out;
-    render(out, fmt, argc, argv, dyn);
-    rt_string_assign_bytes(dst, out.data(), out.size(), site);
+    render(out, { fmt, fmt_len }, argc, argv, dyn);
+    if (keep_nul != 0) {
+        rt_string_assign_bytes(dst, out.data(), out.size(), site);
+    } else {
+        store_string_value(dst, out.data(), out.size(), site);
+    }
 }
 
 extern "C" int32_t rt_fgets_str(rt_string* dst, int32_t fd, uint32_t limit, const rt_alloc_site* site) {
@@ -627,11 +644,17 @@ extern "C" int32_t rt_fgets_str(rt_string* dst, int32_t fd, uint32_t limit, cons
         }
         return 0;
     });
-    if (line.empty()) {
+    const auto count = static_cast<int32_t>(line.size()); // the characters read
+    if (count == 0) {
         return 0;
     }
-    rt_string_assign_bytes(dst, line.data(), line.size(), site);
-    return static_cast<int32_t>(line.size());
+    // A limit is the size of an array of byte, which keeps a NUL; 0 is a string variable.
+    if (limit != 0) {
+        rt_string_assign_bytes(dst, line.data(), line.size(), site);
+    } else {
+        store_string_value(dst, line.data(), line.size(), site);
+    }
+    return count;
 }
 
 namespace {
@@ -707,7 +730,7 @@ void skip_ws(ScanSource& src) {
 // width. Returns the number of stored conversions, or -1 if the input is exhausted before the first conversion
 // (matching $fscanf's EOF result). Unsupported conversions are rejected by the frontend, so `fmt` only carries the
 // above.
-int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_arg* args) {
+int32_t scan_run(ScanSource& src, std::string_view fmt, uint32_t argc, const rt_scan_arg* args) {
     uint32_t ai    = 0;
     int32_t  count = 0;
     // The clause's two failure kinds (LRM 21.3.4.3): the scan returns EOF (-1)
@@ -732,8 +755,11 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
     std::vector<uint64_t> may(words);
     std::vector<uint64_t> z(words);
 
-    for (const char* p = fmt; *p != '\0'; ++p) {
-        if (scan_ws(static_cast<unsigned char>(*p))) {
+    const char* const end = fmt.data() + fmt.size();
+    for (const char* p = fmt.data(); p != end; ++p) {
+        // A null character of the control string is white space for $sscanf, as one of
+        // the input is, and an ordinary character for $fscanf.
+        if (src.is_ws(static_cast<unsigned char>(*p))) {
             skip_ws(src);
             continue;
         }
@@ -749,7 +775,9 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
             continue;
         }
 
-        ++p;
+        if (++p == end) {
+            break;
+        }
         if (*p == '%') {
             const int c = src.get();
             if (c != '%') {
@@ -768,14 +796,14 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
             ++p;
         }
         uint32_t maxw = 0;
-        while (*p >= '0' && *p <= '9') {
+        while (p != end && *p >= '0' && *p <= '9') {
             maxw = maxw * 10 + static_cast<uint32_t>(*p - '0');
             ++p;
         }
-        const char conv = *p;
-        if (conv == '\0') {
+        if (p == end) {
             break;
         }
+        const char conv = *p;
 
         std::fill(must.begin(), must.end(), 0);
         std::fill(may.begin(), may.end(), 0);
@@ -872,7 +900,7 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
                 assert(a.str != nullptr && "a string destination carries its handle");
                 if (conv == 's') {
                     assert(!tok.empty() && "an empty %s token is an input failure, not a store");
-                    rt_string_assign_bytes(a.str, reinterpret_cast<const char*>(tok.data()), tok.size(), a.site);
+                    store_string_value(a.str, reinterpret_cast<char*>(tok.data()), tok.size(), a.site);
                 } else {
                     const std::string s = numeric_to_string(must.data(), words, conv == 'd', digit_bits);
                     rt_string_assign_bytes(a.str, s.data(), s.size(), a.site);
@@ -896,24 +924,34 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
 
 } // namespace
 
-extern "C" int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t argc, const rt_scan_arg* args) {
+extern "C" int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_scan_arg* args) {
     io_ensure_init();
     return read_op(fd, -1, [&](std::FILE* f) {
         ScanSource src;
         src.f = f;
-        return scan_run(src, fmt, argc, args);
+        return scan_run(src, { fmt, fmt_len }, argc, args);
     });
 }
 
-extern "C" int32_t rt_sscanf(const char* buf, uint32_t len, int32_t fwd, const char* fmt,
-                             uint32_t argc, const rt_scan_arg* args) {
+extern "C" int32_t rt_sscanf(const char*        buf,
+                             uint32_t           len,
+                             int32_t            fwd,
+                             uint32_t           unknown,
+                             const char*        fmt,
+                             uint32_t           fmt_len,
+                             uint32_t           argc,
+                             const rt_scan_arg* args) {
+    // LRM 21.3.4.3: a str argument with an x or z bit is EOF, and nothing is read from it.
+    if (unknown != 0) {
+        return -1;
+    }
     // The source is a packed-ASCII vector (reversed) or a dynamic string (fwd,
     // natural order); reconstruct the string, then scan it.
     const std::string s = read_ascii_arg(buf, len, fwd);
     ScanSource        src;
     src.buf = reinterpret_cast<const uint8_t*>(s.data());
     src.len = s.size();
-    return scan_run(src, fmt, argc, args);
+    return scan_run(src, { fmt, fmt_len }, argc, args);
 }
 
 extern "C" void rt_timeformat_init(uint64_t tick_fs, int32_t default_units) {
@@ -1334,8 +1372,9 @@ bool read_text_file(const std::string& path, std::vector<char>& out) {
 }
 
 // The numbers of a $readmemh / $readmemb file, loaded into `sink` (LRM 21.4). `order` walks the
-// leaves of one of its words. The load can end early, at an address of the file outside the
-// range the task names (an error) or at a number past its end (a warning); what it loaded stays.
+// leaves of one of its words. The load can end early, at text the file shall not hold or an
+// address outside the range the task names (errors) or at a number past its end (a warning);
+// what it loaded stays.
 template<typename Sink>
 void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const LoadArgs& a) {
     const std::string& task = a.task;
@@ -1388,33 +1427,76 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
 
     const size_t n = buf.size();
     size_t       i = 0;
+
+    // LRM 21.4: the file holds white space (a carriage return being part of a newline),
+    // comments, numbers and `@` addresses, and white space or comments separate the
+    // numbers. Anything else is an error that ends the load, as an address outside the
+    // range is.
+    const auto space   = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f'; };
+    const auto comment = [&](size_t k) {
+        return buf[k] == '/' && k + 1 < n && (buf[k + 1] == '/' || buf[k + 1] == '*');
+    };
+    // Whether a number or an address can end before `k`.
+    const auto ends = [&](size_t k) { return k == n || space(buf[k]) || buf[k] == '@' || comment(k); };
+    // Report the error `what` the file has at `at`.
+    const auto file_error = [&](size_t at, const std::string& what) {
+        const auto line = 1 + std::count(buf.begin(), buf.begin() + static_cast<ptrdiff_t>(at), '\n');
+        mem_load_report(a.site,
+                        true,
+                        fmt::format("{}: line {} of '{}' {}", task, line, path, what),
+                        "the load stopped there, and the words before it are loaded");
+        cut = true;
+    };
+    // The text from `at` up to white space, as a report quotes it.
+    const auto quoted = [&](size_t at) {
+        constexpr size_t limit = 32;
+        std::string      text;
+        for (size_t k = at; k < n && !space(buf[k]) && text.size() < limit; ++k) {
+            text += buf[k] >= 0x20 && buf[k] < 0x7f ? buf[k] : '?';
+        }
+        return text;
+    };
+
     while (i < n) {
         const char c = buf[i];
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v') {
+        if (space(c)) {
             ++i;
             continue;
         }
-        if (c == '/' && i + 1 < n && buf[i + 1] == '/') {
-            i += 2;
-            while (i < n && buf[i] != '\n') {
-                ++i;
+        if (comment(i)) {
+            if (buf[i + 1] == '/') {
+                i += 2;
+                while (i < n && buf[i] != '\n') {
+                    ++i;
+                }
+                continue;
             }
+            size_t k = i + 2;
+            while (k + 1 < n && !(buf[k] == '*' && buf[k + 1] == '/')) {
+                ++k;
+            }
+            if (k + 1 >= n) {
+                file_error(i, "starts a comment that does not end");
+                break;
+            }
+            i = k + 2;
             continue;
         }
-        if (c == '/' && i + 1 < n && buf[i + 1] == '*') {
-            i += 2;
-            while (i + 1 < n && !(buf[i] == '*' && buf[i + 1] == '/')) {
-                ++i;
-            }
-            i += 2;
-            continue;
-        }
+        const size_t token = i;
         if (c == '@') {
             // Address directive @hexaddr (always hex, regardless of readmemh/b).
             ++i;
-            uint64_t at_bits = 0;
+            uint64_t     at_bits = 0;
             NumberReader address(16, NumberReader::kDigits, { &at_bits, nullptr, nullptr, 1 });
-            i      = static_cast<size_t>(address.read(buf.data() + i, buf.data() + n) - buf.data());
+            i = static_cast<size_t>(address.read(buf.data() + i, buf.data() + n) - buf.data());
+            if (address.digits() == 0 || !ends(i)) {
+                file_error(token, fmt::format("holds '{}', which is no address", quoted(token)));
+                break;
+            }
+            if (address.overflowed()) {
+                file_error(token, fmt::format("holds the address '{}', which does not fit in 64 bits", quoted(token)));
+                break;
+            }
             saw_at = true;
             // The address has to lie in the range the task names (LRM 21.4); one outside it
             // ends the load, and what was loaded before it stays.
@@ -1434,12 +1516,11 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
             order.restart();
             continue;
         }
-        const size_t token = i;
         NumberReader number(a.hex ? 16 : 2, NumberReader::kUnknown, { must.data(), may.data(), z.data(), words });
         i = static_cast<size_t>(number.read(buf.data() + i, buf.data() + n) - buf.data());
-        if (number.digits() == 0) {
-            i = std::max(i, token + 1); // an unrecognized character; skip it and continue
-            continue;
+        if (number.digits() == 0 || !ends(i)) {
+            file_error(token, fmt::format("holds '{}', which is no number, address or comment", quoted(token)));
+            break;
         }
         ++numbers;
         if ((dir > 0 && addr > end) || (dir < 0 && addr < end)) {

@@ -93,6 +93,13 @@ llvm::StructType* Emitter::elem_leaf_ty() {
     return decls_.elem_leaf_ty;
 }
 
+llvm::StructType* Emitter::scalar_ty() {
+    if (decls_.scalar_ty == nullptr) {
+        decls_.scalar_ty = rt_mirror<rt_scalar>("clotho.scalar");
+    }
+    return decls_.scalar_ty;
+}
+
 // -- Associative-array key tables --
 
 llvm::StructType* Emitter::key_field_ty() {

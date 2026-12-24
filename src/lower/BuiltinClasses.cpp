@@ -642,10 +642,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         // or a nested container.
         return lower_container_element_value(*call.arguments()[0], fifo_ty, b, l);
     };
-    // The destination of `get` / `peek` and their non-blocking forms. LRM 15.4.5
-    // wants "a valid left-hand expression", so it is lowered as an ordinary
-    // assignment target -- which admits a bit or part select, where the `ref`
-    // argument ABI would refuse one.
+    // The destination of `get` / `peek` and their non-blocking forms, a `ref` (LRM 15.4.5).
     const auto dest = [&]() -> const Expression& {
         if (call.arguments().size() != 1) {
             internal_error("internal: mailbox::" + std::string(sub.name) + " without exactly one argument");
@@ -656,34 +653,13 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         }
         return *a;
     };
-    // Copy one retrieved message into the destination. slang types the actual as
-    // T exactly (it is a `ref T` formal), so nothing is converted -- but WHICH
-    // copy verb applies is the element type's business, exactly as it is for a
-    // queue element: a plane or a string stores, a nested container deep-copies
-    // through its own runtime verb, and an aggregate copies whole. So a retrieved
-    // message is a value for the first kind and a place for the other two.
-    const ValueCat elem_cat   = value_cat(elem_ty);
-    const auto     store_dest = [&](ir::Place dst, const ir::Operand& value) {
-        switch (elem_cat) {
-            case ValueCat::scalar:
-            case ValueCat::string:
-                b.store(dst, ir::as_value(value), l);
-                return;
-            case ValueCat::handle: {
-                const ir::Type  et  = std::get<ir::Type>(module_.pool.get(elem_ty));
-                const ir::Place src = std::get<ir::Place>(value);
-                if (et.kind == ir::Type::Kind::Queue) {
-                    b.queue_copy(dst, src, elem_ty, l);
-                } else if (et.kind == ir::Type::Kind::Assoc) {
-                    b.assoc_copy(dst, src, elem_ty, l);
-                } else {
-                    b.dyn_array_copy(dst, src, elem_ty, l);
-                }
-                return;
-            }
-            case ValueCat::aggregate:
-                emit_agg_copy(dst, std::get<ir::Place>(value), elem_ty, hir::Inst::Tag::Store, b, l);
-                return;
+    // Assign one retrieved message, a value or the place of one, to the destination, which has
+    // its type.
+    const auto deliver = [&](const AssignTarget& to, const ir::Operand& msg) {
+        if (const auto* place = std::get_if<ir::Place>(&msg)) {
+            write_target_from(to, *place, *to.expr->type, b, l);
+        } else {
+            write_target(to, ir::as_value(msg), b, l);
         }
     };
 
@@ -718,21 +694,21 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         // LRM 15.4.6 / 15.4.8: 0 on an empty mailbox, else retrieve (or copy)
         // and return a positive integer. A negative return is 15.4.9's typeless
         // mailbox only -- here slang has already type-checked the actual.
-        const bool        consume = sub.name == "try_get";
-        const Expression& d       = dest();
-        const ir::Place   dst     = lower_lvalue(d, b, Access::Write);
-        const ir::Place   res     = make_arg_temp(int_ty, b, l);
-        const ir::Index   avail   = has_msg();
+        const bool         consume = sub.name == "try_get";
+        const Expression&  d       = dest();
+        const AssignTarget dst     = bind_place(d, b);
+        const ir::Place    res     = make_arg_temp(int_ty, b, l);
+        const ir::Index    avail   = has_msg();
         b.open_region();
         {
             if (consume) {
-                store_dest(dst, b.queue_pop(field(kMbxFifo), /*front=*/true, fifo_ty, l));
+                deliver(dst, b.queue_pop(field(kMbxFifo), /*front=*/true, fifo_ty, l));
                 // Room freed: hand off to the head of the send queue.
                 b.sync_ctl(ir::SyncOp::WakeHead, sync_site_seq_++, qwords(kMbxPutHead, kMbxPutTail), l);
             } else {
                 const ir::Place fifo = field(kMbxFifo);
                 const ir::Index at0  = zero64();
-                store_dest(dst, read(b.elem_select(fifo, at0, fifo_ty, l), elem_ty, b, l));
+                deliver(dst, read(b.elem_select(fifo, at0, fifo_ty, l), elem_ty, b, l));
             }
             b.store(res, one32(), l);
         }
@@ -741,7 +717,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         if (names_assoc_entry(d)) {
             // The argument is a `ref`, and passing an entry by reference allocates it (LRM
             // 7.8.7) whatever the call does with it.
-            store_dest(dst, read(dst, elem_ty, b, l));
+            deliver(dst, read(std::get<ir::Place>(dst.storage), elem_ty, b, l));
         }
         b.store(res, zero32(), l);
         const ir::ExtraSlice else_r = b.close_region();
@@ -768,12 +744,12 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
     if (sub.name == "get") {
         const uint32_t                 site  = sync_site_seq_++;
         // The argument is a `ref` (LRM 13.5.2): the call names it, not the end of the wait.
-        const ir::Place                dst   = lower_lvalue(dest(), b, Access::Write);
+        const AssignTarget             dst   = bind_place(dest(), b);
         const std::array<ir::Place, 2> qw    = qwords(kMbxGetHead, kMbxGetTail);
         const ir::Index                empty = qempty(kMbxGetHead);
         emit_sync_park_loop(site, qw, empty, [&] { return has_msg(); }, /*require_head=*/true, b, l);
         const ir::Operand msg = b.queue_pop(field(kMbxFifo), /*front=*/true, fifo_ty, l);
-        store_dest(dst, msg);
+        deliver(dst, msg);
         b.sync_ctl(ir::SyncOp::WakeHead, sync_site_seq_++, qwords(kMbxPutHead, kMbxPutTail), l);
         return std::nullopt;
     }
@@ -784,14 +760,14 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         // the arrival-order rule of 15.4.5: it consumes nothing, so it can
         // starve nobody. Hence its own queue, woken as a set, and a fast path
         // that only asks whether a message is there.
-        const uint32_t  site = sync_site_seq_++;
-        const ir::Place dst  = lower_lvalue(dest(), b, Access::Write);
-        const ir::Index any  = b.constant(module_.pool.put_int(make_int_type(1, false), 1), l);
+        const uint32_t     site = sync_site_seq_++;
+        const AssignTarget dst  = bind_place(dest(), b);
+        const ir::Index    any  = b.constant(module_.pool.put_int(make_int_type(1, false), 1), l);
         emit_sync_park_loop(site, qwords(kMbxPeekHead, kMbxPeekTail), any, [&] { return has_msg(); },
                             /*require_head=*/false, b, l);
         const ir::Place   fifo = field(kMbxFifo);
         const ir::Index at0  = zero64();
-        store_dest(dst, read(b.elem_select(fifo, at0, fifo_ty, l), elem_ty, b, l));
+        deliver(dst, read(b.elem_select(fifo, at0, fifo_ty, l), elem_ty, b, l));
         return std::nullopt;
     }
     // Every method of LRM 15.4 is handled above; a new one would arrive with a

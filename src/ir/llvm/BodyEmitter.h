@@ -991,8 +991,6 @@ private:
 
     void lower_dyn_array_reverse(Index i);
 
-    void lower_dyn_array_sort(Index i, bool reversed);
-
     void lower_dyn_array_shuffle(Index i);
 
     llvm::AllocaInst* entry_alloca(llvm::Type* ty, const llvm::Twine& name);
@@ -1036,7 +1034,7 @@ private:
 
     void lower_queue_reverse(Index i);
 
-    void lower_queue_sort(Index i, bool reversed);
+    void lower_container_sort(Index i);
 
     void lower_queue_shuffle(Index i);
 
@@ -1428,9 +1426,17 @@ private:
 
     void store_scan_arg(Index i, llvm::Value* arg, const TaskDest& dst);
 
-    // LRM 21.3.3. A runtime format passes rt_string_data directly (NUL-terminated, borrowed for the call).
+    // The bytes of a constant string as the runtime takes them: a pointer and a length.
+    struct TextArg {
+        llvm::Value* ptr;
+        llvm::Value* len;
+    };
+    TextArg const_text(const std::string& text);
+
+    // LRM 21.3.3. A runtime format passes the string's own bytes, borrowed for the call.
     struct FormatArg {
         llvm::Value* fmt;
+        llvm::Value* len;
         llvm::Value* dyn;
     };
     FormatArg format_arg(Index i, Index fmt_value, ExtraIndex fmt, uint32_t fmt_len, TickScale scale);

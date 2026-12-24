@@ -39,28 +39,6 @@ uint64_t Emitter::dynarr_stride(const DynElem& e) {
     return storage_.extent(e.elem_type).bytes;
 }
 
-Emitter::ContainerFmt DesignEmitter::container_fmt(Ref container_type) {
-    const DynElem e = dynarr_elem(container_type);
-    ContainerFmt  cf;
-    cf.is_queue =
-      std::get<Type>(mod_.pool.get(container_type)).kind == Type::Kind::Queue ? 1 : 0;
-    cf.stride = dynarr_stride(e);
-    if (e.is_string) {
-        cf.kind = 2;
-    } else if (mod_.pool.is_float(e.elem_type)) {
-        cf.kind = 1;
-    } else {
-        cf.width     = e.width;
-        cf.four      = e.four_state ? 1u : 0u;
-        cf.has_z     = e.has_z ? 1u : 0u;
-        cf.is_signed = std::get<Type>(mod_.pool.get(container_type)).elem_signed ? 1u : 0u;
-        if (e.has_z) {
-            cf.z_off = static_cast<uint32_t>(storage_.planes(e.elem_type).offset(1));
-        }
-    }
-    return cf;
-}
-
 // The power-on image of `type` in the layout `storage`.
 llvm::Constant* DesignEmitter::agg_proto_const(Ref type, llvm::Type* storage) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
@@ -221,17 +199,22 @@ llvm::Constant* DesignEmitter::elem_ops_global(Ref container_type) {
     return elem_ops_for(element);
 }
 
-Emitter::SortDesc Emitter::dynarr_sort_desc(Ref array_type) const {
-    const Ref     elem = std::get<Type>(mod_.pool.get(array_type)).element;
-    const ValueType vt   = value_type_of(mod_.pool, elem);
-    if (vt.is_real) {
-        return { 2u, vt.width };
-    }
-    const bool is_signed = std::get<Type>(mod_.pool.get(array_type)).elem_signed;
-    if (vt.four_state) {
-        return { is_signed ? 4u : 3u, vt.width };
-    }
-    return { is_signed ? 1u : 0u, vt.width };
+// The rt_scalar of the elements of a queue or dynamic array of numbers or strings.
+llvm::Constant* DesignEmitter::elem_scalar_global(Ref container_type) {
+    const DynElem e         = dynarr_elem(container_type);
+    const bool    is_real   = mod_.pool.is_float(e.elem_type);
+    const bool    is_signed = std::get<Type>(mod_.pool.get(container_type)).elem_signed;
+    assert(!e.is_handle && !e.is_agg && "the element is a number or a string");
+    return elem_constant(
+      llvm::ConstantStruct::get(
+        scalar_ty(),
+        { b_.getInt64(dynarr_stride(e)),
+          b_.getInt32(e.is_string ? rt_scalar_string : (is_real ? rt_scalar_real : rt_scalar_integral)),
+          b_.getInt32(e.is_string ? 0 : value_type_of(mod_.pool, e.elem_type).width),
+          b_.getInt32(is_signed ? 1 : 0),
+          b_.getInt32(e.four_state ? 1 : 0),
+          b_.getInt32(e.has_z ? static_cast<uint32_t>(storage_.planes(e.elem_type).offset(1)) : 0) }),
+      "clotho.elem.scalar");
 }
 
 // LRM 7.10.
@@ -567,17 +550,6 @@ void BodyEmitter::lower_dyn_array_reverse(Index i) {
                 { lv_handle_ptr(dst, HandleUse::Mutate), design_.elem_ops_global(dst.type) });
 }
 
-void BodyEmitter::lower_dyn_array_sort(Index i, bool reversed) {
-    const Guarded  dst = place(ir_->payload(i).op_type.op, Access::Create);
-    const SortDesc d   = dynarr_sort_desc(dst.type);
-    engine_call(RUNTIME_FN(rt_dynarr_sort),
-                { lv_handle_ptr(dst, HandleUse::Mutate),
-                  design_.elem_ops_global(dst.type),
-                  b_.getInt32(d.kind),
-                  b_.getInt32(d.width),
-                  b_.getInt32(reversed ? 1 : 0) });
-}
-
 void BodyEmitter::lower_dyn_array_shuffle(Index i) {
     // rng_slot_ is non-null in every body.
     assert(rng_slot_ != nullptr && "shuffle needs an RNG");
@@ -836,15 +808,25 @@ void BodyEmitter::lower_queue_reverse(Index i) {
                 { lv_handle_ptr(dst, HandleUse::Mutate), design_.elem_ops_global(dst.type) });
 }
 
-void BodyEmitter::lower_queue_sort(Index i, bool reversed) {
-    const Guarded  dst = place(ir_->payload(i).op_type.op, Access::Create);
-    const SortDesc d   = dynarr_sort_desc(dst.type);
-    engine_call(RUNTIME_FN(rt_queue_sort),
+void BodyEmitter::lower_container_sort(Index i) {
+    const auto&   p     = ir_->payload(i).op_extra;
+    const auto    info  = ir_->extra_data<SortInfo>(p.extra);
+    const Guarded dst   = place(p.op, Access::Create);
+    const bool    queue = is_queue_type(dst.type);
+    llvm::Value*  keys  = llvm::Constant::getNullValue(b_.getPtrTy());
+    Ref           keyed = dst.type;
+    if (info.keys != kNoIndex) {
+        const Guarded k = place(info.keys, Access::Read);
+        keys            = lv_handle_ptr(k, HandleUse::Read);
+        keyed           = k.type;
+    }
+    engine_call(queue ? RUNTIME_FN(rt_queue_sort) : RUNTIME_FN(rt_dynarr_sort),
                 { lv_handle_ptr(dst, HandleUse::Mutate),
                   design_.elem_ops_global(dst.type),
-                  b_.getInt32(d.kind),
-                  b_.getInt32(d.width),
-                  b_.getInt32(reversed ? 1 : 0) });
+                  keys,
+                  design_.elem_scalar_global(keyed),
+                  b_.getInt32(info.descending),
+                  alloc_site_global(loc_text(i), queue ? "queue" : "dynamic array") });
 }
 
 void BodyEmitter::lower_queue_shuffle(Index i) {

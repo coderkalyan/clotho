@@ -1795,13 +1795,6 @@ void Lowerer::emit_rand_value(ir::Place               lv,
         emit_rand_recurse(lv, ty.as<slang::ast::ClassType>(), b, l);
         return;
     }
-    if (const auto* et = ty.as_if<slang::ast::EnumType>()) {
-        const std::vector<slang::SVInt> values = rand_enum_values(*et);
-        if (!values.empty()) {
-            b.store(lv, emit_rand_enum(values, lower_type(ty), draw(), b, l), l);
-        }
-        return;
-    }
     if (const auto* arr = ty.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
         const ir::Ref                aty = lower_type(ty);
         const slang::ConstantRange   r   = arr->range;
@@ -1813,8 +1806,24 @@ void Lowerer::emit_rand_value(ir::Place               lv,
         }
         return;
     }
-    const ir::Ref target = lower_type(ty);
-    b.store(lv, emit_rand_scalar(ty, target, draw, b, l), l);
+    if (const std::optional<ir::Index> value = draw_rand_value(ty, draw, b, l)) {
+        b.store(lv, *value, l);
+    }
+}
+
+// A random value of the singular type `ty`, or none for an enum with no value to take.
+std::optional<ir::Index> Lowerer::draw_rand_value(const slang::ast::Type& ty,
+                                                  const RandDraw&         draw,
+                                                  hir::Builder&           b,
+                                                  ir::SourceLoc           l) {
+    if (const auto* et = ty.as_if<slang::ast::EnumType>()) {
+        const std::vector<slang::SVInt> values = rand_enum_values(*et);
+        if (values.empty()) {
+            return std::nullopt;
+        }
+        return emit_rand_enum(values, lower_type(ty), draw(), b, l);
+    }
+    return emit_rand_scalar(ty, lower_type(ty), draw, b, l);
 }
 
 // `if (h != null) h.$randomize(all)`.
@@ -2042,7 +2051,12 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
             // needs the handle's own randomize, which is a virtual dispatch here.
             unsupported("std::randomize of a class handle is not supported");
         }
-        emit_rand_value(lower_lvalue(target, b, Access::Write), ty, drawer, b, loc(target));
+        const AssignTarget bound = bind_place(target, b);
+        if (ty.isUnpackedArray()) {
+            emit_rand_value(std::get<ir::Place>(bound.storage), ty, drawer, b, loc(target));
+        } else if (const std::optional<ir::Index> value = draw_rand_value(ty, drawer, b, loc(target))) {
+            write_target(bound, *value, b, loc(target));
+        }
     }
     return b.constant(module_.pool.put_int(lower_type(*call.type), 1), l);
 }

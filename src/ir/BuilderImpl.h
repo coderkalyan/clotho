@@ -483,12 +483,6 @@ Index BasicBuilder<I>::dyn_array_reverse(Place arr, Ref array_type, SourceLoc lo
 }
 
 template<class I>
-Index BasicBuilder<I>::dyn_array_sort(Place arr, bool reversed, Ref array_type, SourceLoc loc) {
-    const Tag tag = reversed ? Tag::DynArrayRsort : Tag::DynArraySort;
-    return emit({ tag, InstPayload{ .op_type = { arr.i_, array_type } } }, loc);
-}
-
-template<class I>
 Index BasicBuilder<I>::dyn_array_shuffle(Place arr, Ref array_type, SourceLoc loc) {
     return emit({ Tag::DynArrayShuffle, InstPayload{ .op_type = { arr.i_, array_type } } }, loc);
 }
@@ -564,14 +558,14 @@ Index BasicBuilder<I>::queue_reverse(Place q, Ref queue_type, SourceLoc loc) {
 }
 
 template<class I>
-Index BasicBuilder<I>::queue_sort(Place q, bool reversed, Ref queue_type, SourceLoc loc) {
-    const Tag tag = reversed ? Tag::QueueRsort : Tag::QueueSort;
-    return emit({ tag, InstPayload{ .op_type = { q.i_, queue_type } } }, loc);
+Index BasicBuilder<I>::queue_shuffle(Place q, Ref queue_type, SourceLoc loc) {
+    return emit({ Tag::QueueShuffle, InstPayload{ .op_type = { q.i_, queue_type } } }, loc);
 }
 
 template<class I>
-Index BasicBuilder<I>::queue_shuffle(Place q, Ref queue_type, SourceLoc loc) {
-    return emit({ Tag::QueueShuffle, InstPayload{ .op_type = { q.i_, queue_type } } }, loc);
+Index BasicBuilder<I>::container_sort(Place handle, std::optional<Place> keys, bool descending, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(SortInfo{ keys ? keys->i_ : kNoIndex, descending ? 1u : 0u });
+    return emit({ Tag::ContainerSort, InstPayload{ .op_extra = { handle.i_, extra } } }, loc);
 }
 
 template<class I>

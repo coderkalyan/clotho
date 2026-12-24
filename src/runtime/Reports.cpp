@@ -136,7 +136,7 @@ void mature(Region region, uint64_t flush_mask) {
         if (r.is_cover) {
             cover_file(r.cover, 0, nullptr);
         } else {
-            std::fputs(r.line.c_str(), stderr);
+            std::fwrite(r.line.data(), 1, r.line.size(), stderr);
         }
     }
     std::erase_if(g_deferred, due);
@@ -168,6 +168,7 @@ extern "C" void rt_defer_report(int32_t          level,
                                 const rt_string* path,
                                 const char*      tail,
                                 const char*      fmt,
+                                uint32_t         fmt_len,
                                 uint32_t         argc,
                                 const rt_arg*    argv) {
     io_ensure_init();
@@ -178,9 +179,9 @@ extern "C" void rt_defer_report(int32_t          level,
                 .gen_val    = gen_val };
     if (level == RT_SEVERITY_COVER) {
         r.is_cover = true;
-        r.cover    = cover_ref(banner, path, tail, fmt);
+        r.cover    = cover_ref(banner, path, tail, { fmt, fmt_len });
     } else {
-        r.line = severity_line(level, banner, path, tail, fmt, argc, argv);
+        r.line = severity_line(level, banner, path, tail, { fmt, fmt_len }, argc, argv);
     }
     g_deferred.push_back(std::move(r));
 }
@@ -247,13 +248,13 @@ ankerl::unordered_dense::map<uint64_t, uint32_t>  g_report_hits;
 // holds. They are only joined here, so a call site that does not report builds
 // nothing. The time is the current one, written as the $finish banner writes
 // it. The layout is not LRM-mandated (docs/LRM_NOTES.md, note 28).
-std::string severity_line(int32_t           level,
-                          const char*       banner,
-                          const rt_string*  path,
-                          const char*       tail,
-                          const char*       fmt,
-                          uint32_t          argc,
-                          const rt_arg*     argv) {
+std::string severity_line(int32_t          level,
+                          const char*      banner,
+                          const rt_string* path,
+                          const char*      tail,
+                          std::string_view fmt,
+                          uint32_t         argc,
+                          const rt_arg*    argv) {
     static const char* const labels[] = { "INFO", "WARNING", "ERROR", "FATAL" };
     std::string line = labels[level >= RT_SEVERITY_INFO && level <= RT_SEVERITY_FATAL ? level : RT_SEVERITY_ERROR];
     line += ": ";
@@ -286,17 +287,17 @@ std::string severity_line(int32_t           level,
 
 namespace rt_internal {
 
-CoverRef cover_ref(const char* banner, const rt_string* path, const char* tail, const char* fmt) {
+CoverRef cover_ref(const char* banner, const rt_string* path, const char* tail, std::string_view fmt) {
     // "<op>\x1f<kind>\x1f<ordinal>\x1f<file:line>": the ordinal only tells two sites on a
     // line apart, and is part of the key, not of the report.
     CoverRef    ref;
     std::string parts[4];
     size_t      n = 0;
-    for (const char* p = fmt; *p != '\0'; ++p) {
-        if (*p == '\x1f' && n < 3) {
+    for (const char c : fmt) {
+        if (c == '\x1f' && n < 3) {
             ++n;
         } else {
-            parts[n] += *p;
+            parts[n] += c;
         }
     }
     ref.op    = parts[0].empty() ? 'r' : parts[0][0];
@@ -354,10 +355,16 @@ void cover_sites_write(std::FILE* f) {
 
 } // namespace rt_internal
 
-extern "C" void rt_severity(int32_t level, const char* banner, const rt_string* path, const char* tail,
-                            const char* fmt, uint32_t argc, const rt_arg* argv) {
+extern "C" void rt_severity(int32_t          level,
+                            const char*      banner,
+                            const rt_string* path,
+                            const char*      tail,
+                            const char*      fmt,
+                            uint32_t         fmt_len,
+                            uint32_t         argc,
+                            const rt_arg*    argv) {
     if (level == RT_SEVERITY_COVER) {
-        cover_file(cover_ref(banner, path, tail, fmt), argc, argv);
+        cover_file(cover_ref(banner, path, tail, { fmt, fmt_len }), argc, argv);
         return;
     }
     // $info / $warning / $error / $fatal (LRM 20.10) or an immediate-assertion
@@ -372,8 +379,8 @@ extern "C" void rt_severity(int32_t level, const char* banner, const rt_string* 
         // the run's exit status.
         g_fatal_seen = true;
     }
-    const std::string line = severity_line(level, banner, path, tail, fmt, argc, argv);
-    std::fputs(line.c_str(), stderr);
+    const std::string line = severity_line(level, banner, path, tail, { fmt, fmt_len }, argc, argv);
+    std::fwrite(line.data(), 1, line.size(), stderr);
     std::fflush(stderr);
 }
 namespace {
@@ -698,12 +705,14 @@ void rt_internal::mem_load_report(const rt_loc*      site,
                        .loc      = site,
                        .notes    = { fmt::format("{}, at {}", note, time_text(rt_diag_now())) } };
     };
-    if (site == nullptr) {
+    // An error ends its load, which the design has to be told (LRM 21.4): only warnings
+    // are limited per call.
+    if (site == nullptr || error) {
         print_report(make());
         return;
     }
     report_capped(
-      reinterpret_cast<uint64_t>(site) * 2, report_cap, "further reports from this call are suppressed", make);
+      reinterpret_cast<uint64_t>(site) * 2, report_cap, "further warnings from this call are suppressed", make);
 }
 
 // ---- Null class-handle dereference (LRM 8.4) ----

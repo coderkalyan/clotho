@@ -6711,3 +6711,29 @@ TEST_CASE("gc frames: a young collection reads the frames that ran and not the f
     CHECK(fl.young_collections == 0u);
     CHECK(fl.frames_read >= 300u);
 }
+
+// The clause of a sort runs once per element while the keys made so far and the elements are
+// only in containers (docs/design/containers.md, "Sorting").
+TEST_CASE("a sort whose clause allocates objects survives collection") {
+    constexpr std::string_view src = R"(
+        module m;
+            class node;
+                int id;
+                function new(int i); id = i; endfunction
+                function string name();
+                    node other = new(400 - id);
+                    return $sformatf("a name on the heap %03d", other.id);
+                endfunction
+            endclass
+            node q[$];
+            node n;
+            initial begin
+                for (int i = 0; i < 200; i++) begin n = new(i); q.push_back(n); end
+                q.sort() with (item.name());
+                $display("%s, %s, %0d", q[0].name(), q[199].name(), q.size());
+            end
+        endmodule
+    )";
+    check_cadences(src, "a name on the heap 201, a name on the heap 400, 200\n");
+    CHECK(run_stats(src, "a name on the heap 201, a name on the heap 400, 200\n", cadence_stress).collections > 0);
+}

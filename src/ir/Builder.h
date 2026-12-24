@@ -312,8 +312,6 @@ public:
     Index dyn_array_copy_queue(Place dst, Place src, Ref array_type, SourceLoc loc);
     // arr.reverse() (LRM 7.12.2): reverse element order in place.
     Index dyn_array_reverse(Place arr, Ref array_type, SourceLoc loc);
-    // arr.sort() (`reversed` false) / arr.rsort() (`reversed` true): value order.
-    Index dyn_array_sort(Place arr, bool reversed, Ref array_type, SourceLoc loc);
     // arr.shuffle() (LRM 7.12.2): randomize element order via the process RNG.
     Index dyn_array_shuffle(Place arr, Ref array_type, SourceLoc loc);
     // Queue operations on the handle place `q` (LRM 7.10.2). size yields a value and
@@ -344,10 +342,11 @@ public:
     Index queue_append_range(Place dst, Place src, Index lo, Index hi, Ref queue_type, SourceLoc loc);
     // q.reverse() (LRM 7.12.2): reverse element order in place.
     Index queue_reverse(Place q, Ref queue_type, SourceLoc loc);
-    // q.sort() (`reversed` false) / q.rsort() (`reversed` true): value order.
-    Index queue_sort(Place q, bool reversed, Ref queue_type, SourceLoc loc);
     // q.shuffle() (LRM 7.12.2): randomize element order via the process RNG.
     Index queue_shuffle(Place q, Ref queue_type, SourceLoc loc);
+    // Sort a queue or dynamic array (LRM 7.12.2) by the dynamic array `keys`, or by its
+    // elements if there is none.
+    Index container_sort(Place handle, std::optional<Place> keys, bool descending, SourceLoc loc);
     // Associative-array operations on the handle place `a` (LRM 7.8/7.9).
     // `assoc_type` is the interned Assoc type (value element + key type). See
     // docs/design/containers.md.

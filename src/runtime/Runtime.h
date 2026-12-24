@@ -47,14 +47,16 @@ typedef struct rt_arg {
 } rt_arg;
 
 // Format `fmt` with `argc` descriptors and write the result to descriptor
-// `desc` — an MCD or FD (see the file-I/O block below); $display / $write pass
+// `desc` — an MCD or FD (see the file-I/O block below). A format is the `fmt_len`
+// bytes at `fmt`, here and in every function that takes one: a NUL character is
+// one of them. $display / $write pass
 // the standard-output MCD (bit 0). Specifiers follow LRM §21.2.1 (%d %h/%x %b
 // %o %c %s %t %u %z and %%, with widths, %0 minimal form, and `-` left-justify);
 // each except %% consumes the next descriptor. A %t descriptor carries a
 // tick-valued time (see $timeformat below). The frontend validates specifiers
 // at lower time; an invalid one reaching the runtime aborts. The codegen folds
 // any trailing newline into `fmt`.
-void rt_fwrite(int32_t desc, const char* fmt, uint32_t argc, const rt_arg* argv);
+void rt_fwrite(int32_t desc, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_arg* argv);
 
 // -- $strobe (LRM 21.2.2) --
 //
@@ -89,7 +91,7 @@ void  rt_monitor_set(void* ramp, void* record);
 void  rt_monitor_enable(int32_t on);
 void* rt_monitor_active_ramp(void);
 void* rt_monitor_active_record(void);
-void  rt_monitor_emit(int32_t desc, const char* fmt, uint32_t argc, const rt_arg* argv);
+void  rt_monitor_emit(int32_t desc, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_arg* argv);
 
 // -- $timeformat / %t --
 //
@@ -189,8 +191,14 @@ typedef enum rt_severity_level {
 // $finish banner writes it. ": <message>" is left out when the message is empty.
 // $fatal's termination is a separate rt_finish_coop the caller emits after this
 // report.
-void rt_severity(int32_t level, const char* banner, const struct rt_string* path, const char* tail, const char* fmt,
-                 uint32_t argc, const rt_arg* argv);
+void rt_severity(int32_t                 level,
+                 const char*             banner,
+                 const struct rt_string* path,
+                 const char*             tail,
+                 const char*             fmt,
+                 uint32_t                fmt_len,
+                 uint32_t                argc,
+                 const rt_arg*           argv);
 
 // Queue a deferred immediate assertion report (LRM 16.4) for maturation in the
 // Observed (`is_final` == 0) or Postponed (`is_final` != 0) region. The message
@@ -201,9 +209,17 @@ void rt_severity(int32_t level, const char* banner, const struct rt_string* path
 // `gen` is the owning process's generation-counter address and `gen_val` its
 // value at queue time: at maturation the report fires only if `*gen` still
 // equals `gen_val`, i.e. the process has not re-activated (flushed) since.
-void rt_defer_report(int32_t level, uint64_t is_final, const void* gen, uint64_t gen_val, const char* banner,
-                     const struct rt_string* path, const char* tail, const char* fmt, uint32_t argc,
-                     const rt_arg* argv);
+void rt_defer_report(int32_t                 level,
+                     uint64_t                is_final,
+                     const void*             gen,
+                     uint64_t                gen_val,
+                     const char*             banner,
+                     const struct rt_string* path,
+                     const char*             tail,
+                     const char*             fmt,
+                     uint32_t                fmt_len,
+                     uint32_t                argc,
+                     const rt_arg*           argv);
 
 // Mature and clear the queued final deferred assertion reports. Called by the sim
 // loop at the Postponed point.
@@ -480,7 +496,7 @@ void rt_ref_names(const rt_container_name* table, uint64_t count);
 
 // Dereferencing a `ref` formal whose actual was an element of a container that
 // has since been restructured (a push, an insert, a delete, a resize, a whole
-// -value assignment, a sort). The interior pointer the ref holds no longer names
+// -value assignment, a move with the element it is inside). The interior pointer the ref holds no longer names
 // that element, and may point outside the buffer entirely, so LRM 13.5.2's
 // "the formal refers to the actual" no longer holds.
 //
@@ -803,15 +819,30 @@ typedef struct rt_fmt_dyn {
 // Stored right-justified; an oversized result keeps its low bytes. `width` must be
 // a multiple of 8. `flags` as rt_fgets. `dyn` non-null when `fmt` came from a
 // runtime string expression.
-void rt_sformat(uint8_t* mm, uint8_t* z, uint32_t width, const char* fmt, uint32_t argc, const rt_arg* argv,
-                uint32_t flags, const rt_fmt_dyn* dyn);
+void rt_sformat(uint8_t*          mm,
+                uint8_t*          z,
+                uint32_t          width,
+                const char*       fmt,
+                uint32_t          fmt_len,
+                uint32_t          argc,
+                const rt_arg*     argv,
+                uint32_t          flags,
+                const rt_fmt_dyn* dyn);
 
 // $sformatf / $sformat into a string-object destination: format as rt_fwrite
 // and assign the result to the rt_string at `dst` (declared below). `site`
 // locates the format call for an allocation-failure report. `dyn` as rt_sformat.
 struct rt_string;
-void rt_sformat_str(struct rt_string* dst, const char* fmt, uint32_t argc, const rt_arg* argv,
-                    const rt_alloc_site* site, const rt_fmt_dyn* dyn);
+void rt_sformat_str(struct rt_string*    dst,
+                    const char*          fmt,
+                    uint32_t             fmt_len,
+                    uint32_t             argc,
+                    const rt_arg*        argv,
+                    const rt_alloc_site* site,
+                    const rt_fmt_dyn*    dyn,
+                    uint32_t             keep_nul);
+// `keep_nul` != 0 says `dst` carries text to an array of byte; otherwise it is a
+// string value, which holds no NUL (LRM 6.16).
 
 // $fgets(str, fd) into a `string` destination: a line is read (stopping after a
 // newline, at EOF, or after `limit` characters unless that is 0) and assigned to `dst`.
@@ -855,11 +886,19 @@ typedef struct rt_scan_arg {
 // writing each conversion into the matching `args` descriptor. Supports d/o/b/h/x
 // (with x/z digits), c, s, `*` suppression and a field width. -> the number of
 // stored conversions, or -1 if the input is exhausted before the first.
-int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t argc, const rt_scan_arg* args);
+int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_scan_arg* args);
 
 // $sscanf(str, fmt, args): as rt_fscanf, but the source is at `buf` (`len` bytes):
 // `fwd` != 0 for a dynamic string (natural order), 0 for a packed-ASCII vector.
-int32_t rt_sscanf(const char* buf, uint32_t len, int32_t fwd, const char* fmt, uint32_t argc,
+// `unknown` != 0 says `str` holds x or z bits: nothing is scanned or written and
+// the result is -1 (LRM 21.3.4.3).
+int32_t rt_sscanf(const char*        buf,
+                  uint32_t           len,
+                  int32_t            fwd,
+                  uint32_t           unknown,
+                  const char*        fmt,
+                  uint32_t           fmt_len,
+                  uint32_t           argc,
                   const rt_scan_arg* args);
 
 // $fread(target, fd[, start[, count]]) (LRM §21.3.4): read raw bytes from `fd` into
@@ -1310,7 +1349,9 @@ void rt_assoc_visit(const struct rt_assoc* h,
 // Every container handle carries a monotone `epoch`, bumped by each operation
 // that can change the mapping from a logical index to a byte address: a
 // reallocation, a reindexing insert / delete, a length change, or a whole-value
-// replacement. Writing an existing element does NOT bump it.
+// replacement. Writing an existing element does NOT bump it, and neither does
+// reversing, shuffling or sorting the elements, except for the epoch of a
+// container inside one of them, which has moved.
 //
 // Its purpose is `ref` safety (docs/design/data-model.md). A `ref` whose
 // actual is a container element carries a witness chain: `&handle->epoch` plus
@@ -1342,8 +1383,7 @@ void rt_assoc_visit(const struct rt_assoc* h,
 typedef struct rt_dynarr {
     void*    data;
     uint64_t len;
-    // Relocation epoch: bumped by new / new_copy / delete / assign / move and by
-    // reverse / sort / shuffle (which reindex without reallocating).
+    // Relocation epoch: bumped by new / new_copy / delete / assign / move.
     uint64_t epoch;
 } rt_dynarr;
 
@@ -1379,30 +1419,40 @@ void rt_dynarr_move(rt_dynarr* dst, rt_dynarr* src, const rt_elem_ops* ops);
 
 // -- Array ordering methods (LRM 7.12.2) --
 //
-// `kind` selects the sort comparator over an element's `width`-bit value:
-// 0 = unsigned integral, 1 = signed integral, 2 = IEEE real (double),
-// 3 = unsigned 4-state integral, 4 = signed 4-state integral. The frontend
-// restricts sort()/rsort() to an integral (width <= 64) or real element;
-// reverse() is element-agnostic (whole-slot move) and takes no kind.
-//
-// The 4-state kinds read the slot's must/may planes and order under clotho's
-// total order for unknowns (docs/design/containers.md): an element with any
-// x or z bit precedes every defined element ascending, all unknowns are mutually
-// equal, and the sort is stable so their input order survives. `rev` orders
-// descending directly there rather than reversing an ascending sort, which would
-// flip that one tie group.
-//
-// All three take the element descriptor rather than a bare stride: they reindex
-// the container, so they bump the relocation epoch, and taking `ops` keeps every
-// container entry point on one signature shape.
+// They reorder the elements in place, moving whole slots.
+
+// How a container stores a number or a string: an element of it, or a key to sort by.
+enum {
+    rt_scalar_integral = 0,
+    rt_scalar_real     = 1, // a double, or a float where `width` is 32
+    rt_scalar_string   = 2, // an rt_string
+};
+
+typedef struct rt_scalar {
+    uint64_t stride; // from one to the next
+    uint32_t kind;
+    uint32_t width;
+    // rt_scalar_integral only. The slot starts with an integer that holds the `width` bits
+    // of the value and, for a 4-state one, `width` more above them that differ from the value
+    // exactly in its x and z bits. `z_off` is the offset of the slot's z word, 0 for none.
+    uint32_t is_signed;
+    uint32_t four_state;
+    uint32_t z_off;
+} rt_scalar;
 
 // arr.reverse(): reverse the element order in place.
 void rt_dynarr_reverse(rt_dynarr* h, const rt_elem_ops* ops);
 
-// arr.sort() (rev == 0) / arr.rsort() (rev == 1): order elements ascending /
-// descending by value.
-void rt_dynarr_sort(rt_dynarr* h, const rt_elem_ops* ops, uint32_t kind, uint32_t width,
-                    uint32_t rev);
+// arr.sort() and, `descending`, arr.rsort(). `keys` holds the value of the `with` clause for
+// each element and `key` describes it; without a clause `keys` is null, the elements are the
+// keys, and `key` describes them. Equal keys leave their elements in the order they are in.
+// `site` locates the call, for the report if memory runs out.
+void rt_dynarr_sort(rt_dynarr*           h,
+                    const rt_elem_ops*   ops,
+                    const rt_dynarr*     keys,
+                    const rt_scalar*     key,
+                    uint32_t             descending,
+                    const rt_alloc_site* site);
 
 // arr.shuffle() (LRM 7.12.2): randomize element order in place via `rng`, the
 // process's 256-bit xoshiro256++ frame state (LRM 18.13); advances that state.
@@ -1425,9 +1475,9 @@ typedef struct rt_queue {
     uint64_t len;
     uint64_t cap;
     // Relocation epoch: bumped by every push / pop / insert / delete / assign /
-    // move / append_range and by reverse / sort / shuffle. A ring grow relocates
+    // move / append_range. A ring grow relocates
     // the buffer and an insert or delete reindexes it, and even a push that fits
-    // changes `len` — hence the meaning of `q[$]` — so every mutation bumps.
+    // changes `len` — hence the meaning of `q[$]` — so every one of these bumps.
     uint64_t epoch;
 } rt_queue;
 
@@ -1528,14 +1578,13 @@ void rt_queue_append_range(rt_queue* dst, const rt_queue* src, const rt_elem_ops
                            uint64_t bound, int64_t lo, int64_t hi, const rt_alloc_site* site);
 
 // Render a queue (is_queue != 0) or dynamic array as `%p` text `'{e0, ...}`
-// (LRM 21.2.1.6) into `out`. `kind`: 0 integral, 1 real, 2 string element. An
-// integral slot is `must | (may << width)` plus an optional z plane at `z_off`
-// (a 2-state slot is the bare value); element `width` <= 64. The frontend
-// guards non-POD / wider elements. `site` locates the format for an
-// allocation-failure report.
-void rt_container_format_p(rt_string* out, const void* handle, int32_t is_queue, int32_t kind,
-                           uint32_t width, uint32_t is_signed, uint32_t four_state, uint32_t has_z,
-                           uint32_t z_off, uint64_t stride, const rt_alloc_site* site);
+// (LRM 21.2.1.6) into `out`. An integral element has at most 64 bits. `site`
+// locates the format for an allocation-failure report.
+void rt_container_format_p(rt_string*           out,
+                           const void*          handle,
+                           int32_t              is_queue,
+                           const rt_scalar*     elem,
+                           const rt_alloc_site* site);
 
 // Render a tagged union as `%p` assignment-pattern text (LRM 21.2.1.6: "In the
 // case of a tagged union, it shall print "tag:value" along with the currently
@@ -1550,11 +1599,14 @@ void rt_tagged_format_p(rt_string* out, const rt_arg* v, uint32_t width, uint32_
                         uint32_t count, const char* const* names, const uint32_t* name_lens,
                         const uint32_t* widths, const uint32_t* signs, const rt_alloc_site* site);
 
-// q.reverse() / q.sort() / q.rsort() (LRM 7.12.2). `kind` / `width` / `rev` match
-// the rt_dynarr_* ordering entry points; operates on the ring's logical order.
+// The same for a queue, whose positions are those of the ring's logical order.
 void rt_queue_reverse(rt_queue* h, const rt_elem_ops* ops);
-void rt_queue_sort(rt_queue* h, const rt_elem_ops* ops, uint32_t kind, uint32_t width,
-                   uint32_t rev);
+void rt_queue_sort(rt_queue*            h,
+                   const rt_elem_ops*   ops,
+                   const rt_dynarr*     keys,
+                   const rt_scalar*     key,
+                   uint32_t             descending,
+                   const rt_alloc_site* site);
 void rt_queue_shuffle(rt_queue* h, const rt_elem_ops* ops, uint64_t* rng);
 
 // -- Associative-array key tables --
