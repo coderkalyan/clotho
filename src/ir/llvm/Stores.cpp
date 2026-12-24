@@ -381,13 +381,16 @@ llvm::Value* BodyEmitter::update_changes(const LeafShape&  shape,
                                          llvm::Value*      mask_at) {
     static constexpr uint32_t max_inline_bits = 4096;
     if (shape.width <= max_inline_bits) {
-        return differs(update_leaf(shape, live, staged,
-                                   mask_at == nullptr ? nullptr
-                                                      : b_.CreateAlignedLoad(int_ty(shape.width), mask_at, llvm::Align{ 1 })));
+        return differs(update_leaf(
+          shape,
+          live,
+          staged,
+          mask_at == nullptr ? nullptr : b_.CreateAlignedLoad(int_ty(shape.width), mask_at, llvm::Align{ 1 })));
     }
     llvm::Value* const mask  = mask_at == nullptr ? llvm::ConstantPointerNull::get(raw_ptr_ty()) : mask_at;
     const auto         plane = [&](llvm::Value* to, llvm::Value* from, uint32_t planes) {
-        return b_.CreateCall(RUNTIME_FN(rt_wide_update), { to, from, mask, b_.getInt32(shape.width), b_.getInt32(planes) });
+        return b_.CreateCall(RUNTIME_FN(rt_wide_update),
+                             { to, from, mask, b_.getInt32(shape.width), b_.getInt32(planes) });
     };
     llvm::Value* changed = plane(live.mm, staged.mm, shape.four_state ? 2 : 1);
     if (shape.has_z) {
@@ -1681,8 +1684,8 @@ void BodyEmitter::emit_intra_commit(Signal sig) {
     const LeafPlanes staged{ .mm     = b_.CreateStructGEP(rt, recp, kIntraValue),
                              .z      = s.has_z ? b_.CreateStructGEP(rt, recp, kIntraZ) : nullptr,
                              .packed = true };
-    llvm::Value* mask_at = s.intra_masked ? b_.CreateStructGEP(rt, recp, intra_rec_mask(s)) : nullptr;
-    llvm::Value* changed = any;
+    llvm::Value*     mask_at = s.intra_masked ? b_.CreateStructGEP(rt, recp, intra_rec_mask(s)) : nullptr;
+    llvm::Value*     changed = any;
     if (s.is_array) {
         changed = b_.CreateOr(any, update_changes(s.shape(), dest, staged, mask_at));
     } else {
@@ -1833,8 +1836,8 @@ void BodyEmitter::emit_array_commit(Signal sig, llvm::Value* state) {
     const LeafPlanes staged{ .mm     = b_.CreateStructGEP(rt, recp, 1),
                              .z      = s.has_z ? b_.CreateStructGEP(rt, recp, arr_rec_z_val(s)) : nullptr,
                              .packed = true };
-    llvm::Value* mask_at = s.rec_masked ? b_.CreateStructGEP(rt, recp, arr_rec_mask(s)) : nullptr;
-    llvm::Value* changed = any;
+    llvm::Value*     mask_at = s.rec_masked ? b_.CreateStructGEP(rt, recp, arr_rec_mask(s)) : nullptr;
+    llvm::Value*     changed = any;
     if (s.vif_rec) {
         // Wakes per record, as records may land in different instances.
         const LeafChange c =

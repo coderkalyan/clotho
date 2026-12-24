@@ -1159,13 +1159,15 @@ TEST_CASE("the wide update kernel writes the selected bits and tells whether one
                     if (kind == 2) {
                         mask[1 + (width - 1) / 8] = static_cast<uint8_t>(1u << ((width - 1) % 8));
                     }
-                    const auto live_bit = [](const std::vector<uint64_t>& v, size_t k) { return (v[k / 64] >> (k % 64)) & 1; };
+                    const auto live_bit = [](const std::vector<uint64_t>& v, size_t k) {
+                        return (v[k / 64] >> (k % 64)) & 1;
+                    };
                     const auto byte_bit = [](const std::vector<uint8_t>& v, size_t k) {
                         return uint64_t{ v[1 + k / 8] } >> (k % 8) & 1;
                     };
                     if (equal) {
                         for (size_t k = 0; k < bits; ++k) {
-                            const auto bit = static_cast<uint8_t>(1u << (k % 8));
+                            const auto bit    = static_cast<uint8_t>(1u << (k % 8));
                             staged[1 + k / 8] = static_cast<uint8_t>(live_bit(live, k) != 0 ? staged[1 + k / 8] | bit
                                                                                             : staged[1 + k / 8] & ~bit);
                         }
@@ -1181,7 +1183,8 @@ TEST_CASE("the wide update kernel writes the selected bits and tells whether one
                     CAPTURE(width);
                     CAPTURE(planes);
                     CAPTURE(kind);
-                    CHECK(rt_wide_update(live.data(), staged.data() + 1, kind == 0 ? nullptr : mask.data() + 1, width, planes) ==
+                    CHECK(rt_wide_update(
+                            live.data(), staged.data() + 1, kind == 0 ? nullptr : mask.data() + 1, width, planes) ==
                           (changed ? 1u : 0u));
                     CHECK(live == want);
                 }
@@ -1195,25 +1198,37 @@ TEST_CASE("a nonblocking write to a very wide element or member does what one to
     for (const std::string type : { "logic", "bit" }) {
         for (const std::string t : { "m[i]", "r[i].w" }) {
             for (const std::string control : { "", "#1" }) {
-                const std::string out = run_capture("module top; typedef " + type + R"( [5000:0] w_t;
+                const std::string out = run_capture(
+                  "module top; typedef " + type + R"( [5000:0] w_t;
                       typedef struct { logic [2:0] a; w_t w; } s_t;
                       w_t v, y, m [2]; s_t r [2]; int i = 1, k = 4990, n, n0, bad;
-                      always @* begin y = )" + t + R"(; n++; end
+                      always @* begin y = )" +
+                  t + R"(; n++; end
                       task check(int runs);
-                        #2 if ()" + t + R"( !== v || n - n0 != runs) begin bad++; $display("runs %0d, want %0d", n - n0, runs); end
+                        #2 if ()" +
+                  t + R"( !== v || n - n0 != runs) begin bad++; $display("runs %0d, want %0d", n - n0, runs); end
                         n0 = n;
                       endtask
                       initial begin
-                        v = '0; )" + t + R"( = '0;
+                        v = '0; )" +
+                  t + R"( = '0;
                         #1 n0 = n;
-                        v <= '1;              )" + t + " <= " + control + R"( '1;              check(1);
-                        v <= '1;              )" + t + " <= " + control + R"( '1;              check(0);
-                        v[5000] <= 0;         )" + t + "[5000] <= " + control + R"( 0;         check(1);
-                        v[5000] <= 0;         )" + t + "[5000] <= " + control + R"( 0;         check(0);
-                        v[4095:4000] <= 'h5a; )" + t + "[4095:4000] <= " + control + R"( 'h5a; check(1);
-                        v[4096] <= 'z;        )" + t + "[4096] <= " + control + R"( 'z;        check(1);
-                        v[4096] <= 'z;        )" + t + "[4096] <= " + control + R"( 'z;        check(0);
-                        v[70:60] <= 'x;       )" + t + "[70:60] <= " + control + R"( 'x;       check(1);
+                        v <= '1;              )" +
+                  t + " <= " + control + R"( '1;              check(1);
+                        v <= '1;              )" +
+                  t + " <= " + control + R"( '1;              check(0);
+                        v[5000] <= 0;         )" +
+                  t + "[5000] <= " + control + R"( 0;         check(1);
+                        v[5000] <= 0;         )" +
+                  t + "[5000] <= " + control + R"( 0;         check(0);
+                        v[4095:4000] <= 'h5a; )" +
+                  t + "[4095:4000] <= " + control + R"( 'h5a; check(1);
+                        v[4096] <= 'z;        )" +
+                  t + "[4096] <= " + control + R"( 'z;        check(1);
+                        v[4096] <= 'z;        )" +
+                  t + "[4096] <= " + control + R"( 'z;        check(0);
+                        v[70:60] <= 'x;       )" +
+                  t + "[70:60] <= " + control + R"( 'x;       check(1);
                         $display("bad %0d", bad);
                       end
                     endmodule)");
