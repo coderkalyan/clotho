@@ -116,6 +116,10 @@ struct SchedState {
 
     std::vector<uint32_t>               wake_slot;
 
+    // By instance: its first wake slot, and how many processes it has.
+    std::vector<uint32_t> wake_base;
+    std::vector<uint32_t> n_owned;
+
     // The wake slots of every process (clotho.wake), indexed by wake slot.
     llvm::GlobalVariable*               wake_gv      = nullptr;
 

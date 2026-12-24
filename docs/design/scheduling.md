@@ -3,8 +3,8 @@
 A SystemVerilog design is a set of processes that run when something they wait for
 happens. LRM 4 defines in which order they run and when assignments take effect.
 This document explains how Clotho's scheduler implements those rules. The code it
-turns into is in [codegen.md](codegen.md), and how processes are created, forked and
-killed is in [processes.md](processes.md).
+turns into is in `codegen.md`, and how processes are created, forked and
+killed is in `processes.md`.
 
 The examples use this flip-flop and its testbench:
 
@@ -42,7 +42,7 @@ all the processes that the edge started.
 
 The other regions (Preponed, Observed, Reactive and the regions that follow it) are
 used by clocking blocks, assertions and programs. They are covered in
-[program-blocks.md](program-blocks.md) and [clocking-blocks.md](clocking-blocks.md).
+`program-blocks.md` and `clocking-blocks.md`.
 
 ## The queue of ready processes
 
@@ -86,7 +86,7 @@ An `always` block that has another wait in its body uses one-time lists for all 
 waits. If it were on a permanent list, a clock edge would also wake it while it is
 waiting for something else.
 
-Named events keep their own list of waiting processes ([events.md](events.md)).
+Named events keep their own list of waiting processes (`events.md`).
 
 ## A store wakes the waiting processes
 
@@ -114,7 +114,7 @@ itself, it is not queued, which is correct: it wasn't waiting for `a` at that mo
 
 Because of the flag, a process is in the queue at most once, so a queue with room for
 every process can't overflow. Only `fork` can add more
-([processes.md](processes.md)).
+(`processes.md`).
 
 ## Nonblocking assignments
 

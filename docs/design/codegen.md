@@ -4,7 +4,7 @@ The last stage of Clotho's compiler, the backend (`src/ir/llvm/`), turns a desig
 into LLVM IR. This document walks through that IR for a few small designs and
 relates each part to the SystemVerilog it comes from. It assumes you can follow
 LLVM IR with some guidance, and that you know how the scheduler works, which
-[scheduling.md](scheduling.md) explains without any generated code.
+`scheduling.md` explains without any generated code.
 
 Most sections use this flip-flop and its testbench:
 
@@ -67,7 +67,7 @@ each:
 An 8-bit `logic` takes 16 bits because every bit can be 0, 1, x or z. The low
 half says which bits are definitely 1, and the high half which bits could be 1. A
 known bit has the same value in both halves, and an x has 0 in the low half and 1
-in the high half ([x-and-z.md](x-and-z.md)). So `-256`, which is `0xFF00`, is
+in the high half (`x-and-z.md`). So `-256`, which is `0xFF00`, is
 eight x bits, the value an uninitialized `logic` must have at time 0.
 
 A variable that can hold z has a second field for it, for example
@@ -380,7 +380,7 @@ to a queue, and the NBA region goes through that queue in order.
 
 ## The scheduler loop
 
-`@sim_drain` implements the loop described in [scheduling.md](scheduling.md). The
+`@sim_drain` implements the loop described in `scheduling.md`. The
 part that takes the next process from the queue has to call it, and there are two
 kinds of process. They are told apart by the handle. Frames and table entries are
 aligned, so the lowest bit of their addresses is always 0. The handle of a thunk
@@ -503,7 +503,7 @@ in. The declared arguments follow:
 - An unpacked struct, array, string or container is a pointer. The function copies
   an `input` of this kind before it uses it.
 - A `ref` is a pointer to the caller's variable, plus a second pointer that is used
-  to check that the variable still exists ([refs.md](refs.md)).
+  to check that the variable still exists (`refs.md`).
 
 A task can wait, so it is a coroutine. This is a call of a task `pulse`:
 
@@ -543,7 +543,7 @@ types and processes of the design.
 Queues and associative arrays are in between. Their functions belong to the runtime,
 but a call can be frequent enough to matter. When a call can run more than once,
 Clotho links the function into the design as LLVM bitcode before optimization, so that
-LLVM can inline it or adapt it to the element type ([containers.md](containers.md)). In
+LLVM can inline it or adapt it to the element type (`containers.md`). In
 the output of `--emit llvm`, a `push_back` in an `always` block is therefore ordinary
 loads and stores, with a call to the runtime only for when the queue has to grow.
 
@@ -571,7 +571,7 @@ that was passed with it, such as `@clotho.enqueue_timer` above.
 
 | Option | Shows |
 |---|---|
-| `--emit ir` | Clotho's own representation, before the backend ([pipeline.md](pipeline.md)) |
+| `--emit ir` | Clotho's own representation, before the backend (`pipeline.md`) |
 | `--emit llvm-raw` | the LLVM IR as the backend wrote it, with each coroutine still in one piece |
 | `--emit llvm` | the LLVM IR after optimization, as in this document |
 | `--emit llvm-units -o <dir>` | the same, with one file per module and one for the scheduler and other design-wide code |

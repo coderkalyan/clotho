@@ -217,7 +217,7 @@ void DesignEmitter::build_wait_queues() {
     sched_state_.sta_table_gv = new llvm::GlobalVariable(env_->llmod, table_ty, false, llvm::GlobalValue::InternalLinkage,
                                              llvm::ConstantAggregateZero::get(table_ty), "clotho.wait.static");
     sched_state_.sta_table_gv->setAlignment(llvm::Align(8));
-    anchor_signals_.assign(anchors_.size(), {});
+    anchor_signals_.assign(tree_.size(), {});
     std::vector<std::vector<Signal>>& by_anchor = anchor_signals_;
     {
         for (uint32_t i = 0; i < sigs.size(); ++i) {
@@ -232,11 +232,11 @@ void DesignEmitter::build_wait_queues() {
             }
             v[k] = static_cast<Signal>(i);
         }
-        ankerl::unordered_dense::map<llvm::StructType*, std::vector<uint32_t>> groups;
-        for (uint32_t a = 0; a < anchors_.size(); ++a) {
-            groups[anchors_[a].ty].push_back(a);
+        std::vector<std::vector<uint32_t>> groups(layout_->regions().size());
+        for (uint32_t a = 0; a < tree_.size(); ++a) {
+            groups[layout_->region_of(a)].push_back(a);
         }
-        for (const auto& [ty, members] : groups) {
+        for (const std::vector<uint32_t>& members : groups) {
             if (members.size() < 2) {
                 continue;
             }

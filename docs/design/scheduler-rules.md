@@ -5,7 +5,7 @@ implement or bypass each one, and every event-scheduling bug fixed since
 2026-06, mapped onto both. Event bugs keep shipping from the backend's speedups
 and few were found by the suite itself, so this says where checks have to look.
 
-The rule catalog is normative, like `architecture.md`: checks are
+The rule catalog is normative: checks are
 written against it, and code that disagrees with a rule is a bug unless the rule
 changes first. The speedup inventory, postmortem and cells are descriptive (as of
 commit 26fade75). Every rule's wording is **not yet checked against the LRM
