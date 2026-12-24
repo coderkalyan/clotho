@@ -1530,9 +1530,11 @@ private:
     // Each raises a LowerError at the current construct, named for its ErrorReason.
     [[noreturn]] void illegal(std::string msg);
     [[noreturn]] void unsupported(std::string msg);
-    [[noreturn]] void internal_error(std::string msg);
     // `msg` names the flag that allows the construct.
     [[noreturn]] void disabled(std::string msg);
+    // A bug in Clotho, which nothing may recover from: report it at the current construct
+    // and abort. No design, legal or not, may reach one.
+    [[noreturn]] void internal_error(std::string msg);
 
     // Refuse, at `where`, a value of `width` bits that no LLVM integer can hold
     // (ir::max_integer_bits; a 4-state value takes twice its width), which would

@@ -272,7 +272,7 @@ void BodyEmitter::lower_program_exit(Index i) {
                             "LRM 24.7 ends the thread" };
     }
     if (pcb_ == nullptr) {
-        throw BackendError{ ErrorReason::Internal, "internal: `$exit` with no thread control block" };
+        internal_error("internal: `$exit` with no thread control block");
     }
     // LRM 24.7. with_self marks the `initial` itself; suppress branch_on_self to finish all walks.
     for (const uint32_t p : design_.sched_state_.program_inst_procs[cur_program_inst_]) {
@@ -319,7 +319,7 @@ void BodyEmitter::emit_program_end(uint32_t proc_index) {
     auto*          i32  = b_.getInt32Ty();
     const uint32_t inst = design_.program_inst_of(proc_index);
     if (inst == kNoProgramInst) {
-        throw BackendError{ ErrorReason::Internal, "internal: a program `initial` with no program instance" };
+        internal_error("internal: a program `initial` with no program instance");
     }
 
     // Emitted only when design_uses_process_ is true.

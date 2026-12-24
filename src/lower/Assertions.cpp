@@ -1613,6 +1613,10 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
         if (lowered.blame != nullptr && lowered.blame->syntax != nullptr) {
             where = lowered.blame->syntax->sourceRange();
         }
+        if (lowered.reason == ErrorReason::Internal) {
+            cur_range_ = where;
+            internal_error(std::move(lowered.error));
+        }
         throw LowerError{ lowered.reason, std::move(lowered.error), to_source_span(where) };
     }
 

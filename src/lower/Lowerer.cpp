@@ -36,7 +36,13 @@ void Lowerer::unsupported(std::string msg) {
 }
 
 void Lowerer::internal_error(std::string msg) {
-    throw LowerError{ ErrorReason::Internal, std::move(msg), to_source_span(cur_range_) };
+    const Diagnostic bug{ .origin  = DiagnosticOrigin::Lowering,
+                          .reason  = ErrorReason::Internal,
+                          .code    = std::string(error_tag(ErrorReason::Internal)),
+                          .message = std::move(msg),
+                          .span    = to_source_span(cur_range_) };
+    std::fputs(render({ bug }, &sources_).c_str(), stderr);
+    std::abort();
 }
 
 void Lowerer::disabled(std::string msg) {

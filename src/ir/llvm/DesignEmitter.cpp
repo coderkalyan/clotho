@@ -541,6 +541,30 @@ void BodyEmitter::store_field(llvm::StructType* sty, llvm::Value* elt, unsigned 
     b_.CreateStore(v, b_.CreateStructGEP(sty, elt, idx));
 }
 
+void report_backend_error(const BackendError& e, const LocResolver& resolve) {
+    SourceText at;
+    if (e.span.valid() && resolve) {
+        at = resolve(e.span);
+        llvm::errs() << at.where << ": ";
+    }
+    llvm::errs() << "error: " << e.message << " [" << error_tag(e.reason) << "]\n";
+    // Preserve leading tabs so the caret aligns regardless of tab width.
+    if (!at.line.empty() && at.column >= 1 && at.column <= at.line.size() + 1) {
+        std::string pad;
+        for (uint32_t i = 0; i + 1 < at.column; ++i) {
+            pad += at.line[i] == '\t' ? '\t' : ' ';
+        }
+        const uint32_t width = at.end_column > at.column ? at.end_column - at.column : 1;
+        llvm::errs() << at.line << '\n' << pad << '^' << std::string(width - 1, '~') << '\n';
+    }
+}
+
+void Emitter::internal_error(std::string msg, SourceSpan span) const {
+    const SourceSpan where = span.valid() ? span : current_span();
+    report_backend_error(BackendError{ ErrorReason::Internal, std::move(msg), where }, resolve_);
+    std::abort();
+}
+
 uint32_t Emitter::bits_of(llvm::Value* v) {
     return llvm::cast<llvm::IntegerType>(v->getType())->getBitWidth();
 }
@@ -551,7 +575,7 @@ uint32_t Emitter::width_of(Plane a, bool four) {
 
 llvm::Value* BodyEmitter::must_of(Plane a, bool four) {
     if (a.mm == nullptr) {
-        throw BackendError{ ErrorReason::Internal, "internal: integer plane of a real value" };
+        internal_error("internal: integer plane of a real value");
     }
     return four ? b_.CreateTrunc(a.mm, int_ty(width_of(a, four))) : a.mm;
 }

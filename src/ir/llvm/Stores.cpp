@@ -148,8 +148,7 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
             const NbaHold hold        = nba_hold_of(ir, idx);
             const auto [it, inserted] = arr_hold_.try_emplace(static_cast<uint32_t>(t.sig), hold);
             if (!inserted && it->second != hold) {
-                throw BackendError{ ErrorReason::Internal,
-                                    "internal: the writers of one member name different force state" };
+                internal_error("internal: the writers of one member name different force state");
             }
         }
     }
@@ -263,8 +262,7 @@ void BodyEmitter::block_register(Signal sig, const BlockLeaf& leaf, const NbaHol
     }
     // Writes to one signal in a block agree on the hold (store_or_gate gates them in the frontend).
     if (it->hold != hold) {
-        throw BackendError{ ErrorReason::Internal,
-                            "internal: gated and ungated nonblocking writes to one signal in one block" };
+        internal_error("internal: gated and ungated nonblocking writes to one signal in one block");
     }
     const auto at = std::ranges::lower_bound(it->leaves, leaf.leaf, {}, &BlockLeaf::leaf);
     if (at == it->leaves.end() || at->leaf != leaf.leaf) {
@@ -452,7 +450,7 @@ llvm::Value* BodyEmitter::nba_hold_active(const NbaHold& hold) {
     const auto nonzero = [&](Signal sig) {
         const SignalSlot& g = design_.slot_of(sig);
         if (g.four_state) {
-            throw BackendError{ ErrorReason::Internal, "internal: a force or assign state signal is 4-state" };
+            internal_error("internal: a force or assign state signal is 4-state");
         }
         llvm::Value* v = b_.CreateLoad(int_ty(g.width), b_.CreateStructGEP(g.slot_ty, storage_ptr(g), 0));
         return b_.CreateICmpNE(v, zero(g.width));
@@ -1808,8 +1806,7 @@ void BodyEmitter::emit_array_commit(Signal sig, llvm::Value* state) {
             return state == NbaHold::no_hold || design_.slot_of(state).anchor == s.anchor;
         };
         if (!same_instance(h->second.force) || !same_instance(h->second.assign)) {
-            throw BackendError{ ErrorReason::Internal,
-                                "internal: a member's force state is not in the member's instance" };
+            internal_error("internal: a member's force state is not in the member's instance");
         }
         llvm::Value* held = nullptr;
         {

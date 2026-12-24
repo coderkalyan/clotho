@@ -2090,6 +2090,14 @@ private:
     uint32_t                  gen_inst_  = kNoGenInst;
     uint32_t                  gen_seq_   = 0;
 
+    [[nodiscard]] SourceSpan current_span() const override {
+        if (gen_inst_ == kNoGenInst) {
+            return {};
+        }
+        const auto i = static_cast<Index>(gen_inst_);
+        return SourceSpan{ ir_->loc(i), ir_->end(i) };
+    }
+
     // -- The NBA blocks it opens --
 
     // Keyed on source-IR segment epoch, not LLVM basic block (4-state ops split blocks mid-statement).
