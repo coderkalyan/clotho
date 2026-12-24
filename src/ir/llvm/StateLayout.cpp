@@ -193,13 +193,6 @@ void DesignEmitter::build_slots() {
     for (uint32_t i = 0; i < sigs.size(); ++i) {
         slots_[i].anchor = tree_.owner(Signal{ i });
     }
-    // Before classification: which members a handle nonblocking-writes decides
-    // their staging path, and every writer of such a member must agree on it.
-    for (uint32_t i = 0; i < sigs.size(); ++i) {
-        slots_[i].vif_rec = facts_.vif_nba[i];
-    }
-    nba_classify();
-
     // An undriven 4-state net powers up z (LRM 6.6); a partially-driven net uses this mask.
     const std::vector<bool>& undriven = facts_.undriven;
     uniform_.assign(sigs.size(), 0);
@@ -209,6 +202,8 @@ void DesignEmitter::build_slots() {
         const Type&  ty  = std::get<Type>(mod_.pool.get(sigs[i].type));
 
         SignalSlot& slot = slots_[i];
+        slot.vif_rec     = facts_.vif_nba[i];
+        slot.rec_masked  = nba_.masks_records(Signal{ i });
         slot.ir_type     = sigs[i].type;
         slot.storage_ty  = agg_storage_ty(sigs[i].type);
         slot.width       = lay.width == 0 ? 1 : lay.width;
@@ -230,8 +225,6 @@ void DesignEmitter::build_slots() {
             (sigs[i].force_agg && is_agg_abi(sigs[i].type))) {
             slot.is_agg = true;
             slot.has_z  = false;
-            std::vector<uint32_t> path;
-            collect_static_leaves(sigs[i].type, path, slot.static_leaves);
             continue;
         }
         if (ty.kind == Type::Kind::DynArray) {
@@ -272,6 +265,7 @@ void DesignEmitter::build_slots() {
             slot.elem_count = array_leaf_count(sigs[i].type);
         }
     }
+    nba_classify();
 }
 
 llvm::StructType* DesignEmitter::region_ty(const StateRegion& region, const std::string& name) {
@@ -322,86 +316,69 @@ void DesignEmitter::place_signals(const StateLayout& layout, const StateTypes& t
     }
 }
 
+// Shadow staging fields for NBA targets. Per-scope fields go into per-definition
+// sub-structs so sh_* indices are def-local and twin instances stage through
+// identical constants.
 void DesignEmitter::build_shadow_types() {
-    const auto sigs = mod_.signals();
     shadows_.resize(tree_.size());
-    // Shadow staging fields for NBA targets. Per-scope fields go into per-definition
-    // sub-structs so sh_* indices are def-local and twin instances stage through
-    // identical constants.
-    if (n_nba_ > 0) {
-        const auto add_slot_fields = [&](SignalSlot& slot, std::vector<llvm::Type*>& sf) {
-            // An aggregate target shadows each static leaf's mm (and z, for a
-            // 4-state leaf) plane; the commit selects leaves by the block's
-            // static-leaf-set mask. A runtime-path-only aggregate (deferred
-            // records) needs no block shadow at all.
-            if (slot.is_agg) {
-                if (slot.nba_agg) {
-                    for (AggLeaf& m : slot.static_leaves) {
-                        m.sh_mm_field = static_cast<uint32_t>(sf.size());
-                        sf.push_back(int_ty(m.four_state ? 2 * m.width : m.width));
-                        if (m.has_z) {
-                            m.sh_z_field = static_cast<uint32_t>(sf.size());
-                            sf.push_back(int_ty(m.width));
-                        }
-                    }
-                }
-                return;
-            }
-            slot.sh_mm_field = static_cast<uint32_t>(sf.size());
-            sf.push_back(int_ty(slot.four_state ? 2 * slot.width : slot.width));
-            if (slot.has_z) {
-                slot.sh_z_field = static_cast<uint32_t>(sf.size());
-                sf.push_back(int_ty(slot.width));
-            }
-            // Only a dynamic-select target needs a runtime dirty-mask field; a
-            // static-select target's mask is a compile-time immediate in its
-            // block commit.
-            if (slot.nba_dyn) {
-                slot.sh_mask_field = static_cast<uint32_t>(sf.size());
-                sf.push_back(int_ty(slot.width));
-            }
+    // A signal's fields are contiguous: a writer of another unit finds each
+    // one's address in the signal's port, by its place in the group.
+    const auto add_fields = [&](Signal sig, std::vector<llvm::Type*>& sf) {
+        const std::span<const NbaLeaf> plan = nba_.of(sig);
+        if (std::ranges::none_of(plan, [](const NbaLeaf& l) { return l.route == NbaRoute::Shadow; })) {
+            return;
+        }
+        SignalSlot&           slot = slots_[static_cast<uint32_t>(sig)];
+        uint32_t              leaf = 0;
+        std::vector<uint32_t> path;
+        collect_shadow(slot.ir_type, plan, leaf, path, slot.shadow);
+        slot.sh_first  = static_cast<uint32_t>(sf.size());
+        const auto add = [&](uint32_t bits) {
+            sf.push_back(int_ty(bits));
+            return static_cast<uint32_t>(sf.size()) - 1;
         };
-        // A signal's fields are contiguous: a writer of another unit finds each
-        // one's address in the signal's port, by its place in the group.
-        const auto add_fields = [&](SignalSlot& slot, std::vector<llvm::Type*>& sf) {
-            slot.sh_first = static_cast<uint32_t>(sf.size());
-            add_slot_fields(slot, sf);
-            slot.sh_count = static_cast<uint32_t>(sf.size()) - slot.sh_first;
-        };
+        for (ShadowLeaf& m : slot.shadow) {
+            m.mm_field = add(m.four_state ? 2 * m.width : m.width);
+            if (m.has_z) {
+                m.z_field = add(m.width);
+            }
+            if (m.run_time_bits) {
+                m.mask_field = add(m.width);
+            }
+        }
+        slot.sh_count = static_cast<uint32_t>(sf.size()) - slot.sh_first;
+    };
 
-        std::vector<llvm::Type*> sf;
-        std::vector<std::tuple<uint32_t, std::vector<llvm::Type*>, llvm::StructType*>> shadow_defs;
-        for (uint32_t a = 0; a < tree_.size(); ++a) {
-            std::vector<llvm::Type*> af;
-            for (const Signal sig : tree_[a].signals) {
-                if (SignalSlot& slot = slots_[static_cast<uint32_t>(sig)]; slot.nba) {
-                    add_fields(slot, af);
-                }
-            }
-            if (af.empty()) {
-                continue;
-            }
-            const uint32_t region = layout_->region_of(a);
-            Shadow&        shadow = shadows_[a];
-            for (const auto& [of, flds, st] : shadow_defs) {
-                if (of == region && flds == af) {
-                    shadow.ty = st;
-                    break;
-                }
-            }
-            if (shadow.ty == nullptr) {
-                shadow.ty = llvm::StructType::create(ctx_, af, state_ty(a)->getName().str() + ".shadow");
-                shadow_defs.emplace_back(region, std::move(af), shadow.ty);
+    std::vector<std::tuple<uint32_t, std::vector<llvm::Type*>, llvm::StructType*>> shadow_defs;
+    for (uint32_t a = 0; a < tree_.size(); ++a) {
+        std::vector<llvm::Type*> af;
+        for (const Signal sig : tree_[a].signals) {
+            add_fields(sig, af);
+        }
+        if (af.empty()) {
+            continue;
+        }
+        const uint32_t region = layout_->region_of(a);
+        Shadow&        shadow = shadows_[a];
+        for (const auto& [of, flds, st] : shadow_defs) {
+            if (of == region && flds == af) {
+                shadow.ty = st;
+                break;
             }
         }
-        for (uint32_t i = 0; i < sigs.size(); ++i) {
-            if (slots_[i].anchor == SignalSlot::no_anchor && slots_[i].nba) {
-                add_fields(slots_[i], sf);
-            }
+        if (shadow.ty == nullptr) {
+            shadow.ty = llvm::StructType::create(ctx_, af, state_ty(a)->getName().str() + ".shadow");
+            shadow_defs.emplace_back(region, std::move(af), shadow.ty);
         }
-        if (!sf.empty()) {
-            shadow_ty_ = llvm::StructType::create(ctx_, sf, "clotho.nba.shadow");
+    }
+    std::vector<llvm::Type*> sf;
+    for (uint32_t i = 0; i < slots_.size(); ++i) {
+        if (slots_[i].anchor == SignalSlot::no_anchor) {
+            add_fields(Signal{ i }, sf);
         }
+    }
+    if (!sf.empty()) {
+        shadow_ty_ = llvm::StructType::create(ctx_, sf, "clotho.nba.shadow");
     }
 }
 

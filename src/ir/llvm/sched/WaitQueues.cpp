@@ -1432,25 +1432,6 @@ void BodyEmitter::emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr, c
     b_.SetInsertPoint(done);
 }
 
-void BodyEmitter::service_any_waiters(Signal sig) {
-    const auto i = static_cast<uint32_t>(sig);
-    const auto e = static_cast<uint32_t>(Edge::Any);
-    if (trace_on()) {
-        TraceSeen t;
-        t.level = true;
-        emit_trace_change(RT_TRACE_CHG_LEVEL, sig, storage_ptr(design_.slot_of(sig)), t);
-    }
-    if (design_.sched_state_.event_net_triggers) {
-        b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
-    }
-    if (design_.sched_state_.sta_has[i][e]) {
-        service_static_queue(sig, e);
-    }
-    if (design_.sched_state_.wait_dyn_gv[i][e] != nullptr) {
-        service_dynamic_queue(sig, e);
-    }
-}
-
 void BodyEmitter::service_signal_container_mutation(Signal sig) {
     const auto i = static_cast<uint32_t>(sig);
     const auto e = static_cast<uint32_t>(Edge::Any);

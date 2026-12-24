@@ -514,7 +514,8 @@ void BodyEmitter::emit_gc_root_tables() {
     });
     std::vector<bool> shadow_roots(design_.tree_.size() + 1, false);
     for (const SignalSlot& s : design_.slots_) {
-        if (s.nba && design_.queries_->reaches_class_handle(s.ir_type)) {
+        if (std::ranges::any_of(s.shadow,
+                                [&](const ShadowLeaf& m) { return design_.queries_->reaches_class_handle(m.type); })) {
             shadow_roots[s.anchor == SignalSlot::no_anchor ? root_region : s.anchor] = true;
         }
     }

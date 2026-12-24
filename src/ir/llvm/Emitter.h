@@ -21,6 +21,7 @@
 #include <string>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <ankerl/unordered_dense.h>
@@ -356,16 +357,6 @@ protected:
     };
     NbaTarget nba_target(const Ir& ir, Index lv) const;
 
-    static bool lvalue_has_dynamic_select(const Ir& ir, Index lv);
-
-    static bool lvalue_has_subselect(const Ir& ir, Index lv);
-
-    static bool lvalue_has_elem_select(const Ir& ir, Index lv);
-
-    bool lvalue_is_string_place(const Ir& ir, Index lv) const;
-
-    Ref lvalue_place_type(const Ir& ir, Index lv) const;
-
     std::vector<llvm::Value*> path_indices(const LValue& lv);
     LValue slot_lvalue(const LValueInfo& sel, llvm::Value* slot);
 
@@ -591,11 +582,7 @@ protected:
 
     uint32_t agg_key_bytes(Ref type);
 
-    llvm::APInt site_const_mask(const LValueInfo& lv, const SignalSlot& s) const;
-
-    int agg_static_leaf_index(const SignalSlot& s, const std::vector<PathStep>& path) const;
-
-    llvm::APInt leaf_set_mask(const SignalSlot& s, uint32_t leaf) const;
+    llvm::APInt site_const_mask(const LValueInfo& lv, uint32_t width) const;
 
     llvm::StructType* str_rec_ty();
 
@@ -720,12 +707,21 @@ protected:
     // subroutine's own instance, which its code reads from the record.
     static constexpr uint32_t kOwnProgramInst = ~2u;
 
-    // LRM 10.6.2. Keyed on cur_seg_epoch_. `dynamic` means a runtime dirty mask field.
-    struct BlockSig {
-        Signal      sig;
+    // A ShadowLeaf a block writes, and the bits; none with ShadowLeaf::run_time_bits, whose mask
+    // is in the shadow.
+    struct BlockLeaf {
+        uint32_t    leaf = 0;
         llvm::APInt mask;
-        bool        dynamic = false;
-        NbaHold     hold;
+
+        bool operator==(const BlockLeaf& o) const {
+            return leaf == o.leaf && mask.getBitWidth() == o.mask.getBitWidth() && mask == o.mask;
+        }
+    };
+    // LRM 10.6.2. Keyed on cur_seg_epoch_.
+    struct BlockSig {
+        Signal                          sig;
+        llvm::SmallVector<BlockLeaf, 1> leaves; // ascending; one for a packed variable
+        NbaHold                         hold;
     };
     struct BlockCommit {
         std::vector<BlockSig> sigs;                           // targets, in first-store order

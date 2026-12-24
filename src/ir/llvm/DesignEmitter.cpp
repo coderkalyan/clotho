@@ -391,7 +391,7 @@ Emitter::LoweredBody DesignEmitter::for_instance(const SharedBody& rep, uint32_t
             if (bs.hold.assign != NbaHold::no_hold) {
                 hold.assign = map(bs.hold.assign);
             }
-            bc.sigs.push_back({ map(bs.sig), bs.mask, bs.dynamic, hold });
+            bc.sigs.push_back({ map(bs.sig), bs.leaves, hold });
         }
         body.blocks.push_back(std::move(bc));
     }
