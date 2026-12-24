@@ -179,13 +179,6 @@ ir::Ir Builder::finish() {
           ir::OverrideMark{ .kind = mark.kind, .state = convert(mark.state), .shadow = convert(mark.shadow) });
     }
 
-    // Free the HIR before mir.finish() allocates the body it returns, so that no more than
-    // two copies of this body are ever held.
-    tags_     = {};
-    payloads_ = {};
-    locs_     = {};
-    extra_    = {};
-
     return mir.finish();
 }
 
