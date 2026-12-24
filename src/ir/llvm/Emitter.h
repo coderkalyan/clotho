@@ -204,7 +204,7 @@ protected:
         ModuleEnv* saved_;
     };
 
-    std::string unit_symbol(const Anchor& a) const;
+    std::string unit_symbol(const Instance& inst) const;
 
     // -- LLVM type helpers --
 
@@ -365,8 +365,6 @@ protected:
     static bool is_dpi_vec(DpiCType ct);
 
     llvm::Function* declare_dpi_import(FunctionId id);
-
-    uint32_t home_param_index(bool is_task) const;
 
     // -- The scheduler trace --
 

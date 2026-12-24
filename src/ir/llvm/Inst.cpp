@@ -226,8 +226,7 @@ void BodyEmitter::lower_inst(Index i) {
             if (anchor == InstanceTree::none) {
                 throw BackendError{ ErrorReason::Internal, "internal: virtual interface names an unanchored scope" };
             }
-            Anchor& a = design_.anchors_[anchor];
-            set_value(i, two_val(b_.CreatePtrToInt(design_.ensure_ctx(a), b_.getInt64Ty())));
+            set_value(i, two_val(b_.CreatePtrToInt(design_.ensure_ctx(anchor), b_.getInt64Ty())));
             return;
         }
         case Inst::Tag::IfaceSignal: {
@@ -1553,10 +1552,10 @@ void BodyEmitter::lower_inst(Index i) {
         }
 
         case Inst::Tag::Arg: {
-            const uint32_t k    = p.arg.position;
-            const uint32_t base = param_llvm_index_[k];
-            if (is_string_type(cur_fn_->param_types[k])) {
-                set_str(i, fn_->getArg(base));
+            const uint32_t k      = p.arg.position;
+            const Formal&  formal = sig_->formals[k];
+            if (formal.how == Passing::String) {
+                set_str(i, fn_->getArg(formal.first));
                 return;
             }
             const ValueType t = value_type_of(mod_.pool, p.arg.type);
@@ -1663,8 +1662,7 @@ llvm::Value* BodyEmitter::inst_path_handle(uint32_t scope) {
         throw BackendError{ ErrorReason::Internal, "internal: inst_path in a body that belongs to no instance" };
     }
     if (own_ctx_ != nullptr && anchor == own_anchor_) {
-        Anchor& a = design_.anchors_[anchor];
-        return ctx_field(a, RecordPart::Name);
+        return ctx_field(anchor, RecordPart::Name);
     }
     if (own_anchor_ != SignalSlot::no_anchor) {
         design_.taint("reads the name of an instance it has no record of");
