@@ -2239,6 +2239,10 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
 // take the receiver as an rvalue; putc mutates it in place through its
 // lvalue.
 ir::Index Lowerer::lower_string_method(std::string_view name, const CallExpression& call, hir::Builder& b) {
+    if (name == "putc" || name == "itoa" || name == "hextoa" || name == "octtoa" || name == "bintoa" ||
+        name == "realtoa") {
+        check_method_receiver_modifiable(name, *call.arguments()[0]);
+    }
     const ir::SourceLoc l    = loc(call);
     const auto          args = call.arguments();
     const auto          recv = [&] { return lower_expr(*args[0], b); };

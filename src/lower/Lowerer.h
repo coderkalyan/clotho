@@ -4960,6 +4960,8 @@ private:
 
     static Access method_access(std::string_view name);
 
+    void check_method_receiver_modifiable(std::string_view name, const Expression& recv);
+
     ir::Operand lower_queue_method(std::string_view name, const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_assoc_method(std::string_view name, const CallExpression& call, hir::Builder& b, ir::SourceLoc l);

@@ -45,10 +45,6 @@ bug "tasks_and_arguments/ref_queue_element_kept" #118 the run stops when the con
 bug "tasks_and_arguments/static_output_retained" #175 the formals or result of a static subroutine are not static
 bug "tasks_and_arguments/static_task_in_automatic_module" #175 the formals or result of a static subroutine are not static
 bug "tasks_and_arguments/static_task_shares_arguments" #175 the formals or result of a static subroutine are not static
-bug "tasks_and_arguments/const_ref_delete" #447 illegal code accepted
-bug "tasks_and_arguments/const_ref_push_back" #447 illegal code accepted
-bug "tasks_and_arguments/const_ref_putc" #447 illegal code accepted
-bug "tasks_and_arguments/const_ref_sort" #447 illegal code accepted
 bug "final_procedures/finish_in_final" #413 the other final procedures still run
 
 bug "arithmetic_operators/element_and_member_keep_sign" #480 treated as signed
