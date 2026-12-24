@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <sstream>
 
+#include <ankerl/unordered_dense.h>
+
 namespace clotho::ir {
 
 namespace {
@@ -566,32 +568,10 @@ private:
                 os_ << "[" << ps.msb << ":" << ps.lsb << "])\n";
                 break;
             }
-            case Inst::Tag::ElemSelect: {
-                const ElemSelect es = ir_.extra_data<ElemSelect>(p.op_extra.extra);
-                ref(p.op_extra.op);
-                os_ << "[";
-                ref(es.index);
-                os_ << "])\n";
-                break;
-            }
             case Inst::Tag::IfaceSignal: {
                 const IfaceMember m = ir_.extra_data<IfaceMember>(p.op_extra.extra);
                 ref(p.op_extra.op);
                 os_ << "->s" << static_cast<uint32_t>(m.signal.rep) << ")\n";
-                break;
-            }
-            case Inst::Tag::MemberSelect: {
-                const MemberSelect ms = ir_.extra_data<MemberSelect>(p.op_extra.extra);
-                ref(p.op_extra.op);
-                os_ << "." << ms.field_index << ")\n";
-                break;
-            }
-            case Inst::Tag::AggCopy: {
-                const AggCopyInfo info = ir_.extra_data<AggCopyInfo>(p.op_extra.extra);
-                ref(p.op_extra.op);
-                os_ << " = ";
-                ref(info.src);
-                os_ << ")\n";
                 break;
             }
             case Inst::Tag::StoreNbGated: {
@@ -649,6 +629,7 @@ private:
             case Inst::Tag::Switch: {
                 const SwitchInfo info = ir_.extra_data<SwitchInfo>(p.op_extra.extra);
                 ref(p.op_extra.op);
+                os_ << ", sel_width=" << info.sel_width << (info.sel_four != 0 ? ", four_state" : "");
                 if (info.pragmas != 0) {
                     os_ << ", pragmas=" << info.pragmas;
                 }
@@ -1002,6 +983,9 @@ void render_class_table(const InternPool& pool, std::ostream& os) {
 
 namespace {
 
+// Constant table contents (SignalInfo::const_data) by the signal that printed them.
+using ConstantTables = ankerl::unordered_dense::map<uint32_t, size_t>;
+
 const char* dir_name(ArgDir dir) {
     switch (dir) {
         case ArgDir::In:
@@ -1049,6 +1033,56 @@ void render_signature(const InternPool& pool, const Function& f, std::ostream& o
     }
 }
 
+void render_waits(const Process& p, std::ostream& os) {
+    for (const WaitEvent& w : p.wait_events) {
+        os << " @";
+        switch (w.edge) {
+            case Edge::Positive:
+                os << "posedge ";
+                break;
+            case Edge::Negative:
+                os << "negedge ";
+                break;
+            case Edge::Any:
+                break;
+        }
+        os << "s" << static_cast<uint32_t>(w.signal);
+    }
+}
+
+// The signal table's line for signal `index`, up to what only one dump says of it.
+// A constant table is printed where `tables` first meets it, and named after that.
+void render_signal(const InternPool& pool,
+                   size_t            index,
+                   const SignalInfo& s,
+                   ConstantTables&   tables,
+                   std::ostream&     os) {
+    os << "  s" << index << ": ";
+    render_type(pool, s.type, os);
+    os << " " << s.name << " (" << direction_name(s.dir) << ")";
+    if (s.const_data != Ref::Invalid) {
+        const auto [first, added] = tables.try_emplace(static_cast<uint32_t>(s.const_data), index);
+        if (added) {
+            os << " = ";
+            render_constant(pool, s.const_data, os);
+        } else {
+            os << " = table of s" << first->second;
+        }
+    }
+}
+
+void render_function_header(const InternPool& pool, size_t index, const Function& f, std::ostream& os) {
+    os << "fn" << index << " " << (f.is_fork_child ? "fork child" : f.is_task ? "task" : "function") << " " << f.name;
+    render_signature(pool, f, os);
+}
+
+void print_body(const Ir& ir, std::ostream& os) {
+    // A DPI import, or a slot a failed lowering left empty, has no body.
+    if (ir.inst_count() != 0) {
+        print(ir, os);
+    }
+}
+
 } // namespace
 
 void print_module(const Module& m, std::ostream& os, const LocResolver& resolve) {
@@ -1063,16 +1097,11 @@ void print_module(const Module& m, std::ostream& os, const LocResolver& resolve)
     os << "module " << m.name << "\n";
     render_class_table(m.pool, os);
 
-    const auto signals = m.signals();
+    const auto     signals = m.signals();
+    ConstantTables tables;
     for (size_t i = 0; i < signals.size(); ++i) {
         const SignalInfo& s = signals[i];
-        os << "  s" << i << ": ";
-        render_type(m.pool, s.type, os);
-        os << " " << s.name << " (" << direction_name(s.dir) << ")";
-        if (s.const_data != Ref::Invalid) {
-            os << " = ";
-            render_constant(m.pool, s.const_data, os);
-        }
+        render_signal(m.pool, i, s, tables, os);
         at(s.loc);
         os << "\n";
     }
@@ -1081,20 +1110,7 @@ void print_module(const Module& m, std::ostream& os, const LocResolver& resolve)
     for (size_t i = 0; i < processes.size(); ++i) {
         const Process& p = processes[i];
         os << "process[" << i << "] " << activation_name(p.activation);
-        for (const WaitEvent& w : p.wait_events) {
-            os << " @";
-            switch (w.edge) {
-                case Edge::Positive:
-                    os << "posedge ";
-                    break;
-                case Edge::Negative:
-                    os << "negedge ";
-                    break;
-                case Edge::Any:
-                    break;
-            }
-            os << "s" << static_cast<uint32_t>(w.signal);
-        }
+        render_waits(p, os);
         at(p.span.start);
         os << "\n";
         print(p.ir, os);
@@ -1104,14 +1120,10 @@ void print_module(const Module& m, std::ostream& os, const LocResolver& resolve)
     // the `fn<id>` references count in.
     for (size_t i = 0; i < m.function_count(); ++i) {
         const Function& f = m.function(static_cast<FunctionId>(i));
-        os << "fn" << i << " " << (f.is_fork_child ? "fork child" : f.is_task ? "task" : "function") << " " << f.name;
-        render_signature(m.pool, f, os);
+        render_function_header(m.pool, i, f, os);
         at(f.span.start);
         os << "\n";
-        // A DPI import, or a slot a failed lowering left empty, has no body.
-        if (f.ir.inst_count() != 0) {
-            print(f.ir, os);
-        }
+        print_body(f.ir, os);
     }
 
     // What a virtual call dispatches to.
@@ -1160,23 +1172,6 @@ void render_ref(const InstanceRef& r, std::ostream& os) {
     }
 }
 
-void render_waits(const Process& p, std::ostream& os) {
-    for (const WaitEvent& w : p.wait_events) {
-        os << " @";
-        switch (w.edge) {
-            case Edge::Positive:
-                os << "posedge ";
-                break;
-            case Edge::Negative:
-                os << "negedge ";
-                break;
-            case Edge::Any:
-                break;
-        }
-        os << "s" << static_cast<uint32_t>(w.signal);
-    }
-}
-
 } // namespace
 
 void print_unit(const Design& d, UnitId id, std::ostream& os) {
@@ -1216,11 +1211,10 @@ void print_unit(const Design& d, UnitId id, std::ostream& os) {
         }
         os << "\n";
     }
+    ConstantTables tables;
     for (size_t i = 0; i < u.signals.size(); ++i) {
         const UnitSignal& s = u.signals[i];
-        os << "  s" << i << ": ";
-        render_type(pool, s.info.type, os);
-        os << " " << s.info.name << " (" << direction_name(s.info.dir) << ")";
+        render_signal(pool, i, s.info, tables, os);
         if (s.import != kLocal) {
             os << " extern i" << s.import;
         } else if (!s.scoped) {
@@ -1258,7 +1252,7 @@ void print_unit(const Design& d, UnitId id, std::ostream& os) {
     }
     for (size_t i = 0; i < u.functions.size(); ++i) {
         const UnitFunction& f = u.functions[i];
-        os << "fn" << i << " " << f.fn.name;
+        render_function_header(pool, i, f.fn, os);
         if (!f.name.empty()) {
             os << " '" << f.name << "'";
         }
@@ -1267,9 +1261,7 @@ void print_unit(const Design& d, UnitId id, std::ostream& os) {
             continue;
         }
         os << "\n";
-        if (f.fn.ir.inst_count() != 0) {
-            print(f.fn.ir, os);
-        }
+        print_body(f.fn.ir, os);
     }
     for (size_t i = 0; i < u.processes.size(); ++i) {
         const Process& p = u.processes[i];
