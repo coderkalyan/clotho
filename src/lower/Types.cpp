@@ -951,6 +951,12 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
                                   "to an inout port (LRM 23.3.3.2)");
             }
             coerced_ports_.insert(&p);
+            if (!allow_port_coercion_ && !port_needs_flag_) {
+                port_needs_flag_.emplace(ErrorReason::DisabledByDefault,
+                                         why + "; Clotho does not coerce ports to inout by default (LRM 23.3.3.1); "
+                                               "pass --allow-port-coercion to coerce it",
+                                         to_source_span(cur_range_));
+            }
         }
         if (share == PortShare::SelectPort) {
             // TODO: an inout/ref port that is a select of its net (`module
@@ -1006,12 +1012,6 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         alias_ports_[scope].try_emplace(static_cast<uint32_t>(target), std::string(p.internalSymbol->name));
         if (p.internalSymbol->kind == SymbolKind::Net) {
             alias_syms_.try_emplace(p.internalSymbol, AliasSymbol{ scope, std::string(p.internalSymbol->name) });
-        }
-        if (coerced && !allow_port_coercion_ && !port_needs_flag_) {
-            port_needs_flag_.emplace(ErrorReason::DisabledByDefault,
-                                     why + "; Clotho does not coerce ports to inout by default (LRM 23.3.3.1); pass "
-                                           "--allow-port-coercion to coerce it",
-                                     to_source_span(cur_range_));
         }
     }
 }
