@@ -947,7 +947,17 @@ void Lowerer::emit_guarded_wait(const std::vector<ir::WaitEdge>& edges,
 // event control waits for its child event N times (count evaluated once,
 // N <= 0 falls through with no wait). The nonblocking form is not routed
 // here — it needs a detached scheduled update (see lower_assign).
+void Lowerer::refuse_implicit_intra_event(const TimingControl& tc) {
+    const TimingControl& event = tc.kind == TimingControlKind::RepeatedEvent ? tc.as<RepeatedEventControl>().event : tc;
+    // `@*` lists what the statement that follows the control reads, and the LRM gives it no
+    // meaning where no statement follows.
+    if (event.kind == TimingControlKind::ImplicitEvent) {
+        illegal("@* cannot be an intra-assignment event control; name the events (LRM 9.4.2.2)");
+    }
+}
+
 void Lowerer::lower_intra_timing(const TimingControl& tc, hir::Builder& b, ir::SourceLoc l) {
+    refuse_implicit_intra_event(tc);
     switch (tc.kind) {
         case TimingControlKind::Delay:
             b.unary(hir::Inst::Tag::Delay, scaled_delay(tc.as<DelayControl>().expr, b), l);
@@ -1084,6 +1094,7 @@ void Lowerer::lower_event_trigger(const EventTriggerStatement& ev, hir::Builder&
         // coroutine hosts the wait, so the process does not block; when the
         // edge matures the subscription, the event is triggered in the NBA
         // region, which is what `->>` means.
+        refuse_implicit_intra_event(*ev.timing);
         const TimingControl* inner = &*ev.timing;
         uint32_t             count = 1;
         if (inner->kind == slang::ast::TimingControlKind::RepeatedEvent) {

@@ -3203,3 +3203,12 @@ not designate an output direction", and `inout` copies out, while `ref` is "diff
 output, or inout" (13.5.2). Against it, 19.3 names "output or inout" where 19.8.1 names only output.
 
 Ruled by the LRM judges (Inferred).
+
+## 192. `@*` as the control of an assignment or a `->>` (9.4.2.2, 9.4.5, 15.5.1)
+
+`a = @* b;`, `a <= repeat (2) @* b;` and `->> @* e;` are illegal. The grammar admits them, but
+9.4.2.2 defines the event list of `@*` only from the statement of a procedural timing control,
+and these have none, so the form has no defined meaning.
+
+Ruled by the maintainer. Code: `Lowerer::refuse_implicit_intra_event` (`src/lower/Timing.cpp`).
+Tests: `tests/event_test.cpp` ("@* cannot be an intra-assignment event control").
