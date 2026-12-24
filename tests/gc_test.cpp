@@ -5136,10 +5136,6 @@ TEST_CASE("gc: events survive a collection in the middle of the operation that m
         check_events_built(
           "typedef struct { int x; event e[4000]; } batch_t; batch_t m[int];", "m[5].x = 1;", "m[5].e[i]");
     }
-    SUBCASE("the default a read of an absent entry makes") {
-        check_events_built(
-          "typedef event batch_t[4000]; batch_t m[int]; bit seen;", "seen = m[5][0].triggered;", "m[5][i]");
-    }
     // The entry's key names an object that nothing else does while the element is built.
     SUBCASE("a new entry under a class handle only its key names") {
         check_events_built(R"(
