@@ -91,8 +91,7 @@ struct VcdEngine {
     uint64_t written = 0;
     uint32_t max_nwords = 1;    // widest variable, in words (sizes scratch / buffers)
     uint32_t next_id    = 0;    // next VCD identifier index (assigned per registration)
-    bool started        = false;   // header finished ($enddefinitions written)
-    bool     active         = false;   // dumping: set by $dumpvars / $dumpon, cleared by $dumpoff, at the call
+    bool     started    = false; // header finished ($enddefinitions written)
     // The sections the next flush writes, in order (vcd_queue_section).
     std::array<VcdSection, 4> sections{};
     uint8_t                   nsections = 0;
@@ -276,7 +275,7 @@ void vcd_read_planes(const VcdVar& v, uint64_t* out) {
 // The decimal is the shortest round-tripping form (std::to_chars), so a reader's
 // strtod recovers the exact bits; iverilog's %.16g can lose the last ulp.
 // A real has no x/z, so the only way `may` can differ from `must` is the all-x
-// $dumpoff checkpoint (rt_vcd_flush), which prints as NaN -- iverilog's spelling,
+// $dumpoff section (vcd_scan_section), which prints as NaN -- iverilog's spelling,
 // and the one value no real can otherwise round-trip to.
 void vcd_emit_real(const VcdVar& v, const uint64_t* must, const uint64_t* may) {
     char   buf[40];
@@ -477,8 +476,10 @@ bool vcd_scan_section(VcdSection s) {
 // written when the step ends and each appears at most once. A section leaves the dump
 // off ($dumpoff) or on (the rest), so a task run again restores the state its earlier
 // section left, and the sections after that one are dropped. $dumpoff and $dumpon
-// therefore alternate, and the last one run decides.
+// therefore alternate, and the last one run decides. Dumping is switched here, at
+// the call, as the section says.
 void vcd_queue_section(VcdSection s) {
+    rt_vcd_active = s != VcdSection::Off;
     for (uint8_t i = 0; i < g_vcd.nsections; ++i) {
         if (g_vcd.sections[i] == s) {
             g_vcd.nsections = static_cast<uint8_t>(i + 1);
@@ -634,7 +635,6 @@ bool vcd_capped() {
     if (!vcd_limit_hit.load(std::memory_order_acquire)) {
         return false;
     }
-    g_vcd.active    = false;
     rt_vcd_active   = 0;
     g_vcd.nsections = 0;
     g_vcd.recbuf.clear();
@@ -757,9 +757,10 @@ static void vcd_register(std::string_view ref, uint32_t width, uint32_t flags, c
     g_vcd.vars.push_back(std::move(v));
 }
 
-// Mirror of g_vcd.active exposed as a plain external byte (global scope so the
-// symbol matches the JIT's external reference) so the JIT can inline the "is VCD
-// dumping active?" check and skip the rt_vcd_touch call entirely when it is not.
+// Whether the dump is on: set by $dumpvars / $dumpon, cleared by $dumpoff and at
+// close. A plain external byte (global scope so the symbol matches the JIT's
+// external reference) so the JIT can inline the check and skip the rt_vcd_touch
+// call entirely when it is not.
 extern "C" {
 unsigned char rt_vcd_active = 0;
 }
@@ -785,13 +786,13 @@ static void vcd_alias(std::string_view name, uint32_t width, uint32_t flags, uin
 extern "C" void rt_vcd_touch(uint32_t idx) {
     // idx >= epoch.size() covers a not-dumped NBA target passed as (uint32_t)-1.
     // Setting the flag is idempotent, so no dedup / list bookkeeping is needed.
-    if (g_vcd.active && idx < g_vcd.epoch.size()) {
+    if (rt_vcd_active && idx < g_vcd.epoch.size()) {
         g_vcd.epoch[idx] = 1;
     }
 }
 
 extern "C" void rt_vcd_touch_range(uint32_t base, uint32_t count) {
-    if (!g_vcd.active) {
+    if (!rt_vcd_active) {
         return;
     }
     uint32_t end = base + count;
@@ -887,13 +888,11 @@ extern "C" void rt_vcd_dumpvars(void* wheel, uint64_t tick_fs, const rt_vcd_row*
         vcd_row(rows[i]);
     }
     vcd_start();
-    g_vcd.active  = true;
-    rt_vcd_active = 1;
     vcd_queue_section(VcdSection::Vars); // the step lists every variable's value
 }
 
 extern "C" void rt_vcd_flush(uint64_t tick) {
-    if (g_vcd.file == nullptr || vcd_capped() || (!g_vcd.active && g_vcd.nsections == 0)) {
+    if (g_vcd.file == nullptr || vcd_capped() || (!rt_vcd_active && g_vcd.nsections == 0)) {
         return;
     }
     const uint32_t nvars = static_cast<uint32_t>(g_vcd.vars.size());
@@ -934,30 +933,26 @@ extern "C" void rt_vcd_flush(uint64_t tick) {
     // accumulate to amortize the handoff. The remainder flushes at $dumpflush /
     // close. A step that leaves the dump off hands off at once, as no later step
     // adds to the batch.
-    if (!g_vcd.active || g_vcd.recbuf.size() >= kVcdHandoffBytes) {
+    if (!rt_vcd_active || g_vcd.recbuf.size() >= kVcdHandoffBytes) {
         vcd_handoff();
     }
 }
 
 extern "C" void rt_vcd_off(void) {
-    if (g_vcd.active) {
-        g_vcd.active  = false;
-        rt_vcd_active = 0;
+    if (rt_vcd_active) {
         vcd_queue_section(VcdSection::Off);
     }
 }
 
 extern "C" void rt_vcd_on(void) {
     // No effect on a dump that is running.
-    if (g_vcd.started && !g_vcd.active && !vcd_capped()) {
-        g_vcd.active  = true;
-        rt_vcd_active = 1;
+    if (g_vcd.started && !rt_vcd_active && !vcd_capped()) {
         vcd_queue_section(VcdSection::On);
     }
 }
 
 extern "C" void rt_vcd_all(void) {
-    if (g_vcd.active) {
+    if (rt_vcd_active) {
         vcd_queue_section(VcdSection::All);
     }
 }
@@ -1012,7 +1007,7 @@ extern "C" void rt_vcd_close(void) {
         g_vcd = VcdEngine{};
         return;
     }
-    if (g_vcd.active || g_vcd.nsections != 0) {
+    if (rt_vcd_active || g_vcd.nsections != 0) {
         const uint64_t now = g_vcd.wheel != nullptr ? unwrap(g_vcd.wheel)->now() : 0;
         rt_vcd_flush(now);
     }
@@ -1022,5 +1017,6 @@ extern "C" void rt_vcd_close(void) {
     std::fflush(g_vcd.file);
     std::fclose(g_vcd.file);
     std::free(g_vcd.iobuf);
-    g_vcd = VcdEngine{};      // reset for the next simulation in this process
+    g_vcd         = VcdEngine{}; // reset for the next simulation in this process
+    rt_vcd_active = 0;
 }

@@ -205,8 +205,8 @@ typedef struct rt_dump_sink {
     void (*open)(void* ctx, const rt_vcd_vartable* vars);   // header / var defs
     void (*time)(void* ctx, uint64_t tick);                 // #<tick>
     void (*change)(void* ctx, uint32_t var, const rt_plane* p); // one value change
-    void (*off)(void* ctx);                                 // $dumpoff checkpoint
-    void (*on)(void* ctx);                                  // $dumpon
+    void (*section)(void* ctx, rt_dump_section kind);       // $dumpvars / off / on / all
+    void (*end)(void* ctx);                                 // end of the section
     void (*flush)(void* ctx);                               // durability point
     void (*close)(void* ctx);                               // final flush + close
     void* ctx;
@@ -271,7 +271,7 @@ holds the full hierarchical path; the leaf is the tail after the scope prefix.
   `#tick` record lazily (once, only if something changed) and a value-change
   record. Index order is what makes the output byte-identical to a full scan.
   Emits nothing (not even a `#time`) for an all-no-change instant.
-- `$dumpoff` / `$dumpon` clear / set `active` at the call, and they,
+- `$dumpoff` / `$dumpon` clear / set `rt_vcd_active` at the call, and they,
   `$dumpvars` and `$dumpall` queue a section. A flush with sections queued writes
   them in place of the changed variables: each scans every var regardless of the
   flags, `$dumpoff` as all-`x` (`rNaN` for a real). A section with no value in it
