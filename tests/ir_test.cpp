@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "Lower.h"
+#include "hir/Builder.h"
 #include "ir/Builder.h"
 #include "ir/InternPool.h"
 #include "ir/Ir.h"
@@ -920,4 +921,16 @@ TEST_CASE("printer: an override mark prints on a line after its store") {
     b.mark_override(st, OverrideKind::ForceApply, s);
     const std::string text = toString(b.finish());
     CHECK(text.find("; override force_apply state=%0") != std::string::npos);
+}
+
+// A construct's end shows only as the width of a diagnostic's underline.
+TEST_CASE("hir: finish() keeps a construct's end on its instruction") {
+    Module               m;
+    clotho::hir::Builder b(m);
+    const Index          a   = b.constant(konst(m.pool, 1), SourceLoc{ 1 });
+    const Index          inv = b.unary(clotho::hir::Inst::Tag::Bnot, a, SourceLoc{ 2 });
+    b.set_end(inv, SourceLoc{ 3 });
+    const Ir ir = b.finish();
+    CHECK(ir.end(ir.root()[0]) == SourceLoc{ 0 });
+    CHECK(ir.end(ir.root()[1]) == SourceLoc{ 3 });
 }
