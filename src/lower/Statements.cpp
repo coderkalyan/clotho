@@ -576,7 +576,7 @@ void Lowerer::lower_disable(const slang::ast::DisableStatement& s, ir::Builder& 
     if (disable_fork_via_call_.contains(&target)) {
         // TODO: a block whose body calls a subroutine that forks. LRM 9.6.2 ends "all
         // activities enabled within the named block", those children included
-        // (docs/LRM_NOTES.md, note 91), but they are built in the callee, so no
+        // (docs/LRM_NOTES.md, note 93), but they are built in the callee, so no
         // activation list names them and the disable would leave them running.
         unsupported("disable of a block whose body calls a subroutine that forks is not supported "
                     "yet (the forked processes are not tracked as part of the block)");
