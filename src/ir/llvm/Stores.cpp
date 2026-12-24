@@ -244,11 +244,10 @@ void BodyEmitter::block_register(Signal sig, const BlockLeaf& leaf, const NbaHol
         body.blocks.back().anchor = own_anchor_;
         llvm::Value* id           = nullptr;
         if (in_group) {
-            Anchor&          a     = design_.anchors_[own_anchor_];
             const RecordPart part  = in_subroutine() ? RecordPart::SubroutineBlock : RecordPart::Block;
             const uint32_t   k     = in_subroutine() ? cur_sub_ordinal_ : own_ordinal_;
-            body.first_block_field = a.record->field(part, k);
-            id                     = b_.CreateAdd(ctx_field(a, part, k), b_.getInt32(cur_block_));
+            body.first_block_field = design_.record_layout(own_anchor_).field(part, k);
+            id                     = b_.CreateAdd(ctx_field(own_anchor_, part, k), b_.getInt32(cur_block_));
         } else {
             // Only its instance runs it: `keep` registers its blocks next.
             id = b_.getInt32(static_cast<uint32_t>(design_.block_commits_.size()) + cur_block_);
@@ -491,7 +490,7 @@ void BodyEmitter::finalize_block_nba() {
     for (const BlockCommit& bc : design_.block_commits_) {
         assert(bc.fn != nullptr && "every block's commit function is emitted with the lowering that registered it");
         llvm::Constant* rec = bc.anchor != SignalSlot::no_anchor
-                                ? static_cast<llvm::Constant*>(design_.ensure_ctx(design_.anchors_[bc.anchor]))
+                                ? static_cast<llvm::Constant*>(design_.ensure_ctx(bc.anchor))
                                 : static_cast<llvm::Constant*>(nullp);
         descs.push_back(llvm::ConstantStruct::get(desc_ty, { design_.sym(bc.fn), rec, block_not_queued() }));
     }
@@ -918,11 +917,11 @@ llvm::StructType* DesignEmitter::handle_rec_ty(Signal sig) {
 
 void BodyEmitter::emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type) {
     if (is_assoc_type(type)) {
-        b_.CreateCall(RUNTIME_FN(rt_assoc_move), { dst, src, design_.elem_ops_global(type) });
+        engine_call(RUNTIME_FN(rt_assoc_move), { dst, src, design_.elem_ops_global(type) });
         return;
     }
-    b_.CreateCall(is_queue_type(type) ? RUNTIME_FN(rt_queue_move) : RUNTIME_FN(rt_dynarr_move),
-                  { dst, src, design_.elem_ops_global(type) });
+    engine_call(is_queue_type(type) ? RUNTIME_FN(rt_queue_move) : RUNTIME_FN(rt_dynarr_move),
+                { dst, src, design_.elem_ops_global(type) });
 }
 
 void BodyEmitter::emit_handle_whole_nba(Index i) {
@@ -1177,7 +1176,7 @@ void BodyEmitter::emit_agg_nba(const LValue& lv, Plane rhs) {
             ctx = ctx_override_;
         }
         if (ctx == nullptr) {
-            ctx = design_.ensure_ctx(design_.anchors_[s.anchor]);
+            ctx = design_.ensure_ctx(s.anchor);
         }
         b_.CreateAlignedStore(ctx, b_.CreateStructGEP(rt, rec, design_.agg_rec_ctx(s)), a1);
     }

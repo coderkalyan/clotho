@@ -1413,21 +1413,14 @@ ir::Index Lowerer::lower_assoc_traverse(ir::Place               a,
     using Step        = hir::Builder::AssocStep;
     const ir::Type at = std::get<ir::Type>(module_.pool.get(aty));
     assert(at.right == 0 && "slang rejects a traversal of a wildcard index");
-    const auto       kr        = static_cast<ir::Ref>(at.fields_id);
-    const ir::Place  dst       = lower_lvalue(arg, b, Access::Write);
-    const TempCell   key       = make_temp_cell(kr, "assoc_key");
-    const bool       allocates = names_assoc_entry(arg);
-    const auto       assign    = [&] {
-        const ir::Place from = key.lv(b, l);
-        if (is_agg_abi_ref(kr) || is_handle_ref(kr)) {
-            emit_agg_copy(dst, from, kr, T::Store, b, l);
-        } else {
-            assign_place(dst, b.load(from, l), b, l);
-        }
-    };
+    const auto         kr        = static_cast<ir::Ref>(at.fields_id);
+    const AssignTarget target    = bind_place(arg, b);
+    const TempCell     key       = make_temp_cell(kr, "assoc_key");
+    const bool         allocates = names_assoc_entry(arg);
+    const auto         assign    = [&] { write_target_from(target, key.lv(b, l), *arg.type, b, l); };
 
     if (allocates || step == Step::Next || step == Step::Prev) {
-        emit_agg_copy(key.lv(b, l), dst, kr, T::Store, b, l);
+        emit_agg_copy(key.lv(b, l), std::get<ir::Place>(target.storage), kr, T::Store, b, l);
     }
     if (allocates) {
         assign();
@@ -2030,26 +2023,35 @@ std::optional<uint32_t> Lowerer::first_dynamic_dest_granule(const StreamingConca
     return std::nullopt;
 }
 
+// Binds the operands of a streaming target, in stream order, all before any is written
+// (bind_target). A nested stream adds its own.
+void Lowerer::bind_stream_targets(const StreamingConcatenationExpression& sc,
+                                  std::vector<AssignTarget>&              targets,
+                                  hir::Builder&                           b) {
+    for (const auto& stream : sc.streams()) {
+        const Expression& d = unwrap_lvalue_elem(*stream.operand);
+        if (d.kind == ExpressionKind::Streaming) {
+            const auto& inner = d.as<StreamingConcatenationExpression>();
+            if (inner.getSliceSize() > 0) {
+                // TODO: a nested `{<<S{...}}` destination reverses only its own
+                // slice of the stream, which needs a second trim + reversal.
+                unsupported("nested slice size in a streaming assignment target is not supported");
+            }
+            bind_stream_targets(inner, targets, b);
+        } else {
+            targets.push_back(is_unpacked_array(d) ? bind_place(d, b) : bind_target(d, b));
+        }
+    }
+}
+
 // Scatter the trimmed source over one destination operand.
-void Lowerer::unpack_stream_dest(const Expression&    dest,
+void Lowerer::unpack_stream_dest(const AssignTarget&  target,
                                  StreamUnpack&        u,
                                  hir::Inst::Tag       tag,
                                  hir::Builder&        b,
                                  ir::SourceLoc        l,
                                  const IntraNbTiming* nbt) {
-    if (dest.kind == ExpressionKind::Streaming) {
-        const auto& inner = dest.as<StreamingConcatenationExpression>();
-        if (inner.getSliceSize() > 0) {
-            // TODO: a nested `{<<S{...}}` destination reverses only its own
-            // slice of the stream, which needs a second trim + reversal.
-            unsupported("nested slice size in a streaming assignment target is not supported");
-        }
-        for (const auto& stream : inner.streams()) {
-            unpack_stream_dest(*stream.operand, u, tag, b, l, nbt);
-        }
-        return;
-    }
-    const Expression& d = unwrap_lvalue_elem(dest);
+    const Expression& d = *target.expr;
     if (is_string_expr(d) || is_queue(d) || is_dyn_array(d)) {
         if (nbt != nullptr) {
             // TODO: a string / queue / dynamic-array operand of an intra-timed
@@ -2063,21 +2065,16 @@ void Lowerer::unpack_stream_dest(const Expression&    dest,
         }
         const uint32_t bits = u.dyn_taken ? 0 : u.dyn_bits;
         u.dyn_taken         = true;
-        unpack_stream_dynamic_dest(d, bits, u, b, l);
+        unpack_stream_dynamic_dest(target, bits, u, b, l);
         return;
     }
     if (is_agg_bitstream_operand(d)) {
-        unpack_stream_agg(lower_lvalue(d, b, Access::Write), lower_type(*d.type), u, tag, b, l, nbt);
+        unpack_stream_agg(std::get<ir::Place>(target.storage), lower_type(*d.type), u, tag, b, l, nbt);
         return;
     }
     const ir::Ref   ty  = lower_type(*d.type);
     const ir::Index val = take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l);
-    // As an operand of an lvalue concatenation: a forced destination keeps its value
-    // while its siblings still take their slice.
-    if (nbt != nullptr) {
-        reject_timed_force_write(d);
-    }
-    assign_place(lower_lvalue(d, b, Access::Write), val, b, l, WriteWhen::of(tag, nbt));
+    write_target(target, val, b, l, WriteWhen::of(tag, nbt));
 }
 
 // A fixed unpacked array / struct destination: the exact inverse of
@@ -2118,27 +2115,26 @@ void Lowerer::unpack_stream_agg(ir::Place            lv,
 
 // The greedy destination: it takes every bit the fixed-size destinations left
 // over (LRM 11.4.14.3), and a second one takes none.
-void Lowerer::unpack_stream_dynamic_dest(const Expression& dest,
-                                         uint32_t          bits,
-                                         StreamUnpack&     u,
-                                         hir::Builder&     b,
-                                         ir::SourceLoc     l) {
-    if (is_string_expr(dest)) {
-        const ir::Place lv = lower_lvalue(dest, b, Access::Write);
-        b.store(lv, b.constant(string_value_ref(""), l), l);
+void Lowerer::unpack_stream_dynamic_dest(const AssignTarget& target,
+                                         uint32_t            bits,
+                                         StreamUnpack&       u,
+                                         hir::Builder&       b,
+                                         ir::SourceLoc       l) {
+    const ir::Place dst = std::get<ir::Place>(target.storage);
+    if (is_string_expr(*target.expr)) {
+        b.store(dst, b.constant(string_value_ref(""), l), l);
         if (bits == 0) {
             return;
         }
         check_stream_byte_multiple(bits);
         // One call: the whole run of bytes is contiguous in the source.
         b.str_write(
-          hir::Inst::Tag::StrAppendPacked, lv, take_stream_bits(u, bits, make_int_type(bits, false), b, l), l);
+          hir::Inst::Tag::StrAppendPacked, dst, take_stream_bits(u, bits, make_int_type(bits, false), b, l), l);
         return;
     }
-    const ir::Ref   cty = lower_type(*dest.type);
+    const ir::Ref   cty = lower_type(*target.expr->type);
     const ir::Type  ct  = std::get<ir::Type>(module_.pool.get(cty));
     const uint32_t  g   = stream_granule_width(ct);
-    const ir::Place dst = lower_lvalue(dest, b, Access::Write);
     const uint32_t  n   = bits / g;
     if (ct.kind == ir::Type::Kind::Queue) {
         b.container_reset(dst, cty, l);
@@ -2210,8 +2206,10 @@ void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
         }
         u.src = b.stream_reverse(u.src, static_cast<uint32_t>(s), l);
     }
-    for (const auto& stream : sc.streams()) {
-        unpack_stream_dest(*stream.operand, u, tag, b, l, nbt);
+    std::vector<AssignTarget> targets;
+    bind_stream_targets(sc, targets, b);
+    for (const AssignTarget& target : targets) {
+        unpack_stream_dest(target, u, tag, b, l, nbt);
     }
 }
 

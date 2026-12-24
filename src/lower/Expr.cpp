@@ -4,6 +4,50 @@
 
 namespace clotho::lower {
 
+// The value of `operand` converted to `to`, as an assignment or a cast converts it (LRM 6.16,
+// 6.24.1, 10.7). `sign_extend` tells how a narrower integral value is extended.
+ir::Index Lowerer::lower_converted(const Expression&       operand,
+                                   const slang::ast::Type& to,
+                                   bool                    sign_extend,
+                                   hir::Builder&           b,
+                                   ir::SourceLoc           l) {
+    const bool to_str   = to.isString();
+    const bool from_str = is_string_expr(operand);
+    if (to_str && from_str) {
+        return lower_expr(operand, b); // identity
+    }
+    if (to_str) {
+        // A literal folds at compile time (its \0 bytes dropped);
+        // anything else is the runtime integral -> string cast
+        // (bytes MSB-first, zero bytes removed, LRM 6.16).
+        if (operand.kind == ExpressionKind::StringLiteral) {
+            return b.constant(string_value_ref(operand.as<StringLiteral>().getValue()), l);
+        }
+        if (!operand.type->isIntegral()) {
+            unsupported("unsupported conversion to string");
+        }
+        return b.unary(hir::Inst::Tag::StrFromPacked, lower_expr(operand, b), l);
+    }
+    if (from_str) {
+        // string -> packed integral: characters pack MSB-first,
+        // right-justified to the target width (LRM 6.16).
+        if (!to.isIntegral()) {
+            unsupported("unsupported conversion from string");
+        }
+        return b.str_to_packed(lower_expr(operand, b), lower_type(to), l);
+    }
+    if (is_handle_expr(operand) && !to.getCanonicalType().isUnpackedArray()) {
+        // TODO: bit-stream cast from a dynamic array / queue to a
+        // packed type (LRM 6.24.2) -- needs an element-wise pack of
+        // the runtime handle's heap contents, not a plain integer
+        // coerce/resize (which silently produced the wrong value
+        // for a variable operand, and crashed for a call operand's
+        // temporary return handle).
+        unsupported("bit-stream cast from a dynamic array or queue to a packed type is not supported");
+    }
+    return coerce(lower_expr(operand, b), *operand.type, lower_type(to), b, l, sign_extend);
+}
+
 // Lower an expression as an rvalue, returning the SSA value index.
 ir::Index Lowerer::lower_expr(const Expression& expr, hir::Builder& b) {
     const ir::Index v = lower_expr_value(expr, b);
@@ -280,53 +324,19 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             return b.iface_ref(iface_scope_of(sym.as<InstanceSymbol>()), l);
         }
         case ExpressionKind::Conversion: {
-            const ConversionExpression& cv       = expr.as<ConversionExpression>();
-            const bool                  to_str   = is_string_expr(expr);
-            const bool                  from_str = is_string_expr(cv.operand());
+            const ConversionExpression& cv = expr.as<ConversionExpression>();
             // Tested first: slang wraps a streaming concatenation in a
             // Conversion to the assignment target, and a Streaming operand has
             // void type, so the string tests below would see "not integral" and
             // reject `s = {>>{...}}` before ever reaching the stream path.
             if (cv.conversionKind == ConversionKind::StreamingConcat) {
                 const auto& sc = cv.operand().as<StreamingConcatenationExpression>();
-                if (to_str) {
+                if (is_string_expr(expr)) {
                     std::vector<StreamChunk> chunks;
                     collect_stream_chunks(sc, chunks, b, l);
                     return stream_to_string(chunks, b, l);
                 }
                 return lower_streaming_concat(sc, lower_type(*expr.type), b, l);
-            }
-            if (to_str && from_str) {
-                return lower_expr(cv.operand(), b); // identity
-            }
-            if (to_str) {
-                // A literal folds at compile time (its \0 bytes dropped);
-                // anything else is the runtime integral -> string cast
-                // (bytes MSB-first, zero bytes removed, LRM 6.16).
-                if (cv.operand().kind == ExpressionKind::StringLiteral) {
-                    return b.constant(string_value_ref(cv.operand().as<StringLiteral>().getValue()), l);
-                }
-                if (!cv.operand().type->isIntegral()) {
-                    unsupported("unsupported conversion to string");
-                }
-                return b.unary(hir::Inst::Tag::StrFromPacked, lower_expr(cv.operand(), b), l);
-            }
-            if (from_str) {
-                // string -> packed integral: characters pack MSB-first,
-                // right-justified to the target width (LRM 6.16).
-                if (!expr.type->isIntegral()) {
-                    unsupported("unsupported conversion from string");
-                }
-                return b.str_to_packed(lower_expr(cv.operand(), b), lower_type(*expr.type), l);
-            }
-            if (is_handle_expr(cv.operand()) && !expr.type->getCanonicalType().isUnpackedArray()) {
-                // TODO: bit-stream cast from a dynamic array / queue to a
-                // packed type (LRM 6.24.2) -- needs an element-wise pack of
-                // the runtime handle's heap contents, not a plain integer
-                // coerce/resize (which silently produced the wrong value
-                // for a variable operand, and crashed for a call operand's
-                // temporary return handle).
-                unsupported("bit-stream cast from a dynamic array or queue to a packed type is not supported");
             }
             // A Propagated conversion is slang's record of LRM 11.8.2 step 3
             // pushing an operator's result type down onto a context-determined
@@ -334,12 +344,8 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // kind (Implicit assignment, Explicit cast, BitstreamCast) is
             // assignment-shaped and extends under the operand's own sign.
             const bool propagated = cv.conversionKind == ConversionKind::Propagated;
-            return coerce(lower_expr(cv.operand(), b),
-                          *cv.operand().type,
-                          lower_type(*expr.type),
-                          b,
-                          l,
-                          propagated ? expr.type->isSigned() : cv.operand().type->isSigned());
+            return lower_converted(
+              cv.operand(), *expr.type, propagated ? expr.type->isSigned() : cv.operand().type->isSigned(), b, l);
         }
         case ExpressionKind::Call:
             return ir::place_as_value(lower_call_result(expr.as<CallExpression>(), b));
@@ -883,7 +889,7 @@ ir::Index Lowerer::inside_fixed_array_pred(ir::Place               base,
     ir::Index               acc{};
     for (uint32_t k = 0; k < n; ++k) {
         // Element k in DECLARED index coordinates, as every other fixed-array
-        // element walk builds them (store_pattern).
+        // element walk builds them (write_pattern_from).
         const int32_t coord =
           at.left <= at.right ? static_cast<int32_t>(at.left + k) : static_cast<int32_t>(at.left - k);
         const ir::Index idx =

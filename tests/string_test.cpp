@@ -1,7 +1,9 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <format>
 #include <string>
 #include <string_view>
 
@@ -2529,9 +2531,10 @@ module t;
     {s[0], v} = "XY";      $display("%s %s", s, v);
     {v, {s[1], s[2]}} = "123"; $display("%s %s", s, v);
     {s[0], v} += 16'h0101; $display("%s %s", s, v);
+    {>>{s[2], v}} = "QR"; $display("%s %s", s, v);
   end
 endmodule
-)") == "Xbc Y\nX23 1\nY23 2\n");
+)") == "Xbc Y\nX23 1\nY23 2\nY2Q R\n");
     const LowerResult r = lower_text("module t; string s; logic [7:0] v; initial {s[0], v} <= 16'h4142; endmodule\n");
     CHECK_FALSE(r.ok);
     CHECK(r.diagnostic_text().find("nonblocking assignment to a string is not supported") != std::string::npos);
@@ -2559,6 +2562,19 @@ module t;
 endmodule
 )") == "'{0, 120, 121, 0}\n'{0, 97, 0, 0}\n'{0, 97, 0, 109}\n'{0, 120, 121, 0, 0}\n'{0, 120, 121, 97, 98}\n"
        "'{112, 113, 0}\n");
+}
+
+TEST_CASE("system task output arguments: an assignment pattern of an array of byte") {
+    CHECK(run_capture(R"(
+module t;
+  typedef byte U[3];
+  byte a, b, c;
+  initial begin
+    $sformat(U'{a, b, c}, "xy"); $display("%0d %0d %0d", a, b, c);
+    $swrite(U'{c, b, a}, "xyz"); $display("%0d %0d %0d", a, b, c);
+  end
+endmodule
+)") == "120 121 0\n122 121 120\n");
 }
 
 TEST_CASE("system task output arguments: a queue or dynamic array of byte is rejected") {
@@ -2683,4 +2699,58 @@ a558
 1 1010000100000101
 )");
     std::remove(path.c_str());
+}
+
+// Only string literals, and concatenations, replications and `?:` of nothing else, convert to a
+// string without a cast (6.16, Table 6-9). An operator treats a literal as a number (11.10).
+TEST_CASE("a number does not convert to a string without a cast") {
+    struct Row {
+        std::string_view stmt;
+        std::string_view needle;
+    };
+    constexpr std::string_view assign = "no implicit conversion";
+    constexpr std::string_view binary = "invalid operands to binary expression";
+    constexpr std::string_view common = "is not comparable to common type";
+    for (const Row row : { Row{ R"(s = "a" ^ "b";)", assign },
+                           Row{ R"(s = -"a";)", assign },
+                           Row{ R"(s = c ? ("a" ^ "b") : "c";)", assign },
+                           Row{ R"(s = c ? "a" : 8'h41;)", assign },
+                           Row{ R"(s = {8'h41, "c"};)", assign },
+                           Row{ R"(s = {"a" ^ "b", "c"};)", assign },
+                           Row{ R"(if (s == ("a" ^ "b")) ;)", binary },
+                           Row{ R"(if (s == ~"a") ;)", binary },
+                           Row{ R"(if (s == ("a" == "a")) ;)", binary },
+                           Row{ R"(if (s == (c ? ("a" == "b") : "c")) ;)", binary },
+                           Row{ R"(if (s == (c ? "ab" : 16'd5)) ;)", binary },
+                           Row{ R"(case (s) "a" | "b": ; default: ; endcase)", common },
+                           Row{ R"(if (s inside {["a" : !"b"]}) ;)", common },
+                           Row{ R"(if (s inside {["a" : 8'h7a]}) ;)", common },
+                           Row{ R"(if (s inside {["a" +/- "c"]}) ;)", common },
+                           Row{ R"(case (s) inside ["a" +%- "b"]: ; default: ; endcase)", common },
+                           Row{ R"(if (s inside {[s +/- "c"]}) ;)", "invalid bounds in value range" },
+                           Row{ R"($display({s, "0" + n});)", "cannot mix strings and integers" } }) {
+        const LowerResult r =
+          lower_text(std::format("module m; string s; bit c; int n; initial begin {} end endmodule", row.stmt));
+        INFO(row.stmt);
+        clotho::test::check_error(r, ErrorReason::Illegal, row.needle);
+    }
+}
+
+TEST_CASE("string literals stay strings through replication, ?: and a cast") {
+    constexpr std::string_view src = R"(
+        module m;
+            string s = "aa";
+            byte b = "b";
+            bit c = 1;
+            initial begin
+                $display(s == {2{"a"}});
+                s = "ab";
+                $display(s == (c ? "ab" : "cd"));
+                s = "\003";
+                $display(s == string'("a" ^ "b"));
+                $display(b inside {["a" +/- "\001"]});
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1\n1\n1\n1\n");
 }

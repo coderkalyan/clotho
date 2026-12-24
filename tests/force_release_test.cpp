@@ -157,7 +157,10 @@ class C;
 endclass
 module t;
   typedef struct { int a; int b; } pair_t;
+  typedef struct packed { logic [3:0] a; logic [3:0] b; } nibbles_t;
   pair_t p = '{1, 2};
+  nibbles_t q = 8'h12;
+  logic [3:0] m, n;
   logic [15:0] w = 16'h0102;
   logic [7:0] u, v, y = 1;
   int x, z;
@@ -165,22 +168,26 @@ module t;
   assign '{x, z} = p;
   assign {>>{u, v}} = w;
   assign c.s = y;
+  assign nibbles_t'{m, n} = q;
   initial begin
     #1 force x = 9;
+    force m = 4'd9;
     force u = 8'd9;
     force C::s = 8'd9;
     p = '{3, 4};
     w = 16'h0304;
     y = 8'd2;
-    #1 $display("%0d %0d %0d %0d %0d", x, z, u, v, C::s);
+    q = 8'h34;
+    #1 $display("%0d %0d %0d %0d %0d %0d %0d", x, z, u, v, C::s, m, n);
     release x;
+    release m;
     release u;
     release C::s;
-    #1 $display("%0d %0d %0d %0d %0d", x, z, u, v, C::s);
+    #1 $display("%0d %0d %0d %0d %0d %0d %0d", x, z, u, v, C::s, m, n);
     $finish;
   end
 endmodule
-)") == "9 4 9 4 9\n3 4 3 4 2\n");
+)") == "9 4 9 4 9 9 4\n3 4 3 4 2 3 4\n");
 }
 
 // Each member of an assignment-pattern lvalue is assigned (LRM 10.9), so a forced one
