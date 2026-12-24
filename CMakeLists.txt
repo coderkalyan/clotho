@@ -420,9 +420,12 @@ FetchContent_Declare(
   # one is required, and Clotho refuses the rest (Lowerer::bits_of_expr). The data-type
   # form keeps its size. Not upstream.
   #
-  # slang-const-eval-if-violation: the two diagnostics for a `unique` or `priority` if
-  # violation in a constant function had a `{}` for the condition's value and were given
-  # none, so formatting them aborted the compiler. Not upstream.
+  # slang-const-eval-if-violation: a constant function walked on through an if-else-if
+  # series after a true condition, counted the final else as a second match, and took
+  # an `if` nested in a branch for part of the series (LRM 12.4, 12.4.2). The two
+  # diagnostics for a `unique` or `priority` if violation also had a `{}` for the
+  # condition's value and were given none, so formatting them aborted the compiler.
+  # Not upstream.
   #
   # slang-const-eval-repeat-count: a `repeat` in a constant function read its count as an
   # integer, which aborted on a real one (LRM 6.12.1 rounds it), and refused a negative
