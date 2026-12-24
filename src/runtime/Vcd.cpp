@@ -323,60 +323,43 @@ void vcd_emit(const VcdVar& v, const uint64_t* must, const uint64_t* may, const 
         vcd_puts(v.suffix);
         return;
     }
-    // One capacity check for the whole line: 'b' + up to width digits + suffix. Then
-    // write through a local pointer, no per-character bounds check.
-    const size_t need = static_cast<size_t>(v.width) + v.suffix.size() + 2;
-    if (g_vcd.out_len + need > VcdEngine::iobuf_size) {
-        vcd_flush_out();
-    }
-    char* wp = g_vcd.iobuf + g_vcd.out_len;
+    // Append the digits of bits [0, n), high first, a buffer's worth at a time: a
+    // vector may be wider than the buffer. No per-character bounds check.
+    const auto put_bits = [&](uint32_t n) {
+        while (n != 0) {
+            if (g_vcd.out_len == VcdEngine::iobuf_size) {
+                vcd_flush_out();
+            }
+            const size_t take = std::min<size_t>(n, VcdEngine::iobuf_size - g_vcd.out_len);
+            char*        wp   = g_vcd.iobuf + g_vcd.out_len;
+            for (size_t k = 0; k < take; ++k) {
+                wp[k] = bitc(--n);
+            }
+            g_vcd.out_len += take;
+        }
+    };
     if (v.width == 1) {
-        *wp++ = bitc(0);
+        vcd_put(bitc(0));
     } else {
-        *wp++          = 'b';
+        vcd_put('b');
         const char msb = bitc(v.width - 1);
-        if (msb == '0') {
-            int hi = -1;
-            for (int i = static_cast<int>(v.width) - 1; i >= 0; --i) {
-                if (bitc(static_cast<uint32_t>(i)) != '0') {
-                    hi = i;
-                    break;
-                }
-            }
-            if (hi < 0) {
-                *wp++ = '0';
-            } else {
-                if (bitc(static_cast<uint32_t>(hi)) != '1') {
-                    *wp++ = '0';
-                }
-                for (int i = hi; i >= 0; --i) {
-                    *wp++ = bitc(static_cast<uint32_t>(i));
-                }
-            }
-        } else if (msb == '1') {
-            for (int i = static_cast<int>(v.width) - 1; i >= 0; --i) {
-                *wp++ = bitc(static_cast<uint32_t>(i));
-            }
+        if (msb == '1') {
+            put_bits(v.width);
         } else {
-            // x / z MSB: one marker char forces the reader's left-extension, then the
-            // bits below the leading run (every bit above `hi` equals the marker).
-            *wp++  = msb;
-            int hi = -1;
-            for (int i = static_cast<int>(v.width) - 2; i >= 0; --i) {
-                if (bitc(static_cast<uint32_t>(i)) != msb) {
-                    hi = i;
-                    break;
-                }
+            // `n` bits lie below the leading run of `msb`. One `msb` stands for the
+            // run, except a 0 above a 1, which the reader's left-extension gives.
+            uint32_t n = v.width - 1;
+            while (n != 0 && bitc(n - 1) == msb) {
+                --n;
             }
-            for (int i = hi; i >= 0; --i) {
-                *wp++ = bitc(static_cast<uint32_t>(i));
+            if (msb != '0' || n == 0 || bitc(n - 1) != '1') {
+                vcd_put(msb);
             }
+            put_bits(n);
         }
     }
     // Precomputed suffix: scalar idcode+"\n", vector " "+idcode+"\n".
-    std::memcpy(wp, v.suffix.data(), v.suffix.size());
-    wp += v.suffix.size();
-    g_vcd.out_len = static_cast<size_t>(wp - g_vcd.iobuf);
+    vcd_puts(v.suffix);
 }
 
 // -- Producer / sink seam --
