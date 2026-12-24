@@ -57,36 +57,46 @@ index fab928305..c731c60bd 100644
      SLANG_UNREACHABLE;
  }
 diff --git a/source/parsing/Parser_expressions.cpp b/source/parsing/Parser_expressions.cpp
-index 75f447a60..9f89feb53 100644
+index 75f447a60..3cff02663 100644
 --- a/source/parsing/Parser_expressions.cpp
 +++ b/source/parsing/Parser_expressions.cpp
-@@ -113,6 +113,25 @@ ExpressionSyntax& Parser::parseBinaryExpression(ExpressionSyntax* left,
+@@ -113,7 +113,22 @@ ExpressionSyntax& Parser::parseBinaryExpression(ExpressionSyntax* left,
          current = peek();
          auto opKind = getBinaryExpression(current.kind);
          if (opKind == SyntaxKind::Unknown) {
-+            // A conditional expression (and its optional pattern matched predicate).
-+            // Only take it if we're not already within a conditional pattern context.
-+            // It is right associative, so a tie takes it too.
-+            if (!options.has(ExpressionOptions::PatternContext) &&
-+                precedence <= getPrecedence(SyntaxKind::ConditionalExpression)) {
-+                // If this is the start of a pattern predicate, check whether there's
-+                // actually a question mark coming up. Otherwise we might be a predicate
-+                // inside a statement which doesn't need the question.
-+                bool takeConditional = current.kind == TokenKind::Question;
-+                if (current.kind == TokenKind::MatchesKeyword ||
-+                    current.kind == TokenKind::TripleAnd) {
-+                    takeConditional = isConditionalExpression();
-+                }
+-            break;
++            // A conditional expression (and its optional pattern matched predicate),
++            // unless we're already within a conditional pattern context. If this is the
++            // start of a pattern predicate, check whether there's actually a question
++            // mark coming up. Otherwise we might be a predicate inside a statement which
++            // doesn't need the question.
++            if (options.has(ExpressionOptions::PatternContext))
++                break;
 +
-+                if (takeConditional) {
-+                    left = &parseConditionalExpression(*left, options);
-+                    continue;
-+                }
++            if (current.kind == TokenKind::MatchesKeyword || current.kind == TokenKind::TripleAnd) {
++                if (!isConditionalExpression())
++                    break;
 +            }
-             break;
++            else if (current.kind != TokenKind::Question) {
++                break;
++            }
++            opKind = SyntaxKind::ConditionalExpression;
          }
          else if (opKind == SyntaxKind::LogicalImplicationExpression &&
-@@ -174,35 +193,26 @@ ExpressionSyntax& Parser::parseBinaryExpression(ExpressionSyntax* left,
+                  options.has(ExpressionOptions::ConstraintContext)) {
+@@ -152,7 +167,10 @@ ExpressionSyntax& Parser::parseBinaryExpression(ExpressionSyntax* left,
+             break;
+ 
+         // take the operator
+-        if (opKind == SyntaxKind::InsideExpression) {
++        if (opKind == SyntaxKind::ConditionalExpression) {
++            left = &parseConditionalExpression(*left, options);
++        }
++        else if (opKind == SyntaxKind::InsideExpression) {
+             left = &parseInsideExpression(*left);
+         }
+         else if (opKind == SyntaxKind::ExpressionOrDist) {
+@@ -174,35 +192,28 @@ ExpressionSyntax& Parser::parseBinaryExpression(ExpressionSyntax* left,
          }
      }
  
@@ -127,8 +137,10 @@ index 75f447a60..9f89feb53 100644
 +    if (options.has(ExpressionOptions::DisallowAttrs))
 +        errorIfAttributes(attributes);
 +
-+    // The second operand is delimited by `?` and `:`, so it takes `->`. The third ends
-+    // where an operator binds more loosely than `?:` (IEEE 1800-2023 Table 11-2).
++    // The second operand is delimited by `?` and `:`, so it takes any operator down to
++    // `->` (except in a constraint, where `->` is left to the constraint parser). The
++    // third ends where an operator binds more loosely than `?:` (IEEE 1800-2023
++    // Table 11-2).
 +    auto& lhs = parseSubExpression(options,
 +                                   getPrecedence(SyntaxKind::LogicalImplicationExpression));
 +    auto colon = expect(TokenKind::Colon);
@@ -140,7 +152,7 @@ index 75f447a60..9f89feb53 100644
      TokenKind kind = peek().kind;
      switch (kind) {
 diff --git a/source/syntax/SyntaxFacts.cpp b/source/syntax/SyntaxFacts.cpp
-index db0ac9770..ceff4f065 100644
+index db0ac9770..b30bd6c53 100644
 --- a/source/syntax/SyntaxFacts.cpp
 +++ b/source/syntax/SyntaxFacts.cpp
 @@ -197,24 +197,26 @@ int SyntaxFacts::getPrecedence(SyntaxKind kind) {
@@ -219,6 +231,14 @@ index db0ac9770..ceff4f065 100644
          default:
              return 0;
      }
+@@ -264,6 +266,7 @@ int SyntaxFacts::getPrecedence(SyntaxKind kind) {
+ 
+ bool SyntaxFacts::isRightAssociative(SyntaxKind kind) {
+     switch (kind) {
++        case SyntaxKind::ConditionalExpression:
+         case SyntaxKind::LogicalImplicationExpression:
+         case SyntaxKind::LogicalEquivalenceExpression:
+         case SyntaxKind::ThroughoutSequenceExpr:
 diff --git a/include/slang/parsing/Parser.h b/include/slang/parsing/Parser.h
 index e2f1ed2c4..683e8e76d 100644
 --- a/include/slang/parsing/Parser.h

@@ -1,8 +1,33 @@
 diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs.cpp
-index f53935ffc..8a822827d 100644
+index f53935ffc..81a5419f5 100644
 --- a/source/ast/builtins/QueryFuncs.cpp
 +++ b/source/ast/builtins/QueryFuncs.cpp
-@@ -211,10 +211,19 @@ public:
+@@ -191,6 +191,24 @@ public:
+     }
+ };
+ 
++// The type that supplies dimension n, counted from 1, of an argument of type argType
++// (IEEE 1800-2023 20.7), or null if it has no such dimension. A scalar argument is
++// [0:0]; the scalar element of an array is no dimension of its own.
++static const Type* dimension(const Type& argType, int32_t n) {
++    const Type* type = &argType;
++    for (int32_t i = 1; i < n; i++) {
++        if (!type->isArray())
++            return nullptr;
++        type = type->getArrayElementType();
++    }
++
++    if (type->isArray() || type->isString() ||
++        (type->isIntegral() && (!type->isScalar() || type == &argType))) {
++        return type;
++    }
++    return nullptr;
++}
++
+ class ArrayQueryFunction : public SystemSubroutine {
+ public:
+     using SystemSubroutine::SystemSubroutine;
+@@ -211,10 +229,19 @@ public:
          if (!checkArgCount(context, false, args, range, 1, 2))
              return comp.getErrorType();
  
@@ -14,7 +39,7 @@ index f53935ffc..8a822827d 100644
 +        if (type.isVoid())
              return badArg(context, *args[0]);
  
-+        if (!hasDimensions(type)) {
++        if (!dimension(type, 1)) {
 +            if (args.size() > 1 && !args[1]->type->isIntegral())
 +                return badArg(context, *args[1]);
 +            return comp.getIntegerType();
@@ -23,48 +48,74 @@ index f53935ffc..8a822827d 100644
          // Spec says we have to disallow this case.
          if (!type.hasFixedRange() && args[0]->kind == ExpressionKind::DataType) {
              context.addDiag(diag::QueryOnDynamicType, args[0]->sourceRange) << name;
-@@ -259,6 +268,11 @@ public:
-     }
- 
- protected:
-+    // A scalar is a simple bit vector [0:0] (20.7), so every integral type has one.
-+    static bool hasDimensions(const Type& type) {
-+        return type.isIntegral() || type.isUnpackedArray() || type.isString();
-+    }
-+
-     struct DimResult {
-         AssociativeArray map;
-         const Type* indexType = nullptr;
-@@ -285,6 +299,10 @@ protected:
+@@ -285,6 +312,10 @@ protected:
          if (!noHierarchical(context, *args[0]))
              return {};
  
 +        // With no dimension at all the result is 'x, whatever the index.
-+        if (!hasDimensions(*args[0]->type))
++        if (!dimension(*args[0]->type, 1))
 +            return DimResult::OutOfRange();
 +
          // If an index expression is provided, evaluate it. Otherwise default to 1.
          ConstantValue iv;
          int32_t index = 1;
-@@ -313,7 +331,7 @@ protected:
- 
-         // We're pointing at the right dimension, so figure out its range.
-         // If fixed size, just return that range.
--        if (type->hasFixedRange() && !type->isScalar())
-+        if (type->hasFixedRange() && (!type->isScalar() || type == args[0]->type))
-             return type->getFixedRange();
- 
-         // Otherwise, this had better be a dynamic array or string.
-@@ -379,7 +397,7 @@ protected:
-             type = type->getArrayElementType();
+@@ -300,26 +331,14 @@ protected:
+             index = *oi;
          }
  
+-        // Unwrap each dimension until we reach the right index.
+-        const Type* type = args[0]->type;
+-        for (int32_t i = 0; i < index - 1; i++) {
+-            // If this is not an array, we have nothing to index into
+-            // and the index we were provided is invalid.
+-            if (!type->isArray())
+-                return DimResult::OutOfRange();
+-
+-            type = type->getArrayElementType();
+-        }
++        const Type* type = dimension(*args[0]->type, index);
++        if (!type)
++            return DimResult::OutOfRange();
+ 
+-        // We're pointing at the right dimension, so figure out its range.
+-        // If fixed size, just return that range.
 -        if (type->hasFixedRange() && !type->isScalar())
-+        if (type->hasFixedRange() && (!type->isScalar() || type == args[0]->type))
++        // If the dimension is fixed size, just return its range.
++        if (type->hasFixedRange())
+             return type->getFixedRange();
+ 
+-        // Otherwise, this had better be a dynamic array or string.
+-        if (!type->isString() && !type->isUnpackedArray())
+-            return DimResult::OutOfRange();
+-
+         // This is a dynamically sized thing, so we need to evaluate the expression
+         // in order to know its current size. We can only do that if the index is 1
+         // because otherwise we won't know which subelement this refers to.
+@@ -372,19 +391,13 @@ protected:
+             return error();
+ 
+         resultIndex = *index;
+-        const Type* type = args[0]->type;
+-        for (int32_t i = 0; i < *index - 1; i++) {
+-            if (!type->isArray())
+-                return error();
+-            type = type->getArrayElementType();
+-        }
++        const Type* type = dimension(*args[0]->type, *index);
++        if (!type)
++            return error();
+ 
+-        if (type->hasFixedRange() && !type->isScalar())
++        if (type->hasFixedRange())
              return true;
  
-         if (!type->isString() && !type->isUnpackedArray())
-@@ -541,12 +559,15 @@ public:
+-        if (!type->isString() && !type->isUnpackedArray())
+-            return error();
+-
+         if (*index != 1) {
+             context.addDiag(diag::DynamicDimensionIndex, args[0]->sourceRange)
+                 << iv << args[1]->sourceRange;
+@@ -541,12 +554,15 @@ public:
          if (!checkArgCount(context, false, args, range, 1, 1))
              return comp.getErrorType();
  
@@ -77,21 +128,35 @@ index f53935ffc..8a822827d 100644
  
          // Spec says we have to disallow this case.
 -        if (!type.hasFixedRange() && args[0]->kind == ExpressionKind::DataType) {
-+        if ((type.isUnpackedArray() || type.isString()) && !type.hasFixedRange() &&
++        if (dimension(type, 1) && !type.hasFixedRange() &&
 +            args[0]->kind == ExpressionKind::DataType) {
              context.addDiag(diag::QueryOnDynamicType, args[0]->sourceRange) << name;
              return comp.getErrorType();
          }
-@@ -570,8 +591,10 @@ public:
-             type = type->getArrayElementType();
-         }
+@@ -559,23 +575,14 @@ public:
+         if (!noHierarchical(context, *args[0]))
+             return nullptr;
  
+-        // Count the number of dimensions by unwrapping arrays.
+-        uint64_t count = 0;
+-        const Type* type = args[0]->type;
+-        while (type->isArray()) {
++        int32_t count = 0;
++        while (auto type = dimension(*args[0]->type, count + 1)) {
+             if (unpackedOnly && !type->isUnpackedArray())
+                 break;
+-
+-            count++;
+-            type = type->getArrayElementType();
+-        }
+-
 -        // Strings and simple bit vectors count as a (packed) dimension.
 -        if (!unpackedOnly && (type->isString() || (type->isIntegral() && !type->isScalar()))) {
-+        // Strings and simple bit vectors, a scalar included, count as a (packed)
-+        // dimension. The scalar element of an array is not one more.
-+        if (!unpackedOnly && (type->isString() || (type->isIntegral() &&
-+                                                    (!type->isScalar() || type == args[0]->type)))) {
              count++;
          }
  
+-        return SVInt(32, count, true);
++        return SVInt(32, uint64_t(count), true);
+     }
+ 
+ private:
