@@ -1,0 +1,6 @@
+point weight=1
+point goal=100
+point comment=[]
+point at_least=3
+point auto_bin_max=16
+point detect_overlap=1

@@ -1,0 +1,2 @@
+default: port=8 localparam=8 range=8
+override: port=16 localparam=16 range=16

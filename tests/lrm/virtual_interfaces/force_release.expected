@@ -1,0 +1,4 @@
+variable forced 0 1
+variable released 0
+net forced 0 1
+net released 0

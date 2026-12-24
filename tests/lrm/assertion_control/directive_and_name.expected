@@ -1,0 +1,5 @@
+assert directives of c1 off
+  assert
+  cover
+cover directives of c1 off
+  assert

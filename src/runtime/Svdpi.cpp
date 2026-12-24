@@ -107,7 +107,13 @@ svScope svSetScope(const svScope scope) {
     return old;
 }
 
+// Error values of the svdpi.h of LRM Annex I: svPutUserData returns -1 for a null scope
+// or a null userKey (a null userData is stored), and svGetUserData and
+// svGetNameFromScope return null for a null scope.
 const char* svGetNameFromScope(const svScope scope) {
+    if (scope == nullptr) {
+        return nullptr;
+    }
     return static_cast<const SvScopeObj*>(scope)->name.c_str();
 }
 
@@ -120,11 +126,18 @@ svScope svGetScopeFromName(const char* scopeName) {
 }
 
 int svPutUserData(const svScope scope, void* userKey, void* userData) {
+    if (scope == nullptr || userKey == nullptr) {
+        return -1;
+    }
     static_cast<SvScopeObj*>(scope)->user_data[userKey] = userData;
     return 0;
 }
 
+// A null key is never stored, so looking one up finds nothing.
 void* svGetUserData(const svScope scope, void* userKey) {
+    if (scope == nullptr) {
+        return nullptr;
+    }
     auto&      m  = static_cast<SvScopeObj*>(scope)->user_data;
     const auto it = m.find(userKey);
     return it != m.end() ? it->second : nullptr;
@@ -214,6 +227,22 @@ uint32_t open_pos(const rt_svopen* a, int i) {
     return static_cast<uint32_t>(a->left <= a->right ? (i - a->left) : (a->left - i));
 }
 
+// The range an array query answers for dimension `d`. Dimension 0 is the packed part,
+// with the normalized range [width-1:0]; higher dimensions are the unpacked part, with
+// the actual's own range (LRM H.12.2). An open array here has one unpacked dimension.
+struct OpenRange {
+    int32_t  left;
+    int32_t  right;
+    uint32_t size;
+};
+OpenRange open_range(const svOpenArrayHandle h, int d) {
+    const auto* a = static_cast<const rt_svopen*>(h);
+    if (d == 0) {
+        return { static_cast<int32_t>(a->elem_width) - 1, 0, a->elem_width };
+    }
+    return { a->left, a->right, a->nelem };
+}
+
 } // namespace
 
 extern "C" {
@@ -221,32 +250,34 @@ extern "C" {
 int svDimensions(const svOpenArrayHandle) {
     return 1;
 }
-int svSize(const svOpenArrayHandle h, int) {
-    return static_cast<int>(static_cast<const rt_svopen*>(h)->nelem);
+int svSize(const svOpenArrayHandle h, int d) {
+    return static_cast<int>(open_range(h, d).size);
 }
-int svLeft(const svOpenArrayHandle h, int) {
-    return static_cast<const rt_svopen*>(h)->left;
+int svLeft(const svOpenArrayHandle h, int d) {
+    return open_range(h, d).left;
 }
-int svRight(const svOpenArrayHandle h, int) {
-    return static_cast<const rt_svopen*>(h)->right;
+int svRight(const svOpenArrayHandle h, int d) {
+    return open_range(h, d).right;
 }
 // An empty array (a 0-length dynamic array / queue) has right == left - 1, which the
 // min/max form would misread as a descending range and hand back an inverted
 // [high >= low] span — so a `for (i = svLow; i <= svHigh; i++)` C loop would deref a
 // null buffer. Return low > high (0 > -1) for the empty case so the loop is empty.
-int svLow(const svOpenArrayHandle h, int) {
-    const auto* a = static_cast<const rt_svopen*>(h);
-    if (a->nelem == 0) return a->left;
-    return a->left < a->right ? a->left : a->right;
+int svLow(const svOpenArrayHandle h, int d) {
+    const OpenRange r = open_range(h, d);
+    if (r.size == 0)
+        return r.left;
+    return r.left < r.right ? r.left : r.right;
 }
-int svHigh(const svOpenArrayHandle h, int) {
-    const auto* a = static_cast<const rt_svopen*>(h);
-    if (a->nelem == 0) return a->left - 1;
-    return a->left > a->right ? a->left : a->right;
+int svHigh(const svOpenArrayHandle h, int d) {
+    const OpenRange r = open_range(h, d);
+    if (r.size == 0)
+        return r.left - 1;
+    return r.left > r.right ? r.left : r.right;
 }
-int svIncrement(const svOpenArrayHandle h, int) {
-    const auto* a = static_cast<const rt_svopen*>(h);
-    return a->left >= a->right ? 1 : -1;
+int svIncrement(const svOpenArrayHandle h, int d) {
+    const OpenRange r = open_range(h, d);
+    return r.left >= r.right ? 1 : -1;
 }
 int svSizeOfArray(const svOpenArrayHandle h) {
     const auto* a = static_cast<const rt_svopen*>(h);

@@ -1,0 +1,6 @@
+0 slow 1 starts
+1 fast 2 starts
+3 fast 2 ends
+3 second call returned
+5 slow 1 ends
+5 first call returned

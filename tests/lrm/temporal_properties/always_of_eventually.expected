@@ -1,0 +1,2 @@
+in every pair of ticks: pass=1 fail=0
+not in the second pair: pass=0 fail=1

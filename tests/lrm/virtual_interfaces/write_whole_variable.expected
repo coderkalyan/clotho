@@ -1,0 +1,6 @@
+v written: struct a 0 w 0 b 1
+v written: array a 0 w 0 b 1
+a written: struct a 1 w 1 b 1
+a written: array a 1 w 1 b 1
+w written: struct a 2 w 2 b 1
+w written: array a 2 w 2 b 1

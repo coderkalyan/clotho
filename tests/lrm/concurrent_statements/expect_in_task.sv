@@ -1,0 +1,16 @@
+// 16.17: expect can appear in a task.
+module top;
+  bit clk, a;
+
+  task wait_a();
+    expect (@(posedge clk) a) $display("%0d pass", $time); else $display("%0d fail", $time);
+  endtask
+
+  initial wait_a();
+
+  initial begin
+    a = 1;
+    #5 clk = 1;
+    #5 clk = 0;
+  end
+endmodule

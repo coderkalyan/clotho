@@ -1,0 +1,2 @@
+during: ref 1 inout 0
+after: ref 1 inout 1

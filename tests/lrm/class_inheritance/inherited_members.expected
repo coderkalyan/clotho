@@ -1,0 +1,3 @@
+initial: sum 3
+after set: x 10 sum 12
+after write: sum 15
