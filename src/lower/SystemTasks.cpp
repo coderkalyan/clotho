@@ -521,9 +521,12 @@ ir::Index Lowerer::scaled_delay(const Expression& amount, hir::Builder& b) {
 // value is packed. A genuine dynamic-string value is lowered to its rt_string
 // handle — the backend (spill_ascii_arg / $readmem / $dumpfile) reads its
 // bytes in natural order via rt_string_data/len, so both forms are accepted.
+// A cast the design writes stays: its value is a string, which has no x, z or
+// NUL (LRM 6.16).
 ir::Index Lowerer::lower_string_arg(const Expression& expr, hir::Builder& b) {
     const Expression* e = &expr;
-    while (e->kind == ExpressionKind::Conversion && e->type->getCanonicalType().isString()) {
+    while (e->kind == ExpressionKind::Conversion && e->type->getCanonicalType().isString() &&
+           e->as<ConversionExpression>().isImplicit()) {
         e = &e->as<ConversionExpression>().operand();
     }
     return lower_expr(*e, b);
@@ -1242,7 +1245,7 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, hir::Builder& b, bool 
     if (call.arguments().size() != 2) {
         internal_error("internal: $cast expects exactly two arguments");
     }
-    const Expression&       dest_expr = *call.arguments()[0];
+    const Expression&       dest_expr = unwrap_lvalue_elem(*call.arguments()[0]);
     const Expression&       src_expr  = *call.arguments()[1];
     const slang::ast::Type& dt        = dest_expr.type->getCanonicalType();
     const slang::ast::Type& st        = src_expr.type->getCanonicalType();
@@ -1256,12 +1259,13 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, hir::Builder& b, bool 
     const ir::Index int1    = b.constant(svint_to_ref(slang::SVInt(32, 1, true), int_ty), l);
     const ir::Index int0    = b.constant(svint_to_ref(slang::SVInt(32, 0, true), int_ty), l);
     const ir::Ref   dest_ty = lower_type(*dest_expr.type);
-    const ir::Place dst     = lower_lvalue(dest_expr, b, Access::Write);
+    // bind_place refuses a slice, whose indices bind_target would leave to its write.
+    const AssignTarget dst = is_unpacked_array(dest_expr) ? bind_place(dest_expr, b) : bind_target(dest_expr, b);
     // An invalid cast leaves the destination unchanged (LRM 6.24.2, 8.16): it is not
     // assigned, so an absent entry of an associative array is not allocated.
     const auto store_if = [&](ir::Index valid, ir::Index value) {
         b.open_region();
-        b.store(dst, value, l);
+        write_target(dst, value, b, l);
         const ir::ExtraSlice then_r = b.close_region();
         b.open_region();
         const ir::ExtraSlice else_r = b.close_region();
@@ -1283,7 +1287,7 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, hir::Builder& b, bool 
         // answers both -- slang types the null literal as `null`, which is
         // assignment compatible with every class handle.
         if (dt.isAssignmentCompatible(st)) {
-            b.store(dst, coerce(src, st, dest_ty, b, l), l);
+            write_target(dst, coerce(src, st, dest_ty, b, l), b, l);
             return int1;
         }
         // Which run-time test applies depends on the DESTINATION: an interface
@@ -1317,7 +1321,7 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, hir::Builder& b, bool 
         }
         return b.select(valid, int1, int0, l);
     }
-    const ir::Index conv = coerce(lower_expr(src_expr, b), *src_expr.type, dest_ty, b, l);
+    const ir::Index conv = lower_converted(src_expr, *dest_expr.type, src_expr.type->isSigned(), b, l);
     const ir::Ref   bit1 = make_int_type(1, false);
     // The task form reports a failure; the function form answers 0.
     const auto assign_if_valid = [&](ir::Index valid) {
@@ -1346,7 +1350,7 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, hir::Builder& b, bool 
         return assign_if_valid(packed_tags_valid(conv, dt, b, l));
     }
     // Numeric destination: a value cast always succeeds (LRM 6.24.2).
-    b.store(dst, conv, l);
+    write_target(dst, conv, b, l);
     return int1;
 }
 
@@ -1541,16 +1545,25 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
         return unwrap_conversion(inner);
     };
 
+    // The seed is an inout of 32 bits, read before the call and assigned after it (LRM 13.5).
+    const auto seed_in = [&](const Expression& seed) -> ir::Index {
+        if (!seed.type->isIntegral()) {
+            illegal("the seed of " + std::string(name) + " is not integral: \"The seed argument shall be an integral "
+                    "variable\" (LRM 20.14.1)");
+        }
+        const ir::Index value = lower_expr(seed, b);
+        return coerce(value, *seed.type, make_int_type(32, b.type_of(value).four_state), b, l);
+    };
+
     // A $dist_* / seeded-$random result is a packed {seed:32, draw:32} i64.
-    // Store the updated seed back to the inout `seed` lvalue and yield the
-    // signed draw. Shared by $random(seed) and every $dist_* (LRM §20.15).
-    const auto seed_writeback = [&](const Expression& seed_arg, ir::Index packed) -> ir::Index {
-        const ir::Ref   i32s    = make_int_type(32, false);
-        const ir::Index sh32    = b.constant(module_.pool.put_int(make_int_type(64, false), 32u), l);
-        const ir::Place seed_lv = lower_lvalue(seed_lvalue_expr(seed_arg), b, Access::Write);
-        const ir::Index seed    = b.convert(b.binary(hir::Inst::Tag::Srl, packed, sh32, l), i32s, true, l);
-        b.store(seed_lv, in_lvalue_domain(seed_lv, seed, b, l), l);
-        return b.convert(packed, i32s, true, l);
+    // Store the updated seed back to `seed_lv` and yield the signed draw. Shared
+    // by $random(seed) and every $dist_* (LRM §20.15).
+    const auto seed_writeback = [&](const Expression& seed_lv, ir::Index packed) -> ir::Index {
+        const AssignTarget target = bind_target(seed_lv, b);
+        const ir::Index    seed   = b.binary(hir::Inst::Tag::Srl, packed, int_const(32, 32, b, l), l);
+        const ir::Index    seed32 = b.convert(seed, make_int_type(32, false), true, l);
+        write_target(target, b.convert(seed32, lower_type(*seed_lv.type), true, l), b, l);
+        return b.convert(packed, make_int_type(32, false), true, l);
     };
 
     // $random (LRM §20.15.1): a 32-bit signed PRNG draw. The plain form
@@ -1562,12 +1575,12 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
         if (call.arguments().empty()) {
             return b.random(l);
         }
-        const Expression&              seed_arg = *call.arguments()[0];
+        const Expression&              seed     = seed_lvalue_expr(*call.arguments()[0]);
         const ir::Ref                  i32s     = make_int_type(32, false);
         const ir::Index                lo       = b.constant(module_.pool.put_int(i32s, 0x80000000ull), l);
         const ir::Index                hi       = b.constant(module_.pool.put_int(i32s, 0x7fffffffull), l);
-        const std::array<ir::Index, 3> args{ lower_expr(seed_lvalue_expr(seed_arg), b), lo, hi };
-        return seed_writeback(seed_arg, b.dist_call(ir::DistOp::Uniform, args, l));
+        const std::array<ir::Index, 3> args{ seed_in(seed), lo, hi };
+        return seed_writeback(seed, b.dist_call(ir::DistOp::Uniform, args, l));
     }
 
     // $dist_* (LRM §20.15.2): the IEEE reference distributions, each with an
@@ -1598,11 +1611,12 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
         args.reserve(argv.size());
         // The seed (arg 0) is read as a bare integer lvalue; the distribution
         // parameters keep any value conversion slang inserted.
-        args.push_back(lower_expr(seed_lvalue_expr(*argv[0]), b));
+        const Expression& seed = seed_lvalue_expr(*argv[0]);
+        args.push_back(seed_in(seed));
         for (size_t k = 1; k < argv.size(); ++k) {
             args.push_back(lower_expr(*argv[k], b));
         }
-        return seed_writeback(*argv[0], b.dist_call(d.op, args, l));
+        return seed_writeback(seed, b.dist_call(d.op, args, l));
     }
 
     // $urandom / $urandom_range (LRM §18.13). The RNG is per THREAD, not per
@@ -3644,18 +3658,19 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, hir::Bu
     const ir::SourceLoc l      = loc(call);
     const Expression&   actual = unwrap_lvalue_elem(*args[0]);
     const ir::Ref       type   = text_temp_type(actual);
-    // Text for an integral target is written to a vector, other text is a string value.
+    // A string variable takes a string value, which holds no NUL (LRM 6.16). The text for
+    // an integral target or an array of byte is written to a temporary as rendered.
     const AssignTarget       target = bind_target(actual, b);
-    std::optional<ir::Place> vector;
-    if (actual.type->isIntegral()) {
-        vector = make_arg_temp(type, b, loc(actual));
+    std::optional<ir::Place> text_temp;
+    if (!actual.type->isString()) {
+        text_temp = make_arg_temp(type, b, loc(actual));
     }
     std::string             fmt;
     std::vector<ir::FmtArg> values;
     const auto              format = [&] {
-        if (vector) {
-            b.sformat(*vector, fmt, values, l);
-            write_task_result(target, b.load(*vector, l), b, l);
+        if (text_temp) {
+            b.sformat(*text_temp, fmt, values, l);
+            write_task_result(target, b.load(*text_temp, l), b, l);
         } else {
             write_task_result(target, b.sformatf(fmt, values, l), b, l);
         }
@@ -3683,9 +3698,9 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, hir::Bu
         return;
     }
     const ir::Index fv = lower_dynamic_format(*args[1], args.subspan(2), 3, values, b, "$sformat");
-    if (vector) {
-        b.sformat_dyn(*vector, fv, values, time_mul_, l);
-        write_task_result(target, b.load(*vector, l), b, l);
+    if (text_temp) {
+        b.sformat_dyn(*text_temp, fv, values, time_mul_, l);
+        write_task_result(target, b.load(*text_temp, l), b, l);
     } else {
         write_task_result(target, b.sformatf_dyn(fv, values, time_mul_, l), b, l);
     }

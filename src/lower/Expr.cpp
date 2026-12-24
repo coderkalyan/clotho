@@ -4,6 +4,50 @@
 
 namespace clotho::lower {
 
+// The value of `operand` converted to `to`, as an assignment or a cast converts it (LRM 6.16,
+// 6.24.1, 10.7). `sign_extend` tells how a narrower integral value is extended.
+ir::Index Lowerer::lower_converted(const Expression&       operand,
+                                   const slang::ast::Type& to,
+                                   bool                    sign_extend,
+                                   hir::Builder&           b,
+                                   ir::SourceLoc           l) {
+    const bool to_str   = to.isString();
+    const bool from_str = is_string_expr(operand);
+    if (to_str && from_str) {
+        return lower_expr(operand, b); // identity
+    }
+    if (to_str) {
+        // A literal folds at compile time (its \0 bytes dropped);
+        // anything else is the runtime integral -> string cast
+        // (bytes MSB-first, zero bytes removed, LRM 6.16).
+        if (operand.kind == ExpressionKind::StringLiteral) {
+            return b.constant(string_value_ref(operand.as<StringLiteral>().getValue()), l);
+        }
+        if (!operand.type->isIntegral()) {
+            unsupported("unsupported conversion to string");
+        }
+        return b.unary(hir::Inst::Tag::StrFromPacked, lower_expr(operand, b), l);
+    }
+    if (from_str) {
+        // string -> packed integral: characters pack MSB-first,
+        // right-justified to the target width (LRM 6.16).
+        if (!to.isIntegral()) {
+            unsupported("unsupported conversion from string");
+        }
+        return b.str_to_packed(lower_expr(operand, b), lower_type(to), l);
+    }
+    if (is_handle_expr(operand) && !to.getCanonicalType().isUnpackedArray()) {
+        // TODO: bit-stream cast from a dynamic array / queue to a
+        // packed type (LRM 6.24.2) -- needs an element-wise pack of
+        // the runtime handle's heap contents, not a plain integer
+        // coerce/resize (which silently produced the wrong value
+        // for a variable operand, and crashed for a call operand's
+        // temporary return handle).
+        unsupported("bit-stream cast from a dynamic array or queue to a packed type is not supported");
+    }
+    return coerce(lower_expr(operand, b), *operand.type, lower_type(to), b, l, sign_extend);
+}
+
 // Lower an expression as an rvalue, returning the SSA value index.
 ir::Index Lowerer::lower_expr(const Expression& expr, hir::Builder& b) {
     const ir::Index v = lower_expr_value(expr, b);
@@ -153,14 +197,14 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // An arm that is not safe to speculate must not run unless chosen
             // (LRM 11.4.11: a definite condition evaluates only its arm; an
             // ambiguous one evaluates both and blends). A speculation-safe arm
-            // keeps the branchless packed select — evaluating the unchosen arm
-            // is then unobservable, and bit-identical to the ambiguous blend.
+            // keeps the branchless select — evaluating the unchosen arm is then
+            // unobservable.
             if (!is_speculation_safe(c.left()) || !is_speculation_safe(c.right())) {
                 return lower_lazy_conditional(c, pred, b);
             }
             const ir::Index a  = lower_expr(c.left(), b);
             const ir::Index bb = lower_expr(c.right(), b);
-            return b.select(pred, a, bb, l);
+            return select_arms(*c.type, pred, a, bb, b, l);
         }
         case ExpressionKind::Concatenation: {
             std::vector<ir::Index> parts;
@@ -280,53 +324,19 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             return b.iface_ref(iface_scope_of(sym.as<InstanceSymbol>()), l);
         }
         case ExpressionKind::Conversion: {
-            const ConversionExpression& cv       = expr.as<ConversionExpression>();
-            const bool                  to_str   = is_string_expr(expr);
-            const bool                  from_str = is_string_expr(cv.operand());
+            const ConversionExpression& cv = expr.as<ConversionExpression>();
             // Tested first: slang wraps a streaming concatenation in a
             // Conversion to the assignment target, and a Streaming operand has
             // void type, so the string tests below would see "not integral" and
             // reject `s = {>>{...}}` before ever reaching the stream path.
             if (cv.conversionKind == ConversionKind::StreamingConcat) {
                 const auto& sc = cv.operand().as<StreamingConcatenationExpression>();
-                if (to_str) {
+                if (is_string_expr(expr)) {
                     std::vector<StreamChunk> chunks;
                     collect_stream_chunks(sc, chunks, b, l);
                     return stream_to_string(chunks, b, l);
                 }
                 return lower_streaming_concat(sc, lower_type(*expr.type), b, l);
-            }
-            if (to_str && from_str) {
-                return lower_expr(cv.operand(), b); // identity
-            }
-            if (to_str) {
-                // A literal folds at compile time (its \0 bytes dropped);
-                // anything else is the runtime integral -> string cast
-                // (bytes MSB-first, zero bytes removed, LRM 6.16).
-                if (cv.operand().kind == ExpressionKind::StringLiteral) {
-                    return b.constant(string_value_ref(cv.operand().as<StringLiteral>().getValue()), l);
-                }
-                if (!cv.operand().type->isIntegral()) {
-                    unsupported("unsupported conversion to string");
-                }
-                return b.unary(hir::Inst::Tag::StrFromPacked, lower_expr(cv.operand(), b), l);
-            }
-            if (from_str) {
-                // string -> packed integral: characters pack MSB-first,
-                // right-justified to the target width (LRM 6.16).
-                if (!expr.type->isIntegral()) {
-                    unsupported("unsupported conversion from string");
-                }
-                return b.str_to_packed(lower_expr(cv.operand(), b), lower_type(*expr.type), l);
-            }
-            if (is_handle_expr(cv.operand()) && !expr.type->getCanonicalType().isUnpackedArray()) {
-                // TODO: bit-stream cast from a dynamic array / queue to a
-                // packed type (LRM 6.24.2) -- needs an element-wise pack of
-                // the runtime handle's heap contents, not a plain integer
-                // coerce/resize (which silently produced the wrong value
-                // for a variable operand, and crashed for a call operand's
-                // temporary return handle).
-                unsupported("bit-stream cast from a dynamic array or queue to a packed type is not supported");
             }
             // A Propagated conversion is slang's record of LRM 11.8.2 step 3
             // pushing an operator's result type down onto a context-determined
@@ -334,12 +344,8 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // kind (Implicit assignment, Explicit cast, BitstreamCast) is
             // assignment-shaped and extends under the operand's own sign.
             const bool propagated = cv.conversionKind == ConversionKind::Propagated;
-            return coerce(lower_expr(cv.operand(), b),
-                          *cv.operand().type,
-                          lower_type(*expr.type),
-                          b,
-                          l,
-                          propagated ? expr.type->isSigned() : cv.operand().type->isSigned());
+            return lower_converted(
+              cv.operand(), *expr.type, propagated ? expr.type->isSigned() : cv.operand().type->isSigned(), b, l);
         }
         case ExpressionKind::Call:
             return ir::place_as_value(lower_call_result(expr.as<CallExpression>(), b));
@@ -351,13 +357,9 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             return lower_copy_class(expr.as<slang::ast::CopyClassExpression>(), b);
         case ExpressionKind::Assignment: {
             // Assignment used as an rvalue (`y = (x += 1)`, `y = (x = 5)`). Its
-            // value is the LHS after the store, truncated to the LHS type (LRM
-            // 11.3.1) — not the raw RHS. A string target yields the assigned
-            // handle unchanged.
+            // value has the type of the left-hand side (LRM 11.3.6).
             const AssignmentExpression& a = expr.as<AssignmentExpression>();
-            const ir::Index             v = ir::place_as_value(lower_assign(a, b));
-            return is_string_expr(a.left()) ? v
-                                            : b.convert(v, lower_type(*a.left().type), a.left().type->isSigned(), l);
+            return narrow_to_declared(ir::place_as_value(lower_assign(a, b)), *a.left().type, b, l);
         }
         case ExpressionKind::SimpleAssignmentPattern:
         case ExpressionKind::StructuredAssignmentPattern:
@@ -587,13 +589,37 @@ ir::Index Lowerer::lower_lazy_conditional(const ConditionalExpression& c, ir::In
     b.open_region();
     const ir::Index      xa       = lower_expr(c.left(), b);
     const ir::Index      xb       = lower_expr(c.right(), b);
-    const ir::Index      blend    = b.select(pred, xa, xb, l);
+    const ir::Index      blend    = select_arms(*c.type, pred, xa, xb, b, l);
     const ir::ExtraSlice x_region = b.close_region();
 
     const ir::Index      inner       = b.select_lazy(is_false, f_region, fv, x_region, blend, l);
     const ir::ExtraSlice else_region = b.close_region();
 
     return b.select_lazy(is_true, t_region, tv, else_region, inner, l);
+}
+
+// The backend's select merges the arms of an ambiguous condition by the value's
+// representation, and a handle looks like an integer there. A handle has no bits
+// to combine: equal arms give that handle, and others the Table 7-1 value, null
+// (LRM 11.4.11).
+ir::Index Lowerer::select_arms(const slang::ast::Type& type,
+                               ir::Index               pred,
+                               ir::Index               a,
+                               ir::Index               bb,
+                               hir::Builder&           b,
+                               ir::SourceLoc           l) {
+    using T = hir::Inst::Tag;
+    if (!type.isHandleType() || !b.type_of(pred).four_state) {
+        return b.select(pred, a, bb, l);
+    }
+    const ir::Ref   handle   = make_int_type(b.type_of(a).width, b.type_of(a).four_state);
+    const ir::Index null     = b.constant(module_.pool.put_int(handle, 0), l);
+    const ir::Index is_true  = b.binary(T::CaseEq, pred, bit_like(pred, 1, b, l), l);
+    const ir::Index is_false = b.binary(T::CaseEq, pred, bit_like(pred, 0, b, l), l);
+    // Unless the condition is true, `bb` is the answer both when it is false and
+    // when the two handles are equal.
+    const ir::Index keep = b.binary(T::Lor, is_false, b.binary(T::CaseEq, a, bb, l), l);
+    return b.select(is_true, a, b.select(keep, bb, null, l), l);
 }
 
 // A 0.0 constant of the operand's float type, for predicates.

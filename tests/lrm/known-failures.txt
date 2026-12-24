@@ -15,7 +15,6 @@ bug "loops/break_foreach_multidimensional" #409 `break` leaves only the inner lo
 bug "loops/for_type_reference_without_var" #418 illegal code accepted
 bug "loops/foreach_int_max_bound" #410 the loop never ends
 bug "loops/foreach_selected_array" #418 illegal code accepted
-bug "loops/foreach_too_many_variables" #411 internal error instead of an error in the design
 bug "loops/repeat_in_constant_functions" #446 a real count crashes the compiler, and #383 a negative one is refused
 bug "disable/concurrent_outermost" #414 a pending assertion instance is not cleared
 bug "disable/concurrent_specific" #414 a pending assertion instance is not cleared
@@ -53,12 +52,9 @@ bug "final_procedures/finish_in_final" #413 the other final procedures still run
 
 bug "arithmetic_operators/element_and_member_keep_sign" #480 treated as signed
 bug "arithmetic_operators/x_operand_makes_whole_result_x" #481 the known bits are kept
-bug "logic_operators/conditional_shortreal" #476 the operands are widened to real
-bug "logic_operators/conditional_x_class" #477 one of the two handles is returned
 bug "logic_operators/real_compared_with_x" #482 0 or 1 instead of x
 bug "logic_operators/precedence_logical" #478 wrong precedence
 bug "selects_and_concatenation/array_read_invalid" #225 member initializers ignored in array elements
-bug "selects_and_concatenation/concat_target_index" #468 an index is read after the target's other parts are written
 bug "selects_and_concatenation/illegal_concat_unsized_based" #469 illegal code accepted, with a warning
 bug "selects_and_concatenation/illegal_concat_unsized_decimal" #469 illegal code accepted, with a warning
 bug "selects_and_concatenation/illegal_concat_unsized_parenthesized" #469 illegal code accepted, with a warning
@@ -87,8 +83,6 @@ bug "assignment_operators/illegal_module_initializer" #504 illegal code accepted
 bug "assignment_operators/illegal_new_array" #486 illegal code accepted
 bug "assignment_operators/illegal_new_object" #486 illegal code accepted
 bug "assignment_operators/target_assoc" #225 member initializers ignored in array elements
-bug "assignment_operators/value_real" #479 crash on a real target
-bug "assignment_operators/value_shortreal" #479 crash on a real target
 bug "set_membership_and_streaming/inside_tolerance_real_value" #471 the type of a tolerance range is ignored
 bug "set_membership_and_streaming/inside_constant_absolute_tolerance" #470 a tolerance is rounded
 bug "always_procedures/comb_blocking_task" #383 legal code rejected

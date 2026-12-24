@@ -9,9 +9,10 @@
 #include "Element.h"
 #include "Gc.h"
 #include "RuntimeInternal.h"
+#include "Scalar.h"
 #include "Sequence.h"
+#include "Sort.h"
 
-#include <numeric>
 #include <type_traits>
 
 using namespace rt_internal;
@@ -242,23 +243,7 @@ namespace {
 
 // -- Array ordering methods (LRM 7.12.2) --
 //
-// Reverse, shuffle and a value-keyed sort over the slots of a Sequence, shared by the
-// dynamic-array and queue entry points. They move whole slots and copy no element, so any
-// element can be reversed or shuffled;
-// sort()/rsort() key on a scalar element value, restricted
-// by the frontend to a 2-state integral (width <= 64) or real element.
-
-// Sort-key kind for the ordering comparator; mirrors the backend descriptor
-// (ir/llvm/Containers.cpp dynarr_sort_desc). The 4-state kinds are separate rather than
-// a flag on the first two so that a 2-state element never tests a plane it does
-// not have: the comparator is chosen once per sort, outside the compare loop.
-enum : uint32_t {
-    sort_unsigned  = 0,
-    sort_signed    = 1,
-    sort_real      = 2,
-    sort_unsigned4 = 3,
-    sort_signed4   = 4
-};
+// They move whole slots and copy no element, so they work on an element of any type.
 
 // Swap two `stride`-byte element slots through a caller-provided scratch slot.
 void swap_slots(uint8_t* a, uint8_t* b, uint64_t stride, uint8_t* tmp) {
@@ -284,186 +269,79 @@ void shuffle_elements(Sequence s, uint64_t* rng) {
     }
 }
 
-// Put the elements in the order that `less(a, b, i, j)` gives, where `a` and `b` are the
-// elements at positions `i` and `j`. They are compared in a copy without the wrap.
-template<typename Less>
-void sort_by(Sequence s, Less less) {
-    std::vector<uint8_t> copy(static_cast<size_t>(s.len * s.stride));
-    s.copy_bytes(copy.data(), 0, s.len);
-    const uint8_t* const  elems  = copy.data();
-    const uint64_t        stride = s.stride;
-    std::vector<uint64_t> order(static_cast<size_t>(s.len));
-    std::iota(order.begin(), order.end(), uint64_t{ 0 });
-    std::sort(order.begin(), order.end(), [&](uint64_t i, uint64_t j) {
-        return less(elems + i * stride, elems + j * stride, i, j);
-    });
+// The epoch of the container in the slot `p`, or null if the slot does not hold one.
+uint64_t* epoch_in(const rt_elem_ops* o, uint8_t* p) {
+    switch (o->kind) {
+        case rt_elem_dynarr:
+            return &reinterpret_cast<rt_dynarr*>(p)->epoch;
+        case rt_elem_queue:
+            return &reinterpret_cast<rt_queue*>(p)->epoch;
+        case rt_elem_assoc:
+            return &reinterpret_cast<rt_assoc*>(p)->epoch;
+        default:
+            return nullptr;
+    }
+}
+
+// Whether an element is a container or has one as a member.
+bool holds_container(const rt_elem_ops* ops) {
+    const auto is_container = [](uint32_t kind) {
+        return kind == rt_elem_dynarr || kind == rt_elem_queue || kind == rt_elem_assoc;
+    };
+    return is_container(ops->kind) ||
+           std::any_of(ops->leaves, ops->leaves + ops->nleaves, [&](const rt_elem_leaf& leaf) {
+               return is_container(leaf.ops->kind);
+           });
+}
+
+// Call `f` for the epoch of each container that is an element of `s` or a member of one.
+template<typename F>
+void each_inner_epoch(Sequence s, const rt_elem_ops* ops, F f) {
+    const auto visit = [&](const rt_elem_ops* o, uint8_t* p) {
+        if (uint64_t* const epoch = epoch_in(o, p)) {
+            f(epoch);
+        }
+    };
     for (uint64_t i = 0; i < s.len; ++i) {
-        std::memcpy(s.at(i), elems + order[i] * stride, static_cast<size_t>(stride));
-    }
-}
-
-// The low min(stride, 8) bytes of a slot as a raw 64-bit word (little-endian).
-uint64_t slot_word(const uint8_t* p, uint64_t stride) {
-    uint64_t v = 0;
-    std::memcpy(&v, p, stride < 8 ? static_cast<size_t>(stride) : 8);
-    return v;
-}
-
-// Ascending `a < b` over one element slot for the element's compare kind.
-bool slot_less(const uint8_t* a, const uint8_t* b, uint64_t stride, uint32_t kind, uint32_t width) {
-    if (kind == sort_real) {
-        double da = 0.0;
-        double db = 0.0;
-        if (width == 32) {
-            // A shortreal slot holds a float; reading it as a double compared the
-            // element with its neighbour's bits.
-            float fa = 0.0F;
-            float fb = 0.0F;
-            std::memcpy(&fa, a, sizeof(float));
-            std::memcpy(&fb, b, sizeof(float));
-            da = fa;
-            db = fb;
-        } else {
-            std::memcpy(&da, a, sizeof(double));
-            std::memcpy(&db, b, sizeof(double));
+        uint8_t* const slot = s.at(i);
+        visit(ops, slot);
+        for (uint32_t k = 0; k < ops->nleaves; ++k) {
+            visit(ops->leaves[k].ops, slot + ops->leaves[k].offset);
         }
-        // `<` is false whenever an operand is NaN, so a NaN is equivalent to every
-        // number and the relation is not a strict weak order: std::sort over it is
-        // undefined and mis-orders the numbers around a NaN. NaN is placed after
-        // every number, all NaNs equal (docs/LRM_NOTES.md, 7.12.2); rsort reverses
-        // the ascending result, so it puts NaN first.
-        return !std::isnan(da) && (std::isnan(db) || da < db);
-    }
-    uint64_t ua = slot_word(a, stride);
-    uint64_t ub = slot_word(b, stride);
-    if (width < 64) {
-        const uint64_t mask = (uint64_t{ 1 } << width) - 1;
-        ua &= mask;
-        ub &= mask;
-    }
-    if (kind == sort_signed) {
-        // Sign-extend the width-bit value so the compare is arithmetic.
-        const uint64_t sbit = uint64_t{ 1 } << (width - 1);
-        return static_cast<int64_t>((ua ^ sbit) - sbit) < static_cast<int64_t>((ub ^ sbit) - sbit);
-    }
-    return ua < ub;
-}
-
-// Whether `kind` orders 4-state slots (must/may planes) rather than flat values.
-bool sort_kind_four(uint32_t kind) {
-    return kind == sort_unsigned4 || kind == sort_signed4;
-}
-
-// One 4-state element slot decoded: the definite value (the must plane) and the
-// mask of bits that are x or z. A 4-state slot is `{ i(2W) must|may, iW z }` with
-// must in bits [0,W) and may in [W,2W) (ir/llvm/Plane.h), so `must ^ may` is
-// the unknown mask -- the same decode the element renderers do, and a bounded
-// (2W+7)/8-byte read inside the mm field. The z plane is never read: Z is encoded
-// as X in must/may with the z bit set alongside, and the ordering does not
-// distinguish x from z.
-struct FourSlot {
-    uint64_t must;
-    uint64_t unknown;
-};
-FourSlot slot_four(const uint8_t* p, uint32_t width) {
-    const uint64_t    mask = width < 64 ? (uint64_t{ 1 } << width) - 1 : ~uint64_t{ 0 };
-    unsigned __int128 f    = 0;
-    std::memcpy(&f, p, static_cast<size_t>((2 * width + 7) / 8));
-    const uint64_t must = static_cast<uint64_t>(f) & mask;
-    return { must, must ^ (static_cast<uint64_t>(f >> width) & mask) };
-}
-
-// Ascending three-way compare of two 4-state slots under clotho's total order
-// (docs/design/containers.md): a slot carrying ANY x or z bit is unknown, all
-// unknowns are mutually equal, and an unknown precedes every defined value.
-// Defined values compare numerically at the element's signedness. Returns < 0,
-// 0 or > 0. LRM 11.4.4's own answer -- x -- is not an ordering at all, so it
-// cannot be what a comparison sort consumes.
-int slot_cmp4(const uint8_t* a, const uint8_t* b, uint32_t kind, uint32_t width) {
-    const FourSlot fa = slot_four(a, width);
-    const FourSlot fb = slot_four(b, width);
-    const bool     ua = fa.unknown != 0;
-    const bool     ub = fb.unknown != 0;
-    if (ua || ub) {
-        return ua == ub ? 0 : (ua ? -1 : 1);
-    }
-    if (kind == sort_signed4) {
-        // Sign-extend the width-bit value so the compare is arithmetic.
-        const uint64_t sbit = uint64_t{ 1 } << (width - 1);
-        const int64_t  va   = static_cast<int64_t>((fa.must ^ sbit) - sbit);
-        const int64_t  vb   = static_cast<int64_t>((fb.must ^ sbit) - sbit);
-        return va < vb ? -1 : (vb < va ? 1 : 0);
-    }
-    return fa.must < fb.must ? -1 : (fb.must < fa.must ? 1 : 0);
-}
-
-// Sort the elements ascending; `rev` then flips to descending (rsort).
-//
-// This is the flat-value path only: the caller reached it because the element IS
-// the sort key (no `with` clause, and a 2-state integral of width <= 64 or a
-// real). Two invariants follow from that and hold ONLY here:
-//
-//   * Ties are unobservable -- equal keys mean byte-equal elements -- so an
-//     unstable std::sort suffices (LRM 7.12.2 does not require stability).
-//   * Ascending-then-reverse IS a descending sort, because reversing a tie group
-//     of indistinguishable elements changes nothing.
-//
-// A `with` clause breaks both: two DIFFERENT elements can share a key, so tie
-// order becomes observable and reversing an ascending sort would reverse each tie
-// group. That form is therefore not lowered here at all -- it is a stable merge
-// sort emitted as IR, which orders descending directly (lower_array_sort_iter,
-// src/lower/Sort.cpp). A 4-STATE element breaks both the same way and has its own
-// driver below; this function and its comparator are reached only by the two
-// kinds above, and pay nothing for the existence of the other path.
-void sort_flat(Sequence s, uint32_t kind, uint32_t width, uint32_t rev) {
-    sort_by(s, [&](const uint8_t* a, const uint8_t* b, uint64_t /*i*/, uint64_t /*j*/) {
-        return slot_less(a, b, s.stride, kind, width);
-    });
-    if (rev != 0) {
-        reverse_elements(s);
     }
 }
 
-// Sort 4-state elements under clotho's ordering for unknowns
-// (slot_cmp4): `rev` orders descending. Neither of sort_flat's two invariants
-// survives the unknowns, so this is a separate driver rather than a flag on it:
-//
-//   * Ties ARE observable -- `8'b1111_111x` and `8'b0000_000x` compare equal and
-//     are not byte-equal -- so the order must be stable. Tie-breaking on the
-//     original index is exactly that, and costs no storage: the index vector is
-//     already here.
-//   * Ascending-then-reverse is NOT a descending sort, because every unknown is
-//     one tie group and a reverse would flip it. So `rev` inverts the comparator
-//     instead, which keeps the tie-break ascending in both directions.
-void sort_flat4(Sequence s, uint32_t kind, uint32_t width, uint32_t rev) {
-    const bool desc = rev != 0;
-    sort_by(s, [&](const uint8_t* a, const uint8_t* b, uint64_t i, uint64_t j) {
-        const int c = slot_cmp4(a, b, kind, width);
-        if (c != 0) {
-            return desc ? c > 0 : c < 0;
-        }
-        return i < j;
-    });
-}
-
-void sort_elements(Sequence s, uint32_t kind, uint32_t width, uint32_t rev) {
-    if (sort_kind_four(kind)) {
-        sort_flat4(s, kind, width, rev);
-    } else {
-        sort_flat(s, kind, width, rev);
-    }
-}
-
-// Run `f` on the elements of a container it reorders. The elements get other positions, so
-// the relocation epoch advances. Fewer than two have only one order: `f` does not run and
-// the epoch stays.
+// Run `f` on the elements of a container it reorders. LRM 13.5.2 lists what makes a `ref` to an
+// element outdated, and an ordering method is not in the list, so the container's epoch stays.
+// The `ref` stays with the position, whatever element comes to it. One into a container inside
+// an element has the address of a buffer that is now at another position. Clotho cannot follow
+// it, so its next use has to stop the run: the epoch of each inner container advances past any
+// it can have had.
 template<typename Handle, typename F>
 void reorder(Handle* h, const rt_elem_ops* ops, F f) {
-    if (h->len < 2) {
+    const Sequence s = sequence_of(h, ops->stride);
+    if (s.len < 2) {
         return;
     }
-    f(sequence_of(h, ops->stride));
-    ++h->epoch;
+    f(s);
+    if (!holds_container(ops)) {
+        return;
+    }
+    uint64_t newest = 0;
+    each_inner_epoch(s, ops, [&](const uint64_t* epoch) { newest = std::max(newest, *epoch); });
+    each_inner_epoch(s, ops, [&](uint64_t* epoch) { *epoch = newest + 1; });
+}
+
+template<typename Handle>
+void sort(Handle*              h,
+          const rt_elem_ops*   ops,
+          const rt_dynarr*     keys,
+          const rt_scalar*     key,
+          uint32_t             descending,
+          const rt_alloc_site* site) {
+    reorder(h, ops, [&](Sequence s) {
+        sort_elements(s, keys != nullptr ? sequence_of(keys, key->stride) : s, *key, descending != 0, site);
+    });
 }
 
 } // namespace
@@ -472,9 +350,13 @@ extern "C" void rt_dynarr_reverse(rt_dynarr* h, const rt_elem_ops* ops) {
     reorder(h, ops, reverse_elements);
 }
 
-extern "C" void rt_dynarr_sort(rt_dynarr* h, const rt_elem_ops* ops, uint32_t kind, uint32_t width,
-                               uint32_t rev) {
-    reorder(h, ops, [&](Sequence s) { sort_elements(s, kind, width, rev); });
+extern "C" void rt_dynarr_sort(rt_dynarr*           h,
+                               const rt_elem_ops*   ops,
+                               const rt_dynarr*     keys,
+                               const rt_scalar*     key,
+                               uint32_t             descending,
+                               const rt_alloc_site* site) {
+    sort(h, ops, keys, key, descending, site);
 }
 
 extern "C" void rt_dynarr_shuffle(rt_dynarr* h, const rt_elem_ops* ops, uint64_t* rng) {
@@ -511,28 +393,28 @@ extern "C" void rt_queue_reverse(rt_queue* h, const rt_elem_ops* ops) {
     reorder(h, ops, reverse_elements);
 }
 
-extern "C" void rt_queue_sort(rt_queue* h, const rt_elem_ops* ops, uint32_t kind, uint32_t width, uint32_t rev) {
-    reorder(h, ops, [&](Sequence s) { sort_elements(s, kind, width, rev); });
+extern "C" void rt_queue_sort(rt_queue*            h,
+                              const rt_elem_ops*   ops,
+                              const rt_dynarr*     keys,
+                              const rt_scalar*     key,
+                              uint32_t             descending,
+                              const rt_alloc_site* site) {
+    sort(h, ops, keys, key, descending, site);
 }
 
 extern "C" void rt_queue_shuffle(rt_queue* h, const rt_elem_ops* ops, uint64_t* rng) {
     reorder(h, ops, [&](Sequence s) { shuffle_elements(s, rng); });
 }
 
-// Render a queue / dynamic array as `%p` assignment-pattern text `'{e0, ...}`
-// (LRM 21.2.1.6) into `out`. `kind`: 0 integral, 1 real, 2 string element. An
-// integral element slot is `must | (may << width)` (an i(2*width) word) plus an
-// optional z plane at `z_off`; a 2-state slot is the bare value word. Element
-// width is <= 64 (the frontend guards wider). Integral leaves reuse render_arg
-// under `%0d` (minimal decimal, the element's signedness honoured) so the leaf
-// format matches a fixed-array `%p`: LRM 21.2.1.6 prints a singular element "as
-// [it] would unformatted", and 21.2.1.1 makes the unformatted default decimal.
-extern "C" void rt_container_format_p(rt_string* out, const void* handle, int32_t is_queue,
-                                      int32_t kind, uint32_t width, uint32_t is_signed,
-                                      uint32_t four_state, uint32_t has_z, uint32_t z_off,
-                                      uint64_t stride, const rt_alloc_site* site) {
-    const Sequence elements = is_queue != 0 ? sequence_of(static_cast<const rt_queue*>(handle), stride)
-                                            : sequence_of(static_cast<const rt_dynarr*>(handle), stride);
+// LRM 21.2.1.6 prints a singular element "as [it] would unformatted", which LRM 21.2.1.1 makes
+// decimal, in the fewest digits.
+extern "C" void rt_container_format_p(rt_string*           out,
+                                      const void*          handle,
+                                      int32_t              is_queue,
+                                      const rt_scalar*     elem,
+                                      const rt_alloc_site* site) {
+    const Sequence elements = is_queue != 0 ? sequence_of(static_cast<const rt_queue*>(handle), elem->stride)
+                                            : sequence_of(static_cast<const rt_dynarr*>(handle), elem->stride);
 
     clotho::FormatSpec spec{};
     spec.ok        = true;
@@ -545,39 +427,23 @@ extern "C" void rt_container_format_p(rt_string* out, const void* handle, int32_
             s += ", ";
         }
         const uint8_t* slot = elements.at(i);
-        if (kind == 2) {
+        if (elem->kind == rt_scalar_string) {
             const auto* es = reinterpret_cast<const rt_string*>(slot);
             s += '"';
             s.append(rt_string_data(es), static_cast<size_t>(rt_string_len(es)));
             s += '"';
             continue;
         }
-        if (kind == 1) {
-            double dv = 0;
-            std::memcpy(&dv, slot, sizeof(double));
+        if (elem->kind == rt_scalar_real) {
             char buf[32];
-            std::snprintf(buf, sizeof(buf), "%g", dv);
+            std::snprintf(buf, sizeof(buf), "%g", scalar_real(slot, *elem));
             s += buf;
             continue;
         }
-        // Integral: extract the must / xz / z planes for render_arg.
-        const uint64_t maskW = width >= 64 ? ~uint64_t{ 0 } : ((uint64_t{ 1 } << width) - 1);
-        uint64_t       must = 0, xz = 0, z = 0;
-        if (four_state != 0) {
-            unsigned __int128 f0 = 0;
-            std::memcpy(&f0, slot, static_cast<size_t>((2 * width + 7) / 8));
-            must = static_cast<uint64_t>(f0) & maskW;
-            const uint64_t may = static_cast<uint64_t>(f0 >> width) & maskW;
-            xz                 = must ^ may;
-            if (has_z != 0) {
-                std::memcpy(&z, slot + z_off, static_cast<size_t>((width + 7) / 8));
-                z &= maskW;
-            }
-        } else {
-            std::memcpy(&must, slot, static_cast<size_t>((width + 7) / 8));
-            must &= maskW;
-        }
-        const rt_arg a{ width, is_signed != 0 ? 1u : 0u, &must, &xz, &z };
+        assert(elem->width <= 64 && "the frontend prints a wider element itself");
+        const ScalarWord word = scalar_word(slot, *elem, 0);
+        const uint64_t   z    = elem->z_off != 0 ? load_slot_bits(slot + elem->z_off, elem->width, 0, elem->width) : 0;
+        const rt_arg     a{ elem->width, elem->is_signed, &word.value, &word.unknown, &z };
         render_arg(s, a, spec);
     }
     s += '}';
