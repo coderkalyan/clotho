@@ -22,6 +22,7 @@
 // libc++ runtime.
 
 #include "Runtime.h"
+#include "Sequence.h"
 
 #include <cassert>
 #include <cstdint>
@@ -34,22 +35,10 @@
 #include "GcBuffers.h"
 #endif
 
+using rt_internal::Sequence;
+using rt_internal::sequence_of;
+
 namespace {
-
-// Address of logical element `i` (0-based) in the ring. Requires cap > 0 and
-// i < cap.
-uint8_t* q_elem(const rt_queue* h, uint64_t stride, uint64_t i) {
-    return static_cast<uint8_t*>(h->base) + rt_queue_slot(h, i) * stride;
-}
-
-// Physical ring slot of logical position `i` from fields the caller has already read:
-// rt_queue_slot without reading them again. The shift loops below store element
-// bytes, which as far as the optimizer can tell may be the handle itself, so it would
-// read head and cap again for every element; reading them once is the loop's to do.
-uint64_t q_slot(uint64_t head, uint64_t cap, uint64_t i) {
-    const uint64_t s = head + i;
-    return s >= cap ? s - cap : s;
-}
 
 // Copy-construct the element at `src` into the uninitialized slot `dst`.
 void q_copy_elem(const rt_elem_ops* ops, void* dst, const void* src, const rt_alloc_site* site) {
@@ -75,19 +64,16 @@ void q_destroy_elem(const rt_elem_ops* ops, void* slot) {
 // bounded size, because an element is as large as its type. The size keeps the stack
 // frame under a page: Windows would make a larger one call a function of its C runtime,
 // which the bitcode image cannot refer to.
-void q_rotate_tail_to(rt_queue* h, uint64_t stride, uint64_t i, uint64_t tail) {
-    uint8_t* const base = static_cast<uint8_t*>(h->base);
-    const uint64_t head = h->head;
-    const uint64_t cap  = h->cap;
-    uint8_t        piece[2048];
-    for (uint64_t at = 0; at < stride; at += sizeof(piece)) {
-        const uint64_t left = stride - at;
+void q_rotate_tail_to(const Sequence& s, uint64_t i, uint64_t tail) {
+    uint8_t piece[2048];
+    for (uint64_t at = 0; at < s.stride; at += sizeof(piece)) {
+        const uint64_t left = s.stride - at;
         const auto     n    = static_cast<size_t>(left < sizeof(piece) ? left : sizeof(piece));
-        std::memcpy(piece, base + q_slot(head, cap, tail) * stride + at, n);
+        std::memcpy(piece, s.at(tail) + at, n);
         for (uint64_t j = tail; j > i; --j) {
-            std::memcpy(base + q_slot(head, cap, j) * stride + at, base + q_slot(head, cap, j - 1) * stride + at, n);
+            std::memcpy(s.at(j) + at, s.at(j - 1) + at, n);
         }
-        std::memcpy(base + q_slot(head, cap, i) * stride + at, piece, n);
+        std::memcpy(s.at(i) + at, piece, n);
     }
 }
 
@@ -107,7 +93,7 @@ void q_push_back_raw(rt_queue* h, const rt_elem_ops* ops, const void* elem, cons
     if (h->len == h->cap) [[unlikely]] {
         rt_queue_grow(h, ops, h->len, elem, site);
     } else {
-        q_copy_elem(ops, q_elem(h, ops->stride, h->len), elem, site);
+        q_copy_elem(ops, sequence_of(h, ops->stride).at(h->len), elem, site);
     }
     h->len += 1;
 }
@@ -135,7 +121,7 @@ extern "C" void rt_queue_push_front(rt_queue*            h,
         rt_queue_grow(h, ops, 0, elem, site);
     } else {
         h->head = h->head == 0 ? h->cap - 1 : h->head - 1;
-        q_copy_elem(ops, q_elem(h, ops->stride, 0), elem, site);
+        q_copy_elem(ops, sequence_of(h, ops->stride).at(0), elem, site);
     }
     h->len += 1;
     q_apply_bound_ops(h, ops, bound, site);
@@ -151,7 +137,7 @@ extern "C" void rt_queue_pop_back(rt_queue* h, const rt_elem_ops* ops, void* out
     // Relocation: the element's bytes (and heap ownership) move to `out`; the
     // vacated slot is not destroyed.
     h->len -= 1;
-    std::memcpy(out, q_elem(h, ops->stride, h->len), static_cast<size_t>(ops->stride));
+    std::memcpy(out, sequence_of(h, ops->stride).at(h->len), static_cast<size_t>(ops->stride));
     ++h->epoch;
 }
 
@@ -159,7 +145,7 @@ extern "C" void rt_queue_pop_front(rt_queue* h, const rt_elem_ops* ops, void* ou
     if (h->len == 0) {
         return;
     }
-    std::memcpy(out, q_elem(h, ops->stride, 0), static_cast<size_t>(ops->stride));
+    std::memcpy(out, sequence_of(h, ops->stride).at(0), static_cast<size_t>(ops->stride));
     h->head = h->head + 1 == h->cap ? 0 : h->head + 1;
     h->len -= 1;
     ++h->epoch;
@@ -178,9 +164,9 @@ extern "C" void rt_queue_insert(rt_queue*            h,
         rt_queue_grow(h, ops, i, elem, site);
     } else {
         // Into the free slot past the tail first: `elem` may be one of those that move.
-        const uint64_t stride = ops->stride;
-        q_copy_elem(ops, q_elem(h, stride, h->len), elem, site);
-        q_rotate_tail_to(h, stride, i, h->len);
+        const Sequence s = sequence_of(h, ops->stride);
+        q_copy_elem(ops, s.at(s.len), elem, site);
+        q_rotate_tail_to(s, i, s.len);
     }
     h->len += 1;
     q_apply_bound_ops(h, ops, bound, site);
@@ -191,16 +177,11 @@ extern "C" void rt_queue_delete_idx(rt_queue* h, const rt_elem_ops* ops, uint64_
     if (i >= h->len) {
         return;
     }
-    const uint64_t stride = ops->stride;
-    q_destroy_elem(ops, q_elem(h, stride, i));
+    const Sequence s = sequence_of(h, ops->stride);
+    q_destroy_elem(ops, s.at(i));
     // Shift (i, len) down by one over the removed slot (relocation).
-    uint8_t* const base = static_cast<uint8_t*>(h->base);
-    const uint64_t head = h->head;
-    const uint64_t cap  = h->cap;
-    const uint64_t len  = h->len;
-    for (uint64_t j = i; j + 1 < len; ++j) {
-        std::memcpy(
-          base + q_slot(head, cap, j) * stride, base + q_slot(head, cap, j + 1) * stride, static_cast<size_t>(stride));
+    for (uint64_t j = i; j + 1 < s.len; ++j) {
+        std::memcpy(s.at(j), s.at(j + 1), static_cast<size_t>(s.stride));
     }
     h->len -= 1;
     ++h->epoch;
@@ -228,7 +209,7 @@ extern "C" void rt_queue_append_range(rt_queue*            dst,
     // cannot relocate src's buffer mid-loop. The raw form is used so the whole
     // append advances the epoch once rather than once per element.
     for (int64_t i = lo; i <= hi; ++i) {
-        q_push_back_raw(dst, ops, q_elem(src, ops->stride, static_cast<uint64_t>(i)), site);
+        q_push_back_raw(dst, ops, sequence_of(src, ops->stride).at(static_cast<uint64_t>(i)), site);
     }
     q_apply_bound_ops(dst, ops, bound, site);
     if (lo <= hi) {
@@ -237,19 +218,6 @@ extern "C" void rt_queue_append_range(rt_queue*            dst,
 }
 
 #if !defined(CLOTHO_BITCODE_IMAGE)
-// Move the elements at positions [lo, hi) to `out`, a run of slots at a time: the ring
-// wraps at most once.
-static void q_relocate(const rt_queue* h, uint64_t stride, uint64_t lo, uint64_t hi, uint8_t* out) {
-    while (lo < hi) {
-        const uint64_t slot      = rt_queue_slot(h, lo);
-        const uint64_t until_end = h->cap - slot;
-        const uint64_t n         = hi - lo < until_end ? hi - lo : until_end;
-        std::memcpy(out, static_cast<const uint8_t*>(h->base) + slot * stride, static_cast<size_t>(n * stride));
-        out += n * stride;
-        lo += n;
-    }
-}
-
 // Geometric growth keeps repeated push amortised O(1). The new buffer holds the
 // live elements contiguously from head == 0.
 extern "C" void rt_queue_grow(rt_queue*            h,
@@ -265,8 +233,9 @@ extern "C" void rt_queue_grow(rt_queue*            h,
     auto*          buf    = static_cast<uint8_t*>(rt_alloc_elems_checked(newcap, stride, site, rt_diag_now()));
     // `elem` may lie in the old buffer, so it is copied before anything there moves.
     q_copy_elem(ops, buf + at * stride, elem, site);
-    q_relocate(h, stride, 0, at, buf);
-    q_relocate(h, stride, at, h->len, buf + (at + 1) * stride);
+    const Sequence s   = sequence_of(h, stride);
+    uint8_t* const gap = s.copy_bytes(buf, 0, at);
+    s.copy_bytes(gap + stride, at, s.len);
     rt_internal::buffer_free(h->base, h->cap * stride);
     h->base = buf;
     h->head = 0;
@@ -286,7 +255,7 @@ extern "C" void rt_queue_drop_tail(rt_queue* h, const rt_elem_ops* ops, uint64_t
     assert(h->len > bound + 1 && "only a queue past its bound drops its tail");
     rt_queue_overflow_report(site, bound, h->len, rt_diag_now());
     for (uint64_t i = bound + 1; i < h->len; ++i) {
-        q_destroy_elem(ops, q_elem(h, ops->stride, i));
+        q_destroy_elem(ops, sequence_of(h, ops->stride).at(i));
     }
     h->len = bound + 1;
 }
