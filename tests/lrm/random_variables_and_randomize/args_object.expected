@@ -1,0 +1,8 @@
+(x) ok=1
+  parent pre=1 post=1
+  a.v=0 pre=0 post=0
+  b.v=0 pre=0 post=0
+(b) ok=1
+  parent pre=2 post=2
+  a.v=0 pre=0 post=0
+  b.v=9 pre=1 post=1

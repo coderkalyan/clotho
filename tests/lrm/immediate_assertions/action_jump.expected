@@ -1,0 +1,8 @@
+visit 0
+visit 1
+visit 2
+visit 4
+returned 5
+visit 0
+visit 1
+returned -1

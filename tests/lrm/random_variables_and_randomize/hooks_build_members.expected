@@ -1,0 +1,6 @@
+ok=1
+array: size=3
+  d[0]=1
+  d[1]=2
+  d[2]=3
+object: v=9

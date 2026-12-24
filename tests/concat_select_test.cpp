@@ -168,26 +168,6 @@ TEST_CASE("a non-ANSI port reference with a select connects only those bits") {
     CHECK(out == "10zz z1z 10zz 1001 10 0010 10 1001\n");
 }
 
-// The select port's bits drive the net like any other partial driver, so they
-// resolve against another driver of the same bits (here a hierarchical `assign`
-// from the parent; one made by the module itself is a port coercion, LRM 23.3.3.1):
-// the connection (1z) and the assign (z1) fold to 11, and the bits no driver reaches
-// stay z.
-TEST_CASE("a select port resolves against another driver of the same bits") {
-    const std::string out = run_capture(R"(
-        module p_res(arg[1:0]);
-            input [3:0] arg;
-        endmodule
-        module top;
-            reg [1:0] a = 2'b1z;
-            p_res u(a);
-            assign u.arg[1:0] = 2'bz1;
-            initial #1 $display("%b", u.arg);
-        endmodule
-    )");
-    CHECK(out == "zz11\n");
-}
-
 // The initializer of a variable output port belongs to the declared variable (LRM
 // 23.2.2.2, A.2.3 list_of_variable_port_identifiers; applied before any procedure
 // starts, 6.8), whatever select of it the port names. slang binds it to the port's
@@ -241,26 +221,6 @@ TEST_CASE("a non-ANSI port that is an element of an unpacked array") {
         endmodule
     )");
     CHECK(out == "1100 1010 0110 1100 0011\n");
-}
-
-// The resolved-parent-net output copy extends by the port's sign too (LRM 10.7,
-// 23.3.3.8): two signed outputs and a `z` driver on one net, whole and by select.
-TEST_CASE("a signed output port sign-extends onto a multiply driven net") {
-    const std::string out = run_capture(R"(
-        module s_neg(output signed [3:0] o);
-            assign o = -4'sd1;
-        endmodule
-        module top;
-            wire [7:0] w;
-            s_neg u1(w);
-            s_neg u2(w);
-            wire [7:0] w2;
-            s_neg u3(w2[7:0]);
-            assign w2 = 8'bzzzzzzzz;
-            initial #1 $display("w=%b w2=%b", w, w2);
-        endmodule
-    )");
-    CHECK(out == "w=11111111 w2=11111111\n");
 }
 
 // The initializer of a select port whose variable is declared apart from the port

@@ -1,0 +1,11 @@
+group weight=1
+group goal=100
+group comment=[]
+group strobe=0
+group merge_instances=0
+group distribute_first=0
+group real_interval=1.00
+point weight=1
+point goal=100
+point comment=[]
+point real_interval=1.00

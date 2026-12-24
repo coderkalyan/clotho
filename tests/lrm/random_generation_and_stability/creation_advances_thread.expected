@@ -1,0 +1,3 @@
+object advances the thread: 1
+derived object advances it as far: 1
+thread advances its parent: 1

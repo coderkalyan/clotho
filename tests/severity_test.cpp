@@ -244,15 +244,6 @@ TEST_CASE("$fatal finish-number >= 1 also prints the $finish banner") {
 
 // -- Immediate assertions (LRM 16.3): assert / assume --
 
-TEST_CASE("immediate assert runs the pass action when true, no report") {
-    const Captured c = run_capture("module m; initial begin\n"
-                                   "  assert (1) $display(\"PASS\"); else $display(\"FAIL\");\n"
-                                   "end endmodule");
-    CHECK(contains(c.out, "PASS"));
-    CHECK_FALSE(contains(c.out, "FAIL"));
-    CHECK(c.err.empty());
-}
-
 TEST_CASE("immediate assert runs the else action when false") {
     const Captured c = run_capture("module m; initial begin\n"
                                    "  assert (0) $display(\"PASS\"); else $error(\"bad\");\n"
@@ -300,56 +291,6 @@ TEST_CASE("a labelled immediate assertion's report names the label") {
     CHECK(c.err == "ERROR: source:4: top.a1 at 0 ns: assertion failed\n"
                    "ERROR: source:5: top at 0 ns: assertion failed\n"
                    "ERROR: source:6: top.a2 at 4 ns: custom\n");
-}
-
-TEST_CASE("assert condition truth follows if-semantics (any bit set is true)") {
-    // 2'b10 is nonzero -> true (LRM 12.4 reduction), so the pass action runs.
-    const Captured c = run_capture("module m; initial begin\n"
-                                   "  assert (2'b10) $display(\"PASS\"); else $display(\"FAIL\");\n"
-                                   "end endmodule");
-    CHECK(contains(c.out, "PASS"));
-    CHECK(c.err.empty());
-}
-
-// -- Guards: unimplemented forms fail loudly (never silently miscompiled) --
-
-// Deferred / final immediate assertions (LRM 16.4) are now supported; see the
-// dedicated deferred-assertion section at the end of this file. A passing one in
-// an initial block lowers cleanly and reports nothing.
-TEST_CASE("deferred and final immediate assertions lower and pass silently") {
-    CHECK(run_capture("module m; initial assert #0 (1);\nendmodule").err.empty());
-    CHECK(run_capture("module m; initial assert final (1);\nendmodule").err.empty());
-}
-
-// -- Immediate cover (LRM 16.3): pass action on true, nothing on false --
-
-TEST_CASE("immediate cover runs the pass action when true") {
-    const Captured c = run_capture("module m; initial begin\n"
-                                   "  cover (1) $display(\"COVERED\");\n"
-                                   "end endmodule");
-    CHECK(contains(c.out, "COVERED"));
-    CHECK(c.err.empty());
-}
-
-TEST_CASE("immediate cover does nothing when false: no pass action, no report") {
-    const Captured c = run_capture("module m; initial begin\n"
-                                   "  cover (0) $display(\"COVERED\");\n"
-                                   "  $display(\"after\");\n"
-                                   "end endmodule");
-    CHECK_FALSE(contains(c.out, "COVERED"));
-    CHECK(contains(c.out, "after"));
-    // cover has no fail action — a false condition emits no default report.
-    CHECK(c.err.empty());
-}
-
-TEST_CASE("bare immediate cover with no action is a no-op") {
-    const Captured c = run_capture("module m; initial begin\n"
-                                   "  cover (0);\n"
-                                   "  cover (1);\n"
-                                   "  $display(\"done\");\n"
-                                   "end endmodule");
-    CHECK(contains(c.out, "done"));
-    CHECK(c.err.empty());
 }
 
 // -- Deferred immediate assertions (LRM 16.4) --

@@ -1,0 +1,6 @@
+contents: ok=1 constraint holds=1
+property without rand: 5
+hooks: pre=1 post=1
+same object: 1
+constraint on a member: ok=1 x=4
+null handle: ok=1 still null=1

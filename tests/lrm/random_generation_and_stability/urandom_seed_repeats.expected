@@ -1,0 +1,4 @@
+value of the seeding call: 1
+$urandom after it: 1
+$urandom_range after it: 1
+std::randomize after it: 1

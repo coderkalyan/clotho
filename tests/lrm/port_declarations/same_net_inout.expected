@@ -1,0 +1,6 @@
+driven 1
+  one outside net: outside 1, inside 1
+  a unconnected: inside 1
+driven 0
+  one outside net: outside 0, inside 0
+  a unconnected: inside 0

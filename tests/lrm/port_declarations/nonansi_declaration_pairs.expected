@@ -1,0 +1,4 @@
+integer -1
+typedef 5a
+packed structure 3c
+array size 1 2

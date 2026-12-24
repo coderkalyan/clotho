@@ -1,0 +1,10 @@
+static array 1 4
+static string text
+static structure 5 five
+static queue 2 7
+static dynamic array 3 10
+static object 1
+string own
+real 1
+structure 11 eleven
+queue 3 2

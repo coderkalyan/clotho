@@ -1,0 +1,3 @@
+only the empty match, b low: fail=0
+a nonempty match, b low: fail=3
+a nonempty match, b high: fail=0

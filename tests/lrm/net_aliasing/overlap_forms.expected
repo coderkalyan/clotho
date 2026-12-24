@@ -1,0 +1,4 @@
+slices, low driven: bus16=zabc high12=zab
+concat, low driven: bus16=zabc high12=zab
+slices, high driven: bus16=123z low12=23z
+concat, high driven: bus16=123z low12=23z

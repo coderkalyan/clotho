@@ -1,0 +1,12 @@
+both at the start, until_with: pass=1 fail=0
+both at the start, s_until_with: pass=1 fail=0
+b at the start, a after it, until_with: pass=0 fail=1
+b at the start, a after it, s_until_with: pass=0 fail=1
+a up to the tick of b, until_with: pass=1 fail=0
+a up to the tick of b, s_until_with: pass=1 fail=0
+a up to the tick before b, until_with: pass=0 fail=1
+a up to the tick before b, s_until_with: pass=0 fail=1
+a so far, no b, until_with: pass=0 fail=0
+a so far, no b, s_until_with: pass=0 fail=0
+then a ends, until_with: pass=0 fail=1
+then a ends, s_until_with: pass=0 fail=1

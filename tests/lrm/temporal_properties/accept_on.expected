@@ -1,0 +1,8 @@
+no abort: pass=0 fail=1
+at the first tick: pass=1 fail=0
+at the second tick: pass=1 fail=0
+at the last tick: pass=1 fail=0
+between ticks: pass=1 fail=0
+before the start: pass=0 fail=1
+after the end: pass=0 fail=1
+pulse of no width: pass=0 fail=1

@@ -1,0 +1,5 @@
+string: old
+real: 1.25
+100-bit vector: 1234567899876543213579246
+struct: 11 22
+queue: size 3, 1 2 3

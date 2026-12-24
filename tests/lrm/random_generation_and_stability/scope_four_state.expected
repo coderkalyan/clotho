@@ -1,0 +1,5 @@
+x before: 1 1
+ok=1
+x after: 0
+constraint holds: 1
+x or z without a constraint: 0

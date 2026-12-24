@@ -1,0 +1,10 @@
+s=12 plain 13
+s=12 expression e3
+s=12 empty xx
+s=12 constant to a variable 08
+s=12 part-select 03
+s=ff plain 00
+s=ff expression 10
+s=ff empty xx
+s=ff constant to a variable 08
+s=ff part-select 10

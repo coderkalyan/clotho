@@ -1,0 +1,6 @@
+x: 0x
+z: 0z
+width: 0011
+all signed: 1111
+one unsigned: 0011
+two matches: first

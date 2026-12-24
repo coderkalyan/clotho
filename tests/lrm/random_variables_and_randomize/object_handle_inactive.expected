@@ -1,0 +1,3 @@
+modes c=0 c.v=1
+parent: ok=1 x=200 c.v=200
+child: ok=1 c.v=99

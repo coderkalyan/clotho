@@ -1,0 +1,4 @@
+pattern 5 6
+concat 6 5
+pattern 5 60
+concat 60 5

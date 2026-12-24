@@ -1,0 +1,4 @@
+output 1 driven at 20
+input at fall: 20
+input at rise: 20
+output 0 driven at 40

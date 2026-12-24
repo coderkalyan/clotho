@@ -1,0 +1,4 @@
+accept_on always, abort before a ends: pass=1
+accept_on always, abort after a ends: pass=0
+reject_on until, abort before b: pass=0
+reject_on until, no abort: pass=1
