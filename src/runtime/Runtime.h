@@ -1117,8 +1117,8 @@ void rt_urandom_seed(uint64_t* state, uint64_t seed);
 //
 // One cyclic draw for a `randc` property. `seen` is that property's 256-bit
 // "already used this cycle" bitmap (4 words, word 0 holding values 0-63) and
-// `nvals` is its value count 1 << width, a power of two in [2, 256] (the
-// frontend refuses a randc wider than 8 bits). Picks uniformly among the values
+// `nvals` is its value count, in [1, 256]: 1 << width for an integral property,
+// the number of named constants for an enum. Picks uniformly among the values
 // in [0, nvals) whose bit is still clear, sets that bit and returns the value;
 // when no bit is clear the permutation has been exhausted, so the bitmap is
 // cleared first and a fresh cycle begins -- LRM §18.6's guarantee that no value

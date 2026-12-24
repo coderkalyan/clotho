@@ -12,7 +12,10 @@ namespace clotho::lower {
 Lowerer::RandProp Lowerer::admit_rand_prop(const slang::ast::ClassPropertySymbol& prop,
                                            uint32_t                               field,
                                            uint32_t                               ordinal) {
-    RandProp                p{ .sym = &prop, .field = field, .ordinal = ordinal };
+    RandProp                p{ .sym     = &prop,
+                               .field   = field,
+                               .ordinal = ordinal,
+                               .shared  = prop.lifetime == slang::ast::VariableLifetime::Static };
     const slang::ast::Type& ty = prop.getType().getCanonicalType();
     if (ordinal >= 64) {
         // TODO: more than 64 rand properties in one chain — the rand_mode mask is
@@ -24,17 +27,69 @@ Lowerer::RandProp Lowerer::admit_rand_prop(const slang::ast::ClassPropertySymbol
         if (!ty.isIntegral()) {
             unsupported("randc is supported on an integral property only");
         }
+        // LRM 18.4.2 lets an implementation cap randc and requires only 8 bits;
+        // the cycle history is a 256-bit bitmap. An enum cycles over its named
+        // constants (LRM 18.3), so it is their number that is bounded, not the
+        // width of the base type.
+        p.cyclic = true;
+        if (const auto* et = ty.as_if<slang::ast::EnumType>()) {
+            const size_t count = rand_enum_values(*et).size();
+            if (count > 256) {
+                unsupported("randc on an enum with more than 256 named constants is not supported");
+            }
+            p.randc_vals = static_cast<uint32_t>(count);
+            return p;
+        }
         const uint32_t w = ty.getBitWidth();
         if (w > 8) {
-            // LRM 18.6 lets an implementation cap randc and requires only 8 bits;
-            // the cycle history is a 256-bit bitmap in the object.
             unsupported("randc wider than 8 bits is not supported");
         }
-        p.cyclic     = true;
         p.randc_vals = 1u << w;
-        return p;
     }
     return p;
+}
+
+// The values a random variable of enum type may take: its named constants (LRM
+// 18.3), less any that holds x or z, since the solver produces 2-state values only
+// (18.4.2 says so of a randc permutation, 18.3 of constraints).
+std::vector<slang::SVInt> Lowerer::rand_enum_values(const slang::ast::EnumType& et) {
+    std::vector<slang::SVInt> values;
+    for (const EnumMember& m : enum_members(et)) {
+        if (!m.value.hasUnknown()) {
+            values.push_back(m.value);
+        }
+    }
+    return values;
+}
+
+// The state of a `static rand` property beside its value, which every instance
+// shares as it does the value: whether rand_mode has turned it off (LRM 18.8),
+// and, with `history`, the cycle history of a `static randc` (LRM 18.4.2). Both
+// are 2-state storage, so the property starts active with an unused history. It
+// lives where the value does (declare_static_prop).
+ir::Signal Lowerer::static_rand_state(const slang::ast::ClassPropertySymbol& prop, bool history) {
+    auto& cache = history ? static_rand_history_ : static_rand_off_;
+    if (const auto it = cache.find(&prop); it != cache.end()) {
+        return it->second;
+    }
+    if (globals_ != nullptr && this != globals_ && is_global_scope(prop.getParentScope())) {
+        const Restore<const Scope*> scope(globals_->scope_, prop.getParentScope());
+        const ir::Signal            sig = globals_->static_rand_state(prop, history);
+        cache.emplace(&prop, sig);
+        return sig;
+    }
+    const ir::Signal value = declare_static_prop(prop);
+    ir::SignalInfo   info;
+    info.name                      = module_.signal(value).name + (history ? "$rand.randc" : "$rand.off");
+    info.loc                       = to_source_loc(prop.location);
+    info.type                      = history ? rng_state_type() : make_int_type(1, false);
+    info.dir                       = ir::SignalInfo::Direction::Internal;
+    const std::optional<Home> home = home_of(prop.getParentScope());
+    const ir::Signal          sig  = home && home->node->id != cur_scope_id()
+                                       ? register_hidden_signal_in(*home->node, std::move(info))
+                                       : register_hidden_signal(std::move(info));
+    cache.emplace(&prop, sig);
+    return sig;
 }
 
 // Why step 1 cannot draw a value for a `rand` property of this type, or null
@@ -1578,7 +1633,9 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     const ir::Ref       u64 = make_int_type(64, false);
     const ir::Ref       i32 = make_int_type(32, false);
     ir::Builder         b(module_);
-    const ClassRand&    rd   = class_rand_.at(&clt);
+    // A copy: a static rand property's type may be laid out first by this body,
+    // which adds that class to class_rand_.
+    const ClassRand             rd   = class_rand_.at(&clt);
     const ir::Index             self = b.load(b.local(0, class_ref, l), l);
     emit_rand_hook(clt, "pre_randomize", self, b, l);
     if (rd.present) {
@@ -1594,9 +1651,15 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
             b.open_region();
             const ir::ExtraSlice else_region = b.close_region();
             const ir::Index      ord         = b.constant(module_.pool.put_int(u64, p.ordinal), l);
-            const ir::Index      shifted     = b.binary(ir::Inst::Tag::Srl, eff, ord, l);
-            const ir::Index      one         = b.constant(module_.pool.put_int(u64, 1), l);
-            const ir::Index      bit         = b.binary(ir::Inst::Tag::Band, shifted, one, l);
+            // A static property's rand_mode is not in the object's mask.
+            const ir::Index shifted = b.binary(ir::Inst::Tag::Srl, p.shared ? arg_mask : eff, ord, l);
+            const ir::Index one     = b.constant(module_.pool.put_int(u64, 1), l);
+            ir::Index       bit     = b.binary(ir::Inst::Tag::Band, shifted, one, l);
+            if (p.shared) {
+                const ir::Index off = b.load(b.signal(static_rand_state(*p.sym, false), l), l);
+                const ir::Index on  = b.binary(ir::Inst::Tag::Bxor, b.convert(off, u64, false, l), one, l);
+                bit                 = b.binary(ir::Inst::Tag::Band, bit, on, l);
+            }
             b.cond(b.binary(ir::Inst::Tag::Ne, bit, b.constant(module_.pool.put_int(u64, 0), l), l),
                    then_region,
                    else_region,
@@ -1622,15 +1685,28 @@ void Lowerer::emit_rand_assign(const RandProp&  p,
                                ir::Ref          class_ref,
                                ir::Builder&     b,
                                ir::SourceLoc    l) {
-    const ir::Place         lv = b.member_select(body, p.field, class_ref, l);
+    const ir::Place lv =
+      p.shared ? b.signal(declare_static_prop(*p.sym), l) : b.member_select(body, p.field, class_ref, l);
     const slang::ast::Type& ty = p.sym->getType().getCanonicalType();
     if (p.cyclic) {
-        // randc (LRM 18.6): the next value of a random permutation of the type's
-        // range, tracked by this property's own 256-bit history in the object.
-        const ir::Place seen = b.member_select(body, p.randc_field, class_ref, l);
+        // randc (LRM 18.4.2): the next value of a random permutation of the
+        // variable's range, tracked by a 256-bit history, one per object or, for a
+        // static variable, one for all of them. An enum's permutation is of the
+        // indices of its values.
+        if (p.randc_vals == 0) {
+            return; // An enum with no 2-state constant has nothing to assign.
+        }
+        const ir::Place seen =
+          p.shared ? b.signal(static_rand_state(*p.sym, true), l) : b.member_select(body, p.randc_field, class_ref, l);
         const ir::Place rng  = b.member_select(body, rd.rng_field, class_ref, l);
         const ir::Index v    = b.randc_next(seen, rng, p.randc_vals, l);
-        b.store(lv, b.convert(v, lower_type(p.sym->getType()), p.sym->getType().isSigned(), l), l);
+        const ir::Ref   to   = lower_type(p.sym->getType());
+        if (const auto* et = ty.as_if<slang::ast::EnumType>()) {
+            const ir::Index index = b.convert(v, make_int_type(64, false), false, l);
+            b.store(lv, emit_enum_pick(rand_enum_values(*et), to, index, b, l), l);
+            return;
+        }
+        b.store(lv, b.convert(v, to, p.sym->getType().isSigned(), l), l);
         return;
     }
     const RandDraw draw = [&] { return b.obj_random(b.member_select(body, rd.rng_field, class_ref, l), l); };
@@ -1649,6 +1725,9 @@ void Lowerer::emit_rand_value(ir::Place               lv,
         // is virtual, so a base-typed handle randomizes the derived object it
         // actually holds.
         emit_rand_recurse(lv, ty.as<slang::ast::ClassType>(), b, l);
+        return;
+    }
+    if (const auto* et = ty.as_if<slang::ast::EnumType>(); et != nullptr && rand_enum_values(*et).empty()) {
         return;
     }
     if (const auto* arr = ty.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
@@ -1686,7 +1765,8 @@ void Lowerer::emit_rand_recurse(ir::Place lv, const slang::ast::ClassType& point
 // One scalar draw of type `ty` from the object's own RNG (LRM 18.14.2). An
 // integral value is uniform over its full range and always 2-state — LRM 18.4
 // gives an unconstrained rand variable a value, never x or z. An enum draws
-// uniformly over its DISTINCT declared values, not over the base type's range.
+// uniformly over its named constants (rand_enum_values), not over the base
+// type's range.
 ir::Index Lowerer::emit_rand_scalar(const slang::ast::Type& ty,
                                     ir::Ref                 target,
                                     const RandDraw&         draw,
@@ -1713,31 +1793,32 @@ ir::Index Lowerer::emit_rand_scalar(const slang::ast::Type& ty,
     return b.convert(b.concat(parts, l), target, ty.isSigned(), l);
 }
 
-// Uniform over the enum's distinct values: one draw, mapped onto [0, n) by the
-// same multiply-shift $urandom_range uses, then a select chain. A chain rather
-// than a constant table because an enum's member count is small and a table
-// would be a second mechanism to keep alive.
+// Uniform over the enum's values: one draw, mapped onto [0, n) by the same
+// multiply-shift $urandom_range uses.
 ir::Index Lowerer::emit_rand_enum(const slang::ast::EnumType& et,
                                   ir::Ref                     target,
                                   ir::Index                   draw,
                                   ir::Builder&                b,
                                   ir::SourceLoc               l) {
-    std::vector<slang::SVInt> values;
-    for (const EnumMember& m : enum_members(et)) {
-        if (std::ranges::none_of(values, [&](const slang::SVInt& v) { return (bool)(v == m.value); })) {
-            values.push_back(m.value);
-        }
-    }
-    if (values.empty()) {
-        internal_error("internal: rand enum with no members");
-    }
-    const ir::Ref   u64   = make_int_type(64, false);
-    const ir::Index wide  = b.convert(draw, u64, false, l);
-    const ir::Index count = b.constant(module_.pool.put_int(u64, values.size()), l);
-    const ir::Index prod  = b.binary(ir::Inst::Tag::Mul, wide, count, l);
-    const ir::Index shift = b.constant(module_.pool.put_int(u64, 32), l);
-    const ir::Index idx   = b.binary(ir::Inst::Tag::Srl, prod, shift, l);
-    ir::Index       acc   = b.constant(svint_to_ref(values.back(), target), l);
+    const std::vector<slang::SVInt> values = rand_enum_values(et);
+    const ir::Ref                   u64    = make_int_type(64, false);
+    const ir::Index                 wide   = b.convert(draw, u64, false, l);
+    const ir::Index                 count  = b.constant(module_.pool.put_int(u64, values.size()), l);
+    const ir::Index                 prod   = b.binary(ir::Inst::Tag::Mul, wide, count, l);
+    const ir::Index                 shift  = b.constant(module_.pool.put_int(u64, 32), l);
+    return emit_enum_pick(values, target, b.binary(ir::Inst::Tag::Srl, prod, shift, l), b, l);
+}
+
+// `values[idx]` for a 64-bit `idx` in range, as a select chain. A chain rather
+// than a constant table because an enum's member count is small and a table
+// would be a second mechanism to keep alive.
+ir::Index Lowerer::emit_enum_pick(std::span<const slang::SVInt> values,
+                                  ir::Ref                       target,
+                                  ir::Index                     idx,
+                                  ir::Builder&                  b,
+                                  ir::SourceLoc                 l) {
+    const ir::Ref u64 = make_int_type(64, false);
+    ir::Index     acc = b.constant(svint_to_ref(values.back(), target), l);
     for (size_t k = values.size() - 1; k-- > 0;) {
         const ir::Index eq =
           b.binary(ir::Inst::Tag::Eq, idx, b.constant(module_.pool.put_int(u64, k), l), l);
@@ -1758,7 +1839,7 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
     const ir::SourceLoc l   = to_source_loc(clt.location);
     const ir::Ref       u64 = make_int_type(64, false);
     ir::Builder         b(module_);
-    const ClassRand&    rd = class_rand_.at(&clt);
+    const ClassRand             rd = class_rand_.at(&clt); // a copy, as in build_randomize_body
     if (rd.present) {
         const ir::Index self    = b.load(b.local(0, class_ref, l), l);
         const ir::Place body    = b.handle_deref(self, class_ref, l);
@@ -1785,6 +1866,12 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
             const ir::Place dst = mode_lv();
             const ir::Index val = b.select(on, all, zero, l);
             b.store(dst, val, l);
+            for (const RandProp& p : rd.props) {
+                if (p.shared) {
+                    const ir::Place off = b.signal(static_rand_state(*p.sym, false), l);
+                    b.store(off, b.binary(ir::Inst::Tag::Eq, arg, zero, l), l);
+                }
+            }
         });
         arm(kRandOpModeOne, [&] {
             const ir::Index ord = b.binary(ir::Inst::Tag::Srl, arg, one, l);
@@ -1913,8 +2000,31 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, ir::Builder&
     }
     const Expression&         target = *args[0];
     const slang::ast::Symbol* sym    = target.getSymbolReference();
-    const auto                it     = sym != nullptr ? rand_ordinal_.find(sym) : rand_ordinal_.end();
-    if (it == rand_ordinal_.end()) {
+    const auto*               prop   = sym != nullptr ? sym->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
+    const bool                shared = prop != nullptr && prop->lifetime == slang::ast::VariableLifetime::Static;
+    // A static property's rand_mode is one flag for all instances (LRM 18.8), so
+    // it is read and written where it lives, whatever object names it.
+    if (shared && (target.kind == ExpressionKind::MemberAccess || target.kind == ExpressionKind::NamedValue)) {
+        if (target.kind == ExpressionKind::MemberAccess) {
+            (void)lower_expr(target.as<slang::ast::MemberAccessExpression>().value(), b);
+        }
+        const ir::Ref   bit = make_int_type(1, false);
+        const ir::Ref   u64 = make_int_type(64, false);
+        const ir::Place off = b.signal(static_rand_state(*prop, false), l);
+        ir::Index       result{};
+        if (args.size() > 1) {
+            const ir::Index raw  = b.convert(lower_expr(*args[1], b), u64, false, l);
+            const ir::Index zero = b.constant(module_.pool.put_int(u64, 0), l);
+            b.store(off, b.binary(ir::Inst::Tag::Eq, raw, zero, l), l);
+            result = zero;
+        } else {
+            const ir::Index one = b.constant(module_.pool.put_int(bit, 1), l);
+            result              = b.convert(b.binary(ir::Inst::Tag::Bxor, b.load(off, l), one, l), u64, false, l);
+        }
+        return b.convert(result, lower_type(*call.type), call.type->isSigned(), l);
+    }
+    const auto it = sym != nullptr ? rand_ordinal_.find(sym) : rand_ordinal_.end();
+    if (it == rand_ordinal_.end() || shared) {
         // TODO: rand_mode on a SUBELEMENT of a rand property (LRM 18.8) — it
         // needs a per-element enable, not one bit per property.
         unsupported("rand_mode is supported on a whole rand property only");

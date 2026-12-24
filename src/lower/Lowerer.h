@@ -1638,8 +1638,12 @@ private:
         uint32_t field = 0;
         // Its bit in the object's rand_mode mask (LRM 18.8).
         uint32_t ordinal = 0;
-        // `randc` (LRM 18.6): cyclic, and `randc_field` is the body field index of
-        // its 256-bit already-used bitmap.
+        // `static`: one variable shared by all instances (LRM 18.6.3), with its
+        // value, rand_mode and cycle history in signals instead of the body; the
+        // field indices are unused.
+        bool shared = false;
+        // `randc` (LRM 18.4.2): cyclic over `randc_vals` values, and `randc_field`
+        // is the body field index of its 256-bit already-used bitmap.
         bool     cyclic      = false;
         uint32_t randc_field = 0;
         uint32_t randc_vals  = 0;
@@ -1671,6 +1675,10 @@ private:
     RandProp admit_rand_prop(const slang::ast::ClassPropertySymbol& prop, uint32_t field, uint32_t ordinal);
 
     static const char* rand_type_unsupported(const slang::ast::Type& ty);
+
+    std::vector<slang::SVInt> rand_enum_values(const slang::ast::EnumType& et);
+
+    ir::Signal static_rand_state(const slang::ast::ClassPropertySymbol& prop, bool history);
 
     ir::Ref rng_state_type();
 
@@ -6049,6 +6057,12 @@ private:
                              ir::Builder&                b,
                              ir::SourceLoc               l);
 
+    ir::Index emit_enum_pick(std::span<const slang::SVInt> values,
+                             ir::Ref                       target,
+                             ir::Index                     idx,
+                             ir::Builder&                  b,
+                             ir::SourceLoc                 l);
+
     void build_randops_body(const slang::ast::ClassType& clt, ir::Ref class_ref, ir::FunctionId id);
 
     void emit_ctor_call(const slang::ast::ClassType&       clt,
@@ -6776,6 +6790,9 @@ private:
     // stable for the same reason: prefix layout gives an inherited property the same
     // ordinal in the base and in every class derived from it.
     ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> rand_ordinal_;
+    // A `static rand` property -> the signals of static_rand_state.
+    ankerl::unordered_dense::map<const slang::ast::Symbol*, ir::Signal> static_rand_off_;
+    ankerl::unordered_dense::map<const slang::ast::Symbol*, ir::Signal> static_rand_history_;
     // Class -> the FunctionIds of its two synthesized bodies. The ids are reserved by
     // compute_vtable and the bodies are built later, by drain_rand_bodies: a body
     // dispatches into the classes its `rand` handles point at, and with a cycle

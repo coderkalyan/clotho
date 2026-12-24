@@ -241,14 +241,12 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
                                 slang::SourceRange{ block->location, block->location + block->name.size() }) };
         }
         for (const auto& prop : k->membersOfType<slang::ast::ClassPropertySymbol>()) {
-            if (prop.lifetime == slang::ast::VariableLifetime::Static) {
-                // A static property (LRM 8.9) is ONE slot shared across all
-                // instances, not part of the per-object body — it gets persistent
-                // module-signal storage (declare_static_prop), declared eagerly at
-                // time zero (init_static_class_props) and on first access. Skip it
-                // here.
-                continue;
-            }
+            // A static property (LRM 8.9) is ONE slot shared across all
+            // instances, not part of the per-object body — it gets persistent
+            // module-signal storage (declare_static_prop), declared eagerly at
+            // time zero (init_static_class_props) and on first access. A `rand`
+            // one is still a random variable of every instance (LRM 18.6.3).
+            const bool shared = prop.lifetime == slang::ast::VariableLifetime::Static;
             if (prop.randMode != slang::ast::RandMode::None) {
                 // TODO(#182): rand real, dynamic array, queue, associative array, unpacked struct (LRM 18.4).
                 if (rand_type_unsupported(prop.getType()) != nullptr) {
@@ -258,7 +256,10 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
                                       to_source_span(
                                         slang::SourceRange{ prop.location, prop.location + prop.name.size() }) };
                 }
-                rand.props.push_back(admit_rand_prop(prop, idx, static_cast<uint32_t>(rand.props.size())));
+                rand.props.push_back(admit_rand_prop(prop, shared ? 0 : idx, static_cast<uint32_t>(rand.props.size())));
+            }
+            if (shared) {
+                continue;
             }
             class_prop_index_.emplace(&prop, idx);
             const uint32_t prop_idx = idx;
@@ -307,7 +308,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         rand.rng_field  = block++;
         rand.mode_field = block++;
         for (RandProp& p : rand.props) {
-            if (p.cyclic) {
+            if (p.cyclic && !p.shared) {
                 p.randc_field = block++;
             }
         }
@@ -334,7 +335,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         fields.push_back({ "$rand.rng", state_ty, rand.rng_field });
         fields.push_back({ "$rand.mode", make_int_type(64, false), rand.mode_field });
         for (const RandProp& p : rand.props) {
-            if (p.cyclic) {
+            if (p.cyclic && !p.shared) {
                 fields.push_back({ "$rand.randc", state_ty, p.randc_field });
             }
         }

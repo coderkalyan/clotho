@@ -36,6 +36,11 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   fields rather than a backend layout extension keeps the whole backend out of
   the feature: member selects reach them, `new src` copies them, and GC tracing is
   unchanged (no pointers).
+- A `static rand` property is one variable for all instances (18.6.3), and so
+  are its `rand_mode` (18.8) and `randc` cycle (18.4.2): the value, a disabled
+  flag and the bitmap are static storage beside each other, not fields. It has
+  an ordinal like any other, so `randomize(x)` can name it; its bit in the
+  object's mask is unused, and object-wide `rand_mode` sets the flag as well.
 - Rand ordinals are the rand-flagged subsequence of the property index,
   deepest-base-first, so a derived class extends the base's ordinals and one
   flat `i64` mask covers the chain.
@@ -86,11 +91,13 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 - One primitive, `ObjRandom` (high 32 bits of one xoshiro256++ step on the
   object's RNG): integral W ≤ 32 one masked draw; W > 32 `ceil(W/32)` chunked
   draws; 4-state fields get a 2-state value (never x or z, 18.4); enum one draw
-  Lemire-mapped over the **distinct declared values** (uniform over labels, not
-  the base type's range); fixed unpacked array element-wise; non-`rand`,
-  `static` and `rand_mode(0)` untouched.
+  Lemire-mapped over the **named constants that hold no x or z** (18.3; uniform
+  over labels, not the base type's range; an enum with none is left alone); fixed
+  unpacked array element-wise; non-`rand` and `rand_mode(0)` untouched.
 - The size of a dynamic array is never randomized without a constraint.
-- **`randc`** (18.6: every value of `2^W` appears once per cycle, random order):
+- **`randc`** (18.4.2: every value of the range, `2^W` of them or an enum's named
+  constants, appears once per cycle in random order; an enum cycles over indices
+  into its constants):
   a 256-bit seen-bitmap per property, not a permutation array. A draw picks
   uniformly among the clear bits (popcount, Lemire-map, select the *i*-th clear
   bit, set it) and clears when exhausted: an exact permutation, no shuffle, no
@@ -163,8 +170,8 @@ ASan overflows or SIGSEGVs).
 - `$urandom` in a class method uses the thread's RNG (narrow reading of
   18.14.2).
 - Null `rand` handle skipped, `randomize()` returns 1.
-- Unconstrained rand enum uniform over distinct declared values; 4-state field
-  never x/z.
+- Unconstrained rand enum uniform over its named constants; 4-state field never
+  x/z.
 - A shallow copy continues the source's stream (8.12).
 - Hooks resolve to the most-derived user declaration; chaining is the
   override's job.
