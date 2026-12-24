@@ -153,17 +153,14 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // An arm that is not safe to speculate must not run unless chosen
             // (LRM 11.4.11: a definite condition evaluates only its arm; an
             // ambiguous one evaluates both and blends). A speculation-safe arm
-            // keeps the branchless packed select — evaluating the unchosen arm
-            // is then unobservable, and bit-identical to the ambiguous blend.
-            // Handle arms under an ambiguous condition do not blend as a select
-            // does (lower_lazy_conditional).
-            if (!is_speculation_safe(c.left()) || !is_speculation_safe(c.right()) ||
-                (c.type->isHandleType() && conditions_may_be_ambiguous(c.conditions))) {
+            // keeps the branchless select — evaluating the unchosen arm is then
+            // unobservable.
+            if (!is_speculation_safe(c.left()) || !is_speculation_safe(c.right())) {
                 return lower_lazy_conditional(c, pred, b);
             }
             const ir::Index a  = lower_expr(c.left(), b);
             const ir::Index bb = lower_expr(c.right(), b);
-            return b.select(pred, a, bb, l);
+            return select_arms(*c.type, pred, a, bb, b, l);
         }
         case ExpressionKind::Concatenation: {
             std::vector<ir::Index> parts;
@@ -354,13 +351,9 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             return lower_copy_class(expr.as<slang::ast::CopyClassExpression>(), b);
         case ExpressionKind::Assignment: {
             // Assignment used as an rvalue (`y = (x += 1)`, `y = (x = 5)`). Its
-            // value has the type of the left-hand side (LRM 11.3.6). A string or
-            // real right-hand side is already of that type.
+            // value has the type of the left-hand side (LRM 11.3.6).
             const AssignmentExpression& a = expr.as<AssignmentExpression>();
-            const ir::Index             v = ir::place_as_value(lower_assign(a, b));
-            return is_string_expr(a.left()) || a.left().type->isFloating()
-                     ? v
-                     : b.convert(v, lower_type(*a.left().type), a.left().type->isSigned(), l);
+            return narrow_to_declared(ir::place_as_value(lower_assign(a, b)), *a.left().type, b, l);
         }
         case ExpressionKind::SimpleAssignmentPattern:
         case ExpressionKind::StructuredAssignmentPattern:
@@ -590,22 +583,35 @@ ir::Index Lowerer::lower_lazy_conditional(const ConditionalExpression& c, ir::In
     b.open_region();
     const ir::Index      xa       = lower_expr(c.left(), b);
     const ir::Index      xb       = lower_expr(c.right(), b);
-    ir::Index            blend{};
-    if (c.type->isHandleType()) {
-        // LRM 11.4.11: handles have no bits to combine. Two that are equal give
-        // that handle, and two that differ the Table 7-1 value, null.
-        const ir::Ref   handle = make_int_type(b.type_of(xa).width, b.type_of(xa).four_state);
-        const ir::Index null   = b.constant(module_.pool.put_int(handle, 0), l);
-        blend                  = b.select(b.binary(T::CaseEq, xa, xb, l), xa, null, l);
-    } else {
-        blend = b.select(pred, xa, xb, l);
-    }
+    const ir::Index      blend    = select_arms(*c.type, pred, xa, xb, b, l);
     const ir::ExtraSlice x_region = b.close_region();
 
     const ir::Index      inner       = b.select_lazy(is_false, f_region, fv, x_region, blend, l);
     const ir::ExtraSlice else_region = b.close_region();
 
     return b.select_lazy(is_true, t_region, tv, else_region, inner, l);
+}
+
+// The backend's select merges the arms of an ambiguous condition by the value's
+// representation, and a handle looks like an integer there. A handle has no bits
+// to combine: equal arms give that handle, and others the Table 7-1 value, null
+// (LRM 11.4.11).
+ir::Index Lowerer::select_arms(const slang::ast::Type& type,
+                               ir::Index               pred,
+                               ir::Index               a,
+                               ir::Index               bb,
+                               hir::Builder&           b,
+                               ir::SourceLoc           l) {
+    using T = hir::Inst::Tag;
+    if (!type.isHandleType() || !b.type_of(pred).four_state) {
+        return b.select(pred, a, bb, l);
+    }
+    const ir::Ref   handle    = make_int_type(b.type_of(a).width, b.type_of(a).four_state);
+    const ir::Index null      = b.constant(module_.pool.put_int(handle, 0), l);
+    const ir::Index ambiguous = b.select(b.binary(T::CaseEq, a, bb, l), a, null, l);
+    const ir::Index is_false  = b.binary(T::CaseEq, pred, bit_like(pred, 0, b, l), l);
+    const ir::Index otherwise = b.select(is_false, bb, ambiguous, l);
+    return b.select(b.binary(T::CaseEq, pred, bit_like(pred, 1, b, l), l), a, otherwise, l);
 }
 
 // A 0.0 constant of the operand's float type, for predicates.

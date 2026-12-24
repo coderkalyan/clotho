@@ -5364,6 +5364,14 @@ private:
 
     ir::Index lower_lazy_conditional(const ConditionalExpression& c, ir::Index pred, hir::Builder& b);
 
+    // `pred ? a : bb` over evaluated arms of type `type` (LRM 11.4.11).
+    ir::Index select_arms(const slang::ast::Type& type,
+                          ir::Index               pred,
+                          ir::Index               a,
+                          ir::Index               bb,
+                          hir::Builder&           b,
+                          ir::SourceLoc           l);
+
     ir::Index real_zero(const Expression& operand, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_real_binary(const BinaryExpression& bin, ir::Index lhs, ir::Index rhs, hir::Builder& b);
