@@ -1,0 +1,14 @@
+--- a/source/ast/statements/MiscStatements.cpp
++++ b/source/ast/statements/MiscStatements.cpp
+@@ -25,7 +25,10 @@
+ 
+ Statement& DisableStatement::fromSyntax(Compilation& comp, const DisableStatementSyntax& syntax,
+                                         const ASTContext& context) {
+-    auto& targetExpr = ArbitrarySymbolExpression::fromSyntax(comp, *syntax.name, context);
++    // A task or named block that the module does not declare is looked for in the
++    // modules above it, by its simple name too (LRM 23.8, 23.9).
++    auto& targetExpr = ArbitrarySymbolExpression::fromSyntax(comp, *syntax.name, context,
++                                                             LookupFlags::AlwaysAllowUpward);
+     if (targetExpr.bad())
+         return badStmt(comp, nullptr);
+ 

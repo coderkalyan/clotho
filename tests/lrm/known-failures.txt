@@ -14,7 +14,6 @@ bug "loops/foreach_too_many_variables" #411 internal error instead of an error i
 bug "disable/concurrent_outermost" #414 a pending assertion instance is not cleared
 bug "disable/concurrent_specific" #414 a pending assertion instance is not cleared
 bug "disable/task_disables_calling_block" #415 the task runs on
-bug "disable/upward_name" #416 the name is not found
 bug "functions/background_static_formal" #175 the formals or result of a static subroutine are not static
 bug "functions/constant_default_not_constant" #417 illegal code accepted
 bug "functions/constant_hierarchical_call" #417 illegal code accepted
