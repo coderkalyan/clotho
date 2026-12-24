@@ -927,8 +927,8 @@ void Lowerer::build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir
     }
     // A task carries no return value (LRM 13.3) — slang gives its prototype the
     // void type, so the void path below already emits the right body — but it is a
-    // coroutine, and `is_task` on the Function record is what selects the task ABI
-    // (state, wheel, <formals>, record) over the function one in declare_task.
+    // coroutine, and `is_task` on the Function record is what selects a task's
+    // parameters over a function's (ir/plan/Signature.h).
     // This stub IS the FunctionType a TaskCallVirtual on an abstract handle drives
     // the concrete override's ramp through (lower_task_call_inst), so the flag has
     // to mirror build_task's or the call site and the override disagree on the
