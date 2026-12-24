@@ -337,6 +337,70 @@ std::vector<ir::CoverRange> Lowerer::cover_ranges_of(const slang::ast::CoverageB
     return out;
 }
 
+// The ranges in the type's order, with those that overlap or touch joined.
+void Lowerer::cover_merge_ranges(std::vector<ir::CoverRange>& rs, const CoverSpace& s) {
+    if (rs.size() < 2) {
+        return;
+    }
+    std::ranges::sort(rs, [&](const ir::CoverRange& a, const ir::CoverRange& b) { return !cover_le(b.lo, a.lo, s); });
+    size_t last = 0;
+    for (size_t i = 1; i < rs.size(); ++i) {
+        ir::CoverRange& cur = rs[last];
+        if (cover_le(rs[i].lo, cur.hi, s) || (cur.hi != s.max && rs[i].lo == cur.hi + 1)) {
+            if (cover_le(cur.hi, rs[i].hi, s)) {
+                cur.hi = rs[i].hi;
+            }
+        } else {
+            rs[++last] = rs[i];
+        }
+    }
+    rs.resize(last + 1);
+}
+
+// LRM 19.5.5, 19.5.6: each ignored or illegal value "is removed from the set of values
+// associated with any coverage bin", after the values were distributed to the bins. A bin
+// left with none stays in the model, and counts in neither term of the coverage (19.11.1).
+void Lowerer::cover_remove_excluded(ir::CoverPoint& cp, const CoverSpace& s) {
+    std::vector<ir::CoverRange> gone;
+    for (const ir::CoverBin& bin : cp.bins) {
+        if (bin.kind == ir::CoverBinKind::Ignore || bin.kind == ir::CoverBinKind::Illegal) {
+            gone.insert(gone.end(), bin.ranges.begin(), bin.ranges.end());
+        }
+    }
+    if (gone.empty()) {
+        return;
+    }
+    cover_merge_ranges(gone, s);
+    std::vector<ir::CoverRange> kept;
+    for (ir::CoverBin& bin : cp.bins) {
+        if (bin.kind != ir::CoverBinKind::Normal) {
+            continue;
+        }
+        kept.clear();
+        for (const ir::CoverRange& r : bin.ranges) {
+            uint64_t lo   = r.lo;
+            bool     rest = true; // whether [lo, r.hi] is still to be kept
+            for (auto it = std::ranges::partition_point(
+                   gone, [&](const ir::CoverRange& g) { return !cover_le(r.lo, g.hi, s); });
+                 it != gone.end() && cover_le(it->lo, r.hi, s);
+                 ++it) {
+                if (!cover_le(it->lo, lo, s)) {
+                    kept.push_back({ lo, it->lo - 1 });
+                }
+                if (cover_le(r.hi, it->hi, s)) {
+                    rest = false;
+                    break;
+                }
+                lo = it->hi + 1;
+            }
+            if (rest) {
+                kept.push_back({ lo, r.hi });
+            }
+        }
+        bin.ranges = kept;
+    }
+}
+
 // How many values a range list holds, saturating: the `[]` and `[N]` forms
 // enumerate them, so a range list spanning the whole 64-bit space has to be
 // refused rather than expanded.
@@ -510,7 +574,6 @@ void Lowerer::cover_auto_bins(const slang::ast::Type& type,
             // For an enum, 19.5.3 names the bin after the named constant.
             cp.bins.push_back({ "auto[" + std::string(ev.name) + "]", ir::CoverBinKind::Normal, { { u, u } } });
         }
-        cp.auto_total = static_cast<uint32_t>(cp.bins.size());
         return;
     }
     const uint64_t cardinality = space.cardinality;
@@ -521,7 +584,6 @@ void Lowerer::cover_auto_bins(const slang::ast::Type& type,
     if (nbins > kCoverMaxBins) {
         unsupported("option.auto_bin_max above " + std::to_string(kCoverMaxBins) + " is not supported");
     }
-    cp.auto_total      = static_cast<uint32_t>(nbins);
     const uint64_t per = cardinality / nbins; // >= 1, since nbins <= cardinality
     uint64_t       lo  = space.min;
     for (uint64_t bi = 0; bi < nbins; ++bi) {
@@ -820,16 +882,17 @@ ir::CoverPoint Lowerer::cover_point_model(const slang::ast::CoverpointSymbol& cp
     if (out.bins.size() > kCoverMaxBins) {
         unsupported("a coverpoint of more than " + std::to_string(kCoverMaxBins) + " bins is not supported");
     }
+    cover_remove_excluded(out, space);
     return out;
 }
 
 // LRM 19.7, Table 19-1: with option.detect_overlap "a warning is issued if there is
 // an overlap between the range list (or transition list) of two bins of a
-// coverpoint". Bin ranges are final here (cast, clamped and `$` resolved, 19.5.7),
-// so the check is static: every pair of bins whose range lists share a value is
-// reported once, naming both bins and the first run of values they share, at the
-// later bin's declaration. Transition lists arrive with transition bins, which are
-// refused, so only range lists are checked.
+// coverpoint". The ranges here are the range lists (cast, clamped and `$` resolved,
+// 19.5.7; ignored values not yet removed), so the check is static: every pair of
+// bins whose range lists share a value is reported once, naming both bins and the
+// first run of values they share, at the later bin's declaration. Transition lists
+// arrive with transition bins, which are refused, so only range lists are checked.
 //
 // Only bins declared with `bins` take part. The clause says "two bins" and does not
 // say whether ignore_bins and illegal_bins are among them. 19.5.5 and 19.5.6 give
@@ -849,14 +912,8 @@ void Lowerer::cover_report_overlaps(const std::vector<const slang::ast::Coverage
         uint64_t hi;
         uint32_t bin;
     };
-    // Ordering and successor in the coverpoint's own value space, as the runtime's
-    // range compare reads it.
-    const auto before = [&](uint64_t a, uint64_t b) {
-        return space.is_signed ? static_cast<int64_t>(a) < static_cast<int64_t>(b) : a < b;
-    };
-    const auto successor = [&](uint64_t v) {
-        return space.is_signed ? static_cast<uint64_t>(static_cast<int64_t>(v) + 1) : v + 1;
-    };
+    // Ordering in the coverpoint's own value space, as the runtime's range compare reads it.
+    const auto before = [&](uint64_t a, uint64_t b) { return !cover_le(b, a, space); };
 
     std::vector<Span> spans;
     for (uint32_t k = 0; k < model.bins.size(); ++k) {
@@ -865,20 +922,10 @@ void Lowerer::cover_report_overlaps(const std::vector<const slang::ast::Coverage
             continue;
         }
         std::vector<ir::CoverRange> own = bin.ranges;
-        std::ranges::sort(own, [&](const ir::CoverRange& x, const ir::CoverRange& y) { return before(x.lo, y.lo); });
-        Span cur{ own[0].lo, own[0].hi, k };
-        for (size_t r = 1; r < own.size(); ++r) {
-            // Overlapping or touching ranges are one run of values.
-            if (!before(cur.hi, own[r].lo) || (cur.hi != space.max && successor(cur.hi) == own[r].lo)) {
-                if (before(cur.hi, own[r].hi)) {
-                    cur.hi = own[r].hi;
-                }
-                continue;
-            }
-            spans.push_back(cur);
-            cur = Span{ own[r].lo, own[r].hi, k };
+        cover_merge_ranges(own, space);
+        for (const ir::CoverRange& r : own) {
+            spans.push_back({ r.lo, r.hi, k });
         }
-        spans.push_back(cur);
     }
     std::ranges::sort(spans, [&](const Span& x, const Span& y) {
         if (before(x.lo, y.lo)) {

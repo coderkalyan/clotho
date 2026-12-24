@@ -83,8 +83,6 @@ llvm::Constant* BodyEmitter::cover_config_global() {
                                                          b_.getInt32(cp.weight),
                                                          b_.getInt32(cp.goal),
                                                          b_.getInt32(cp.at_least),
-                                                         b_.getInt32(cp.is_auto ? 1u : 0u),
-                                                         b_.getInt32(cp.auto_total),
                                                          b_.getInt32(cp.is_signed ? 1u : 0u),
                                                          cover_string(cp.inst_comment),
                                                          cover_string(cp.type_comment),
