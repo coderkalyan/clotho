@@ -1287,6 +1287,16 @@ struct NetUseScan : ASTVisitor<NetUseScan, VisitFlags::AllGood> {
         body = saved;
     }
 
+    void handle(const slang::ast::InstanceBodySymbol& b) {
+        visit_default_disable(b, *this);
+        visitDefault(b);
+    }
+
+    void handle(const slang::ast::GenerateBlockSymbol& block) {
+        visit_default_disable(block, *this);
+        visitDefault(block);
+    }
+
     // `force` and `release` override a net and are not drivers of it.
     void handle(const ProceduralAssignStatement& s) {
         if (const auto* a = s.assignment.as_if<AssignmentExpression>()) {

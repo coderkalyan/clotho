@@ -652,11 +652,20 @@ ir::Index Lowerer::lower_sampled_value(std::string_view      name,
 // nothing about it (concurrent-assertions.md 9.3).
 void Lowerer::reject_unsampled_call(const Expression& expr) {
     struct Finder : ASTVisitor<Finder, VisitFlags::AllGood> {
-        bool                  found  = false;
-        const CallExpression* method = nullptr;
+        const Expression*     inferred = nullptr;
+        bool                  found    = false;
+        const CallExpression* method   = nullptr;
 
         void handle(const CallExpression& call) {
             if (call.isSystemCall() && is_sampled_value_fn(call.getSubroutineName())) {
+                return;
+            }
+            if (call.isSystemCall() && call.getSubroutineName() == "$inferred_disable") {
+                // It stands for the inferred expression (LRM 16.14.7), so that
+                // is what gets sampled.
+                if (inferred != nullptr) {
+                    inferred->visit(*this);
+                }
                 return;
             }
             if (call.isSystemCall() && is_pure_bitvec_sysfn(call.getSubroutineName())) {
@@ -674,6 +683,7 @@ void Lowerer::reject_unsampled_call(const Expression& expr) {
         }
     };
     Finder finder;
+    finder.inferred = default_disable();
     expr.visit(finder);
     if (finder.method != nullptr) {
         // TODO: sequence methods (concurrent-assertions.md 9.3). Each needs

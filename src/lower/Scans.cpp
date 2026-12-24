@@ -1729,6 +1729,16 @@ struct ForeignCallScan : ASTVisitor<ForeignCallScan, VisitFlags::AllGood> {
     explicit ForeignCallScan(ForeignCalls& o)
       : out(o) {}
 
+    void handle(const slang::ast::InstanceBodySymbol& body) {
+        visit_default_disable(body, *this);
+        visitDefault(body);
+    }
+
+    void handle(const slang::ast::GenerateBlockSymbol& block) {
+        visit_default_disable(block, *this);
+        visitDefault(block);
+    }
+
     void handle(const InstanceSymbol& inst) {
         if (top == nullptr && inst.getParentScope()->asSymbol().kind == SymbolKind::Root) {
             top = &inst;

@@ -131,6 +131,17 @@ bool delay_is_real(const TimingControl* tc);
 // turn-off selection Clotho does not represent) and for a control that is no delay.
 const Expression* single_delay_expr(const TimingControl& tc);
 
+// Visit the `default disable iff` condition in effect in `scope` (LRM 16.15). It
+// hangs off the scope and is a node of no member or assertion, so a design-wide
+// scan that has to see every expression calls this for each instance body and
+// generate block.
+template<class Visitor>
+void visit_default_disable(const slang::ast::Scope& scope, Visitor& visitor) {
+    if (const Expression* cond = scope.getCompilation().getDefaultDisable(scope)) {
+        cond->visit(visitor);
+    }
+}
+
 // Walks a procedural block body for any real (`#1.5`-style) delay: a `#delay`
 // statement or an intra-assignment delay whose amount is floating. Existence-only
 // (stops mattering once `found` is set), so it never needs to descend further,
@@ -2863,6 +2874,9 @@ private:
     static const TimingControl* body_clock(const AssertionExpr& expr);
 
     static const Expression* body_disable(const AssertionExpr& expr);
+
+    // The `default disable iff` condition in effect in scope_, or null (LRM 16.15).
+    const Expression* default_disable() const;
 
     // -- Assertion control (LRM 20.12) ---------------------------------------
     //
