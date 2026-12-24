@@ -916,6 +916,32 @@ TEST_CASE("a push_back under a live ref to a queue element is a located fatal") 
     CHECK(run.err.find("(LRM 13.5.2)") != std::string::npos);
 }
 
+// The reference has the address of an element of an inner queue, which an ordering method moves
+// to another position. Clotho cannot follow it and says so, instead of writing to a queue that
+// the reference does not name any more. The LRM has no such stop (13.5.2).
+TEST_CASE("a ref into a container that an ordering method moved is reported") {
+    for (const char* method : { "q.reverse()", "q.sort() with (-item[0])" }) {
+        CAPTURE(method);
+        const std::string     src = std::string("module m;\n"
+                                                "    int q[$][$];\n"
+                                                "    task automatic hold(ref int r);\n"
+                                                "        ") +
+                                    method +
+                                    ";\n"
+                                    "        r = 9;\n"
+                                    "    endtask\n"
+                                    "    initial begin\n"
+                                    "        q = '{'{1}, '{2}};\n"
+                                    "        hold(q[0][0]);\n"
+                                    "    end\n"
+                                    "endmodule\n";
+        const test::DesignRun run = test::run_design_captured(src);
+        CHECK(test::design_exit_code(run) != 0);
+        CHECK(run.err.find("fatal: ref 'hold argument 1' is stale: ") != std::string::npos);
+        CHECK(run.err.find("5 |         r = 9;\n") != std::string::npos);
+    }
+}
+
 // The container's name is recovered from the epoch pointer, through a table
 // the design emits once. That table can only key on containers whose handle has a
 // fixed address -- a signal. A queue that is a CLASS PROPERTY lives in a heap

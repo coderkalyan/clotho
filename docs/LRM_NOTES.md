@@ -599,11 +599,9 @@ after any number, and a comparison sort over that relation has no defined result
 (`std::sort` is undefined, and the numbers around the NaN come out misordered).
 Clotho orders NaN after every number and treats all NaNs as equal, so `sort` puts
 NaNs last and `rsort`, the mirror, puts them first. The numbers themselves always
-come out in order. The runtime sort is unstable among equal NaNs and numbers
-(equal elements are byte-equal there); a `with` clause sort is stable, so equal
-NaN keys keep their input order.
+come out in order. Equal elements and NaNs keep their input order.
 
-Code: `src/runtime/Containers.cpp` (`slot_less`), `src/lower/Sort.cpp` (`sort_right_wins`). Tests: `tests/array_ordering_test.cpp` ("sorting reals with a NaN orders the numbers and puts NaN last", "sorting by a real key with a NaN"). Oracle: none; the LRM does not say, and iverilog does not implement these methods on reals.
+Code: `src/runtime/Sort.cpp` (`sort_elements`). Tests: `tests/array_ordering_test.cpp` ("sorting reals with a NaN orders the numbers and puts NaN last", "sorting by a real key with a NaN"). Oracle: none; the LRM does not say, and iverilog does not implement these methods on reals.
 
 ## 49. Force and release of a net with a net delay (10.6.2, 10.3.3, 28.16, 4.9.2)
 

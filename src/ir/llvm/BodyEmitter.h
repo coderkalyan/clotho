@@ -987,8 +987,6 @@ private:
 
     void lower_dyn_array_reverse(Index i);
 
-    void lower_dyn_array_sort(Index i, bool reversed);
-
     void lower_dyn_array_shuffle(Index i);
 
     llvm::AllocaInst* entry_alloca(llvm::Type* ty, const llvm::Twine& name);
@@ -1032,7 +1030,7 @@ private:
 
     void lower_queue_reverse(Index i);
 
-    void lower_queue_sort(Index i, bool reversed);
+    void lower_container_sort(Index i);
 
     void lower_queue_shuffle(Index i);
 
