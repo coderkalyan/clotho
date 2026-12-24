@@ -413,6 +413,10 @@ FetchContent_Declare(
   # (LRM 9.4.2.2). slang also accepted it inside an assignment or a `->>`, where there is no
   # such statement. Not upstream.
   #
+  # slang-randseq-body-context: the code of a randsequence production is part of the body around
+  # it, under the restrictions of a function, `final`, `always_comb`, `always_latch` and
+  # `always_ff` (LRM 13.4, 9.2.3, 9.2.2). slang bound it as if no body held it. Not upstream.
+  #
   # slang-modifiable-method-objects: a method that changes its object, and $random with a seed,
   # need one that may be changed (LRM 6.20, 10.4, 11.4.11, 20.14.1). slang did not ask, so a
   # constant was silently modified and a net or a `?:` accepted. A call's result is changeable

@@ -1478,8 +1478,8 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 if (a.left().kind == ExpressionKind::Concatenation) {
                     reject_concat_resolved_driver(a.left());
                 } else if (as_assignment_pattern(a.left()) != nullptr) {
-                    // TODO: an output onto an assignment pattern (#873). with_force_wake and the
-                    // records of a net's drivers look for parts in a concatenation only.
+                    // TODO: an output onto an assignment pattern (#873). The records of a net's
+                    // drivers look for parts in a concatenation only.
                     unsupported("an output port connected to an assignment pattern is not supported");
                 }
                 // The copy is an implicit continuous assignment (LRM 4.9.6), so a `force`
@@ -1489,7 +1489,6 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 write_target(bind_target(a.left(), b), val, b, l);
             }
             sens.push_back(ir::WaitEvent{ .signal = child_sig, .edge = ir::Edge::Any });
-            sens = with_force_wake(std::move(sens), a.left());
         } else {
             // Input: drive the child net from the source rvalue, resized to the
             // port width; wakes on the source's reads. The copy is a continuous

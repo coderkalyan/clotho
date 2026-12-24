@@ -1,6 +1,9 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
+
 #include <cstdio>
+#include <format>
 #include <string>
 #include <string_view>
 
@@ -246,4 +249,88 @@ endmodule
     CHECK_FALSE(r.ok);
     CHECK(r.diagnostic_text().find("a fixed-size array to an output or inout dynamic array or queue formal") !=
           std::string::npos);
+}
+
+// A production's code is part of the body that holds the randsequence, and may do no more than it.
+TEST_CASE("a production passes no time where the body around it may not (13.4, 9.2.2.2.2, 9.2.3)") {
+    for (const char* const body : {
+           "function void f(); randsequence(m) m : { #1; }; endsequence endfunction initial f();",
+           "function void f(); randsequence(m) m : { wait fork; }; endsequence endfunction initial f();",
+           "function void f(); randsequence(m) m : { fork ; join }; endsequence endfunction initial f();",
+           "function void f(); randsequence(m) m : { s.get(); }; endsequence endfunction initial f();",
+           "function void f(); randsequence(m) m : { randsequence(n) n : { @e; }; endsequence }; "
+           "endsequence endfunction initial f();",
+           "always_comb randsequence(m) m : { #1; }; endsequence",
+           "final randsequence(m) m : { #1; }; endsequence",
+         }) {
+        const LowerResult r = lower_text(std::format("module top; semaphore s = new(1); event e; {} endmodule", body));
+        INFO(body);
+        CHECK_FALSE(r.ok);
+        CHECK(std::ranges::any_of(r.diagnostics, [](const Diagnostic& d) {
+            return d.severity == Severity::Error && d.reason == ErrorReason::Illegal;
+        }));
+    }
+}
+
+// A fork-join_none block may hold anything, also inside a function (13.4.4).
+TEST_CASE("a production passes time where the body around it may") {
+    const LowerResult r = lower_text(R"(
+        module top;
+            function void f();
+                randsequence(m) m : { fork #1; join_none }; endsequence
+            endfunction
+            initial begin
+                f();
+                randsequence(m) m : { #1; }; endsequence
+            end
+        endmodule
+    )");
+    CHECK_MESSAGE(r.ok, r.diagnostic_text());
+}
+
+// An always_ff counts the event controls of its productions with its own (9.2.2.4).
+TEST_CASE("a randsequence in an always_ff has the procedure's one event control") {
+    const LowerResult legal = lower_text(R"(
+        module top;
+            bit clk;
+            int x;
+            always_ff @(posedge clk) randsequence(m) m : { x <= x + 1; }; endsequence
+        endmodule
+    )");
+    CHECK_MESSAGE(legal.ok, legal.diagnostic_text());
+
+    const LowerResult second = lower_text(R"(
+        module top;
+            bit clk, other;
+            always_ff @(posedge clk) randsequence(m) m : { @(posedge other); }; endsequence
+        endmodule
+    )");
+    CHECK_FALSE(second.ok);
+}
+
+// Refused until an assertion in procedural code follows the control flow that reaches it.
+TEST_CASE("a concurrent assertion in a production is rejected") {
+    const LowerResult r = lower_text(R"(
+        module top;
+            bit clk;
+            always @(posedge clk) randsequence(m) m : { assert property (0); }; endsequence
+        endmodule
+    )");
+    CHECK_FALSE(r.ok);
+}
+
+// A fork around the randsequence is outside the scope of a production's formals (9.3.2).
+TEST_CASE("a production uses its own ref formal inside a fork around the randsequence") {
+    constexpr std::string_view src = R"(
+        module m;
+            int x = 7;
+            initial begin
+                fork
+                    randsequence(s) s : p(x); p(ref int a) : { $display("%0d", a); }; endsequence
+                join_none
+                #1;
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "7\n");
 }
