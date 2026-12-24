@@ -233,9 +233,20 @@ configuration does not.
   path after `kEmergencyFactor` (4) budgets with no collection, before the
   allocation (no half-built object), by the ordinary young/full policy.
   Failing loudly was rejected: the loop is legal SV. No stack base recorded
-  (static init, tests) means allocation never collects. An event constructed as
-  a container element never collects (`rt_gc_alloc_held`: the elements built so
-  far sit in a buffer its container does not name yet).
+  (static init, tests) means allocation never collects.
+- Event elements (`new[n]`, a new associative entry or default) are made where
+  no walk of their container is sure to reach them, so the buffer is a
+  conservative range for the length of the build (`rt_gc_build_begin`). Copying
+  elements makes no event.
+- A container operation records its write barrier after the runtime call: a
+  collection while the operands are evaluated or elements are built clears an
+  earlier record. Nothing allocates from the collector between the store and the
+  barrier. A read that makes an associative array's default records the array
+  too.
+- No container names a part-built element. A new associative entry is inserted
+  with its key and an empty slot, and takes its element when that is whole. Its
+  array is recorded before the call as well, so that a collection in the build
+  finds what the key names.
 - `--gc-heap-max`: growth past the ceiling (whole 4 MiB chunks) runs a full
   emergency collection, retries, then a located fatal at the `new` site.
   Counts the object heap only, not owned buffers. The fatal does
@@ -330,9 +341,10 @@ configuration does not.
   time step to run in).
 - `wait (w.get() == null)` (8.30.3): a specialization some `wait`/`@` reads
   carries a second field, the referent's change notifier; `clear()` fires it as
-  any store to a waited-on property does; the collector pends it on the `->>`
-  chain and the safepoint fires that chain on the cold side of its poll, so
-  waiters run in the active region of the time step beginning. `get_id`
+  any store to a waited-on property does; the collector pends it in front of the
+  `->>` chain and the safepoint fires what the collection added, on the cold side
+  of its poll, so waiters run in the active region of the time step beginning
+  and a `->> #d e` due then keeps its NBA region. `get_id`
   (8.30.5) is the identity number.
 - What a design sees depends on when collections run (`--gc-nursery`,
   `--gc-full-every`, `--gc-stress`); a cadence that never collects never

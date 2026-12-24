@@ -253,6 +253,26 @@ const Expression* Lowerer::body_disable(const AssertionExpr& expr) {
     }
 }
 
+// slang binds the declaration in the scope that holds it, so the names in the
+// condition resolve there (LRM 16.15), and resolves the inheritance and override
+// rules: enclosing generate blocks and nested declarations, never across an
+// instantiation.
+Lowerer::DefaultDisable Lowerer::default_disable() const {
+    const slang::ast::Compilation& comp = scope_->getCompilation();
+    const Expression* const        cond = comp.getDefaultDisable(*scope_);
+    if (cond == nullptr) {
+        return {};
+    }
+    // The declaring scope is the outermost one the same condition is in effect in.
+    const Scope* scope = scope_;
+    for (const Scope* up = scope->asSymbol().getParentScope(); up != nullptr && comp.getDefaultDisable(*up) == cond;
+         up              = up->asSymbol().getParentScope()) {
+        scope = up;
+    }
+
+    return { cond, scope };
+}
+
 // The control code one of the nine named tasks stands for (LRM 20.12's
 // equivalence table), or 0 for a name that is not one of them.
 int32_t Lowerer::named_control_code(std::string_view name) {
@@ -1569,11 +1589,12 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
                     "is what LRM 24.4 asks for anyway");
     }
 
-    // Peel the disable condition. LRM 16.15: it is deliberately NOT sampled,
-    // so it is evaluated from live values while every other root reads the
-    // sampled shadow.
+    // What disables the assertion. LRM 16.15: the condition is deliberately NOT
+    // sampled, so it is evaluated from live values while every other root reads
+    // the sampled shadow.
     //
-    // Two places may carry one, and LRM 16.12 makes them mutually exclusive:
+    // Two places may carry an explicit one, and LRM 16.12 makes them mutually
+    // exclusive:
     // "Nesting of disable iff clauses, explicitly or through property
     // instantiations, is not allowed". So there is no precedence to define and
     // none is invented here -- an assertion carrying its own clause while the
@@ -1597,6 +1618,14 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
                     "`disable iff`: nesting of disable iff clauses is illegal (LRM 16.12)");
         }
         disable = declared;
+    }
+    // With neither, the default in scope applies (LRM 16.15). It covers the
+    // concurrent assertion statements (16.14), of which `expect` is not one.
+    const Scope* disable_scope = nullptr;
+    if (disable == nullptr && kind != ir::AssertionKind::Expect) {
+        const DefaultDisable inherited = default_disable();
+        disable                        = inherited.condition;
+        disable_scope                  = inherited.scope;
     }
 
     const sva::Request request{
@@ -1643,7 +1672,7 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
         monitors_per_scope_.resize(cur_scope_id() + 1, 0);
     }
     monitor_ordinal_ = monitors_per_scope_[cur_scope_id()]++;
-    const ExpectPorts ports = emit_monitor(lowered, monitor, id, actions, control_for(a));
+    const ExpectPorts ports = emit_monitor(lowered, monitor, id, actions, control_for(a), disable_scope);
     module_.monitors.push_back(std::move(monitor));
 
     if (kind == ir::AssertionKind::Expect) {

@@ -3221,7 +3221,20 @@ output, or inout" (13.5.2). Against it, 19.3 names "output or inout" where 19.8.
 
 Ruled by the LRM judges (Inferred).
 
-## 192. Width, sign and rounding of literals (5.7.1, 5.8)
+## 192. What converts to a string without a cast (6.16, Table 6-9, 11.4.11, 11.4.13, 11.10)
+
+A string literal does, and so does a concatenation, replication or `?:` built only from string
+literals. An operator that computes with a literal treats it as a number (11.10), so its result
+needs a cast, and so does a form with a number in any part: `s = -"a"`, `s == ("a" ^ "b")`,
+`s = c ? "a" : 8'h41`, `s = {8'h41, "c"}`, `s inside {["a" : 8'h7a]}` and `{s, "0" + n}`
+are illegal. So is a tolerance range in a string comparison, `[A +/- B]` or `[A +%- B]`, whose
+bounds are computed (11.4.13).
+
+Inferred, except the `?:` and concatenation assignments, which the text settles. Code:
+`patches/slang-literal-operator-result.patch`. Tests: `tests/string_test.cpp` ("a number does
+not convert to a string without a cast").
+
+## 193. Width, sign and rounding of literals (5.7.1, 5.8)
 
 - `'sh8000_0000` is positive 2147483648 and at least 33 bits wide: an unsized number has "at least
 the minimum width needed to properly represent the value, including a sign bit". Against it, the
@@ -3240,7 +3253,7 @@ accurate to within" the precision could mean that the literal is rounded.
 
 Ruled by the LRM judges (Inferred).
 
-## 193. String literals: arrays of bytes, quotes, escapes and tabs (5.3, 5.9)
+## 194. String literals: arrays of bytes, quotes, escapes and tabs (5.3, 5.9)
 
 - `byte a[0:3] = "AB";` stores 41, 42, 00, 00, and a longer string loses its rightmost characters:
 5.9 has it "left justified", and strings are zero-padded elsewhere. Against it, left justification
@@ -3262,7 +3275,7 @@ does not allow there.
 
 Ruled by the LRM judges (Inferred).
 
-## 194. Reals that become integers, and integers beside reals (6.12.1, 11.8.2)
+## 195. Reals that become integers, and integers beside reals (6.12.1, 11.8.2)
 
 - A real too large for its target is rounded exactly and keeps its low bits: `byte b = 300.0;`
 stores 44 and `int i = 5.0e9;` stores 705032704. NaN and infinity give x, or 0 in a 2-state
@@ -3285,7 +3298,7 @@ says flatly that this is not an assignment-like context.
 
 Ruled by the LRM judges (Inferred).
 
-## 195. Bit-stream and size casts of handles, unions and reals (6.24.1, 6.24.3)
+## 196. Bit-stream and size casts of handles, unions and reals (6.24.1, 6.24.3)
 
 - A bit-stream cast of a class handle converts the members of the object, base class members first,
 and a null handle gives no bits: `shortint'(c)` of an object with two `byte` members 1 and 2 is
@@ -3300,7 +3313,7 @@ typedef `w` rounds. Against it, "to 32 bits using either casting or assignment" 
 
 Ruled by the LRM judges (Inferred).
 
-## 196. What a chandle may be used in (6.14)
+## 197. What a chandle may be used in (6.14)
 
 - `@(c)` on a chandle is an error: chandles "shall not be used" in "sensitivity lists or event
 expressions". Against it, 9.4.2 says when an event on a chandle is created. Deviation: Clotho
@@ -3312,7 +3325,7 @@ value is for tests. Against it, `!` takes any operand with a truth value. Deviat
 
 Ruled by the LRM judges (Inferred).
 
-## 197. Matching and equivalent types, `ref` formals and `type(this)` (6.22, 6.23, 13.5.2)
+## 198. Matching and equivalent types, `ref` formals and `type(this)` (6.22, 6.23, 13.5.2)
 
 - A queue or fixed-size array cannot be passed to `ref int a[]`: 13.5.2 wants "equivalent data
 types", which includes the same kind of array, and allows "No casting". Against it, the second
@@ -3330,7 +3343,7 @@ type under two names. Against it, the closed list of 6.22.1 does not name the pa
 
 Ruled by the LRM judges (Inferred).
 
-## 198. What `$cast` accepts (6.24.2)
+## 199. What `$cast` accepts (6.24.2)
 
 - `$cast` to an enum checks the value before converting it: with `enum bit [1:0] {A, B} e;`,
 `$cast(e, 5)` and `$cast(e, 1'bx)` return 0 and leave `e` alone. 6.24.2 asks "whether an expression
@@ -3345,7 +3358,7 @@ size error. Against it, 6.24.2 defines validity by types only. Deviation: intern
 
 Ruled by the LRM judges (Inferred).
 
-## 199. Enum declarations: base types, x values and generated names (6.19)
+## 200. Enum declarations: base types, x values and generated names (6.19)
 
 - A typedef of a one-dimensional vector is a legal enum base: `enum nib_t {A} v;` with
 `typedef logic [3:0] nib_t;`. Adding a dimension, `enum nib_t [1:0]`, is an error, since the syntax
@@ -3365,7 +3378,7 @@ expressions" and judges their range by discarded bits, which a real does not hav
 
 Ruled by the LRM judges (Inferred).
 
-## 200. Enum values in expressions (6.19.3, 6.19.4)
+## 201. Enum values in expressions (6.19.3, 6.19.4)
 
 - Two different enumerations may be compared, and their numbers are compared: enum variables "are
 auto-cast into integral values". A warning is allowed. Against it, 6.19.3 says they are
@@ -3381,7 +3394,7 @@ admits only package- and class-scoped members.
 
 Ruled by the LRM judges (Inferred; the hierarchical name is Text).
 
-## 201. Converting between strings and numbers (6.16)
+## 202. Converting between strings and numbers (6.16)
 
 - `atohex`, `atooct` and `atobin` take x, z and `?` as digits, and `atoi` does not: 6.16.9 scans
 "digits", and those of 5.7.1 include them. `"0x1F".atohex()` is `32'h00000x1f`. Against it,
@@ -3398,7 +3411,7 @@ whose usual case-blind counterpart folds so. Against it, upper-case folding fits
 
 Ruled by the LRM judges (Inferred).
 
-## 202. Strings and integral operands (6.16, 11.4.12.2, Table 6-9)
+## 203. Strings and integral operands (6.16, 11.4.12.2, Table 6-9)
 
 - `{s, i}` and `{s, u[0]}` with integral `i` and `u` are errors: each operand "can be a string
 literal or an expression of string type". Only literals, and expressions built from them, convert
@@ -3414,7 +3427,7 @@ integral value, which would need a cast. Deviation: Clotho merges the literals' 
 
 Ruled by the LRM judges (Inferred).
 
-## 203. Characters and methods of a string (6.16, 10.4.2)
+## 204. Characters and methods of a string (6.16, 10.4.2)
 
 - A string index is converted to `int` first, so `s[i]` with an all-x `i` is `s[0]`: indexing is
 "semantically equivalent" to `getc` and `putc`, which take an `int`. Against it, every other index
@@ -3430,7 +3443,7 @@ any primary there.
 
 Ruled by the LRM judges (Inferred).
 
-## 204. Default values of structure and union members (7.2.2, 7.3)
+## 205. Default values of structure and union members (7.2.2, 7.3)
 
 - A member's default value does not stop a continuous assignment from driving the member: with
 `struct {int a = 5; int b;} s;`, `assign s.a = x;` is legal, while an initializer on `s` is not.
@@ -3447,7 +3460,7 @@ accepts it (#504).
 
 Ruled by the LRM judges (Inferred).
 
-## 205. Member names, `===` on reals and members of a call result (7.2, 11.4.5, 13.4.1)
+## 206. Member names, `===` on reals and members of a call result (7.2, 11.4.5, 13.4.1)
 
 - Two members of one structure or union with one name are an error: members are "referenced by
 name". Against it, the clauses on name spaces do not list structures.
@@ -3460,7 +3473,7 @@ call. Deviation: Clotho refuses a select of a call result (#424).
 
 Ruled by the LRM judges (Inferred).
 
-## 206. Signing and dimensions of packed structures and unions (7.2.1, 7.3.1, 7.4.1)
+## 207. Signing and dimensions of packed structures and unions (7.2.1, 7.3.1, 7.4.1)
 
 - In `struct packed signed {logic [3:0] n;} [1:0] v;` each element is signed and the whole array is
 not, as for a packed array of a signed typedef. `signed` belongs to the structure, which "is
@@ -3474,7 +3487,7 @@ says "only" and omits unions. Deviation: Clotho refuses the dimension after `sof
 
 Ruled by the LRM judges (Inferred).
 
-## 207. Slice bounds and array indices (7.4.5, 11.5.1, 11.5.2)
+## 208. Slice bounds and array indices (7.4.5, 11.5.1, 11.5.2)
 
 - Slice bounds against the declared direction are illegal, `a[0:1]` of `int a[3:0]`: 7.4.5 refers to
 11.5.1, which orders the bounds. Against it, 7.4.5 states no such rule of its own.
@@ -3487,7 +3500,7 @@ gives for vectors.
 
 Ruled by the LRM judges (Inferred).
 
-## 208. What a union may hold, and what its tag costs (7.3, 7.3.2, 25.9)
+## 209. What a union may hold, and what its tag costs (7.3, 7.3.2, 25.9)
 
 - An untagged union may hold no string, dynamic array, queue, associative array, class handle or
 event, at any depth: "Dynamic types and chandle types shall not be used in untagged unions", and
@@ -3502,7 +3515,7 @@ to code for all the member names". Against it, 7.3.2 also calls the tag "additio
 
 Ruled by the LRM judges (Inferred; a direct virtual interface member is Text).
 
-## 209. What can be done with a whole unpacked union (6.4, 6.24.3, 11.2.2, 20.6.2)
+## 210. What can be done with a whole unpacked union (6.4, 6.24.3, 11.2.2, 20.6.2)
 
 An unpacked union can be assigned as a whole, but `==` on it or on a structure containing it is
 illegal, and so is `$bits` of either. 11.2.2 lists only structures and arrays as comparable
@@ -3513,7 +3526,7 @@ accepts both (#504).
 
 Ruled by the LRM judges (Inferred).
 
-## 210. Constant patterns and tagged values (11.9, 12.6, 12.6.1)
+## 211. Constant patterns and tagged values (11.9, 12.6, 12.6.1)
 
 - x and z in a constant pattern match themselves under `if`, `?:` and plain `case ... matches`:
 `2'b1x matches 2'b1x` is true. `casez` and `casex` have "the same semantics" except for the bits
@@ -3528,7 +3541,7 @@ type". Against it, 11.9 also says "shall have the corresponding member type".
 
 Ruled by the LRM judges (Inferred).
 
-## 211. Pattern forms and `&&&` predicates (12.6)
+## 212. Pattern forms and `&&&` predicates (12.6)
 
 - A pattern may omit only what the text allows: the value of a `void` member, and members of a
 structure pattern with named members. `v matches tagged Valid` for a non-`void` member and
@@ -3548,7 +3561,7 @@ patterns use it for arrays.
 
 Ruled by the LRM judges (Inferred; the parenthesized predicate is Text).
 
-## 212. Keys of an assignment pattern (10.9.1, 10.9.2)
+## 213. Keys of an assignment pattern (10.9.1, 10.9.2)
 
 - `string` is a legal type key, as the example of 10.9.2 needs. Against it, the syntax of a type key
 omits `string`, and the syntax is normative.
@@ -3570,7 +3583,7 @@ applied recursively". Against it, that sentence stands where `default` is explai
 
 Ruled by the LRM judges (Inferred).
 
-## 213. Index keys, sizes and targets of assignment patterns (10.9, 13.5.3, 23.2.2.4)
+## 214. Index keys, sizes and targets of assignment patterns (10.9, 13.5.3, 23.2.2.4)
 
 - An index key outside the array, or with x or z, is an error: a key gives a value "for a keyed
 element", so it must name one. Against it, 7.4.5 lets a write with an invalid index do nothing.
@@ -3593,7 +3606,7 @@ and `a[2]`. 21.4 keeps addresses within "the bounds of the slice's range". With 
 
 Ruled by the LRM judges (Inferred).
 
-## 214. `new[]`: its target, size and initializer (7.5.1)
+## 215. `new[]`: its target, size and initializer (7.5.1)
 
 - `new[]` on a subarray that does not exist does nothing, and a warning is allowed: with
 `int a[2][][];`, `a[1][0] = new[2];` leaves `a[1]` empty. A write with an invalid index "shall
@@ -3614,7 +3627,7 @@ assignment-like one. Deviation: Clotho takes only a dynamic array there (#525).
 
 Ruled by the LRM judges (Inferred).
 
-## 215. Slice bounds and the kind of a slice (7.4.5, 7.6, 7.10.1)
+## 216. Slice bounds and the kind of a slice (7.4.5, 7.6, 7.10.1)
 
 - A slice written against the array's direction is a compile-time error, `d[2:1]` of a dynamic
 array, except on a queue, where it is empty. A slice is "one or more contiguous elements", and
@@ -3633,7 +3646,7 @@ Deviation: a write to a queue slice is dropped (#720).
 
 Ruled by the LRM judges (Inferred).
 
-## 216. Which arrays are compatible in assignments and arguments (6.22.2, 7.6, 7.7)
+## 217. Which arrays are compatible in assignments and arguments (6.22.2, 7.6, 7.7)
 
 - Only the outermost dimension may differ in kind: with `int A[2][100:1]; int D[3][][];`,
 `A = D[2];` is a compile-time error and `A[0] = D[2][0];` is checked at run time. Faster dimensions
@@ -3650,7 +3663,7 @@ of array" with equivalent elements, and 7.10.5 discards an excess. No passage sp
 
 Ruled by the LRM judges (Inferred; bounded queues as equivalent types is Text).
 
-## 217. Unpacked array concatenations (10.10, 11.4.5)
+## 218. Unpacked array concatenations (10.10, 11.4.5)
 
 - Each item is evaluated on its own: with 8-bit `a = 200, b = 100`, `r = {a + b};` stores 44 in an
 `int` element while `r = '{a + b};` stores 300, and `{'1}` gives 1. Only the items of patterns are
@@ -3667,7 +3680,7 @@ any other context", and comparison is none. Against it, 7.10.1 writes `Q[n:n] ==
 
 Ruled by the LRM judges (Inferred).
 
-## 218. Associative literals, defaults and self-assignment (7.9.11, 10.9)
+## 219. Associative literals, defaults and self-assignment (7.9.11, 10.9)
 
 - Assigning a literal without a default removes the earlier default, while `delete()` keeps it:
 "the whole array contents can be replaced using an array literal", and a default does not affect
@@ -3680,7 +3693,7 @@ first.
 
 Ruled by the LRM judges (Inferred).
 
-## 219. When a nonexistent associative element comes to exist (7.8.6, 7.8.7)
+## 220. When a nonexistent associative element comes to exist (7.8.6, 7.8.7)
 
 - Calling a method that updates a nonexistent element creates it: `aq[3].push_back(1);` leaves one
 entry, and so do `push_front` and `insert`. `aq[8].size()` creates nothing, and neither does
@@ -3698,7 +3711,7 @@ write. Deviation: a read at an x index ignores the default (#722).
 
 Ruled by the LRM judges (Inferred).
 
-## 220. Traversal, index conversion and `foreach` of associative arrays (7.8, 7.9, 12.7.3)
+## 221. Traversal, index conversion and `foreach` of associative arrays (7.8, 7.9, 12.7.3)
 
 - `first`, `last`, `next` and `prev` with nothing to return give 0, also with an argument narrower
 than the index: -1 means that an index was delivered truncated. Against it, the condition for -1 in
@@ -3718,7 +3731,7 @@ where no order is defined. Against it, 12.7.3 is silent.
 
 Ruled by the LRM judges (Inferred).
 
-## 221. What keeps a reference to a container element (7.10.3, 13.5.2)
+## 222. What keeps a reference to a container element (7.10.3, 13.5.2)
 
 - Assigning a whole associative array outdates references to its old elements: they are "removed
 from the array" when the entries are cleared. Against it, 13.5.2 names queues and dynamic arrays
@@ -3733,7 +3746,7 @@ limits "a queue declared with" a bound.
 
 Ruled by the LRM judges (Inferred).
 
-## 222. Missing queue elements by reference, and element reads outside procedures (6.21, 7.10.1)
+## 223. Missing queue elements by reference, and element reads outside procedures (6.21, 7.10.1)
 
 - A nonexistent queue element passed by reference is a detached variable, `q[$+1]` included, and a
 method that updates one is ignored, except on `q[$+1]`, where it creates the element. A method that
@@ -3745,7 +3758,7 @@ Against it, the term is undefined there.
 
 Ruled by the LRM judges (Inferred).
 
-## 223. Indices in array methods (7.4.5, 7.8.1, 7.12.1, 7.12.4)
+## 224. Indices in array methods (7.4.5, 7.8.1, 7.12.1, 7.12.4)
 
 - On a wildcard `[*]` array, methods that return elements or one value are legal, and only those
 that hand out an index are not: the `*_index` locators and `item.index`. 7.12.4 and 7.12.1 ban just
@@ -3766,7 +3779,7 @@ function gets positions (#735).
 
 Ruled by the LRM judges (Inferred).
 
-## 224. Keys, order and conditions of the locator methods (7.12.1, 12.4)
+## 225. Keys, order and conditions of the locator methods (7.12.1, 12.4)
 
 - `unique`, `min` and `max` without `with` are illegal on class handles and unpacked structures:
 the clause may be omitted only "if the relational operators (<, >, ==) are defined" for the element
@@ -3787,7 +3800,7 @@ Against it, 12.4 also says "nonzero known value".
 
 Ruled by the LRM judges (Inferred; the ban on `unique` without `with` is Text).
 
-## 225. Ordering methods: direction, unknown keys and references (7.10.3, 7.12.2, 13.5.2)
+## 226. Ordering methods: direction, unknown keys and references (7.10.3, 7.12.2, 13.5.2)
 
 - `sort` puts the smallest element at the left bound, `a[3]` of `int a[3:0]`: array order is left
 to right in assignment and concatenation. Against it, "ascending" could mean by index.
@@ -3801,7 +3814,7 @@ through `push_front`. Deviation: the run stops on a stale reference (#739).
 
 Ruled by the LRM judges (Inferred).
 
-## 226. Result of a reduction, and of `map` on a default (7.12.3, 7.12.5)
+## 227. Result of a reduction, and of `map` on a default (7.12.3, 7.12.5)
 
 - A reduction of one element returns it unchanged, x and z included: the elements are "joined by"
 the operator, and one has no join. Against it, an operator applied to z gives x elsewhere.

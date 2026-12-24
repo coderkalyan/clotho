@@ -1721,7 +1721,8 @@ namespace {
 
 // Every call, in any top or outside them all, of a task or function that a
 // different top-level module's instances declare (`a.f()` in `top`).
-struct ForeignCallScan : ASTVisitor<ForeignCallScan, VisitFlags::AllGood> {
+struct ForeignCallScan : ScopeConditionVisitor<ForeignCallScan> {
+    using ScopeConditionVisitor<ForeignCallScan>::handle;
     ForeignCalls& out;
     // The top-level instance being walked; null in a package or `$unit`.
     const InstanceSymbol* top = nullptr;
