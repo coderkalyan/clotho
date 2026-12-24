@@ -30,6 +30,40 @@ namespace fs = std::filesystem;
 using namespace clotho;
 using clotho::test::detail::read_file;
 
+// How a design fared. The kind of a failure decides which entry of known-failures.txt,
+// if any, excuses it.
+enum class Kind {
+    Pass,
+    Refused,    // every error of its lowering is a construct Clotho does not implement
+    Wrong,      // anything else than what the file beside the design says
+    Crashed,    // the process that compiled or ran it ended abnormally
+    SuiteCheck, // an exception in the runner's process, as the suite's checks report
+    BadTest,    // the files beside the design do not say what it does
+};
+
+struct Outcome {
+    Kind        kind = Kind::Pass;
+    std::string detail; // why it did not pass
+};
+
+std::string_view kind_name(Kind kind) {
+    switch (kind) {
+        case Kind::Pass:
+            return "passes";
+        case Kind::Refused:
+            return "refused";
+        case Kind::Wrong:
+            return "wrong result";
+        case Kind::Crashed:
+            return "crashed";
+        case Kind::SuiteCheck:
+            return "failed a check of the suite";
+        case Kind::BadTest:
+            return "bad test";
+    }
+    return "?";
+}
+
 // Through the driver, as `clotho` lowers a file: it makes errors of some warnings that
 // the other entry points leave as warnings.
 LowerResult lower_design(const fs::path& design) {
@@ -52,16 +86,22 @@ bool reports_problem(std::string_view err) {
     return false;
 }
 
-// Why the design does not print `expected` and end normally, or empty when it does. It is
-// lowered here too, not only in the process that runs it, because the suite's checks of
-// every lowered design (Twin.h, ConfigMatrix.h) are installed here. A known failure is not:
-// its bug may end the process that lowers it.
-std::string output_failure(const fs::path& design, std::string_view expected, bool known) {
-    if (!known) {
-        const LowerResult r = lower_design(design);
-        if (!r.ok) {
-            return "rejected:\n" + r.diagnostic_text();
-        }
+// The kind of a lowering that did not end as the design's file says.
+Kind lowering_failure(const test::Lowering& l) {
+    const bool refusal =
+      !l.ok && !l.errors.empty() && std::ranges::all_of(l.errors, [](const test::Lowering::Error& e) {
+          return e.reason == ErrorReason::Unsupported;
+      });
+    return refusal ? Kind::Refused : Kind::Wrong;
+}
+
+// Passes when `l` is a rejection of illegal code at `line` alone. A construct Clotho
+// does not implement is refused whether it is legal or not, so only an error that says
+// the code is illegal counts. The rest of the design is legal, so an error on any other
+// line is wrong.
+Outcome judge_rejection(const test::Lowering& l, uint32_t line) {
+    if (l.ok) {
+        return { Kind::Wrong, "accepted" };
     }
     const bool rejected = !l.errors.empty() && std::ranges::all_of(l.errors, [&](const test::Lowering::Error& e) {
         return e.reason == ErrorReason::Illegal && e.line == line;
@@ -156,6 +196,21 @@ Outcome judge_files(const fs::path& design, std::string_view child) {
     const test::DesignRun run = test::run_design_captured(read_file(design));
     require_started(run);
     return judge_run(run, read_file(expected));
+}
+
+// The outcome `judgment` returns, or a failed check of the suite when it throws: the
+// checks report by throwing, which must not end the loop over the designs.
+template<class Judgment>
+Outcome caught(Judgment&& judgment) {
+    try {
+        return judgment();
+    } catch (const std::exception& e) {
+        return { Kind::SuiteCheck, e.what() };
+    }
+}
+
+Outcome judge(const fs::path& design, std::string_view child = {}) {
+    return caught([&] { return judge_files(design, child); });
 }
 
 std::vector<fs::path> suite_files() {
@@ -257,16 +312,12 @@ TEST_CASE("lrm runner: a known failure names a design and where it is tracked") 
     }
 }
 
-// Judges the design `text` with the given files beside it.
-bool passes(std::string_view text, std::optional<std::string> expected, std::optional<std::string> illegal) {
-    const fs::path dir = fs::temp_directory_path() / clotho::test::detail::unique_stem();
-    fs::create_directories(dir);
-    const auto write = [&](const char* name, std::string_view content) {
-        std::ofstream(dir / name, std::ios::binary) << content;
-    };
-    write("t.sv", text);
-    if (expected) {
-        write("t.expected", *expected);
+TEST_CASE("lrm runner: a listing excuses only the failure it names") {
+    using enum Kind;
+    const auto accepts = [](Kind kind, std::string_view listed) { return verdict({ kind, "why" }, listed).empty(); };
+    CHECK(accepts(Pass, ""));
+    for (const Kind kind : { Refused, Wrong, Crashed, SuiteCheck, BadTest }) {
+        CHECK_FALSE(accepts(kind, ""));
     }
     CHECK(accepts(Refused, "refused"));
     for (const Kind kind : { Pass, Wrong, Crashed, SuiteCheck, BadTest }) {
@@ -277,6 +328,46 @@ bool passes(std::string_view text, std::optional<std::string> expected, std::opt
     for (const Kind kind : { Pass, Refused, SuiteCheck, BadTest }) {
         CHECK_FALSE(accepts(kind, "bug"));
     }
+}
+
+// A directory holding the design t.sv and the given files beside it.
+struct Scratch {
+    fs::path dir = fs::temp_directory_path() / clotho::test::detail::unique_stem();
+
+    Scratch(std::string_view                  text,
+            const std::optional<std::string>& expected,
+            const std::optional<std::string>& illegal) {
+        fs::create_directories(dir);
+        const auto write = [&](const char* name, std::string_view content) {
+            std::ofstream(dir / name, std::ios::binary) << content;
+        };
+        write("t.sv", text);
+        if (expected) {
+            write("t.expected", *expected);
+        }
+        if (illegal) {
+            write("t.illegal", *illegal);
+        }
+    }
+    ~Scratch() {
+        fs::remove_all(dir);
+    }
+    Scratch(const Scratch&)            = delete;
+    Scratch& operator=(const Scratch&) = delete;
+
+    fs::path design() const {
+        return dir / "t.sv";
+    }
+};
+
+// How the design `text` with the given files fares, lowered as an unlisted design is and
+// as a listed one is, which must agree.
+Kind judged(std::string_view text, std::optional<std::string> expected, std::optional<std::string> illegal) {
+    const Scratch scratch(text, expected, illegal);
+    const Outcome outcome = judge(scratch.design());
+    INFO(outcome.detail);
+    CHECK(judge(scratch.design(), test::lower_design_flag).kind == outcome.kind);
+    return outcome.kind;
 }
 
 TEST_CASE("lrm runner: a design passes only with its output, status 0 and a silent stderr") {

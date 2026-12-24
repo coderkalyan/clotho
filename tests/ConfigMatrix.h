@@ -710,6 +710,7 @@ private:
     std::set<std::string>                  differed_;
     std::vector<std::string>               stale_;
     std::string                            test_;
+    std::string                                      case_;     // the test case, while a subject is named
     std::vector<std::pair<std::string, std::string>> excluded_; // (variant, why), WithoutVariant
     Stats                                  stats_;
 };

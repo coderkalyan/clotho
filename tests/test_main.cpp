@@ -85,6 +85,29 @@ int run_design(const char* path) {
     return clotho::ir::run_jit(*r.module, /*timings=*/nullptr, config, /*plusargs=*/{}, clotho::loc_resolver(r));
 }
 
+// Lower-design child mode: lower the file through the driver, as the LRM suites'
+// runner does in its own process (lrm_test.cpp), and report the outcome (Subprocess.h).
+// A design whose bug ends the compiler then ends only this process.
+int report_lowering(const char* path) {
+    binary_std_streams();
+#if !defined(_WIN32)
+    limit_child();
+#endif
+    const std::string_view       args[] = { path };
+    const clotho::test::Lowering l      = clotho::test::summarize(clotho::lower_sources(args));
+    std::fputs(l.text.c_str(), stderr);
+    std::fputs(clotho::test::lowering_report(l).c_str(), stdout);
+    return 0;
+}
+
+// Abort mode: end as a crashed child ends.
+[[noreturn]] void abort_child() {
+#if !defined(_WIN32)
+    limit_child();
+#endif
+    std::abort();
+}
+
 // Encoding-violation mode: call the report the extra-asserts check reaches, as the
 // generated code would, from line 7 column 12 of a file whose text is the file's
 // first line. See encoding_check_test.cpp.

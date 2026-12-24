@@ -128,11 +128,13 @@ inline std::string read_file(const std::filesystem::path& p) {
     return ss.str();
 }
 
-// Spawn the test binary in single-design mode against `source`, always
-// redirecting stdout to a temp file and stderr too when `capture_err`. `env`
-// holds space-separated `NAME=value` assignments that apply to the child only.
-inline DesignRun spawn_design(std::string_view source, bool capture_err, std::string_view env,
-                              std::string_view flag = run_design_flag) {
+// Run the test binary in mode `flag` on the file `src`, always redirecting stdout
+// to a temp file and stderr too when `capture_err`. `environment` holds
+// space-separated `NAME=value` assignments that apply to the child only.
+inline DesignRun spawn_mode(std::string_view             flag,
+                            const std::filesystem::path& src,
+                            bool                         capture_err,
+                            const std::string&           environment) {
     namespace fs = std::filesystem;
 
     const std::string stem = unique_stem();
@@ -186,6 +188,35 @@ inline DesignRun spawn_design(std::string_view source, bool capture_err, std::st
         run.err = read_file(err);
         fs::remove(err, ec);
     }
+    return run;
+}
+
+// Spawn the test binary in single-design mode against `source`, always
+// redirecting stdout to a temp file and stderr too when `capture_err`. `env`
+// holds space-separated `NAME=value` assignments that apply to the child only.
+inline DesignRun spawn_design(std::string_view source,
+                              bool             capture_err,
+                              std::string_view env,
+                              std::string_view flag = run_design_flag) {
+    namespace fs = std::filesystem;
+
+    const std::string stem = unique_stem();
+    const fs::path    dir  = fs::temp_directory_path();
+    const fs::path    src  = dir / (stem + ".sv");
+#ifdef CLOTHO_EXTRA_ASSERTS
+    const fs::path    trace = dir / (stem + ".trace");
+    const std::string environment =
+      std::string(env) + (env.empty() || env.back() == ' ' ? "" : " ") + "CLOTHO_TRACE_REPORT=" + trace.string() + " ";
+#else
+    const std::string environment(env);
+#endif
+    {
+        std::ofstream f(src, std::ios::binary);
+        f.write(source.data(), static_cast<std::streamsize>(source.size()));
+    }
+    const DesignRun run = spawn_mode(flag, src, capture_err, environment);
+    std::error_code ec;
+    fs::remove(src, ec);
 #ifdef CLOTHO_EXTRA_ASSERTS
     const std::string trace_text = read_file(trace);
     fs::remove(trace, ec);
