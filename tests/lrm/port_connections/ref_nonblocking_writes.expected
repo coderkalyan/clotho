@@ -1,0 +1,3 @@
+time 3, both pending: ports 02 04 outside 02 04
+time 5, first written: ports 20 04 outside 20 04
+time 8, added to both: ports 21 42 outside 21 42

@@ -1,0 +1,2 @@
+narrow: bits=4 v=9 enc=6
+wide: bits=16 v=abcd enc=25

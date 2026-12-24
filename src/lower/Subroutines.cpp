@@ -2377,13 +2377,22 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
         // A DPI open-array formal (LRM 35.5.6.2): pass the actual array's lvalue
         // leaf. The backend builds the svOpenArray descriptor from the actual's
         // array type at the call site. lower_type would fail on DPIOpenArrayType,
-        // so intercept before it. Input-only (guarded in build_dpi_open_array_arg).
+        // so intercept before it.
         if (formals[i]->getType().getCanonicalType().as_if<slang::ast::DPIOpenArrayType>()) {
             const Expression* actual = actuals[i];
             if (actual->kind == ExpressionKind::Assignment) {
                 actual = &actual->as<AssignmentExpression>().left();
             }
-            args.push_back(lower_lvalue(unwrap_conversion(*actual), b, Access::Read));
+            const Expression& src = unwrap_conversion(*actual);
+            // An inout takes its size from the actual on the way in, so only `output`
+            // is an output direction mode here.
+            if (dir == slang::ast::ArgumentDirection::Out && (is_dyn_array(src) || is_queue(src))) {
+                cur_range_ = src.sourceRange;
+                illegal("a dynamic array or queue cannot be passed to an `output` DPI open-array formal (LRM 7.7: "
+                        "\"A dynamic array or queue shall not be passed as an actual argument if the DPI formal "
+                        "argument has unsized dimensions and an output direction mode.\")");
+            }
+            args.push_back(lower_lvalue(src, b, Access::Read));
             continue;
         }
         // A `ref` actual is decided by DIRECTION, not by type: every storage

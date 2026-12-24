@@ -1,0 +1,4 @@
+a: i 1 get 1 via 1
+b: i 2 get -2 via 1
+c: i 3 get 103 via 1
+after a.i = 7: 7 2 3 via 7

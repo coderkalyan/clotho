@@ -1,0 +1,9 @@
+a=0
+both: fail
+else only: fail
+assume: fail
+a=1
+both: pass
+assume: pass
+pass only: pass
+done

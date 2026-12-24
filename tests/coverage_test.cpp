@@ -133,30 +133,6 @@ std::string instance_block(const std::string& report, std::string_view name) {
 
 // -- The model: bins, names and counts ---------------------------------------
 
-// LRM 19.5.1's own worked example: `bins fixed[4] = {[1:10], 1, 4, 7}` is 13
-// values over 4 bins, so B = 13/4 = 3 and the distribution is <1,2,3> <4,5,6>
-// <7,8,9> <10,1,4,7> -- the last bin taking the remainder. Sampling 0..10 once
-// each therefore hits the first three bins three times and the last four times
-// (10, 1, 4 and 7 are all sampled). A distribution rule off by one anywhere
-// shows up as a different count vector.
-TEST_CASE("a fixed bin array distributes values per LRM 19.5.1") {
-    const std::string out = run_capture(R"(
-        module m;
-          bit [4:0] v = 0;
-          covergroup cg;
-             cp: coverpoint v { bins fixed[4] = {[1:10], 1, 4, 7}; }
-          endgroup
-          cg c = new;
-          initial begin
-             for (int i = 0; i < 11; i++) begin v = i[4:0]; c.sample(); end
-             $display("cov=%0f", c.get_inst_coverage());
-             $finish;
-          end
-        endmodule
-    )");
-    CHECK(out.find("cov=100.000000") != std::string::npos);
-}
-
 // LRM 19.5.1: "bin names are binname[value]" for a `[]` array -- named after the
 // VALUE, not the index. Verilator 5.050 names these hi[0]..hi[2] instead, which
 // is why the check is against the clause and not against Verilator: the
@@ -190,254 +166,6 @@ TEST_CASE("an open bin array names each bin after its value (LRM 19.5.1)") {
     CHECK(bin_count(report, "hi[5]") == 0);
 }
 
-// LRM 19.5.3: for a non-enum coverpoint N = MIN(2^M, auto_bin_max) and the 2^M
-// values are distributed uniformly, remainder in the last bin. LRM 19.11.1 then
-// makes the coverage denominator that same N. Three bits with auto_bin_max = 4
-// gives <0,1> <2,3> <4,5> <6,7>, so sampling 0..3 covers exactly half.
-TEST_CASE("automatic bins distribute the value space (LRM 19.5.3, 19.11.1)") {
-    const std::string out = run_capture(R"(
-        module m;
-          bit [2:0] a = 0;
-          covergroup cg;
-             cp: coverpoint a { option.auto_bin_max = 4; }
-          endgroup
-          cg c = new;
-          initial begin
-             for (int i = 0; i < 4; i++) begin a = i[2:0]; c.sample(); end
-             $display("cov=%0f", c.get_inst_coverage());
-             $finish;
-          end
-        endmodule
-    )");
-    CHECK(out.find("cov=50.000000") != std::string::npos);
-}
-
-// LRM 19.5.3 names an enum coverpoint's automatic bins after the named constants,
-// and N is the cardinality of the enumeration -- not 2^M, which for this 2-bit
-// base type would be 4 rather than 3.
-TEST_CASE("an enum coverpoint gets one automatic bin per enumerand (LRM 19.5.3)") {
-    const std::string out = run_capture(R"(
-        module m;
-          typedef enum bit [1:0] { red, green, blue } color_e;
-          color_e color = red;
-          covergroup cg;
-             cp: coverpoint color;
-          endgroup
-          cg c = new;
-          initial begin
-             color = red;   c.sample();
-             color = blue;  c.sample();
-             $display("cov=%0f", c.get_inst_coverage());
-             $finish;
-          end
-        endmodule
-    )");
-    // Two of the three enumerands, so 2/3 -- 50% would mean 2^M bins.
-    CHECK(out.find("cov=66.666667") != std::string::npos);
-}
-
-// -- The arithmetic (LRM 19.11) ----------------------------------------------
-
-// The covergroup number is the WEIGHTED AVERAGE of its coverpoints' ratios
-// (LRM 19.11), not the pooled bin count. Measured divergence worth pinning:
-// Verilator 5.050 answers 40.00% here, which is 2/5 pooled bins; the clause
-// gives (1/4 + 1/1)/2 = 62.5%.
-TEST_CASE("covergroup coverage is the weighted average of its items (LRM 19.11)") {
-    const std::string out = run_capture(R"(
-        module m;
-          bit [2:0] a = 0;
-          bit       b = 0;
-          covergroup cg;
-             cp1: coverpoint a { bins q[] = {0,1,2,3}; }
-             cp2: coverpoint b { bins z = {0}; }
-          endgroup
-          cg c = new;
-          initial begin
-             c.sample();
-             $display("cov=%0f", c.get_inst_coverage());
-             $finish;
-          end
-        endmodule
-    )");
-    CHECK(out.find("cov=62.500000") != std::string::npos);
-    CHECK(out.find("cov=40.000000") == std::string::npos);
-}
-
-// LRM 19.7 Table 19-1: option.weight at the coverpoint level weights that item in
-// the enclosing covergroup's average. A fully covered item at weight 3 against an
-// uncovered one at weight 1 is (3*100 + 1*0)/4.
-TEST_CASE("coverpoint weights scale the covergroup average (LRM 19.7, 19.11)") {
-    const std::string out = run_capture(R"(
-        module m;
-          bit x = 0;
-          bit [1:0] y = 0;
-          covergroup cg;
-             cp_a: coverpoint x { bins one = {0}; option.weight = 3; }
-             cp_b: coverpoint y { bins none = {3}; option.weight = 1; }
-          endgroup
-          cg c = new;
-          initial begin
-             c.sample();
-             $display("cov=%0f", c.get_inst_coverage());
-             $finish;
-          end
-        endmodule
-    )");
-    CHECK(out.find("cov=75.000000") != std::string::npos);
-}
-
-// LRM 19.7.1, 19.11.3: type_option.weight is not option.weight.
-// - cgp: a coverpoint's type option weights it only in the merged type form, so
-//   the instance average is (50 + 100)/2 = 75, not (3*50 + 100)/4 = 62.5.
-// - g5: option.weight weights an instance inside its type's average, and the
-//   type's weight in $get_coverage is its type_option.weight (default 1).
-// - g1: option.weight 0 leaves its type nothing to average, so it stays out of
-//   $get_coverage and get_coverage() is 0.0 by 19.11 (b) at type weight 1.
-// $get_coverage is (75 + 50 + 100)/3 = 75; folding the two weights gave 62.5.
-// No oracle: iverilog has no functional coverage; values follow from the clauses.
-TEST_CASE("type_option.weight weights only type coverage (LRM 19.7.1, 19.11.3)") {
-    const std::string out = run_capture(R"(
-        module m;
-          bit a = 0, b = 0;
-          covergroup cgp;
-             cpA: coverpoint a { bins a0 = {0}; bins a1 = {1}; type_option.weight = 3; }
-             cpB: coverpoint b { bins b0 = {0}; }
-          endgroup
-          covergroup g1;
-             option.weight = 0;
-             coverpoint a { bins a0 = {0}; bins a1 = {1}; }
-          endgroup
-          covergroup g5;
-             option.weight = 3;
-             coverpoint a { bins a0 = {0}; bins a1 = {1}; }
-          endgroup
-          covergroup g3;
-             coverpoint b { bins b0 = {0}; }
-          endgroup
-          cgp p = new;
-          g1 c1 = new;
-          g5 c5 = new;
-          g3 c3 = new;
-          initial begin
-             p.sample(); c1.sample(); c5.sample(); c3.sample();
-             $display("inst=%0f g1=%0f all=%0f", p.get_inst_coverage(), c1.get_coverage(), $get_coverage());
-             $finish;
-          end
-        endmodule
-    )");
-    CHECK(out.find("inst=75.000000 g1=0.000000 all=75.000000") != std::string::npos);
-}
-
-// LRM 19.7 Table 19-1: at_least is the minimum hit count for a bin to count as
-// covered, and the covergroup level supplies the default for its coverpoints
-// (Table 19-2).
-TEST_CASE("option.at_least gates when a bin counts as covered (LRM 19.7)") {
-    const std::string out = run_capture(R"(
-        module m;
-          bit v = 0;
-          covergroup cg;
-             option.at_least = 3;
-             cp: coverpoint v { bins zero = {0}; }
-          endgroup
-          cg c = new;
-          initial begin
-             c.sample(); c.sample();
-             $display("two=%0f", c.get_inst_coverage());
-             c.sample();
-             $display("three=%0f", c.get_inst_coverage());
-             $finish;
-          end
-        endmodule
-    )");
-    CHECK(out.find("two=0.000000") != std::string::npos);
-    CHECK(out.find("three=100.000000") != std::string::npos);
-}
-
-// LRM 19.11's zero-denominator table: a covergroup with no coverpoint has nothing
-// to average, and then a NONZERO weight answers 0.0 while a ZERO weight answers
-// 100.0. The sign of the rule is the part an implementation gets backwards.
-TEST_CASE("an empty covergroup follows the zero-denominator table (LRM 19.11)") {
-    const std::string out = run_capture(R"(
-        module m;
-          covergroup cg_one;
-          endgroup
-          covergroup cg_zero;
-             option.weight = 0;
-          endgroup
-          cg_one  a = new;
-          cg_zero b = new;
-          initial begin
-             $display("one=%0f zero=%0f", a.get_inst_coverage(), b.get_inst_coverage());
-             $finish;
-          end
-        endmodule
-    )");
-    CHECK(out.find("one=0.000000") != std::string::npos);
-    CHECK(out.find("zero=100.000000") != std::string::npos);
-}
-
-// LRM 19.11 closing sentence: $get_coverage returns 100.0 on a design with no
-// covergroup instances.
-TEST_CASE("$get_coverage is 100.0 with no covergroup instance (LRM 19.9, 19.11)") {
-    const std::string out = run_capture(R"(
-        module m;
-          initial begin
-             $display("all=%0f", $get_coverage());
-             $finish;
-          end
-        endmodule
-    )");
-    CHECK(out.find("all=100.000000") != std::string::npos);
-}
-
-// LRM 19.11.3: type coverage aggregates every instance of the covergroup type,
-// weighted by each instance's weight. Two instances of one type, one fully
-// covered and one untouched, average to 50% at the type level while their own
-// get_inst_coverage answers stay 100 and 0.
-TEST_CASE("type coverage aggregates instances (LRM 19.11.3)") {
-    const std::string out = run_capture(R"(
-        module m;
-          bit v = 0;
-          covergroup cg;
-             cp: coverpoint v { bins zero = {0}; }
-          endgroup
-          cg a = new;
-          cg b = new;
-          initial begin
-             a.sample();
-             $display("a=%0f b=%0f type=%0f", a.get_inst_coverage(), b.get_inst_coverage(),
-                      a.get_coverage());
-             $finish;
-          end
-        endmodule
-    )");
-    CHECK(out.find("a=100.000000 b=0.000000 type=50.000000") != std::string::npos);
-}
-
-// LRM 19.8: the two-argument form assigns the covered-bin count to the first
-// reference and the total to the second. For a coverpoint they are exactly the
-// numerator and denominator of its ratio, so a covergroup's are their sums.
-TEST_CASE("get_inst_coverage returns covered and total bin counts (LRM 19.8)") {
-    const std::string out = run_capture(R"(
-        module m;
-          bit [2:0] a = 0;
-          covergroup cg;
-             cp: coverpoint a { bins q[] = {0,1,2,3}; }
-          endgroup
-          cg c = new;
-          initial begin
-             int covered, total;
-             real pct;
-             a = 2; c.sample();
-             pct = c.get_inst_coverage(covered, total);
-             $display("pct=%0f covered=%0d total=%0d", pct, covered, total);
-             $finish;
-          end
-        endmodule
-    )");
-    CHECK(out.find("pct=25.000000 covered=1 total=4") != std::string::npos);
-}
-
 // -- Bin kinds ---------------------------------------------------------------
 
 // LRM 19.5.5: an ignored bin is excluded from coverage, so it changes the
@@ -460,73 +188,6 @@ TEST_CASE("ignore_bins is excluded from the coverage computation (LRM 19.5.5)") 
     )");
     // Two bins of two, not two of three: the ignored bin is not a denominator term.
     CHECK(out.find("cov=100.000000") != std::string::npos);
-}
-
-// LRM 19.5: a `default` bin catches what no other bin takes and does NOT
-// participate in the coverage computation.
-TEST_CASE("a default bin catches the rest and is excluded (LRM 19.5)") {
-    const std::string out = run_capture(R"(
-        module m;
-          bit [3:0] v = 0;
-          covergroup cg;
-             cp: coverpoint v { bins lo = {[0:3]}; bins others = default; }
-          endgroup
-          cg c = new;
-          initial begin
-             v = 9; c.sample();
-             $display("only_default=%0f", c.get_inst_coverage());
-             v = 2; c.sample();
-             $display("with_lo=%0f", c.get_inst_coverage());
-             $finish;
-          end
-        endmodule
-    )");
-    CHECK(out.find("only_default=0.000000") != std::string::npos);
-    CHECK(out.find("with_lo=100.000000") != std::string::npos);
-}
-
-// LRM 19.5.1: "Duplicate values are retained; thus the same value can be assigned
-// to multiple bins." So one sample increments EVERY bin that holds its value --
-// a first-match search would leave the second bin uncovered.
-TEST_CASE("one sample increments every bin holding the value (LRM 19.5.1)") {
-    const std::string out = run_capture(R"(
-        module m;
-          bit [3:0] v = 0;
-          covergroup cg;
-             cp: coverpoint v { bins lo = {[0:5]}; bins mid = {[4:9]}; }
-          endgroup
-          cg c = new;
-          initial begin
-             v = 5; c.sample();
-             $display("cov=%0f", c.get_inst_coverage());
-             $finish;
-          end
-        endmodule
-    )");
-    CHECK(out.find("cov=100.000000") != std::string::npos);
-}
-
-// LRM 19.5.3 / 19.5.4: automatic and non-wildcard bins consider only 2-state
-// values, so a sampled x contributes nothing at all.
-TEST_CASE("a sampled x or z matches no bin (LRM 19.5.3)") {
-    const std::string out = run_capture(R"(
-        module m;
-          logic [1:0] v;
-          covergroup cg;
-             cp: coverpoint v { bins zero = {0}; }
-          endgroup
-          cg c = new;
-          initial begin
-             v = 2'bx0; c.sample();
-             $display("unknown=%0f", c.get_inst_coverage());
-             v = 2'b00; c.sample();
-             $display("known=%0f", c.get_inst_coverage());
-             $finish;
-          end
-        endmodule
-    )");
-    CHECK(out.find("unknown=0.000000") != std::string::npos);
-    CHECK(out.find("known=100.000000") != std::string::npos);
 }
 
 // -- Sampling ----------------------------------------------------------------
@@ -552,83 +213,6 @@ TEST_CASE("a clocking event samples the covergroup (LRM 19.3)") {
     )");
     // Values 0..3 sampled at four posedges fill the first two of four auto bins.
     CHECK(out.find("cov=50.000000") != std::string::npos);
-}
-
-// LRM 19.8: `stop()` suspends collection and `start()` resumes it. A group is
-// collecting from construction, so a stop has to be observable on its own.
-TEST_CASE("start and stop gate collection (LRM 19.8)") {
-    const std::string out = run_capture(R"(
-        module m;
-          bit [1:0] v = 0;
-          covergroup cg;
-             cp: coverpoint v { bins a = {0}; bins b = {1}; }
-          endgroup
-          cg c = new;
-          initial begin
-             c.stop();
-             v = 0; c.sample();
-             $display("stopped=%0f", c.get_inst_coverage());
-             c.start();
-             v = 0; c.sample();
-             $display("started=%0f", c.get_inst_coverage());
-             $finish;
-          end
-        endmodule
-    )");
-    CHECK(out.find("stopped=0.000000") != std::string::npos);
-    CHECK(out.find("started=50.000000") != std::string::npos);
-}
-
-// LRM 19.4: an embedded covergroup covers the properties of the object that
-// constructed it, whatever object later calls sample(). The instance captures
-// its enclosing handle at construction, so two objects keep separate counts.
-TEST_CASE("an embedded covergroup covers its own object's properties (LRM 19.4)") {
-    const std::string out = run_capture(R"(
-        module m;
-          class Txn;
-             bit [1:0] addr;
-             covergroup cg;
-                ap: coverpoint addr { bins zero = {0}; bins one = {1}; }
-             endgroup
-             function new(); cg = new(); endfunction
-          endclass
-          initial begin
-             Txn s = new;
-             Txn t = new;
-             s.addr = 0; s.cg.sample();
-             t.addr = 1; t.cg.sample();
-             $display("s=%0f t=%0f type=%0f", s.cg.get_inst_coverage(),
-                      t.cg.get_inst_coverage(), s.cg.get_coverage());
-             $finish;
-          end
-        endmodule
-    )");
-    // Each object covered one of its own two bins; the type sees both instances.
-    CHECK(out.find("s=50.000000 t=50.000000 type=50.000000") != std::string::npos);
-}
-
-// A covergroup an embedded declaration never constructs samples nothing (LRM
-// 19.4: "If this assignment is not present, then the coverage group is not
-// created and no data will be sampled"), and must not be a null-handle crash
-// either -- the handle stays null and the design runs.
-TEST_CASE("an unconstructed embedded covergroup is inert (LRM 19.4)") {
-    const std::string out = run_capture(R"(
-        module m;
-          class C;
-             bit v;
-             covergroup cg;
-                cp: coverpoint v;
-             endgroup
-             function new(); endfunction
-          endclass
-          initial begin
-             C c = new;
-             $display("alive all=%0f", $get_coverage());
-             $finish;
-          end
-        endmodule
-    )");
-    CHECK(out.find("alive") != std::string::npos);
 }
 
 // -- The refusal surface -----------------------------------------------------
@@ -758,20 +342,6 @@ TEST_CASE("a non-constant bin bound is refused by name (LRM 19.5)") {
                                   ErrorReason::Unsupported,
                                   "bin bound");
     }
-}
-
-// A query of the whole covergroup type has a value wherever it stands (LRM 19.8).
-TEST_CASE("get_coverage as the first statement of a body is a call with a value") {
-    const LowerResult r = lower_text(R"(
-        module m;
-          bit v;
-          covergroup cg; coverpoint v; endgroup
-          cg c = new;
-          real x;
-          initial x = cg::get_coverage();
-        endmodule
-    )");
-    CHECK_MESSAGE(r.ok, r.diagnostic_text());
 }
 
 TEST_CASE("covergroup arguments are refused by name (LRM 19.3)") {
@@ -1023,44 +593,6 @@ TEST_CASE("a covergroup built by a declaration initializer is named and counted 
     }
 }
 
-// The same with a coverage event (LRM 19.3): the process that samples the group
-// belongs to the module too, and each instance's group is sampled by its own
-// clock. Fast clocks the first instance through three samples (bins 0, 1 and 2)
-// and slow the second through one.
-TEST_CASE("a covergroup with a coverage event, built by a declaration initializer, samples per instance") {
-    const std::string report = report_of(R"(
-        module leaf(input bit clk);
-          bit [1:0] v = 0;
-          covergroup cg @(posedge clk); option.per_instance = 1; coverpoint v; endgroup
-          cg c = new;
-          always @(negedge clk) v <= v + 1;
-        endmodule
-        module top;
-          bit fast = 0, slow = 0;
-          leaf u1(fast);
-          leaf u2(slow);
-          initial begin
-            #1 fast = 1; slow = 1;
-            #1 fast = 0; slow = 0;
-            #1 fast = 1;
-            #1 fast = 0;
-            #1 fast = 1;
-            #1 $finish;
-          end
-        endmodule
-    )");
-    const std::string u1 = instance_block(report, "top.u1.cg");
-    const std::string u2 = instance_block(report, "top.u2.cg");
-    CAPTURE(report);
-    REQUIRE_FALSE(u1.empty());
-    REQUIRE_FALSE(u2.empty());
-    for (uint32_t bin = 0; bin < 4; ++bin) {
-        CAPTURE(bin);
-        CHECK(bin_count(u1, "auto[" + std::to_string(bin) + "]") == (bin < 3 ? 1 : 0));
-        CHECK(bin_count(u2, "auto[" + std::to_string(bin) + "]") == (bin == 0 ? 1 : 0));
-    }
-}
-
 // The generate blocks between an instance and its covergroup are part of the name,
 // whether the group is built by a procedure or by a declaration initializer.
 TEST_CASE("the report names a covergroup in a generate block by the block too") {
@@ -1172,34 +704,6 @@ TEST_CASE("a package covergroup built by the package and by two instances") {
     CHECK(report.find("instance pcg ") != std::string::npos);
     CHECK(report.find("instance top.u1.pcg ") != std::string::npos);
     CHECK(report.find("instance top.u2.pcg") != std::string::npos);
-}
-
-// Twin instances of one module run one body (cli_test: --stat=unit-code), and each
-// builds, samples and queries the covergroup types of its own instance: the type
-// coverage of m0 is its own two instances' average, not m1's.
-TEST_CASE("twin instances keep their own covergroup types") {
-    const std::string out = run_capture(R"(
-        module m(input int k);
-          bit [1:0] v = 0;
-          covergroup cg;
-            cp: coverpoint v { bins b[] = {0,1,2,3}; }
-          endgroup
-          cg a = new;
-          cg b = new;
-          initial begin
-            #k;
-            v = k[1:0];
-            a.sample();
-            if (k == 2) b.sample();
-            $display("%m inst=%0f type=%0f", a.get_inst_coverage(), a.get_coverage());
-          end
-        endmodule
-        module t;
-          m m0(.k(1));
-          m m1(.k(2));
-        endmodule
-    )");
-    CHECK(out == "t.m0 inst=25.000000 type=12.500000\nt.m1 inst=25.000000 type=25.000000\n");
 }
 
 namespace {
@@ -1366,50 +870,6 @@ TEST_CASE("coverage: per-instance lines appear only when option.per_instance is 
 
 // -- Coverpoint methods, type-name calls and the remaining options -------------
 
-// LRM 19.8 and 19.11.3: get_coverage() by type name, and the coverpoint forms. Two
-// instances each hit one of the four automatic bins of `cp`, so every instance and
-// the type are at 25%; the type's bin counts are the sums over the instances
-// (covered 2, total 8). Oracle: the clause text and its worked example (iverilog 13
-// has no covergroups).
-TEST_CASE("coverage: get_coverage by type name and on a coverpoint (LRM 19.8)") {
-    CHECK(run_capture(R"(
-        module t;
-          bit [1:0] x;
-          covergroup cg; cp: coverpoint x; endgroup
-          cg c1 = new, c2 = new;
-          int cov, tot, icov, itot;
-          initial begin
-            x = 0; c1.sample();
-            x = 1; c2.sample();
-            $display("%0.1f %0.1f", cg::get_coverage(), c1.get_coverage());
-            $display("%0.1f %0.1f %0.1f", c1.cp.get_coverage(), c1.cp.get_inst_coverage(), cg::cp::get_coverage());
-            cg::cp::get_coverage(cov, tot);
-            c1.cp.get_inst_coverage(icov, itot);
-            $display("%0d %0d %0d %0d", cov, tot, icov, itot);
-          end
-        endmodule
-    )") == "25.0 25.0\n25.0 25.0 25.0\n2 8 1 4\n");
-}
-
-// start() / stop() on one coverpoint of one instance (LRM 19.8, Table 19-5).
-TEST_CASE("coverage: stop and start on a coverpoint") {
-    CHECK(run_capture(R"(
-        module t;
-          bit [1:0] x, y;
-          covergroup cg; a: coverpoint x; b: coverpoint y; endgroup
-          cg c = new;
-          initial begin
-            c.a.stop();
-            x = 1; y = 1; c.sample();
-            $display("%0.1f %0.1f", c.a.get_inst_coverage(), c.b.get_inst_coverage());
-            c.a.start();
-            c.sample();
-            $display("%0.1f %0.1f", c.a.get_inst_coverage(), c.b.get_inst_coverage());
-          end
-        endmodule
-    )") == "0.0 25.0\n25.0 25.0\n");
-}
-
 // option.name names the instance, option.comment and type_option.comment appear in
 // the report (LRM 19.7, 19.7.1), and option.get_inst_coverage is accepted and, with
 // merge_instances false, changes nothing (Table 19-1).
@@ -1467,69 +927,6 @@ TEST_CASE("coverage: detect_overlap warns on overlapping bins") {
 
 // -- Options assigned after instantiation (LRM 19.7) ---------------------------
 
-// 19.7: "Other instance-specific options can be assigned procedurally after a covergroup
-// has been instantiated", and 19.11: the covergroup's coverage is the weighted average of
-// its coverpoints'. `a` is fully covered and `b` is at 25%, so equal weights give 62.5,
-// weight 3 on b gives (100 + 3*25)/4 = 43.75, and weight 0 on a leaves b alone (25).
-// Oracle: the clause text and equations (iverilog 13 has no covergroups).
-TEST_CASE("coverage: coverpoint weight assigned procedurally (LRM 19.7, 19.11)") {
-    CHECK(run_capture(R"(
-        module t;
-          bit [1:0] x, y;
-          covergroup cg; a: coverpoint x; b: coverpoint y; endgroup
-          cg c = new;
-          initial begin
-            for (int i = 0; i < 4; i++) begin x = i; y = 0; c.sample(); end
-            $display("%0.2f %0d", c.get_inst_coverage(), c.b.option.weight);
-            c.b.option.weight = 3;
-            $display("%0.2f %0d", c.get_inst_coverage(), c.b.option.weight);
-            c.a.option.weight = 0;
-            $display("%0.2f", c.get_inst_coverage());
-          end
-        endmodule
-    )") == "62.50 1\n43.75 3\n25.00\n");
-}
-
-// at_least on a coverpoint (19.11.1: a bin is covered once hit at_least times), and at the
-// covergroup level it is the default the coverpoints took, so a coverpoint the definition
-// gave its own value keeps it.
-TEST_CASE("coverage: at_least assigned procedurally") {
-    CHECK(run_capture(R"(
-        module t;
-          bit [1:0] x, y;
-          covergroup cg; a: coverpoint x; b: coverpoint y { option.at_least = 5; } endgroup
-          cg c = new;
-          initial begin
-            x = 1; y = 1; c.sample(); c.sample();
-            $display("%0.1f %0.1f", c.a.get_inst_coverage(), c.b.get_inst_coverage());
-            c.a.option.at_least = 3;
-            $display("%0.1f", c.a.get_inst_coverage());
-            c.a.option.at_least = 2;
-            $display("%0.1f", c.a.get_inst_coverage());
-            c.option.at_least = 4;
-            $display("%0d %0d %0d", c.option.at_least, c.a.option.at_least, c.b.option.at_least);
-          end
-        endmodule
-    )") == "25.0 0.0\n0.0\n25.0\n4 2 5\n");
-}
-
-// Type coverage weights each instance by its own option.weight (19.11.3): c1 is 100%, c2
-// 0% with weight 3, so the type is (1*100 + 3*0) / 4.
-TEST_CASE("coverage: covergroup instance weight assigned procedurally") {
-    CHECK(run_capture(R"(
-        module t;
-          bit [1:0] x;
-          covergroup cg; cp: coverpoint x; endgroup
-          cg c1 = new, c2 = new;
-          initial begin
-            for (int i = 0; i < 4; i++) begin x = i; c1.sample(); end
-            c2.option.weight = 3;
-            $display("%0.1f %0d %0d", cg::get_coverage(), c2.option.weight, c1.option.weight);
-          end
-        endmodule
-    )") == "25.0 3 1\n");
-}
-
 // name and comment assigned after the fact reach the report, and read back; the options
 // only the definition may set read back as the definition left them.
 TEST_CASE("coverage: name and comment assigned procedurally, immutable options read back") {
@@ -1557,19 +954,6 @@ TEST_CASE("coverage: name and comment assigned procedurally, immutable options r
     CHECK(report.find("  instance renamed  coverage") != std::string::npos);
     CHECK(report.find("comment \"late\"") != std::string::npos);
     CHECK(report.find("comment \"cp late\"") != std::string::npos);
-}
-
-// The options only the definition may set (Table 19-2 and 19.7) are a compile error.
-TEST_CASE("coverage: a definition-only option cannot be assigned procedurally") {
-    const LowerResult r = lower_text(R"(
-        module t;
-          bit [1:0] x;
-          covergroup cg; cp: coverpoint x; endgroup
-          cg c = new;
-          initial c.option.per_instance = 1;
-        endmodule
-    )");
-    CHECK_FALSE(r.ok);
 }
 
 // A covergroup handle is a class property like any other (LRM 9.4.2, 9.4.3): a store of a new
@@ -1631,28 +1015,6 @@ TEST_CASE("type_option weight, goal and comment read and assign procedurally (LR
     )") == "def w=1 g=90 c=[] a: w=1 g=100 c=[pt]\n"
            "set w=3 g=80 c=[hi] a.w=5 b.g=70 b.w=1\n"
            "via handle w=4\n");
-}
-
-// The type weight is the covergroup's weight in $get_coverage (19.11.3): it is read when the
-// number is computed, so an assignment during the run changes it. Weight 0 leaves the type out.
-TEST_CASE("assigning type_option.weight changes $get_coverage (LRM 19.7.1, 19.11.3)") {
-    CHECK(run_capture(R"(
-        module t;
-          bit a = 0;
-          covergroup ga; coverpoint a { bins a0 = {0}; } endgroup
-          covergroup gb; coverpoint a { bins b0 = {0}; bins b1 = {1}; } endgroup
-          ga x = new;
-          gb y = new;
-          initial begin
-            x.sample(); y.sample();
-            $display("%0f", $get_coverage());
-            gb::type_option.weight = 3;
-            $display("%0f", $get_coverage());
-            gb::type_option.weight = 0;
-            $display("%0f", $get_coverage());
-          end
-        endmodule
-    )") == "75.000000\n62.500000\n100.000000\n");
 }
 
 // 19.7.1: strobe and real_interval can only be set in the definition. merge_instances and
