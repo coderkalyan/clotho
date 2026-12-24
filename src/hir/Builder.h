@@ -61,7 +61,10 @@ public:
     using BasicBuilder::finish; // $finish
     // Convert the body to MIR. The builder is spent afterwards, and the HIR goes with it. The
     // module's force_states must hold every variable the body assigns that has one.
-    ir::Ir finish();
+    // `pre_init` marks a body that runs before time 0 (LRM 6.8), when no `force` or
+    // procedural `assign` can own a variable yet: its writes are not tested, so that an
+    // initializer stays a write of the whole variable that analyses can see.
+    ir::Ir finish(bool pre_init = false);
 
 private:
     // The force state of the variable `place` is rooted at, or null. `handle` gets the virtual

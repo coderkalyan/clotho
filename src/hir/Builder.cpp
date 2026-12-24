@@ -237,7 +237,7 @@ std::vector<ir::Signal> Builder::force_sites() const {
     return sites;
 }
 
-ir::Ir Builder::finish() {
+ir::Ir Builder::finish(bool pre_init) {
     ir::Builder  mir(mod_);
     const size_t insts = tags_.size();
     mir.tags_.reserve(insts);
@@ -255,8 +255,8 @@ ir::Ir Builder::finish() {
         const ir::PayloadKind kind = ir::payload_kind(tag);
         ir::InstPayload       p    = payloads_[k];
         if (tag == Tag::Assign) {
-            ir::Index             handle;
-            const ir::ForceState* state = force_state_at(p.op_extra.op, handle);
+            ir::Index             handle = ir::kNoIndex;
+            const ir::ForceState* state  = pre_init ? nullptr : force_state_at(p.op_extra.op, handle);
             // A write a `force`, a procedural `assign` or a net resolver marks as its own passes.
             if (state != nullptr && override_marks_.contains(static_cast<uint32_t>(k))) {
                 state = nullptr;
