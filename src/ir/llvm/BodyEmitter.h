@@ -1300,7 +1300,7 @@ private:
 
     void emit_finish_exit();
 
-    void emit_finish_check(bool callee_may_finish);
+    void emit_finish_check(Index call);
 
     void lower_finish(Index i);
 

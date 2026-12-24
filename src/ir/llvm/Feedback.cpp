@@ -40,7 +40,10 @@ void DesignEmitter::build_feedback() {
                       FeedbackPlan::Groups{ .members  = sched_state_.groups,
                                             .in_turn  = sched_state_.thunk_group,
                                             .ordinals = sched_state_.proc_sched_ord },
-                      [&](SourceSpan span) { return resolve_ ? resolve_(span).where : std::string("<unknown>"); });
+                      [&](SourceSpan span) {
+                          // Only the report of a counted run shows them.
+                          return !count ? std::string() : resolve_ ? resolve_(span).where : std::string("<unknown>");
+                      });
     const feedback::Map& map = feedback_->map();
     if (use) {
         feedback::SavedWeights weights = feedback::weights_of(map, saved);
@@ -148,9 +151,9 @@ BodyEmitter::GenBranch BodyEmitter::gen_cond_br(llvm::Value*      cond,
     if (place != nullptr) {
         br->setMetadata(kSiteKind, llvm::MDNode::get(ctx_, site_name(*place, gen_inst_, ordinal)));
     }
-    if (place != nullptr && counted_place() != nullptr) {
+    if (place != nullptr && !design_.feedback_gvs_.empty()) {
         const auto inst = static_cast<Index>(gen_inst_);
-        g               = design_.feedback_->gen_site(*place, inst, ordinal, loc_text(inst).where);
+        g               = design_.feedback_->gen_site(*place, inst, ordinal, [&] { return loc_text(inst).where; });
     }
     return g;
 }

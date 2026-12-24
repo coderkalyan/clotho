@@ -504,10 +504,6 @@ private:
 
     llvm::Value* pend_record_slot();
 
-    bool callee_may_finish(FunctionId id) const;
-
-    bool virtual_call_may_finish() const;
-
     // -- Value-change dump (VCD, LRM §21.7) --
 
     // LRM 16.4.2. Null where nothing can flush.

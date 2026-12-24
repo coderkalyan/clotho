@@ -118,7 +118,10 @@ public:
         switch (ir.tag(i)) {
             case Inst::Tag::Call:
                 return may_finish(ir.extra_data<CallInfo>(ir.payload(i).extra).func);
+            case Inst::Tag::TaskCall:
+                return may_finish(ir.extra_data<TaskCallInfo>(ir.payload(i).extra).func);
             case Inst::Tag::CallVirtual:
+            case Inst::Tag::TaskCallVirtual:
                 return any_fn_may_finish();
             default:
                 return false;

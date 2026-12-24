@@ -73,7 +73,7 @@ public:
 
     // The counter of the branch that is the `ordinal`th the code generator adds at `inst`
     // (feedback::GenSite). The first lowering of a body makes it.
-    Counter gen_site(const Place& place, Index inst, uint32_t ordinal, const std::string& where);
+    Counter gen_site(const Place& place, Index inst, uint32_t ordinal, const std::function<std::string()>& where);
 
 private:
     feedback::Map                                                             map_;

@@ -5,7 +5,11 @@
 
 namespace clotho::ir {
 
-std::string unit_symbol(const Instance& inst) {
+std::string InstanceTree::code_symbol(uint32_t i) const {
+    if (i == none) {
+        return std::string(kRootSymbol);
+    }
+    const Instance& inst = instances_[i];
     return inst.decl.unit_key.empty() ? "clotho.inst." + inst.path : inst.decl.unit_key;
 }
 

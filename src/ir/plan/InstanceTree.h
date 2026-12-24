@@ -35,10 +35,8 @@ struct Instance {
     std::vector<FunctionId> dpi_context_imports;
 };
 
-// What the symbols of an instance's code start with: its unit's name, or its own when it has no
-// unit. Those of the code of no instance, and of the link glue, start with kRootSymbol, which a
-// unit named like the design cannot be.
-std::string                       unit_symbol(const Instance& inst);
+// What the symbols of the code of no instance, and of the link glue, start with. A unit named like
+// the design cannot be it.
 inline constexpr std::string_view kRootSymbol = "clotho.root";
 
 class InstanceTree {
@@ -61,6 +59,9 @@ public:
     const Instance& operator[](uint32_t i) const {
         return instances_[i];
     }
+    // What the symbols of an instance's code start with: its unit's name, its own when it has no
+    // unit, and kRootSymbol for `none`.
+    std::string code_symbol(uint32_t i) const;
     // Children before their parent, siblings in declaration order.
     std::span<const uint32_t> bottom_up() const {
         return bottom_up_;
