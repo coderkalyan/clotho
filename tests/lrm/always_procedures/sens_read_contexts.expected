@@ -1,0 +1,7 @@
+case item: 1
+loop condition: 4
+left-hand side index: 0010
+system function argument: 3
+declaration initializer: 4
+default argument: 6
+system task argument: 7

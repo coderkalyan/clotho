@@ -1,0 +1,3 @@
+off pullup=1 pulldown=0
+on  pullup=0 pulldown=1
+off pullup=1 pulldown=0

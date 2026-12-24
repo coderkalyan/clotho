@@ -1,0 +1,4 @@
+w=1 net 1
+y=1 rise 1
+v=1 variable 1
+y=0 fall 1
