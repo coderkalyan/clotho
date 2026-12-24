@@ -6389,3 +6389,23 @@ TEST_CASE("an action block's virtual call does not reach an unrelated class") {
     )")
             .starts_with("action\nq=5\n"));
 }
+
+// LRM 16.14.6.4: an instance that has matured is not affected by any disable. No process has a
+// deferred report, so the disable finds no counter to bump.
+TEST_CASE("disabling a procedure in a design without deferred reports") {
+    CHECK(sva_run_capture(R"(
+        module t;
+          bit clk;
+          initial begin : p
+            #5;
+            a1: assert property (@(posedge clk) 1'b0) else $display("a1 failed at %0t", $time);
+            #100;
+          end
+          initial begin
+            #7 disable p;
+            #2 clk = 1;
+            #1 $finish(0);
+          end
+        endmodule
+    )") == "a1 failed at 9\n");
+}

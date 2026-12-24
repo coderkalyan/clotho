@@ -1,0 +1,4 @@
+packed bit 1
+packed part 10
+packed write 10110100
+unpacked 21

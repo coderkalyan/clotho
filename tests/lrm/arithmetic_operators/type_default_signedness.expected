@@ -1,0 +1,13 @@
+byte ff
+shortint ff
+int ff
+integer ff
+longint ff
+time 00
+bit 00
+logic 00
+reg 00
+int unsigned 00
+logic signed ff
+wire 00
+wire signed ff

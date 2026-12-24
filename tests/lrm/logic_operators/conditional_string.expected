@@ -1,0 +1,4 @@
+1 left right: [left]
+0 left literal: [literal]
+x left left: [left]
+x left right: [] length 0

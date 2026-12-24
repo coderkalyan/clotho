@@ -1,0 +1,7 @@
+$signed(u) = ffff
+signed'(u) = ffff
+$unsigned(s) = 00ff
+unsigned'(s) = 00ff
+$signed of one bit = ffff
+$signed(u) + unsigned = 00ff
+signed'(u) + unsigned = 00ff

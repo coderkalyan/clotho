@@ -1,0 +1,16 @@
+pass 0 logic xxxx
+pass 0 struct 0 0.0
+pass 0 string []
+pass 0 queue 0
+pass 0 handle null 1
+pass 0 array 0
+pass 0 dynamic array 0
+pass 0 associative array 0
+pass 1 logic xxxx
+pass 1 struct 0 0.0
+pass 1 string []
+pass 1 queue 0
+pass 1 handle null 1
+pass 1 array 0
+pass 1 dynamic array 0
+pass 1 associative array 0

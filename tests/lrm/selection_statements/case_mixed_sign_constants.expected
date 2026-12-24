@@ -1,0 +1,7 @@
+1 signed 111, 4'b0111: match
+2 signed 111, 4'b1111: no match
+3 signed 111, 3'b111: match
+4 unsigned f, -1: no match
+5 unsigned 07, 3'sb111: match
+6 signed ff, signed 111: match
+7 signed ff, 3'b111: no match

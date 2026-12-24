@@ -1,0 +1,4 @@
+a=1 b=0
+only a
+a=0 b=1
+not a

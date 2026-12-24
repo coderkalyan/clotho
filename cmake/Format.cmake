@@ -4,7 +4,10 @@
 #
 # Only changed lines: most of the tree predates the format file, and formatting whole
 # files would bury each change in reflowed code it did not touch.
-execute_process(COMMAND "${GIT_CLANG_FORMAT}" --force
+#
+# Only C and C++: git-clang-format also reflows SystemVerilog, which moves the line that a
+# design in tests/lrm must be rejected at.
+execute_process(COMMAND "${GIT_CLANG_FORMAT}" --force --extensions c,cpp,h
                 WORKING_DIRECTORY "${SOURCE_DIR}"
                 RESULT_VARIABLE status)
 # git-clang-format exits 1 when it changed files and 2 on an error.
