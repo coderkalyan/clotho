@@ -1,0 +1,4 @@
+0000 << x: xxxx
+0110 >> 0x1: xxxx
+0110 <<< 0z0: xxxx
+signed 1010 >>> 0x1: xxxx

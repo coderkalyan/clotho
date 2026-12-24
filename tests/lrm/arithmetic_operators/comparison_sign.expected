@@ -1,0 +1,5 @@
+-1 < 2 signed: 1
+-1 < 1 unsigned: 0
+-1 == -1 signed: 1
+4-bit -1 == 15 unsigned: 1
+signed inside unsigned: 1

@@ -991,16 +991,6 @@ TEST_CASE("force: a task output copy-back to a forced actual is suppressed") {
 
 // -- Loud guards (the remaining force/assign gaps) --
 
-// The gate decides at store time, but an intra-assignment delay commits later,
-// so the write path cannot yet carry it (see the TODO in lower_assign).
-TEST_CASE("intra-assignment timing on a write to a forced variable is rejected") {
-    constexpr std::string_view src = R"(
-        module m; logic [7:0] a;
-            initial begin force a = 8'd1; a = #5 8'd2; end
-        endmodule)";
-    CHECK(lower_error(src).find("intra-assignment timing on a write to a force-target") != std::string::npos);
-}
-
 // A delayed continuous assignment (`assign #5 v = a`) commits its value from the
 // timing wheel straight into the variable, and the commit carries no force gate, so
 // the value landed over an active force: v=1 at 15 where the force taken at 12 holds

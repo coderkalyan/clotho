@@ -80,10 +80,23 @@ public:
     // A known entry whose test passed without breaking its rule is out of date: the bug was
     // fixed, or the test changed.
     void end_test(bool success) {
-        if (success && known_.count(test_) != 0 && seen_.count(test_) == 0) {
-            stale_.push_back(test_);
-        }
+        settle(success);
         test_.clear();
+    }
+
+    // A test case that runs many designs names each one it judges, so that an entry can
+    // list a single design (`lrm/<feature>/<name>`). The runs that follow belong to
+    // `name` instead of the test case, until end_subject gives the test case back. An
+    // entry is only checked for staleness by the process that ran its subject.
+    void begin_subject(std::string name) {
+        case_ = std::move(test_);
+        test_ = std::move(name);
+    }
+
+    void end_subject(bool success) {
+        settle(success);
+        test_ = std::move(case_);
+        case_.clear();
     }
 
     // A run broke `rule`: throw, so that the test that ran the design fails, unless the test case
@@ -110,10 +123,18 @@ public:
     const std::map<std::string, KnownEntry>& known() const { return known_; }
 
 private:
+    // Note the entry of `test_` as stale when `success` and no run of it broke its rule.
+    void settle(bool success) {
+        if (success && known_.count(test_) != 0 && seen_.count(test_) == 0) {
+            stale_.push_back(test_);
+        }
+    }
+
     std::map<std::string, KnownEntry> known_;
     std::set<std::string>             seen_;
     std::vector<std::string>          stale_;
     std::string                       test_;
+    std::string                       case_; // the test case, while a subject is named
     uint64_t                          violations_ = 0;
     uint64_t                          known_hits_ = 0;
 };
@@ -179,6 +200,18 @@ inline void end_test(bool success) {
     }
 }
 
+inline void begin_subject(const std::string& name) {
+    if (installed()) {
+        installed()->begin_subject(name);
+    }
+}
+
+inline void end_subject(bool success) {
+    if (installed()) {
+        installed()->end_subject(success);
+    }
+}
+
 // Print the mode's summary and return the status the run must end with: non-zero when a known
 // entry is out of date. The counts show a checker that stopped emitting as zeros.
 inline int finish() {
@@ -230,6 +263,8 @@ namespace clotho::test::trace_check {
 
 inline void begin_test(const char*) {}
 inline void end_test(bool) {}
+inline void begin_subject(const std::string&) {}
+inline void end_subject(bool) {}
 inline int  finish() { return 0; }
 
 } // namespace clotho::test::trace_check

@@ -1,0 +1,4 @@
+static local 1
+fixed element 2
+static property 3
+forwarded 4
