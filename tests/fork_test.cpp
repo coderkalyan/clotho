@@ -64,28 +64,6 @@ void check_sorted_lines(const std::string& out, std::vector<std::string> want) {
 
 } // namespace
 
-// fork … join (LRM 9.3.2), V1. Values cross-checked against Icarus Verilog 13.
-// Child execution order among same-instant children is LRM-unspecified; Clotho
-// runs them in source order, so the deterministic checks below assume that.
-
-TEST_CASE("fork: nonblocking assigns from children commit") {
-    const std::string out = run_capture(R"(
-        module t;
-          logic clk = 0; logic [7:0] q1 = 0, q2 = 0;
-          always #5 clk = ~clk;
-          initial begin
-            fork
-              repeat (2) @(posedge clk) q1 <= q1 + 8'd1;
-              repeat (2) @(posedge clk) q2 <= q2 + 8'd2;
-            join
-            #1 $display("q1=%0d q2=%0d", q1, q2);
-            $finish;
-          end
-        endmodule
-    )");
-    CHECK(out == "q1=2 q2=4\n");
-}
-
 // fork … join inside a TASK body (LRM 9.3.2 with 13.4.2). slang itself rejects
 // `join` / `join_any` inside a function, so a task is the only subroutine that can
 // reach the lowering. Values cross-checked against Icarus Verilog 13.

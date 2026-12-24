@@ -1,0 +1,15 @@
+nonblocking part-select: a5 a1 a5 a1
+nonblocking packed array element: a5 a1 a5 a1
+bit-select: a5 a7 a5 a7
+part-select: a5 15 a5 15
++=: a5 a8 a5 a8
+++ statement: a5 a6 a5 a6
+in a concatenation: a5 11 a5 11
+packed structure member: a5 15 a5 15
+packed array element: a5 15 a5 15
+output argument: a5 3c a5 3c
+v++ in an expression: a5 a6 a5 a6
+++v in an expression: a5 a6 a5 a6
+rest of the concatenation: 03 04 05 06
+value of v++: a5 a5 a5 a5
+value of ++v: a6 a6 a6 a6

@@ -1,0 +1,5 @@
+tri1 undriven 1111
+tri1 some bits z 1011
+tri0 some bits z 0100
+tri0 select driven 0011
+supply1 undriven 1111

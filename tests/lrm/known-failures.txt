@@ -146,6 +146,38 @@ bug "intra_assignment_timing/repeat_unknown_nba" #485 the assignment waits for e
 bug "event_control/selected_object_replaced" #457 a re-pointed handle is ignored
 bug "named_events/order_nonblocking" #456 an event is missed
 bug "intra_assignment_timing/nba_automatic_delay" #383 legal code rejected
+bug "continuous_assignments/delay_unpacked_net" #383 legal code rejected, and #487 and TODO: Continuous assignment delay on a select, concatenation or aggregate target
+bug "continuous_assignments/illegal_mixed_concat" #504 illegal code accepted
+bug "continuous_assignments/illegal_variable_strength" #504 illegal code accepted
+bug "continuous_assignments/nettype_whole" #383 legal code rejected, and TODO: User-defined nettypes
+bug "continuous_assignments/strength_vector_supply" #501 the strength is not ignored
+bug "nonblocking_assignments/blocking_pattern_swap" #489 the new values are read
+bug "nonblocking_assignments/nba_class_new" #486 illegal code accepted
+bug "nonblocking_assignments/nba_dynamic_array_new" #486 illegal code accepted
+bug "nonblocking_assignments/nba_every_update_performed" #344 only the last update of a time step is seen
+bug "nonblocking_assignments/nba_dynamic_subarray_element" #491 internal error
+bug "procedural_continuous_assignments/assign_struct_member" #494 legal code rejected
+bug "procedural_continuous_assignments/force_array_element" #337 legal target rejected
+bug "procedural_continuous_assignments/force_mixed_members" #494 legal code rejected
+bug "procedural_continuous_assignments/force_nettype_net" #494 legal code rejected, and TODO: User-defined nettypes
+bug "procedural_continuous_assignments/force_variable_index" #494 legal code rejected
+bug "procedural_continuous_assignments/illegal_force_clocking_output_variable" #504 illegal code accepted
+bug "procedural_continuous_assignments/illegal_force_mixed_variable" #504 illegal code accepted
+bug "procedural_continuous_assignments/illegal_release_mixed_variable" #504 illegal code accepted
+bug "procedural_continuous_assignments/override_ref_argument" #493 the forced variable changes
+bug "procedural_continuous_assignments/release_whole_net" TODO: `release` of part of a wider net force
+bug "nets_and_resolution/interconnect_joins" #383 legal code rejected
+bug "nets_and_resolution/port_reg" #504 illegal code accepted
+bug "nets_and_resolution/strength_highz_value" #488 the z level is ignored
+bug "nets_and_resolution/supply_nets_value" #501 the strength is not ignored
+bug "nets_and_resolution/var_drive_strength" #504 illegal code accepted
+bug "gates_and_switches/array_interconnect" #383 legal code rejected
+bug "gates_and_switches/output_bit_member" #499 z becomes 0
+bug "gate_and_net_delays/unpacked_net_delay" #383 legal code rejected, and TODO: Net delay
+bug "gate_and_net_delays/vector_net_delay_staggered" #498 one pending change for all bits
+bug "gates_and_switches/cmos_values" #506 x instead of the driven value
+bug "procedural_continuous_assignments/force_static_property" #494 legal code rejected
+bug "gate_and_net_delays/net_delay_inertial" #498 one pending change for all bits
 refused "selection_statements/case_inside_array" #425 array as an item
 refused "selection_statements/report_flush_deferred_same_process" TODO: Deferred immediate assertion reports: `$display` as the action
 refused "selection_statements/violation_reports_off" TODO: Assertion control state for every assertion kind: `$assertcontrol` of violation reports
@@ -251,3 +283,164 @@ refused "event_control/member_randomized" TODO: Constraint solver and the random
 refused "semaphores_and_mailboxes/typeless_event" #81 typeless mailbox
 refused "intra_assignment_timing/nba_string" TODO: String or whole-container target of a timed form
 refused "intra_assignment_timing/nba_struct_string" TODO: String or whole-container target of a timed form
+refused "continuous_assignments/delay_concat" TODO: Continuous assignment delay on a select, concatenation or aggregate target
+refused "continuous_assignments/delay_scalar_three" TODO: Rise, fall and turn-off delays
+refused "continuous_assignments/delay_separate_assigns" TODO: Continuous assignment delay on a select, concatenation or aggregate target
+refused "continuous_assignments/delay_target_types" TODO: Continuous assignment delay on a select, concatenation or aggregate target
+refused "continuous_assignments/delay_scalar_two" TODO: Rise, fall and turn-off delays
+refused "continuous_assignments/delay_select_concat" TODO: Rise, fall and turn-off delays, and TODO: Continuous assignment delay on a select, concatenation or aggregate target
+refused "continuous_assignments/delay_vector_declaration" TODO: Rise, fall and turn-off delays
+refused "continuous_assignments/delay_vector_three" TODO: Rise, fall and turn-off delays
+refused "continuous_assignments/delay_vector_two" TODO: Rise, fall and turn-off delays
+refused "continuous_assignments/delay_vector_unknown" TODO: Rise, fall and turn-off delays
+refused "continuous_assignments/illegal_nettype_two_delays" TODO: User-defined nettypes
+refused "continuous_assignments/list_strength_delay" TODO: `%v` strength format
+refused "continuous_assignments/nettype_delay" TODO: User-defined nettypes
+refused "continuous_assignments/strength_default" TODO: `%v` strength format
+refused "continuous_assignments/strength_highz" #488 the z level is ignored, and TODO: `%v` strength format
+refused "continuous_assignments/strength_order" TODO: `%v` strength format
+refused "nonblocking_assignments/nba_handle_at_execution" TODO: Class property target
+refused "nonblocking_assignments/nba_property_via_automatic_handle" TODO: Class property target
+refused "nonblocking_assignments/nba_property_via_queue" TODO: Class property target
+refused "procedural_continuous_assignments/assign_concat" TODO: Procedural `assign` / `deassign` of a concatenation of variables
+refused "procedural_continuous_assignments/deassign_concat" TODO: Procedural `assign` / `deassign` of a concatenation of variables
+refused "procedural_continuous_assignments/force_class_handle" #315 force of a string or class handle
+refused "procedural_continuous_assignments/force_delayed_assignment" #108 a delayed assignment to a force target
+refused "procedural_continuous_assignments/force_in_subroutines" TODO: `force` or procedural `assign` inside a task or function
+refused "procedural_continuous_assignments/force_input_port_and_always_comb" TODO: `force` of an input or inout port target
+refused "procedural_continuous_assignments/force_net_array_element" TODO: `force` / `release` of an unpacked array or aggregate net, or of one element of an unpacked net array
+refused "procedural_continuous_assignments/force_net_concat" TODO: `force` / `release` of a concatenation
+refused "procedural_continuous_assignments/force_second_execution" TODO: `force` or procedural `assign` inside a task or function
+refused "procedural_continuous_assignments/force_string" #315 force of a string or class handle
+refused "procedural_continuous_assignments/illegal_force_mixed_concat" #504 illegal code accepted
+refused "procedural_continuous_assignments/illegal_force_unpacked_struct" #502 reported as unsupported
+refused "procedural_continuous_assignments/override_intra_assignment_delay" TODO: Intra-assignment timing on a write to a `force` target
+refused "procedural_continuous_assignments/pca_in_automatic_task" TODO: `force` or procedural `assign` inside a task or function
+refused "procedural_continuous_assignments/release_gate_variable" #107 a gate on a force target
+refused "procedural_continuous_assignments/release_one_of_concat" TODO: `force` / `release` of a concatenation
+refused "procedural_continuous_assignments/release_trireg" TODO: `trireg` nets
+refused "nets_and_resolution/ambiguous_gap_filled" TODO: `%v` strength format
+refused "nets_and_resolution/ambiguous_known_values" TODO: Strength through MOS switches
+refused "nets_and_resolution/ambiguous_known_values_value" TODO: Strength through MOS switches
+refused "nets_and_resolution/ambiguous_levels_remain" TODO: `%v` strength format
+refused "nets_and_resolution/ambiguous_levels_vanish" TODO: `%v` strength format
+refused "nets_and_resolution/ambiguous_pair" TODO: `%v` strength format
+refused "nets_and_resolution/charge_against_weak" TODO: `trireg` nets
+refused "nets_and_resolution/charge_against_weak_value" TODO: `trireg` nets
+refused "nets_and_resolution/charge_equal_size" TODO: `trireg` nets
+refused "nets_and_resolution/charge_larger_wins" TODO: `trireg` nets
+refused "nets_and_resolution/charge_strength_shared" TODO: `trireg` nets
+refused "nets_and_resolution/conflict_overridden" TODO: `%v` strength format
+refused "nets_and_resolution/equal_strength_conflict" TODO: `%v` strength format
+refused "nets_and_resolution/interconnect_takes_type" TODO: Generic interconnect
+refused "nets_and_resolution/mixed_drivers_strength" TODO: `%v` strength format
+refused "nets_and_resolution/mos_strength" TODO: `%v` strength format
+refused "nets_and_resolution/net_unpacked_array" TODO: Multiple-driver resolution
+refused "nets_and_resolution/net_unpacked_struct" TODO: Multiple-driver resolution
+refused "nets_and_resolution/resistive_mos_charge" TODO: `trireg` nets
+refused "nets_and_resolution/resistive_mos_drive" TODO: `%v` strength format
+refused "nets_and_resolution/rtran_strength" TODO: Bidirectional pass switches
+refused "nets_and_resolution/same_value_greater_strength" TODO: `%v` strength format
+refused "nets_and_resolution/strength_highz" TODO: `%v` strength format, and #488
+refused "nets_and_resolution/strength_keywords" TODO: `%v` strength format
+refused "nets_and_resolution/strength_not_through_assign" TODO: `%v` strength format
+refused "nets_and_resolution/strength_of_x" TODO: `%v` strength format
+refused "nets_and_resolution/stronger_dominates" TODO: `%v` strength format
+refused "nets_and_resolution/supply_nets" TODO: `%v` strength format, and #501
+refused "nets_and_resolution/tran_strength" TODO: Bidirectional pass switches
+refused "nets_and_resolution/tri0_tri1_combine" TODO: `%v` strength format
+refused "nets_and_resolution/tri0_tri1_strong_driver" TODO: `%v` strength format
+refused "nets_and_resolution/trireg_holds" TODO: `trireg` nets
+refused "nets_and_resolution/trireg_holds_x" TODO: `trireg` nets
+refused "nets_and_resolution/trireg_holds_x_value" TODO: `trireg` nets
+refused "nets_and_resolution/trireg_initial" TODO: `trireg` nets
+refused "nets_and_resolution/trireg_initial_value" TODO: `trireg` nets
+refused "nets_and_resolution/trireg_instances" TODO: `trireg` nets
+refused "nets_and_resolution/trireg_vector" TODO: `trireg` nets
+refused "nets_and_resolution/trireg_weak_driver" TODO: `trireg` nets
+refused "nets_and_resolution/trireg_two_drivers" TODO: `trireg` nets
+refused "nets_and_resolution/trireg_two_drivers_value" TODO: `trireg` nets
+refused "nets_and_resolution/trireg_weak_driver_value" TODO: `trireg` nets
+refused "nets_and_resolution/undriven_net_strength" TODO: `%v` strength format
+refused "nets_and_resolution/wired_ambiguous" TODO: Drive strength on `wand` / `wor` nets
+refused "nets_and_resolution/wired_ambiguous_value" TODO: Drive strength on `wand` / `wor` nets
+refused "nets_and_resolution/wired_equal_strength" TODO: Drive strength on `wand` / `wor` nets
+refused "nets_and_resolution/wired_unequal_strength" TODO: Drive strength on `wand` / `wor` nets
+refused "nets_and_resolution/wired_unequal_strength_value" TODO: Drive strength on `wand` / `wor` nets
+refused "gates_and_switches/array_expression" #496 expression across an instance array
+refused "gates_and_switches/array_inout_terminal" TODO: Bidirectional pass switches
+refused "gates_and_switches/array_interconnect_scalar" TODO: Generic interconnect
+refused "gates_and_switches/array_shared_output" TODO: `%v` strength format
+refused "gates_and_switches/cmos_contention" TODO: `%v` strength format
+refused "gates_and_switches/cmos_controls" TODO: `%v` strength format
+refused "gates_and_switches/cmos_handover_delay" TODO: Rise, fall and turn-off delays
+refused "gates_and_switches/enable_gate_strength" TODO: `%v` strength format
+refused "gates_and_switches/enable_gate_tables" TODO: `%v` strength format
+refused "gates_and_switches/gate_highz_strength" TODO: `%v` strength format, and #488
+refused "gates_and_switches/gate_strength" TODO: `%v` strength format
+refused "gates_and_switches/h_to_l" TODO: `%v` strength format
+refused "gates_and_switches/hl_delay" TODO: Rise, fall and turn-off delays
+refused "gates_and_switches/instance_list" TODO: `%v` strength format
+refused "gates_and_switches/mos_data_expression" TODO: `%v` strength format, and TODO: Multiple-driver resolution
+refused "gates_and_switches/mos_tables" TODO: `%v` strength format
+refused "gates_and_switches/mos_unidirectional" TODO: `%v` strength format
+refused "gates_and_switches/no_delay" TODO: Bidirectional pass switches
+refused "gates_and_switches/output_concatenation" TODO: Concatenation or part-select gate output terminal
+refused "gates_and_switches/output_element" #497 gate output in an unpacked array or structure
+refused "gates_and_switches/output_variable_member" #497 gate output in an unpacked array or structure
+refused "gates_and_switches/output_vector" #502 reported as unsupported
+refused "gates_and_switches/pull_ignored_strength" TODO: `%v` strength format
+refused "gates_and_switches/pull_overridden" TODO: `%v` strength format
+refused "gates_and_switches/pull_strength" TODO: `%v` strength format
+refused "gates_and_switches/rtran_contention" TODO: Bidirectional pass switches
+refused "gates_and_switches/rtran_vector" TODO: Bidirectional pass switches
+refused "gates_and_switches/strength_only_change" TODO: Bidirectional pass switches
+refused "gates_and_switches/tran_bit_select" TODO: Bidirectional pass switches
+refused "gates_and_switches/tran_both_directions" TODO: Bidirectional pass switches
+refused "gates_and_switches/tran_contention" TODO: Bidirectional pass switches
+refused "gates_and_switches/tran_network" TODO: Bidirectional pass switches
+refused "gates_and_switches/tran_through_ports" TODO: Bidirectional pass switches
+refused "gates_and_switches/tranif_control" TODO: Bidirectional pass switches
+refused "gates_and_switches/tranif_control_kinds" TODO: Bidirectional pass switches
+refused "gates_and_switches/tranif_data_undelayed" TODO: Bidirectional pass switches
+refused "gates_and_switches/tranif_nettype_control" TODO: User-defined nettypes
+refused "gates_and_switches/tranif_nettype_delay" TODO: User-defined nettypes
+refused "gates_and_switches/tranif_on_off_delay" TODO: Bidirectional pass switches
+refused "gates_and_switches/tranif_shared_control" TODO: Bidirectional pass switches
+refused "gates_and_switches/tranif_unknown_control" TODO: Bidirectional pass switches
+refused "gates_and_switches/tranif_unknown_delay" TODO: Bidirectional pass switches
+refused "gate_and_net_delays/and_two_delays" TODO: Rise, fall and turn-off delays
+refused "gate_and_net_delays/delayed_part_first_value" TODO: Continuous assignment delay on a select, concatenation or aggregate target
+refused "gate_and_net_delays/force_net_delay_rise_fall" TODO: Rise, fall and turn-off delays
+refused "gate_and_net_delays/gate_array" TODO: Rise, fall and turn-off delays, and TODO: Delayed gate with a bit-addressed output on a single-driver net
+refused "gate_and_net_delays/highz_strength_delay" TODO: Rise, fall and turn-off delays, and #488
+refused "gate_and_net_delays/input_strength" TODO: Rise, fall and turn-off delays
+refused "gate_and_net_delays/interconnect_one_delay" TODO: Generic interconnect
+refused "gate_and_net_delays/min_typ_max_gate" TODO: Rise, fall and turn-off delays
+refused "gate_and_net_delays/min_typ_max_unordered" TODO: Rise, fall and turn-off delays
+refused "gate_and_net_delays/net_delay" TODO: Rise, fall and turn-off delays
+refused "gate_and_net_delays/net_delay_inertial_rise_fall" TODO: Rise, fall and turn-off delays
+refused "gate_and_net_delays/net_delay_resolved_value" TODO: Rise, fall and turn-off delays
+refused "gate_and_net_delays/nettype_net_delay" TODO: User-defined nettypes
+refused "gate_and_net_delays/net_three_delays" TODO: Rise, fall and turn-off delays
+refused "gate_and_net_delays/nettype_resolved_delay" TODO: User-defined nettypes
+refused "gate_and_net_delays/real_delay" TODO: Rise, fall and turn-off delays
+refused "gate_and_net_delays/three_delays" TODO: Rise, fall and turn-off delays
+refused "gate_and_net_delays/three_delays_to_x" TODO: Rise, fall and turn-off delays
+refused "gate_and_net_delays/trireg_decay" TODO: `trireg` nets
+refused "gate_and_net_delays/trireg_decay_restarts" TODO: `trireg` nets
+refused "gate_and_net_delays/trireg_decay_two_drivers" TODO: `trireg` nets
+refused "gate_and_net_delays/trireg_decay_vector" TODO: `trireg` nets
+refused "gate_and_net_delays/trireg_force_z" TODO: `trireg` nets
+refused "gate_and_net_delays/trireg_no_decay_time" TODO: `trireg` nets
+refused "gate_and_net_delays/trireg_zero_decay" TODO: `trireg` nets
+refused "gate_and_net_delays/two_delays_minimum" TODO: Rise, fall and turn-off delays
+refused "gate_and_net_delays/udp_two_delays" TODO: User-defined primitives
+refused "gate_and_net_delays/unknown_and_negative_delay" TODO: Rise, fall and turn-off delays
+refused "gate_and_net_delays/variable_types_delay" #495 a delayed assignment to a real or string, and TODO: Continuous assignment delay on a select, concatenation or aggregate target
+refused "gate_and_net_delays/vector_assign_two_delays_to_z" TODO: Rise, fall and turn-off delays
+refused "gate_and_net_delays/vector_net_delay" TODO: Rise, fall and turn-off delays, and #498
+refused "gate_and_net_delays/wide_values_rise_fall" TODO: Rise, fall and turn-off delays
+refused "gate_and_net_delays/zero_delay_value" TODO: Rise, fall and turn-off delays
+refused "continuous_assignments/delay_unknown" TODO: Rise, fall and turn-off delays
+refused "nonblocking_assignments/nba_whole_queue_by_instance_name_forked" #490 hierarchical name as the target
