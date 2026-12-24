@@ -924,6 +924,33 @@ TEST_CASE("gc heap: empty chunks go back to the system after a full collection")
     CHECK(heap.collect(RT_GC_KIND_FULL).heap_bytes <= 3ull * RT_GC_CHUNK_BYTES);
 }
 
+// A buffer of elements under construction is a root from rt_gc_build_begin to
+// rt_gc_build_end. Nothing else names the objects in it, and the slots not yet filled
+// are zero.
+TEST_CASE("gc heap: a buffer being built holds its objects until the build ends") {
+    constexpr uint32_t    kSmall = 0;
+    constexpr uint32_t    kElems = 8;
+    Heap                  heap(1);
+    std::vector<uint64_t> buf(kElems, 0);
+    const auto            fill = [&](uint32_t k) {
+        buf[k]        = reinterpret_cast<uint64_t>(heap.make(0, kSmall, k));
+        heap.words[0] = 0;
+    };
+    rt_gc_build_begin(buf.data(), kElems * sizeof(uint64_t));
+    fill(0);
+    fill(1);
+    CHECK(heap.collect(RT_GC_KIND_YOUNG).objects_live == 2);
+    fill(kElems - 1);
+    CHECK(heap.collect(RT_GC_KIND_FULL).objects_live == 3);
+    for (const uint32_t k : { 0u, 1u, kElems - 1 }) {
+        void* const h = reinterpret_cast<void*>(buf[k]);
+        CHECK(rt_gc_find_object(h) == h);
+        CHECK(load(h, kStampOffset) == k);
+    }
+    rt_gc_build_end(buf.data());
+    CHECK(heap.collect(RT_GC_KIND_FULL).objects_live == 0);
+}
+
 // A weak reference with a notifier: the collector pends the notifier when it clears
 // the referent and at no other time. The chain is the one `->>` pends events on,
 // which the NBA region drains; here the test does.

@@ -138,7 +138,7 @@ length of the text, and it also stops between two steps or two sections.
 
 ## Value formatting
 
-A record holds the bit planes described in [x-and-z.md](x-and-z.md), and the
+A record holds the bit planes described in `x-and-z.md`, and the
 writer decodes them one bit at a time. LRM 21.7.2.2 wants vectors in their
 shortest form. A reader fills the missing bits on the left with 0, or with x or z
 if that is the leftmost digit, so:
@@ -169,9 +169,8 @@ runtime, which writes the header from it and sets up the marks and shadows.
   name for every scope, so an unnamed block becomes `unnamedblk1`,
   `unnamedblk2` and so on.
 - **Names that share storage.** The optimizer can make a plain
-  `assign a = b;` disappear by giving both names one piece of storage
-  ([comb-logic.md](comb-logic.md)). Both names still appear, with the same
-  identifier code, as `count` and `n` do above.
+  `assign a = b;` disappear by giving both names one piece of storage. Both names
+  still appear, with the same identifier code, as `count` and `n` do above.
 - **Arrays.** Each element of an unpacked array is a variable of its own, named
   `mem[0]`, `mem[1]` and so on. The elements have consecutive numbers, so a write
   can mark one element or a whole range.
@@ -217,7 +216,7 @@ without `+dump`. To measure a design's speed, compile the call out.
   two.
 - **The generated code is shared by all instances of a module,** so it cannot
   contain one variable's number. It adds an offset to the instance's first number,
-  which it reads from the instance record.
+  which it reads from the instance record (`codegen.md`).
 - **An event must not be written when values are repeated.** `$dumpvars`,
   `$dumpall` and `$dumpon` write the current value of every variable, but a line
   for an event would show a trigger that never happened.

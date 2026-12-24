@@ -89,11 +89,9 @@ private:
 
     void collect_elem_leaves(Ref type, uint64_t base, std::vector<llvm::Constant*>& out);
 
-    llvm::ConstantStruct* elem_ops_init(Ref elem_type);
-    llvm::Constant*       elem_ops_for(Ref elem_type);
-    llvm::Constant*       elem_ops_global(Ref container_type);
-
-    llvm::Constant* queue_elem_ops(Ref elem_type);
+    llvm::GlobalVariable* elem_constant(llvm::Constant* value, const char* name);
+    llvm::Constant* elem_ops_for(Ref elem_type);
+    llvm::Constant* elem_ops_global(Ref container_type);
 
     llvm::Constant* chg_shared_slot(uint32_t k);
 

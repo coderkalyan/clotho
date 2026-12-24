@@ -41,10 +41,6 @@ public:
 
     void build_enqueue_trampoline();
 
-    llvm::Function* elem_copy_kernel(const llvm::Constant* ops);
-
-    llvm::Function* elem_destroy_kernel(const llvm::Constant* ops);
-
     llvm::Constant* class_finalizer_fn(Ref class_ref);
 
 private:
@@ -105,19 +101,6 @@ private:
         return gc_mut_ptr_at(gc_mut_off(rt_types::field_index<M>), nm);
     }
     llvm::Value* gc_mut_ptr_at(uint32_t off, const char* nm);
-    void emit_elem_init(const llvm::Constant* ops, llvm::Value* p);
-    void emit_elem_copy(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site);
-    void emit_elem_copy_aggregate(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site);
-    void emit_elem_deinit(const llvm::Constant* ops, llvm::Value* p);
-    llvm::Value* elem_byte_ptr(llvm::Value* base, uint64_t offset);
-    llvm::Value* emit_leaf_loop(
-      const llvm::GlobalVariable* table,
-      uint32_t                    nleaves,
-      llvm::Value*                carried_init,
-      const std::function<llvm::Value*(llvm::Value* offset, llvm::Value* leaf_ops, llvm::Value* carried)>& body);
-    void emit_leaf_dispatch(const std::vector<const llvm::GlobalVariable*>&         types,
-                            llvm::Value*                                            leaf_ops,
-                            const std::function<void(const llvm::GlobalVariable*)>& arm);
     void emit_handle_assign(llvm::Value* dst, llvm::Value* src, Ref type,
                             const SourceText& at = SourceText{ .where = "<unknown>" }, std::string_view name = {});
     void emit_handle_delete(llvm::Value* handle, Ref type);
