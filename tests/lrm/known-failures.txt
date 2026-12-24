@@ -345,6 +345,230 @@ bug "randcase_and_randsequence/rs_value_in_expressions" #383 legal code rejected
 bug "randcase_and_randsequence/rs_unknown_weight" #683 unknown bits are cleared one by one
 bug "randcase_and_randsequence/rc_unknown_bit" #683 unknown bits are cleared one by one
 bug "randcase_and_randsequence/rs_weight_sum" #685 the sum of the weights wraps
+bug "immediate_assertions/elab_info_in_package" #504 illegal code accepted
+bug "immediate_assertions/else_after_cover_in_if" #383 legal code rejected
+bug "immediate_assertions/fatal_constant_finish_number" #678 `$fatal` accepts any first argument as its finish number
+bug "immediate_assertions/fatal_empty_parentheses" #678 `$fatal` accepts any first argument as its finish number
+bug "immediate_assertions/fatal_finish_number_3" #678 `$fatal` accepts any first argument as its finish number
+bug "immediate_assertions/fatal_message_first" #678 `$fatal` accepts any first argument as its finish number
+bug "concurrent_statements/action_clocks_assertion" TODO: Iteration from the reactive region set back through Observed
+bug "concurrent_statements/assert_null_fail_statement" #669 `else ;` still prints the default assertion error
+bug "concurrent_statements/assert_vacuous_success" #526 the pass action does not run when an assertion succeeds vacuously
+bug "concurrent_statements/attempts_finish_together" #652 a `|->` with a ranged antecedent reports its pass one tick late
+bug "concurrent_statements/cover_sequence_empty_match" #383 legal code rejected, and TODO: Sequence automaton beyond one clock and no data
+bug "concurrent_statements/cover_property_vacuous_success" #526 the pass action does not run when an assertion succeeds vacuously
+bug "concurrent_statements/cover_sequence_multiplicity" #528 `cover sequence` reports only the first match of an attempt
+bug "concurrent_statements/expect_next_clocking_event" #671 `expect` starts on a clock tick that is already under way
+bug "concurrent_statements/expect_concurrent_calls" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
+bug "concurrent_statements/expect_automatic_argument" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
+bug "concurrent_statements/illegal_cover_sequence_of_property" #504 illegal code accepted
+bug "concurrent_statements/immediate_in_cover_statement" #383 legal code rejected
+bug "concurrent_statements/immediate_in_fail_statement" #383 legal code rejected
+bug "concurrent_statements/immediate_in_pass_statement" #383 legal code rejected
+bug "concurrent_statements/pending_at_end" #665 an assertion still undecided at `$finish` runs its fail action
+bug "concurrent_statements/vacuity_abort" #673 an attempt accepted by `accept_on` counts as a nonvacuous success
+bug "concurrent_statements/expect_wide_automatic" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
+bug "concurrent_statements/vacuity_always_range" #652 a `|->` with a ranged antecedent reports its pass one tick late
+bug "procedural_assertions/action_writes_automatic_illegal" #504 illegal code accepted
+bug "procedural_assertions/action_const_cast" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/action_automatic" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/always_comb_operand_sensitivity" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/auto_in_clock_legal" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/automatic_property_argument" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/clock_and_disable_per_instance" #414 `disable` leaves pending procedural concurrent assertions in the queue, and #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/clock_control_after_assertion" #681 the default clocking overrides the clock inferred in `initial`
+bug "procedural_assertions/clock_earlier_in_step" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/clock_in_assertion" #383 legal code rejected
+bug "procedural_assertions/clock_initial" #681 the default clocking overrides the clock inferred in `initial`
+bug "procedural_assertions/condition_current" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/cover_sequence_queued" #515 a procedural concurrent assertion is checked even when the procedure does not reach it, and #528 `cover sequence` reports only the first match of an attempt
+bug "procedural_assertions/const_cast_saved" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/disable_iff_const_cast" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/disable_iff_automatic" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/disable_from_other_process" #414 `disable` leaves pending procedural concurrent assertions in the queue, and #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/disable_forked_child" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/disable_outermost_itself" #414 `disable` leaves pending procedural concurrent assertions in the queue, and #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/disable_outermost" #414 `disable` leaves pending procedural concurrent assertions in the queue, and #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/explicit_clock_next_tick" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/flush_always_latch" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/flush_always_comb" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/flush_event_control" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/flush_in_task" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/flush_not_forked_child" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/flush_wait" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/flush_wait_fork_and_order" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/matured_accumulate" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/instance_per_execution" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/reactive_glitch" #515 a procedural concurrent assertion is checked even when the procedure does not reach it, and TODO: Iteration from the reactive region set back through Observed
+bug "procedural_assertions/saved_per_attempt" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "procedural_assertions/static_loop_variable" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "assertion_clock_and_disable/clock_from_sequence" #679 a clock written under `not` stops with an internal error
+bug "assertion_clock_and_disable/clocking_block_outside_unclocked" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+bug "assertion_clock_and_disable/clocking_input_equivalence" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+bug "assertion_clock_and_disable/clocking_input_skew" #504 illegal code accepted
+bug "assertion_clock_and_disable/default_clocking_nested_module" #383 legal code rejected
+bug "assertion_clock_and_disable/default_clocking_leads_multiclock" #680 a clock after `##1` replaces the default clock of the whole assertion, and TODO: Sequence automaton beyond one clock and no data
+bug "assertion_clock_and_disable/default_disable_after" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/default_disable_cover_property" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/default_disable_cover_sequence" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/default_disable_generate_override" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/default_disable_generate" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/default_disable_name_scope" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/default_disable_nested_override" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/default_disable_nested_module" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/default_disable_procedural" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/defaults_per_instance" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/disable_iff_automatic" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "assertion_clock_and_disable/disable_iff_between_ticks" #674 `disable iff` misses a condition that holds only between clock ticks
+bug "assertion_clock_and_disable/disable_iff_const_cast" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "assertion_clock_and_disable/disable_iff_kinds" #674 `disable iff` misses a condition that holds only between clock ticks
+bug "assertion_clock_and_disable/disable_iff_not_sampled" #527 `default disable iff` is accepted and ignored
+bug "assertion_clock_and_disable/inferred_in_checker" #383 legal code rejected, and TODO: Checkers
+bug "assertion_clock_and_disable/procedure_clock_multiclocked" #504 illegal code accepted
+bug "assertion_clock_and_disable/late_clock_sampled" TODO: Iteration from the reactive region set back through Observed
+bug "assertion_clock_and_disable/procedure_clock_vs_sequence" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "assertion_control/action_procedural_pending" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "assertion_control/empty_assertion_type" #383 legal code rejected, and TODO: Assertion control state for every assertion kind
+bug "assertion_control/expect_failoff" #677 `$assertpassoff`, `$assertfailoff` and the like skip `expect`, and TODO: Assertion control state for every assertion kind
+bug "assertion_control/expect_passoff_in_progress" #677 `$assertpassoff`, `$assertfailoff` and the like skip `expect`, and TODO: Assertion control state for every assertion kind
+bug "assertion_control/expect_passoff" #677 `$assertpassoff`, `$assertfailoff` and the like skip `expect`, and TODO: Assertion control state for every assertion kind
+bug "assertion_control/failoff_attempt_in_progress" #675 `$assertfailoff` and `$assertpassoff` affect attempts already running
+bug "assertion_control/kill_attempt_in_progress" #676 `$assertkill` then `$asserton` also kills the next attempt
+bug "assertion_control/levels_empty" #383 legal code rejected
+bug "assertion_control/levels_no_list" #688 `$assertoff(1)` without a scope list ignores the number of levels
+bug "assertion_control/matured_procedural" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "assertion_control/nonvacuouson_from_default" #526 the pass action does not run when an assertion succeeds vacuously
+bug "assertion_control/off_procedural_pending" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "assertion_control/overlapping_attempts" #675 `$assertfailoff` and `$assertpassoff` affect attempts already running
+bug "assertion_control/passoff_passon" #526 the pass action does not run when an assertion succeeds vacuously
+bug "assertion_control/pass_attempt_in_progress" #675 `$assertfailoff` and `$assertpassoff` affect attempts already running
+bug "assertion_control/scope_expect" #677 `$assertpassoff`, `$assertfailoff` and the like skip `expect`, and TODO: Assertion control state for every assertion kind
+bug "sampled_values/change_four_state" #643 `$rose` and `$fell` count a change to x or z as a rise or fall
+bug "sampled_values/empty_clock_argument" #383 legal code rejected
+bug "sampled_values/past_gate_same_step" #666 `$past` samples its gating expression instead of reading it at the edge
+bug "sampled_values/sampled_const_cast_in_assertion" #690 a `const` cast in a module-level assertion is evaluated again at every tick
+bug "sampled_values/change_real" #644 `$stable` or `$changed` of a real variable crashes the compiler
+bug "sequence_operators/and_match_pairs" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/counts_constant_expression" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/delay_min_typ_max" #504 illegal code accepted
+bug "sequence_operators/delay_shorthand" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/delay_unbounded_range" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/evaluations_own_state" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/first_match_per_evaluation" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/first_match_ties" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/goto_range" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/intersect_match_pairs" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/matches_with_multiplicity" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/nonconsecutive_range" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/or_all_matches" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/repetition_open_range" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_operators/repetition_unbounded_range" #528 `cover sequence` reports only the first match of an attempt
+bug "sequence_declarations/bool_aggregate" #383 legal code rejected
+bug "sequence_declarations/automatic_actual" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "sequence_declarations/declared_in_clocking_block" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+bug "sequence_declarations/default_scope" #646 a sequence formal's default reads another formal, not the outer name
+bug "sequence_declarations/event_formal_comma" #383 legal code rejected, and TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+bug "sequence_declarations/illegal_cycle_actual" #504 illegal code accepted
+bug "sequence_declarations/illegal_disable_increment" #504 illegal code accepted
+bug "sequence_declarations/illegal_formal_chandle" #504 illegal code accepted
+bug "sequence_declarations/optional_syntax" #383 legal code rejected
+bug "sequence_declarations/typed_cast_context" #645 a sequence or property actual is not cast before it replaces the formal
+bug "sequence_declarations/untyped_self_determined" #645 a sequence or property actual is not cast before it replaces the formal
+bug "property_declarations/declared_in_clocking_block" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+bug "property_declarations/recursion_after_other_advances" #383 legal code rejected, and TODO: Sequence automaton beyond one clock and no data
+bug "property_declarations/undecided_at_finish" #665 an assertion still undecided at `$finish` runs its fail action
+bug "property_declarations/declared_outside_modules" #648 asserting two package variables of one name crashes the compiler
+bug "property_operators/case_after_implication" #526 the pass action does not run when an assertion succeeds vacuously
+bug "property_operators/case_signed" #650 a `case` property decides signedness per item, not over all items
+bug "property_operators/if_condition_after_implication" #526 the pass action does not run when an assertion succeeds vacuously
+bug "property_operators/if_condition_x" #649 a property `if` with an x or z condition takes neither branch
+bug "property_operators/if_condition_x_without_else" #649 a property `if` with an x or z condition takes neither branch
+bug "property_operators/implication_consequent_per_match" #526 the pass action does not run when an assertion succeeds vacuously, and #652 a `|->` with a ranged antecedent reports its pass one tick late
+bug "property_operators/implication_nonoverlapped_start" #526 the pass action does not run when an assertion succeeds vacuously
+bug "property_operators/implication_overlapped_start" #526 the pass action does not run when an assertion succeeds vacuously
+bug "property_operators/implication_overlapping_consequents" #526 the pass action does not run when an assertion succeeds vacuously
+bug "property_operators/legal_boolean_antecedent" #526 the pass action does not run when an assertion succeeds vacuously
+bug "property_operators/legal_named_sequence_antecedent" #526 the pass action does not run when an assertion succeeds vacuously
+bug "property_operators/operand_truth" #526 the pass action does not run when an assertion succeeds vacuously
+bug "property_operators/pending_when_clock_stops" #665 an assertion still undecided at `$finish` runs its fail action
+bug "property_operators/precedence_or_overlapped" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/abort_of_unbounded" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/abort_sampled_condition" #538 `accept_on` and `reject_on` read the current value of their condition, not the sampled one
+bug "temporal_properties/abort_over_implication" #653 `reject_on` misses an attempt whose antecedent fails at that tick
+bug "temporal_properties/accept_on_sampled_function" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/accept_on_overlap" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/accept_on" #526 the pass action does not run when an assertion succeeds vacuously, and #654 an asynchronous abort takes effect only at the next clock tick
+bug "temporal_properties/illegal_abort_rose_unclocked" #504 illegal code accepted
+bug "temporal_properties/illegal_nonoverlapped_antecedent" #655 a sequence that can never match is an internal error, not an illegal design
+bug "temporal_properties/illegal_no_match_intersect" #655 a sequence that can never match is an internal error, not an illegal design
+bug "temporal_properties/initial_always" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+bug "temporal_properties/nested_abort_sync_outside" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/nested_abort_accept_outside" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/nested_abort_reject_outside" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/reject_on_condition_truth" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/reject_on_consequent" #654 an asynchronous abort takes effect only at the next clock tick
+bug "temporal_properties/reject_on_in_or" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/reject_on_precedence" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/reject_on" #526 the pass action does not run when an assertion succeeds vacuously, and #654 an asynchronous abort takes effect only at the next clock tick
+bug "temporal_properties/sync_accept_on" #526 the pass action does not run when an assertion succeeds vacuously
+bug "temporal_properties/sync_reject_on" #526 the pass action does not run when an assertion succeeds vacuously
+bug "clocking_blocks/clock_from_program" #137 a clock from a program
+bug "clocking_blocks/clock_pulse" #656 a clocking block misses same-step pulses and edges to x
+bug "clocking_blocks/illegal_skew_unknown" #657 clocking skews: x is accepted, real and `#0ns` are misreported
+bug "clocking_blocks/input_and_output_item_skews" #383 legal code rejected
+bug "clocking_blocks/input_and_output_items" #383 legal code rejected, and TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+bug "clocking_drives/cycle_delay_forms" #383 legal code rejected
+bug "clocking_drives/cycle_delay_negative" #504 illegal code accepted
+bug "clocking_drives/cycle_delay_unknown" #504 illegal code accepted
+bug "clocking_drives/default_nested_module" #383 legal code rejected
+bug "clocking_drives/default_nested_program" #383 legal code rejected
+bug "clocking_drives/drive_struct_member" #383 legal code rejected
+bug "clocking_drives/drive_two_blocks_together" #689 drives of one variable from two clocking blocks follow the block order
+bug "clocking_drives/event_index_once" #459 the index is read again
+bug "clocking_drives/global_is_event_expression" #658 `@($global_clock)` waits for the block event, not the clock edge
+bug "clocking_drives/variable_force" #504 illegal code accepted
+bug "clocking_drives/variable_procedural_assign" #504 illegal code accepted
+bug "covergroups/block_event_objects" #383 legal code rejected
+bug "covergroups/derived_overrides_cross" #383 legal code rejected, and #117 `covergroup extends` hides inherited coverpoints, and TODO: Functional coverage beyond constant integral bins sampled by one event
+bug "covergroups/derived_overrides_default" #117 `covergroup extends` hides inherited coverpoints, and #117 `covergroup extends` hides inherited coverpoints
+bug "covergroups/embedded_this" #383 legal code rejected, and TODO: Functional coverage beyond constant integral bins sampled by one event
+bug "covergroups/illegal_assign_in_derived_new" #504 illegal code accepted
+bug "coverpoint_value_bins/bins_array_in_list" #383 legal code rejected
+bug "coverpoint_value_bins/bins_class_variable" #663 covergroup definition errors are reported at `new`, not at their line
+bug "coverpoint_value_bins/bins_function_state" #504 illegal code accepted
+bug "coverpoint_value_bins/bins_module_variable" #663 covergroup definition errors are reported at `new`, not at their line
+bug "coverpoint_value_bins/bins_size_variable" #663 covergroup definition errors are reported at `new`, not at their line
+bug "coverpoint_value_bins/cp_type_enum" #660 a coverpoint declared integral over an enum gets the enum's bins
+bug "coverpoint_value_bins/cp_type_implicit" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/default_only" #661 a coverpoint with only a `default` bin also gets automatic bins
+bug "coverpoint_value_bins/range_dollar_signed" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/open_array_duplicates" #662 `bins b[]` makes one bin for each repeat of a value
+bug "coverpoint_value_bins/resolve_coverpoint_type" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/resolve_distribution" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/resolve_range_clipped" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/resolve_range_outside" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/resolve_range_low_end_signed" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/resolve_range_low_end" #292 Coverage `bins` values wrap to the width of the coverpoint, and #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/resolve_same_width" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/resolve_signed" #292 Coverage `bins` values wrap to the width of the coverpoint, and #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/resolve_single_value" #292 Coverage `bins` values wrap to the width of the coverpoint
+bug "coverpoint_value_bins/set_name_visibility" #383 legal code rejected, and TODO: Functional coverage beyond constant integral bins sampled by one event
+bug "coverpoint_value_bins/set_module_variable" #663 covergroup definition errors are reported at `new`, not at their line
+bug "coverpoint_value_bins/with_module_variable" #663 covergroup definition errors are reported at `new`, not at their line
+bug "coverage_options/cross_option_struct_order" #383 legal code rejected
+bug "coverage_options/illegal_assign_weight_real" #504 illegal code accepted
+bug "coverage_options/illegal_type_weight_negative" #663 covergroup definition errors are reported at `new`, not at their line
+bug "coverage_options/illegal_weight_negative" #663 covergroup definition errors are reported at `new`, not at their line
+bug "coverage_options/illegal_weight_real" #504 illegal code accepted
+bug "coverage_options/option_struct_order" #664 reading a covergroup's whole `option` or `type_option` fails, and #383 legal code rejected, and TODO: Bit-level stream buffer, and TODO: Functional coverage beyond constant integral bins sampled by one event
+bug "coverage_computation/illegal_one_count_argument" #504 illegal code accepted
+bug "coverage_computation/point_auto_bins_ignored" #293 ignored and illegal values stay in other bins
+bug "coverage_computation/point_bin_ignored" #293 ignored and illegal values stay in other bins
+bug "coverage_computation/point_excluded_from_group" #293 ignored and illegal values stay in other bins
+bug "coverage_computation/point_weight_reassigned" #294 a coverpoint's `get_inst_coverage()` ignores the weight assigned to the instance
+bug "coverage_computation/point_zero_denominator" #293 ignored and illegal values stay in other bins
+bug "coverage_computation/stop_clocking_event" #659 a covergroup's clocking event samples in Observed, not at the event
+bug "deferred_assertions/legal_ref_static_formal" #383 legal code rejected
 refused "selection_statements/case_inside_array" #425 array as an item
 refused "selection_statements/report_flush_deferred_same_process" TODO: Deferred immediate assertion reports: `$display` as the action
 refused "selection_statements/violation_reports_off" TODO: Assertion control state for every assertion kind: `$assertcontrol` of violation reports
@@ -874,3 +1098,566 @@ refused "random_generation_and_stability/scope_unqualified" TODO: Inline constra
 refused "random_generation_and_stability/scope_variable_kinds" TODO: Inline constraints
 refused "random_generation_and_stability/scope_class_property_constrained" TODO: Constraint solver and the random-variable model
 refused "randcase_and_randsequence/rs_rand_join_nested" #68 nested `rand join`
+refused "concurrent_statements/action_nonblocking_assignment" #110 intra-assignment timing in an action block
+refused "concurrent_statements/assert_dist_ignores_weight" #651 `dist` in a concurrent assertion is refused
+refused "concurrent_statements/assume_dist" #651 `dist` in a concurrent assertion is refused
+refused "concurrent_statements/clock_current_gate" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "concurrent_statements/expect_abandoned" TODO: expect statement beyond one plain property per process
+refused "concurrent_statements/expect_disabled" TODO: expect statement beyond one plain property per process
+refused "concurrent_statements/expect_in_task" TODO: expect statement beyond one plain property per process
+refused "concurrent_statements/expect_next_statement_region" #490 hierarchical name as the target
+refused "concurrent_statements/expect_vacuous_success" TODO: expect statement beyond one plain property per process
+refused "concurrent_statements/in_checker" TODO: Checkers
+refused "concurrent_statements/in_program" TODO: Iteration from the reactive region set back through Observed
+refused "concurrent_statements/sequence_clock_same_step" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "concurrent_statements/sequence_clock_sampled" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "concurrent_statements/vacuity_case" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_connectives" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_eventually" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_followed_by" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_if" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_implication_any_match" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_implication_consequent" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_nonoverlapped_followed_by" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_nonoverlapped_implication" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_not" TODO: Property layer with per-state obligations
+refused "concurrent_statements/vacuity_until" TODO: Property layer with per-state obligations
+refused "procedural_assertions/clock_as_clocking_event" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "procedural_assertions/clock_edge_per_procedure" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "procedural_assertions/clock_event_variable" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "procedural_assertions/clock_iff_kept" #515 a procedural concurrent assertion is checked even when the procedure does not reach it, and TODO: Event control that knows which term woke it and waits on storage that is not a static signal, and TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "procedural_assertions/forked_child_saved" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
+refused "procedural_assertions/no_clock_legal" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "procedural_assertions/past_of_automatic" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "procedural_assertions/queued_in_program" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "procedural_assertions/saved_index_sampled_element" #515 a procedural concurrent assertion is checked even when the procedure does not reach it, and TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "procedural_assertions/saved_types" #515 a procedural concurrent assertion is checked even when the procedure does not reach it, and TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "assertion_clock_and_disable/clocking_block_outside_same_clock" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "assertion_clock_and_disable/clocking_block_property_vs_default" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "assertion_clock_and_disable/disable_iff_beside_local_variable" TODO: Sequence automaton beyond one clock and no data
+refused "assertion_clock_and_disable/disable_iff_triggered_other_clock" TODO: Sequence automaton beyond one clock and no data
+refused "assertion_clock_and_disable/disable_iff_triggered" TODO: Sequence automaton beyond one clock and no data
+refused "assertion_clock_and_disable/gated_clock" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "assertion_clock_and_disable/inferred_clock_flow" TODO: Sequence automaton beyond one clock and no data
+refused "assertion_clock_and_disable/inferred_clock_in_sequence" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "assertion_clock_and_disable/inferred_clock_in_procedure" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "assertion_clock_and_disable/inferred_clock" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "assertion_clock_and_disable/inferred_disable_at_instance" #627 `$inferred_disable` is not supported
+refused "assertion_clock_and_disable/inferred_disable_none" #627 `$inferred_disable` is not supported
+refused "assertion_clock_and_disable/inferred_disable" #627 `$inferred_disable` is not supported
+refused "assertion_clock_and_disable/procedure_explicit_multiclocked" TODO: Sequence automaton beyond one clock and no data
+refused "assertion_clock_and_disable/sequence_as_clock" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "assertion_control/action_deferred_arguments" TODO: Assertion control state for every assertion kind
+refused "assertion_control/action_deferred" TODO: Assertion control state for every assertion kind
+refused "assertion_control/action_deferred_pending" TODO: Deferred immediate assertion reports
+refused "assertion_control/default_directive" TODO: Assertion control state for every assertion kind
+refused "assertion_control/deferred_module_item" TODO: Deferred immediate assertion reports
+refused "assertion_control/directive_and_name" TODO: Assertion control state for every assertion kind
+refused "assertion_control/directive_immediate" TODO: Assertion control state for every assertion kind
+refused "assertion_control/expect_ignores_directive" TODO: Assertion control state for every assertion kind
+refused "assertion_control/expect_kill" TODO: Assertion control state for every assertion kind
+refused "assertion_control/expect_lock" TODO: Assertion control state for every assertion kind
+refused "assertion_control/expect_off" TODO: Assertion control state for every assertion kind
+refused "assertion_control/expect_vacuousoff" TODO: expect statement beyond one plain property per process
+refused "assertion_control/failoff_default" TODO: Assertion control state for every assertion kind
+refused "assertion_control/failoff_failon" TODO: Assertion control state for every assertion kind
+refused "assertion_control/illegal_empty_parentheses" TODO: Assertion control state for every assertion kind
+refused "assertion_control/immediate_off_on" TODO: Assertion control state for every assertion kind
+refused "assertion_control/kill_deferred_one" TODO: Deferred immediate assertion reports
+refused "assertion_control/kill_deferred_other_process" TODO: Deferred immediate assertion reports
+refused "assertion_control/kill_in_reactive" TODO: Assertion control state for every assertion kind
+refused "assertion_control/kill_deferred" TODO: Deferred immediate assertion reports
+refused "assertion_control/levels_blocks" TODO: Assertion control state for every assertion kind
+refused "assertion_control/lock_actions" TODO: Assertion control state for every assertion kind
+refused "assertion_control/lock_one" TODO: Assertion control state for every assertion kind
+refused "assertion_control/lock_twice" TODO: Assertion control state for every assertion kind
+refused "assertion_control/lock_while_off" TODO: Assertion control state for every assertion kind
+refused "assertion_control/lock_type" TODO: Assertion control state for every assertion kind
+refused "assertion_control/lock_while_on" TODO: Assertion control state for every assertion kind
+refused "assertion_control/mask_zero" TODO: Assertion control state for every assertion kind
+refused "assertion_control/nonvacuouson_immediate" TODO: Assertion control state for every assertion kind
+refused "assertion_control/off_expression" TODO: Assertion control state for every assertion kind
+refused "assertion_control/off_deferred_pending" TODO: Deferred immediate assertion reports
+refused "assertion_control/on_keeps_passoff" TODO: Assertion control state for every assertion kind
+refused "assertion_control/passoff_cover" TODO: Assertion control state for every assertion kind
+refused "assertion_control/passon_keeps_off" TODO: Assertion control state for every assertion kind
+refused "assertion_control/scope_default_no_instance" TODO: Assertion control state for every assertion kind
+refused "assertion_control/scope_named_block" TODO: Assertion control state for every assertion kind
+refused "assertion_control/type_concurrent" TODO: Assertion control state for every assertion kind
+refused "assertion_control/type_immediate" TODO: Assertion control state for every assertion kind
+refused "assertion_control/type_expect" TODO: Assertion control state for every assertion kind
+refused "assertion_control/unlock_one" TODO: Assertion control state for every assertion kind
+refused "assertion_control/vacuousoff" TODO: Assertion control state for every assertion kind
+refused "assertion_control/violation_asserton" TODO: Assertion control state for every assertion kind
+refused "assertion_control/violation_ignores_directive" TODO: Assertion control state for every assertion kind
+refused "assertion_control/violation_kill" TODO: Assertion control state for every assertion kind
+refused "assertion_control/violation_lock" TODO: Assertion control state for every assertion kind
+refused "assertion_control/violation_scope" TODO: Assertion control state for every assertion kind
+refused "assertion_control/violation_types" TODO: Assertion control state for every assertion kind
+refused "sampled_values/abort_past_clocked" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/change_before_first_tick" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/change_other_clock" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/change_string" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/clock_expression_clocked" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/clock_expression_unclocked" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/clock_from_procedure_iff" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/clock_from_default" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/clock_from_procedure" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/clock_in_action_block" TODO: Sequence automaton beyond one clock and no data
+refused "sampled_values/clock_in_function" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/clock_in_let" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/clock_in_multiclocked" TODO: Sequence automaton beyond one clock and no data
+refused "sampled_values/disable_iff_clocked" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/explicit_clock_forms" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_action_time_multicycle" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_action_values" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_as_disable_condition" #504 illegal code accepted, and TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_changes" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_disable_iff" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_in_abort" #504 illegal code accepted, and TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_in_sequence" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_kill" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_future_value" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_past_changes" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_past_in_action_block" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_past_in_disable_iff" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_past" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/gclk_past_in_procedure" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_beside_local" TODO: Sequence automaton beyond one clock and no data
+refused "sampled_values/past_current_operands_first_tick" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_current_operands" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_default_of_expression" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_event_triggered" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_gate_explicit_clock" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_of_rose" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_queue_element" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_sequence_triggered" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_static_index" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_strictly_prior" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_string" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/past_struct_member" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/sampled_clocking_input_skew" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "sampled_values/sampled_clocking_input" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/sampled_current_operands" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/sampled_function_call" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/sampled_in_action_block" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sampled_values/sampled_in_time_step" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_operators/and_empty_operand" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/empty_after_delay" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/empty_before_delay" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/empty_fusion" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/empty_twice" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/first_match_empty" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/first_match_item" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/goto_inside_match_item" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/goto_zero" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/nonconsecutive_zero" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/precedence_delay_left" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/repetition_antecedent" TODO: Property layer with per-state obligations
+refused "sequence_operators/repetition_shorthand" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/throughout_empty" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_operators/unknown_repetition" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_declarations/assign_untyped_formal" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_declarations/bool_dynamic_elements" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/bool_static_class_member" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/declared_in_checker" TODO: Checkers
+refused "sequence_declarations/element_actual_index" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/event_formal_iff" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/event_formal_named" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/formal_string" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/formal_struct" #647 selecting a member or bits of a typed sequence formal is refused
+refused "sequence_declarations/formal_unpacked_array" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/function_const_ref" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/function_static_stateless" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/illegal_function_side_effect" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/illegal_function_state" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "sequence_declarations/instance_empty_match" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_declarations/local_variable_actual" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_declarations/triggered_untyped_formal" TODO: Sequence automaton beyond one clock and no data
+refused "sequence_declarations/typed_part_select" #647 selecting a member or bits of a typed sequence formal is refused
+refused "property_declarations/declared_in_checker" TODO: Checkers
+refused "property_declarations/disable_around_recursion" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/empty_operand_property" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/helper_in_recursive_property" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/implies_recursive" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/mutual_recursion_one_advance" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/mutual_recursion" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/not_in_recursive_actual" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/past_of_formal" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "property_declarations/property_formal" TODO: Property layer with per-state obligations
+refused "property_declarations/recursion_after_empty_match" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursion_in_branches" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursion_through_actual" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursion_with_aborts" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_actual_without_formals" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_always" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_followed_by" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_formals_swapped" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_iff" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_implies" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_local_formals" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_overlapping_attempts" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_weak_until" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/recursive_overlapping_local_formals" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/sequence_formal_triggered" TODO: Sequence automaton beyond one clock and no data
+refused "property_declarations/unbounded_actual" TODO: Property layer with per-state obligations
+refused "property_operators/and_implications" TODO: Property layer with per-state obligations
+refused "property_operators/case_string" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "property_operators/followed_by_nonoverlapped_empty_or_match" TODO: Sequence automaton beyond one clock and no data
+refused "property_operators/followed_by_overlapped_empty_match" TODO: Sequence automaton beyond one clock and no data
+refused "property_operators/if_condition_dist" #651 `dist` in a concurrent assertion is refused
+refused "property_operators/iff_operands_finish_apart" TODO: Property layer with per-state obligations
+refused "property_operators/implication_nested_overlapped" TODO: Property layer with per-state obligations
+refused "property_operators/implication_nested" TODO: Property layer with per-state obligations
+refused "property_operators/implies_operands_finish_apart" TODO: Property layer with per-state obligations
+refused "property_operators/implies_right_associative" TODO: Property layer with per-state obligations
+refused "property_operators/implies_same_start" TODO: Property layer with per-state obligations
+refused "property_operators/lower_operator_as_operand" TODO: Property layer with per-state obligations
+refused "property_operators/nonoverlapped_empty_or_match" TODO: Sequence automaton beyond one clock and no data
+refused "property_operators/not_implication_matches" TODO: Property layer with per-state obligations
+refused "property_operators/not_of_and_or" TODO: Property layer with per-state obligations
+refused "property_operators/not_of_implies_iff" TODO: Property layer with per-state obligations
+refused "property_operators/operand_truth_implies_iff" TODO: Property layer with per-state obligations
+refused "property_operators/or_implications" TODO: Property layer with per-state obligations
+refused "property_operators/pending_iff_when_clock_stops" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_else_implies" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_followed_by_implies" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_followed_by_nonoverlapped_implies" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_iff_implies" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_if_implies" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_not_and" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_nonoverlapped_implies" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_not_or" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_or_and" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_or_iff" TODO: Property layer with per-state obligations
+refused "property_operators/precedence_overlapped_implies" TODO: Property layer with per-state obligations
+refused "property_operators/property_in_branches" TODO: Property layer with per-state obligations
+refused "property_operators/vacuous_followed_by_consequent" TODO: Property layer with per-state obligations
+refused "property_operators/vacuous_implication_operands" TODO: Property layer with per-state obligations
+refused "property_operators/vacuous_operands_implies_iff" TODO: Property layer with per-state obligations
+refused "temporal_properties/abort_of_unbounded_under_and" TODO: Property layer with per-state obligations
+refused "temporal_properties/abort_under_and" TODO: Property layer with per-state obligations
+refused "temporal_properties/accept_on_before_clock" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/accept_on_immediate" TODO: Property layer with per-state obligations
+refused "temporal_properties/accept_on_in_and" TODO: Property layer with per-state obligations
+refused "temporal_properties/always_of_accept_on" TODO: Property layer with per-state obligations
+refused "temporal_properties/always_of_eventually" TODO: Property layer with per-state obligations
+refused "temporal_properties/always_precedence" TODO: Property layer with per-state obligations
+refused "temporal_properties/always_range" TODO: Property layer with per-state obligations
+refused "temporal_properties/clock_alignment" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/eventually_equal_bounds" TODO: Property layer with per-state obligations
+refused "temporal_properties/eventually_range" TODO: Property layer with per-state obligations
+refused "temporal_properties/followed_by_antecedent_empty" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/illegal_abort_triggered" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/illegal_no_match_fusion" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/implication_operand" TODO: Property layer with per-state obligations
+refused "temporal_properties/nexttime_index" TODO: Property layer with per-state obligations
+refused "temporal_properties/nexttime" TODO: Property layer with per-state obligations
+refused "temporal_properties/nondegenerate_sequences" TODO: Property layer with per-state obligations
+refused "temporal_properties/nonoverlapped_antecedent_empty" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/not_accept_on" TODO: Property layer with per-state obligations
+refused "temporal_properties/not_temporal" TODO: Property layer with per-state obligations
+refused "temporal_properties/overlapped_antecedent_empty" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/pending_strong" TODO: Property layer with per-state obligations
+refused "temporal_properties/reject_on_local_in_operand" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/reject_on_triggered_in_operand" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/s_always_equal_bounds" TODO: Property layer with per-state obligations
+refused "temporal_properties/s_always_from_zero" TODO: Property layer with per-state obligations
+refused "temporal_properties/s_eventually_operand" TODO: Property layer with per-state obligations
+refused "temporal_properties/s_eventually_unbounded" TODO: Property layer with per-state obligations
+refused "temporal_properties/s_eventually" TODO: Property layer with per-state obligations
+refused "temporal_properties/s_eventually_precedence" TODO: Property layer with per-state obligations
+refused "temporal_properties/sync_reject_on_clock" TODO: Sequence automaton beyond one clock and no data
+refused "temporal_properties/sync_accept_on_rose" TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
+refused "temporal_properties/until_left_operand" TODO: Property layer with per-state obligations
+refused "temporal_properties/until" TODO: Property layer with per-state obligations
+refused "temporal_properties/until_with" TODO: Property layer with per-state obligations
+refused "temporal_properties/weak_sequence" TODO: Property layer with per-state obligations
+refused "clocking_blocks/clock_iff" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/clock_named_event" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/clock_or" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/default_output_skew_only" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/default_skew_after_items" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/default_skew_override" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/default_skew_separate_items" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/edge_skew_input" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/edge_skew_no_edge_clock" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/edge_skew_own_edge" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/edge_skew_output" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/edge_skew_with_delay" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/illegal_skew_real" #657 clocking skews: x is accepted, real and `#0ns` are misreported
+refused "clocking_blocks/in_checker" TODO: Checkers
+refused "clocking_blocks/in_generate_loop" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/inout_default_skews" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/input_expression" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/input_skew_longer_than_period" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/input_skew_number" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/output_expression" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/program_ports" #137 a clock from a program
+refused "clocking_blocks/sampled_types" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/second_event_in_time_step" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/signal_in_several_blocks" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/skew_parameter" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/skew_fraction_literal" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/skew_timescale" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/value_without_history" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_blocks/zero_skew_observed" #657 clocking skews: x is accepted, real and `#0ns` are misreported
+refused "clocking_drives/default_from_global" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/default_in_generate" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/default_in_program" #137 a clock from a program
+refused "clocking_drives/drive_between_events_skew" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_bits_in_one_cycle" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_cycles_at_clock_edge" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_cycles_between_events" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_cycles_forms" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_cycles_negative" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_cycles_of_target" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_cycles_skew" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_cycles" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_operands_when_executed" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_pending_region" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_repeated_statement" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drives_in_different_cycles" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drives_maturing_together" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_two_instances" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_types" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/drive_zero_cycles" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/global_in_checker_argument" TODO: Checkers
+refused "clocking_drives/global_in_property" TODO: Sequence automaton beyond one clock and no data
+refused "clocking_drives/global_in_program" #137 a clock from a program
+refused "clocking_drives/global_in_property_two_clocks" TODO: Sequence automaton beyond one clock and no data
+refused "clocking_drives/global_in_task_any_change" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/global_two_signals" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/last_drive_net" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/net_before_drive" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/net_bit_drive" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/net_conflict" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/net_delayed_drive" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/net_holds_and_releases" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/net_strength" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/net_two_blocks" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/variable_select_drive" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/variable_select_pending" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "clocking_drives/zero_run_time" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "covergroups/arg_default" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/arg_input_snapshot" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/arg_handle" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/arg_input_types" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/arg_ref_targets" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/arg_named" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/arg_ref_to_function" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/arg_ref_types" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_begin_end" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_each_execution" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/arg_virtual_interface" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_end_disabled" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_end_finish" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_end_outer_disabled" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_end_jump" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_end_outputs" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_end_task_disabled" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_fork" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_function_args" #73 a formal reached by path, and TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_instance" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_method_override" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_method" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/block_task_or" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/clock_event_arg" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/clock_iff" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/clock_instant" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/clock_or" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/clock_ref_arg" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/clock_twice_in_step" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/clock_virtual_interface" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_base_args" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_base_event" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_base_sample" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_cross_of_base_point" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_chain" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_hidden_properties" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_inherits_option" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_keeps_base_points" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_keeps_base_cross" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_overrides_option" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_overrides_point" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_own_constructor" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_separate_type" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_replaces_base" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/derived_skips_class" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/embedded_args" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/embedded_block_event" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/embedded_clock_in_member" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/embedded_clock_replaced" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/embedded_clock_per_object" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/embedded_guard" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/embedded_option" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/embedded_two" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/in_checker" TODO: Checkers
+refused "covergroups/instances_from_one_new" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/module_instances" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/sample_args" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/strobe_not_block_event" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "covergroups/strobe_not_sample_method" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/auto_bins_wide" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bin_iff" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_bits_of_variable" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_class_constant_fork" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_class_constant_late" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_class_constant_loop" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_class_constants" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_from_arguments" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_function_const_ref" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_function_outer_variable" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_module_const" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_ref_argument" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_size_argument" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_system_function" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/bins_wide_value" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/cp_iff" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/cp_name_from_variable" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/cp_name_visibility" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/cp_type_real" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/default_array_not_counted" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/fixed_array_size_zero" #351 an illegal size is reported as unsupported, and #663 covergroup definition errors are reported at `new`, not at their line
+refused "coverpoint_value_bins/fixed_array_wide" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/range_tolerance" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_default" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_dollar" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_fixed_array" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_integer_bounds" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_interval_option" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_interval_short_last" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_interval_single" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_intervals" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_open_array_merge" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_open_array_values" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_range" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/real_tolerance" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/resolve_set" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/resolve_x" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/set_fixed_array" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/set_function" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/set_parameter_array" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/set_queue_argument" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_before_distribution" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_argument" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_coverpoint_name" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_distribute_first" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_function" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_iff" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_item_type" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_keeps_duplicates" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_not_integral" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverpoint_value_bins/with_truth" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/assign_forms" #367 writes other than a plain assignment to an option
+refused "coverage_options/auto_bin_max_instances" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/cross_at_least" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/cross_option_access" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/cross_option_levels" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/cross_type_option_struct_order" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/cross_retain" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/distribute_first" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/get_inst_coverage_merged" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/illegal_real_interval_negative" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/illegal_real_interval_zero" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/inst_levels" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/member_types" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/option_eval_time" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/merge_procedural" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/real_interval_levels" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/strobe_final_value" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/strobe_once_per_slot" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/type_defaults" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/type_levels" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/type_procedural" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/weight_inst_or_type" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/weight_zero" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/counts_inst" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/counts_type_arguments" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/cross_empty_user_bins" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/cross_excluded_from_group" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/cross_zero_denominator" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/group_implicit_coverpoints" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/group_weighted_average_cross" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_auto_bins_emptied" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_auto_bins_ignored" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_auto_bins" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_fixed_bins" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_cross_bins" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_greatest_at_least" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_single_bins" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_transition_bins" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_user_cross_bins" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_value_bins" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_wide_names" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/merge_zero_denominator" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/overall_merged_type" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/overall_type_weights" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_and_new_formals" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_formal_default" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_formal_embedded" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_formal_guard" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_formal_kinds" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_formal_nonintegral" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_formal_ref" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_formal_scope" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_formal_type" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_from_automatic_function" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/sample_from_property" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/set_coverage_db_name" #112 the coverage database tasks
+refused "coverage_computation/set_inst_name" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/stop_cross" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/stop_interaction" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/stop_transition" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/type_average_at_least" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/type_average_excluded_instance" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/type_average_weights" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_computation/type_average_zero_weights" TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "deferred_assertions/disable_assertion" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/disable_assertion_all_processes" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/cover_deferred" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/action_in_reactive_set" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/disable_forked_process" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/disable_non_outermost" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/final_procedure_no_report" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/disable_outermost_from_other" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/final_reported_once" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/finish_drops_reports" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/final_ref_arg" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/flush_forked_processes" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/flush_intra_assignment_event" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/flush_in_called_task" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/flush_only_own_process" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/flush_procedure_forms" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/flush_per_instance" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/flush_wait" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/flush_without_reexecution" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/forked_process_queue" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/function_arg_called_at_once" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/illegal_final_object_property" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/illegal_final_static_local" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/illegal_final_nonblocking" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/illegal_final_writes" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/illegal_ref_class_handle" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/illegal_ref_dynamic_element" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/illegal_ref_whole_queue" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/legal_actuals" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/legal_forms" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/legal_ref_static" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/legal_final_reads" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/matured_not_flushed" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/loop_queues_each_report" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/method_action" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/no_flush" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/observed_reported_each_pass" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/observed_ref_arg" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/program_report" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/ref_index_and_object_captured" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/static_action_args_no_trigger" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/scope_name_in_action" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/static_in_generate" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/static_in_interface" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/static_like_always_comb" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/system_task_args_captured" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/value_args_by_type" TODO: Deferred immediate assertion reports
+refused "deferred_assertions/task_action_with_delay" TODO: Deferred immediate assertion reports

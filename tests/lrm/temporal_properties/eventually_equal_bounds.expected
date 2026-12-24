@@ -1,0 +1,4 @@
+high only at the second tick after, eventually: pass=1 fail=0
+high only at the second tick after, s_eventually: pass=1 fail=0
+low only at that tick, eventually: pass=0 fail=1
+low only at that tick, s_eventually: pass=0 fail=1

@@ -1,0 +1,5 @@
+assert: pass 1 fail 1
+assume: pass 1 fail 1
+weak: pass 1 fail 1
+strong: pass 1 fail 1
+cover: pass 1 fail 0

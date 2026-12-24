@@ -1,0 +1,3 @@
+a without b at the third tick, failures: always=1 nexttime=0 until=0
+a without b at the second tick, failures: always=1 nexttime=1 until=0
+b without c while a ends, failures: always=1 nexttime=0 until=1
