@@ -21,7 +21,7 @@ void Lowerer::emit_deferred_action(const Statement*      action,
                                    uint32_t              defer_mode,
                                    bool                  is_fail,
                                    slang::SourceLocation site,
-                                   ir::Builder&          b) {
+                                   hir::Builder&         b) {
     // A bare `assert #0 (e)` carries an empty action for the pass branch; a
     // missing branch is null. Either way there is no explicit action.
     const bool no_action = action == nullptr || action->kind == slang::ast::StatementKind::Empty;
@@ -79,7 +79,7 @@ void Lowerer::emit_deferred_action(const Statement*      action,
 // immediate assertion); only the action is deferred. The backend's per-process
 // generation flush gives the glitch suppression (LRM 16.4.2). Phase 1 restricts
 // the action to a severity report.
-void Lowerer::lower_deferred_assertion(const ImmediateAssertionStatement& a, ir::Builder& b) {
+void Lowerer::lower_deferred_assertion(const ImmediateAssertionStatement& a, hir::Builder& b) {
     using AK = slang::ast::AssertionKind;
     // In a function, task or fork child the report is queued under the generation of the thread
     // that runs it (the backend publishes it, lower_severity), so there is nothing to refuse.
@@ -1195,7 +1195,7 @@ int32_t Lowerer::const_control_arg(const Expression& e, const char* what) {
 }
 
 // A 1-bit control signal, written unconditionally.
-void Lowerer::store_control_bit(ir::Signal sig, bool set, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::store_control_bit(ir::Signal sig, bool set, hir::Builder& b, ir::SourceLoc l) {
     const ir::Place dst = b.signal(sig, l);
     const ir::Index val = set ? true_const(b, l) : zero_mask(1, b, l);
     b.store(dst, val, l);
@@ -1207,7 +1207,7 @@ void Lowerer::store_control_bit(ir::Signal sig, bool set, ir::Builder& b, ir::So
 void Lowerer::store_control_locked(const MonitorControl& ctl,
                                    ir::Signal            sig,
                                    bool                  set,
-                                   ir::Builder&          b,
+                                   hir::Builder&         b,
                                    ir::SourceLoc         l) {
     const ir::Index want   = set ? true_const(b, l) : zero_mask(1, b, l);
     const ir::Place dst    = b.signal(sig, l);
@@ -1218,7 +1218,7 @@ void Lowerer::store_control_locked(const MonitorControl& ctl,
 }
 
 // One control task's effect on one assertion.
-void Lowerer::emit_control_write(const MonitorControl& ctl, AssertCtl code, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::emit_control_write(const MonitorControl& ctl, AssertCtl code, hir::Builder& b, ir::SourceLoc l) {
     switch (code) {
         case AssertCtl::Lock:
             store_control_bit(ctl.lock, true, b, l);
@@ -1278,7 +1278,7 @@ void Lowerer::emit_control_write(const MonitorControl& ctl, AssertCtl code, ir::
 // a scope or an assertion instance, rejecting anything else. So what
 // arrives here is a control code, the filters, and a target list that is
 // already a list of symbols.
-void Lowerer::lower_assert_control(std::string_view name, const CallExpression& call, ir::Builder& b) {
+void Lowerer::lower_assert_control(std::string_view name, const CallExpression& call, hir::Builder& b) {
     const auto args = call.arguments();
     const bool full = name == "$assertcontrol";
 
@@ -1396,7 +1396,7 @@ void Lowerer::lower_assert_control(std::string_view name, const CallExpression& 
     }
 }
 
-void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionStatement& a, ir::Builder& b) {
+void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionStatement& a, hir::Builder& b) {
     using AK  = slang::ast::AssertionKind;
     using AEK = slang::ast::AssertionExprKind;
 
@@ -1702,7 +1702,7 @@ void Lowerer::expect_shape_check(const ir::AssertionMonitor& monitor, const Expr
 void Lowerer::emit_expect_wait(uint32_t                                        id,
                                const ExpectPorts&                              ports,
                                const slang::ast::ConcurrentAssertionStatement& a,
-                               ir::Builder&                                    b) {
+                               hir::Builder&                                   b) {
     if (ports.req == ir::Signal{ 0 } || ports.busy == ir::Signal{ 0 }) {
         internal_error("internal: an `expect` monitor without its request state");
     }
@@ -1822,8 +1822,8 @@ ir::FunctionId Lowerer::build_action_body(const Statement&        body,
     ctx.is_task     = true;
     const FnScope fn_scope(*this, &ctx);
 
-    ir::Builder                b(module_);
-    const ir::Builder::Mark    body_mark = b.mark();
+    hir::Builder               b(module_);
+    const hir::Builder::Mark   body_mark = b.mark();
     std::optional<LowerError>  failure;
     try {
         lower_stmt(body, b);
@@ -1873,7 +1873,7 @@ ir::FunctionId Lowerer::build_default_fail_body(const ir::AssertionMonitor& mon)
     const ir::FunctionId id = module_.reserve_function(module_.pool.void_type);
     const ir::SourceLoc  l  = mon.span.start;
 
-    ir::Builder b(module_);
+    hir::Builder b(module_);
     emit_report(b, static_cast<uint32_t>(ir::Severity::Error), mon.banner, "assertion failed", {}, l, 0);
     b.ret_void(l);
 
@@ -1901,9 +1901,9 @@ ir::Signal Lowerer::new_cover_counter(ir::SourceLoc l) {
     return home ? register_hidden_signal_in(*home->node, std::move(info)) : register_hidden_signal(std::move(info));
 }
 
-void Lowerer::bump_cover_counter(ir::Signal counter, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::bump_cover_counter(ir::Signal counter, hir::Builder& b, ir::SourceLoc l) {
     const ir::Index cur  = b.load(b.signal(counter, l), l);
-    const ir::Index next = b.binary(ir::Inst::Tag::Add, cur, int_const(1, counter_bits, b, l), l);
+    const ir::Index next = b.binary(hir::Inst::Tag::Add, cur, int_const(1, counter_bits, b, l), l);
     b.store(b.signal(counter, l), next, l);
 }
 
@@ -1919,12 +1919,12 @@ std::string Lowerer::cover_site_fmt(char op, std::string_view kind, const std::s
 // One cover record: a Severity of level Cover, which the runtime files rather than
 // prints. A site's name is the report's own: banner, then the instance path and the scope
 // text after it (assertion label, subroutine, blocks), so it reads as `%m` does.
-void Lowerer::emit_cover_record(const std::string&         banner,
-                                const std::string&         fmt,
+void Lowerer::emit_cover_record(const std::string&          banner,
+                                const std::string&          fmt,
                                 std::span<const ir::Signal> counters,
-                                ir::SourceLoc              l,
-                                uint32_t                   defer,
-                                ir::Builder&               b) {
+                                ir::SourceLoc               l,
+                                uint32_t                    defer,
+                                hir::Builder&               b) {
     std::vector<ir::FmtArg> args;
     for (const ir::Signal c : counters) {
         args.push_back(ir::FmtArg{ .value = b.load(b.signal(c, l), l) });
@@ -1943,13 +1943,13 @@ void Lowerer::add_cover_report(const std::string&         banner,
                                const std::string&         fmt,
                                std::span<const ir::Signal> counters,
                                ir::SourceSpan             span) {
-    ir::Builder b(module_);
+    hir::Builder b(module_);
     emit_cover_record(banner, fmt, counters, span.start, 0, b);
     add_process(
       ir::Process{ .activation = ir::Activation::Final, .span = span, .ir = b.finish(), .scope = cur_scope_id() });
 }
 
-void Lowerer::lower_immediate_assertion(const ImmediateAssertionStatement& a, ir::Builder& b) {
+void Lowerer::lower_immediate_assertion(const ImmediateAssertionStatement& a, hir::Builder& b) {
     if (a.isDeferred || a.isFinal) {
         lower_deferred_assertion(a, b);
         return;
@@ -2014,7 +2014,7 @@ void Lowerer::finalize_sva_history() {
     if (!preinit_) {
         preinit_.emplace(module_);
     }
-    ir::Builder& b = *preinit_;
+    hir::Builder& b = *preinit_;
     for (const auto& [live, entry] : sva_history_seeds_) {
         const ir::SourceLoc l   = module_.signal(entry).loc;
         const ir::Place     dst = b.signal(entry, l);
@@ -2192,22 +2192,22 @@ void Lowerer::finalize_preponed() {
     }
     struct Body {
         uint32_t                     scope;
-        std::unique_ptr<ir::Builder> b;
+        std::unique_ptr<hir::Builder> b;
     };
     std::vector<Body>                              bodies;
     ankerl::unordered_dense::map<uint32_t, size_t> at;
     // The body of the scope that holds `owned`, in order of first appearance.
-    const auto body_of = [&](ir::Signal owned) -> ir::Builder& {
+    const auto body_of = [&](ir::Signal owned) -> hir::Builder& {
         const auto     it    = signal_scope_.find(static_cast<uint32_t>(owned));
         const uint32_t scope = it != signal_scope_.end() ? it->second : ir::Process::no_scope;
         const auto [pos, fresh] = at.try_emplace(scope, bodies.size());
         if (fresh) {
-            bodies.push_back(Body{ scope, std::make_unique<ir::Builder>(module_) });
+            bodies.push_back(Body{ scope, std::make_unique<hir::Builder>(module_) });
         }
         return *bodies[pos->second].b;
     };
     for (const auto& [live, shadow] : sva_shadow_pairs_) {
-        ir::Builder&        b   = body_of(shadow);
+        hir::Builder&       b   = body_of(shadow);
         const ir::SourceLoc l   = module_.signal(shadow).loc;
         const ir::Place     dst = b.signal(shadow, l);
         const ir::Index     val = b.load(b.signal(live, l), l);
@@ -2217,7 +2217,7 @@ void Lowerer::finalize_preponed() {
     // 14.11's `##0`, and the maturation window of a drive): set in Observed,
     // and false again from the top of the next step, which is here.
     for (const ir::Signal sig : preponed_clears_) {
-        ir::Builder&        b    = body_of(sig);
+        hir::Builder&       b    = body_of(sig);
         const ir::SourceLoc l    = module_.signal(sig).loc;
         const ir::Place     dst  = b.signal(sig, l);
         const ir::Index     zero = zero_mask(1, b, l);
@@ -2225,6 +2225,8 @@ void Lowerer::finalize_preponed() {
     }
     for (Body& body : bodies) {
         add_process(ir::Process{ .activation = ir::Activation::Preponed, .ir = body.b->finish(), .scope = body.scope });
+        // finish() copies the body, so this one's HIR goes before the next is converted.
+        body.b.reset();
     }
     sva_shadow_pairs_.clear();
     preponed_clears_.clear();
