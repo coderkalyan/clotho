@@ -686,7 +686,7 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
                               ir::Ref                     ty,
                               const slang::ast::Type&     sv_type,
                               const slang::ConstantValue& cv,
-                              ir::Builder&                b,
+                              hir::Builder&               b,
                               ir::SourceLoc               l) {
     // By value: interning a constant below can reallocate the pool's items.
     const ir::Type          t  = std::get<ir::Type>(module_.pool.get(ty));
@@ -1834,7 +1834,7 @@ ir::Signal Lowerer::const_table_signal(const ValueSymbol& vs) {
         if (!preinit_) {
             preinit_.emplace(module_);
         }
-        ir::Builder&        pb = *preinit_;
+        hir::Builder&       pb = *preinit_;
         const ir::SourceLoc pl = to_source_loc(vs.location);
         emit_const_seed(pb.signal(sig, pl), ty, vs.getType(), *cv, pb, pl);
     }
@@ -1962,7 +1962,7 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
         if (!preinit_) {
             preinit_.emplace(module_);
         }
-        ir::Builder&        pb = *preinit_;
+        hir::Builder&       pb = *preinit_;
         const ir::SourceLoc il = loc(*init);
         // A static property's initializer is class scope, not any method's
         // frame: LRM 8.11 permits `this` only inside a non-static method, so
@@ -1982,7 +1982,7 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
             // handle-aware path a module-level declaration initializer takes
             // (lower_var_initializer). A plain scalar Store would bit-blast the
             // container's handle instead.
-            emit_struct_store(pb.signal(sig, il), pty, *init, ir::Inst::Tag::Store, pb, il);
+            emit_struct_store(pb.signal(sig, il), pty, *init, hir::Inst::Tag::Store, pb, il);
         } else if (prop.getType().getCanonicalType().isString()) {
             // A string assigns as a whole handle, never through coerce: an integer
             // conversion rejects a string value outright. Mirrors emit_class_property_inits' string case.
