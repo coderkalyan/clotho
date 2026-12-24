@@ -1,0 +1,4 @@
+package variable forced: 170
+interface variable forced: 99
+other top's interface variable: 7
+package variable released: 172

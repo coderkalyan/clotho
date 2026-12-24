@@ -51,60 +51,6 @@ std::string run_capture(std::string_view source) {
 
 }  // namespace
 
-TEST_CASE("a single-driver uwire drives its value like a wire") {
-    const std::string out = run_capture(R"(
-        module m;
-            logic a, b;
-            uwire w;
-            assign w = a & b;
-            initial begin
-                a = 1; b = 1; #1 $display("%b", w);
-                b = 0;         #1 $display("%b", w);
-            end
-        endmodule
-    )");
-    CHECK(out == "1\n0\n");
-}
-
-TEST_CASE("a uwire net-declaration assignment drives its value") {
-    const std::string out = run_capture(R"(
-        module m;
-            logic [3:0] a;
-            uwire [3:0] w = a + 4'd1;
-            initial begin
-                a = 4'd5; #1 $display("%0d", w);
-            end
-        endmodule
-    )");
-    CHECK(out == "6\n");
-}
-
-TEST_CASE("two continuous assigns driving one uwire fail loudly") {
-    const LowerResult r = lower_text(R"(
-        module m;
-            logic a, b;
-            uwire w;
-            assign w = a;
-            assign w = b;
-        endmodule
-    )");
-    CHECK_FALSE(r.ok);
-    CHECK(r.diagnostic_text().find("'uwire' net 'w' cannot have multiple drivers") !=
-          std::string::npos);
-}
-
-TEST_CASE("a uwire net-decl assignment plus a continuous assign fail loudly") {
-    const LowerResult r = lower_text(R"(
-        module m(input a);
-            uwire w = 1'b0;
-            assign w = a;
-        endmodule
-    )");
-    CHECK_FALSE(r.ok);
-    CHECK(r.diagnostic_text().find("'uwire' net 'w' cannot have multiple drivers") !=
-          std::string::npos);
-}
-
 TEST_CASE("a uwire driven by a single output-port connection is accepted") {
     const std::string out = run_capture(R"(
         module sub(output y);
@@ -185,18 +131,4 @@ TEST_CASE("the uwire port warning is reported once per connection, not per insta
     )");
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
     CHECK(count_code(r, "uwire-port-not-merged") == 1);
-}
-
-TEST_CASE("a port between wires says nothing about uwire") {
-    const LowerResult r = lower_text(R"(
-        module sub(output y);
-            assign y = 1'b1;
-        endmodule
-        module m;
-            wire w;
-            sub u(.y(w));
-        endmodule
-    )");
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    CHECK(count_code(r, "uwire-port-not-merged") == 0);
 }

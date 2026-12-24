@@ -1,0 +1,4 @@
+on+2  tranif1=z tranif0=z
+on+4  tranif1=1 tranif0=1
+off+4 tranif1=1 tranif0=1
+off+6 tranif1=z tranif0=z

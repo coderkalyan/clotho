@@ -1,0 +1,4 @@
+array default a=2 num=1
+int n=3 num=1
+integer i=x num=1
+member x=2 y=2 num=1

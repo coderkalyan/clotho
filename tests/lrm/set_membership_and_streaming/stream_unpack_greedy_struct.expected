@@ -1,0 +1,6 @@
+struct assigned 11 55
+  22
+  33
+  44
+struct unpacked 66 88
+  77

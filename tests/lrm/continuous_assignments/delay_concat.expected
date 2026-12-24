@@ -1,0 +1,4 @@
+51 net  co=1 s=0000
+51 var  co=1 s=0000
+55 net  co=0 s=0001
+55 var  co=0 s=0001

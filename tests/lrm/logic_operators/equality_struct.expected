@@ -1,0 +1,6 @@
+equal: == 1 != 0
+vector member differs: == 0 != 1
+array member differs: == 0 != 1
+real member differs: == 0 != 1
+vector member x: == x != x
+vector member x, string differs: == 0 != 1

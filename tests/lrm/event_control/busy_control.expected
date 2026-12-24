@@ -1,0 +1,8 @@
+leading posedge: 81
+leading list: 81
+leading iff: 81
+wait in a task: 81
+wait in a forked child: 81
+wait in a repeat: 83
+wait on the same signal: 3 5
+edges seen by a free process: 40

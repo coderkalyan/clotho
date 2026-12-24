@@ -1,0 +1,2 @@
+function last a=2
+caller last b=2

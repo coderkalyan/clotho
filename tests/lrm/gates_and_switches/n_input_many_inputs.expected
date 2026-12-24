@@ -1,0 +1,7 @@
+0000 : and3=0 nand3=1 or3=0 nor3=1 xor3=0 xnor3=1 xnor4=1
+0001 : and3=0 nand3=1 or3=1 nor3=0 xor3=1 xnor3=0 xnor4=0
+0011 : and3=0 nand3=1 or3=1 nor3=0 xor3=0 xnor3=1 xnor4=1
+0100 : and3=0 nand3=1 or3=1 nor3=0 xor3=1 xnor3=0 xnor4=0
+0111 : and3=1 nand3=0 or3=1 nor3=0 xor3=1 xnor3=0 xnor4=0
+1111 : and3=1 nand3=0 or3=1 nor3=0 xor3=1 xnor3=0 xnor4=1
+0x01 : and3=0 nand3=1 or3=1 nor3=0 xor3=x xnor3=x xnor4=x

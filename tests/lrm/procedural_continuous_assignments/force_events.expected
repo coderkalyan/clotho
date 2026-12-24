@@ -1,0 +1,12 @@
+force variable
+  v changed to 1
+write variable while forced
+release variable
+write variable
+  v changed to 0
+force net
+  w rose
+change driver while forced
+release net
+  w fell
+end

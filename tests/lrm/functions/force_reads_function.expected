@@ -1,0 +1,15 @@
+start: assign 12
+start: assign nested 1012
+start: force 12
+start: force nested 1012
+start: force net 12
+other changed: assign 13
+other changed: assign nested 1013
+other changed: force 13
+other changed: force nested 1013
+other changed: force net 13
+argument changed: assign 43
+argument changed: assign nested 1043
+argument changed: force 43
+argument changed: force nested 1043
+argument changed: force net 43

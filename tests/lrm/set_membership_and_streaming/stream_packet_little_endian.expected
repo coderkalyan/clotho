@@ -1,0 +1,6 @@
+stream 0d 0c 0b 0a a2 a1 02 00 00 00 04 03 02 01
+whole object gives the same 1
+header 01020304 len 2 crc 0a0b0c0d
+payload 2
+  a1
+  a2

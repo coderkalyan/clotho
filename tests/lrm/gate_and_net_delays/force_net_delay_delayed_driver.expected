@@ -1,0 +1,7 @@
+102 forced: w=z
+109 still forced: w=z
+126 released: w=1
+147 released, change in the net delay: w=0
+152 after the pending time: w=0
+168 released, change in the driver's delay: w=0
+170 changed: w=1
