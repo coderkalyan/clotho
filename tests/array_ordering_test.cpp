@@ -1243,6 +1243,7 @@ TEST_CASE("a method cannot change a constant, a net or the value of an operator"
         const LowerResult r = lower_text(std::format(
           "module m; localparam int K[2] = '{{2, 1}}; const int cq[$] = {{2, 1}}; const int cd[] = new[2]; "
           "const int ca[int] = '{{1: 2}}; const string cs = \"ab\"; const int k = 3; wire [3:0] w [2]; bit c; "
+          "class C; const int fixed[$] = '{{2, 1}}; endclass C h = new; function C get(); return h; endfunction "
           "int x[2], y[2]; initial {}; endmodule",
           stmt));
         INFO(stmt);
@@ -1288,4 +1289,22 @@ TEST_CASE("a method may change a call's result, its parts, and what a const hand
         endmodule
     )");
     CHECK_MESSAGE(r.ok, r.diagnostic_text());
+}
+
+// A method that writes its object counts as an assignment of it, and $random reads its seed.
+TEST_CASE("a method that writes a queue assigns it") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            int q[$];
+            string s;
+            int seed = 1;
+            initial begin
+                q.push_back(1);
+                s.itoa(2);
+                $display("%p %s %d", q, s, $random(seed));
+            end
+        endmodule
+    )");
+    CHECK_MESSAGE(r.ok, r.diagnostic_text());
+    CHECK_MESSAGE(r.diagnostics.empty(), r.diagnostic_text());
 }

@@ -6,7 +6,7 @@ diff --git a/include/slang/ast/SystemSubroutine.h b/include/slang/ast/SystemSubr
      /// Helper method to register the given expression as an lvalue.
      static void registerLValue(const Expression& expr, const ASTContext& context);
 +
-+    /// Reports an error unless a method may change @a object, which registers it as an lvalue.
++    /// Reports an error unless a method may change @a object.
 +    /// A function's result is a variable of its own (IEEE 1800-2023 13.4.1); a constant and
 +    /// the value of an operator are not.
 +    static bool requireModifiable(const Expression& object, const ASTContext& context);
@@ -36,40 +36,43 @@ diff --git a/source/ast/SystemSubroutine.cpp b/source/ast/SystemSubroutine.cpp
  #include "slang/ast/symbols/VariableSymbols.h"
  #include "slang/ast/types/Type.h"
  #include "slang/diagnostics/ExpressionsDiags.h"
-@@ -107,10 +108,43 @@
+@@ -107,10 +108,47 @@
      if (!checkArgCount(context, isMethod, args, range, requiredArgs, argTypes.size()))
          return comp.getErrorType();
  
 -    if (isFirstArgLValue && !args.empty())
--        registerLValue(*args[0], context);
 +    if (isFirstArgLValue && !args.empty()) {
-+        if (!isMethod)
-+            registerLValue(*args[0], context);
-+        else if (!requireModifiable(*args[0], context))
++        if (isMethod && !requireModifiable(*args[0], context))
 +            return comp.getErrorType();
+         registerLValue(*args[0], context);
 +    }
  
      return *returnType;
  }
  
 +bool SystemSubroutine::requireModifiable(const Expression& object, const ASTContext& context) {
-+    // A member or element of a call's result is part of that variable.
++    // A member or element of a call's result is part of that variable. What a handle in it
++    // refers to is not: a property of that object keeps its own rules, `const` among them.
 +    const Expression* root = &object;
 +    while (true) {
-+        if (root->kind == ExpressionKind::ElementSelect)
++        if (root->kind == ExpressionKind::ElementSelect) {
 +            root = &root->as<ElementSelectExpression>().value();
-+        else if (root->kind == ExpressionKind::RangeSelect)
++        }
++        else if (root->kind == ExpressionKind::RangeSelect) {
 +            root = &root->as<RangeSelectExpression>().value();
-+        else if (root->kind == ExpressionKind::MemberAccess)
++        }
++        else if (root->kind == ExpressionKind::MemberAccess &&
++                 !root->as<MemberAccessExpression>().value().type->isClass()) {
 +            root = &root->as<MemberAccessExpression>().value();
-+        else
++        }
++        else {
 +            break;
++        }
 +    }
-+    if (root->kind == ExpressionKind::Call) {
-+        registerLValue(object, context);
++    if (root->kind == ExpressionKind::Call)
 +        return true;
-+    }
 +    // requireLValue reports nothing for a pattern, which is a value here.
++    // It records no reference either: a caller that writes the object registers it.
 +    if (root->kind == ExpressionKind::SimpleAssignmentPattern) {
 +        context.addDiag(diag::ExpressionNotAssignable, object.sourceRange);
 +        return false;
@@ -134,7 +137,7 @@ diff --git a/source/ast/builtins/ArrayMethods.cpp b/source/ast/builtins/ArrayMet
              return comp.getErrorType();
  
          return *args[0]->type->getArrayElementType();
-@@ -785,11 +793,10 @@
+@@ -785,7 +793,8 @@
      const Type& checkArguments(const ASTContext& context, const Args& args, SourceRange range,
                                 const Expression*) const final {
          auto& comp = context.getCompilation();
@@ -143,12 +146,8 @@ diff --git a/source/ast/builtins/ArrayMethods.cpp b/source/ast/builtins/ArrayMet
 +            !requireModifiable(*args[0], context))
              return comp.getErrorType();
  
--        registerLValue(*args[0], context);
--
-         return comp.getVoidType();
-     }
- 
-@@ -842,11 +849,10 @@
+         registerLValue(*args[0], context);
+@@ -842,7 +851,8 @@
      const Type& checkArguments(const ASTContext& context, const Args& args, SourceRange range,
                                 const Expression*) const final {
          auto& comp = context.getCompilation();
@@ -157,12 +156,8 @@ diff --git a/source/ast/builtins/ArrayMethods.cpp b/source/ast/builtins/ArrayMet
 +            !requireModifiable(*args[0], context))
              return comp.getErrorType();
  
--        registerLValue(*args[0], context);
--
-         if (!args[1]->type->isIntegral())
-             return badArg(context, *args[1]);
- 
-@@ -889,7 +895,8 @@
+         registerLValue(*args[0], context);
+@@ -889,7 +899,8 @@
      const Type& checkArguments(const ASTContext& context, const Args& args, SourceRange range,
                                 const Expression*) const final {
          auto& comp = context.getCompilation();
@@ -172,7 +167,7 @@ diff --git a/source/ast/builtins/ArrayMethods.cpp b/source/ast/builtins/ArrayMet
              return comp.getErrorType();
  
          if (args.size() > 1) {
-@@ -1100,8 +1107,9 @@
+@@ -1100,8 +1111,9 @@
          REGISTER(kind, ArrayReverse, );
  
          addSystemMethod(kind,
@@ -195,7 +190,7 @@ diff --git a/source/ast/builtins/NonConstFuncs.cpp b/source/ast/builtins/NonCons
  #include "slang/diagnostics/SysFuncsDiags.h"
  #include "slang/syntax/AllSyntax.h"
  
-@@ -233,6 +234,48 @@
+@@ -233,6 +234,52 @@
      }
  };
  
@@ -225,6 +220,10 @@ diff --git a/source/ast/builtins/NonConstFuncs.cpp b/source/ast/builtins/NonCons
 +        if (!args[0]->type->isIntegral())
 +            return badArg(context, *args[0]);
 +
++        // The seed is read as well as written.
++        if (auto sym = args[0]->getSymbolReference())
++            comp.noteReference(*sym, /* isLValue */ false);
++
 +        if (context.flags.has(ASTFlags::NonProcedural))
 +            context.addDiag(diag::NonProceduralFuncArg, range);
 +        else if (context.flags.has(ASTFlags::EventExpression))
@@ -244,7 +243,7 @@ diff --git a/source/ast/builtins/NonConstFuncs.cpp b/source/ast/builtins/NonCons
  class DistributionFunc : public SystemSubroutine {
  public:
      DistributionFunc(KnownSystemName knownNameId, size_t numArgs) :
-@@ -590,7 +633,6 @@
+@@ -590,7 +637,6 @@
      REGISTER(KnownSystemName::Time, timeType);
      REGISTER(KnownSystemName::STime, uintType);
      REGISTER(KnownSystemName::RealTime, realTimeType);
@@ -252,7 +251,7 @@ diff --git a/source/ast/builtins/NonConstFuncs.cpp b/source/ast/builtins/NonCons
      REGISTER(KnownSystemName::URandom, uintType, 0, intArg);
      REGISTER(KnownSystemName::URandomRange, uintType, 1,
               std::vector<const Type*>{&uintType, &uintType});
-@@ -612,6 +654,8 @@
+@@ -612,6 +658,8 @@
  
  #undef REGISTER
  
