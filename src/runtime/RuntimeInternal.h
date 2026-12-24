@@ -185,13 +185,32 @@ void render_p_scalar(std::string& out, const rt_arg& a);
 void render(std::string& out, const char* fmt, uint32_t argc, const rt_arg* argv,
             const rt_fmt_dyn* dyn = nullptr);
 
+// One channel or FD: its stream, null when not open, and the errno its most recent
+// operation left, 0 for none (LRM 21.3.7).
+struct Stream {
+    std::FILE* file  = nullptr;
+    int        error = 0;
+    // Whether an operation failed since the last read, which may have left the stream's
+    // error indicator set.
+    bool stale = false;
+
+    void record(int code) {
+        error = code;
+        stale = stale || code != 0;
+    }
+};
+
 // MCD channels indexed by bit position; [0] is the preopened standard output. A
 // one-argument $fopen claims the lowest free channel in [1, 30].
-inline std::array<std::FILE*, 31> mcd_channels{};
+inline std::array<Stream, 31> mcd_channels{};
 
 // FD streams indexed by (descriptor & ~kFdBit); [0]/[1]/[2] are stdin/stdout/
-// stderr. A closed slot holds nullptr and is reused before the vector grows.
-extern std::vector<std::FILE*> fd_streams;
+// stderr. A closed slot is reused before the vector grows.
+extern std::vector<Stream> fd_streams;
+
+// The error of descriptor 0, which names no stream: that of the most recent $fopen,
+// which returns 0 on failure, or operation on 0.
+inline int zero_fd_error = 0;
 
 void io_ensure_init();
 

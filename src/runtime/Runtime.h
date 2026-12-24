@@ -819,13 +819,15 @@ void rt_sformat_str(struct rt_string* dst, const char* fmt, uint32_t argc, const
 // `site` locates the read for an allocation-failure report.
 int32_t rt_fgets_str(struct rt_string* dst, int32_t fd, uint32_t limit, const rt_alloc_site* site);
 
-// $ferror(fd, str) (LRM §21.3.6): write the descriptor's most recent error message
-// into the string variable at `mm` / `z` (`width` bits) and return its error code
-// (0 when the stream is clear). `flags` as rt_fgets.
+// $ferror(fd, str) (LRM §21.3.7): write the message of the error the descriptor's
+// most recent file operation met into the string variable at `mm` / `z` (`width`
+// bits) and return its errno code, 0 and an empty message when it met none.
+// Descriptor 0 reports the most recent $fopen or operation on 0; one that names
+// nothing open reports -1. `flags` as rt_fgets.
 int32_t rt_ferror(int32_t fd, uint8_t* mm, uint8_t* z, uint32_t width, uint32_t flags);
 
 // $ferror(fd, str) into a `string` destination: same as rt_ferror, but always
-// assigns `dst` (even the empty message when the stream is clear). `site`
+// assigns `dst` (even the empty message when there is no error). `site`
 // locates the call for an allocation-failure report.
 int32_t rt_ferror_str(int32_t fd, struct rt_string* dst, const rt_alloc_site* site);
 
