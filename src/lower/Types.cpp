@@ -1222,7 +1222,8 @@ using WriteMap = ankerl::unordered_dense::map<const ValueSymbol*, std::vector<co
 // reference is a read but for the root of an assignment target (a select's index and
 // a compound assignment's target are reads). An output port connection and a gate
 // output terminal are assignments too.
-struct NetUseScan : ASTVisitor<NetUseScan, VisitFlags::AllGood> {
+struct NetUseScan : ScopeConditionVisitor<NetUseScan> {
+    using ScopeConditionVisitor<NetUseScan>::handle;
     ankerl::unordered_dense::set<const ValueSymbol*>*                           reads  = nullptr;
     WriteMap*                                                                   writes = nullptr;
     ankerl::unordered_dense::map<const Expression*, const InstanceBodySymbol*>* in     = nullptr;

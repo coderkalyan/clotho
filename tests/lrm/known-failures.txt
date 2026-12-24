@@ -399,21 +399,10 @@ bug "assertion_clock_and_disable/clocking_input_equivalence" TODO: Clocking bloc
 bug "assertion_clock_and_disable/clocking_input_skew" #504 illegal code accepted
 bug "assertion_clock_and_disable/default_clocking_nested_module" #383 legal code rejected
 bug "assertion_clock_and_disable/default_clocking_leads_multiclock" #680 a clock after `##1` replaces the default clock of the whole assertion, and TODO: Sequence automaton beyond one clock and no data
-bug "assertion_clock_and_disable/default_disable_after" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/default_disable_cover_property" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/default_disable_cover_sequence" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/default_disable_generate_override" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/default_disable_generate" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/default_disable_name_scope" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/default_disable_nested_override" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/default_disable_nested_module" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/default_disable_procedural" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/defaults_per_instance" #527 `default disable iff` is accepted and ignored
 bug "assertion_clock_and_disable/disable_iff_automatic" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
 bug "assertion_clock_and_disable/disable_iff_between_ticks" #674 `disable iff` misses a condition that holds only between clock ticks
 bug "assertion_clock_and_disable/disable_iff_const_cast" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
 bug "assertion_clock_and_disable/disable_iff_kinds" #674 `disable iff` misses a condition that holds only between clock ticks
-bug "assertion_clock_and_disable/disable_iff_not_sampled" #527 `default disable iff` is accepted and ignored
 bug "assertion_clock_and_disable/inferred_in_checker" #383 legal code rejected, and TODO: Checkers
 bug "assertion_clock_and_disable/procedure_clock_multiclocked" #504 illegal code accepted
 bug "assertion_clock_and_disable/late_clock_sampled" TODO: Iteration from the reactive region set back through Observed
