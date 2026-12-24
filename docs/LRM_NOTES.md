@@ -553,7 +553,7 @@ Code: slang's parameter elaboration (no Clotho code). Tests: `tests/unbased_test
 
 A process that leaves a named block by `break`, `continue` or `return` is no
 longer in it. A later `disable` of that block does not affect it: the process keeps
-running where it is. Processes forked in the block that still run are ended (note 91). iverilog 13 still counts the process as inside the block,
+running where it is. Processes forked in the block that still run are ended (note 93). iverilog 13 still counts the process as inside the block,
 aborts whatever it is waiting on, and resumes it after the block, so a loop left by
 `break` runs again. Clotho follows the LRM.
 
@@ -1305,7 +1305,46 @@ Clotho refuses all of these as unsupported.
 
 Ruled by the LRM judges (Inferred). Code: `src/lower/Coverage.cpp`.
 
-## 88. A condition with a 1 bit and x or z bits (12.4, 11.4.5)
+## 88. Characters of a number in `$fscanf`, `$sscanf` and `$value$plusargs` (21.3.4.3, 21.6, 5.7.1, 11.4.3)
+
+Table 21-7 lists the characters of each conversion, but not every value they give, and
+21.6 does not say which characters are "illegal for the specified conversion".
+Clotho's reading:
+
+- A lone `x` under `%d` makes every bit of the target x, and `z` or `?` every bit z. The
+  next conversion starts at the character after it. A sign may come first, and the value
+  is then x, because the sign is an operator (11.4.3).
+- `_` has no value and may be the first character. It counts towards the field width, as
+  a sign does. A field with no digit, such as `_` or `-`, is a matching failure, not the
+  end of the input.
+- `$value$plusargs` takes the same characters, and all of the remainder has to be the
+  number: `zz` under `%d`, or any white space, gives `'bx`. A remainder with no digit but
+  no illegal character gives 0. A value shorter than the target is zero-extended, also
+  one whose first digit is x or z.
+
+Code: `src/runtime/NumberText.h`, `src/runtime/Io.cpp` (`scan_run`, `value_plusargs_numeric`). Tests: `tests/llvm_backend_test.cpp` ("$sscanf numeric fields take every character of their set"), `tests/plusargs_test.cpp` ("$value$plusargs: underscores and unknown digits").
+
+## 89. What `atoreal` accepts beyond a real constant (6.16.10, 5.7.2)
+
+`atoreal` "parses for real constants", which have no sign and need a digit on both sides
+of the point, and stops at the first character that does not fit. By that text `"-1.5"`,
+`" 1.5"` and `".5"` give 0, and `"4.E3"` gives 4.
+
+Deviation: Clotho also accepts leading white space, one sign, and a number with digits on
+only one side of the point, so these give -1.5, 1.5, 0.5 and 4000. Otherwise a negative
+number would silently read as 0, also one that `realtoa` wrote. Icarus Verilog 13 and
+Verilator 5.052 accept them too.
+
+The rest follows the text: an underscore may follow a digit and is ignored, and a string
+that begins with no digits is 0, which includes `"inf"` and `"nan"`. Those two simulators
+stop at an underscore and accept both words.
+
+Not implemented for a constant expression, such as a `localparam`, which slang evaluates by
+other rules (#387).
+
+Decided by the project owner. Code: `src/runtime/Strings.cpp` (`parse_double`, `rt_string_atoreal`). Tests: `tests/string_test.cpp` ("atoreal reads the real number a string begins with", "atoreal ignores underscores after a digit").
+
+## 90. A condition with a 1 bit and x or z bits (12.4, 11.4.5)
 
 A condition is true when any bit is 1, whatever the others are: `if (4'b1x00)` is true, `if (4'b0x00)`
 is false. 12.4 says that `if (e)` and `if (e != 0)` "express the same logic", and by 11.4.5 a
@@ -1315,7 +1354,7 @@ comparison is x only when "the relation is ambiguous". The same holds for `while
 Decided by the project owner. Tests: `tests/lrm/selection_statements/if_unknown`,
 `tests/lrm/loops/while_condition_value`.
 
-## 89. What a `case` evaluates after a match (12.5, 12.5.3, 12.5.4)
+## 91. What a `case` evaluates after a match (12.5, 12.5.3, 12.5.4)
 
 A plain case, a `priority` case and a `case ... inside` evaluate and compare one item expression at
 a time and stop at the first match, so later expressions of the same comma list are not evaluated
@@ -1327,7 +1366,7 @@ Decided by the project owner. Clotho does not follow it yet (#412). Tests:
 `tests/lrm/selection_statements/case_stop_after_match`, `case_inside_stop_after_match`,
 `case_stop_after_match_types`.
 
-## 90. Real and partly unknown `repeat` counts (12.7.2, 6.12.1)
+## 92. Real and partly unknown `repeat` counts (12.7.2, 6.12.1)
 
 A real count is legal and is rounded to the nearest integer, halves away from zero, as 6.12.1
 converts reals: `repeat (2.5)` runs three times. A count with any x or z bit is unknown and runs the
@@ -1336,7 +1375,7 @@ body zero times.
 Decided by the project owner. Tests: `tests/lrm/loops/repeat_real_count`,
 `repeat_no_iterations`.
 
-## 91. What `disable` ends besides the process in the block (9.6.2, 9.6.3, 9.3.3, 6.21)
+## 93. What `disable` ends besides the process in the block (9.6.2, 9.6.3, 9.3.3, 6.21)
 
 An activity belongs to every named block and task activation it was started in until it ends, and
 `disable` ends all activity that belongs to what it names. So `fork : f ... join_any disable f;` ends
@@ -1351,7 +1390,7 @@ Clotho refuses to disable a block or task that calls a subroutine that forks (do
 Decided by the project owner. Tests: `tests/lrm/disable` (`finished_fork_children`,
 `finished_block_children`, `finished_task_children`, `block_returned_task_children`).
 
-## 92. What a continuous assignment waits on (10.3, 10.3.2, 4.9.1, 11.5)
+## 94. What a continuous assignment waits on (10.3, 10.3.2, 4.9.1, 11.5)
 
 A continuous assignment is evaluated again when anything its right-hand side reads changes,
 including a variable read only inside a function it calls, and in functions that one calls; a
@@ -1365,7 +1404,7 @@ same, as 10.6 treats them "just as a continuous assignment". `always @*` waits o
 Decided by the project owner. Clotho does not follow it yet (#449). Tests:
 `tests/lrm/functions/continuous_assign_reads`, `force_reads_function`.
 
-## 93. Unknown bits under `**` and unary `+` (11.4.3)
+## 95. Unknown bits under `**` and unary `+` (11.4.3)
 
 - `x ** 0` is x: a power with an integral result and an x or z bit in either operand is all x, so
   `logic [3:0] a = 'x;` gives `a ** 0` = `xxxx`. 11.4.3 says of the arithmetic operators that for
@@ -1377,7 +1416,7 @@ Decided by the project owner. Clotho does not follow it yet (#449). Tests:
 
 Ruled by the LRM judges (Inferred).
 
-## 94. Real division by zero, and sign casts of a real (11.3.1, 11.4.3, 11.7)
+## 96. Real division by zero, and sign casts of a real (11.3.1, 11.4.3, 11.7)
 
 - A real divided by zero gives the IEEE 754 result: `1.0 / 0.0` and `-1.0 / 0.0` are the two
   infinities and `0.0 / 0.0` is a NaN. The result has type real, which holds no x, and 6.12 makes a
@@ -1390,7 +1429,7 @@ Ruled by the LRM judges (Inferred).
 
 Ruled by the LRM judges (Inferred).
 
-## 95. Width of a sum next to a real or in a condition (11.6.1, 11.8.2, 12.4)
+## 97. Width of a sum next to a real or in a condition (11.6.1, 11.8.2, 12.4)
 
 With `logic [3:0] a4, b4;` a sum is as wide as its own operands in both places, so its carry is
 lost.
@@ -1406,7 +1445,7 @@ lost.
 
 Ruled by the LRM judges (Inferred).
 
-## 96. x and z bits in signed operands and against reals (11.4.4, 11.4.5, 11.8.4)
+## 98. x and z bits in signed operands and against reals (11.4.4, 11.4.5, 11.8.4)
 
 - An x bit in a signed operand spoils only what the operator's own clause says it does. With
   `logic signed [3:0] s = 4'sb1x00;`, `s & 4'sb1010` is `1000`, `|s` is 1, `s >>> 1` is `11x0`,
@@ -1423,7 +1462,7 @@ Ruled by the LRM judges (Inferred).
 
 Ruled by the LRM judges (Inferred).
 
-## 97. Enum values as the arms of `?:` (10.8, 6.19.3, 6.19.4)
+## 99. Enum values as the arms of `?:` (10.8, 6.19.3, 6.19.4)
 
 `e = c ? RED : GREEN;` needs no cast, nested `?:` included. 10.8 makes the second and third operands
 of `?:` in an assignment assignment-like contexts, so each arm is checked as if assigned to `e`. An
@@ -1433,7 +1472,7 @@ of an expression" cast to its base type.
 
 Ruled by the LRM judges (Inferred).
 
-## 98. One-bit and 2-state part-selects, and unsized operands in braces (11.4.12, 11.5.1)
+## 100. One-bit and 2-state part-selects, and unsized operands in braces (11.4.12, 11.5.1)
 
 - `v[3:3]` is a legal one-bit part-select. 11.4.12.1 uses `a[P-1:0]` and calls it "legal for all P
   from 1 to 32". Against it, 11.5.1 says the first index "shall address a more significant bit than
@@ -1448,7 +1487,7 @@ Ruled by the LRM judges (Inferred).
 
 Ruled by the LRM judges (Inferred).
 
-## 99. A zero replication of strings (11.4.12.1, 6.16)
+## 101. A zero replication of strings (11.4.12.1, 6.16)
 
 `r = {0{"Hi"}};` with a string `r` is legal and stores the empty string. Table 6-9: "If the value
 of multiplier is zero, then the result shall be of string type and shall be the empty string."
@@ -1457,9 +1496,9 @@ of the operands of the concatenation has a positive size", which is a rule about
 
 Ruled by the LRM judges (Inferred).
 
-## 100. What `inside` evaluates and compares (11.4.13)
+## 102. What `inside` evaluates and compares (11.4.13)
 
-- `inside` evaluates every member, even after a match (`case ... inside` stops, note 89). 11.3.5
+- `inside` evaluates every member, even after a match (`case ... inside` stops, note 91). 11.3.5
   says of the operators that do not short-circuit that "all of their operand expressions are always
   evaluated". Against it, 11.4.13 says the members "are scanned until a match is found".
 - The left operand is sized for each comparison separately, so `x inside {A, B}` equals
@@ -1479,7 +1518,7 @@ Ruled by the LRM judges (Inferred).
 
 Ruled by the LRM judges (Inferred).
 
-## 101. Streaming: unpack order, where a stream may stand, casts and handles (11.4.14, 6.24.1)
+## 103. Streaming: unpack order, where a stream may stand, casts and handles (11.4.14, 6.24.1)
 
 - `<<` unpack undoes `<<` pack: take the bits needed from the left of the source, cut blocks from
   the left so that the short block is last, then reverse the block order. `{<<4{a6}} = 6'b010111;`
@@ -1504,7 +1543,7 @@ Ruled by the LRM judges (Inferred).
 
 Ruled by the LRM judges (Inferred).
 
-## 102. Assignments inside expressions, and `C::n` as a target (11.3.6, 8.23)
+## 104. Assignments inside expressions, and `C::n` as a target (11.3.6, 8.23)
 
 - `(h = new)` inside an expression is an error, as are `(d = new[3])` and `(h = D::new)`; `(h = g)`
   is legal. A.8.3 allows `( operator_assignment )`, whose right side is an expression, which `new`
