@@ -218,8 +218,19 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
         }
     };
     const auto site = [&] { return alloc_site_global(SourceText{ .where = "<unknown>" }, "associative array"); };
+    // A new entry or default adds the references its key and element hold. The barrier
+    // follows the call that makes it, which can collect while constructing the element.
+    const auto barrier = [&] {
+        if ((key && assoc_key_is_class_handle(assoc_type)) || design_.queries_->reaches_class_handle(elem)) {
+            emit_gc_container_barrier(map);
+        }
+    };
+    // A read can make the default, so every access that asks for it records the array.
     const auto dflt = [&]() -> llvm::Value* {
-        return engine_call(RUNTIME_FN(rt_assoc_default_ptr), { handle, ops, b_.getInt32(key ? 0 : 1), site() });
+        llvm::Value* const made =
+          engine_call(RUNTIME_FN(rt_assoc_default_ptr), { handle, ops, b_.getInt32(key ? 0 : 1), site() });
+        barrier();
+        return made;
     };
     const auto find = [&]() -> llvm::Value* {
         return key_call(
@@ -250,9 +261,11 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
     llvm::Value* slot  = nullptr;
     llvm::Value* found = nullptr;
     if (access == Access::Create) {
-        if (key && (assoc_key_is_class_handle(assoc_type) || design_.queries_->reaches_class_handle(elem))) {
-            // A new entry adds the references its key and element hold.
-            emit_gc_container_barrier(map);
+        // A new entry holds its key while its element is built, and that collects where
+        // the element holds events: the array is recorded before the call too, so that the
+        // first such collection finds what the key names.
+        if (key && types::has_ctor_leaf(mod_.pool, elem) && assoc_key_is_class_handle(assoc_type)) {
+            barrier();
         }
         // Before the write, with no suspension in between (LRM 9.4.3).
         notify();
@@ -289,6 +302,10 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
             b_.CreateBr(cont);
             b_.SetInsertPoint(cont);
         }
+    }
+
+    if (key && access == Access::Create) {
+        barrier();
     }
 
     LValue el;

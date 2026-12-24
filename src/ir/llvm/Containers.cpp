@@ -504,27 +504,28 @@ void BodyEmitter::lower_dyn_array_new(Index i) {
     // LRM 7.5.1. Sign-extend signed counts so negative counts are rejected instead of wrapping.
     llvm::Value* n = cast(must_of(da.arg), 64, true);
     const Guarded dst = place(p.op, Access::Create);
-    emit_gc_container_barrier(dst);
     engine_call(RUNTIME_FN(rt_dynarr_new),
                 { lv_handle_ptr(dst, HandleUse::Mutate),
                   design_.elem_ops_global(dst.type),
                   n,
                   alloc_site_global(loc_text(i), "dynamic array") });
+    // Here and in every container operation, the write barrier follows the call: evaluating
+    // the operands and making the elements can collect, which forgets an earlier record.
+    emit_gc_container_barrier(dst);
 }
 
 void BodyEmitter::lower_dyn_array_new_init(Index i) {
     const auto&   p  = ir_->payload(i).op_extra;
     const auto    da = ir_->extra_data<DynArrayNewInitInfo>(p.extra);
-    llvm::Value* n = cast(must_of(da.size), 64, true);
-    // Plain `new[n]` adds no reference; `new[n](src)` copies elements in and needs a barrier.
+    llvm::Value*  n   = cast(must_of(da.size), 64, true);
     const Guarded dst = place(p.op, Access::Create);
-    emit_gc_container_barrier(dst);
     engine_call(RUNTIME_FN(rt_dynarr_new_copy),
                 { lv_handle_ptr(dst, HandleUse::Mutate),
                   design_.elem_ops_global(dst.type),
                   n,
                   container_ptr(place(da.src, Access::Read), dst.type, HandleUse::Read),
                   alloc_site_global(loc_text(i), "dynamic array") });
+    emit_gc_container_barrier(dst);
 }
 
 void BodyEmitter::lower_dyn_array_size(Index i) {
@@ -538,12 +539,12 @@ void BodyEmitter::lower_dyn_array_copy(Index i) {
     const auto& p  = ir_->payload(i).op_extra;
     const auto  da = ir_->extra_data<DynArrayArg>(p.extra);
     const Guarded dst = place(p.op, Access::Create);
-    emit_gc_container_barrier(dst);
     engine_call(RUNTIME_FN(rt_dynarr_assign),
                 { lv_handle_ptr(dst, HandleUse::Mutate),
                   container_ptr(place(da.arg, Access::Read), dst.type, HandleUse::Read),
                   design_.elem_ops_global(dst.type),
                   alloc_site_global(loc_text(i), "dynamic array") });
+    emit_gc_container_barrier(dst);
 }
 
 void BodyEmitter::lower_dyn_array_copy_queue(Index i) {
@@ -551,12 +552,12 @@ void BodyEmitter::lower_dyn_array_copy_queue(Index i) {
     const auto  da = ir_->extra_data<DynArrayArg>(p.extra);
     // LRM 7.5.1.
     const Guarded dst = place(p.op, Access::Create);
-    emit_gc_container_barrier(dst);
     engine_call(RUNTIME_FN(rt_dynarr_assign_queue),
                 { lv_handle_ptr(dst, HandleUse::Mutate),
                   container_ptr(place(da.arg, Access::Read), dst.type, HandleUse::Read),
                   design_.elem_ops_global(dst.type),
                   alloc_site_global(loc_text(i), "dynamic array") });
+    emit_gc_container_barrier(dst);
 }
 
 // LRM 7.12.2.
@@ -644,9 +645,6 @@ void BodyEmitter::lower_queue_push(Index i, bool front) {
     const DynElem e     = design_.dynarr_elem(dst.type);
     llvm::Value*  ops   = design_.elem_ops_global(dst.type);
     llvm::Value*  bound = queue_bound_of(dst);
-    // Write barrier goes on the owning object (the container ABI carries no owner identity).
-    // Only ops that add a reference are instrumented; relocations change no reference.
-    emit_gc_container_barrier(dst);
     if (e.is_string) {
         engine_call(front ? RUNTIME_FN(rt_queue_push_front) : RUNTIME_FN(rt_queue_push_back),
                     { lv_handle_ptr(dst, HandleUse::Mutate),
@@ -665,6 +663,9 @@ void BodyEmitter::lower_queue_push(Index i, bool front) {
                       bound,
                       src,
                       alloc_site_global(loc_text(i), "queue", queue_site_name(dst)) });
+        // The write barrier goes on the owning object (the container ABI carries no owner
+        // identity). Only ops that add a reference are instrumented.
+        emit_gc_container_barrier(dst);
         return;
     }
     auto* scratch = entry_alloca(e.slot_ty, "q.elem");
@@ -675,6 +676,7 @@ void BodyEmitter::lower_queue_push(Index i, bool front) {
                   bound,
                   scratch,
                   alloc_site_global(loc_text(i), "queue", queue_site_name(dst)) });
+    emit_gc_container_barrier(dst);
 }
 
 void BodyEmitter::lower_queue_pop(Index i, bool front) {
@@ -741,7 +743,6 @@ void BodyEmitter::lower_queue_insert(Index i) {
     llvm::Value*  ops    = design_.elem_ops_global(qlv.type);
     llvm::Value*  bound  = queue_bound_of(qlv);
     llvm::Value*  handle = lv_handle_ptr(qlv, HandleUse::Mutate);
-    emit_gc_container_barrier(qlv);
     // Inserting at `size` is an append, so `[0, size]` is legal.
     emit_queue_bounds_check(i, handle, qi.idx, qlv, /*allow_append=*/true);
     if (e.is_string) {
@@ -755,12 +756,14 @@ void BodyEmitter::lower_queue_insert(Index i) {
                                     : container_ptr(place(qi.val, Access::Read), e.elem_type, HandleUse::Read);
         engine_call(RUNTIME_FN(rt_queue_insert),
                     { handle, ops, bound, idx, src, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
+        emit_gc_container_barrier(qlv);
         return;
     }
     auto* scratch = entry_alloca(e.slot_ty, "q.elem");
     lower_store(elem_scratch_lvalue(scratch, e), value_of(qi.val));
     engine_call(RUNTIME_FN(rt_queue_insert),
                 { handle, ops, bound, idx, scratch, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
+    emit_gc_container_barrier(qlv);
 }
 
 void BodyEmitter::lower_queue_delete_idx(Index i) {
@@ -782,26 +785,26 @@ void BodyEmitter::lower_queue_copy(Index i) {
     const auto& p  = ir_->payload(i).op_extra;
     const auto  qa = ir_->extra_data<QueueArg>(p.extra);
     const Guarded dst = place(p.op, Access::Create);
-    emit_gc_container_barrier(dst);
     engine_call(RUNTIME_FN(rt_queue_assign),
                 { lv_handle_ptr(dst, HandleUse::Mutate),
                   container_ptr(place(qa.arg, Access::Read), dst.type, HandleUse::Read),
                   design_.elem_ops_global(dst.type),
                   queue_bound_of(dst),
                   alloc_site_global(loc_text(i), "queue", queue_site_name(dst)) });
+    emit_gc_container_barrier(dst);
 }
 
 void BodyEmitter::lower_queue_copy_dynarr(Index i) {
     const auto& p  = ir_->payload(i).op_extra;
     const auto  qa = ir_->extra_data<QueueArg>(p.extra);
     const Guarded dst = place(p.op, Access::Create);
-    emit_gc_container_barrier(dst);
     engine_call(RUNTIME_FN(rt_queue_assign_dynarr),
                 { lv_handle_ptr(dst, HandleUse::Mutate),
                   container_ptr(place(qa.arg, Access::Read), dst.type, HandleUse::Read),
                   design_.elem_ops_global(dst.type),
                   queue_bound_of(dst),
                   alloc_site_global(loc_text(i), "queue", queue_site_name(dst)) });
+    emit_gc_container_barrier(dst);
 }
 
 void BodyEmitter::lower_queue_append_range(Index i) {
@@ -815,7 +818,6 @@ void BodyEmitter::lower_queue_append_range(Index i) {
     llvm::Value* bad = b_.CreateOr(any_unknown(qs.lo), any_unknown(qs.hi));
     lo               = b_.CreateSelect(bad, b_.getInt64(1), lo);
     hi               = b_.CreateSelect(bad, b_.getInt64(0), hi);
-    emit_gc_container_barrier(dst);
     engine_call(RUNTIME_FN(rt_queue_append_range),
                 { lv_handle_ptr(dst, HandleUse::Mutate),
                   container_ptr(place(qs.src, Access::Read), dst.type, HandleUse::Read),
@@ -824,6 +826,7 @@ void BodyEmitter::lower_queue_append_range(Index i) {
                   lo,
                   hi,
                   alloc_site_global(loc_text(i), "queue", queue_site_name(dst)) });
+    emit_gc_container_barrier(dst);
 }
 
 // LRM 7.12.2.

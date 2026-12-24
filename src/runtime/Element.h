@@ -116,10 +116,10 @@ RT_ELEM_CALL inline void destroy_part(const rt_elem_ops* o, void* slot) {
 inline void elem_init(const rt_elem_ops* o, void* slot) {
     std::memcpy(slot, o->proto, static_cast<size_t>(o->stride));
     // LRM Table 6-7: an event's default value is a NEW event, the one value no constant image
-    // can hold. The element form of the allocation, because `slot` is usually in a buffer its
-    // container does not name yet.
+    // can hold. Making one can collect, so a caller whose container does not name `slot` yet
+    // makes it a root first (elem_init_unpublished in Containers.cpp).
     const auto bind_event = [&](uint64_t offset) {
-        const uint64_t event = rt_event_new_elem();
+        const uint64_t event = rt_event_new();
         std::memcpy(static_cast<uint8_t*>(slot) + offset, &event, sizeof event);
     };
     if (o->kind == rt_elem_event) {
@@ -176,7 +176,8 @@ extern "C" RT_ELEM_CALL inline void rt_elem_destroy(const rt_elem_ops* o, void* 
 
 namespace rt_internal {
 
-// Make the uninitialized slot `dst` an element that holds a copy of the one at `src`.
+// Make the uninitialized slot `dst` an element that holds a copy of the one at `src`. This
+// allocates nothing from the collector, which its callers rely on.
 inline void copy_element(const rt_elem_ops* o, void* dst, const void* src, const rt_alloc_site* site) {
 #if !defined(CLOTHO_BITCODE_IMAGE)
     if (o->copy != nullptr) {

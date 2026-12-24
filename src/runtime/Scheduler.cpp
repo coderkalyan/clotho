@@ -1216,10 +1216,6 @@ extern "C" uint64_t rt_event_new(void) {
       event_init(rt_gc_alloc(rt_gc_mutator_current(), kEventMap.size, &kEventMap, nullptr)));
 }
 
-extern "C" uint64_t rt_event_new_elem(void) {
-    return reinterpret_cast<uint64_t>(event_init(rt_gc_alloc_held(kEventMap.size, &kEventMap)));
-}
-
 // The collector retires the id of an event it did not reach, so the caller must
 // register on the id before anything allocates from the collector. Both callers
 // do: the id is the last thing they compute (ir/llvm/Inst.cpp, StoreNbEvent and
