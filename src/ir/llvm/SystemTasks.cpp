@@ -907,9 +907,8 @@ void BodyEmitter::lower_scanf(Index i) {
 void BodyEmitter::lower_test_plusargs(Index i) {
     const auto        info = ir_->extra_data<TestPlusArgsInfo>(ir_->payload(i).extra);
     const std::string str  = ir_->extra_bytes(info.str, info.str_len);
-    llvm::Value*       str_ptr = b_.CreateGlobalString(str);
-    llvm::Value*       r       = b_.CreateCall(
-      RUNTIME_FN(rt_test_plusargs), { str_ptr, b_.getInt32(static_cast<uint32_t>(str.size())) });
+    const TextArg     text = const_text(str);
+    llvm::Value*      r    = b_.CreateCall(RUNTIME_FN(rt_test_plusargs), { text.ptr, text.len });
     set_value(i, two_val(r));
 }
 
@@ -917,18 +916,17 @@ void BodyEmitter::lower_test_plusargs(Index i) {
 void BodyEmitter::lower_value_plusargs(Index i) {
     const auto        info       = ir_->extra_data<ValuePlusArgsInfo>(ir_->payload(i).op_extra.extra);
     const std::string prefix     = ir_->extra_bytes(info.prefix, info.prefix_len);
-    llvm::Value*      prefix_ptr = b_.CreateGlobalString(prefix);
-    llvm::Value*      prefix_len = b_.getInt32(static_cast<uint32_t>(prefix.size()));
+    const TextArg     text       = const_text(prefix);
     llvm::Value*      conv       = b_.getInt32(info.conv);
     const TaskDest    dst        = task_dest(ir_->payload(i).op_extra.op);
     llvm::Value*      r          = nullptr;
     if (const auto* s = std::get_if<StringDest>(&dst)) {
         r = b_.CreateCall(RUNTIME_FN(rt_value_plusargs_str),
-                          { prefix_ptr, prefix_len, conv, s->str, alloc_site_global(loc_text(i), "string") });
+                          { text.ptr, text.len, conv, s->str, alloc_site_global(loc_text(i), "string") });
     } else {
         llvm::Value* arg = entry_alloca(scan_arg_struct_ty(), "plusarg_val");
         store_scan_arg(i, arg, dst);
-        r = b_.CreateCall(RUNTIME_FN(rt_value_plusargs), { prefix_ptr, prefix_len, conv, arg });
+        r = b_.CreateCall(RUNTIME_FN(rt_value_plusargs), { text.ptr, text.len, conv, arg });
     }
     set_value(i, two_val(r));
 }

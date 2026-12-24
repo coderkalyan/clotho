@@ -705,12 +705,14 @@ void rt_internal::mem_load_report(const rt_loc*      site,
                        .loc      = site,
                        .notes    = { fmt::format("{}, at {}", note, time_text(rt_diag_now())) } };
     };
-    if (site == nullptr) {
+    // An error ends its load, which the design has to be told (LRM 21.4): only warnings
+    // are limited per call.
+    if (site == nullptr || error) {
         print_report(make());
         return;
     }
     report_capped(
-      reinterpret_cast<uint64_t>(site) * 2, report_cap, "further reports from this call are suppressed", make);
+      reinterpret_cast<uint64_t>(site) * 2, report_cap, "further warnings from this call are suppressed", make);
 }
 
 // ---- Null class-handle dereference (LRM 8.4) ----
