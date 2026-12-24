@@ -1163,12 +1163,13 @@ void Lowerer::emit_class_body_copy(ir::Index dst, ir::Index src, ir::Ref class_r
     // a process that was correctly waiting. The layout records each one against
     // the property it notifies.
     std::vector<bool> notifier(n);
-    for (uint32_t i = 0; i < n; ++i) {
-        if (const ir::ChangeNotify* cn = module_.change_notify(class_ref, i)) {
-            for (const uint32_t at : cn->field) {
-                if (at != ir::kNoNotify) {
-                    notifier[at] = true;
-                }
+    for (const ir::ChangeNotify& cn : module_.change_notifies()) {
+        if (cn.class_ref != class_ref) {
+            continue;
+        }
+        for (const uint32_t at : cn.field) {
+            if (at != ir::kNoNotify) {
+                notifier[at] = true;
             }
         }
     }
