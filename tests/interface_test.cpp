@@ -1995,3 +1995,41 @@ TEST_CASE("nonblocking writes through handles to two specializations of an inter
     )") == "5a 1122334455667788 0 a5\n12345678 1122334455667788 1 edcba987\n"
            "89abcdef 1122334455667788 0 76543210\n00000000 ffffffff\n");
 }
+
+// LRM 25.9: what a design connects to an instance is no part of the interface's type.
+TEST_CASE("a handle's nonblocking write reaches an instance whatever drives its nets") {
+    CHECK(run_capture(R"(
+        interface i2c; wire sda; logic oe; logic [3:0] m [2]; string s; assign sda = oe ? 1'b0 : 1'bz; endinterface
+        module top;
+          i2c bus0(); i2c bus1(); virtual i2c v;
+          pullup (bus0.sda);
+          initial begin
+            v = bus0; v.oe <= 1; v.m[1] <= 3; v.s <= "a";
+            #1 v = bus1; v.oe <= 1; v.m[1] <= 5; v.s <= "b"; v.m[0] <= #1 7;
+            #2 $display("%b %0d %s, %b %0d %s %0d", bus0.sda, bus0.m[1], bus0.s, bus1.sda, bus1.m[1], bus1.s, bus1.m[0]);
+          end
+        endmodule
+    )") == "0 3 a, 0 5 b 7\n");
+}
+
+// LRM 9.4.2, 25.9.
+TEST_CASE("a write to one specialization of an interface wakes only the readers of its instance") {
+    CHECK(run_capture(R"(
+        interface bus #(int W = 8); logic [W-1:0] data; logic en; int n = 0; always @(posedge en) n++; endinterface
+        module top;
+          bus #(8) a(); bus #(40) b0(); bus #(40) b1(); int na, n0, n1;
+          virtual bus #(8) va = a; virtual bus #(40) v = b1;
+          always @(a.en) na++;
+          always @(b0.en) n0++;
+          always @(b1.en) n1++;
+          initial begin
+            a.en = 0; b0.en = 0; b1.en = 0;
+            #1 na = 0; n0 = 0; n1 = 0;
+            va.en <= 1;
+            #1 $display("%0d %0d %0d, %0d %0d %0d", na, n0, n1, a.n, b0.n, b1.n);
+            v.en <= 1;
+            #1 $display("%0d %0d %0d, %0d %0d %0d", na, n0, n1, a.n, b0.n, b1.n);
+          end
+        endmodule
+    )") == "1 0 0, 1 0 0\n1 0 1, 1 0 1\n");
+}
