@@ -1,0 +1,5 @@
+equal 1 1
+bit 127 differs, equal 0
+bit 199 is not x, equal 0
+structure fedcba9876543210 -7
+first object 89abcdef89abcdef89abcdef89abcdef xxxx0101

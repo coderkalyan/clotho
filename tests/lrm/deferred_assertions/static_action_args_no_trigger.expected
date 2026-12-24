@@ -1,0 +1,5 @@
+a1 fail: code=0
+time 1: code changes
+time 2: v rises
+time 3: v falls
+a1 fail: code=1

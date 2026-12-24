@@ -1,0 +1,3 @@
+local argument: ok=1 secret=7
+unqualified: ok=1 x=5 pre=1
+unqualified against k: ok=0 x=5

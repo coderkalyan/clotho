@@ -1,0 +1,13 @@
+a=0 b=0
+if: a failed
+assert: a failed
+a=0 b=1
+if: a failed
+assert: a failed
+a=1 b=0
+if: b false
+assert: b failed
+one else: b false
+a=1 b=1
+if: b true
+one else: b true

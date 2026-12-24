@@ -1,0 +1,2 @@
+a=1 b=0 cb.a=0
+next cycle: cb.a=1

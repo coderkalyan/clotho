@@ -1,0 +1,3 @@
+equal: fail=0
+different: fail=1
+equal, rejected: fail=1

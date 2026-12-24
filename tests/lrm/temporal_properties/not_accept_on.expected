@@ -1,0 +1,2 @@
+abort: pass=0 fail=1
+no abort, the operand fails: pass=1 fail=0

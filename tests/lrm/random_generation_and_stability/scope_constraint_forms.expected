@@ -1,0 +1,8 @@
+inside: ok=1 a=3
+implication: ok=1 b=7
+if-else: ok=1 b=9
+unique: ok=1 sum=3
+dist: ok=1 a=4
+solve-before: ok=1 b=5
+soft kept: ok=1 a=3
+soft dropped: ok=1 a=11
