@@ -591,9 +591,9 @@ llvm::GlobalVariable* Emitter::proc_pcb_table() {
 
 llvm::Value* BodyEmitter::proc_index_value(uint32_t k) {
     const uint32_t pa = design_.sched_state_.proc_sched_anchor[k];
-    if (pa != SignalSlot::no_anchor && pa == own_anchor_ && own_ctx_ != nullptr && design_.anchors_[pa].record->count(RecordPart::ProcessIndex) != 0) {
-        Anchor& a = design_.anchors_[pa];
-        return ctx_field(a, RecordPart::ProcessIndex, design_.sched_state_.proc_sched_ord[k]);
+    if (pa != SignalSlot::no_anchor && pa == own_anchor_ && own_ctx_ != nullptr &&
+        design_.record_layout(pa).count(RecordPart::ProcessIndex) != 0) {
+        return ctx_field(pa, RecordPart::ProcessIndex, design_.sched_state_.proc_sched_ord[k]);
     }
     if (pa != SignalSlot::no_anchor) {
         design_.taint("names a process of another instance");
@@ -1613,8 +1613,7 @@ llvm::Value* BodyEmitter::disable_target_value(uint32_t t) {
         return b_.getInt32(t);
     }
     if (owner == own_anchor_ && own_ctx_ != nullptr) {
-        Anchor& a = design_.anchors_[owner];
-        return ctx_field(a, RecordPart::Disable, ordinal);
+        return ctx_field(owner, RecordPart::Disable, ordinal);
     }
     design_.taint("names a disable target of another instance");
     return b_.getInt32(t);

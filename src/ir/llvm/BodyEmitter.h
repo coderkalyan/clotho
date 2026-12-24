@@ -175,13 +175,13 @@ private:
 
     llvm::Value* shadow_ptr(const SignalSlot& owner, uint32_t field);
 
-    llvm::Value* ctx_field(Anchor& a, RecordPart part, uint32_t k = 0);
+    llvm::Value* ctx_field(uint32_t anchor, RecordPart part, uint32_t k = 0);
 
-    llvm::Value* ctx_field_ptr(Anchor& a, RecordPart part, uint32_t k = 0);
+    llvm::Value* ctx_field_ptr(uint32_t anchor, RecordPart part, uint32_t k = 0);
 
     llvm::Value* record_ptr(const SignalSlot& s, llvm::Value* vif_ctx);
 
-    // The record may serve only signals of that anchor: a different anchor's ctx_ty is a
+    // The record may serve only signals of that anchor: a different anchor's record_ty is a
     // different layout, and GEP off the wrong record gives a plausible but wrong offset.
     class CtxOverride {
     public:

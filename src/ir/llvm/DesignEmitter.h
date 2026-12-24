@@ -53,7 +53,10 @@ private:
 
     void assign_id_fields();
 
-    ModuleEnv& unit_env(const Anchor& a);
+    ModuleEnv& unit_env(uint32_t anchor);
+
+    // The name of the state struct, without its suffix.
+    std::string unit_name(uint32_t anchor) const;
 
     // Every site that decides where an instance's group, subroutine or entry goes asks here,
     // so callers and callees agree on the module.
@@ -137,8 +140,32 @@ private:
     const StateRegion& region_of(uint32_t anchor) const;
     llvm::StructType*  region_ty(const StateRegion& region, const std::string& name);
 
-    void build_state_types();
+    // The state struct of an instance, or of the signals of none.
+    llvm::StructType* state_ty(uint32_t anchor) const {
+        return anchor == SignalSlot::no_anchor ? state_tys_.root : state_tys_.regions[layout_->region_of(anchor)];
+    }
+    llvm::GlobalVariable* state_gv(uint32_t anchor) const {
+        return anchor == SignalSlot::no_anchor ? state_global_ : state_gvs_[anchor];
+    }
+
+    const RecordLayout& record_layout(uint32_t anchor) const {
+        return records_->layouts()[records_->of(anchor)];
+    }
+    llvm::StructType* record_ty(uint32_t anchor) const {
+        return record_tys_.records[records_->of(anchor)];
+    }
+
+    StateTypes state_types(const StateLayout& layout);
+
+    // Gives each signal its place.
+    void place_signals(const StateLayout& layout, const StateTypes& types);
+
     void build_shadow_types();
+
+    // The parts of an instance record that this design needs.
+    RecordPlan::Uses record_uses() const;
+
+    RecordTypes record_types(const PortPlan& ports, const RecordPlan& records);
 
     void classify_intra_target(const Ir& ir, Index lv_idx, const NbaTarget& t);
 
@@ -163,11 +190,12 @@ private:
 
     std::vector<PortFacts> port_facts() const;
 
-    llvm::GlobalVariable* anchor_shadow_base(Anchor& a);
+    llvm::GlobalVariable* anchor_shadow_base(uint32_t anchor);
 
     void emit_state_global();
 
-    llvm::GlobalVariable* ensure_ctx(Anchor& a);
+    // The record of an instance, made on first use.
+    llvm::GlobalVariable* ensure_ctx(uint32_t anchor);
 
     uint32_t process_anchor(const Process& p) const;
 
@@ -257,8 +285,6 @@ private:
     WaitCounts wait_counts() const;
 
     void build_wait_queues();
-
-    void build_records();
 
     void compute_subscription_order();
 
@@ -405,7 +431,7 @@ private:
 
     llvm::Constant* root_state_initializer();
 
-    llvm::Constant* scope_state_initializer(const Anchor& a);
+    llvm::Constant* scope_state_initializer(uint32_t anchor);
 
     llvm::Constant* const_agg(Ref type, llvm::Type* storage, std::span<const uint8_t>& cursor);
     llvm::Constant* const_data_init(const SignalSlot& s, Ref const_data);
@@ -513,16 +539,17 @@ private:
     SchedState sched_state_;
     // Built in run(), from the analysis results.
     std::optional<DesignQueries> queries_;
-    // Definition-unit envs and their modules, keyed by definition state-struct
-    // identity (one unit per elaborated definition content).
+    // The modules of the units, by unit; an instance of no unit goes by its StateLayout region.
     std::vector<std::unique_ptr<ModuleEnv>>                       unit_envs_;
     std::vector<std::unique_ptr<llvm::Module>>                    unit_modules_;
-    std::map<std::pair<uint32_t, llvm::StructType*>, ModuleEnv*> unit_env_of_;
+    std::map<std::pair<uint32_t, uint32_t>, ModuleEnv*>           unit_env_of_;
     std::vector<std::array<uint32_t, kIdFamilies>> id_val_;
     // Known once the wait queues are.
     std::optional<PortPlan>        ports_;
     std::optional<RecordPlan>      records_;
-    std::vector<llvm::StructType*> port_tys_; // by PortLayout::index
+    RecordTypes                        record_tys_;
+    std::vector<llvm::GlobalVariable*> record_gvs_;   // by instance; null until ensure_ctx
+    std::vector<UsedImports>           used_imports_; // by instance
     // The body being lowered, else null. The functions emitted for it (its commit functions,
     // a helper made on first use) count as it.
     LoweredBody* recording_ = nullptr;
@@ -559,9 +586,8 @@ private:
     // The root thunk of each vtable entry that belongs to an instance, by FunctionId
     // (vtable_entry).
     ankerl::unordered_dense::map<uint32_t, llvm::Function*> vtable_thunks_;
-    // The root `%clotho.state` struct: unscoped signals only (instance scopes
-    // own their own state globals, see Anchor::state_gv).
-    llvm::StructType*       state_ty_ = nullptr;
+    StateTypes                                              state_tys_;
+    std::vector<llvm::GlobalVariable*>                      state_gvs_; // by instance
     // The NBA shadow struct (valid iff non-null) and its standalone global.
     llvm::StructType*       shadow_ty_     = nullptr;
     llvm::GlobalVariable*   shadow_global_ = nullptr;
@@ -572,8 +598,7 @@ private:
     // Slot-type memo, one `{ iW }` / `{ i(2W)[, iW] }` per (width, domain, has_z).
     std::vector<std::tuple<uint32_t, bool, bool, llvm::StructType*>> slot_types_;
     std::vector<SignalSlot> slots_;
-    // One per instance, numbered as in tree_; symbols created by emit_state_global.
-    std::vector<Anchor> anchors_;
+    std::vector<Shadow>                                              shadows_; // by instance
     // Twin sets (process indices) recorded by report_dedup_stat under
     // `--stat=dedup-sets`, compared post-lowering by report_dedup_shapes.
     std::vector<std::vector<uint32_t>> shape_sets_;
@@ -635,6 +660,8 @@ private:
     std::vector<std::string>                            dpi_scope_names_;
     ankerl::unordered_dense::map<std::string, uint32_t> dpi_scope_index_;
     std::vector<int32_t>  vcd_index_;
+    // By instance: the dump index of its first signal, or -1.
+    std::vector<int32_t> first_vcd_;
     // 1 = named by a scope alias; 2 = registered hidden (dumped under the alias name only).
     std::vector<uint8_t> vcd_hidden_;
     // Every function the three caches above hold, in whichever module: the helpers the

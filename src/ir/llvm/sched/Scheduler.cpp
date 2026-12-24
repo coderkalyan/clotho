@@ -131,7 +131,7 @@ llvm::Constant* DesignEmitter::ramp_arg(uint32_t s) {
     if (sched_state_.sched[s].thunk || aid == SignalSlot::no_anchor) {
         return sym(state_global_);
     }
-    return ensure_ctx(anchors_[aid]);
+    return ensure_ctx(aid);
 }
 
 // LRM 24.3. Design-wide count of incomplete program `initial` procedures.
@@ -237,8 +237,7 @@ uint32_t DesignEmitter::program_exit_relation(FunctionId id, uint32_t anchor) co
 llvm::Value* BodyEmitter::program_inst_value(uint32_t inst) {
     const uint32_t pa = design_.program_inst_anchor(inst);
     if (pa != SignalSlot::no_anchor && pa == own_anchor_ && own_ctx_ != nullptr) {
-        Anchor& a = design_.anchors_[pa];
-        return ctx_field(a, RecordPart::Program);
+        return ctx_field(pa, RecordPart::Program);
     }
     if (pa != SignalSlot::no_anchor) {
         design_.taint("names a program instance of another instance");
@@ -426,9 +425,9 @@ void BodyEmitter::emit_main(const std::vector<llvm::Function*>& procs) {
     if (design_.shadow_global_ != nullptr && design_.shadow_base_gv_ != nullptr) {
         b_.CreateStore(design_.sym(design_.shadow_global_), design_.sym(design_.shadow_base_gv_));
     }
-    for (Anchor& a : design_.anchors_) {
-        if (a.shadow_base_gv != nullptr) {
-            b_.CreateStore(design_.sym(a.shadow_gv), design_.sym(a.shadow_base_gv));
+    for (const Shadow& shadow : design_.shadows_) {
+        if (shadow.base_gv != nullptr) {
+            b_.CreateStore(design_.sym(shadow.gv), design_.sym(shadow.base_gv));
         }
     }
 

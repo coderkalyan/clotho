@@ -188,12 +188,11 @@ bool Emitter::is_assoc_type(Ref type) const {
 
 // What each signal is, before anything is known of where it lies.
 void DesignEmitter::build_slots() {
+    shadows_.resize(tree_.size());
+    record_gvs_.resize(tree_.size());
+    used_imports_.resize(tree_.size());
     const auto sigs = mod_.signals();
     slots_.resize(sigs.size());
-    anchors_.reserve(tree_.size());
-    for (uint32_t a = 0; a < tree_.size(); ++a) {
-        anchors_.push_back(Anchor{ .inst = tree_[a] });
-    }
     for (uint32_t i = 0; i < sigs.size(); ++i) {
         slots_[i].anchor = tree_.owner(Signal{ i });
     }
@@ -304,24 +303,26 @@ const StateRegion& DesignEmitter::region_of(uint32_t anchor) const {
 // The state structs: one per region, named for the definition, and the root `%clotho.state`. The
 // NBA shadow is a separate global, not part of any of them: staging is a backend artifact, not
 // part of a module's declared state.
-void DesignEmitter::build_state_types() {
-    std::vector<llvm::StructType*> types;
-    types.reserve(layout_->regions().size());
-    for (const StateRegion& region : layout_->regions()) {
-        types.push_back(region_ty(region, tree_[region.instance].decl.def_name + ".state"));
+StateTypes DesignEmitter::state_types(const StateLayout& layout) {
+    StateTypes types;
+    types.regions.reserve(layout.regions().size());
+    for (const StateRegion& region : layout.regions()) {
+        types.regions.push_back(region_ty(region, tree_[region.instance].decl.def_name + ".state"));
     }
-    for (uint32_t a = 0; a < anchors_.size(); ++a) {
-        anchors_[a].ty = types[layout_->region_of(a)];
-    }
-    build_shadow_types();
-    state_ty_ = region_ty(layout_->root(), "clotho.state");
+    types.root = region_ty(layout.root(), "clotho.state");
+    return types;
+}
+
+void DesignEmitter::place_signals(const StateLayout& layout, const StateTypes& types) {
     for (uint32_t i = 0; i < slots_.size(); ++i) {
         SignalSlot& slot = slots_[i];
-        slot.stored      = layout_->stored(Signal{ i });
-        slot.field       = layout_->field(Signal{ i });
-        slot.cflag_base  = layout_->flag(Signal{ i });
+        slot.stored      = layout.stored(Signal{ i });
+        slot.field       = layout.field(Signal{ i });
+        slot.cflag_base  = layout.flag(Signal{ i });
         if (slot.stored) {
-            slot.element = element_of(slot.anchor == SignalSlot::no_anchor ? state_ty_ : anchors_[slot.anchor].ty, slot.field);
+            slot.element = element_of(
+              slot.anchor == SignalSlot::no_anchor ? types.root : types.regions[layout.region_of(slot.anchor)],
+              slot.field);
         }
     }
 }
@@ -373,9 +374,8 @@ void DesignEmitter::build_shadow_types() {
         };
 
         std::vector<llvm::Type*> sf;
-        std::vector<std::tuple<llvm::StructType*, std::vector<llvm::Type*>, llvm::StructType*>>
-          shadow_defs;
-        for (uint32_t a = 0; a < anchors_.size(); ++a) {
+        std::vector<std::tuple<uint32_t, std::vector<llvm::Type*>, llvm::StructType*>> shadow_defs;
+        for (uint32_t a = 0; a < tree_.size(); ++a) {
             std::vector<llvm::Type*> af;
             for (const Signal sig : tree_[a].signals) {
                 if (SignalSlot& slot = slots_[static_cast<uint32_t>(sig)]; slot.nba) {
@@ -385,16 +385,17 @@ void DesignEmitter::build_shadow_types() {
             if (af.empty()) {
                 continue;
             }
-            Anchor& an = anchors_[a];
-            for (const auto& [ty, flds, st] : shadow_defs) {
-                if (ty == an.ty && flds == af) {
-                    an.shadow_ty = st;
+            const uint32_t region = layout_->region_of(a);
+            Shadow&        shadow = shadows_[a];
+            for (const auto& [of, flds, st] : shadow_defs) {
+                if (of == region && flds == af) {
+                    shadow.ty = st;
                     break;
                 }
             }
-            if (an.shadow_ty == nullptr) {
-                an.shadow_ty = llvm::StructType::create(ctx_, af, an.ty->getName().str() + ".shadow");
-                shadow_defs.emplace_back(an.ty, std::move(af), an.shadow_ty);
+            if (shadow.ty == nullptr) {
+                shadow.ty = llvm::StructType::create(ctx_, af, state_ty(a)->getName().str() + ".shadow");
+                shadow_defs.emplace_back(region, std::move(af), shadow.ty);
             }
         }
         for (uint32_t i = 0; i < sigs.size(); ++i) {
@@ -419,27 +420,27 @@ uint32_t BodyEmitter::binding_of(const SignalSlot& s) {
     if (&s < design_.slots_.data() || &s >= design_.slots_.data() + design_.slots_.size()) {
         return no_bind;
     }
-    const Anchor& a  = design_.anchors_[own_anchor_];
-    const auto    it = a.inst.extern_at.find(static_cast<uint32_t>(&s - design_.slots_.data()));
-    if (it == a.inst.extern_at.end()) {
+    const Instance& inst = design_.tree_[own_anchor_];
+    const auto      it   = inst.extern_at.find(static_cast<uint32_t>(&s - design_.slots_.data()));
+    if (it == inst.extern_at.end()) {
         return no_bind;
     }
     LoweredBody& body = design_.recording();
     assert(body.anchor == own_anchor_ && "the imports are the instance's of the body");
-    body.binds.resize(a.inst.externs.size(), 0);
+    body.binds.resize(inst.externs.size(), 0);
     body.binds[it->second] = 1;
     return it->second;
 }
 
 llvm::Value* BodyEmitter::own_field(RecordPart part, uint32_t k) {
-    Anchor&           a     = design_.anchors_[own_anchor_];
-    const uint32_t    field = a.record->field(part, k);
-    llvm::Type* const ty    = cell_ty(*cell_of(part));
+    llvm::StructType* const record = design_.record_ty(own_anchor_);
+    const uint32_t          field  = design_.record_layout(own_anchor_).field(part, k);
+    llvm::Type* const       ty     = cell_ty(*cell_of(part));
     if (own_ctx_ != nullptr) {
-        return b_.CreateLoad(ty, b_.CreateInBoundsGEP(a.ctx_ty, own_ctx_, { b_.getInt32(0), b_.getInt32(field) }));
+        return b_.CreateLoad(ty, b_.CreateInBoundsGEP(record, own_ctx_, { b_.getInt32(0), b_.getInt32(field) }));
     }
     auto* gep = llvm::ConstantExpr::getInBoundsGetElementPtr(
-      a.ctx_ty, design_.ensure_ctx(a), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(field) });
+      record, design_.ensure_ctx(own_anchor_), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(field) });
     return b_.CreateLoad(ty, gep);
 }
 
@@ -448,20 +449,15 @@ llvm::Constant* DesignEmitter::storage_address(const SignalSlot& s) {
         throw BackendError{ ErrorReason::Internal, "internal: address of a local net outside its comb group" };
     }
     const std::array<llvm::Constant*, 2> idx{ b_.getInt32(0), b_.getInt32(s.element) };
-    if (s.anchor == SignalSlot::no_anchor) {
-        return llvm::ConstantExpr::getInBoundsGetElementPtr(state_ty_, sym(state_global_), idx);
-    }
-    Anchor& a = anchors_[s.anchor];
-    return llvm::ConstantExpr::getInBoundsGetElementPtr(a.ty, sym(a.state_gv), idx);
+    return llvm::ConstantExpr::getInBoundsGetElementPtr(state_ty(s.anchor), sym(state_gv(s.anchor)), idx);
 }
 
 llvm::Constant* DesignEmitter::port_address(const SignalSlot& s) {
     assert(s.anchor != SignalSlot::no_anchor && port_of(s) != nullptr);
     const auto     sig   = static_cast<Signal>(&s - slots_.data());
-    Anchor&        a     = anchors_[s.anchor];
-    const uint32_t field = a.record->field(RecordPart::Port, ports_->position(sig));
+    const uint32_t field = record_layout(s.anchor).field(RecordPart::Port, ports_->position(sig));
     return llvm::ConstantExpr::getInBoundsGetElementPtr(
-      a.ctx_ty, ensure_ctx(a), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(field) });
+      record_ty(s.anchor), ensure_ctx(s.anchor), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(field) });
 }
 
 llvm::Value* BodyEmitter::bound_record(const SignalSlot& s) {
@@ -504,7 +500,7 @@ llvm::Value* BodyEmitter::port_elem_ptr(const SignalSlot& s, uint32_t elem) {
     llvm::Value* port = bound_port(s);
     if (port == nullptr) {
         const auto sig = static_cast<Signal>(&s - design_.slots_.data());
-        port           = ctx_field_ptr(design_.anchors_[s.anchor], RecordPart::Port, design_.ports_->position(sig));
+        port           = ctx_field_ptr(s.anchor, RecordPart::Port, design_.ports_->position(sig));
     }
     return b_.CreateStructGEP(design_.port_ty(*pl), port, elem);
 }
@@ -541,13 +537,12 @@ llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
     }
     const std::array<llvm::Value*, 2> idx{ b_.getInt32(0), b_.getInt32(s.element) };
     if (s.anchor == SignalSlot::no_anchor) {
-        return b_.CreateInBoundsGEP(design_.state_ty_, design_.sym(design_.state_global_), idx);
+        return b_.CreateInBoundsGEP(design_.state_tys_.root, design_.sym(design_.state_global_), idx);
     }
-    Anchor&      a    = design_.anchors_[s.anchor];
-    const bool   own  = own_anchor_ != SignalSlot::no_anchor && &a == &design_.anchors_[own_anchor_] && ctx_override_ == nullptr;
-    llvm::Value* base = def_relative_for(s) ? mark(ctx_field(a, RecordPart::State), own)
-                                            : static_cast<llvm::Value*>(design_.sym(a.state_gv));
-    return b_.CreateInBoundsGEP(a.ty, base, idx);
+    const bool   own  = s.anchor == own_anchor_ && ctx_override_ == nullptr;
+    llvm::Value* base = def_relative_for(s) ? mark(ctx_field(s.anchor, RecordPart::State), own)
+                                            : static_cast<llvm::Value*>(design_.sym(design_.state_gv(s.anchor)));
+    return b_.CreateInBoundsGEP(design_.state_ty(s.anchor), base, idx);
 }
 
 llvm::Value* BodyEmitter::vif_head_ptr(Signal sig, uint32_t edge) {
@@ -556,14 +551,14 @@ llvm::Value* BodyEmitter::vif_head_ptr(Signal sig, uint32_t edge) {
     if (head == StateLayout::none) {
         throw BackendError{ ErrorReason::Internal, "internal: no virtual-interface waiter head for this member" };
     }
-    Anchor&      a    = design_.anchors_[s.anchor];
     if (llvm::Value* port = bound_port(s); port != nullptr && design_.port_of(s)->vif[edge] != no_port_elem) {
         const PortLayout& pl = *design_.port_of(s);
         return port_cell(pl, port, pl.vif[edge]);
     }
-    llvm::Value* base = def_relative_for(s) ? ctx_field(a, RecordPart::State)
-                                            : static_cast<llvm::Value*>(design_.sym(a.state_gv));
-    return b_.CreateInBoundsGEP(a.ty, base, { b_.getInt32(0), b_.getInt32(element_of(a.ty, head)) });
+    llvm::StructType* const ty = design_.state_ty(s.anchor);
+    llvm::Value* const base = def_relative_for(s) ? ctx_field(s.anchor, RecordPart::State)
+                                                  : static_cast<llvm::Value*>(design_.sym(design_.state_gv(s.anchor)));
+    return b_.CreateInBoundsGEP(ty, base, { b_.getInt32(0), b_.getInt32(element_of(ty, head)) });
 }
 
 // The shadow base is loaded from a global (not state+offset) to prevent Zen 4
@@ -594,47 +589,58 @@ llvm::Value* BodyEmitter::shadow_ptr(const SignalSlot& owner, uint32_t field) {
         }
         // An NBA target's anchor always carries a shadow struct (the
         // fields were assigned per anchor in build_shadow_types).
-        Anchor&      a    = design_.anchors_[owner.anchor];
-        llvm::Value* base = def_relative_for(owner) ? ctx_field(a, RecordPart::Shadow) : b_.CreateLoad(ptr, design_.anchor_shadow_base(a));
-        return b_.CreateInBoundsGEP(a.shadow_ty, base, { b_.getInt32(0), b_.getInt32(field) });
+        llvm::Value* base = def_relative_for(owner) ? ctx_field(owner.anchor, RecordPart::Shadow)
+                                                    : b_.CreateLoad(ptr, design_.anchor_shadow_base(owner.anchor));
+        return b_.CreateInBoundsGEP(design_.shadows_[owner.anchor].ty, base, { b_.getInt32(0), b_.getInt32(field) });
     }
     llvm::Value* base = b_.CreateLoad(ptr, design_.shadow_base_gv());
     return b_.CreateInBoundsGEP(design_.shadow_ty_, base, { b_.getInt32(0), b_.getInt32(field) });
 }
 
 // Per-instance shadow base global. Same one-load opacity as shadow_base_gv.
-llvm::GlobalVariable* DesignEmitter::anchor_shadow_base(Anchor& a) {
-    if (a.shadow_base_gv == nullptr) {
-        auto* ptr        = llvm::PointerType::getUnqual(ctx_);
-        a.shadow_base_gv = new llvm::GlobalVariable(root_env_.llmod, ptr, false,
-                                                    llvm::GlobalValue::InternalLinkage,
-                                                    llvm::ConstantPointerNull::get(ptr),
-                                                    "clotho.inst." + a.inst.path + ".shadow_base");
+llvm::GlobalVariable* DesignEmitter::anchor_shadow_base(uint32_t anchor) {
+    llvm::GlobalVariable*& base = shadows_[anchor].base_gv;
+    if (base == nullptr) {
+        auto* ptr = llvm::PointerType::getUnqual(ctx_);
+        base      = new llvm::GlobalVariable(root_env_.llmod,
+                                             ptr,
+                                             false,
+                                             llvm::GlobalValue::InternalLinkage,
+                                             llvm::ConstantPointerNull::get(ptr),
+                                             "clotho.inst." + tree_[anchor].path + ".shadow_base");
     }
-    return sym(a.shadow_base_gv);
+    return sym(base);
 }
 
 void DesignEmitter::emit_state_global() {
-    auto* state_gv = new llvm::GlobalVariable(env_->llmod, state_ty_, false,
+    auto* state_gv = new llvm::GlobalVariable(env_->llmod,
+                                              state_tys_.root,
+                                              false,
                                               llvm::GlobalValue::InternalLinkage,
-                                              root_state_initializer(), "clotho.state");
+                                              root_state_initializer(),
+                                              "clotho.state");
     state_gv->setAlignment(llvm::Align(64));
     state_global_ = state_gv;
 
-    for (Anchor& a : anchors_) {
-        a.state_gv = new llvm::GlobalVariable(env_->llmod, a.ty, false,
-                                              llvm::GlobalValue::InternalLinkage,
-                                              scope_state_initializer(a),
-                                              "clotho.inst." + a.inst.path + ".state");
-        align_storage(a.state_gv);
+    state_gvs_.reserve(tree_.size());
+    for (uint32_t a = 0; a < tree_.size(); ++a) {
+        state_gvs_.push_back(new llvm::GlobalVariable(env_->llmod,
+                                                      state_ty(a),
+                                                      false,
+                                                      llvm::GlobalValue::InternalLinkage,
+                                                      scope_state_initializer(a),
+                                                      "clotho.inst." + tree_[a].path + ".state"));
+        align_storage(state_gvs_.back());
     }
 
-    for (Anchor& a : anchors_) {
-        if (a.shadow_ty != nullptr) {
-            a.shadow_gv = new llvm::GlobalVariable(env_->llmod, a.shadow_ty, false,
-                                                   llvm::GlobalValue::InternalLinkage,
-                                                   llvm::ConstantAggregateZero::get(a.shadow_ty),
-                                                   "clotho.inst." + a.inst.path + ".shadow");
+    for (uint32_t a = 0; a < tree_.size(); ++a) {
+        if (Shadow& shadow = shadows_[a]; shadow.ty != nullptr) {
+            shadow.gv = new llvm::GlobalVariable(env_->llmod,
+                                                 shadow.ty,
+                                                 false,
+                                                 llvm::GlobalValue::InternalLinkage,
+                                                 llvm::ConstantAggregateZero::get(shadow.ty),
+                                                 "clotho.inst." + tree_[a].path + ".shadow");
         }
     }
     if (shadow_ty_ != nullptr) {
@@ -645,36 +651,40 @@ void DesignEmitter::emit_state_global() {
     }
 }
 
-llvm::GlobalVariable* DesignEmitter::ensure_ctx(Anchor& a) {
-    if (a.ctx_gv == nullptr) {
-        a.ctx_gv = new llvm::GlobalVariable(root_env_.llmod, a.ctx_ty, false,
-                                            llvm::GlobalValue::InternalLinkage,
-                                            llvm::ConstantAggregateZero::get(a.ctx_ty),
-                                            "clotho.inst." + a.inst.path + ".ctx");
+llvm::GlobalVariable* DesignEmitter::ensure_ctx(uint32_t anchor) {
+    llvm::GlobalVariable*& record = record_gvs_[anchor];
+    if (record == nullptr) {
+        llvm::StructType* const ty = record_ty(anchor);
+        record                     = new llvm::GlobalVariable(root_env_.llmod,
+                                                              ty,
+                                                              false,
+                                                              llvm::GlobalValue::InternalLinkage,
+                                                              llvm::ConstantAggregateZero::get(ty),
+                                                              "clotho.inst." + tree_[anchor].path + ".ctx");
     }
-    return sym(a.ctx_gv);
+    return sym(record);
 }
 
 // Address of one instance-record field. `ctx_override_` redirects to an instance
 // chosen at run time — a virtual interface access (LRM 25.9).
-llvm::Value* BodyEmitter::ctx_field_ptr(Anchor& a, RecordPart part, uint32_t k) {
-    const uint32_t field = a.record->field(part, k);
-    llvm::Value*   rec   = nullptr;
-    if (ctx_override_ != nullptr && ctx_override_anchor_ != SignalSlot::no_anchor &&
-        &a == &design_.anchors_[ctx_override_anchor_]) {
+llvm::Value* BodyEmitter::ctx_field_ptr(uint32_t anchor, RecordPart part, uint32_t k) {
+    llvm::StructType* const ty    = design_.record_ty(anchor);
+    const uint32_t          field = design_.record_layout(anchor).field(part, k);
+    llvm::Value*            rec   = nullptr;
+    if (ctx_override_ != nullptr && anchor == ctx_override_anchor_) {
         rec = ctx_override_;
-    } else if (own_ctx_ != nullptr && &a == &design_.anchors_[own_anchor_]) {
+    } else if (own_ctx_ != nullptr && anchor == own_anchor_) {
         rec = own_ctx_;
     }
     if (rec != nullptr) {
-        return b_.CreateInBoundsGEP(a.ctx_ty, rec, { b_.getInt32(0), b_.getInt32(field) });
+        return b_.CreateInBoundsGEP(ty, rec, { b_.getInt32(0), b_.getInt32(field) });
     }
     return llvm::ConstantExpr::getInBoundsGetElementPtr(
-      a.ctx_ty, design_.ensure_ctx(a), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(field) });
+      ty, design_.ensure_ctx(anchor), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(field) });
 }
 
-llvm::Value* BodyEmitter::ctx_field(Anchor& a, RecordPart part, uint32_t k) {
-    return b_.CreateLoad(cell_ty(*cell_of(part)), ctx_field_ptr(a, part, k));
+llvm::Value* BodyEmitter::ctx_field(uint32_t anchor, RecordPart part, uint32_t k) {
+    return b_.CreateLoad(cell_ty(*cell_of(part)), ctx_field_ptr(anchor, part, k));
 }
 
 llvm::Value* BodyEmitter::record_ptr(const SignalSlot& s, llvm::Value* vif_ctx) {
@@ -690,7 +700,7 @@ llvm::Value* BodyEmitter::record_ptr(const SignalSlot& s, llvm::Value* vif_ctx) 
     if (llvm::Value* rec = bound_record(s); rec != nullptr) {
         return rec;
     }
-    return design_.ensure_ctx(design_.anchors_[s.anchor]);
+    return design_.ensure_ctx(s.anchor);
 }
 
 uint32_t DesignEmitter::lvalue_ctx_anchor(const LValueInfo& lv) const {
@@ -705,8 +715,7 @@ void BodyEmitter::materialize_group_ctx() {
     if (sched_ptr_ != nullptr) {
         return;
     }
-    Anchor&            a    = design_.anchors_[own_anchor_];
-    llvm::Value* const slot = b_.CreateAdd(ctx_field(a, RecordPart::WakeBase), b_.getInt32(own_ordinal_));
+    llvm::Value* const slot = b_.CreateAdd(ctx_field(own_anchor_, RecordPart::WakeBase), b_.getInt32(own_ordinal_));
     sched_ptr_ = b_.CreateInBoundsGEP(wake_ty(), design_.sym(design_.sched_state_.wake_gv), { slot, b_.getInt32(0) });
 }
 
@@ -979,26 +988,19 @@ llvm::Type* Emitter::cell_ty(Cell cell) {
 }
 
 llvm::StructType* DesignEmitter::port_ty(const PortLayout& port) const {
-    return port_tys_[port.index];
+    return record_tys_.ports[port.index];
 }
 
-// Runs after fusion grouping, trigger colouring, wait-queue sizing and build_sched_flags, before
-// lowering.
-void DesignEmitter::build_records() {
-    assign_id_fields();
-    ports_.emplace(mod_, tree_, *layout_, port_facts(), design_uses_vcd_, config_.port_wake_needs);
-    std::vector<uint32_t> owned;
-    owned.reserve(anchors_.size());
-    for (const Anchor& a : anchors_) {
-        owned.push_back(a.n_owned);
-    }
-    records_.emplace(tree_, *layout_, *ports_, owned,
-                     RecordPlan::Uses{
-                       .defer     = std::ranges::any_of(facts_.processes, [](const auto& p) { return p.gen_counter; }),
-                       .processes = design_uses_process_ || queries_->any_proc_draws_rng(),
-                       .program   = queries_->has_program_initial(),
-                     });
+RecordPlan::Uses DesignEmitter::record_uses() const {
+    return {
+        .defer = std::ranges::any_of(facts_.processes, [](const auto& p) { return p.gen_counter; }),
+        .processes = design_uses_process_ || queries_->any_proc_draws_rng(),
+        .program   = queries_->has_program_initial(),
+    };
+}
 
+RecordTypes DesignEmitter::record_types(const PortPlan& ports, const RecordPlan& records) {
+    RecordTypes types;
     // LLVM lays out a struct that is not packed for itself, so its offsets are held to the plan's.
     [[maybe_unused]] const auto agree = [&](llvm::StructType* st, const FieldLayout& fields) {
         const llvm::StructLayout* of = root_env_.llmod.getDataLayout().getStructLayout(st);
@@ -1008,16 +1010,15 @@ void DesignEmitter::build_records() {
         }
         return ok;
     };
-    for (const PortLayout& port : ports_->layouts()) {
+    for (const PortLayout& port : ports.layouts()) {
         std::vector<llvm::Type*> cells;
         for (const Cell cell : port.cells) {
             cells.push_back(cell_ty(cell));
         }
-        port_tys_.push_back(llvm::StructType::get(ctx_, cells));
-        assert(agree(port_tys_.back(), port.fields()) && "LLVM puts a port's cells where the plan does");
+        types.ports.push_back(llvm::StructType::get(ctx_, cells));
+        assert(agree(types.ports.back(), port.fields()) && "LLVM puts a port's cells where the plan does");
     }
-    std::vector<llvm::StructType*> types;
-    for (const RecordLayout& record : records_->layouts()) {
+    for (const RecordLayout& record : records.layouts()) {
         std::vector<llvm::Type*> fields;
         fields.reserve(record.fields().size());
         for (size_t p = 0; p < kRecordParts; ++p) {
@@ -1027,17 +1028,14 @@ void DesignEmitter::build_records() {
                 continue;
             }
             for (const uint32_t port : record.ports()) {
-                fields.push_back(port_tys_[port]);
+                fields.push_back(types.ports[port]);
             }
         }
-        types.push_back(
-          llvm::StructType::create(ctx_, fields, anchors_[record.instance()].ty->getName().str() + ".ctx"));
-        assert(agree(types.back(), record.fields()) && "LLVM puts a record's fields where the plan does");
+        types.records.push_back(
+          llvm::StructType::create(ctx_, fields, state_ty(record.instance())->getName().str() + ".ctx"));
+        assert(agree(types.records.back(), record.fields()) && "LLVM puts a record's fields where the plan does");
     }
-    for (uint32_t a = 0; a < anchors_.size(); ++a) {
-        anchors_[a].record = &records_->layouts()[records_->of(a)];
-        anchors_[a].ctx_ty = types[records_->of(a)];
-    }
+    return types;
 }
 
 // Power-up: undriven 4-state nets come up Z (LRM 6.6), other 4-state signals X,
@@ -1099,23 +1097,23 @@ llvm::Constant* DesignEmitter::state_init_fields(llvm::StructType* ty, const std
 }
 
 llvm::Constant* DesignEmitter::root_state_initializer() {
-    std::vector<const SignalSlot*> by_field(state_ty_->getNumElements(), nullptr);
+    std::vector<const SignalSlot*> by_field(state_tys_.root->getNumElements(), nullptr);
     for (const SignalSlot& s : slots_) {
         if (s.anchor == SignalSlot::no_anchor) {
             by_field[s.element] = &s;
         }
     }
-    return state_init_fields(state_ty_, by_field);
+    return state_init_fields(state_tys_.root, by_field);
 }
 
-llvm::Constant* DesignEmitter::scope_state_initializer(const Anchor& a) {
-    std::vector<const SignalSlot*> by_field(a.ty->getNumElements(), nullptr);
-    for (const Signal sig : a.inst.signals) {
+llvm::Constant* DesignEmitter::scope_state_initializer(uint32_t anchor) {
+    std::vector<const SignalSlot*> by_field(state_ty(anchor)->getNumElements(), nullptr);
+    for (const Signal sig : tree_[anchor].signals) {
         if (const SignalSlot& s = slot_of(sig); s.stored) {
             by_field[s.element] = &s;
         }
     }
-    return state_init_fields(a.ty, by_field);
+    return state_init_fields(state_ty(anchor), by_field);
 }
 
 // Samples every scalar slot of instance state. Unpacked arrays, strings, aggregates,
@@ -1134,8 +1132,7 @@ void DesignEmitter::plan_stability() {
         if (s.slot_ty == nullptr || s.is_array || s.is_string || s.is_agg || !s.stored) {
             continue;
         }
-        const bool            scoped = s.anchor != SignalSlot::no_anchor;
-        llvm::GlobalVariable* gv     = scoped ? anchors_[s.anchor].state_gv : state_global_;
+        llvm::GlobalVariable* const gv = state_gv(s.anchor);
         if (gv == nullptr) {
             continue;
         }
@@ -1149,7 +1146,8 @@ void DesignEmitter::plan_stability() {
             addresses.push_back(gv);
             stability_.states.push_back(gv->getName().str());
         }
-        const std::string unit  = scoped ? unit_symbol(anchors_[s.anchor]) : std::string(kRootSymbol);
+        const std::string unit =
+          s.anchor != SignalSlot::no_anchor ? unit_symbol(tree_[s.anchor]) : std::string(kRootSymbol);
         const auto        bytes = static_cast<uint32_t>(storage_.extent(s.ir_type).bytes);
         const auto [it, fresh]  = key_of.try_emplace(std::pair(unit, static_cast<uint32_t>(offset)),
                                                      static_cast<uint32_t>(stability_.keys.size()));

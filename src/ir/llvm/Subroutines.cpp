@@ -162,9 +162,9 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     };
 
     const uint32_t ua   = design_.sched_state_.group_unit_anchor[g_];
-    std::string    name = ua != SignalSlot::no_anchor
-                            ? unit_symbol(design_.anchors_[ua]) + ".p" + std::to_string(design_.sched_state_.proc_sched_ord[proc_index])
-                            : std::string(kRootSymbol) + ".p" + std::to_string(proc_index);
+    std::string name = ua != SignalSlot::no_anchor ? unit_symbol(design_.tree_[ua]) + ".p" +
+                                                       std::to_string(design_.sched_state_.proc_sched_ord[proc_index])
+                                                   : std::string(kRootSymbol) + ".p" + std::to_string(proc_index);
     if (members.size() > 1) {
         name += ".f" + std::to_string(members.size());
     }
@@ -692,17 +692,17 @@ llvm::Value* BodyEmitter::callee_record(FunctionId fid) {
         return own_ctx_;
     }
     if (own_anchor_ != SignalSlot::no_anchor && own_ctx_ != nullptr) {
-        Anchor&    a  = design_.anchors_[own_anchor_];
-        const auto it = a.inst.fn_extern_at.find(static_cast<uint32_t>(fid));
-        if (it != a.inst.fn_extern_at.end()) {
+        const Instance& inst = design_.tree_[own_anchor_];
+        const auto      it   = inst.fn_extern_at.find(static_cast<uint32_t>(fid));
+        if (it != inst.fn_extern_at.end()) {
             LoweredBody& body = design_.recording();
             assert(body.anchor == own_anchor_ && "the imports are the instance's of the body");
-            body.fbinds.resize(a.inst.decl.fn_externs.size(), 0);
+            body.fbinds.resize(inst.decl.fn_externs.size(), 0);
             body.fbinds[it->second] = 1;
             return own_field(RecordPart::FunctionRecord, it->second);
         }
     }
-    return design_.ensure_ctx(design_.anchors_[callee]);
+    return design_.ensure_ctx(callee);
 }
 
 llvm::Value* DesignEmitter::dispatch_record() {
@@ -735,7 +735,7 @@ void BodyEmitter::make_vtable_entries() {
         for (llvm::Argument& arg : thunk->args()) {
             args.push_back(&arg);
         }
-        args[0]    = design_.ensure_ctx(design_.anchors_[anchor]);
+        args[0]    = design_.ensure_ctx(anchor);
         auto* call = tb.CreateCall(callee->getFunctionType(), design_.sym(callee), args);
         if (callee->getReturnType()->isVoidTy()) {
             tb.CreateRetVoid();
@@ -758,7 +758,7 @@ void BodyEmitter::make_vtable_entries() {
 void DesignEmitter::reserve_export_records() {
     for (const DpiExport& e : mod_.dpi_exports) {
         if (const uint32_t anchor = subroutine_anchor(mod_.function(e.func)); anchor != SignalSlot::no_anchor) {
-            ensure_ctx(anchors_[anchor]);
+            ensure_ctx(anchor);
         }
     }
 }

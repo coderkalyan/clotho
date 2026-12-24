@@ -469,9 +469,9 @@ void BodyEmitter::emit_rows(const std::vector<llvm::Constant*>& rows, llvm::Type
 
 void BodyEmitter::emit_gc_root_tables() {
     const llvm::DataLayout& dl = env_->llmod.getDataLayout();
-    std::vector<std::vector<uint32_t>>    by_region(design_.anchors_.size() + 1);
-    std::vector<std::vector<GcContainer>> cont_by_region(design_.anchors_.size() + 1);
-    const size_t root_region = design_.anchors_.size();
+    std::vector<std::vector<uint32_t>>    by_region(design_.tree_.size() + 1);
+    std::vector<std::vector<GcContainer>> cont_by_region(design_.tree_.size() + 1);
+    const size_t                          root_region = design_.tree_.size();
     for (const SignalSlot& s : design_.slots_) {
         if (!s.stored) {
             continue;
@@ -492,7 +492,8 @@ void BodyEmitter::emit_gc_root_tables() {
     uint32_t                     emitted = 0;
     std::vector<llvm::Constant*> root_rows;
     for (size_t r = 0; r < by_region.size(); ++r) {
-        const StateRegion& region = design_.region_of(r == root_region ? SignalSlot::no_anchor : static_cast<uint32_t>(r));
+        const uint32_t     anchor = r == root_region ? SignalSlot::no_anchor : static_cast<uint32_t>(r);
+        const StateRegion& region = design_.region_of(anchor);
         if (region.cards == StateRegion::none) {
             assert(by_region[r].empty() && cont_by_region[r].empty() &&
                    "a region with a handle slot or container has card bytes");
@@ -500,8 +501,7 @@ void BodyEmitter::emit_gc_root_tables() {
         }
         assert((region.flags != StateRegion::none) == !cont_by_region[r].empty() &&
                "a region has flag bytes exactly when it holds a container of handles");
-        llvm::Constant* base =
-          r == root_region ? design_.sym(design_.state_global_) : design_.sym(design_.anchors_[r].state_gv);
+        llvm::Constant* base = design_.sym(design_.state_gv(anchor));
         std::sort(by_region[r].begin(), by_region[r].end());
         std::sort(cont_by_region[r].begin(), cont_by_region[r].end(), [](const GcContainer& a, const GcContainer& b) {
             return a.offset < b.offset;
@@ -512,7 +512,7 @@ void BodyEmitter::emit_gc_root_tables() {
     emit_rows(root_rows, ptr, "clotho.gcroots.regions", [&](llvm::Value* row) {
         b_.CreateCall(RUNTIME_FN(rt_gc_roots_add), { b_.CreateLoad(ptr, row) });
     });
-    std::vector<bool> shadow_roots(design_.anchors_.size() + 1, false);
+    std::vector<bool> shadow_roots(design_.tree_.size() + 1, false);
     for (const SignalSlot& s : design_.slots_) {
         if (s.nba && design_.queries_->reaches_class_handle(s.ir_type)) {
             shadow_roots[s.anchor == SignalSlot::no_anchor ? root_region : s.anchor] = true;
@@ -521,7 +521,7 @@ void BodyEmitter::emit_gc_root_tables() {
     auto* const                  range_ty = llvm::StructType::get(ctx_, { ptr, b_.getInt64Ty() });
     std::vector<llvm::Constant*> shadow_rows;
     for (size_t r = 0; r < shadow_roots.size(); ++r) {
-        llvm::GlobalVariable* shadow = r == root_region ? design_.shadow_global_ : design_.anchors_[r].shadow_gv;
+        llvm::GlobalVariable* shadow = r == root_region ? design_.shadow_global_ : design_.shadows_[r].gv;
         if (!shadow_roots[r] || shadow == nullptr) {
             continue; // no handle staged here, or only through deferred records, which are roots
         }

@@ -38,8 +38,10 @@ void DesignEmitter::run() {
     compute_subscription_order();
     compute_fusion_groups(); // before build_wait_queues: bucket capacities count schedule-group subscriptions
     layout_.emplace(mod_, tree_, storage_, *queries_, facts_.vif_wait, classify_local_nets());
-    build_state_types();
-    emit_state_global(); // before any body: storage_ptr resolves through the anchors
+    state_tys_ = state_types(*layout_);
+    place_signals(*layout_, state_tys_);
+    build_shadow_types();
+    emit_state_global(); // before any body: storage_ptr names the globals
     if (stat_on(config_.stats, Stat::Dedup)) {
         report_dedup_stat();
     }
@@ -98,8 +100,11 @@ void DesignEmitter::run() {
     }
     build_vcd_index();       // before build_nba_state: fills vcd_index_ / design_uses_vcd_
     build_wait_queues();
-    build_dpi_scopes();          // the anchors are built; the records below hold the scope indices
-    build_records(); // after build_wait_queues (ports name the wait lists) and build_sched_flags
+    build_dpi_scopes(); // before the records are filled: they hold the scope indices
+    assign_id_fields();
+    ports_.emplace(mod_, tree_, *layout_, port_facts(), design_uses_vcd_, config_.port_wake_needs);
+    records_.emplace(tree_, *layout_, *ports_, sched_state_.n_owned, record_uses());
+    record_tys_ = record_types(*ports_, *records_);
     build_nba_state();
 
     // Must precede declarations because ref wakeup widens ref formal parameters.
@@ -160,7 +165,7 @@ void DesignEmitter::run() {
     // LRM 25.9. The virtual interface handle is the instance's context record address.
     for (const uint32_t sc : mod_.vif_scopes) {
         if (const uint32_t a = tree_.of_scope(sc); a != InstanceTree::none) {
-            ensure_ctx(anchors_[a]);
+            ensure_ctx(a);
         }
     }
     // Must precede emit_main.
@@ -302,26 +307,24 @@ void DesignEmitter::taint(const char* why) {
 
 // Event and uniform bound ports are keyed by declaration alone so instances share code.
 std::vector<uint64_t> DesignEmitter::code_key(uint32_t anchor) const {
-    const Anchor&         a = anchors_[anchor];
+    const Instance&       inst = tree_[anchor];
     std::vector<uint64_t> key;
-    key.reserve(2 * a.inst.externs.size() + a.inst.decl.fn_externs.size());
-    for (uint32_t k = 0; k < a.inst.externs.size(); ++k) {
-        const SignalSlot& s = slot_of(a.inst.externs[k]);
-        key.push_back(a.inst.extern_at.at(static_cast<uint32_t>(a.inst.externs[k])));
-        if (mod_.signal(a.inst.externs[k]).is_event) {
+    key.reserve(2 * inst.externs.size() + inst.decl.fn_externs.size());
+    for (uint32_t k = 0; k < inst.externs.size(); ++k) {
+        const SignalSlot& s = slot_of(inst.externs[k]);
+        key.push_back(inst.extern_at.at(static_cast<uint32_t>(inst.externs[k])));
+        if (mod_.signal(inst.externs[k]).is_event) {
             continue;
         }
-        if (uniform(a.inst.externs[k])) {
+        if (uniform(inst.externs[k])) {
             key.push_back(~uint64_t{ 1 });
             continue;
         }
-        key.push_back(s.anchor == SignalSlot::no_anchor
-                        ? ~uint64_t{ 0 }
-                        : reinterpret_cast<uintptr_t>(anchors_[s.anchor].ctx_ty));
+        key.push_back(s.anchor == SignalSlot::no_anchor ? ~uint64_t{ 0 } : records_->of(s.anchor));
         key.push_back(s.field);
     }
-    for (const FunctionId e : a.inst.decl.fn_externs) {
-        key.push_back(a.inst.fn_extern_at.at(static_cast<uint32_t>(e)));
+    for (const FunctionId e : inst.decl.fn_externs) {
+        key.push_back(inst.fn_extern_at.at(static_cast<uint32_t>(e)));
     }
     return key;
 }
@@ -340,8 +343,8 @@ DesignEmitter::SharedBody DesignEmitter::keep(LoweredBody body) {
                 used[k] |= by_body[k];
             }
         };
-        use(anchors_[body.anchor].bind_used, body.binds);
-        use(anchors_[body.anchor].fbind_used, body.fbinds);
+        use(used_imports_[body.anchor].signals, body.binds);
+        use(used_imports_[body.anchor].functions, body.fbinds);
     }
     return SharedBody{ .fn                = body.fn,
                        .anchor            = body.anchor,
@@ -394,22 +397,23 @@ Emitter::LoweredBody DesignEmitter::for_instance(const SharedBody& rep, uint32_t
 }
 
 ModuleEnv* DesignEmitter::home_env(uint32_t a) {
-    return config_.split && a != SignalSlot::no_anchor ? &unit_env(anchors_[a]) : &root_env_;
+    return config_.split && a != SignalSlot::no_anchor ? &unit_env(a) : &root_env_;
 }
 
-ModuleEnv& DesignEmitter::unit_env(const Anchor& a) {
-    auto [it, inserted] = unit_env_of_.try_emplace(
-      a.inst.decl.unit != InstanceScope::no_unit ? std::pair{ a.inst.decl.unit, static_cast<llvm::StructType*>(nullptr) }
-                                       : std::pair{ InstanceScope::no_unit, a.ty },
-      nullptr);
+std::string DesignEmitter::unit_name(uint32_t anchor) const {
+    std::string name = state_ty(anchor)->getName().str();
+    if (name.ends_with(".state")) {
+        name.resize(name.size() - 6);
+    }
+    return name;
+}
+
+ModuleEnv& DesignEmitter::unit_env(uint32_t anchor) {
+    const Instance& inst = tree_[anchor];
+    auto [it, inserted]  = unit_env_of_.try_emplace(
+      std::pair{ inst.decl.unit, inst.decl.unit != InstanceScope::no_unit ? 0 : layout_->region_of(anchor) }, nullptr);
     if (inserted) {
-        std::string name = a.inst.decl.unit_key;
-        if (name.empty()) {
-            name = a.ty->getName().str();
-            if (name.ends_with(".state")) {
-                name.resize(name.size() - 6);
-            }
-        }
+        const std::string name = inst.decl.unit_key.empty() ? unit_name(anchor) : inst.decl.unit_key;
         auto m = std::make_unique<llvm::Module>(name, ctx_);
         m->setTargetTriple(root_env_.llmod.getTargetTriple());
         m->setDataLayout(root_env_.llmod.getDataLayout());
@@ -420,8 +424,8 @@ ModuleEnv& DesignEmitter::unit_env(const Anchor& a) {
     return *it->second;
 }
 
-std::string Emitter::unit_symbol(const Anchor& a) const {
-    return a.inst.decl.unit_key.empty() ? "clotho.inst." + a.inst.path : a.inst.decl.unit_key;
+std::string Emitter::unit_symbol(const Instance& inst) const {
+    return inst.decl.unit_key.empty() ? "clotho.inst." + inst.path : inst.decl.unit_key;
 }
 
 static_assert(max_integer_bits == static_cast<uint32_t>(llvm::IntegerType::MAX_INT_BITS),

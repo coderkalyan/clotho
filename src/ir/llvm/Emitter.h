@@ -203,7 +203,7 @@ protected:
         ModuleEnv* saved_;
     };
 
-    std::string unit_symbol(const Anchor& a) const;
+    std::string unit_symbol(const Instance& inst) const;
 
     // -- LLVM type helpers --
 

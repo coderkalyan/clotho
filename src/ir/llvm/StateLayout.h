@@ -99,25 +99,29 @@ inline constexpr uint32_t kListHeader = 1;
 inline constexpr uint32_t kTriggerBits = 31;
 
 // Each scope owns `@clotho.inst.<hier>.state` so unit code stays def-relative.
-struct Anchor {
-    const Instance&       inst;
-    llvm::GlobalVariable* state_gv = nullptr;
-    llvm::StructType* ty = nullptr;
-    uint32_t n_owned = 0;
-    uint32_t wake_base = 0;
-    llvm::StructType*     shadow_ty      = nullptr;
-    llvm::GlobalVariable* shadow_gv      = nullptr;
-    llvm::GlobalVariable* shadow_base_gv = nullptr;
-    // -1 when none.
-    int32_t first_vcd = -1;
+// The state structs of a StateLayout.
+struct StateTypes {
+    std::vector<llvm::StructType*> regions;
+    llvm::StructType*              root = nullptr;
+};
 
-    // Per-instance record `@clotho.inst.<hier>.ctx`.
-    const RecordLayout*   record = nullptr;
-    llvm::StructType*     ctx_ty = nullptr;
-    llvm::GlobalVariable* ctx_gv = nullptr;
-    // The imports that code of the instance uses; empty when none is.
-    std::vector<uint8_t> bind_used;
-    std::vector<uint8_t> fbind_used;
+// The structs of a PortPlan's and a RecordPlan's layouts.
+struct RecordTypes {
+    std::vector<llvm::StructType*> ports;
+    std::vector<llvm::StructType*> records;
+};
+
+// The nonblocking assignments of one instance are staged in a struct of their own.
+struct Shadow {
+    llvm::StructType*     ty      = nullptr; // null when it has none
+    llvm::GlobalVariable* gv      = nullptr;
+    llvm::GlobalVariable* base_gv = nullptr; // holds the address of `gv`; null until used
+};
+
+// Which imports of an instance the code lowered for it uses, empty when none is.
+struct UsedImports {
+    std::vector<uint8_t> signals;
+    std::vector<uint8_t> functions;
 };
 
 } // namespace clotho::ir::backend

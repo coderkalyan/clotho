@@ -7,20 +7,19 @@ namespace clotho::ir::backend {
 
 void DesignEmitter::report_dedup_stat() {
     struct Key {
-        llvm::StructType* ty;
-        uint64_t          hash;
-        bool              operator==(const Key&) const = default;
+        uint32_t region;
+        uint64_t hash;
+        bool     operator==(const Key&) const = default;
     };
     struct KeyHash {
         uint64_t operator()(const Key& k) const {
-            return ankerl::unordered_dense::detail::wyhash::hash(
-              reinterpret_cast<uintptr_t>(k.ty) ^ k.hash);
+            return ankerl::unordered_dense::detail::wyhash::hash(k.region ^ k.hash);
         }
     };
 
-    ankerl::unordered_dense::map<llvm::StructType*, uint32_t> ty_uses;
-    for (const Anchor& a : anchors_) {
-        ty_uses[a.ty]++;
+    std::vector<uint32_t> region_uses(layout_->regions().size(), 0);
+    for (uint32_t a = 0; a < tree_.size(); ++a) {
+        region_uses[layout_->region_of(a)]++;
     }
 
     const auto all = mod_.processes();
@@ -34,8 +33,8 @@ void DesignEmitter::report_dedup_stat() {
             continue;
         }
         ++attributed;
-        const Anchor& home = anchors_[process_anchor(p)];
-        if (ty_uses[home.ty] < 2) {
+        const uint32_t home = process_anchor(p);
+        if (region_uses[layout_->region_of(home)] < 2) {
             continue;
         }
         ++eligible;
@@ -50,8 +49,7 @@ void DesignEmitter::report_dedup_stat() {
         const auto canon_signal = [&](Signal sig) {
             const SignalSlot& s = slot_of(sig);
             // An own-scope signal is canonicalized by its def-local field path.
-            if (s.anchor != SignalSlot::no_anchor &&
-                &anchors_[s.anchor] == &home) {
+            if (s.anchor == home) {
                 put32(1u);
                 put32(s.field);
                 return;
@@ -95,7 +93,7 @@ void DesignEmitter::report_dedup_stat() {
         blocked_call += calls ? 1 : 0;
         blocked_extra_sig += extra_sig ? 1 : 0;
         blocked_xhier += xhier ? 1 : 0;
-        const Key key{ home.ty,
+        const Key key{ layout_->region_of(home),
                        ankerl::unordered_dense::detail::wyhash::hash(buf.data(), buf.size()) };
         twins[key]++;
         proc_keys.emplace_back(static_cast<uint32_t>(&p - all.data()), key);
@@ -419,11 +417,7 @@ void DesignEmitter::verify_shared_group(uint32_t g, SharedBody& rep) {
     if (differs.empty()) {
         return;
     }
-    const Anchor& a    = anchors_[sched_state_.group_unit_anchor[g]];
-    std::string   unit = a.ty->getName().str();
-    if (unit.ends_with(".state")) {
-        unit.resize(unit.size() - 6);
-    }
+    const uint32_t a     = sched_state_.group_unit_anchor[g];
     const Process& first = mod_.processes()[sched_state_.groups[g].front()];
     std::string    at;
     if (resolve_ && first.span.valid()) {
@@ -434,12 +428,12 @@ void DesignEmitter::verify_shared_group(uint32_t g, SharedBody& rep) {
                                     "lowers for itself\n  group {}{}, lowered once for '{}' and run by '{}' too\n{}"
                                     "  a fact of one instance is baked into code the others run: move it into the "
                                     "instance record, or taint the lowering (DesignEmitter::taint)",
-                                    unit,
-                                    a.inst.path,
+                                    unit_name(a),
+                                    tree_[a].path,
                                     sched_state_.group_unit_ordinal[g],
                                     at,
                                     tree_[rep.anchor].path,
-                                    a.inst.path,
+                                    tree_[a].path,
                                     differs),
                         first.span };
 }
@@ -447,7 +441,7 @@ void DesignEmitter::verify_shared_group(uint32_t g, SharedBody& rep) {
 void DesignEmitter::verify_shared_subroutine(uint32_t f, SharedBody& rep) {
     const auto    started = std::chrono::steady_clock::now();
     const auto    id      = static_cast<FunctionId>(f);
-    const Anchor& a       = anchors_[tree_.function_home(static_cast<FunctionId>(f)).instance];
+    const uint32_t a       = tree_.function_home(id).instance;
     std::string   differs;
     {
         const ScratchLowering scratch(*this);
@@ -462,11 +456,7 @@ void DesignEmitter::verify_shared_subroutine(uint32_t f, SharedBody& rep) {
     if (differs.empty()) {
         return;
     }
-    const Function& fu   = mod_.function(id);
-    std::string     unit = a.ty->getName().str();
-    if (unit.ends_with(".state")) {
-        unit.resize(unit.size() - 6);
-    }
+    const Function& fu = mod_.function(id);
     std::string at;
     if (resolve_ && fu.span.valid()) {
         at = " (" + resolve_(fu.span).where + ")";
@@ -478,13 +468,13 @@ void DesignEmitter::verify_shared_subroutine(uint32_t f, SharedBody& rep) {
                           "  a fact of one instance is baked into code the others run: move it into the "
                           "instance record, add it to the family key (DesignEmitter::subroutine_key), or taint "
                           "the lowering (DesignEmitter::taint)",
-                          unit,
-                          a.inst.path,
+                          unit_name(a),
+                          tree_[a].path,
                           fu.is_task ? "task" : "function",
                           fu.name,
                           at,
                           tree_[rep.anchor].path,
-                          a.inst.path,
+                          tree_[a].path,
                           differs),
                         fu.span };
 }

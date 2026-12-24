@@ -208,7 +208,8 @@ llvm::Value* BodyEmitter::expect_trace_id(uint32_t monitor) {
     const auto [owner, ordinal] = design_.tree_.expect_home(monitor);
     (void)ordinal;
     if (owner != SignalSlot::no_anchor && owner == own_anchor_) {
-        return own_ctx_ != nullptr ? static_cast<llvm::Value*>(own_ctx_) : static_cast<llvm::Value*>(design_.ensure_ctx(design_.anchors_[owner]));
+        return own_ctx_ != nullptr ? static_cast<llvm::Value*>(own_ctx_)
+                                   : static_cast<llvm::Value*>(design_.ensure_ctx(owner));
     }
     return expect_queue_ptr(monitor);
 }
@@ -495,8 +496,7 @@ llvm::Value* BodyEmitter::cover_type_value(uint32_t t) {
         return b_.getInt32(t);
     }
     if (owner == own_anchor_ && own_ctx_ != nullptr) {
-        Anchor& a = design_.anchors_[owner];
-        return ctx_field(a, RecordPart::Cover, ordinal);
+        return ctx_field(owner, RecordPart::Cover, ordinal);
     }
     design_.taint("names a covergroup type of another instance");
     return b_.getInt32(t);
@@ -1616,17 +1616,18 @@ llvm::Value* BodyEmitter::defer_gen_ptr() {
 llvm::Value* BodyEmitter::defer_gen_ptr_for(uint32_t g) {
     const uint32_t ga = design_.sched_state_.group_unit_anchor[g];
     if (ga != SignalSlot::no_anchor) {
-        Anchor&      a   = design_.anchors_[ga];
         llvm::Value* rec = nullptr;
         if (ga == own_anchor_ && own_ctx_ != nullptr) {
             rec = own_ctx_;
         } else {
             design_.taint("names the deferred-assertion counter of another instance");
-            rec = design_.ensure_ctx(a);
+            rec = design_.ensure_ctx(ga);
         }
         const uint32_t process = design_.sched_state_.proc_sched_ord[design_.sched_state_.groups[g].front()];
         return b_.CreateInBoundsGEP(
-          a.ctx_ty, rec, { b_.getInt32(0), b_.getInt32(a.record->field(RecordPart::DeferGeneration, process)) });
+          design_.record_ty(ga),
+          rec,
+          { b_.getInt32(0), b_.getInt32(design_.record_layout(ga).field(RecordPart::DeferGeneration, process)) });
     }
     if (decls_.defer_gen_gv.size() <= g) {
         decls_.defer_gen_gv.resize(g + 1, nullptr);
