@@ -49,8 +49,8 @@ public:
     }
 
     // `place = value`, or `place <= value`; `value` has the type of `place`. While a `force` or a
-    // procedural `assign` owns the variable, the update is dropped (LRM 10.6). This is how a
-    // variable the source names is written; a `store` passes a force.
+    // procedural `assign` owns the variable, the update is dropped (LRM 10.6); a `store` is
+    // not tested against either.
     ir::Index assign(ir::Place place, ir::Index value, When when, ir::SourceLoc loc);
 
     // The `force_site` of each variable the body assigns by name that has force state, in the

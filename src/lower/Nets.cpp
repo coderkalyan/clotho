@@ -2052,7 +2052,10 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
     }
     const ir::Signal v           = signal_of(*sym);
     const ir::Signal force_site  = fs->force_site;
-    const ir::Signal assign_site = fs->assign_site.value();
+    // TODO(#894): a variable only a task's `assign` targets has no assign state when a block
+    // forces it, because the scan reads procedural blocks. Signal 0 stands in, so running
+    // such a statement writes there; a call that never happens costs nothing.
+    const ir::Signal assign_site = fs->assign_site.value_or(ir::Signal{ 0 });
 
     // Procedural continuous `assign` (LRM 10.6.1): overrides ordinary procedural
     // writes, is itself overridden by force. assign_site was allocated by the
@@ -3021,7 +3024,7 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
     if (cur_pass_ == Pass::Emit) {
         // TODO: a gate or switch output on a force-target variable. LRM 10.3 lets a
         // variable "be driven by one continuous assignment or by one primitive
-        // output", and the gate's store below carries no force gate, so its value
+        // output", and a delayed gate's store carries no force gate, so its value
         // lands over an active force. Gating it is not enough: 10.6.2 says what a
         // force on a variable overrides ("a procedural assignment, continuous
         // assignment or an assign procedural continuous assignment") and which

@@ -251,6 +251,23 @@ endmodule
 )") == "1 2\n5 5\n9\n");
 }
 
+// A procedural `assign` in a task that nothing calls takes no effect (LRM 10.6.1), also
+// when a block forces its target.
+TEST_CASE("force: a forced variable a task's uncalled procedural assign names") {
+    CHECK(run_capture_finish(R"(
+module t;
+  int x;
+  task tk; assign x = 5; endtask
+  initial begin
+    if ($test$plusargs("tk")) tk;
+    force x = 1; release x; x = 2;
+    $display("%0d", x);
+    $finish;
+  end
+endmodule
+)") == "2\n");
+}
+
 // release of a variable never forced is a legal no-op (LRM 10.6.2).
 TEST_CASE("release: never-forced variable is a no-op") {
     constexpr std::string_view src = R"(
