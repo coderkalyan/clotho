@@ -2901,7 +2901,6 @@ void Lowerer::lower_cmos_switch(const PrimitiveInstanceSymbol& gi) {
         internal_error("internal: malformed cmos/rcmos terminal list");
     }
     const Expression& left = conns[0]->as<AssignmentExpression>().left();
-    check_gate_output_width(left);
     if (cur_pass_ == Pass::Classify) {
         // Twice, deliberately: the two halves overlap on the same region, which
         // is what marks the net resolved.
@@ -3158,50 +3157,16 @@ void Lowerer::check_mos_switch_strength(const PrimitiveInstanceSymbol& gi, const
 }
 
 void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
-    const PrimitiveSymbol& prim = gi.primitiveType;
-    if (cur_pass_ == Pass::Emit) {
-        // TODO: a gate or switch output on a force-target variable. LRM 10.3 lets a
-        // variable "be driven by one continuous assignment or by one primitive
-        // output", and the gate's store below carries no force gate, so its value
-        // lands over an active force. Gating it is not enough: 10.6.2 says what a
-        // force on a variable overrides ("a procedural assignment, continuous
-        // assignment or an assign procedural continuous assignment") and which
-        // driver a release reestablishes ("a continuous assignment"), and names no
-        // primitive output in either list, so whether a release restores the gate's
-        // value or holds the forced one is open. iverilog 13 refuses a primitive
-        // driving a variable at all. A net output is unaffected: the net's resolver
-        // folds the gate under the force.
-        // The output terminals: all but the last of a buf/not, else terminal 0.
-        const auto   conns = gi.getPortConnections();
-        const size_t n_out = prim.primitiveKind == PrimitiveSymbol::NOutput && conns.size() > 1
-                               ? conns.size() - 1
-                               : std::min<size_t>(1, conns.size());
-        for (size_t i = 0; i < n_out; ++i) {
-            if (conns[i] == nullptr || conns[i]->kind != ExpressionKind::Assignment) {
-                continue;
-            }
-            const ValueSymbol* root = lvalue_root(conns[i]->as<AssignmentExpression>().left());
-            if (root != nullptr && force_info_of(*root) != nullptr) {
-                unsupported("a gate or switch output on a force-target variable is not supported");
-            }
-        }
-    }
-    if (prim.name == "pullup" || prim.name == "pulldown") {
-        lower_pull_source(gi, prim.name == "pullup");
-        return;
-    }
-    // LRM 28.9 makes cmos/rcmos two drivers on one net, so it needs its own
-    // two-pass path rather than the single-output loop below.
-    if (prim.name == "cmos" || prim.name == "rcmos") {
-        lower_cmos_switch(gi);
-        return;
-    }
-    const auto op  = gate_op_of(prim.name);
-    const auto tri = tristate_gate_of(prim.name);
-    const auto mos = mos_switch_of(prim.name);
-    const bool supported_kind =
+    const PrimitiveSymbol& prim  = gi.primitiveType;
+    const auto             conns = gi.getPortConnections();
+    const bool             pull  = prim.name == "pullup" || prim.name == "pulldown";
+    const bool             cmos  = prim.name == "cmos" || prim.name == "rcmos";
+    const auto             op    = gate_op_of(prim.name);
+    const auto             tri   = tristate_gate_of(prim.name);
+    const auto             mos   = mos_switch_of(prim.name);
+    const bool             supported_kind =
       prim.primitiveKind == PrimitiveSymbol::NInput || prim.primitiveKind == PrimitiveSymbol::NOutput;
-    if (!tri && !mos && (!op || !supported_kind)) {
+    if (!pull && !cmos && !tri && !mos && (!op || !supported_kind)) {
         // TODO: bidirectional pass switches (tran, rtran, tranif0, tranif1,
         // rtranif0, rtranif1 — LRM 28.8) and user-defined primitives.
         // Conditional bidirectional conduction has no representation in the
@@ -3209,6 +3174,49 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
         // tranif0 and tranif1 as BiDiSwitch — rtran and rtranif0/rtranif1 are
         // Fixed — so this family must be recognized by name, not by kind.
         unsupported("gate primitive '" + std::string(prim.name) + "' is not supported");
+    }
+    if (cur_pass_ == Pass::Emit) {
+        // The output terminals: all but the last of a buf/not, else terminal 0.
+        const size_t n_out = prim.primitiveKind == PrimitiveSymbol::NOutput && conns.size() > 1
+                               ? conns.size() - 1
+                               : std::min<size_t>(1, conns.size());
+        // A pull source is exempt from the 1-bit rule: LRM 28.10 puts its value "on the nets
+        // connected in its terminal list", of any width. 4.9.6, which speaks of every
+        // primitive output terminal, reads the other way.
+        for (size_t i = 0; i < n_out; ++i) {
+            if (conns[i] == nullptr || conns[i]->kind != ExpressionKind::Assignment) {
+                continue;
+            }
+            const Expression& left = conns[i]->as<AssignmentExpression>().left();
+            if (!pull) {
+                check_gate_output_width(left);
+            }
+            // TODO: a gate or switch output on a force-target variable. LRM 10.3 lets a
+            // variable "be driven by one continuous assignment or by one primitive
+            // output", and the gate's store below carries no force gate, so its value
+            // lands over an active force. Gating it is not enough: 10.6.2 says what a
+            // force on a variable overrides ("a procedural assignment, continuous
+            // assignment or an assign procedural continuous assignment") and which
+            // driver a release reestablishes ("a continuous assignment"), and names no
+            // primitive output in either list, so whether a release restores the gate's
+            // value or holds the forced one is open. iverilog 13 refuses a primitive
+            // driving a variable at all. A net output is unaffected: the net's resolver
+            // folds the gate under the force.
+            const ValueSymbol* root = lvalue_root(left);
+            if (root != nullptr && force_info_of(*root) != nullptr) {
+                unsupported("a gate or switch output on a force-target variable is not supported");
+            }
+        }
+    }
+    if (pull) {
+        lower_pull_source(gi, prim.name == "pullup");
+        return;
+    }
+    // LRM 28.9 makes cmos/rcmos two drivers on one net, so it needs its own
+    // two-pass path rather than the single-output loop below.
+    if (cmos) {
+        lower_cmos_switch(gi);
+        return;
     }
     const TimingControl* gate_delay_tc = gi.getDelay();
     const Expression*    gate_delay    = gate_delay_tc != nullptr ? single_delay_expr(*gate_delay_tc) : nullptr;
@@ -3220,7 +3228,6 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
     }
     const uint16_t gate_strength = pack_strength(gi.getDriveStrength());
 
-    const auto conns = gi.getPortConnections();
     if (conns.size() < 2) {
         // slang has already diagnosed a malformed terminal list.
         internal_error("internal: malformed gate terminal list");
@@ -3268,7 +3275,6 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
         // a multiply-driven net, stage into a per-driver slot so the net's
         // resolver folds it against the other drivers, else store directly.
         const Expression& left = out->as<AssignmentExpression>().left();
-        check_gate_output_width(left);
 
         // Fold the gate value into this output's own builder / process (a
         // tri-state gate drives Z, so it never forces z to x like the
