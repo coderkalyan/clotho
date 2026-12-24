@@ -1315,6 +1315,15 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, hir::Builder& b, bool 
         }
         return b.select(valid, int1, int0, l);
     }
+    // Class handles, interface class handles and chandles are type incompatible with
+    // all other types (LRM 6.22.5), so such a cast fails (6.24.2).
+    if ((st.isClass() || st.isCHandle() || st.isNull()) && !dt.isAssignmentCompatible(st)) {
+        lower_expr(src_expr, b); // evaluated for its side effects
+        if (task_form) {
+            emit_cast_fatal(call, b, l);
+        }
+        return int0;
+    }
     const ir::Index conv = coerce(lower_expr(src_expr, b), *src_expr.type, dest_ty, b, l);
     const ir::Ref   bit1 = make_int_type(1, false);
     // The task form reports a failure; the function form answers 0.

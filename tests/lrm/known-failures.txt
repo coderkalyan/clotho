@@ -284,7 +284,6 @@ bug "class_objects/copy_covergroup" #555 a shallow copy keeps the covergroup
 bug "class_objects/parameter_of_result" #633 the call is skipped
 bug "class_objects/property_set_too_early" #554 properties are initialized before the base constructor
 bug "class_objects/this_in_initializer" #504 illegal code accepted
-bug "class_inheritance/cast_non_class" #556 `$cast` of a handle into an integer succeeds
 bug "class_inheritance/const_instance_in_subclass" #504 illegal code accepted
 bug "class_inheritance/chain_property_after_super" #554 properties are initialized before the base constructor
 bug "class_inheritance/chain_order" #554 properties are initialized before the base constructor
