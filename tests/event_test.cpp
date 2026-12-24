@@ -107,6 +107,98 @@ TEST_CASE("a static event class property is one shared event") {
     CHECK(out == "n=2\n");
 }
 
+// Two instances of one module each declare events, trigger them every way
+// (`->`, `->>`), wait on them (`@e`, `always @(e)`) and take event ports bound to
+// different events of their parent: each keeps its own objects, though the
+// module's code is compiled once (cli_test: --stat=unit-code).
+TEST_CASE("twin instances keep their own events") {
+    const std::string out = run_capture(R"(
+        module leaf(input event go, output event done);
+          event e, f;
+          int n = 0, m = 0, k = 0;
+          always @(e) n++;
+          initial forever begin @(f); m++; $display("f t=%0t trig=%0d m=%0d", $time, f.triggered, m); end
+          initial forever begin
+            @(go);
+            k++;
+            -> e;
+            ->> f;
+            #1 -> done;
+          end
+        endmodule
+        module top;
+          event g0, g1, d0, d1;
+          leaf u0(g0, d0);
+          leaf u1(g1, d1);
+          initial forever begin @(d0); $display("d0 t=%0t", $time); end
+          initial forever begin @(d1); $display("d1 t=%0t", $time); end
+          initial begin
+            #1 -> g0;
+            #2 -> g1;
+            #2 ->> g0;
+            #2 -> g0;
+            #3 -> g1;
+            #5 $display("u0 n=%0d m=%0d k=%0d u1 n=%0d m=%0d k=%0d", u0.n, u0.m, u0.k, u1.n, u1.m, u1.k);
+          end
+        endmodule
+    )");
+    CHECK(out == "f t=1 trig=1 m=1\nd0 t=2\nf t=3 trig=1 m=1\nd1 t=4\nf t=5 trig=1 m=2\nd0 t=6\n"
+                 "f t=7 trig=1 m=3\nd0 t=8\nf t=10 trig=1 m=2\nd1 t=11\n"
+                 "u0 n=3 m=3 k=3 u1 n=2 m=2 k=2\n");
+}
+
+// `->> @(x) e` / `->> repeat(n) @(x) e` (LRM 15.5.1): a DETACHED one-shot
+// subscription on the edge. The process does not block, and when the edge matures
+// the subscription the event is triggered in the NBA region. Registrations are
+// runtime-owned and growable, which is what a static wait bucket could not bound.
+TEST_CASE("an event-controlled nonblocking trigger fires from a detached subscription") {
+    SUBCASE("does not block, fires on the edge") {
+        const std::string out = run_capture(R"(
+            module top;
+              logic clk = 0; event e;
+              initial begin @(e); $display("woke t=%0t", $time); end
+              initial begin ->> @(posedge clk) e; #1 $display("free t=%0t", $time); end
+              initial begin #5 clk = 1; #5 $finish; end
+            endmodule
+        )");
+        CHECK(out.find("free t=1") != std::string::npos);
+        CHECK(out.find("woke t=5") != std::string::npos);
+    }
+    SUBCASE("repeat(n) waits for the nth occurrence") {
+        CHECK(run_capture(R"(
+            module top;
+              logic clk = 0; event e;
+              initial begin @(e); $display("woke t=%0t", $time); end
+              initial ->> repeat(2) @(posedge clk) e;
+              initial begin #2 clk=1; #2 clk=0; #2 clk=1; #4 $finish; end
+            endmodule
+        )").find("woke t=6") != std::string::npos);
+    }
+    SUBCASE("the wake lands in the NBA region") {
+        CHECK(run_capture(R"(
+            module top;
+              logic clk = 0; event e; logic [7:0] q = 0;
+              initial begin @(e); $display("q=%02h", q); end
+              initial ->> @(posedge clk) e;
+              initial begin #5 q <= 8'hAA; clk = 1; #5 $finish; end
+            endmodule
+        )").find("q=aa") != std::string::npos);
+    }
+    SUBCASE("registrations are unbounded") {
+        CHECK(run_capture(R"(
+            module top;
+              logic clk = 0; event e; int n = 0;
+              initial forever begin @(e); n++; end
+              initial begin
+                for (int i = 0; i < 300; i++) ->> @(posedge clk) e;
+                #1 clk = 1;
+                #2 $display("n=%0d", n);
+              end
+            endmodule
+        )") == "n=1\n");
+    }
+}
+
 // A per-instance event class property is one event PER OBJECT: the body's leaf is
 // bound by emit_class_body_init at `new` time, from the runtime object pool.
 TEST_CASE("a per-instance event class property is one event per object") {
@@ -269,6 +361,22 @@ TEST_CASE("an expect under an always is not resumed by the leading control") {
         endmodule
     )";
     check_every_config(src, "5 pass\n5 after\n");
+}
+
+// LRM 9.4.2.2 example 4: the outer `@*` of the always block is `@(a or b or c or d)`
+// and the inner one, over `x = c ^ d`, is `@(c or d)`.
+TEST_CASE("implicit @* nested in an always @*") {
+    const std::string out = run_capture(R"(
+        module top;
+          logic a = 0, b = 0, c = 0, d = 0, x;
+          always @* begin
+            x = a ^ b; $display("outer %0t %b", $time, x);
+            @* x = c ^ d; $display("inner %0t %b", $time, x);
+          end
+          initial begin #1 a = 1; #1 c = 1; #1 b = 1; #1 $finish; end
+        endmodule
+    )");
+    CHECK(out == "outer 1 1\ninner 2 1\nouter 3 0\n");
 }
 
 // The time-zero run of an `always_comb` that reads a virtual-interface member is the

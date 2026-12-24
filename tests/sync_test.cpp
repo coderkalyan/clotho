@@ -170,6 +170,35 @@ TEST_CASE("mailbox: a blocked get or peek writes the element its index named at 
     )") == "'{5, 0} '{6, 0} '{'{7}, '{}} '{'{8}, '{}}\n");
 }
 
+// -- the payload matrix (LRM 15.4.3's "any singular expression") ----------------
+
+// A mailbox as a class property and in a queue: an ordinary class handle either way.
+TEST_CASE("mailbox: a handle in a class property and in a queue") {
+    const std::string out = run_capture(R"(
+        class agent;
+          mailbox #(int) mb;
+          function new(); mb = new(); endfunction
+          task send(int v); mb.put(v); endtask
+        endclass
+        module t;
+          agent          a;
+          mailbox #(int) chans[$];
+          initial begin
+            int v, r;
+            a = new();
+            a.send(11);
+            a.mb.get(v);
+            $display("property v=%0d num=%0d", v, a.mb.num());
+            chans.push_back(a.mb);
+            r = chans[0].try_put(3);
+            r = chans[0].try_get(v);
+            $display("through a queue v=%0d", v);
+          end
+        endmodule
+    )");
+    CHECK(out == "property v=11 num=0\nthrough a queue v=3\n");
+}
+
 // -- what is refused, and why (each loud, each a TODO) --------------------------
 
 // LRM 15.4.1: "The bound shall be positive. Negative bounds are illegal and can
