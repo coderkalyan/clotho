@@ -1,0 +1,4 @@
+positive [42] 2
+negative [-5] 2
+lowest [-2147483648] 11
+zero [0] 1

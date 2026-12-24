@@ -4,11 +4,12 @@
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
+using test::reject;
+using test::run_capture;
 
 // Constrained randomization, step 1: everything reachable without a solver
 // (docs/design/constrained-randomization.md). Every case below was scored against
@@ -20,48 +21,6 @@ using namespace clotho;
 // its creating thread), but exact values are pinned in ONE place only -- the stream
 // test below. Everything else asserts the property under test, computed in
 // the design so the expected stdout stays exact.
-
-namespace {
-
-// JIT-run a module and capture stdout (mirrors randcase_test.cpp / class_test.cpp).
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
-
-// Confirm lowering fails loudly for an unsupported construct.
-std::string lower_error(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_FALSE(r.ok);
-    return r.diagnostic_text();
-}
-
-} // namespace
 
 // -- 2. Hooks and recursion (LRM 18.4 / 18.6.2) -----------------------------
 
@@ -132,7 +91,7 @@ TEST_CASE("the per-object stream is reproducible run to run (LRM 18.14.2)") {
 TEST_CASE("constraints are refused, each by its own message") {
     {
         // The diagnostic points at the constraint block's name (line 5, column 28).
-        const std::string err = lower_error(R"(
+        const std::string err = reject(R"(
         module m;
             class C;
                 rand bit [3:0] x;
@@ -148,7 +107,7 @@ TEST_CASE("constraints are refused, each by its own message") {
         CHECK(err.find(":5:28") != std::string::npos);
     }
 
-    CHECK(lower_error(R"(
+    CHECK(reject(R"(
         module m;
             class C;
                 rand bit [3:0] x;
@@ -156,10 +115,9 @@ TEST_CASE("constraints are refused, each by its own message") {
             initial begin automatic C c = new(); void'(c.randomize() with { x > 4; }); end
         endmodule
     )")
-            .find("inline constraints on randomize() are not supported")
-          != std::string::npos);
+            .find("inline constraints on randomize() are not supported") != std::string::npos);
 
-    CHECK(lower_error(R"(
+    CHECK(reject(R"(
         module m;
             class C;
                 rand bit [3:0] x;
@@ -167,15 +125,14 @@ TEST_CASE("constraints are refused, each by its own message") {
             initial begin automatic C c = new(); c.constraint_mode(0); end
         endmodule
     )")
-            .find("constraint_mode is not supported")
-          != std::string::npos);
+            .find("constraint_mode is not supported") != std::string::npos);
 }
 
 // A constraint block may reference a property declared later in the class (LRM 8.6 /
 // 18.5: a constraint block is bound the way a method body is). The refusal must be
 // the constraint-block one, not a name-resolution error.
 TEST_CASE("a constraint block may reference a property declared later in the class") {
-    const std::string err = lower_error(R"(
+    const std::string err = reject(R"(
         module m;
             class C;
                 constraint q { x > 4; }
@@ -194,7 +151,7 @@ TEST_CASE("a constraint block may reference a property declared later in the cla
 // is built only because the class's method table needs it: the existing stub rule turns
 // that method into a warning plus a run-time fatal (tested below; removal is #147).
 TEST_CASE("a constrained class is refused although nothing randomizes it") {
-    CHECK(lower_error(R"(
+    CHECK(reject(R"(
         module m;
             class C;
                 rand bit [3:0] x;
@@ -205,7 +162,7 @@ TEST_CASE("a constrained class is refused although nothing randomizes it") {
     )")
             .find("constraint block 'k' is not supported") != std::string::npos);
 
-    CHECK(lower_error(R"(
+    CHECK(reject(R"(
         module m;
             class B;
                 rand bit [3:0] x;
@@ -227,8 +184,8 @@ TEST_CASE("rand properties of an undrawable type are refused at the property") {
     };
     for (const char* decl : decls) {
         CAPTURE(decl);
-        const std::string err = lower_error(std::string("module m;\n  class C;\n    ") + decl +
-                                            "\n  endclass\n  initial begin automatic C c = new(); end\nendmodule\n");
+        const std::string err = reject(std::string("module m;\n  class C;\n    ") + decl +
+                                       "\n  endclass\n  initial begin automatic C c = new(); end\nendmodule\n");
         CHECK(err.find("rand property") != std::string::npos);
         CHECK(err.find("is not supported") != std::string::npos);
         CHECK(err.find(":3:") != std::string::npos);
@@ -262,7 +219,7 @@ TEST_CASE("a constrained class reached inside a stubbed method is a warning and 
 // The remaining legal-but-unimplemented rand surface, each loud and each carrying
 // a TODO at its guard.
 TEST_CASE("unimplemented rand forms are refused, each by its own message") {
-    CHECK(lower_error(R"(
+    CHECK(reject(R"(
         module m;
             class C;
                 randc bit [15:0] x;
@@ -270,8 +227,7 @@ TEST_CASE("unimplemented rand forms are refused, each by its own message") {
             initial begin automatic C c = new(); void'(c.randomize()); end
         endmodule
     )")
-            .find("randc wider than 8 bits is not supported")
-          != std::string::npos);
+            .find("randc wider than 8 bits is not supported") != std::string::npos);
 }
 
 // LRM 18.13.4 / 18.13.5 on an object: a state captured and restored replays the same

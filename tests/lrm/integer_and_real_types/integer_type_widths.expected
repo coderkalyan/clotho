@@ -1,0 +1,9 @@
+byte 11111111
+shortint ffff
+int ffffffff
+longint ffffffffffffffff
+integer ffffffff
+time ffffffffffffffff
+bit 1
+logic 1
+reg 1

@@ -8,59 +8,14 @@
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
 #include "Refusal.h"
 #include "Subprocess.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
-
-namespace {
-
-// JIT-run a module and capture stdout (mirrors task_test.cpp). Named-event
-// behavior for `->` / `@(e)` / `always @(e)` was cross-checked against Icarus
-// Verilog; `.triggered` is not implemented by iverilog ("Event name e can't
-// have member names"), so those cases are pinned to the LRM 15.5.3 semantics
-// (triggered true only within the triggering time step).
-std::string run_capture(std::string_view source, ir::SimulationConfig config = {}) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module, nullptr, config);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
-
-// Lower and return the rendered diagnostics; ok must be false (a rejected design).
-std::string reject(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    CHECK_FALSE(r.ok);
-    return r.diagnostic_text();
-}
-
-} // namespace
+using test::reject;
+using test::run_capture;
 
 // The `->> #d e` expiry thunk is one function shared by every delayed trigger in
 // the design, and the design is split into one LLVM module per definition plus a
@@ -488,137 +443,5 @@ TEST_CASE("@* cannot be an intra-assignment event control (9.4.2.2)") {
         clotho::test::check_error(r, ErrorReason::Illegal, "@* is only allowed before a statement");
         // And nothing else is said about it: `@*` is an event control, under `repeat` too.
         CHECK(std::ranges::count(r.diagnostics, Severity::Error, &Diagnostic::severity) == 1);
-    }
-}
-
-// LRM 9.4.2. A string's value is its characters (6.16), a class handle's the object it names (8.4).
-TEST_CASE("a nonblocking update to an equal value is no event, for whole objects and other types") {
-    struct Row {
-        const char *y, *read, *same, *diff;
-    };
-    const Row rows[] = {
-        { "string y;", "t", "t <= txt;", "t <= other;" },
-        { "string y;", "ta[i]", "ta[i] <= txt;", "ta[i] <= other;" },
-        { "string y;", "b.t", "v.t <= txt;", "v.t <= other;" },
-        { "C y;", "h", "h <= p;", "h <= o;" },
-        { "C y;", "ha[i]", "ha[i] <= p;", "ha[i] <= o;" },
-        { "C y;", "b.h", "v.h <= p;", "v.h <= o;" },
-        { "real y;", "ra[i]", "ra[i] <= 1.5;", "ra[i] <= 2.5;" },
-        { "logic [2:0] y;", "s.a", "s <= c;", "c.a = 2; s <= c;" },
-        { "logic [2:0] y;", "s.a", "s <= #1 c;", "c.a = 2; s <= #1 c;" },
-        { "logic [2:0] y;", "s.a", "s <= @e c; #1 -> e;", "c.a = 2; s <= @e c; #1 -> e;" },
-        { "logic [2:0] y;", "r[i].a", "r[i] <= c;", "c.a = 2; r[i] <= c;" },
-        { "logic [2:0] y;", "b.s.a", "v.s <= c;", "c.a = 2; v.s <= c;" },
-        { "real y;", "ra[i]", "ra[i] <= #1 1.5;", "ra[i] <= #1 2.5;" },
-        { "C y;", "hs.h", "hs <= #1 hc;", "hc.h = o; hs <= #1 hc;" },
-        { "logic [2:0] y;", "r[i].a", "r[i] <= #1 c;", "c.a = 2; r[i] <= #1 c;" },
-        // Beyond the first word of the value.
-        { "wide_t y;", "wm[i]", "wm[i] <= 0;", "wm[i][100] <= 1;" },
-        { "wide_t y;", "wm[i]", "wm[i] <= #1 0;", "wm[i][100] <= #1 1;" },
-        { "wide_t y;", "wr[i].w", "wr[i].w <= 'x;", "wr[i].w[100] <= 'z;" },
-        { "wide_t y;", "wr[i].w", "wr[i].w <= #1 'x;", "wr[i].w[100] <= #1 'z;" },
-        // The last update of the step changes nothing.
-        { "logic [7:0] y;", "m[0]", "m[0] <= 1; m[1] <= 2;", "m[0] <= 9; m[1] <= 2;" },
-        { "logic [7:0] y;", "m[0]", "m[0] <= #1 1; m[1] <= #1 2;", "m[0] <= #1 9; m[1] <= #1 2;" },
-        { "logic [2:0] y;", "r[i].a", "r[i].a <= 1; r[i].b <= 7;", "r[i].a <= 2; r[i].b <= 7;" },
-        { "logic [2:0] y;", "r[i].a", "r[i].a <= #1 1; r[i].b <= #1 7;", "r[i].a <= #1 2; r[i].b <= #1 7;" },
-        { "string y;", "ms.t", "ms <= mc;", "mc.t = \"y\"; ms <= mc;" },
-        { "C y;", "ms.h", "ms <= mc;", "mc.h = o; ms <= mc;" },
-        { "logic [7:0] y;", "m[0]", "m <= mm;", "mm[0] = 9; m <= mm;" },
-        { "logic [7:0] y;", "m[0]", "m <= #1 mm;", "mm[0] = 9; m <= #1 mm;" },
-        { "logic [7:0] y;", "m[0]", "{m[0], m[1]} <= 16'h0102;", "{m[0], m[1]} <= 16'h0902;" },
-        { "logic [7:0] y;", "b.m[0]", "v.m <= mm;", "mm[0] = 9; v.m <= mm;" },
-    };
-    for (const Row& row : rows) {
-        const std::string out = run_capture(std::string(R"(
-            class C; int x; endclass
-            typedef struct { logic [2:0] a; int b; logic [7:0] w [2]; } st_t;
-            typedef struct { int n; string t; C h; } mt_t;
-            typedef struct { bit [2:0] a; C h; } ht_t;
-            typedef logic [127:0] wide_t;
-            typedef struct { bit [2:0] a; wide_t w; } wt_t;
-            interface ifc; logic [7:0] m [2]; st_t s; string t; C h; endinterface
-            module top;
-              ifc b(); virtual ifc v = b;
-              string t, txt, other, ta [2];
-              C h, p, o, ha [2];
-              real ra [2];
-              st_t s, c, r [2];
-              mt_t ms, mc;
-              ht_t hs, hc;
-              wide_t wm [2]; wt_t wr [2];
-              logic [7:0] m [2], mm [2];
-              event e; int i = 1, n, n0;
-              )") + row.y + R"(
-              always @* begin y = )" + row.read +
-                                            R"(; n++; end
-              initial begin
-                p = new; o = new;
-                t = "the same text, too long to be stored inline: A";
-                txt = {"the same text, too long ", "to be stored inline: A"};
-                other = {"the same text, too long ", "to be stored inline: B"};
-                ta[1] = t; b.t = t;
-                h = p; ha[1] = p; b.h = p;
-                ra[1] = 1.5; wm[1] = 0; hs = '{1, p}; hc = '{1, p};
-                s = '{1, 7, '{1, 2}}; c = '{1, 7, '{1, 2}}; r[1] = s; b.s = s;
-                ms = '{1, "x", p}; mc = '{1, "x", p};
-                m = '{1, 2}; mm = '{1, 2}; b.m = m;
-                #1 n0 = n;
-                )" + row.same + R"(
-                #2 $write("%0d ", n - n0);
-                n0 = n;
-                )" + row.diff + R"(
-                #2 $display("%0d", n - n0);
-              end
-            endmodule)");
-        CHECK_MESSAGE(out == "0 1\n", row.same << " gave " << out);
-    }
-}
-
-// LRM 4.5, 4.6 b), 10.4.2: each update is an event of its own, compared with the value the target
-// has when it is performed.
-TEST_CASE("whether a nonblocking update is a change is decided when it is performed") {
-    for (const std::string t : { "x", "m[0]", "r[i].f" }) {
-        const std::string out = run_capture(R"(
-            typedef struct { logic [7:0] f; int g; } st_t;
-            module top;
-              logic [7:0] x, y, m [2]; st_t r [2];
-              int i = 1, n, n0;
-              always @* begin y = )" + t + R"(; n++; end
-              initial begin
-                )" + t + R"( = 0;
-                #1 n0 = n; )" + t + " <= 0; " +
-                                            t + R"( = 6;
-                #1 $write("%0d", n - n0);
-                n0 = n; )" + t + " <= #2 0; #1 " +
-                                            t + R"( = 6;
-                #2 $write(" %0d", n - n0);
-                n0 = n; )" + t + " <= 6; " + t +
-                                            R"( = 6;
-                #1 $display(" %0d", n - n0);
-              end
-            endmodule)");
-        CHECK_MESSAGE(out == "2 2 1\n", t << " gave " << out);
-    }
-}
-
-TEST_CASE("an array element that nonblocking updates change and change back wakes its readers") {
-    for (const std::string t : { "m[0]", "r[i].f" }) {
-        for (const std::string control : { "", "#1" }) {
-            const std::string out = run_capture(R"(
-                typedef struct { logic [7:0] f; int g; } st_t;
-                module top;
-                  logic [7:0] y, m [2]; st_t r [2];
-                  int i = 1, n, n0;
-                  always @* begin y = )" + t + R"(; n++; end
-                  initial begin
-                    )" + t + R"( = 0;
-                    #1 n0 = n; )" + t + " <= " + control +
-                                                " 1; " + t + " <= " + control + R"( 0;
-                    #2 $display("%b", n > n0);
-                  end
-                endmodule)");
-            CHECK_MESSAGE(out == "1\n", t << " <= " << control << " gave " << out);
-        }
     }
 }

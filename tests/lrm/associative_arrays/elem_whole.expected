@@ -1,0 +1,4 @@
+struct stored 1 2
+struct after copy 1 2
+array stored 3 4
+array after copy 3 4

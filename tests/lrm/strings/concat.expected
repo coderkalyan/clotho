@@ -1,0 +1,4 @@
+three [hello world] 11
+nested [<hello-world>] 13
+shrinking [x] 1
+equal 1

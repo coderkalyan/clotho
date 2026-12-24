@@ -1,0 +1,8 @@
+arithmetic 207 193 120 28 4
+bitwise 0 207 207 55
+shift 32 50
+relational 0 1
+reduction and logical 0 1 1 1
+concatenation 51207 1799
+signed -13 -1 -20
+signed relational 1 1

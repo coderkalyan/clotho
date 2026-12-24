@@ -1,0 +1,4 @@
+assign: 1 2 3 comb: 1 2 3
+assign: 1 5 3 comb: 1 5 3
+assign: 1 5 6 comb: 1 5 6
+assign: 4 5 6 comb: 4 5 6

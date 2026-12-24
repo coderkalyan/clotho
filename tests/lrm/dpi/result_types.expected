@@ -1,0 +1,10 @@
+void
+byte -5
+shortint -300
+int 70000
+longint -9000000000
+real 2.5
+bit 1
+logic x
+typedef of int -42
+typedef of logic z

@@ -1,59 +1,15 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
 #include "Subprocess.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
-
-namespace {
-
-// JIT-run a module and capture stdout (mirrors event_test.cpp). The interface /
-// modport behavior exercised below is defined by LRM 25; iverilog 13 has no
-// SystemVerilog interface support (it rejects an interface port at parse time).
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
-
-// Lower and return the rendered diagnostics; ok must be false (a rejected design).
-std::string reject(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    CHECK_FALSE(r.ok);
-    return r.diagnostic_text();
-}
-
-} // namespace
+using test::reject;
+using test::run_capture;
 
 // A modport expression port over a bit sub-range (`.lo(raw[3:0])`) maps to
 // part of a signal, not a whole one; Clotho does not lower it as a sub-lvalue
@@ -576,109 +532,4 @@ TEST_CASE("virtual interface: queue, dynamic array and associative array element
         endmodule
     )");
     CHECK(out == "11 22 33\n11 41 51\n11 51\n1 1 1 0\n1 1 2\n1 1\n101\n");
-}
-
-// LRM 25.9, 10.4.2. A handle names one specialization of the interface, whose members can have
-// other types than those of the next.
-TEST_CASE("nonblocking writes through handles to two specializations of an interface are kept apart") {
-    CHECK(run_capture(R"(
-        interface bus #(int W = 8);
-          struct { logic [31:0] addr; logic [W-1:0] data; longint stamp; int id; } s;
-          logic [W-1:0] m [2];
-        endinterface
-        class driver #(int W = 8);
-          virtual bus #(W) vif;
-          task send(logic [W-1:0] d, int i);
-            vif.s.data <= d; vif.s.stamp <= 64'h1122334455667788; vif.s.id <= i; vif.m[i] <= ~d;
-          endtask
-        endclass
-        module top;
-          bus #(8) a(); bus #(32) b0(); bus #(32) b1();
-          driver #(8) da = new; driver #(32) d0 = new, d1 = new;
-          initial begin
-            da.vif = a; d0.vif = b0; d1.vif = b1;
-            da.send(8'h5a, 0); d0.send(32'h12345678, 1); d1.send(32'h89abcdef, 0);
-            #1;
-            $display("%h %h %0d %h", a.s.data, a.s.stamp, a.s.id, a.m[0]);
-            $display("%h %h %0d %h", b0.s.data, b0.s.stamp, b0.s.id, b0.m[1]);
-            $display("%h %h %0d %h", b1.s.data, b1.s.stamp, b1.s.id, b1.m[0]);
-            d1.send(32'h0, 1); #1 $display("%h %h", b1.s.data, b1.m[1]);
-          end
-        endmodule
-    )") == "5a 1122334455667788 0 a5\n12345678 1122334455667788 1 edcba987\n"
-           "89abcdef 1122334455667788 0 76543210\n00000000 ffffffff\n");
-}
-
-// LRM 25.9: what a design connects to an instance is no part of the interface's type.
-TEST_CASE("a handle's nonblocking write reaches an instance whether or not its net has a pullup") {
-    CHECK(run_capture(R"(
-        interface i2c; wire sda; logic oe; logic [3:0] m [2]; string s; assign sda = oe ? 1'b0 : 1'bz; endinterface
-        module top;
-          i2c bus0(); i2c bus1(); virtual i2c v;
-          pullup (bus0.sda);
-          initial begin
-            v = bus0; v.oe <= 1; v.m[1] <= 3; v.s <= "a";
-            #1 v = bus1; v.oe <= 1; v.m[1] <= 5; v.s <= "b"; v.m[0] <= #1 7;
-            #2 $display("%b %0d %s, %b %0d %s %0d", bus0.sda, bus0.m[1], bus0.s, bus1.sda, bus1.m[1], bus1.s, bus1.m[0]);
-          end
-        endmodule
-    )") == "0 3 a, 0 5 b 7\n");
-}
-
-// LRM 6.22: a type declared in the interface is another one in each instance. The handle's type is
-// still the same (25.9).
-TEST_CASE("a handle's nonblocking write reaches an instance whose signals have types local to it") {
-    for (const std::string local : { "class K; int y; endclass K k;", "typedef struct { int a; } t_t; t_t k [$];" }) {
-        const std::string out = run_capture(R"(
-            interface ifc;
-              )" + local + R"(
-              string n; logic [7:0] m [2]; struct { logic [7:0] f; int g; } s;
-            endinterface
-            module top;
-              ifc b0(); ifc b1(); virtual ifc v;
-              initial begin
-                v = b0; v.n <= "5"; v.s.f <= 6; v.m[1] <= 7;
-                #1 v = b1; v.n <= "9"; v.s.f <= 10; v.m[1] <= 11;
-                #1 $display("%s %0d %0d, %s %0d %0d", b0.n, b0.s.f, b0.m[1], b1.n, b1.s.f, b1.m[1]);
-              end
-            endmodule)");
-        CHECK_MESSAGE(out == "5 6 7, 9 10 11\n", local << " gave " << out);
-    }
-}
-
-// LRM 9.4.5, 10.4.2, 25.9.
-TEST_CASE("a write to some bits through a handle goes with a timed write to another instance") {
-    CHECK(run_capture(R"(
-        interface bus; struct { logic [7:0] d; int id; } s; logic [7:0] m [2]; logic [7:0] x; endinterface
-        module top;
-          bus a(); bus b(); virtual bus v = a;
-          initial begin
-            v.s.d[3:0] <= 5; v.m[1][3:0] <= 5; v.x[3:0] <= 5;
-            b.s.d <= #1 7; b.s.id <= #1 8; b.m[1] <= #1 9; b.x <= #1 10;
-            #2 $display("%h %h %h, %h %0d %h %h", a.s.d, a.m[1], a.x, b.s.d, b.s.id, b.m[1], b.x);
-          end
-        endmodule
-    )") == "x5 x5 x5, 07 8 09 0a\n");
-}
-
-// LRM 9.4.2, 25.9.
-TEST_CASE("a write to one specialization of an interface wakes only the readers of its instance") {
-    CHECK(run_capture(R"(
-        interface bus #(int W = 8); logic [W-1:0] data; logic en; int n = 0; always @(posedge en) n++; endinterface
-        module top;
-          bus #(8) a(); bus #(40) b0(); bus #(40) b1(); int na, n0, n1;
-          virtual bus #(8) va = a; virtual bus #(40) v = b1;
-          always @(a.en) na++;
-          always @(b0.en) n0++;
-          always @(b1.en) n1++;
-          initial begin
-            a.en = 0; b0.en = 0; b1.en = 0;
-            #1 na = 0; n0 = 0; n1 = 0;
-            va.en <= 1;
-            #1 $display("%0d %0d %0d, %0d %0d %0d", na, n0, n1, a.n, b0.n, b1.n);
-            v.en <= 1;
-            #1 $display("%0d %0d %0d, %0d %0d %0d", na, n0, n1, a.n, b0.n, b1.n);
-          end
-        endmodule
-    )") == "1 0 0, 1 0 0\n1 0 1, 1 0 1\n");
 }

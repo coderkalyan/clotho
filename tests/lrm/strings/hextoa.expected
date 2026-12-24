@@ -1,0 +1,7 @@
+hex negative [fffffffb] 8
+hex [ff] 2
+hex zero [0] 1
+oct negative [37777777777] 11
+oct [10] 2
+bin negative [11111111111111111111111111111111] 32
+bin [101] 3

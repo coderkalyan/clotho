@@ -1,0 +1,6 @@
+1 if real
+1 case real
+2 if other
+2 case int
+3 if other
+3 case other
