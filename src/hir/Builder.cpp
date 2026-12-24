@@ -196,7 +196,8 @@ ir::Index emit_assign(ir::Builder&          mir,
 } // namespace
 
 ir::Index Builder::assign(ir::Place place, ir::Index value, ir::SourceLoc loc, When when) {
-    const ir::ExtraIndex extra = add_extra(AssignInfo{ value, when });
+    const auto extra = static_cast<ir::ExtraIndex>(assigns_.size());
+    assigns_.push_back({ value, when });
 
     return emit({ Tag::Assign, ir::InstPayload{ .op_extra = { ir::place_as_value(place), extra } } }, loc);
 }
@@ -261,7 +262,7 @@ ir::Ir Builder::finish(bool pre_init) {
             if (state != nullptr && override_marks_.contains(static_cast<uint32_t>(k))) {
                 state = nullptr;
             }
-            const auto            info  = ir::decode_extra<AssignInfo>(extra_, p.op_extra.extra);
+            const AssignInfo      info  = assigns_[static_cast<uint32_t>(p.op_extra.extra)];
             const size_t          first = mir.scratch_.size();
             const auto            store = emit_assign(mir,
                                                       pool_,

@@ -19,7 +19,9 @@ namespace ty = ir::ty;
 // When the update of an `assign` happens: at once (LRM 10.4.1) or in the NBA region (10.4.2).
 enum class When : uint32_t { Now, Nonblocking };
 
-// Extra payload for `assign`. The place is the enclosing op_extra `op`.
+// What an `assign` holds beside its place, the enclosing op_extra `op`. hir::Builder keeps the
+// records in a table of their own, which op_extra `extra` indexes: MIR has no `assign`, so they
+// stay out of the extra table that finish() hands on.
 struct AssignInfo {
     ir::Index value;
     When      when;

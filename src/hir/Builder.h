@@ -67,6 +67,9 @@ public:
     ir::Ir finish(bool pre_init = false);
 
 private:
+    // The record of each `assign` (AssignInfo). One a rollback() leaves behind is unused.
+    std::vector<AssignInfo> assigns_;
+
     // The force state of the variable `place` is rooted at, or null. `handle` gets the virtual
     // interface handle the place reaches it through, or kNoIndex.
     [[nodiscard]] const ir::ForceState* force_state_at(ir::Index place, ir::Index& handle) const;
