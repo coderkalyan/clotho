@@ -1,0 +1,5 @@
+empty queue: left 0 right -1 low 0 high -1 increment -1 size 0
+empty dynamic array: left 0 right -1 low 0 high -1 increment -1 size 0
+queue: left 0 right 2 low 0 high 2 increment -1 size 3
+dynamic array: left 0 right 0 low 0 high 0 increment -1 size 1
+shorter queue: left 0 right 1 low 0 high 1 increment -1 size 2

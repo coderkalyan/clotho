@@ -1,0 +1,5 @@
+int 5
+longint 9000000000
+real 1.50
+mixed 12.00
+nested 3

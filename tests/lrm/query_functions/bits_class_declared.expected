@@ -1,0 +1,3 @@
+static property 32
+base handle 32
+derived handle 64

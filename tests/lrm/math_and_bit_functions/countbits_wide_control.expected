@@ -1,0 +1,5 @@
+2'b10 1
+4'bzz0x 4
+int 3 2
+variable 010x 4
+variable 001z 8

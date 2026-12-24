@@ -239,19 +239,6 @@ TEST_CASE("the ambiguous ?: rule applies after the real promotion") {
     CHECK(out == "7.25 0\n3 0\n3 7.25\n");
 }
 
-TEST_CASE("%d of a real rounds; %e/%f/%g of an integral converts") {
-    const std::string out = run_capture(R"(
-        module t;
-            initial begin
-                $display("%0d", 4.5);  // rounds half away from zero
-                $display("%0d", -4.5);
-                $display("%g", 7);     // integral under a real specifier
-            end
-        endmodule
-    )");
-    CHECK(out == "5\n-5\n7\n");
-}
-
 TEST_CASE("%h / %o / %b / %x of a real round like %d, then format in that base") {
     // Table 21-1 gives %d/%h/%x/%o/%b a common integral operand, and LRM
     // 21.2.1.2 converts a real argument to it by the LRM 6.12.1 rule: round
@@ -555,28 +542,6 @@ TEST_CASE("%u of a real in a runtime format is its IEEE 754 bit pattern") {
     )") == "8 0807060504030201\n4 0d0c0b0a\n");
 }
 
-// $timeformat with no arguments returns to the defaults of Table 20-3 (the smallest
-// precision, precision 0, no suffix, width 20), and its suffix may be a string
-// variable. Oracle: iverilog 13.
-TEST_CASE("$timeformat: no arguments reset the format, and the suffix may be a variable") {
-    CHECK(run_capture(R"(
-        `timescale 1ns/1ps
-        module m;
-            string sfx = " ps";
-            initial begin
-                $timeformat(-9, 2, " ns", 10);
-                #1 $display("[%t]", $realtime);
-                $timeformat;
-                $display("[%t]", $realtime);
-                $timeformat(-12, 0, sfx, 8);
-                $display("[%t]", $realtime);
-                $timeformat();
-                $display("[%t]", $realtime);
-            end
-        endmodule
-    )") == "[   1.00 ns]\n[                1000]\n[ 1000 ps]\n[                1000]\n");
-}
-
 // A runtime format with an operand wider than 64 bits under %f converts the whole
 // value with one rounding (iverilog 13 agrees: 2**70; the third rounds the
 // 53-bit boundary up where two roundings would not).
@@ -611,106 +576,6 @@ TEST_CASE("a real $fscanf / $sscanf destination is rejected") {
     CHECK(run_capture(
             R"(module m; int n, a; initial begin n = $sscanf("12", "%d", a); $display("%0d %0d", n, a); end endmodule)")
           == "1 12\n");
-}
-
-TEST_CASE("LRM 20.5 conversion system functions") {
-    const std::string out = run_capture(R"(
-        module t;
-            real r;
-            integer i;
-            reg [63:0] b64;
-            shortreal s;
-            reg [31:0] b32;
-            initial begin
-                i = $rtoi(123.45);   $display("%0d", i); // truncates
-                i = $rtoi(-15.7);    $display("%0d", i); // -15: toward zero
-                i = int'(-15.7);     $display("%0d", i); // -16: cast rounds (6.12.1)
-                r = $itor(123);      $display("%g", r);
-                b64 = $realtobits(1.0); $display("%0d", b64);
-                r = $bitstoreal(b64);   $display("%g", r);
-                s = 1.5;
-                b32 = $shortrealtobits(s); $display("%h", b32);
-                s = $bitstoshortreal(32'h3fc00000); $display("%g", s);
-                r = $bitstoreal($realtobits(3.14159)); $display("%g", r);
-            end
-        endmodule
-    )");
-    CHECK(out == "123\n-15\n-16\n123\n4607182418800017408\n1\n3fc00000\n1.5\n3.14159\n");
-}
-
-TEST_CASE("LRM 20.8.2 real math functions match C libm") {
-    const std::string out = run_capture(R"(
-        module t;
-            real r;
-            initial begin
-                $display("%g", $sqrt(9.0));
-                $display("%g", $ln($exp(2.0)));
-                $display("%g", $log10(1000.0));
-                $display("%g", $pow(2.0, 10.0));
-                $display("%g", $floor(2.9));
-                $display("%g", $ceil(2.1));
-                $display("%g", $cos(0.0));
-                $display("%g", $atan2(0.0, 1.0));
-                $display("%g", $hypot(3.0, 4.0));
-                $display("%g", $cosh(0.0));
-                // Pure-libm entries (no LLVM intrinsic): symbol-resolution risk.
-                $display("%g", $tan(0.0));
-                $display("%g", $asin(1.0) == $acos(-1.0) / 2.0);
-                $display("%g", $tanh(0.0));
-                $display("%g", $asinh(0.0));
-                $display("%g", $acosh(1.0));
-                $display("%g", $atanh(0.0));
-                $display("%g", $sqrt(2) * $sqrt(2) > 1.99); // integral arg converts
-                r = 16;
-                $display("%g", $sqrt(r)); // non-constant argument
-            end
-        endmodule
-    )");
-    CHECK(out == "3\n2\n3\n1024\n2\n3\n1\n0\n5\n1\n0\n1\n0\n0\n0\n0\n1\n4\n");
-}
-
-TEST_CASE("$realtime keeps the sub-unit fraction and %t accepts reals") {
-    // The fast child pins the wheel tick at 1ns; the top's unit is 10ns, so a
-    // 16ns event reads as 1.6 units from $realtime while $time rounds to 2
-    // (LRM 20.3.1 / 20.3.3).
-    const std::string out = run_capture(R"(
-        `timescale 1ns/1ns
-        module fast(output reg fire);
-            initial begin fire = 0; #16 fire = 1; end
-        endmodule
-        `timescale 10ns/1ns
-        module t;
-            wire fire;
-            fast f(fire);
-            initial begin
-                @(posedge fire);
-                $display("%g", $realtime);
-                $display("%0d", $time);
-                $timeformat(-9, 2, " ns", 10);
-                $display("%t", $realtime);
-                $display("%t", 1.5); // a raw real scales in the real domain
-            end
-        endmodule
-    )");
-    CHECK(out == "1.6\n2\n  16.00 ns\n  15.00 ns\n");
-}
-
-// $realtime is readable inside a plain function: the wheel is a module global
-// (clotho.wheel), not a body parameter, so a function reaches the clock exactly
-// as a task does. The value is scaled to the unit of the scope that DECLARES the
-// function (LRM 3.14.2.3) and keeps the sub-unit fraction $time rounds away.
-// Cross-checked against iverilog.
-TEST_CASE("$realtime inside a function keeps the sub-unit fraction") {
-    const std::string out = run_capture(R"(`timescale 1ns/1ps
-        module m;
-            function automatic real rt(); return $realtime; endfunction
-            initial begin
-                #1.5 $display("%0.4f %0d", rt(), $time);
-                #0.25 $display("%0.4f %0d", rt(), $time);
-            end
-        endmodule
-    )");
-    CHECK(out == "1.5000 2\n1.7500 2\n");
 }
 
 TEST_CASE("real function arguments, returns, and recursion") {

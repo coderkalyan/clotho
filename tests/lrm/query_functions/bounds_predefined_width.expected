@@ -1,0 +1,6 @@
+byte: left 7 right 0 low 0 high 7 increment 1 size 8
+shortint: left 15 right 0 low 0 high 15 increment 1 size 16
+int: left 31 right 0 low 0 high 31 increment 1 size 32
+longint: left 63 right 0 low 0 high 63 increment 1 size 64
+integer: left 31 right 0 low 0 high 31 increment 1 size 32
+time: left 63 right 0 low 0 high 63 increment 1 size 64

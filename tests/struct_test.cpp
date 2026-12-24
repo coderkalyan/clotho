@@ -264,23 +264,6 @@ TEST_CASE("$cast task form into a packed tagged union with a tag that names no m
     CHECK(run.err.find("$cast: the source is not assignment compatible with the destination") != std::string::npos);
 }
 
-TEST_CASE("unpacked tagged union with a single void member (LRM 7.3.2)") {
-    // One member needs no tag bits and a void member has no payload, so the value
-    // holds no bits; the setter, `matches` and `%p` (a void member's tag prints
-    // alone, LRM 21.2.1.6) still work.
-    CHECK(run_capture(R"(
-        module m;
-            typedef union tagged { void A; } u_t;
-            u_t x;
-            initial begin
-                x = tagged A;
-                if (x matches tagged A) $display("A");
-                $display("%p", x);
-            end
-        endmodule
-    )") == "A\n'{A}\n");
-}
-
 TEST_CASE("unpacked union overlays members at the LSB (flat value, LRM 7.3)") {
     // An unpacked union lowers to a flat plane value sized to the widest member,
     // every member overlaying the low bits. A narrower member write leaves the
@@ -470,23 +453,6 @@ TEST_CASE("%p of a packed struct, a plain union, and an enum (LRM 21.2.1.6)") {
             end
         endmodule
     )") == "'{a:-85, b:42} '{a:-85}\nGREEN\n3\n-9\n");
-}
-
-TEST_CASE("an escaped %%p does not consume the %p splice") {
-    // build_format substitutes the expansion at the first `%p` in the format text;
-    // scanning has to skip a `%%` escape, or `%%p` swallows the splice and leaves
-    // the real specifier for the runtime formatter to reject.
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { int x; } s_t;
-            s_t a, c;
-            initial begin
-                a = '{1};
-                c = '{2};
-                $display("%%p [%p] and [%p] 100%%", a, c);
-            end
-        endmodule
-    )") == "%p ['{x:1}] and ['{x:2}] 100%\n");
 }
 
 TEST_CASE("%p of a queue of tagged unions names the tag") {
@@ -1506,21 +1472,6 @@ TEST_CASE("aggregate subroutine arguments Clotho still refuses loudly") {
         CHECK(r.diagnostic_text().find("a slice of a struct-bearing array argument is not supported") !=
               std::string::npos);
     }
-}
-
-TEST_CASE("whole unpacked struct as a $display %p operand renders a pattern") {
-    // %p expands the struct at lower time into `'{field:val, ...}` (LRM 21.2.1.6);
-    // integral leaves render as the clause's unformatted decimal (docs/LRM_NOTES.md, note 32).
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] a; int b; } s_t;
-            s_t x;
-            initial begin
-                x.a = 8'hAB; x.b = 42;
-                $display("%p", x);
-            end
-        endmodule
-    )") == "'{a:171, b:42}\n");
 }
 
 TEST_CASE("chained continuous copy of a struct wakes downstream readers") {

@@ -1,0 +1,5 @@
+read by a byte index: [-1]=11
+read by a byte index: [3]=33
+read by an int index: [3]=33
+read by an int index: [255]=11
+40-bit index: [1000000001]=44
