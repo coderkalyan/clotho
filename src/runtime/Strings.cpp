@@ -6,6 +6,7 @@
 
 // SystemVerilog strings: storage, methods and conversions.
 
+#include "NumberText.h"
 #include "RuntimeInternal.h"
 
 using namespace rt_internal;
@@ -308,41 +309,13 @@ extern "C" uint32_t rt_string_getc(const rt_string* s, int32_t i) {
 }
 namespace {
 
-// Shared digit-scan for the atoi family (LRM §6.16.9): consume leading digits
-// (and '_' separators) of `base`, stopping at the first other character or
-// end of string. No leading whitespace or sign handling — the clause
-// explicitly excludes them ("does not parse the full syntax for integer
-// literals"). Verified against iverilog. Underscore
-// interleaving rules out std::from_chars here; overflow wraps silently via
-// plain unsigned 32-bit accumulation, matching the clause's own truncation
-// note.
-int32_t str_atoi_base(const rt_string* s, uint32_t base) {
-    const char*    p     = str_data(s);
-    const uint64_t n     = str_len(s);
-    uint32_t       acc   = 0;
-    bool           found = false;
-    for (uint64_t k = 0; k < n; ++k) {
-        const char c = p[k];
-        if (c == '_') {
-            continue;
-        }
-        uint32_t v;
-        if (c >= '0' && c <= '9') {
-            v = static_cast<uint32_t>(c - '0');
-        } else if (c >= 'a' && c <= 'z') {
-            v = static_cast<uint32_t>(c - 'a') + 10;
-        } else if (c >= 'A' && c <= 'Z') {
-            v = static_cast<uint32_t>(c - 'A') + 10;
-        } else {
-            break;
-        }
-        if (v >= base) {
-            break;
-        }
-        acc   = acc * base + v;
-        found = true;
-    }
-    return found ? static_cast<int32_t>(acc) : 0;
+// The atoi family (LRM 6.16.9): the leading digits and underscores of `s`. No sign or leading
+// white space, and only the low 32 bits of the value.
+int32_t str_atoi_base(const rt_string* s, int base) {
+    uint64_t     value = 0;
+    NumberReader number(base, NumberReader::kDigits, { &value, nullptr, nullptr, 1 });
+    number.read(str_data(s), str_data(s) + str_len(s));
+    return static_cast<int32_t>(static_cast<uint32_t>(value));
 }
 
 // dst = sign + magnitude of `i` in `base`, lowercase digits (LRM §6.16.11-
@@ -474,88 +447,56 @@ double strtod_c(const char* s) {
 #endif
 }
 
-// std::from_chars(first, last, value) for a double whose `value` starts at 0.0,
-// the contract rt_string_atoreal was written against: the longest prefix that is
-// a decimal floating literal ([-]digits[.digits][e[+-]digits], no hex, no
-// leading '+' or whitespace) or [-]inf, infinity, nan or nan(chars) in any case,
-// rounded correctly; 0.0 when there is no such prefix or its value overflows or
-// underflows to zero. Written out for the same reason as shortest_double. The
-// conversion is the C library's, given only the accepted prefix: strtod alone
-// would read "0x10" as hex, and turn "1e400" into infinity.
+// The value of the longest prefix of [first, last) that is a real number:
+// [+|-]digits[.digits][e[+|-]digits], where the digits on one side of the point may be
+// missing and an underscore may follow a digit. 0.0 when there is none, or when its value
+// overflows or underflows to zero. The conversion is the C library's, given only the accepted
+// prefix: strtod alone would read "0x10" as hex and "inf" as infinity.
 double parse_double(const char* first, const char* last) {
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    // Past the digits at `q`, each of which underscores may follow.
+    const auto digits_at = [&](const char* q) {
+        if (q < last && digit(*q)) {
+            while (q < last && (digit(*q) || *q == '_')) {
+                ++q;
+            }
+        }
+        return q;
+    };
     const char* p = first;
-    if (p < last && *p == '-') {
+    if (p < last && (*p == '+' || *p == '-')) {
         ++p;
     }
-    // The length of `word` (lowercase letters) at p, in any case, or 0.
-    const auto word = [&](const char* w) -> size_t {
-        size_t k = 0;
-        while (w[k] != '\0' && p + k < last && (p[k] | 0x20) == w[k]) {
-            ++k;
+    const char* end    = digits_at(p);
+    bool        digits = end != p;
+    if (end < last && *end == '.') {
+        const char* const fraction = end + 1;
+        end                        = digits_at(fraction);
+        digits                     = digits || end != fraction;
+    }
+    if (!digits) {
+        return 0.0;
+    }
+    if (end < last && (*end | 0x20) == 'e') {
+        const char* x = end + 1;
+        if (x < last && (*x == '+' || *x == '-')) {
+            ++x;
         }
-        return w[k] == '\0' ? k : 0;
-    };
-    const auto  digit = [](char c) { return c >= '0' && c <= '9'; };
-    const char* end   = nullptr;
-    if (const size_t k = word("infinity"); k != 0) {
-        end = p + k;
-    } else if (const size_t k = word("inf"); k != 0) {
-        end = p + k;
-    } else if (const size_t k = word("nan"); k != 0) {
-        end = p + k;
-        if (end < last && *end == '(') {
-            const char* q = end + 1;
-            while (q < last && (digit(*q) || ((*q | 0x20) >= 'a' && (*q | 0x20) <= 'z') || *q == '_')) {
-                ++q;
-            }
-            if (q < last && *q == ')') {
-                end = q + 1;
-            }
-        }
-    } else {
-        const char* q      = p;
-        bool        digits = false;
-        while (q < last && digit(*q)) {
-            ++q;
-            digits = true;
-        }
-        if (q < last && *q == '.') {
-            ++q;
-            while (q < last && digit(*q)) {
-                ++q;
-                digits = true;
-            }
-        }
-        if (!digits) {
-            return 0.0;
-        }
-        end = q;
-        if (q < last && (*q | 0x20) == 'e') {
-            const char* x = q + 1;
-            if (x < last && (*x == '+' || *x == '-')) {
-                ++x;
-            }
-            if (x < last && digit(*x)) {
-                while (x < last && digit(*x)) {
-                    ++x;
-                }
-                end = x;
-            }
+        if (x < last && digit(*x)) {
+            end = digits_at(x);
         }
     }
     const size_t len = static_cast<size_t>(end - first);
     char         small[64];
     char*        buf = len < sizeof(small) ? small : static_cast<char*>(std::malloc(len + 1));
-    std::memcpy(buf, first, len);
-    buf[len]           = '\0';
+    *std::remove_copy(first, end, buf, '_') = '\0';
     errno              = 0;
     const double v     = strtod_c(buf);
     const bool   range = errno == ERANGE;
     if (buf != small) {
         std::free(buf);
     }
-    // from_chars reports overflow, and underflow to zero, as out of range and
-    // leaves `value` alone; a subnormal result is in range.
+    // ERANGE is also set for a subnormal result, which stands.
     return range && (v == 0.0 || std::isinf(v)) ? 0.0 : v;
 }
 
@@ -577,13 +518,9 @@ extern "C" int32_t rt_string_atobin(const rt_string* s) {
 extern "C" double rt_string_atoreal(const rt_string* s) {
     const char* p   = str_data(s);
     const char* end = p + str_len(s);
-    // Unlike the atoi family, atoreal accepts leading whitespace and a '+'
-    // sign (verified against iverilog); the real-literal parse accepts neither,
-    // so both are skipped by hand first.
+    // White space, a sign and a missing side of the point are an extension of LRM 6.16.10
+    // (docs/LRM_NOTES.md, note 89).
     while (p < end && scan_ws(static_cast<unsigned char>(*p))) {
-        ++p;
-    }
-    if (p < end && *p == '+') {
         ++p;
     }
     return parse_double(p, end);
