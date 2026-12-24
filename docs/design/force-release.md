@@ -67,8 +67,8 @@ scoped to the statically known forceable set.
   release the next write lands.
 - A module-level continuous `assign` and a child's output-port copy
   (`wire_ports`, an implicit continuous assignment, LRM 4.9.6) are gated and
-  made `force_site`-sensitive (`with_force_wake`, which also reaches concat
-  operands), so `release` reverts to them.
+  made `force_site`-sensitive (`add_continuous_process`, for every variable the
+  body assigns, `hir::Builder::force_sites`), so `release` reverts to them.
 - A nonblocking write is gated at commit time, in the NBA region
   (`StoreNbGated{lvalue, value, force_site, assign_site?}`): a `force` drops an
   NBA staged before it in the same step; one staged while forced lands if a

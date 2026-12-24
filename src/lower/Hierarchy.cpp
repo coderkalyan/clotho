@@ -1491,7 +1491,6 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 assign_place(dst, src, b, l);
             }
             sens.push_back(ir::WaitEvent{ .signal = child_sig, .edge = ir::Edge::Any });
-            sens = with_force_wake(std::move(sens), a.left());
         } else {
             // Input: drive the child net from the source rvalue, resized to the
             // port width; wakes on the source's reads. The copy is a continuous

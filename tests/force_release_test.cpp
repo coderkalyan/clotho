@@ -116,6 +116,9 @@ TEST_CASE("force: a class static property, written by name and through a handle"
             function void put(input logic [7:0] v);
                 this.s = v;
             endfunction
+            static function void set(input logic [7:0] v);
+                s = v;
+            endfunction
         endclass
         module top;
             C c = new;
@@ -126,6 +129,8 @@ TEST_CASE("force: a class static property, written by name and through a handle"
                 c.s = 8'd5;
                 c.put(8'd6);
                 c.s += 8'd1;
+                C::set(8'd2);
+                C::s <= 8'd3;
                 #1 $display("s=%0d", C::s);
                 release C::s;
                 c.s = 8'd7;
@@ -142,27 +147,40 @@ TEST_CASE("force: a class static property, written by name and through a handle"
     CHECK(run_capture_finish(src) == "s=170\ns=7\ns=85\ns=86\n");
 }
 
-// A continuous assignment naming a static property through a handle drives the class's
-// variable (LRM 8.9): a force overrides it, and the release reestablishes it (10.6.2).
-TEST_CASE("force: a static property a continuous assignment drives through a handle") {
+// Releasing a variable a continuous assignment drives reestablishes the assignment (LRM
+// 10.6.2), however the assignment names it: as a member of an assignment pattern (10.9),
+// an operand of a stream (11.4.14) or, through an object handle, a static property (8.9).
+TEST_CASE("force: a release reestablishes a continuous assignment, however it names the variable") {
     CHECK(run_capture_finish(R"(
 class C;
   static logic [7:0] s;
 endclass
 module t;
+  typedef struct { int a; int b; } pair_t;
+  pair_t p = '{1, 2};
+  logic [15:0] w = 16'h0102;
+  logic [7:0] u, v, y = 1;
+  int x, z;
   C c = new;
-  logic [7:0] y = 1;
+  assign '{x, z} = p;
+  assign {>>{u, v}} = w;
   assign c.s = y;
   initial begin
-    #1 force C::s = 8'd9;
+    #1 force x = 9;
+    force u = 8'd9;
+    force C::s = 8'd9;
+    p = '{3, 4};
+    w = 16'h0304;
     y = 8'd2;
-    #1 $display("%0d", C::s);
+    #1 $display("%0d %0d %0d %0d %0d", x, z, u, v, C::s);
+    release x;
+    release u;
     release C::s;
-    #1 $display("%0d", C::s);
+    #1 $display("%0d %0d %0d %0d %0d", x, z, u, v, C::s);
     $finish;
   end
 endmodule
-)") == "9\n2\n");
+)") == "9 4 9 4 9\n3 4 3 4 2\n");
 }
 
 // Each member of an assignment-pattern lvalue is assigned (LRM 10.9), so a forced one
@@ -183,10 +201,14 @@ module t;
     #1                      $display("%0d %0d", x, y);
     release x;
     '{x, y} = p;            $display("%0d %0d", x, y);
+    p = '{8, 9};
+    x <= 5;
+    '{x, y} <= p;
+    #1                      $display("%0d %0d", x, y);
     $finish;
   end
 endmodule
-)") == "7 2\n7 4\n3 4\n");
+)") == "7 2\n7 4\n3 4\n8 9\n");
 }
 
 // A force suppresses an update wherever the statement stands (LRM 10.6.2): in a branch

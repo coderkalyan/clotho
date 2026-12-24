@@ -1457,9 +1457,8 @@ void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
 
     // A continuous assign is a process sensitive to the source elements of
     // its expression (LRM 4.9.1): every signal the RHS reads, plus any read
-    // in an LHS selector (`assign mem[i] = x` is sensitive to i). A forced
-    // variable's driver also wakes on force_site so release reverts to it.
-    add_continuous_process(with_force_wake(continuous_events(e), left), l, b);
+    // in an LHS selector (`assign mem[i] = x` is sensitive to i).
+    add_continuous_process(continuous_events(e), l, b);
 }
 
 // The wait events of a continuous assignment: every signal its expression
@@ -1505,6 +1504,9 @@ void Lowerer::add_continuous_process(std::vector<ir::WaitEvent> wait_events,
                                      ir::SourceLoc              l,
                                      hir::Builder&              b,
                                      bool                       reactive_home) {
+    for (const ir::Signal site : b.force_sites()) {
+        wait_events.push_back(ir::WaitEvent{ .signal = site, .edge = ir::Edge::Any });
+    }
     add_process(ir::Process{ .activation    = ir::Activation::Always,
                              .wait_events   = std::move(wait_events),
                              .self_start    = true,
@@ -1819,48 +1821,6 @@ void Lowerer::join_pca_targets() {
             }
         }
     }
-}
-
-// A continuous driver (module-level `assign`, or a port connection) of a forced
-// variable must also wake on `force_site` so that `release` (force_site -> 0)
-// re-evaluates it and reverts the variable to the driver's current value (LRM 10.6.2
-// reestablish). Appends that wait event for every forceable root `lhs` writes, each
-// operand of a concatenation (whose own root is none) included; a no-op otherwise.
-std::vector<ir::WaitEvent> Lowerer::with_force_wake(std::vector<ir::WaitEvent> ev, const Expression& lhs) {
-    const ValueSymbol* r = nullptr;
-    switch (lhs.kind) {
-        case ExpressionKind::Concatenation:
-            for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
-                ev = with_force_wake(std::move(ev), *op);
-            }
-            return ev;
-        case ExpressionKind::Conversion:
-            return with_force_wake(std::move(ev), lhs.as<ConversionExpression>().operand());
-        case ExpressionKind::ElementSelect:
-            return with_force_wake(std::move(ev), lhs.as<ElementSelectExpression>().value());
-        case ExpressionKind::RangeSelect:
-            return with_force_wake(std::move(ev), lhs.as<RangeSelectExpression>().value());
-        case ExpressionKind::MemberAccess: {
-            // A static property named through an object handle is the class's one
-            // variable (LRM 8.9), not a part of the handle.
-            const auto& ma   = lhs.as<MemberAccessExpression>();
-            const auto* prop = ma.member.as_if<slang::ast::ClassPropertySymbol>();
-            if (prop == nullptr || prop->lifetime != slang::ast::VariableLifetime::Static) {
-                return with_force_wake(std::move(ev), ma.value());
-            }
-            r = prop;
-            break;
-        }
-        default:
-            r = lvalue_root(lhs);
-            break;
-    }
-    if (r != nullptr) {
-        if (const ir::ForceState* fs = force_state_of(*r)) {
-            ev.push_back(ir::WaitEvent{ .signal = fs->force_site, .edge = ir::Edge::Any });
-        }
-    }
-    return ev;
 }
 
 // Constant of the force_site signal's type (2-state i32).

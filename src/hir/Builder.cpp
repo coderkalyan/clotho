@@ -201,6 +201,42 @@ ir::Index Builder::assign(ir::Place place, ir::Index value, When when, ir::Sourc
     return emit({ Tag::Assign, ir::InstPayload{ .op_extra = { ir::place_as_value(place), extra } } }, loc);
 }
 
+const ir::ForceState* Builder::force_state_at(ir::Index place, ir::Index& handle) const {
+    handle = ir::kNoIndex;
+    if (mod_.force_states.empty()) {
+        return nullptr;
+    }
+    const auto at = static_cast<uint32_t>(root(place_at(place)));
+    if (tags_[at] == Tag::Signal) {
+        return mod_.force_state(payloads_[at].signal);
+    }
+    if (tags_[at] == Tag::IfaceSignal) {
+        const auto [op, member] = payloads_[at].op_extra;
+        handle                  = op;
+        return mod_.force_state(ir::decode_extra<ir::IfaceMember>(extra_, member).signal);
+    }
+    return nullptr;
+}
+
+std::vector<ir::Signal> Builder::force_sites() const {
+    std::vector<ir::Signal> sites;
+    if (mod_.force_states.empty()) {
+        return sites;
+    }
+    for (size_t k = 0; k < tags_.size(); ++k) {
+        if (tags_[k] != Tag::Assign) {
+            continue;
+        }
+        ir::Index handle;
+        // Through a handle the state is that of whichever instance it names: no one signal.
+        if (const ir::ForceState* state = force_state_at(payloads_[k].op_extra.op, handle);
+            state != nullptr && handle == ir::kNoIndex) {
+            sites.push_back(state->force_site);
+        }
+    }
+    return sites;
+}
+
 ir::Ir Builder::finish() {
     ir::Builder  mir(mod_);
     const size_t insts = tags_.size();
@@ -219,23 +255,18 @@ ir::Ir Builder::finish() {
         const ir::PayloadKind kind = ir::payload_kind(tag);
         ir::InstPayload       p    = payloads_[k];
         if (tag == Tag::Assign) {
-            // The variable the place is rooted at has the state, if it is a signal.
-            const ir::ForceState* state  = nullptr;
-            ir::Index             handle = ir::kNoIndex;
-            if (!mod_.force_states.empty()) {
-                const auto root = static_cast<uint32_t>(this->root(place_at(p.op_extra.op)));
-                if (tags_[root] == Tag::Signal) {
-                    state = mod_.force_state(payloads_[root].signal);
-                } else if (tags_[root] == Tag::IfaceSignal) {
-                    const auto [op, member] = payloads_[root].op_extra;
-                    state  = mod_.force_state(ir::decode_extra<ir::IfaceMember>(extra_, member).signal);
-                    handle = convert(op);
-                }
-            }
-            const auto   info  = ir::decode_extra<AssignInfo>(extra_, p.op_extra.extra);
+            ir::Index             handle;
+            const ir::ForceState* state = force_state_at(p.op_extra.op, handle);
+            const auto            info  = ir::decode_extra<AssignInfo>(extra_, p.op_extra.extra);
             const size_t first = mir.scratch_.size();
-            const auto   store = emit_assign(
-              mir, pool_, place_at(convert(p.op_extra.op)), convert(info.value), info.when, state, handle, locs_[k]);
+            const auto            store = emit_assign(mir,
+                                                      pool_,
+                                                      place_at(convert(p.op_extra.op)),
+                                                      convert(info.value),
+                                                      info.when,
+                                                      state,
+                                                      convert(handle),
+                                                      locs_[k]);
             if (state == nullptr) {
                 convert.add(store);
             } else {

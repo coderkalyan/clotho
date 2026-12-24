@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 #include "hir/Ir.h"
 #include "ir/Builder.h"
 
@@ -47,13 +49,24 @@ public:
     }
 
     // `place = value`, or `place <= value`; `value` has the type of `place`. While a `force` or a
-    // procedural `assign` owns the variable, the update is dropped (LRM 10.6).
+    // procedural `assign` owns the variable, the update is dropped (LRM 10.6). This is how a
+    // variable the source names is written; a `store` passes a force.
     ir::Index assign(ir::Place place, ir::Index value, When when, ir::SourceLoc loc);
+
+    // The `force_site` of each variable the body assigns by name that has force state, in the
+    // order of the assignments: what a continuous assignment also waits on, so that a release
+    // reestablishes it (LRM 10.6.2).
+    [[nodiscard]] std::vector<ir::Signal> force_sites() const;
 
     using BasicBuilder::finish; // $finish
     // Convert the body to MIR. The builder is spent afterwards, and the HIR goes with it. The
     // module's force_states must hold every variable the body assigns that has one.
     ir::Ir finish();
+
+private:
+    // The force state of the variable `place` is rooted at, or null. `handle` gets the virtual
+    // interface handle the place reaches it through, or kNoIndex.
+    [[nodiscard]] const ir::ForceState* force_state_at(ir::Index place, ir::Index& handle) const;
 };
 
 } // namespace clotho::hir

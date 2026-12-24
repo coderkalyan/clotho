@@ -1821,8 +1821,9 @@ private:
     ir::Index bit_like(ir::Index like, uint64_t value, hir::Builder& b, ir::SourceLoc l);
     ir::Index in_lvalue_domain(ir::Place lv, ir::Index v, hir::Builder& b, ir::SourceLoc l);
     // Writes `value` to the single place `lv`, converted to the domain of its storage
-    // (in_lvalue_domain). A timed write takes no account of a `force`: its caller refuses
-    // one on a force target (reject_timed_force_write).
+    // (in_lvalue_domain). A timed write is not dropped under a `force`; the statement,
+    // concatenation and stream forms refuse one on a force target
+    // (reject_timed_force_write), an assignment-pattern member does not.
     void assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::SourceLoc l, WriteWhen when = {});
     // Stops the compilation when `lhs` is rooted at a force / procedural `assign` target.
     void reject_timed_force_write(const Expression& lhs);
@@ -2469,8 +2470,6 @@ private:
     void register_net_force_site(const ProceduralAssignStatement& s, const Expression& lhs, const ValueSymbol& root);
 
     static const MemberAccessExpression* vif_member_access(const Expression& lhs);
-
-    std::vector<ir::WaitEvent> with_force_wake(std::vector<ir::WaitEvent> ev, const Expression& lhs);
 
     ir::Index site_const(uint32_t id, hir::Builder& b, ir::SourceLoc l);
 
