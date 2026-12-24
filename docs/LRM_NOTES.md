@@ -1351,3 +1351,17 @@ Clotho refuses to disable a block or task that calls a subroutine that forks (do
 
 Decided by the project owner. Tests: `tests/lrm/disable` (`finished_fork_children`,
 `finished_block_children`, `finished_task_children`, `block_returned_task_children`).
+
+## 92. What a continuous assignment waits on (10.3, 10.3.2, 4.9.1, 11.5)
+
+A continuous assignment is evaluated again when anything its right-hand side reads changes,
+including a variable read only inside a function it calls, and in functions that one calls; a
+function's own local variables do not count. 10.3 has the assignment occur "whenever the value of
+the right-hand side changes", and by 10.3.2 and 11.5 a function call is an operand. Against it, 4.9.1
+makes the process sensitive to "the source elements in the expression", and 9.2.2.2.2 gives
+sensitivity to a function's body to `always_comb` alone. A procedural `assign` and a `force` do the
+same, as 10.6 treats them "just as a continuous assignment". `always @*` waits only on the arguments
+(9.2.2.2.2). iverilog 13 waits only on the names in the expression.
+
+Decided by the project owner. Clotho does not follow it yet (#449). Tests:
+`tests/lrm/functions/continuous_assign_reads`, `force_reads_function`.

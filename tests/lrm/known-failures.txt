@@ -30,6 +30,8 @@ bug "functions/kill_own_process" #256 the caller runs on
 bug "functions/output_formal_storage" #175 the formals or result of a static subroutine are not static
 bug "functions/same_name_inside_void" #418 illegal code accepted
 bug "functions/static_init_block_no_keyword" #419 illegal code accepted, with a warning
+bug "functions/continuous_assign_reads" #449 a variable read only inside a called function is ignored
+bug "functions/force_reads_function" #449 a variable read only inside a called function is ignored
 bug "functions/static_init_function_no_keyword" #419 illegal code accepted, with a warning
 bug "functions/static_recursion_shared" #175 the formals or result of a static subroutine are not static
 bug "tasks_and_arguments/outdated_associative_delete" #118 the run stops when the container changes
