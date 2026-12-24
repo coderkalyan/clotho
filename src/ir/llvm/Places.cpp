@@ -43,28 +43,6 @@ Guarded BodyEmitter::place(Index i, Access access) {
     }
 }
 
-// Whether the path goes through an entry of an associative array, which a write allocates.
-bool BodyEmitter::in_assoc_entry(Index i) const {
-    while (true) {
-        switch (ir_->tag(i)) {
-            case Inst::Tag::AssocSelect:
-                return true;
-            case Inst::Tag::BitSelect:
-                i = ir_->payload(i).binary.l;
-                continue;
-            case Inst::Tag::PartSelect:
-            case Inst::Tag::DynPartSelect:
-            case Inst::Tag::ElemSelect:
-            case Inst::Tag::ArrSlice:
-            case Inst::Tag::MemberSelect:
-                i = ir_->payload(i).op_extra.op;
-                continue;
-            default:
-                return false;
-        }
-    }
-}
-
 // The storage a path starts from, which stays where it is.
 const Guarded& BodyEmitter::path_root(Index i) const {
     while (true) {

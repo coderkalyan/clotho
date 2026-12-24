@@ -85,9 +85,9 @@ exist, for every entry on the path:
 | `Create` | allocated (LRM 7.8.7) | stores, `ref` actuals, methods that grow a container |
 | `Existing` | nothing happens, nothing allocated | `delete` |
 
-A call that may have nothing to write (`$cast`, `$sscanf`, `$value$plusargs`, `$fgets`,
-`$fread`) reads its target first, and walks the path again with `Create` only once it
-knows that it writes.
+A call that may have nothing to write creates no entry when it writes nothing. `$cast`
+stores only a valid result, and `$sscanf`, `$fscanf`, `$value$plusargs`, `$fgets` and
+`$fread` write a temporary, which is assigned to the target only if there is a result.
 
 A `ref` argument is the one holder of an address past an operation. It checks that
 the container has not changed shape since it was bound.

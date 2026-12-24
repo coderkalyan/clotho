@@ -1848,6 +1848,8 @@ private:
                                          ir::SourceLoc        l,
                                          const IntraNbTiming* nbt = nullptr);
 
+    void emit_string_array_store(ir::Place lhs, ir::Ref type, ir::Index str, ir::Builder& b, ir::SourceLoc l);
+
     void emit_agg_store(ir::Place            lhs,
                         ir::Ref              type,
                         const Expression&    rhs,
@@ -4874,6 +4876,41 @@ private:
 
     // Null for an ordinary single-lvalue target.
     std::optional<RmwPlace> bind_rmw_place(const Expression& target, ir::Builder& b);
+
+    // An output argument of a system task (bind_output).
+    struct TaskOutput {
+        // What the actual is bound to: the place it names, the places a target such as a
+        // concatenation writes, or a slice of an array that has no place of its own.
+        using Target = std::variant<ir::Place, RmwPlace, const RangeSelectExpression*>;
+
+        const Expression*        actual;
+        Target                   target;
+        std::optional<ir::Place> temp = {}; // what the task writes, unless it yields a value
+    };
+
+    static const Expression& output_actual(const Expression& arg);
+
+    static bool is_packed_select(const Expression& e);
+
+    ir::Ref value_temp_type(const Expression& actual);
+
+    ir::Ref text_temp_type(const Expression& actual);
+
+    TaskOutput bind_output(const Expression& actual, ir::Builder& b);
+
+    TaskOutput bind_output(const Expression& actual, ir::Ref temp_type, ir::Builder& b);
+
+    void assign_output(const TaskOutput& out, ir::Index value, ir::Builder& b, ir::SourceLoc l);
+
+    void assign_output(const TaskOutput& out, ir::Builder& b, ir::SourceLoc l);
+
+    void assign_output_if_above(ir::Index         result,
+                                uint32_t          floor,
+                                const TaskOutput& out,
+                                ir::Builder&      b,
+                                ir::SourceLoc     l);
+
+    ir::Index lower_fgets(const Expression& actual, const Expression& fd_arg, ir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_compound_rhs(const AssignmentExpression& a, const CompoundRead& read, ir::Builder& b);
 
