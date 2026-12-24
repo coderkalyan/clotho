@@ -363,29 +363,12 @@ bool Lowerer::design_virtual_forks(slang::ast::Compilation& comp) {
             found = found || s.blockKind != StatementBlockKind::Sequential;
             visitDefault(s);
         }
-        void follow(const SubroutineSymbol& sub) {
-            if (!seen.insert(&sub).second) {
-                return;
-            }
-            sub.getBody().visit(*this);
-            if (const slang::ast::ClassType* clt = constructed_class(sub)) {
-                construct_base(*clt);
-            }
-        }
-        void construct_base(const slang::ast::ClassType& clt) {
-            visit_base_construction(clt, *this, [this](const SubroutineSymbol& ctor) { follow(ctor); });
-        }
-        void handle(const slang::ast::NewClassExpression& nc) {
-            visitDefault(nc);
-            if (const slang::ast::ClassType* clt = constructed_class(nc)) {
-                construct_base(*clt);
-            }
-        }
         void handle(const CallExpression& c) {
             visitDefault(c);
             if (!c.isSystemCall() && std::holds_alternative<const SubroutineSymbol*>(c.subroutine)) {
-                if (const auto* sub = std::get<const SubroutineSymbol*>(c.subroutine)) {
-                    follow(*sub);
+                const auto* sub = std::get<const SubroutineSymbol*>(c.subroutine);
+                if (sub != nullptr && seen.insert(sub).second) {
+                    sub->getBody().visit(*this);
                 }
             }
         }
@@ -464,44 +447,31 @@ void Lowerer::scan_disable_targets(const ProceduralBlockSymbol& blk) {
             if (c.isSystemCall() || !std::holds_alternative<const SubroutineSymbol*>(c.subroutine)) {
                 return;
             }
-            if (const auto* sub = std::get<const SubroutineSymbol*>(c.subroutine)) {
-                follow(*sub);
+            const auto* sub = std::get<const SubroutineSymbol*>(c.subroutine);
+            if (sub == nullptr) {
+                return;
             }
-        }
-        void handle(const slang::ast::NewClassExpression& nc) {
-            visitDefault(nc);
-            if (const slang::ast::ClassType* clt = constructed_class(nc)) {
-                construct_base(*clt);
-            }
-        }
-        void construct_base(const slang::ast::ClassType& clt) {
-            visit_base_construction(clt, *this, [this](const SubroutineSymbol& ctor) { follow(ctor); });
-        }
-        void follow(const SubroutineSymbol& sub) {
             bool forks = false;
-            if (const auto known = sub_forks.find(&sub); known != sub_forks.end()) {
+            if (const auto known = sub_forks.find(sub); known != sub_forks.end()) {
                 forks = known->second; // already walked
-            } else if (entered.insert(&sub).second) {
+            } else if (entered.insert(sub).second) {
                 std::vector<const Symbol*> saved;
                 saved.swap(open);
                 ++sub_depth;
                 const uint32_t before = forks_seen;
-                sub.getBody().visit(*this);
-                if (const slang::ast::ClassType* clt = constructed_class(sub)) {
-                    construct_base(*clt);
-                }
+                sub->getBody().visit(*this);
                 forks = forks_seen != before;
                 --sub_depth;
                 open.swap(saved);
-                sub_forks[&sub] = forks;
+                sub_forks[sub] = forks;
             } else {
                 return; // recursion in progress
             }
             // The static callee of a virtual call says nothing of the override that runs.
             // Assume the worst when any virtual method of the design forks: that
             // override's children are not in this block, and nothing here ends them.
-            if (!forks && !open.empty() && sub.isVirtual() && !sub.flags.has(slang::ast::MethodFlags::BuiltIn) &&
-                self->design_virtual_forks(sub.getParentScope()->getCompilation())) {
+            if (!forks && !open.empty() && sub->isVirtual() && !sub->flags.has(slang::ast::MethodFlags::BuiltIn) &&
+                self->design_virtual_forks(sub->getParentScope()->getCompilation())) {
                 forks = true;
             }
             if (forks) {
