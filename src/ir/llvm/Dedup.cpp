@@ -53,9 +53,7 @@ void DesignEmitter::report_dedup_stat() {
             if (s.anchor != SignalSlot::no_anchor &&
                 &anchors_[s.anchor] == &home) {
                 put32(1u);
-                for (const uint32_t f : s.path) {
-                    put32(f);
-                }
+                put32(s.field);
                 return;
             }
             // Unscoped/package signal: identical for every instance, still

@@ -31,15 +31,14 @@ void DesignEmitter::run() {
     if (stat_on(config_.stats, Stat::NeverX)) {
         report_never_x_stat();
     }
-    build_state_types();
+    build_slots();
     build_rng_global();  // before any body: every call site passes an RNG pointer
     build_wheel_global();    // before any body: a function reads the clock from it
     build_sched_flags();     // before compute_fusion_groups: a group is a list of def-local process ordinals
     compute_subscription_order();
     compute_fusion_groups(); // before build_wait_queues: bucket capacities count schedule-group subscriptions
-    // No stage before this names a state global.
-    classify_local_nets();
-    relayout_local_nets();
+    layout_.emplace(mod_, tree_, storage_, *queries_, facts_.vif_wait, classify_local_nets());
+    build_state_types();
     emit_state_global(); // before any body: storage_ptr resolves through the anchors
     if (stat_on(config_.stats, Stat::Dedup)) {
         report_dedup_stat();
@@ -319,7 +318,7 @@ std::vector<uint64_t> DesignEmitter::code_key(uint32_t anchor) const {
         key.push_back(s.anchor == SignalSlot::no_anchor
                         ? ~uint64_t{ 0 }
                         : reinterpret_cast<uintptr_t>(anchors_[s.anchor].ctx_ty));
-        key.push_back(s.path.empty() ? ~uint64_t{ 0 } : s.path.back());
+        key.push_back(s.field);
     }
     for (const FunctionId e : a.inst.decl.fn_externs) {
         key.push_back(a.inst.fn_extern_at.at(static_cast<uint32_t>(e)));
@@ -359,7 +358,7 @@ Emitter::LoweredBody DesignEmitter::for_instance(const SharedBody& rep, uint32_t
     const auto map = [&](Signal sig) {
         const SignalSlot& s = slots_[static_cast<uint32_t>(sig)];
         if (s.anchor == rep.anchor) {
-            return anchor_signals_[anchor][s.path.back()];
+            return anchor_signals_[anchor][s.field];
         }
         if (s.anchor != SignalSlot::no_anchor) {
             const auto at = tree_[rep.anchor].extern_at.find(static_cast<uint32_t>(sig));

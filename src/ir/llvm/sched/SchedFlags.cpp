@@ -85,30 +85,4 @@ llvm::Constant* DesignEmitter::sched_flag_ptr(uint32_t k) {
     return sched_wake_ptr(k, 0);
 }
 
-void DesignEmitter::relayout_local_nets() {
-    if (std::none_of(sched_state_.local_net.begin(), sched_state_.local_net.end(), [](uint8_t l) { return l != 0; })) {
-        return;
-    }
-    // The first layout's types stay in the context, unused; they give up their
-    // names so the new ones keep `<def>.state`.
-    for (auto& [def, fields, ty] : def_types_) {
-        ty->setName("");
-    }
-    def_types_.clear();
-    std::vector<const InstanceScope*> work;
-    for (const InstanceScope& top : mod_.tops()) {
-        work.push_back(&top);
-    }
-    while (!work.empty()) {
-        const InstanceScope* s = work.back();
-        work.pop_back();
-        if (const uint32_t a = tree_.of_scope(s->id); a != InstanceTree::none) {
-            build_scope_struct(*s, a);
-        }
-        for (const InstanceScope& c : s->children) {
-            work.push_back(&c);
-        }
-    }
-}
-
 } // namespace clotho::ir::backend

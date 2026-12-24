@@ -172,8 +172,8 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
                     put(pl->dyn[e].len, sym(sched_state_.wait_dyn_len_gv[si][e]));
                     put(pl->dyn[e].cap, b_.getInt32(static_cast<uint32_t>(sched_state_.wait_dyn_ty[si][e]->getNumElements())));
                 }
-                if (pl->vif[e] != no_port_elem && vif_head_ord_[si][e] != ~0u) {
-                    put(pl->vif[e], gep(a.ty, sym(a.state_gv), { 0, a.vif_head_base + vif_head_ord_[si][e] }));
+                if (pl->vif[e] != no_port_elem && layout_->head(sj, e) != StateLayout::none) {
+                    put(pl->vif[e], gep(a.ty, sym(a.state_gv), { 0, element_of(a.ty, layout_->head(sj, e)) }));
                 }
             }
         }

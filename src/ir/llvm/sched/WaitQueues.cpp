@@ -225,7 +225,7 @@ void DesignEmitter::build_wait_queues() {
             if (sl.anchor == SignalSlot::no_anchor) {
                 continue;
             }
-            const auto k = sl.path.back();
+            const auto k = sl.field;
             auto&      v = by_anchor[sl.anchor];
             if (k >= v.size()) {
                 v.resize(k + 1, Signal{ ~0u });

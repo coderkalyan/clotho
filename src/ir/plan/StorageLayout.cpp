@@ -52,6 +52,38 @@ Extent StorageLayout::compute(Ref type) {
     }
 }
 
+uint32_t StorageLayout::shape(Ref type) {
+    const auto key = static_cast<uint32_t>(type);
+    if (const auto it = shape_of_.find(key); it != shape_of_.end()) {
+        return it->second;
+    }
+    const Type& t = types::type_of(pool_, type);
+    // The kind, and what the parts are.
+    std::vector<uint32_t> parts{ static_cast<uint32_t>(t.kind) };
+    switch (types::storage_class(pool_, type)) {
+        case types::StorageClass::Managed:
+            break;
+        case types::StorageClass::Aggregate:
+            if (t.kind == Type::Kind::UnpackedArray) {
+                parts.push_back(types::array_dim(t));
+                parts.push_back(shape(t.element));
+            } else {
+                for (const Field& f : pool_.struct_fields(t.fields_id)) {
+                    parts.push_back(shape(f.type));
+                }
+            }
+            break;
+        default: {
+            const Layout layout = pool_.layout(type);
+            parts               = { static_cast<uint32_t>(Type::Kind::Bit), layout.width,
+                                    layout.domain == Domain::Four ? 1u : 0u, layout.may_z ? 1u : 0u };
+        }
+    }
+    const uint32_t n = shapes_.try_emplace(std::move(parts), static_cast<uint32_t>(shapes_.size())).first->second;
+    shape_of_.emplace(key, n);
+    return n;
+}
+
 const MemberLayout& StorageLayout::members(Ref type) {
     const auto key = static_cast<uint32_t>(type);
     if (const auto it = members_.find(key); it != members_.end()) {

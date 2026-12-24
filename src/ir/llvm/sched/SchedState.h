@@ -183,8 +183,6 @@ struct SchedState {
 
     std::unordered_map<uint32_t, llvm::Value*> chg_track;
 
-    std::vector<uint8_t>                       local_net;
-
     std::vector<SchedGroup>             sched;
 
     std::vector<uint32_t>               sched_of;
