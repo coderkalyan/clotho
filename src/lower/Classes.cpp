@@ -853,7 +853,7 @@ ir::FunctionId Lowerer::iface_unreachable_id() {
     }
     const ir::FunctionId id   = module_.reserve_function(module_.pool.void_type);
     module_.iface_unreachable = id;
-    ir::Builder b(module_);
+    hir::Builder b(module_);
     b.severity(static_cast<uint32_t>(ir::Severity::Fatal),
                "",
                "internal: interface method dispatched on a class that does not implement it",
@@ -919,7 +919,7 @@ void Lowerer::build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir
     const bool          is_task     = proto.subroutineKind == slang::ast::SubroutineKind::Task;
     const bool          is_void     = proto.getReturnType().isVoid();
     const ir::Ref       return_type = is_void ? module_.pool.void_type : lower_type(proto.getReturnType());
-    ir::Builder         b(module_);
+    hir::Builder        b(module_);
     const ir::SourceLoc el = to_source_loc(proto.location);
     if (is_void) {
         b.ret_void(el);
@@ -1052,7 +1052,7 @@ bool Lowerer::is_super_call(const slang::ast::CallExpression& call) {
 // spliced as `this`. Yields the object handle (a 2-state 64-bit value). A
 // default (implicit) constructor with no initializers has no constructorCall
 // and only the power-on defaults apply.
-ir::Index Lowerer::lower_new_class(const slang::ast::NewClassExpression& nc, ir::Builder& b) {
+ir::Index Lowerer::lower_new_class(const slang::ast::NewClassExpression& nc, hir::Builder& b) {
     const ir::SourceLoc l = loc(nc);
     // super.new is handled at the constructor's entry (build_function) and
     // no-op'd as a statement, so it never reaches here as an rvalue.
@@ -1103,7 +1103,7 @@ ir::Index Lowerer::lower_new_class(const slang::ast::NewClassExpression& nc, ir:
 void Lowerer::emit_object_rng_seed(const slang::ast::ClassType& clt,
                                    ir::Index                    handle,
                                    ir::Ref                      class_ref,
-                                   ir::Builder&                 b,
+                                   hir::Builder&                b,
                                    ir::SourceLoc                l) {
     const ClassRand& rd = class_rand_.at(&clt);
     if (!rd.present) {
@@ -1137,7 +1137,7 @@ void Lowerer::emit_object_rng_seed(const slang::ast::ClassType& clt,
 // virtual call on the copy and through a later `$cast` of it. So the copy
 // dispatches through the source's own descriptor to its class's synthesized
 // copy thunk, which allocates exactly its own class.
-ir::Index Lowerer::lower_copy_class(const slang::ast::CopyClassExpression& cc, ir::Builder& b) {
+ir::Index Lowerer::lower_copy_class(const slang::ast::CopyClassExpression& cc, hir::Builder& b) {
     const ir::SourceLoc  l         = loc(cc);
     const auto&          clt       = cc.type->getCanonicalType().as<slang::ast::ClassType>();
     const ir::Ref        class_ref = lower_type(*cc.type);
@@ -1152,7 +1152,7 @@ ir::Index Lowerer::lower_copy_class(const slang::ast::CopyClassExpression& cc, i
 // into one field table with the base's properties as a prefix, so this single
 // flat loop covers inherited and own properties in body order; static properties
 // are not in the body (they are shared, LRM 8.9) and so are correctly untouched.
-void Lowerer::emit_class_body_copy(ir::Index dst, ir::Index src, ir::Ref class_ref, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::emit_class_body_copy(ir::Index dst, ir::Index src, ir::Ref class_ref, hir::Builder& b, ir::SourceLoc l) {
     const ir::Place dst_body = b.handle_deref(dst, class_ref, l);
     const ir::Place src_body = b.handle_deref(src, class_ref, l);
     const ir::Type  t        = std::get<ir::Type>(module_.pool.get(class_ref));
@@ -1184,7 +1184,7 @@ void Lowerer::emit_class_body_copy(ir::Index dst, ir::Index src, ir::Ref class_r
         const ir::Ref   field_ty  = module_.pool.struct_fields(t.fields_id)[i].type;
         const ir::Place dst_field = b.member_select(dst_body, i, class_ref, l);
         const ir::Place src_field = b.member_select(src_body, i, class_ref, l);
-        emit_agg_copy(dst_field, src_field, field_ty, ir::Inst::Tag::Store, b, l);
+        emit_agg_copy(dst_field, src_field, field_ty, hir::Inst::Tag::Store, b, l);
     }
 }
 
@@ -1219,7 +1219,7 @@ void Lowerer::build_copy_thunk(const slang::ast::ClassType& clt, ir::Ref class_r
     std::vector<ir::Ref>    param_types{ class_ref };
     std::vector<ir::ArgDir> arg_dirs{ ir::ArgDir::In };
     std::vector<ir::Ref>    local_types{ class_ref };
-    ir::Builder             b(module_);
+    hir::Builder            b(module_);
     const ir::SourceLoc     el  = to_source_loc(clt.location);
     const ir::Index         src = b.load(b.local(0, class_ref, el), el);
     const ir::Index         dst = b.class_new(class_ref, el);
@@ -1246,7 +1246,7 @@ void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
                              const SubroutineSymbol*            ctor,
                              std::span<const Expression* const> actuals,
                              ir::Index                          handle,
-                             ir::Builder&                       b,
+                             hir::Builder&                      b,
                              ir::SourceLoc                      l) {
     if (is_weak_reference_class(clt)) {
         // `weak_reference::new` is bodyless and built in (LRM 8.30.2); every way of
@@ -1292,7 +1292,7 @@ void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
 // no constructor body. `passed` is what `clt`'s constructor was given.
 void Lowerer::emit_base_construction(const slang::ast::ClassType&       clt,
                                      ir::Index                          handle,
-                                     ir::Builder&                       b,
+                                     hir::Builder&                      b,
                                      ir::SourceLoc                      l,
                                      std::span<const Expression* const> passed) {
     const BaseConstruction base = base_construction(clt, passed);
@@ -1342,7 +1342,7 @@ void Lowerer::check_default_base_ctor(const slang::ast::ClassType& clt) {
 void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt,
                                         ir::Index                    handle,
                                         ir::Ref                      class_ref,
-                                        ir::Builder&                 b) {
+                                        hir::Builder&                b) {
     // Re-installed identically by the base-class recursion below, and restored on
     // the throwing path, so a nested `new` in an initializer (whose own inits run
     // against ITS object) cannot leak the wrong handle back out.
@@ -1385,7 +1385,7 @@ void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt,
             // than per-frame or once. A plain Store (the two arms below)
             // would bit-blast the aggregate's storage, or the container's
             // {ptr,len}-shaped handle, instead of building it.
-            emit_struct_store(lv, lower_type(prop.getType()), *init, ir::Inst::Tag::Store, b, il);
+            emit_struct_store(lv, lower_type(prop.getType()), *init, hir::Inst::Tag::Store, b, il);
         } else if (prop.getType().getCanonicalType().isString()) {
             b.store(lv, lower_expr(*init, b), il);
         } else {
