@@ -1,0 +1,2 @@
+both hold: pass=2 fail=0
+the second fails: pass=1 fail=1

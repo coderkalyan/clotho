@@ -1,0 +1,4 @@
+conflict: net x port 1
+port off: net 1 port z
+net forced: net 0 port z
+wand: net 0 ports 1 0

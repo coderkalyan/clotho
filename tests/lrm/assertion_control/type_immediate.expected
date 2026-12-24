@@ -1,0 +1,5 @@
+type 2 off: final ran
+type 2 off: simple 0, observed 1
+type 4 off: final ran
+type 4 off: simple 1, observed 0
+type 8 off: simple 1, observed 1

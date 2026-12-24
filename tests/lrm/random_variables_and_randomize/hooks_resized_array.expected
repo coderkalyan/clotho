@@ -1,0 +1,4 @@
+ok=1 size=1
+kept: pre=1 post=1
+removed: pre=1 post=0
+removed but held: pre=1 post=1

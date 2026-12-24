@@ -1,0 +1,5 @@
+tick 1: assert pass 0, assert fail 0, cover pass 0
+tick 2: assert pass 1, assert fail 0, cover pass 1
+tick 3: assert pass 0, assert fail 1, cover pass 0
+immediate pass
+tick 4: assert pass 1, assert fail 0, cover pass 1

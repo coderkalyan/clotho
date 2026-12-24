@@ -1,0 +1,11 @@
+int: 1
+typedef of int: 2
+int signed: 3
+struct: 1
+typedef of struct: 2
+array [2]: 1
+array [0:1]: 2
+Vec#(4): 1
+Vfour: 2
+S#(Vec#(4)): 1
+S#(Vfour): 2

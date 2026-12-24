@@ -1,0 +1,4 @@
+byte 1 00000000
+bit 0 00000000
+logic 0 xxxxxxxx
+logic signed 1 xxxxxxxx

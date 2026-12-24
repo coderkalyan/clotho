@@ -1,0 +1,5 @@
+instance 1, no flush: 1
+instance 2, disables its outermost block: 0
+instance 3, resumes from an event control: 0
+instance 4, disables its assertion: 0
+instance 5, no flush: 5

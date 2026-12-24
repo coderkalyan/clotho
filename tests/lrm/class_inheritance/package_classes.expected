@@ -1,0 +1,6 @@
+first: cast 1
+first: v 9
+first: own of first
+second: cast 1
+second: v 9
+second: own of second

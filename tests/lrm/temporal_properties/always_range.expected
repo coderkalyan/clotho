@@ -1,0 +1,8 @@
+high only in the range, always: pass=1 fail=0
+high only in the range, s_always: pass=1 fail=0
+low only at the lower bound, always: pass=0 fail=1
+low only at the lower bound, s_always: pass=0 fail=1
+low only at the upper bound, always: pass=0 fail=1
+low only at the upper bound, s_always: pass=0 fail=1
+low throughout, always: pass=0 fail=1
+low throughout, s_always: pass=0 fail=1

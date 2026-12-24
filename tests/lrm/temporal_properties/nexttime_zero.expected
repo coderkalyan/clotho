@@ -1,0 +1,2 @@
+only at the starting tick: pass=1 fail=0
+at every tick but that: pass=0 fail=1

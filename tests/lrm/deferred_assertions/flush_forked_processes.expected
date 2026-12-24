@@ -1,0 +1,5 @@
+child 1, final: reported
+parent, suspended only on #0: 1
+child 1, before its event control: 0
+child 1, after its event control: 1
+child 2, after its event control: 1

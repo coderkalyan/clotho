@@ -1,0 +1,4 @@
+$rose at ticks 0100
+$fell at ticks 0010
+$stable at ticks 0001
+$changed at ticks 1110

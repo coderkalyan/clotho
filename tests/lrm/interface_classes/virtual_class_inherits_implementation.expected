@@ -1,0 +1,2 @@
+inherited body: Base.f
+inherited prototype: C.g
