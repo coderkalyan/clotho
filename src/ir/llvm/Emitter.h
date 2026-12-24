@@ -385,8 +385,6 @@ protected:
 
     llvm::Function* declare_dpi_import(FunctionId id);
 
-    uint32_t home_param_index(bool is_task) const;
-
     // -- The scheduler trace --
 
     bool trace_on() const;

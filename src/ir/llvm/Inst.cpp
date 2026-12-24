@@ -1556,10 +1556,10 @@ void BodyEmitter::lower_inst(Index i) {
         }
 
         case Inst::Tag::Arg: {
-            const uint32_t k    = p.arg.position;
-            const uint32_t base = param_llvm_index_[k];
-            if (is_string_type(cur_fn_->param_types[k])) {
-                set_str(i, fn_->getArg(base));
+            const uint32_t k      = p.arg.position;
+            const Formal&  formal = sig_->formals[k];
+            if (formal.how == Passing::String) {
+                set_str(i, fn_->getArg(formal.first));
                 return;
             }
             const ValueType t = value_type_of(mod_.pool, p.arg.type);

@@ -225,7 +225,9 @@ private:
 
     llvm::Function* declare_function(FunctionId id);
 
-    llvm::Function* declare_task(FunctionId id);
+    const Signature& signature(FunctionId id) const {
+        return signatures_[static_cast<uint32_t>(id)];
+    }
 
     uint32_t subroutine_anchor(const Function& f) const;
 
@@ -234,12 +236,6 @@ private:
     llvm::Function* vtable_entry(FunctionId fid);
 
     void reserve_export_records();
-
-    uint32_t formal_param_count(const Function& f, size_t k) const;
-
-    std::vector<uint32_t> param_indices(const Function& f) const;
-
-    uint32_t task_record_param(const Function& f) const;
 
     // -- Tasks --
 
@@ -683,6 +679,8 @@ private:
     // shared-code check compares by their code (CodeText::Helpers).
     ankerl::unordered_dense::set<const llvm::Function*> module_helpers_;
 
+    // By FunctionId; an import (LRM 35.5) follows C's convention, and its entry is empty.
+    std::vector<Signature>       signatures_;
     std::vector<llvm::Function*> fn_decls_;
     // The record TYPES are module-lived. `join` uses the short { count, parent };
     // join_any / join_none use { count, parent, wake_at, refs }.
