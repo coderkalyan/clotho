@@ -120,7 +120,7 @@ diff --git a/source/ast/statements/MiscStatements.cpp b/source/ast/statements/Mi
 diff --git a/source/ast/symbols/MemberSymbols.cpp b/source/ast/symbols/MemberSymbols.cpp
 --- a/source/ast/symbols/MemberSymbols.cpp
 +++ b/source/ast/symbols/MemberSymbols.cpp
-@@ -1949,11 +1949,22 @@
+@@ -1949,11 +1949,26 @@
  }
  
  std::span<const RandSeqProductionSymbol::Rule> RandSeqProductionSymbol::getRules() const {
@@ -141,10 +141,14 @@ diff --git a/source/ast/symbols/MemberSymbols.cpp b/source/ast/symbols/MemberSym
 +        ASTContext context = bodyContext;
 +        context.scope = this;
 +        context.lookupIndex = SymbolIndex(UINT32_MAX);
++        // A fork around the randsequence is outside the scope of a production's own `ref`
++        // formals, which it may refer to (IEEE 1800-2023 9.3.2). A fork in a production's
++        // code sets the flag again.
++        context.flags &= ~ASTFlags::ForkJoinAnyNone;
  
          auto blocks = membersOfType<StatementBlockSymbol>();
          auto blockIt = blocks.begin();
-@@ -1961,12 +1972,11 @@
+@@ -1961,12 +1976,11 @@
          SmallVector<Rule, 8> buffer;
          for (auto rule : syntax->as<ProductionSyntax>().rules) {
              SLANG_ASSERT(blockIt != blocks.end());
@@ -158,7 +162,7 @@ diff --git a/source/ast/symbols/MemberSymbols.cpp b/source/ast/symbols/MemberSym
  }
  
  const RandSeqProductionSymbol* RandSeqProductionSymbol::findProduction(std::string_view name,
-@@ -2066,7 +2076,8 @@
+@@ -2066,7 +2080,8 @@
  }
  
  RandSeqProductionSymbol::Rule RandSeqProductionSymbol::createRule(
@@ -168,7 +172,7 @@ diff --git a/source/ast/symbols/MemberSymbols.cpp b/source/ast/symbols/MemberSym
  
      auto blockRange = ruleBlock.membersOfType<StatementBlockSymbol>();
      auto blockIt = blockRange.begin();
-@@ -2142,11 +2153,12 @@
+@@ -2142,11 +2157,12 @@
          }
      }
  

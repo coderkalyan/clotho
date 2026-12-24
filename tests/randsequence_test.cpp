@@ -318,3 +318,19 @@ TEST_CASE("a concurrent assertion in a production is rejected") {
     )");
     CHECK_FALSE(r.ok);
 }
+
+// A fork around the randsequence is outside the scope of a production's formals (9.3.2).
+TEST_CASE("a production uses its own ref formal inside a fork around the randsequence") {
+    constexpr std::string_view src = R"(
+        module m;
+            int x = 7;
+            initial begin
+                fork
+                    randsequence(s) s : p(x); p(ref int a) : { $display("%0d", a); }; endsequence
+                join_none
+                #1;
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "7\n");
+}

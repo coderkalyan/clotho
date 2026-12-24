@@ -3216,3 +3216,13 @@ bounds are computed (11.4.13).
 Inferred, except the `?:` and concatenation assignments, which the text settles. Code:
 `patches/slang-literal-operator-result.patch`. Tests: `tests/string_test.cpp` ("a number does
 not convert to a string without a cast").
+
+## 193. A production's `ref` formal inside a fork around the `randsequence` (9.3.2, 18.17.7)
+
+It may be referred to. 9.3.2 bars a `ref` formal inside a `fork ... join_any` or `join_none`;
+here the fork encloses the whole scope of the formal, and the process that binds it is the one
+that uses it, as with a task called from a fork.
+
+Inferred. Code: `patches/slang-randseq-body-context.patch`. Tests:
+`tests/randsequence_test.cpp` ("a production uses its own ref formal inside a fork around the
+randsequence").
