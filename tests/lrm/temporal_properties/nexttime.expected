@@ -1,0 +1,4 @@
+only at the next tick, nexttime: pass=1 fail=0
+only at the next tick, s_nexttime: pass=1 fail=0
+at every tick but the next, nexttime: pass=0 fail=1
+at every tick but the next, s_nexttime: pass=0 fail=1

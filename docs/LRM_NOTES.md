@@ -192,9 +192,9 @@ event control or `wait`, including one inside a task or function-called task the
 thread entered (the generation travels with the call). So a
 zero-delay glitch of the condition reports nothing, as a deferred assertion's does.
 A fork child is a thread of its own and flushes its own reports. Not gated. The
-resumes from `wait fork` and `wait_order` are not flush points, as note 54 says for
-deferred assertions, but a process that holds only unique/priority reports is not
-refused them: its reports there are kept. A `unique` or `priority` case that takes its
+resumes from `wait fork` and `wait_order` are flush points too when the process was
+suspended, as note 54 says.
+Deviation: Clotho keeps a `unique` or `priority` report across them (#704). A `unique` or `priority` case that takes its
 `default` matches, and has no no-match violation: 12.5.3 says of these checks that "it is
 not necessary to code a default case to trap unexpected case values".
 
@@ -225,10 +225,12 @@ nothing when it is false. The LRM gives it no statistics format, so Clotho count
 hits (the expression found true) of each site, per instance, and lists them in the
 `--coverage` report; a deferred `cover #0` / `cover final` counts at maturation, so a
 hit a later activation of its process supersedes is not one. `cover property` and
-`cover sequence` list attempts and matches. The report layout is Clotho's. Without
+`cover sequence` list attempts and matches. 16.3 also requires an immediate cover's "Number of times
+evaluated", and 16.14.3 a property cover's "Number of times succeeded because of vacuity".
+Deviation: Clotho lists neither (#706). The report layout is Clotho's. Without
 `--coverage` nothing is printed.
 
-Code: `src/lower/Assertions.cpp` (`lower_immediate_assertion`, `lower_deferred_assertion`, `add_cover_report`), `src/lower/SvaMonitor.cpp` (`emit_cover_attempt`), `src/runtime/Reports.cpp` (`cover_file`, `cover_sites_write`). Tests: `tests/severity_test.cpp` ("immediate cover runs the pass action when true", "immediate cover does nothing when false: no pass action, no report"), `tests/coverage_test.cpp` ("coverage: an immediate cover counts its hits ..."). Design: `docs/design/functional-coverage.md` (Cover statements).
+Code: `src/lower/Assertions.cpp` (`lower_immediate_assertion`, `lower_deferred_assertion`, `add_cover_report`), `src/lower/SvaMonitor.cpp` (`emit_cover_attempt`), `src/runtime/Reports.cpp` (`cover_file`, `cover_sites_write`). Tests: `tests/lrm/immediate_assertions/cover_action`, `tests/coverage_test.cpp` ("coverage: an immediate cover counts its hits ..."). Design: `docs/design/functional-coverage.md` (Cover statements).
 
 ## 22. `disable` of a procedure's outermost block (16.4.4)
 
@@ -244,11 +246,11 @@ Code: `src/ir/Ir.h` (`DeferFlush`). Tests: `tests/loop_test.cpp` ("a fork child'
 The LRM does not say whether an attempt whose antecedent matches more than once
 owes one verdict or one per obligation. Clotho gives the attempt one: it fails at
 its first failing obligation and passes when all of its obligations have passed,
-and `cover property` counts attempts, not obligations. A monitor on the counted
-discipline still reports per obligation, because a counted obligation has no
+and `cover property` counts attempts, not obligations. A vacuously true attempt has one verdict too and runs the pass statement once. Deviation: a
+monitor on the counted discipline reports per obligation, because a counted obligation has no
 bounded lifetime to carry an attempt id through.
 
-Code: `src/lower/Lowerer.cpp` (`attempt_ring_size`). Tests: `tests/sva_test.cpp` ("a twice-matching attempt reports only its first failing obligation", "a cover of an implication counts a twice-matching attempt once"), `tests/sva/diff_attemptverdict.sv`, `tests/sva/diff_multimatch.sv`. Design: `docs/design/concurrent-assertions.md` (What this document does not establish).
+Code: `src/lower/Lowerer.cpp` (`attempt_ring_size`). Tests: `tests/lrm/concurrent_statements/implication_one_result`, `tests/sva/diff_attemptverdict.sv`, `tests/sva/diff_multimatch.sv`. Design: `docs/design/concurrent-assertions.md` (What this document does not establish).
 
 ## 24. Attempts that share an obligation (16.14.1)
 
@@ -739,9 +741,9 @@ before it matures in the instant it is in), for a delay (`#n`, `#0`), or for a c
 `##n`: the clause names only event controls and wait statements, and its own a3 / a4
 example relies on a delay not flushing.
 
-`wait fork` and `wait_order` are `wait_statement`s in the grammar (A.6.5), but the clause does
-not say it means them, and whether a `wait fork` that finds no child suspended is not known
-to the frontend, so a process that holds a deferred assertion is refused both. A task the
+`wait fork` and `wait_order` are wait statements too (9.4.3 gives "the wait statement" all the forms
+of Syntax 9-5), so they flush when they suspended the process. Deviation: a process that holds a
+deferred assertion is refused both. A task the
 process calls that waits on an event control flushes the process's reports where it
 resumes, as the process's own event control does: the generation of the calling thread is
 published through the call, for a virtual task and a task reached through other tasks too.
@@ -754,10 +756,11 @@ disable and not because its event occurred, and 16.4.2's first bullet, read alon
 flush it. Clotho takes 16.4.4's explicit sentence. Disabling "a specific deferred assertion"
 by its label cancels its reports; that is refused (docs/TODO.md).
 
-A fork child is a process, and a `disable` of its own outermost block flushes its reports.
-16.4.2 does not say what happens to them when something else ends the child: `disable fork`,
-`process::kill`, or a `disable` of a block around the fork. None of these disables the child's
-outermost scope, so Clotho lets the reports mature.
+A fork child is a process, and a `disable` of its own outermost block flushes its reports, as does a
+`disable` of a block or task that lies around the whole child (16.4.2, 9.6.2). `disable fork` and
+`process::kill` are not flush points. Against it, 16.4.4 says disabling a task or an inner scope
+does not flush "any pending reports". Deviation: Clotho lets the child's reports mature when a
+block around the fork is disabled (#705).
 
 Code: `src/lower/Timing.cpp` (`flush_deferred_on_resume`, `lower_event_wait`, `lower_wait_stmt`, `lower_wait_order`), `src/lower/Assertions.cpp` (`design_has_reports`, `task_flushes_reports`), `src/lower/Statements.cpp` (`lower_disable`, the `wait fork` case), `src/ir/llvm/Inst.cpp` (`DeferFlush` in a task). Tests: `tests/severity_test.cpp` ("deferred assertion: resuming from an event control or a wait statement flushes the report", "deferred assertion: what is not a resume from an event control keeps the pending report", "deferred assertion: wait fork and wait_order are refused", "deferred assertion: a wait inside a called task flushes the calling process's report"), `tests/loop_test.cpp` ("a disable flushes a deferred report only at the outermost scope, for every deferred statement", "a disabled block's process parked on an event keeps its pending report unless it is the outermost"). Oracle: none; iverilog rejects deferred assertions and Verilator reports at the point of execution.
 
@@ -907,9 +910,12 @@ Code: `src/lower/Coverage.cpp` (`cover_report_overlaps`). Tests: `tests/coverage
 
 ## 62. `start()` and `stop()` on a coverpoint (19.8, Table 19-5)
 
-Table 19-5 gives `start()` and `stop()` to covergroup, coverpoint and cross, as "Starts collecting coverage information" and "Stops collecting coverage information", and says no more. Clotho reads the covergroup's switch and each coverpoint's as independent: a coverpoint counts a sample only while both are on, and neither call undoes the other.
+Table 19-5 gives `start()` and `stop()` to covergroup, coverpoint and cross, as "Starts collecting coverage information" and "Stops collecting coverage information", and says no more. Clotho reads the covergroup's switch and each coverpoint's as independent: a coverpoint counts a sample only while both are on, and neither call undoes the other. At a sample taken while stopped an item sees nothing, as with a
+false `iff`: a cross of a stopped coverpoint cannot count, and no transition spans the sample, its
+values not being at "two successive sample points" (19.5.2). Against it, Table 19-5 gives a cross
+its own switch.
 
-Code: `src/runtime/Coverage.cpp` (`rt_cover_start_point`, `rt_cover_hit`). Tests: `tests/coverage_test.cpp` ("coverage: stop and start on a coverpoint").
+Code: `src/runtime/Coverage.cpp` (`rt_cover_start_point`, `rt_cover_hit`). Tests: `tests/lrm/coverage_computation/stop_coverpoint`.
 
 ## 63. Which objects own an RNG (18.14.1, 18.14.2, 18.13.3-18.13.5)
 
@@ -1333,7 +1339,8 @@ Ruled by the LRM judges (Inferred). Code: `src/lower/Assign.cpp`.
 ## 87. Coverage option values the standard gives no range (19.7, 19.10, 19.5.3)
 
 A negative `goal` or `at_least` is legal, and a negative `at_least` covers every bin from the
-start. `auto_bin_max = 0` is legal and creates no automatic bins. In a covergroup definition
+start. `auto_bin_max = 0` is legal and creates no automatic bins for a coverpoint that is not of an enum type; an enum has one bin per
+constant whatever the option says (19.5.3). In a covergroup definition
 Clotho refuses all of these as unsupported.
 
 Ruled by the LRM judges (Inferred). Code: `src/lower/Coverage.cpp`.
@@ -2746,3 +2753,453 @@ Ruled by the LRM judges (Inferred; the lone list is Text).
   against it.
 
 Ruled by the LRM judges (Inferred; two productions with one name is Text).
+
+## 166. Immediate assertions: a dangling `else`, and failures in constant functions (16.3, 13.4.3)
+
+- In `if (a) assert (b) s1; else s2;` the `else` belongs to the `assert`, the nearest construct that
+can still take one, as 12.4 has it for "the closest previous if". In `if (a) cover (b) s; else t;`
+it is the `if`'s, since `cover` takes none. Against it, 12.4 speaks only of `if`.
+- A severity task reached in a constant function call, a failing assertion's default `$error`
+included, reports at elaboration, and `$error` or `$fatal` stops the simulation from starting.
+13.4.3 ignores system tasks "except for the elaboration severity system tasks". Against it,
+20.10.1 says elaboration tasks "shall be called outside procedural code".
+
+Ruled by the LRM judges (Inferred).
+
+## 167. What a deferred assertion's action may be, and when its operands are read (16.4)
+
+- A nonvoid function is a legal action, with a warning when called bare, and so is `void'(f())`: the
+16.4.2 example calls one. Against it, 16.4 lists void functions and examples are informative.
+- A subroutine with an `output` or `inout` formal is illegal as the action: 16.4 offers arguments
+"by value as an input" or "by reference as a ref or const ref". Against it, the sentence says
+"may".
+- A whole queue, dynamic or associative array, a class handle, an element of a dynamic container, a
+non-static class property and a plain `ref` formal may not be passed by reference. 16.4 forbids
+"automatic or dynamic variables", and Annex P counts queues and class handles as dynamic. Against
+it, Annex P is informative.
+- In `show(arr[i])` the `i`, and the `obj` of `obj.method()`, are fixed when the assertion executes,
+and `arr[i]` is read later: 16.4.2 has "the subroutine arguments of the action block" evaluated on
+each failure. Against it, a reference is read with "the current values of the underlying variables
+in the Reactive region", which could include `i`.
+- A `final` action may write its call's automatic variables, not static locals or outside variables.
+4.4.2.9 forbids writing "any net or variable"; variables of the call alone are no part of the
+settled state. Against it, a static formal is written by the copy-in and persists too.
+- `cover #0 (a) begin ... end` is illegal: a deferred cover is a deferred assertion, and only a
+single call can be queued. Against it, the "shall" sentence of 16.4 names the `action_block`,
+which `cover` does not have.
+
+Ruled by the LRM judges (Inferred).
+
+## 168. The time step of a `$past` gate (16.9.3, 16.5.2)
+
+`expression2` of `$past`, as in `$past(v, , en)`, is read with its current value when the clock
+event occurs, as the `iff` of a gated clock is; it is not sampled. So `en` falling in a time step
+before the edge drops that tick. The same holds in procedural code and with an explicit or inferred
+clock, and `$past(v, , $sampled(en))` asks for the sampled gate. 16.9.3 counts the time steps "in
+which the event ev iff expression2 occurred", and 9.4.2.3 says of `iff` that the event "only
+triggers if the expression after the iff is true". Against it, the normative F.6.2 puts `e2` in the
+sequence beside the clock, as a sampled Boolean.
+
+Ruled by the LRM judges (Inferred).
+
+## 169. When `expect`, `restrict` and `$finish` leave an action unrun (16.14, 16.17)
+
+- A disabled `expect` unblocks in the time step of the disable and runs neither action. The process
+continues once the property "completes its evaluation", and a disabled one is over. Against it,
+16.17 blocks "until the given property succeeds or fails".
+- `restrict property` is illegal in an action block: it has "the same semantics" as
+`assume property` (16.14.4), which is banned there. Against it, the prohibitions do not name it.
+- After an `expect` in module code the next statement runs in the Active region, in a program in the
+Reactive region. 14.10 has a module process woken from the Observed region execute "in the first
+Active region after the Observed region". Against it, the pass and fail code is Reactive, and no
+sentence moves the thread back.
+- An attempt still undecided at `$finish` runs no action and no default `$error`, whether it waits
+on `s_eventually`, `always` or a clock that stopped; a deferred report not yet matured is dropped.
+40.5.2 counts attempts "that have not yet reached any conclusion" as in progress. Against it,
+16.12.3 says of a finished trace that "the assertion a1 will fail". Deviation: Clotho runs the
+fail action of an undecided attempt (#665).
+
+Ruled by the LRM judges (Inferred).
+
+## 170. Concurrent assertions in procedures and terminated processes (16.14.6, 9.2.2.2.1)
+
+- A plain static operand of a concurrent assertion in `always_comb` is in the sensitivity list; its
+clocking event and action block are not. 9.2.2.2.1 takes what is read in the block, with no
+exception for these operands, and 16.14.6.2 advises not to "use consts in this example". Against
+it, the procedure reads only constant and automatic values when it queues the assertion.
+Deviation: `always_comb` is also sensitive to reads in the action block (#452).
+- A concurrent assertion is illegal in a task, function, class method or `final` procedure; a `fork`
+block in `initial` or `always` may hold one. 16.14 lists where one may stand. Against it, the
+grammar allows it and the list says "may".
+- Pending instances and deferred reports of a process ended by `disable fork` or `kill` still
+mature: neither is a flush point, and 9.6.3 separates them from `disable`. Against it, `disable`
+of the child's block flushes, so two ways of ending one process differ.
+- Disabling a forked child's outermost block, or a block or task around it, flushes the child's
+queue: 16.4.2 and 16.14.6.2 list "The outermost scope of the process is disabled". Against it,
+16.4.4 says
+disabling a task or an inner scope does not flush "any pending reports". Deviation: a `disable`
+leaves pending procedural concurrent assertions queued (#414).
+- A `const'(s)` cast in `disable iff` keeps the value saved when the instance was queued: 16.14.6.1
+saves const expressions and automatic variables. Against it, 16.12 takes the values "in the
+current simulation cycle".
+- An instance queued from a reactive region matures in the same time step, and starts in it if the
+clock ticked: a pending instance is Observed-region work (4.5). Against it, no clause calls a
+queue entry an event.
+
+Ruled by the LRM judges (Inferred).
+
+## 171. Which clock a procedural or generated assertion takes (16.13, 16.14.7, 16.16)
+
+- `$inferred_clock` in a property instantiated under `@(negedge clk) p` is the negedge, whatever the
+default clocking: it follows "clock flow rules to the point where $inferred_clock is called".
+Against it, a top-level property takes its event "at the location of the assertion statement".
+- `triggered` in a disable condition may refer to a sequence on another clock if the sequence is
+explicitly clocked: no clock flows into a disable condition (16.13.3). Against it, 16.9.11 says
+the clocks "shall always be the same".
+- A multiclocked property may take its leading clock from the default clocking and not from the
+procedure: the `a3` example of 16.16 is illegal as its comment says, and writing the clock makes
+it legal. Against it, rule c of 16.16 treats the inferred clock "as though it had been written".
+
+Ruled by the LRM judges (Inferred).
+
+## 172. A default clocking in a generate block (14.11, 14.12, 16.16)
+
+A default clocking in an instantiated generate block is the default of the whole module, interface,
+program or checker, for `##n` and for assertion clocks alike. Two in one module are an error,
+whether in two blocks, two loop iterations, or a block and the module; `if (N) ... else ...` may
+choose one. 14.12 says the scope "includes the module, interface, program, or checker that contains
+the declaration", and 14.11 asks about the "current module". 27.3 does not make the block a module
+here: a default does not reach instantiated modules, so the module's own would not reach into it.
+Against it, 14.12 first limits the default to "the scope containing the default clocking
+specification statement", and 16.15 gives `default disable iff` a scope per generate block.
+
+Ruled by the LRM judges (Inferred).
+
+## 173. Which instances an assertion control call reaches (20.11)
+
+- `$assertoff(1)` without a list affects the assertions in the top-level modules only: calls with no
+list "affect the whole design", and levels count from its tops. Against it, levels are defined
+below a specified module instance.
+- Only instances count as levels: generate and named blocks of a listed module belong to its level,
+and levels do not apply to an assertion listed by name. 21.7.1.2 counts so for `$dumpvars`.
+Against it, 23.6 calls each generate block and task a "hierarchical level".
+- A variable in the scope list is an error: the arguments name "any scopes or individual
+assertions". Against it, the syntax admits any hierarchical identifier.
+- A real argument is illegal, `$assertcontrol(4.0)`: each "shall be an integer expression". Against
+it, the term is undefined and reals convert elsewhere.
+- A call with a value outside the tables, an x bit or a negative level does nothing, with a warning;
+a mask of 0 selects nothing. The tables give the "valid values". Against it, unknown mask bits
+could simply be ignored.
+
+Ruled by the LRM judges (Inferred).
+
+## 174. What switching assertions off or their actions off reaches (20.11)
+
+- Off or Kill in the Active region prevents that tick's attempt: "Concurrent assertions are
+evaluated in the Observed region" (16.5), and after Off "No new attempts will be started".
+- A procedural instance already queued survives Off and not Kill, and after Off a matured instance
+starts at its next clock: pending instances "may still mature". Against it, Off also says no new
+attempts start.
+- Neither Off nor Kill in the Reactive region stops an action already decided, since a matured
+report "may no longer be flushed" (16.4.1). Against it, Kill aborts what is executing.
+- PassOff and FailOff leave pending instances and deferred reports alone: what is "already
+executing" is not affected. Against it, a pending instance has evaluated nothing.
+- With its action switched off a deferred assertion does not evaluate the action's arguments, and
+switching it on later in the step does not bring the report back: they are evaluated when "a
+pending assertion report is queued". Against it, 16.4.2 also evaluates them "even though the
+action block itself is not executed".
+- After PassOff and then NonvacuousOn an immediate assertion's pass action runs, and VacuousOff
+never affects it: a plain expression is never vacuous. Against it, 16.14.8 defines vacuity only
+for properties.
+- An `expect` counts as executing from the moment it is reached, before its first tick. Against it,
+its first evaluation is "on the next clocking event".
+
+Ruled by the LRM judges (Inferred; Off or Kill in the Active region is Text).
+
+## 175. An event trigger in a function called from a continuous assignment (13.4.4)
+
+A function that executes `-> e` may be called from a continuous assignment or a static initializer;
+one that executes `->> e` may not. 13.4.4 restricts events that "cannot become active until after
+that function returns", and `->` acts at once (15.5.1). Against it, 13.4.4 lists event triggers
+beside three deferred constructs.
+
+Ruled by the LRM judges (Inferred).
+
+## 176. The pass action of a vacuous success (16.12.7, 16.14, 16.17, 20.11)
+
+- An attempt of `assert`, `assume` or `cover property` that succeeds vacuously runs the pass
+statement once, unless an assertion control has turned vacuous pass actions off. 20.11: "By
+default, the pass action is executed on vacuous success." Against it, 16.14.8 says such a success
+"is not considered a pass or a failure". Deviation: Clotho does not run it (#526).
+- `expect` runs its pass statement and then goes on: the implication "succeeds and returns true"
+(16.12.7), and the process unblocks "When the property succeeds or fails". With vacuous pass
+actions off the statement is skipped and the process still goes on. Against it, the same sentence
+of 16.14.8.
+- The operator that made the attempt vacuous does not matter: a true attempt runs the pass
+statement, a false one the fail statement, a disabled one neither. 16.14.1 runs the pass
+statements when the property "is evaluated to be true". Against it, 16.14.8 keeps vacuous
+successes apart in what it counts.
+
+Ruled by the LRM judges (Text).
+
+## 177. Sampled values without a history, in action blocks and in aborts (16.5.1, 16.9)
+
+- Before the first tick, `$past` of an automatic variable or const cast is its current value:
+`$past(b[i])` in a loop is bit `i` of the initial `b`. 16.9.3 says that loop returns "the past
+value of the i-th bit of b". Against it, 16.5.1 gives "any other variable" its type's default,
+which would make `i` 0.
+- A clocking block input that has not sampled has its type's default, x for `logic`, whatever the
+signal's initial value, in `$past(cb.a)`: a clockvar is an object of its own and its declaration
+assigns none. Against it, 16.18 calls assertions on `a` and `cb.a` equivalent.
+- In a delayed action block `$sampled` and the past value functions give the values of the tick
+where the attempt ended, since there they "are evaluated in the same context as in the assertion";
+a plain signal is read when the block runs. Against it, 16.9.3 counts `$past` back from the step
+"in which $past is evaluated".
+- Future functions are legal in an abort condition and illegal in a clocking event or `disable iff`:
+16.9.4 allows them "only in property_expr or in sequence_expr". Against it, by the grammar an
+inner clocking event is inside `property_expr`. Deviation: `accept_on` and `reject_on` read the
+current value of their condition, not the sampled one (#538).
+- `const'(x)` in a module-level assertion is read once, when the attempt starts, and keeps that
+value for the attempt: 6.24.1 treats it "as though it had been used to define a const variable".
+Against it, 16.5.1 says only "the current value of its argument".
+
+Ruled by the LRM judges (Inferred).
+
+## 178. Sequence operators (16.7, 16.9)
+
+- An x operand neither matches nor ends `b[->n]` or `b[=n]`: 16.9.2 asks for "no match of the
+operand strictly in between". Against it, the equivalence there is written with `!b`, and `!x` is
+x.
+- `empty ##1 empty` is empty, so `(1[*0] ##1 1[*0]) ##1 b` matches `b`: `##1` is associative
+(F.3.4). Against it, 16.9.2.1 states its rule for a `seq` that "may be empty or nonempty" in a way
+that needs an end point.
+- `a within seq` gives a match for each place `a` fits in each match of `seq`: 16.9.10 defines it
+through `intersect`, where "Each such pair results in a match". Against it, the same clause asks
+only for "some subinterval". Deviation: `cover sequence` reports only the first match of an
+attempt (#528).
+- `a ##1 e throughout b` is an error without parentheses: `##` binds tighter (Table 16-1), so the
+left operand of `throughout` would be a sequence. Against it, the grammar has one derivation, the
+legal one.
+- A delay, repetition count, tick range or `$past` tick count with an x or z bit is an error: 16.7
+wants "an integer value" that "can only be 0 or greater". Against it, `#x` is zero (9.4.1).
+
+Ruled by the LRM judges (Inferred).
+
+## 179. Sequence and property declarations and their operands (16.6, 16.8, 16.10)
+
+- An array, structure or string may be a whole assertion expression, true if its packed bits are:
+16.6 asks only that the type be "cast compatible with an integral type". Class handles, chandles
+and unpacked unions have no such cast. Against it, 12.4 defines truth for numbers only.
+- A module-level assertion may read elements of dynamic arrays, queues and associative arrays: 16.6
+says how sampled elements stay alive and uses `q[0]` in a property. Against it, 6.21 limits such
+references "to procedural blocks".
+- A formal written `[3:0] x` has type `logic [3:0]`, to which the actual is cast, as a declaration
+with only a range has (6.7.1, 6.8). Against it, 16.8 says "There is no default type for a formal
+argument". Deviation: an actual is not cast before it replaces the formal (#645).
+- Too many actuals, an unknown name and a formal bound twice are errors: actuals are "bound to
+formal arguments by name or by position", and an extra one has nothing to bind to. Against it,
+16.8 lists its errors without these.
+
+Ruled by the LRM judges (Inferred).
+
+## 180. Recursive properties (16.12.17, F.7)
+
+- A strong operator may not be applied to a property that depends on a recursive one: after
+flattening it instantiates one (16.12). Against it, the sentence of 16.12.17 on dependent
+properties names only `not`.
+- A cycle of mutual recursion needs an advance in time somewhere, not at every instance: F.7 gives
+the "precise versions" of the restrictions, and 16.12.17 declares such a `p3`/`p4` pair legal.
+Against it, the prose wants all recursive instances "after positive advances in time".
+- A recursive property may be the right operand of `implies`, not its left, nor an operand of `iff`,
+`#-#` or `#=#`, which hide a `not` or a strong `nexttime` (F.3.4.3). Against it, the restriction
+lists its operators without these, and `reject_on` shows that a hidden `not` is not always fatal.
+
+Ruled by the LRM judges (Inferred).
+
+## 181. Property operators, ranges and aborts (16.12)
+
+- `not a |-> b` and `a implies b |-> c` are errors without parentheses: `not` and `implies` bind
+tighter than `|->` (Table 16-3), and an antecedent is a sequence. Against it, the grammar's only
+derivation is the legal one.
+- An `else` in a property belongs to the nearest `if` that lacks one, as in 12.4 and in generate
+constructs, where it "always belongs to the nearest if construct". Against it, neither rule is
+stated for properties.
+- A real `case` expression in a property compares by value, so `-0.0` matches `0.0` and NaN nothing:
+16.12.16 takes the comparison from 12.5. Against it, F.3.4.3.5 defines it through `===`, which
+Table 11-1 forbids for a real.
+- `eventually [3:1]` and `eventually [-1:1]` are errors, like every other reversed or negative tick
+range, since F.3.4.3.9 defines `s_always` through `eventually`. Against it, the restriction stands
+in the clause on `always`.
+- `s |=> accept_on (r) @(posedge c2) p` sees an `r` that pulses before the first `c2` tick: the
+consequent starts one step after the match and `accept_on` has no clock of its own (F.5.1.2).
+Against it, 16.12.7 starts the consequent at "the clock tick after the end point". Deviation: an
+asynchronous abort takes effect only at the next clock tick (#654).
+
+Ruled by the LRM judges (Inferred).
+
+## 182. What a clocking input samples (14.3, 14.13)
+
+- Before the first clocking event, and for a skew that reaches before time 0, an input reads the
+declared initial value of the static signal, else the type's default. 14.13 makes it "the signal's
+sampled value". Against it, a clockvar could be storage nothing has written.
+- With an edge skew, a change in the time step of that edge is included: 14.13 samples at "the
+Postponed region of the time step skew time units prior to the clocking event". Against it, an
+edge skew could mean just before the edge, as `#1step` does.
+- `negedge #1` is one unit after the edge for an output and one before it for an input: "Input skews
+are implicitly negative". Against it, it reads as after the edge both times.
+- A skew that names the clock's own edge is that edge at distance zero, like `#0`. Against it, 14.3
+puts inputs "before the clock", but the default output skew is already 0.
+
+Ruled by the LRM judges (Inferred; the change in the time step of a numeric skew is Text).
+
+## 183. Clocking block declarations (14.3, 14.4)
+
+- Two defaults for one direction are an error: 14.3 says "A single skew can be specified for the
+  entire block". Against
+it, the grammar allows two.
+- A name declared twice in one direction is an error, even identically: each declaration "defines a
+clockvar"; `input a; output a;` is what `inout` says. Against it, the name rules do not list a
+clocking block as a scope.
+- A skew that evaluates to 0, a parameter or a literal that rounds to 0, is an explicit `#0`: 14.4
+lets a skew "be specified as a parameter". Against it, explicit could mean the literal token.
+Deviation: a `#0ns` skew is misreported (#657).
+
+Ruled by the LRM judges (Inferred).
+
+## 184. When a synchronous drive happens and what it writes (14.11, 14.16)
+
+- `#1 cb.v <= ##2 e` after cycle 1 lands in cycle 4: a drive between events acts "as if they had
+executed at the time of the next clocking event". Against it, the example of 14.16.2 says cycle 3,
+and examples are informative.
+- Drives to different bits of one variable all take effect: 14.16.2 speaks of "the last value", and
+each drive updates the bits it names. Against it, read literally one drive is kept.
+- The index and handle of the target are evaluated when the drive executes, as in a nonblocking
+assignment (10.4.2), and so is a variable count in `##n`, read once. Against it, 14.16 calls only
+the right-hand side "evaluated immediately".
+- A structure member may be driven, `cb.s.valid <= 1;`: `clockvar_expression` takes a select, which
+includes members (A.8.4). Against it, 14.16 lists only "a bit-select, slice, or the entire
+clocking block output".
+- A constant count that is fractional, negative, x or z is an error, and such a value at run time
+counts as 0; a real 2.0 is legal. 14.11 asks for "a non-negative integer value", and `repeat`
+treats such counts as zero (12.7.2). Against it, `#2.5` is rounded and a negative delay wraps.
+- A module's default clocking also applies in a program nested in it that has none, not in an
+instantiated program. 14.12 omits programs from both of its lists. Against it, it says the default
+is valid "only within" the scope.
+
+Ruled by the LRM judges (Inferred).
+
+## 185. When covergroup events occur and which object they see (19.3, 19.4)
+
+- `return`, `break` and `continue` trigger `@@(end f)` for each named block or subroutine they
+leave, innermost first: only "disabled" blocks are excluded. Against it, 9.6.2 likens `disable` to
+these jumps.
+- `@@(end go)` in an embedded covergroup sees only calls on its own object, the one `obj` names at
+the call. 19.4 samples "on every change of data member m_z". Against it, one method declaration
+serves all objects.
+- `end` of a named fork block comes when the parent may continue, at once for `join_none`, and an
+empty named block triggers `begin` and `end`: "the finish time is controlled by the type of join
+construct used" (9.3.3). Against it, statements of the block run after that.
+- A derived covergroup may be assigned in the constructor of the class that declares it: the classes
+of the 19.4 examples have no base class, so "parent class" is not the base. Against it, the 19.4.1
+example assigns only in the base.
+- A virtual interface may stand in the clocking event: an `input` argument keeps the handle given to
+`new`, a `ref` argument or property follows it, and null is fatal. 19.3 lets the event "refer to
+arguments". Against it, 25.9 keeps components to procedural statements.
+
+Ruled by the LRM judges (Inferred).
+
+## 186. Which value bins a coverpoint has (19.5)
+
+- An enum coverpoint has one automatic bin per constant, and `auto_bin_max` does not limit it: "For
+an enum coverage point, N is the cardinality of the enumeration". Against it, 19.11.1 gives a
+formula with `auto_bin_max` for all automatic bins, which would make 100% unreachable.
+- A bin value with x matches a sample with x in the same position, with a warning, on a 4-state
+coverpoint; a 2-state one drops it, and a range with an x bound is always dropped. 19.5.4: "the
+comparison is done using ===". Against it, 19.5.7 exempts only wildcard bins from dropping.
+- `bins a[] = {3.5, 3.5};` is one bin, as a repeated integral value is. Against it, 19.5.1 asks for
+  "a separate bin for each individually-specified value". Deviation: `bins b[]` makes a bin for each
+repeat (#662).
+- Two bins of one name in a coverpoint are an error: a coverpoint "creates a hierarchical scope",
+and an identifier declares "only one item within a scope". Against it, 23.9 does not list
+coverpoints.
+- An unpacked array inside a bin's braces stands for its elements, as in an `inside` set, to which
+19.5.1 refers (11.4.13). Against it, 19.5.1.2 already has a form for arrays.
+
+Ruled by the LRM judges (Inferred).
+
+## 187. The size of a fixed bin array (19.5.1)
+
+The bracketed size of `bins b[n]` must be known and greater than zero, judged as written. A constant
+zero, negative or x size is a compile error; one that depends on a covergroup argument or instance
+constant is a run-time error at `new`, which creates no instance. It never means no bins. 19.5.1
+asks for "a single positive integral expression", and `int a[0];` is an error for the like wording
+of 7.4.2. Against it, the sentence has no "shall", and 19.5.7 only warns about bad bin values.
+
+Ruled by the LRM judges (Inferred).
+
+## 188. Where coverage options may be set and what they accept (19.7, 19.10)
+
+- `cross_retain_auto_bins` belongs to a covergroup or cross definition, not a coverpoint: Table 19-2
+gives a coverpoint no such member. Against it, 19.7 says "covergroup or coverpoint definition" of
+a group of options.
+- With automatic cross bins removed, a cross's total is its user-defined bins: the removed bins "are
+removed" (Table 19-1). `ignore_bins` or `illegal_bins` alone remove none, as 19.5.3 excepts
+"ignored or illegal bins" for coverpoints. Against it, 19.11.2 counts them among user-defined
+cross bins.
+- A new `distribute_first` affects only instances created afterwards: 19.5.1.1 evaluates the bins
+"at the time the covergroup instance is constructed". Against it, an option may be assigned "at
+any time".
+- `type_option.comment` takes any constant string expression in the definition and any string
+procedurally, as its syntax says. Against it, Table 19-3 says `string_literal`.
+- A constant weight of 2.5 is a compile error, a variable one a run-time error that changes nothing,
+and 2.0 is legal; `goal` and `at_least` round. "The specified weight shall be a non-negative
+integral value." Against it, the member is an `int`, to which a real converts.
+- A `real_interval` of zero or less is an error: it is a width. Against it, no sentence states a
+limit.
+
+Ruled by the LRM judges (Inferred).
+
+## 189. What merged and unmerged instances report (19.8, 19.11)
+
+- Clearing `merge_instances` gives the average over each instance's whole history.
+  `get_inst_coverage` "Only applies when the merge_instances type option is set" (Table 19-1), and
+  19.11.3 averages the instances. Against it, that option "Enables the tracking", so the data might
+  not exist.
+- When merging, `get_inst_coverage`'s two arguments receive the type's numbers, as its returned
+value is the type's (Table 19-1). Against it, 19.8 takes a covergroup's numbers from "the same
+instance".
+- Merged bin counts are the union of the bins by name; unmerged counts are a sum over instances.
+19.11.3 counts "2 out of 3 type bins". Against it, 19.8 says "aggregated numbers of bins" without
+a condition.
+- Without merging each instance uses its own `at_least`; the maximum applies when merged. 19.11.3
+averages "the coverage of a covergroup instance". Against it, 19.11.1 says "cumulative coverage".
+- Instances no longer referenced still count and keep sampling: 19.8 counts "all instances". Against
+it, nothing says an instance outlives its last handle.
+
+Ruled by the LRM judges (Inferred).
+
+## 190. Weights, empty items and what is left out of a score (19.11)
+
+- `get_coverage()` looks at `type_option.weight` and `get_inst_coverage()` at `option.weight` to
+choose 0.0 or 100.0 for an empty item: a type method has no instance. Against it, 19.11 says "the
+covergroup's weight" for both. Deviation: a coverpoint's `get_inst_coverage()` ignores the
+instance's weight (#294).
+- If all unmerged instance weights are 0 the result is 0.0, or 100.0 if the type weight is 0: "Any
+zero denominator in the coverage calculation". Against it, 19.11.1 says this of coverpoints only
+for no bins.
+- An instance with nothing to cover is left out of the average, and `$get_coverage` is 100.0 when
+every type is excluded: such a covergroup "does not contribute". Against it, the average's formula
+has no exclusion.
+- A cross bin with no products, or only ignored ones, is not counted: the total counts bins "that
+contribute towards coverage". Against it, 19.11.2 names only `ignore_bins` and `illegal_bins` as
+excluded.
+
+Ruled by the LRM judges (Inferred).
+
+## 191. `ref` and `inout` formals of `sample` (19.3, 19.8.1)
+
+A `ref` formal of `sample()` is legal and read-only, and an `inout` one is an error: formals "shall
+not designate an output direction", and `inout` copies out, while `ref` is "different from input,
+output, or inout" (13.5.2). Against it, 19.3 names "output or inout" where 19.8.1 names only output.
+
+Ruled by the LRM judges (Inferred).

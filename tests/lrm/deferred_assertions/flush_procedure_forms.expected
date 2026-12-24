@@ -1,0 +1,10 @@
+@ in the body, assume final: pass
+time 1, always_comb: 1 pass, 0 fail
+time 1, always_latch: 1 pass, 0 fail
+time 1, always @, assume: 1 pass, 0 fail
+time 1, static: 1 pass, 0 fail
+@ in the body, assume final: fail
+time 2, always_comb: 0 pass, 1 fail
+time 2, always_latch: 0 pass, 1 fail
+time 2, always @, assume: 0 pass, 1 fail
+time 2, static: 0 pass, 1 fail

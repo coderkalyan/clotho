@@ -1,0 +1,4 @@
+assert without actions: 1
+fail
+assert with actions: 1
+assume without actions: 1
