@@ -647,7 +647,6 @@ bug "type_compatibility_and_casting/dyncast_string" #760 `$cast` between a strin
 bug "tasks_and_arguments/ref_nonexistent_fixed" #225 member initializers ignored in array elements
 bug "dynamic_arrays/illegal_new_continuous" #486 illegal code accepted
 bug "dynamic_arrays/illegal_new_nonblocking" #486 illegal code accepted
-bug "dynamic_arrays/illegal_new_in_expression" #504 illegal code accepted
 bug "dynamic_arrays/new_size_real" #383 legal code rejected
 bug "dynamic_arrays/new_size_unsigned" #731 `new[]` drops the carry of its size expression
 bug "dynamic_arrays/read_invalid_struct_init" #225 member initializers ignored in array elements
@@ -658,7 +657,6 @@ bug "array_assignment_and_arguments/assign_nonblocking_converts" #733 `d <= f` f
 bug "array_assignment_and_arguments/return_to_fixed" #725 a return between a fixed-size array and a queue or dynamic array fails
 bug "associative_arrays/alloc_inout_missing" #841 a missing associative element passed as `inout` is created only at the return
 bug "associative_arrays/alloc_ref" #225 member initializers ignored in array elements
-bug "associative_arrays/alloc_struct_member" #225 member initializers ignored in array elements
 bug "associative_arrays/alloc_struct_nested" #225 member initializers ignored in array elements
 bug "associative_arrays/enum_int_index" #383 legal code rejected
 bug "associative_arrays/event_member" #734 an event read from a nonexistent associative-array entry is not null, and #730 warnings the LRM requires for invalid container indices are off or missing
@@ -728,9 +726,7 @@ bug "array_locator_methods/handle_unique_without_with" #736 `unique`, `min` and 
 bug "array_locator_methods/index_name_without_with" #383 legal code rejected
 bug "array_locator_methods/index_renamed_only" #383 legal code rejected
 bug "array_locator_methods/index_old_name" #504 illegal code accepted
-bug "array_locator_methods/index_second_dimension" #738 `item.index` of dimension 2 is reported as unsupported, not illegal
 bug "array_ordering_and_reduction/and_real_with" #383 legal code rejected
-bug "array_ordering_and_reduction/index_dimension_two" #738 `item.index` of dimension 2 is reported as unsupported, not illegal
 bug "array_ordering_and_reduction/ordering_reference" #739 sorting or reversing a queue outdates references to its elements
 bug "array_ordering_and_reduction/reduce_empty" #737 `product` and `and` of an empty array give 0
 bug "array_ordering_and_reduction/reduce_one_element" #740 a reduction of a one-element array does not return the element
@@ -2287,3 +2283,7 @@ refused "dpi/signature_exports" #504 illegal code accepted, and TODO: Unpacked s
 refused "display_formatting/string_integer_format" #90 `%d`, `%h` and other non-`%s` conversions of a `string` argument are refused
 refused "file_output_and_string_formatting/runtime_scope" #89 Non-literal `$sformat` / `$sformatf` format: the runtime renderer is incomplete
 refused "file_output_and_string_formatting/runtime_strength" TODO: %v strength format
+refused "dynamic_arrays/illegal_new_in_expression" #504 illegal code accepted
+refused "associative_arrays/alloc_struct_member" TODO: Associative-array literal with an aggregate value element
+refused "array_locator_methods/index_second_dimension" #738 `item.index` of dimension 2 is reported as unsupported, not illegal
+refused "array_ordering_and_reduction/index_dimension_two" #738 `item.index` of dimension 2 is reported as unsupported, not illegal
