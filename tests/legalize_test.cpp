@@ -64,7 +64,7 @@ struct Run {
 
     [[nodiscard]] bool all_synthesizable() const {
         for (const legalize::ProcessResult& p : result.processes) {
-            if (!p.synthesizable) {
+            if (p.rejection) {
                 return false;
             }
         }

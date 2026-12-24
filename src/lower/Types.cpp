@@ -145,12 +145,7 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
         // with a queue (guard_container_element).
         const ir::Ref er = lower_type(da->elementType);
         guard_container_element(da->elementType.getCanonicalType(), er, "dynamic array");
-        ir::Type t;
-        t.kind        = ir::Type::Kind::DynArray;
-        t.element     = er;
-        t.elem_signed = da->elementType.isSigned();
-
-        return module_.pool.put(ir::Item{ t });
+        return dyn_array_type(er, da->elementType.isSigned());
     }
     if (const auto* qt = ct.as_if<slang::ast::QueueType>()) {
         // Queue (LRM 7.10): a heap-backed rt_queue ring handle. Same element

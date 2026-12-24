@@ -1,11 +1,14 @@
 #include <doctest/doctest.h>
 
+#include <format>
+
 #include <cstdio>
 #include <string>
 #include <string_view>
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "Subprocess.h"
 #include "ir/Jit.h"
 
@@ -1376,4 +1379,19 @@ TEST_CASE("a loop that formats a string does not grow the stack") {
           end
         endmodule
     )") == "199999 0 199999\n");
+}
+
+// Also in a constant function and in one nothing calls, and for a variable that is skipped.
+TEST_CASE("foreach with more loop variables than dimensions is illegal (12.7.3)") {
+    for (const char* const body :
+         { "initial foreach (a[, j]) $display(j);",
+           "initial foreach (a[i, ]) $display(i);",
+           "typedef enum logic { X, Y } e_t; e_t e[2]; initial foreach (e[i, j]) $display(j);",
+           "function int f(); foreach (a[i, j]) f++; endfunction localparam int P = f(); initial $display(P);",
+           "task t(); foreach (h[i, j]) $display(i); endtask" }) {
+        const LowerResult r =
+          lower_text(std::format("module m; class C; endclass real a[2]; C h[2]; {} endmodule", body));
+        INFO(body);
+        clotho::test::check_error(r, ErrorReason::Illegal, "too many loop variables");
+    }
 }

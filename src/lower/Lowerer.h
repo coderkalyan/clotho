@@ -4786,41 +4786,6 @@ private:
 
     void guard_ordering_sort(std::string_view name, const CallExpression& call);
 
-    bool sort_uses_iter_path(const CallExpression& call);
-
-    // Emitted state for one keyed sort. A struct so the emit helpers take a
-    // context rather than a dozen cells: the loops are the meat and read better
-    // without the parameter noise (TigerStyle).
-    struct SortIter {
-        ir::Place                arr;
-        std::optional<ir::Place> ord{}; // the permutation being sorted: dynamic array of int
-        std::optional<ir::Place> buf{}; // merge scratch, same shape
-        ir::Ref   aty  = ir::Ref::Invalid;
-        ir::Ref   oty  = ir::Ref::Invalid;
-        ir::Ref   i32  = ir::Ref::Invalid;
-        ir::Ref   i64  = ir::Ref::Invalid;
-        ir::Ref   bit1 = ir::Ref::Invalid;
-        // Element count, merge run width, run start, run midpoint / end, the two
-        // run cursors and the output cursor. 64-bit so `width + width` cannot
-        // overflow at the last doubling, which a 32-bit counter can.
-        TempCell n, w, lo, mid, hi, li, rj, out;
-        // The two element positions a comparison binds, and which side won.
-        TempCell                       pos_a, pos_b, take;
-        // Holds the right-hand key across the left-hand key's evaluation. See
-        // sort_right_wins for why a cell and not an IR value.
-        TempCell                       key_hold;
-        const Expression*              iter_expr = nullptr;
-        const slang::ast::ValueSymbol* iter_var  = nullptr;
-        bool                           key_real  = false;
-        // An integral key compares as a signed number.
-        bool key_signed = false;
-        // A 4-state key, hence one that can be unknown and needs the total order
-        // sort_right_wins defines. Decided at lower time, so a 2-state key emits
-        // exactly the compare it did before.
-        bool                           key_four  = false;
-        bool                           desc      = false; // rsort
-    };
-
     ir::Index iconst(ir::Ref ty, uint64_t v, hir::Builder& b, ir::SourceLoc l);
 
     // How an array-method receiver's iteration positions map to the indices the
@@ -4848,28 +4813,42 @@ private:
 
     ir::Index decl_index_at(const DeclIndexMap& m, ir::Index pos, ir::Ref i32, hir::Builder& b, ir::SourceLoc l);
 
-    void sort_bind(const SortIter& s, const TempCell& pos, hir::Builder& b, ir::SourceLoc l);
+    // One pass over the elements of the receiver of an array method (LRM 7.12), with the
+    // `with` clause's iterator bound to each. The number of elements is read once.
+    struct ElementWalk {
+        ir::Place    arr;
+        ir::Ref      type;
+        ir::Ref      elem;
+        DeclIndexMap map;
+        // Null without a clause.
+        const slang::ast::ValueSymbol* iter_var;
+        const Expression*              iter_expr;
+        TempCell                       idx, bound;
+    };
 
-    ir::Index sort_key(const SortIter& s, const TempCell& pos, hir::Builder& b, ir::SourceLoc l);
+    ElementWalk open_element_walk(const CallExpression& call, ir::Place arr, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index sort_right_wins(const SortIter& s, hir::Builder& b, ir::SourceLoc l);
+    ir::Index walk_decl_index(const ElementWalk& w, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_merge_step(const SortIter& s, hir::Builder& b, ir::SourceLoc l);
+    ir::Place walk_element(const ElementWalk& w, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_merge_pass(const SortIter& s, hir::Builder& b, ir::SourceLoc l);
+    void bind_walk_element(const ElementWalk& w, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_sort_permute(const SortIter& s, bool queue, hir::Builder& b, ir::SourceLoc l);
+    ir::Index walk_key(const ElementWalk& w, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place lower_array_sort_iter(std::string_view      name,
-                                    const CallExpression& call,
-                                    ir::Place             arr,
-                                    ir::Ref               cty,
-                                    bool                  queue,
-                                    const DeclIndexMap&   map,
-                                    hir::Builder&         b,
-                                    ir::SourceLoc         l);
+    void emit_element_walk(const ElementWalk&                    w,
+                           const std::function<void(ir::Index)>& body,
+                           hir::Builder&                         b,
+                           ir::SourceLoc                         l);
 
-    void emit_sort_body(const SortIter& s, bool queue, hir::Builder& b, ir::SourceLoc l);
+    ir::Ref dyn_array_type(ir::Ref element, bool elem_signed);
+
+    ir::Place lower_array_sort(std::string_view      name,
+                               const CallExpression& call,
+                               ir::Place             arr,
+                               ir::Place             sorted,
+                               hir::Builder&         b,
+                               ir::SourceLoc         l);
 
     static bool is_locator_method(std::string_view name);
 
@@ -4967,12 +4946,11 @@ private:
 
     ir::Index lower_compound_assign(const AssignmentExpression& a, hir::Builder& b);
 
-    // The target of an assignment that reads its target first or gets its value from a call:
-    // `op=`, `++`, an output of a subroutine or of a system task. bind_target evaluates the
-    // target expression, once, except for a Slice; what follows reads and writes what it bound
-    // (AssignTarget.cpp).
+    // What an assignment writes. bind_target evaluates the target expression, once, except for a
+    // Slice; what follows reads and writes what it bound (AssignTarget.cpp).
     struct AssignTarget {
-        // The operands of a concatenation, the most significant first (LRM 11.4.12).
+        // The operands of a concatenation or of an assignment pattern, in source order (LRM
+        // 11.4.12, 10.9).
         struct Concat {
             std::vector<AssignTarget> operands;
         };
@@ -4992,6 +4970,8 @@ private:
         Storage           storage;
     };
 
+    AssignTarget bind_place(const Expression& target, hir::Builder& b);
+
     AssignTarget bind_target(const Expression& target, hir::Builder& b);
 
     ir::Index read_target(const AssignTarget& target, hir::Builder& b, ir::SourceLoc l);
@@ -5003,20 +4983,21 @@ private:
                       hir::Inst::Tag       tag = hir::Inst::Tag::Store,
                       const IntraNbTiming* nbt = nullptr);
 
-    void reject_string_operand(const Expression& op);
-
-    void scatter_bits(ir::Index                                      value,
-                      size_t                                         count,
-                      slang::function_ref<const Expression&(size_t)> operand,
-                      slang::function_ref<void(size_t, ir::Index)>   store,
-                      hir::Builder&                                  b,
-                      ir::SourceLoc                                  l);
-
     void write_target_from(const AssignTarget&     target,
                            ir::Place               from,
                            const slang::ast::Type& type,
                            hir::Builder&           b,
-                           ir::SourceLoc           l);
+                           ir::SourceLoc           l,
+                           hir::Inst::Tag          tag = hir::Inst::Tag::Store,
+                           const IntraNbTiming*    nbt = nullptr);
+
+    void write_pattern_from(const AssignTarget::Concat& pattern,
+                            ir::Place                   from,
+                            const slang::ast::Type&     type,
+                            hir::Builder&               b,
+                            ir::SourceLoc               l,
+                            hir::Inst::Tag              tag,
+                            const IntraNbTiming*        nbt);
 
     void write_task_result(const AssignTarget& target, ir::Index value, hir::Builder& b, ir::SourceLoc l);
 
@@ -5037,44 +5018,12 @@ private:
 
     ir::Index lower_compound_rhs(const AssignmentExpression& a, const AssignTarget& target, hir::Builder& b);
 
-    void store_concat(const ConcatenationExpression& cc,
-                      ir::Index                      rhs,
-                      hir::Inst::Tag                 tag,
-                      hir::Builder&                  b,
-                      ir::SourceLoc                  l,
-                      const IntraNbTiming*           nbt = nullptr);
-
-    void store_concat_ops(std::span<const Expression* const> ops,
-                          ir::Index                          rhs,
-                          hir::Inst::Tag                     tag,
-                          hir::Builder&                      b,
-                          ir::SourceLoc                      l,
-                          const IntraNbTiming*               nbt = nullptr);
-
-    [[noreturn]] void fail_keyed_pattern_lvalue();
-
-    ir::Index lower_pattern_assign(const slang::ast::AssignmentPatternExpressionBase& pat,
-                                   const Expression&                                  rhs_expr,
-                                   hir::Inst::Tag                                     tag,
-                                   hir::Builder&                                      b,
-                                   ir::SourceLoc                                      l,
-                                   const IntraNbTiming*                               nbt = nullptr);
-
-    void store_pattern(const slang::ast::AssignmentPatternExpressionBase& pat,
-                       ir::Place                                          rhs_addr,
-                       ir::Ref                                            rhs_ty,
-                       hir::Inst::Tag                                     tag,
-                       hir::Builder&                                      b,
-                       ir::SourceLoc                                      l,
-                       const IntraNbTiming*                               nbt = nullptr);
-
-    void store_pattern_elem(const Expression&    member,
-                            ir::Place            rhs_elem_addr,
-                            ir::Ref              elem_ty,
-                            hir::Inst::Tag       tag,
-                            hir::Builder&        b,
-                            ir::SourceLoc        l,
-                            const IntraNbTiming* nbt = nullptr);
+    ir::Index lower_pattern_assign(const Expression&    target,
+                                   const Expression&    rhs_expr,
+                                   hir::Inst::Tag       tag,
+                                   hir::Builder&        b,
+                                   ir::SourceLoc        l,
+                                   const IntraNbTiming* nbt = nullptr);
 
     // -- Expressions --
 
@@ -5323,7 +5272,11 @@ private:
 
     std::optional<uint32_t> first_dynamic_dest_granule(const StreamingConcatenationExpression& sc);
 
-    void unpack_stream_dest(const Expression&    dest,
+    void bind_stream_targets(const StreamingConcatenationExpression& sc,
+                             std::vector<AssignTarget>&              targets,
+                             hir::Builder&                           b);
+
+    void unpack_stream_dest(const AssignTarget&  target,
                             StreamUnpack&        u,
                             hir::Inst::Tag       tag,
                             hir::Builder&        b,
@@ -5338,11 +5291,11 @@ private:
                            ir::SourceLoc        l,
                            const IntraNbTiming* nbt = nullptr);
 
-    void unpack_stream_dynamic_dest(const Expression& dest,
-                                    uint32_t          bits,
-                                    StreamUnpack&     u,
-                                    hir::Builder&     b,
-                                    ir::SourceLoc     l);
+    void unpack_stream_dynamic_dest(const AssignTarget& target,
+                                    uint32_t            bits,
+                                    StreamUnpack&       u,
+                                    hir::Builder&       b,
+                                    ir::SourceLoc       l);
 
     void store_stream_target(const StreamingConcatenationExpression& sc,
                              const Expression&                       rhs_expr,
@@ -5351,6 +5304,12 @@ private:
                              hir::Builder&                           b,
                              ir::SourceLoc                           l,
                              const IntraNbTiming*                    nbt = nullptr);
+
+    ir::Index lower_converted(const Expression&       operand,
+                              const slang::ast::Type& to,
+                              bool                    sign_extend,
+                              hir::Builder&           b,
+                              ir::SourceLoc           l);
 
     // The value of `expr`. An integral expression is in the domain of its slang
     // type (LRM 6.3.1), whichever domain its lowering found it in: a system
@@ -5363,6 +5322,14 @@ private:
     ir::Index lower_short_circuit(const BinaryExpression& bin, hir::Builder& b);
 
     ir::Index lower_lazy_conditional(const ConditionalExpression& c, ir::Index pred, hir::Builder& b);
+
+    // `pred ? a : bb` over evaluated arms of type `type` (LRM 11.4.11).
+    ir::Index select_arms(const slang::ast::Type& type,
+                          ir::Index               pred,
+                          ir::Index               a,
+                          ir::Index               bb,
+                          hir::Builder&           b,
+                          ir::SourceLoc           l);
 
     ir::Index real_zero(const Expression& operand, hir::Builder& b, ir::SourceLoc l);
 
@@ -6150,6 +6117,11 @@ private:
                          ir::SourceLoc           l);
 
     void emit_rand_recurse(ir::Place lv, const slang::ast::ClassType& pointee, hir::Builder& b, ir::SourceLoc l);
+
+    std::optional<ir::Index> draw_rand_value(const slang::ast::Type& ty,
+                                             const RandDraw&         draw,
+                                             hir::Builder&           b,
+                                             ir::SourceLoc           l);
 
     ir::Index emit_rand_scalar(const slang::ast::Type& ty,
                                ir::Ref                 target,
