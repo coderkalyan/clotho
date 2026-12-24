@@ -45,10 +45,12 @@ $upscope $end
 $upscope $end
 $enddefinitions $end
 #0
+$dumpvars
 0!
 b0 "
 0#
 b1 $
+$end
 #5
 1!
 b1 "
@@ -61,7 +63,9 @@ b10 $
 
 The header declares the hierarchy and gives each variable a short *identifier
 code*. The body is a list of times, each followed by the variables that changed
-and their new values. `count` and `n` have the same code, `"`: the output port is
+and their new values. `$dumpvars`, `$dumpall`, `$dumpoff` and `$dumpon` instead
+write every variable, as a section that starts with the task's name and ends with
+`$end`. `count` and `n` have the same code, `"`: the output port is
 stored in the parent's variable, so the two names refer to one value and the file
 records it once.
 
@@ -119,7 +123,7 @@ flowchart LR
 ```
 
 The simulation thread fills a buffer with records and hands it over once it holds
-64 KiB, always at the end of a time step. The buffers come from a fixed pool of
+64 KiB, at the end of a time step or between two sections of one. The buffers come from a fixed pool of
 eight. When all of them are waiting to be written, the simulation waits for one
 to be returned, which bounds the memory a dump uses.
 
@@ -130,7 +134,7 @@ the design's variables, and the only lock is the one around handing over buffers
 `$dumpflush` waits for the writer to catch up. `$finish`, a normal end, Ctrl-C and
 `--stop-time` all close the dump after the last time step that ran, so the file
 ends with a complete step. `$dumplimit` is checked by the writer, which knows the
-length of the text, and it also stops between two steps.
+length of the text, and it also stops between two steps or two sections.
 
 ## Value formatting
 
