@@ -1,0 +1,4 @@
+generic read 4
+generic wrote 8
+modport read 5
+modport wrote 9

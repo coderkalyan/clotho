@@ -1,0 +1,5 @@
+read while waiting 1 2
+woke 3
+read 1 2
+written 11 12
+waited on 1 5

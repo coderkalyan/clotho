@@ -1,0 +1,4 @@
+default 2 0
+range 4 4
+both 4 15
+both by defparam 4 15

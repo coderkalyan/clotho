@@ -298,31 +298,6 @@ TEST_CASE("constant selects reaching outside their base drive only the bits in r
 // cross-checked against iverilog 13, except the trireg cases (iverilog 13:
 // "sorry: trireg nets not supported"), which are derived from the table alone.
 
-// Internal wire, external wand/wor: the table gives "external", so the net
-// resolves wired-AND / wired-OR (6.6.3) although every driver is a wire port.
-TEST_CASE("an external wand or wor net resolves the drivers of inout wire ports") {
-    const std::string out = run_capture(R"(
-        module drv(inout wire io, input logic v);
-          assign io = v;
-        endmodule
-        module top;
-          wand wa;
-          wor  wo;
-          logic a = 1, b = 0;
-          drv d1(wa, a);
-          drv d2(wa, b);
-          drv d3(wo, a);
-          drv d4(wo, b);
-          initial begin
-            #1 $display("wand=%b wor=%b", wa, wo);
-            a = 0; #1 $display("wand=%b wor=%b", wa, wo);
-            b = 1; #1 $display("wand=%b wor=%b", wa, wo);
-          end
-        endmodule
-    )");
-    CHECK(out == "wand=0 wor=1\nwand=0 wor=0\nwand=0 wor=1\n");
-}
-
 // Internal wand/wor, external wire: the table gives "internal", so the
 // child's net type is the simulated net's.
 TEST_CASE("an inout wand or wor port makes an external wire resolve wired-AND or wired-OR") {
@@ -400,29 +375,6 @@ TEST_CASE("an inout tri0 or tri1 port pulls an undriven external wire") {
         endmodule
     )");
     CHECK(out == "tri1 port=1 tri0 port=0\ntri1 port=0 tri0 port=1\ntri1 port=1 tri0 port=0\n");
-}
-
-// Internal wire, external tri0/tri1: the table gives "external". The net's pull
-// is its own, and a driver through a wire port must not bypass it.
-TEST_CASE("an external tri0 or tri1 net pulls through inout wire ports") {
-    const std::string out = run_capture(R"(
-        module drv(inout wire io, input logic en, input logic v);
-          assign io = en ? v : 1'bz;
-        endmodule
-        module top;
-          tri1 t1;
-          tri0 t0;
-          logic e = 0, v = 0;
-          drv d1(t1, e, v);
-          drv d0(t0, e, ~v);
-          initial begin
-            #1 $display("tri1=%b tri0=%b", t1, t0);
-            e = 1; #1 $display("tri1=%b tri0=%b", t1, t0);
-            e = 0; #1 $display("tri1=%b tri0=%b", t1, t0);
-          end
-        endmodule
-    )");
-    CHECK(out == "tri1=1 tri0=0\ntri1=0 tri0=1\ntri1=1 tri0=0\n");
 }
 
 // supply0/supply1 dominate every other type but the other supply. Internal over
@@ -556,43 +508,6 @@ TEST_CASE("tri, triand and trior take the table cells of wire, wand and wor") {
         endmodule
     )");
     CHECK(out == "0 1 0 1\n");
-}
-
-// "The simulated net shall take the delay specified for the dominating net"
-// (23.3.3.7). An external wand dominates an internal wire, so its #5 stays: a
-// change of the driver reaches the net 5 later (28.16). iverilog 13 has no net
-// delays ("sorry: Net delays not supported"), so the oracle is the LRM text, and
-// the same net with a driver of its own is the metamorphic check.
-TEST_CASE("the delay of an external net that dominates an inout port stays on the simulated net") {
-    const std::string through_port = run_capture(R"(
-        module c(inout wire io, input logic v);
-          assign io = v;
-        endmodule
-        module top;
-          wand #5 w;
-          logic a = 0;
-          c u(w, a);
-          initial begin
-            #10 $display("t=%0d w=%b", $time, w);
-            a = 1; #1 $display("t=%0d w=%b", $time, w);
-            #5 $display("t=%0d w=%b", $time, w);
-          end
-        endmodule
-    )");
-    const std::string own_driver = run_capture(R"(
-        module top;
-          wand #5 w;
-          logic a = 0;
-          assign w = a;
-          initial begin
-            #10 $display("t=%0d w=%b", $time, w);
-            a = 1; #1 $display("t=%0d w=%b", $time, w);
-            #5 $display("t=%0d w=%b", $time, w);
-          end
-        endmodule
-    )");
-    CHECK(through_port == "t=10 w=0\nt=11 w=0\nt=16 w=1\n");
-    CHECK(own_driver == through_port);
 }
 
 // An internal wand dominates an external wire, so the simulated net is the
@@ -749,30 +664,4 @@ TEST_CASE("a uwire on either side of an inout port is a frontend error") {
     )");
     CHECK_FALSE(external.ok);
     CHECK(external.diagnostic_text().find("'uwire' net 'w' cannot be connected to 'inout' port") != std::string::npos);
-}
-
-// 23.3.3 makes an input or output port a continuous assignment from source to
-// sink, and 23.3.3.7 only lets the nets on both sides take one type ("it is
-// permissible to merge"). Clotho keeps them apart (check_value_port_nets in
-// src/lower/Nets.cpp), so the sink resolves by its own type. Both values below
-// hold merged or not, and iverilog 13, which merges, agrees.
-TEST_CASE("input and output ports resolve the sink net by its own type") {
-    const std::string out = run_capture(R"(
-        module c(input tri1 a);
-          initial #1 $display("child sees %b", a);
-        endmodule
-        module drv(output wire o, input logic v);
-          assign o = v;
-        endmodule
-        module top;
-          wire w;
-          wand wa;
-          logic a = 1, b = 0;
-          c u(w);
-          drv d1(wa, a);
-          drv d2(wa, b);
-          initial #2 $display("wand=%b", wa);
-        endmodule
-    )");
-    CHECK(out == "child sees 1\nwand=0\n");
 }

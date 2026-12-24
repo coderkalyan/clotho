@@ -1,0 +1,3 @@
+star: bits=8 clk=1
+star #(12): bits=12 clk=1
+full: bits=3 clk=1
