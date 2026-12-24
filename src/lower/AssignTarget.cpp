@@ -152,7 +152,7 @@ void Lowerer::write_target_from(const AssignTarget&     target,
     if (const auto* slice = std::get_if<AssignTarget::Slice>(&target.storage)) {
         assert(when.at == hir::When::Now);
         // A position out of range takes no write (LRM 7.4.5).
-        emit_indexed_slice_copy(*slice->expr, from, /*into_slice=*/true, hir::Inst::Tag::Store, b, l);
+        emit_indexed_slice_copy(*slice->expr, from, /*into_slice=*/true, b, l);
         return;
     }
     if (const auto* concat = std::get_if<AssignTarget::Concat>(&target.storage)) {
@@ -165,7 +165,7 @@ void Lowerer::write_target_from(const AssignTarget&     target,
         // A dynamic array or queue takes the size of the array it is assigned (LRM 7.5.1, 7.10.2).
         emit_fixed_place_into_container(to, to_ty, from, from_ty, b, l);
     } else {
-        emit_agg_copy(to, from, from_ty, when.store_tag(), b, l, when.timing);
+        emit_agg_copy(to, from, from_ty, b, l, when);
     }
 }
 

@@ -164,10 +164,11 @@ public:
     // occurrences of `trig`'s `edge`. `count` is a constant 1 for a plain `@e`.
     Index store_nb_event(Place lvalue, Index value, Index count, ExtraRun<IntraTrigger> trigs, SourceLoc loc);
 
-    // Record that the store `store` (as store() returns it) is one of the stores of
-    // a force or a procedural `assign`, with the places the mark names (OverrideMark). A
-    // fact about the store for the scheduler trace, not an instruction: it adds nothing to
-    // the body, and the places it names are ones the statement emitted anyway.
+    // Record that the write `store` (as store() or hir::Builder::assign() returns it) is one
+    // of the writes of a force, of a procedural `assign` or of a net's resolver, with the
+    // places the mark names (OverrideMark). It adds no instruction, and the places it names
+    // are ones the statement emitted anyway. An `assign` so marked is not tested against
+    // the variable's `force` or `assign` state; the mark also reaches the scheduler trace.
     void mark_override(Index                store,
                        OverrideKind         kind,
                        std::optional<Place> state  = std::nullopt,

@@ -2273,7 +2273,7 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         // as a bare `assign n = ...` on a struct.
         hir::Builder        ab(module_);
         const ir::SourceLoc al = loc(*init);
-        emit_agg_store(value_lvalue(ns, ab, al), lower_type(ns.getType()), *init, hir::Inst::Tag::Store, ab, al);
+        emit_agg_store(value_lvalue(ns, ab, al), lower_type(ns.getType()), *init, ab, al);
         add_continuous_process(continuous_events(*init), to_source_loc(ns.location), ab);
         return;
     }

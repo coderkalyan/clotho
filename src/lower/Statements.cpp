@@ -1090,7 +1090,7 @@ void Lowerer::lower_var_decl(const VariableSymbol& vs, hir::Builder& b, bool for
     if (const Expression* init = vs.getInitializer()) {
         const ir::SourceLoc l = loc(*init);
         if (is_aggregate(vs.getType()) || is_unpacked_container(vs.getType())) {
-            emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, hir::Inst::Tag::Store, b, l);
+            emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, b, l);
         } else {
             const ir::Place dst = value_lvalue(vs, b, l);
             const ir::Index rhs = lower_expr(*init, b);
@@ -1255,7 +1255,7 @@ void Lowerer::lower_var_initializer(const VariableSymbol& vs) {
     hir::Builder&       b = *preinit_;
     const ir::SourceLoc l = loc(*init);
     if (is_aggregate(vs.getType()) || is_unpacked_container(vs.getType())) {
-        emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, hir::Inst::Tag::Store, b, l);
+        emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, b, l);
     } else {
         const ir::Place dst = value_lvalue(vs, b, l);
         const ir::Index rhs = lower_expr(*init, b);
@@ -1688,7 +1688,7 @@ void Lowerer::lower_foreach_assoc_dim(const ForeachLoopStatement& f,
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
-    emit_agg_copy(iter_lv, key.lv(b, l), ty, hir::Inst::Tag::Store, b, l);
+    emit_agg_copy(iter_lv, key.lv(b, l), ty, b, l);
     lower_foreach_dim(f, dim + 1, b);
     const ir::ExtraSlice body = b.close_region();
 
@@ -3143,8 +3143,7 @@ void Lowerer::lower_return(const ReturnStatement& r, hir::Builder& b) {
                 // without an AssignmentExpression.
                 emit_container_store(slot, fn_ctx_->randseq_result_ty, *r.expr, b, l);
             } else if (is_agg_abi_ref(fn_ctx_->randseq_result_ty)) {
-                emit_agg_store(
-                  slot, fn_ctx_->randseq_result_ty, unwrap_conversion(*r.expr), hir::Inst::Tag::Store, b, l);
+                emit_agg_store(slot, fn_ctx_->randseq_result_ty, unwrap_conversion(*r.expr), b, l);
             } else if (is_string_ref(fn_ctx_->randseq_result_ty)) {
                 b.store(slot, lower_expr(*r.expr, b), l);
             } else {

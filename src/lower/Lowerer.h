@@ -1871,7 +1871,7 @@ private:
     static bool is_unpacked_container(const slang::ast::Type& t);
 
     // Already-lowered nonblocking intra-assignment timing (LRM 9.4.5), threaded
-    // beside the store tag through every decomposition walker. A target that
+    // in a WriteWhen through every decomposition walker. A target that
     // decomposes into N leaves -- `{a,b} <= #5 x`, a streaming or
     // assignment-pattern lvalue, a whole unpacked struct or array -- then arms N
     // deferred records against ONE sampled RHS and ONE evaluation of the delay /
@@ -1911,15 +1911,6 @@ private:
     struct WriteWhen {
         hir::When            at;
         const IntraNbTiming* timing;
-
-        // That of a store named by its opcode, Store or StoreNb.
-        static WriteWhen of(hir::Inst::Tag tag, const IntraNbTiming* timing = nullptr) {
-            return { tag == hir::Inst::Tag::StoreNb ? hir::When::Nonblocking : hir::When::Now, timing };
-        }
-        // The opcode of an untimed store at this time, for a write that is no `assign`.
-        hir::Inst::Tag store_tag() const {
-            return at == hir::When::Nonblocking ? hir::Inst::Tag::StoreNb : hir::Inst::Tag::Store;
-        }
     };
 
     ir::Index bit_like(ir::Index like, uint64_t value, hir::Builder& b, ir::SourceLoc l);
@@ -1932,13 +1923,12 @@ private:
     // Stops the compilation when `lhs` is rooted at a force / procedural `assign` target.
     void reject_timed_force_write(const Expression& lhs);
 
-    void emit_struct_store(ir::Place            lhs_base,
-                           ir::Ref              sty,
-                           const Expression&    rhs,
-                           hir::Inst::Tag       tag,
-                           hir::Builder&        b,
-                           ir::SourceLoc        l,
-                           const IntraNbTiming* nbt = nullptr);
+    void emit_struct_store(ir::Place         lhs_base,
+                           ir::Ref           sty,
+                           const Expression& rhs,
+                           hir::Builder&     b,
+                           ir::SourceLoc     l,
+                           WriteWhen         when = {});
 
     static bool struct_has_field_defaults(const slang::ast::Type& t);
 
@@ -1952,24 +1942,22 @@ private:
 
     void emit_field_defaults(ir::Place lv, const slang::ast::Type& sv_type, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_string_literal_array_store(ir::Place            lhs,
-                                         ir::Ref              type,
-                                         const ir::Type&      t,
-                                         std::string_view     text,
-                                         hir::Inst::Tag       tag,
-                                         hir::Builder&        b,
-                                         ir::SourceLoc        l,
-                                         const IntraNbTiming* nbt = nullptr);
+    void emit_string_literal_array_store(ir::Place        lhs,
+                                         ir::Ref          type,
+                                         const ir::Type&  t,
+                                         std::string_view text,
+                                         hir::Builder&    b,
+                                         ir::SourceLoc    l,
+                                         WriteWhen        when = {});
 
     void emit_string_array_store(ir::Place lhs, ir::Ref type, ir::Index str, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_agg_store(ir::Place            lhs,
-                        ir::Ref              type,
-                        const Expression&    rhs,
-                        hir::Inst::Tag       tag,
-                        hir::Builder&        b,
-                        ir::SourceLoc        l,
-                        const IntraNbTiming* nbt = nullptr);
+    void emit_agg_store(ir::Place         lhs,
+                        ir::Ref           type,
+                        const Expression& rhs,
+                        hir::Builder&     b,
+                        ir::SourceLoc     l,
+                        WriteWhen         when = {});
 
     const ConditionalExpression* as_agg_conditional(const Expression& rhs, ir::Ref type) const;
 
@@ -1978,70 +1966,69 @@ private:
     void emit_agg_conditional(ir::Place                    lhs,
                               ir::Ref                      type,
                               const ConditionalExpression& c,
-                              hir::Inst::Tag               tag,
                               hir::Builder&                b,
-                              ir::SourceLoc                l);
+                              ir::SourceLoc                l,
+                              WriteWhen                    when);
 
     void emit_agg_cond_ambiguous(ir::Place                    lhs,
                                  ir::Ref                      type,
                                  const slang::ast::Type&      sv_type,
                                  const ConditionalExpression& c,
-                                 hir::Inst::Tag               tag,
                                  hir::Builder&                b,
-                                 ir::SourceLoc                l);
+                                 ir::SourceLoc                l,
+                                 WriteWhen                    when);
 
     void emit_agg_cond_elementwise(ir::Place               lhs,
                                    ir::Ref                 type,
                                    const slang::ast::Type& sv_type,
                                    ir::Place               ta,
                                    ir::Place               tb,
-                                   hir::Inst::Tag          tag,
                                    hir::Builder&           b,
-                                   ir::SourceLoc           l);
+                                   ir::SourceLoc           l,
+                                   WriteWhen               when);
 
     ir::Index agg_cond_elem_match(ir::Place a, ir::Place other, ir::Ref ety, hir::Builder& b, ir::SourceLoc l);
 
     void emit_table7_1_default(ir::Place               lv,
                                ir::Ref                 ty,
                                const slang::ast::Type& sv_type,
-                               hir::Inst::Tag          tag,
                                hir::Builder&           b,
-                               ir::SourceLoc           l);
+                               ir::SourceLoc           l,
+                               WriteWhen               when);
 
     void emit_handle_literal_init(ir::Place                          lhs,
                                   ir::Ref                            type,
                                   const ir::Type&                    t,
                                   std::span<const Expression* const> elems,
                                   uint32_t                           reps,
-                                  hir::Inst::Tag                     tag,
                                   hir::Builder&                      b,
-                                  ir::SourceLoc                      l);
+                                  ir::SourceLoc                      l,
+                                  WriteWhen                          when);
 
     void emit_assoc_literal_init(ir::Place         lhs,
                                  ir::Ref           type,
                                  const Expression& rhs,
-                                 hir::Inst::Tag    tag,
                                  hir::Builder&     b,
-                                 ir::SourceLoc     l);
+                                 ir::SourceLoc     l,
+                                 WriteWhen         when = {});
 
     ir::Index lower_assoc_value(const Expression& e, const slang::ast::Type& elem, hir::Builder& b, ir::SourceLoc l);
 
     // Copies the value at place `rhs` to place `lhs`, both of `type`. A blocking copy of an
     // aggregate is one instruction. A nonblocking one is a deferred store of each leaf.
-    void emit_agg_copy(ir::Place            lhs,
-                       ir::Place            rhs,
-                       ir::Ref              type,
-                       hir::Inst::Tag       tag,
-                       hir::Builder&        b,
-                       ir::SourceLoc        l,
-                       const IntraNbTiming* nbt = nullptr);
+    void emit_agg_copy(ir::Place     lhs,
+                       ir::Place     rhs,
+                       ir::Ref       type,
+                       hir::Builder& b,
+                       ir::SourceLoc l,
+                       WriteWhen     when = {});
 
     void emit_handle_member_copy(ir::Place         lhs,
                                  const Expression& rhs,
                                  ir::Ref           type,
-                                 hir::Inst::Tag    tag,
                                  hir::Builder&     b,
-                                 ir::SourceLoc     l);
+                                 ir::SourceLoc     l,
+                                 WriteWhen         when);
 
     static bool is_whole_array_lvalue(const Expression& e);
 
@@ -5009,12 +4996,11 @@ private:
 
     ir::Index lower_compound_rhs(const AssignmentExpression& a, const AssignTarget& target, hir::Builder& b);
 
-    ir::Index lower_pattern_assign(const Expression&    target,
-                                   const Expression&    rhs_expr,
-                                   hir::Inst::Tag       tag,
-                                   hir::Builder&        b,
-                                   ir::SourceLoc        l,
-                                   const IntraNbTiming* nbt = nullptr);
+    ir::Index lower_pattern_assign(const Expression& target,
+                                   const Expression& rhs_expr,
+                                   hir::Builder&     b,
+                                   ir::SourceLoc     l,
+                                   WriteWhen         when = {});
 
     // -- Expressions --
 
@@ -5267,20 +5253,18 @@ private:
                              std::vector<AssignTarget>&              targets,
                              hir::Builder&                           b);
 
-    void unpack_stream_dest(const AssignTarget&  target,
-                            StreamUnpack&        u,
-                            hir::Inst::Tag       tag,
-                            hir::Builder&        b,
-                            ir::SourceLoc        l,
-                            const IntraNbTiming* nbt = nullptr);
+    void unpack_stream_dest(const AssignTarget& target,
+                            StreamUnpack&       u,
+                            hir::Builder&       b,
+                            ir::SourceLoc       l,
+                            WriteWhen           when = {});
 
-    void unpack_stream_agg(ir::Place            lv,
-                           ir::Ref              ty,
-                           StreamUnpack&        u,
-                           hir::Inst::Tag       tag,
-                           hir::Builder&        b,
-                           ir::SourceLoc        l,
-                           const IntraNbTiming* nbt = nullptr);
+    void unpack_stream_agg(ir::Place     lv,
+                           ir::Ref       ty,
+                           StreamUnpack& u,
+                           hir::Builder& b,
+                           ir::SourceLoc l,
+                           WriteWhen     when = {});
 
     void unpack_stream_dynamic_dest(const AssignTarget& target,
                                     uint32_t            bits,
@@ -5291,10 +5275,9 @@ private:
     void store_stream_target(const StreamingConcatenationExpression& sc,
                              const Expression&                       rhs_expr,
                              ir::Index                               rhs,
-                             hir::Inst::Tag                          tag,
                              hir::Builder&                           b,
                              ir::SourceLoc                           l,
-                             const IntraNbTiming*                    nbt = nullptr);
+                             WriteWhen                               when = {});
 
     ir::Index lower_converted(const Expression&       operand,
                               const slang::ast::Type& to,
@@ -5368,9 +5351,9 @@ private:
     void emit_indexed_slice_copy(const RangeSelectExpression& rs,
                                  ir::Place                    other,
                                  bool                         into_slice,
-                                 hir::Inst::Tag               tag,
                                  hir::Builder&                b,
-                                 ir::SourceLoc                l);
+                                 ir::SourceLoc                l,
+                                 WriteWhen                    when = {});
 
     ir::Place materialize_indexed_slice(const RangeSelectExpression& rs, hir::Builder& b, ir::SourceLoc l);
 

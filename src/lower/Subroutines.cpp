@@ -2461,11 +2461,10 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                     emit_indexed_slice_copy(src.as<RangeSelectExpression>(),
                                             temp,
                                             /*into_slice=*/false,
-                                            hir::Inst::Tag::Store,
                                             b,
                                             l);
                 } else {
-                    emit_agg_copy(temp, lower_lvalue(src, b, Access::Read), pty, hir::Inst::Tag::Store, b, l);
+                    emit_agg_copy(temp, lower_lvalue(src, b, Access::Read), pty, b, l);
                 }
             }
             if (dir != slang::ast::ArgumentDirection::In) {
@@ -2555,13 +2554,13 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             // cannot be assigned to ..."). If one ever reached here the caller
             // temp would carry the FORMAL's type and both hops would need a
             // conversion -- StrFromPacked in, StrToPacked back -- which neither
-            // `coerce` (a plane resize) nor a plain Store performs.
+            // `coerce` (a plane resize) nor a plain `assign` performs.
             illegal("an output/inout string argument requires a string actual (LRM 6.16)");
         }
         const ir::Place temp = make_arg_temp(pty, b, l);
         if (dir == slang::ast::ArgumentDirection::InOut) {
             // Copy-in: temp = (parameter type) actual. A string handle passes with
-            // no resize (the Store deep-copies it), like the In case above.
+            // no resize (the write deep-copies it), like the In case above.
             const ir::Index in = is_string_ref(pty) ? lower_expr(*actual, b)
                                                     : coerce(lower_expr(*actual, b), *actual->type, pty, b, l);
             b.store(temp, in, l);
@@ -2601,7 +2600,7 @@ ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, hir::Bui
         unsupported("a slice of a struct-bearing array argument is not supported");
     }
     const ir::Place temp = make_canonical_agg_temp(pty, b, l);
-    emit_agg_store(temp, pty, src, hir::Inst::Tag::Store, b, l);
+    emit_agg_store(temp, pty, src, b, l);
     return temp;
 }
 
@@ -2697,7 +2696,7 @@ void Lowerer::emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, hir::B
     if (is_handle_ref(type)) {
         emit_container_place_copy(dst, type, src, type, b, l);
     } else if (is_agg_abi_ref(type)) {
-        emit_agg_copy(dst, src, type, hir::Inst::Tag::Store, b, l);
+        emit_agg_copy(dst, src, type, b, l);
     } else {
         b.store(dst, b.load(src, l), l);
     }

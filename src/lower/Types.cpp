@@ -820,7 +820,7 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
         return;
     }
 
-    // A leaf: a plane value, a real, or a string handle — a Store of the
+    // A leaf: a plane value, a real, or a string handle — an `assign` of the
     // pooled constant, which the backend routes to a deep string assign when
     // the destination is a string.
     b.store(lhs, b.constant(lower_constant(cv, sv_type), l), l);
@@ -1988,9 +1988,9 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
             // unpacked array / queue / dynamic array / associative array
             // initializer builds into it through the same element-wise,
             // handle-aware path a module-level declaration initializer takes
-            // (lower_var_initializer). A plain scalar Store would bit-blast the
+            // (lower_var_initializer). A plain scalar `assign` would bit-blast the
             // container's handle instead.
-            emit_struct_store(pb.signal(sig, il), pty, *init, hir::Inst::Tag::Store, pb, il);
+            emit_struct_store(pb.signal(sig, il), pty, *init, pb, il);
         } else if (prop.getType().getCanonicalType().isString()) {
             // A string assigns as a whole handle, never through coerce: an integer
             // conversion rejects a string value outright. Mirrors emit_class_property_inits' string case.

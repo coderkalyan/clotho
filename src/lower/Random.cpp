@@ -1193,9 +1193,9 @@ ir::Place Lowerer::bind_rand_join_formal(const FormalArgumentSymbol& fa,
     } else if (agg) {
         const Expression& src = unwrap_conversion(*actual);
         if (is_struct_lvalue_shape(src)) {
-            emit_agg_copy(cell, lower_lvalue(src, b, Access::Read), pty, hir::Inst::Tag::Store, b, l);
+            emit_agg_copy(cell, lower_lvalue(src, b, Access::Read), pty, b, l);
         } else {
-            emit_agg_store(cell, pty, src, hir::Inst::Tag::Store, b, l);
+            emit_agg_store(cell, pty, src, b, l);
         }
     } else if (is_handle_ref(pty)) {
         emit_container_store(cell, pty, *actual, b, l);
@@ -1530,7 +1530,7 @@ void Lowerer::gen_prod_item(const RsProdItem&      item,
     emit_call_copyouts(outs, b, l);
     if (res_temp) {
         // The value is the production's own return type on both sides, so
-        // nothing is coerced -- a string Store deep-copies the handle.
+        // nothing is coerced -- a string write deep-copies the handle.
         const ir::Place place = result_slot(item, target, vars, b, l);
         emit_result_copy(place, *res_temp, res_ty, b, l);
     }
@@ -1543,7 +1543,7 @@ void Lowerer::gen_prod_item(const RsProdItem&      item,
 // container deep-copies its handle, everything else is a load and a store.
 void Lowerer::emit_result_copy(ir::Place place, ir::Place temp, ir::Ref ty, hir::Builder& b, ir::SourceLoc l) {
     if (is_agg_abi_ref(ty)) {
-        emit_agg_copy(place, temp, ty, hir::Inst::Tag::Store, b, l);
+        emit_agg_copy(place, temp, ty, b, l);
         return;
     }
     switch (std::get<ir::Type>(module_.pool.get(ty)).kind) {

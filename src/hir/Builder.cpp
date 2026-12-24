@@ -195,7 +195,7 @@ ir::Index emit_assign(ir::Builder&          mir,
 
 } // namespace
 
-ir::Index Builder::assign(ir::Place place, ir::Index value, When when, ir::SourceLoc loc) {
+ir::Index Builder::assign(ir::Place place, ir::Index value, ir::SourceLoc loc, When when) {
     const ir::ExtraIndex extra = add_extra(AssignInfo{ value, when });
 
     return emit({ Tag::Assign, ir::InstPayload{ .op_extra = { ir::place_as_value(place), extra } } }, loc);
@@ -230,7 +230,7 @@ std::vector<ir::Signal> Builder::force_sites() const {
         ir::Index handle;
         // Through a handle the state is that of whichever instance it names: no one signal.
         if (const ir::ForceState* state = force_state_at(payloads_[k].op_extra.op, handle);
-            state != nullptr && handle == ir::kNoIndex) {
+            state != nullptr && handle == ir::kNoIndex && !override_marks_.contains(static_cast<uint32_t>(k))) {
             sites.push_back(state->force_site);
         }
     }
@@ -257,6 +257,10 @@ ir::Ir Builder::finish() {
         if (tag == Tag::Assign) {
             ir::Index             handle;
             const ir::ForceState* state = force_state_at(p.op_extra.op, handle);
+            // A write a `force`, a procedural `assign` or a net resolver marks as its own passes.
+            if (state != nullptr && override_marks_.contains(static_cast<uint32_t>(k))) {
+                state = nullptr;
+            }
             const auto            info  = ir::decode_extra<AssignInfo>(extra_, p.op_extra.extra);
             const size_t          first = mir.scratch_.size();
             const auto            store = emit_assign(mir,

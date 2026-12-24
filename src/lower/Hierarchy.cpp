@@ -1473,7 +1473,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 // equivalent (LRM 23.3.3).
                 const ir::Place dst = lower_lvalue(a.left(), b, Access::Write);
                 const ir::Place src = port_lvalue(Access::Read);
-                emit_agg_copy(dst, src, lower_type(*a.left().type), hir::Inst::Tag::Store, b, l);
+                emit_agg_copy(dst, src, lower_type(*a.left().type), b, l);
             } else {
                 if (a.left().kind == ExpressionKind::Concatenation) {
                     reject_concat_resolved_driver(a.left());
@@ -1552,7 +1552,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 const Expression& src = unwrap_conversion(*expr);
                 const ir::Place   av =
                   is_struct_lvalue_shape(src) ? lower_lvalue(src, b, Access::Read) : agg_input_actual(src, ty, b, l);
-                emit_agg_copy(port_lvalue(Access::Write), av, ty, hir::Inst::Tag::Store, b, l);
+                emit_agg_copy(port_lvalue(Access::Write), av, ty, b, l);
             } else {
                 const ir::Place dst = port_lvalue(Access::Write);
                 const ir::Index val = coerce(lower_expr(*expr, b), *expr->type, ty, b, l);
