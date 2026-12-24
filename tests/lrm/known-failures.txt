@@ -531,7 +531,7 @@ bug "coverage_options/illegal_weight_negative" #663 covergroup definition errors
 bug "coverage_options/illegal_weight_real" #504 illegal code accepted
 bug "coverage_options/option_struct_order" #664 reading a covergroup's whole `option` or `type_option` fails, and #383 legal code rejected, and TODO: Bit-level stream buffer, and TODO: Functional coverage beyond constant integral bins sampled by one event
 bug "coverage_computation/illegal_one_count_argument" #504 illegal code accepted
-bug "coverage_computation/point_zero_denominator" #293 ignored and illegal values stay in other bins
+bug "coverage_computation/point_zero_denominator" #709 a type query of a coverpoint uses the declared weight
 bug "coverage_computation/stop_clocking_event" #659 a covergroup's clocking event samples in Observed, not at the event
 bug "deferred_assertions/legal_ref_static_formal" #383 legal code rejected
 refused "selection_statements/case_inside_array" #425 array as an item
