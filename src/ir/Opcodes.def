@@ -1,16 +1,17 @@
-// One row per IR opcode, in the numeric order of Inst::Tag:
+// One row per opcode both IRs have, in the numeric order of their Tag:
 //
 //   OPCODE(Name, "printed name", PayloadKind, effects, result[, Record])
 //
 // `effects` is an fx:: preset of TagInfo (Ir.h), stated on every row so that no opcode is
 // classified by omission. `result` is the ty:: rule (Ir.h) that types the value the opcode
 // produces. `Record` is the struct the payload's extra index points at, on
-// exactly the rows whose PayloadKind has one. Ir.h alone includes this file.
+// exactly the rows whose PayloadKind has one.
+//
+// ir/MirOpcodes.def and hir/HirOpcodes.def hold the rows only one IR has; an opcode changes
+// sides by moving its row. ir/OpcodeSet.inc alone includes these files.
 
 // -- Leaves --
 OPCODE(Constant,              "constant",                 Ref,         fx::synth,   ty::declared)
-// Read-only: a formal is copied into a Local at entry so the body can mutate it.
-OPCODE(Arg,                   "arg",                      Arg,         fx::synth,   ty::declared)
 OPCODE(Signal,                "signal",                   Signal,      fx::synth,   ty::custom)
 // An lvalue leaf like Signal, but per-call stack storage (automatic lifetime): formals, the return
 // variable, body-local declarations.

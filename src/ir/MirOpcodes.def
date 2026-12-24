@@ -1,0 +1,5 @@
+// The opcodes only MIR has, which lowering therefore cannot emit. They follow the rows of
+// ir/Opcodes.def, which states the columns, in the numeric order of ir::Inst::Tag.
+
+// A formal's value. Read-only: a body that mutates a formal copies it into a Local at entry.
+OPCODE(Arg,                   "arg",                      Arg,         fx::synth,   ty::declared)
