@@ -1247,13 +1247,18 @@ extern "C" void* rt_assoc_put_ptr(rt_assoc* h, const rt_elem_ops* ops, const uin
         // ref valid, and it does not touch the epoch.
         return it->second.data();
     }
-    auto& slot = m->entries[Key(key)];
+    // The entry holds its key while its element is built, so that a collection in the
+    // build finds what the key names; its slot stays empty until the element is whole,
+    // so that no collection walks a part of one.
+    auto&   slot = m->entries[Key(key)];
+    SlotVec built;
     if (m->default_given) {
-        slot_copy_construct(slot, ops, m->default_slot.data(), site);
+        slot_copy_construct(built, ops, m->default_slot.data(), site);
     } else {
-        slot.resize(static_cast<size_t>(ops->stride));
-        elem_init_unpublished(ops, slot.data(), 0, 1);
+        built.resize(static_cast<size_t>(ops->stride));
+        elem_init_unpublished(ops, built.data(), 0, 1);
     }
+    slot = std::move(built);
     m->order_insert(static_cast<uint32_t>(m->entries.size() - 1));
     // Creating an entry changes num(), the first/next traversal order and which
     // keys resolve. Slot buffers are separately owned and do not move, so the
@@ -1399,7 +1404,6 @@ extern "C" void rt_assoc_visit(const rt_assoc* h,
     }
     [[maybe_unused]] const size_t entries_before = m->entries.size();
     for (auto& kv : m->entries) {
-        assert(kv.second.data() != nullptr && "a live entry owns its element slot");
         visit(kv.second.data(), reinterpret_cast<const uint8_t*>(kv.first.data()),
               static_cast<uint32_t>(kv.first.size()), ctx);
     }

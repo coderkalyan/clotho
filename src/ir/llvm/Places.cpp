@@ -261,6 +261,12 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
     llvm::Value* slot  = nullptr;
     llvm::Value* found = nullptr;
     if (access == Access::Create) {
+        // A new entry holds its key while its element is built, and that collects where
+        // the element holds events: the array is recorded before the call too, so that the
+        // first such collection finds what the key names.
+        if (key && types::has_ctor_leaf(mod_.pool, elem) && assoc_key_is_class_handle(assoc_type)) {
+            barrier();
+        }
         // Before the write, with no suspension in between (LRM 9.4.3).
         notify();
     }

@@ -430,8 +430,12 @@ void rt_gc_range_remove(const void* base);
 // A buffer of elements that no walk of a container is sure to reach, and into which the
 // caller allocates collected objects. Between the two calls it is a conservative range, so
 // those allocations may collect; all `bytes` of it must be initialized at the first call.
-// Builds do not nest. The container's write barrier follows the runtime call that builds,
-// with no allocation from the collector between the store and the barrier.
+// Builds do not nest. No container names a part-built element: a collection in the build
+// would read it through a container the barrier has not recorded. The container's write
+// barrier follows the runtime call that builds, with no allocation from the collector
+// between the store and the barrier. A new associative entry is named, with no element,
+// while its element is built, for the sake of what its key names; so its array is
+// recorded before the call as well.
 void rt_gc_build_begin(const void* base, uint64_t bytes);
 void rt_gc_build_end(const void* base);
 

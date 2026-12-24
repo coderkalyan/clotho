@@ -1943,10 +1943,12 @@ struct AssocWalk {
 // (docs/design/garbage-collection.md). A bare `int m[C]` is the one-word case of
 // the same walk and not a path of its own (ir/llvm/AssocArrays.cpp, assoc_key_shape).
 void assoc_visit_image(void* elem, const uint8_t* key, uint32_t klen, void* ctx) {
-    assert(elem != nullptr && "a visited element image has an address");
+    assert((elem != nullptr || key != nullptr) && "a default that is there has an element");
     assert(ctx != nullptr && "the associative walk carries its descriptor");
     const rt_elem_ops* cops = static_cast<const AssocWalk*>(ctx)->cops;
-    visit_elem_image(static_cast<uint8_t*>(elem), cops->inner);
+    if (elem != nullptr) { // null: an entry whose element is being built
+        visit_elem_image(static_cast<uint8_t*>(elem), cops->inner);
+    }
     if (cops->nkeyshape == 0 || key == nullptr) {
         return;
     }

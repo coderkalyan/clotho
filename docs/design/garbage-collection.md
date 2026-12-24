@@ -243,6 +243,10 @@ configuration does not.
   earlier record. Nothing allocates from the collector between the store and the
   barrier. A read that makes an associative array's default records the array
   too.
+- No container names a part-built element. A new associative entry is inserted
+  with its key and an empty slot, and takes its element when that is whole. Its
+  array is recorded before the call as well, so that a collection in the build
+  finds what the key names.
 - `--gc-heap-max`: growth past the ceiling (whole 4 MiB chunks) runs a full
   emergency collection, retries, then a located fatal at the `new` site.
   Counts the object heap only, not owned buffers. The fatal does

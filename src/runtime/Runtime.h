@@ -1297,7 +1297,8 @@ enum {
 };
 
 // Visit every live element image of an associative array, in unspecified order,
-// passing the normalized key bytes alongside. Exported for exactly one caller --
+// passing the normalized key bytes alongside; `elem` is null for an entry whose
+// element is being built (rt_assoc_put_ptr). Exported for exactly one caller --
 // the collector's precise walk -- because the map itself (an unordered_dense of
 // per-entry SlotVec blocks, AssocMap) is internal to runtime/Containers.cpp and
 // its payloads relocate on rehash, so no external code can iterate it by address.
