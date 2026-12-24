@@ -4786,41 +4786,6 @@ private:
 
     void guard_ordering_sort(std::string_view name, const CallExpression& call);
 
-    bool sort_uses_iter_path(const CallExpression& call);
-
-    // Emitted state for one keyed sort. A struct so the emit helpers take a
-    // context rather than a dozen cells: the loops are the meat and read better
-    // without the parameter noise (TigerStyle).
-    struct SortIter {
-        ir::Place                arr;
-        std::optional<ir::Place> ord{}; // the permutation being sorted: dynamic array of int
-        std::optional<ir::Place> buf{}; // merge scratch, same shape
-        ir::Ref   aty  = ir::Ref::Invalid;
-        ir::Ref   oty  = ir::Ref::Invalid;
-        ir::Ref   i32  = ir::Ref::Invalid;
-        ir::Ref   i64  = ir::Ref::Invalid;
-        ir::Ref   bit1 = ir::Ref::Invalid;
-        // Element count, merge run width, run start, run midpoint / end, the two
-        // run cursors and the output cursor. 64-bit so `width + width` cannot
-        // overflow at the last doubling, which a 32-bit counter can.
-        TempCell n, w, lo, mid, hi, li, rj, out;
-        // The two element positions a comparison binds, and which side won.
-        TempCell                       pos_a, pos_b, take;
-        // Holds the right-hand key across the left-hand key's evaluation. See
-        // sort_right_wins for why a cell and not an IR value.
-        TempCell                       key_hold;
-        const Expression*              iter_expr = nullptr;
-        const slang::ast::ValueSymbol* iter_var  = nullptr;
-        bool                           key_real  = false;
-        // An integral key compares as a signed number.
-        bool key_signed = false;
-        // A 4-state key, hence one that can be unknown and needs the total order
-        // sort_right_wins defines. Decided at lower time, so a 2-state key emits
-        // exactly the compare it did before.
-        bool                           key_four  = false;
-        bool                           desc      = false; // rsort
-    };
-
     ir::Index iconst(ir::Ref ty, uint64_t v, hir::Builder& b, ir::SourceLoc l);
 
     // How an array-method receiver's iteration positions map to the indices the
@@ -4848,28 +4813,42 @@ private:
 
     ir::Index decl_index_at(const DeclIndexMap& m, ir::Index pos, ir::Ref i32, hir::Builder& b, ir::SourceLoc l);
 
-    void sort_bind(const SortIter& s, const TempCell& pos, hir::Builder& b, ir::SourceLoc l);
+    // One pass over the elements of the receiver of an array method (LRM 7.12), with the
+    // `with` clause's iterator bound to each. The number of elements is read once.
+    struct ElementWalk {
+        ir::Place    arr;
+        ir::Ref      type;
+        ir::Ref      elem;
+        DeclIndexMap map;
+        // Null without a clause.
+        const slang::ast::ValueSymbol* iter_var;
+        const Expression*              iter_expr;
+        TempCell                       idx, bound;
+    };
 
-    ir::Index sort_key(const SortIter& s, const TempCell& pos, hir::Builder& b, ir::SourceLoc l);
+    ElementWalk open_element_walk(const CallExpression& call, ir::Place arr, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index sort_right_wins(const SortIter& s, hir::Builder& b, ir::SourceLoc l);
+    ir::Index walk_decl_index(const ElementWalk& w, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_merge_step(const SortIter& s, hir::Builder& b, ir::SourceLoc l);
+    ir::Place walk_element(const ElementWalk& w, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_merge_pass(const SortIter& s, hir::Builder& b, ir::SourceLoc l);
+    void bind_walk_element(const ElementWalk& w, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_sort_permute(const SortIter& s, bool queue, hir::Builder& b, ir::SourceLoc l);
+    ir::Index walk_key(const ElementWalk& w, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place lower_array_sort_iter(std::string_view      name,
-                                    const CallExpression& call,
-                                    ir::Place             arr,
-                                    ir::Ref               cty,
-                                    bool                  queue,
-                                    const DeclIndexMap&   map,
-                                    hir::Builder&         b,
-                                    ir::SourceLoc         l);
+    void emit_element_walk(const ElementWalk&                    w,
+                           const std::function<void(ir::Index)>& body,
+                           hir::Builder&                         b,
+                           ir::SourceLoc                         l);
 
-    void emit_sort_body(const SortIter& s, bool queue, hir::Builder& b, ir::SourceLoc l);
+    ir::Ref dyn_array_type(ir::Ref element, bool elem_signed);
+
+    ir::Place lower_array_sort(std::string_view      name,
+                               const CallExpression& call,
+                               ir::Place             arr,
+                               ir::Place             sorted,
+                               hir::Builder&         b,
+                               ir::SourceLoc         l);
 
     static bool is_locator_method(std::string_view name);
 
@@ -5343,6 +5322,14 @@ private:
     ir::Index lower_short_circuit(const BinaryExpression& bin, hir::Builder& b);
 
     ir::Index lower_lazy_conditional(const ConditionalExpression& c, ir::Index pred, hir::Builder& b);
+
+    // `pred ? a : bb` over evaluated arms of type `type` (LRM 11.4.11).
+    ir::Index select_arms(const slang::ast::Type& type,
+                          ir::Index               pred,
+                          ir::Index               a,
+                          ir::Index               bb,
+                          hir::Builder&           b,
+                          ir::SourceLoc           l);
 
     ir::Index real_zero(const Expression& operand, hir::Builder& b, ir::SourceLoc l);
 

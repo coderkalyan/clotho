@@ -569,26 +569,17 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::DynArrayReverse:
             lower_dyn_array_reverse(i);
             return;
-        case Inst::Tag::DynArraySort:
-            lower_dyn_array_sort(i, /*reversed=*/false);
-            return;
-        case Inst::Tag::DynArrayRsort:
-            lower_dyn_array_sort(i, /*reversed=*/true);
-            return;
         case Inst::Tag::DynArrayShuffle:
             lower_dyn_array_shuffle(i);
             return;
         case Inst::Tag::QueueReverse:
             lower_queue_reverse(i);
             return;
-        case Inst::Tag::QueueSort:
-            lower_queue_sort(i, /*reversed=*/false);
-            return;
-        case Inst::Tag::QueueRsort:
-            lower_queue_sort(i, /*reversed=*/true);
-            return;
         case Inst::Tag::QueueShuffle:
             lower_queue_shuffle(i);
+            return;
+        case Inst::Tag::ContainerSort:
+            lower_container_sort(i);
             return;
 
         case Inst::Tag::AssocNum:
@@ -1065,19 +1056,12 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::ContainerFmtP: {
-            const Guarded      box = place(p.op_type.op, Access::Read);
-            const ContainerFmt cf  = design_.container_fmt(box.type);
+            const Guarded box = place(p.op_type.op, Access::Read);
             b_.CreateCall(RUNTIME_FN(rt_container_format_p),
                           { str_of(i),
                             lv_handle_ptr(box, HandleUse::Read),
-                            b_.getInt32(cf.is_queue),
-                            b_.getInt32(cf.kind),
-                            b_.getInt32(cf.width),
-                            b_.getInt32(cf.is_signed),
-                            b_.getInt32(cf.four),
-                            b_.getInt32(cf.has_z),
-                            b_.getInt32(cf.z_off),
-                            b_.getInt64(cf.stride),
+                            b_.getInt32(is_queue_type(box.type) ? 1 : 0),
+                            design_.elem_scalar_global(box.type),
                             alloc_site_global(loc_text(i), "string") });
             return;
         }
@@ -1844,8 +1828,10 @@ Plane BodyEmitter::lower_load(const LValue& lv) {
         llvm::Value* v = b_.CreateLoad(int_ty(w), lv_mm_ptr(lv));
         // LRM 11.5.1.
         if (lv.masked()) {
-            llvm::Value* shifted = align_shl(v, b_.CreateNeg(lv.bit_off), w);
-            llvm::Value* valid   = align_shl(window_mask(lv, w), b_.CreateNeg(lv.bit_off), w);
+            // A select wider than its vector reads past it on either side.
+            const uint32_t W       = std::max(w, lv.width);
+            llvm::Value*   shifted = align_shl(cast(v, W, false), b_.CreateNeg(lv.bit_off), W);
+            llvm::Value*   valid   = align_shl(cast(window_mask(lv, w), W, false), b_.CreateNeg(lv.bit_off), W);
             return two_val(cast(b_.CreateAnd(shifted, valid), lv.width, false));
         }
         llvm::Value* off = cast(lv.bit_off, w, false);
@@ -1857,12 +1843,15 @@ Plane BodyEmitter::lower_load(const LValue& lv) {
     const Plane full = { mm, z };
     // LRM 11.5.1.
     if (lv.masked()) {
-        llvm::Value* down  = b_.CreateNeg(lv.bit_off);
-        llvm::Value* must  = align_shl(must_of(full, true), down, w);
-        llvm::Value* may   = align_shl(may_of(full, true), down, w);
-        llvm::Value* zp    = align_shl(z, down, w);
-        llvm::Value* valid = align_shl(window_mask(lv, w), down, w);
-        llvm::Value* oob   = b_.CreateNot(valid);
+        // As above: the bits of a wider select that lie past the vector are out of range.
+        const uint32_t W       = std::max(w, lv.width);
+        llvm::Value*   down    = b_.CreateNeg(lv.bit_off);
+        const auto     aligned = [&](llvm::Value* v) { return align_shl(cast(v, W, false), down, W); };
+        llvm::Value*   must    = aligned(must_of(full, true));
+        llvm::Value*   may     = aligned(may_of(full, true));
+        llvm::Value*   zp      = aligned(z);
+        llvm::Value*   valid   = aligned(window_mask(lv, w));
+        llvm::Value*   oob     = b_.CreateNot(valid);
         return packed(cast(b_.CreateAnd(must, valid), lv.width, false),
                       cast(b_.CreateOr(may, oob), lv.width, false),
                       cast(b_.CreateAnd(zp, valid), lv.width, false));

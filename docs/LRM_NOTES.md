@@ -599,11 +599,9 @@ after any number, and a comparison sort over that relation has no defined result
 (`std::sort` is undefined, and the numbers around the NaN come out misordered).
 Clotho orders NaN after every number and treats all NaNs as equal, so `sort` puts
 NaNs last and `rsort`, the mirror, puts them first. The numbers themselves always
-come out in order. The runtime sort is unstable among equal NaNs and numbers
-(equal elements are byte-equal there); a `with` clause sort is stable, so equal
-NaN keys keep their input order.
+come out in order. Equal elements and NaNs keep their input order.
 
-Code: `src/runtime/Containers.cpp` (`slot_less`), `src/lower/Sort.cpp` (`sort_right_wins`). Tests: `tests/array_ordering_test.cpp` ("sorting reals with a NaN orders the numbers and puts NaN last", "sorting by a real key with a NaN"). Oracle: none; the LRM does not say, and iverilog does not implement these methods on reals.
+Code: `src/runtime/Sort.cpp` (`sort_elements`). Tests: `tests/array_ordering_test.cpp` ("sorting reals with a NaN orders the numbers and puts NaN last", "sorting by a real key with a NaN"). Oracle: none; the LRM does not say, and iverilog does not implement these methods on reals.
 
 ## 49. Force and release of a net with a net delay (10.6.2, 10.3.3, 28.16, 4.9.2)
 
@@ -1053,6 +1051,21 @@ no address. An `@` address of the file outside it is an error, located at the ca
 the load. "Terminated" is not a rollback: the words loaded before the address stay, wake the
 array's waiters, and the rest of the file is not read. iverilog 13 does the same, for a
 descending range, a descending declaration and an array that starts above 0 too.
+
+21.4 also says what the file "shall contain only": white space, comments and numbers, and, as
+described after it, `@` addresses. Anything else ends the load the same way, as an error:
+other text, a `/*` comment that does not end, and an address wider than 64 bits. The readings
+behind that:
+
+- The whole run of text is rejected, so nothing is loaded from `1g2`, not even the `1`.
+- A number or an address does not start with `_`: the digits are written "as in a
+  SystemVerilog source description", where 5.7.1 forbids it.
+- "White space and/or comments shall be used to separate the numbers" is not taken to cover
+  an address, so `12@4` is a number followed by an address, as iverilog reads it.
+- A carriage return is part of a newline; a vertical tab and a byte order mark are not in the
+  clause's list of white space.
+
+An error that ends a load is printed every time; only warnings are limited per call.
 
 "When slice syntax is used in the memory_name argument, any start_addr and finish_addr arguments
 shall fall within the bounds of the slice's range". A `start` or `finish` outside the range of
