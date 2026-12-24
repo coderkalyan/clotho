@@ -1,0 +1,4 @@
+i=1 c=1 : buf=1 bufif1=1 bit=1 vector=0100
+i=1 c=x : buf=1 bufif1=x bit=0 vector=0100
+i=1 c=0 : buf=1 bufif1=z bit=0 vector=0100
+i=x c=1 : buf=x bufif1=x bit=0 vector=0000

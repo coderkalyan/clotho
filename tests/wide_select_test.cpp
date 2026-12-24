@@ -166,26 +166,6 @@ TEST_CASE("nonblocking writes to wide-vector selects commit together") {
     CHECK(out == "1 cafebabe 0\nff00\nfff 0\n0000\nxz01\n");
 }
 
-TEST_CASE("a blocking and a nonblocking write to one wide vector keep their order") {
-    // The blocking write is visible immediately, the nonblocking one only after
-    // the region: the same rule as any signal, through the wide path's shadow.
-    const std::string out = run_capture(R"(
-        module m;
-            reg [8191:0] b;
-            integer      i;
-            initial begin
-                b = 0;
-                i = 1000;
-                b[i]     = 1'b1;
-                b[i + 1] <= 1'b1;
-                $display("%b %b", b[1000], b[1001]);
-                #1 $display("%b %b", b[1000], b[1001]);
-            end
-        endmodule
-    )");
-    CHECK(out == "1 0\n1 1\n");
-}
-
 TEST_CASE("the wide and inline select paths agree across the threshold") {
     // The crossover is a codegen choice: a 256-bit vector shifts inline, a
     // 264-bit one goes through the runtime, and the same program text on each

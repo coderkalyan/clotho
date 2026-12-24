@@ -1,0 +1,4 @@
+data 0, both off St1
+data 0, pmos on  StX
+data 0, nmos on  StX
+data 1, pmos on  St1

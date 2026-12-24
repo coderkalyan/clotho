@@ -1,0 +1,7 @@
+99 tri1=1001 wire=z001
+104 tri1=1001 wire=z001
+106 tri1=1010 wire=z010
+122 tri1=1010 wire=z010
+124 tri1=1110 wire=z110
+141 tri1=11xx wire=z1xx
+161 tri1=1xxx wire=zxxx
