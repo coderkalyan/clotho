@@ -1,11 +1,16 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
+
+#include <format>
+
 #include <cstdio>
 #include <string>
 #include <string_view>
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "Subprocess.h"
 #include "ir/Jit.h"
 
@@ -472,6 +477,18 @@ TEST_CASE("a class property mixed with a signal or an event in a list, or over a
     refused("->> @(obj.s.f) d;", detached);
     refused("->> @(obj.k) d;", detached);
     refused("x <= @(obj.s.f) y;", detached);
+}
+
+TEST_CASE("@* cannot be an intra-assignment event control (9.4.2.2)") {
+    for (const char* const stmt :
+         { "a = @* b;", "a <= @* b;", "a = repeat (2) @* b;", "a <= repeat (2) @(*) b;", "s = @* t;", "->> @* e;" }) {
+        const LowerResult r =
+          lower_text(std::format("module m; int a, b; string s, t; event e; task u(); {} endtask endmodule", stmt));
+        INFO(stmt);
+        clotho::test::check_error(r, ErrorReason::Illegal, "@* is only allowed before a statement");
+        // And nothing else is said about it: `@*` is an event control, under `repeat` too.
+        CHECK(std::ranges::count(r.diagnostics, Severity::Error, &Diagnostic::severity) == 1);
+    }
 }
 
 // LRM 9.4.2. A string's value is its characters (6.16), a class handle's the object it names (8.4).

@@ -130,7 +130,7 @@ of bits as its right-hand element. Deviation: Clotho does not enforce that, and 
 mismatched member truncates or extends exactly as the plain assignment the
 pattern stands for. Not gated.
 
-Code: `src/lower/Assign.cpp` (`store_pattern_elem`). Tests: `tests/assign_pattern_test.cpp` ("assignment-pattern lvalue: per-element width truncates like an ordinary assignment").
+Code: `src/lower/AssignTarget.cpp` (`write_pattern_from`). Tests: `tests/assign_pattern_test.cpp` ("assignment-pattern lvalue: per-element width truncates like an ordinary assignment").
 
 ## 13. Equality of unpacked aggregates with unknown members (11.2.2, 11.4.5)
 
@@ -599,11 +599,9 @@ after any number, and a comparison sort over that relation has no defined result
 (`std::sort` is undefined, and the numbers around the NaN come out misordered).
 Clotho orders NaN after every number and treats all NaNs as equal, so `sort` puts
 NaNs last and `rsort`, the mirror, puts them first. The numbers themselves always
-come out in order. The runtime sort is unstable among equal NaNs and numbers
-(equal elements are byte-equal there); a `with` clause sort is stable, so equal
-NaN keys keep their input order.
+come out in order. Equal elements and NaNs keep their input order.
 
-Code: `src/runtime/Containers.cpp` (`slot_less`), `src/lower/Sort.cpp` (`sort_right_wins`). Tests: `tests/array_ordering_test.cpp` ("sorting reals with a NaN orders the numbers and puts NaN last", "sorting by a real key with a NaN"). Oracle: none; the LRM does not say, and iverilog does not implement these methods on reals.
+Code: `src/runtime/Sort.cpp` (`sort_elements`). Tests: `tests/array_ordering_test.cpp` ("sorting reals with a NaN orders the numbers and puts NaN last", "sorting by a real key with a NaN"). Oracle: none; the LRM does not say, and iverilog does not implement these methods on reals.
 
 ## 49. Force and release of a net with a net delay (10.6.2, 10.3.3, 28.16, 4.9.2)
 
@@ -3216,3 +3214,23 @@ bounds are computed (11.4.13).
 Inferred, except the `?:` and concatenation assignments, which the text settles. Code:
 `patches/slang-literal-operator-result.patch`. Tests: `tests/string_test.cpp` ("a number does
 not convert to a string without a cast").
+
+## 193. `@*` as the control of an assignment or a `->>` (9.4.2.2, 9.4.5, 15.5.1)
+
+`a = @* b;`, `a <= repeat (2) @* b;` and `->> @* e;` are illegal. The grammar admits them, but
+9.4.2.2 defines the event list of `@*` only from the statement of a procedural timing control,
+and these have none, so the form has no defined meaning.
+
+Ruled by the maintainer. Code: `patches/slang-implicit-event-no-statement.patch`.
+Tests: `tests/event_test.cpp` ("@* cannot be an intra-assignment event control").
+
+## 194. Which places of a `foreach` list need a dimension (12.7.3, 20.7)
+
+Every place counts, filled or not: `foreach (e[i,])` over `real e[2]` is illegal, because the
+second place names a dimension the array does not have. An element that is a scalar `bit`, a
+real, a class handle or an enum over a scalar adds no dimension; a predefined integer type and a
+`string` add one.
+
+Inferred; the leading form `e[, j]` is settled by the text. Code:
+`patches/slang-foreach-extra-variables.patch`. Tests: `tests/loop_test.cpp` ("foreach with more
+loop variables than dimensions is illegal").

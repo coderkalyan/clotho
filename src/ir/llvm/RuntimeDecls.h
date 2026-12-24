@@ -150,6 +150,8 @@ struct RuntimeDecls {
 
     llvm::StructType* elem_leaf_ty = nullptr;
 
+    llvm::StructType* scalar_ty = nullptr;
+
     llvm::StructType* queue_slot_ty = nullptr;
 
     llvm::StructType* assoc_slot_ty = nullptr;

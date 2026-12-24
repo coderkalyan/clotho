@@ -70,8 +70,10 @@ chain is always one pointer, and its length is the caller's business.
 
 An epoch advances on every operation that can change which address an index
 refers to, not only on reallocation: for a queue that includes `push_back`, `pop_*`,
-`insert`, `delete`, whole-queue assignment, `sort`, `reverse` and `shuffle`; for
-an associative array, the operations that add or remove entries. Writing an
+`insert`, `delete` and whole-queue assignment; for an associative array, the
+operations that add or remove entries. `sort`, `reverse` and `shuffle` move elements
+inside the buffer, so a reference then names the element that came to its position,
+and only the epochs of containers inside the moved elements advance. Writing an
 existing element does not advance it. A `push_back` that happens not to
 reallocate still does, because it changes what `q[$]` means, and a counter that
 always advances is cheaper and simpler than working out whether anything
