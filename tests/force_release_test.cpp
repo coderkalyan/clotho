@@ -147,6 +147,67 @@ TEST_CASE("force: a class static property, written by name and through a handle"
     CHECK(run_capture_finish(src) == "s=170\ns=7\ns=85\ns=86\n");
 }
 
+// A synchronous drive assigns its signal in the Re-NBA region of its clocking event (LRM
+// 14.16), so a force in effect then overrides it (10.6.2), whenever the drive statement ran.
+// A release reestablishes nothing: the drive happened once (14.16.2), and the variable holds
+// the forced value until it is assigned again.
+TEST_CASE("force: overrides a clocking block drive that matures while it is in effect") {
+    CHECK(run_capture_finish(R"(
+module t;
+  bit clk = 0;
+  logic [7:0] v = 0;
+  always #5 clk = ~clk;
+  clocking cb @(posedge clk);
+    output v;
+  endclocking
+  initial begin
+    @(cb);
+    force v = 8'hAA;
+    cb.v <= 8'd1;
+    #1 $display("%0d", v);
+    release v;
+    @(cb);
+    #1 $display("%0d", v);
+    cb.v <= 8'd2;
+    force v = 8'hBB;
+    @(cb);
+    #1 $display("%0d", v);
+    cb.v <= 8'd3;
+    release v;
+    @(cb);
+    #1 $display("%0d", v);
+    $finish;
+  end
+endmodule
+)") == "170\n170\n187\n3\n");
+}
+
+// randomize() assigns the random variables of an object, and a static one is shared by every
+// instance (LRM 18.4), so a force of it overrides the assignment (10.6.2). `rand` draws a
+// value and `randc` takes the next of its permutation (18.4.2).
+TEST_CASE("force: overrides randomize() of a static rand or randc property") {
+    CHECK(run_capture_finish(R"(
+class C;
+  static rand bit [31:0] s;
+  static randc bit [3:0] k;
+endclass
+module t;
+  C c = new;
+  int held, changed;
+  initial begin
+    force C::s = 32'd7;
+    force C::k = 4'd9;
+    repeat (16) if (c.randomize() && C::s == 7 && C::k == 9) held++;
+    release C::s;
+    release C::k;
+    repeat (16) if (c.randomize() && (C::s != 7 || C::k != 9)) changed++;
+    $display("%0d %0d", held, changed != 0);
+    $finish;
+  end
+endmodule
+)") == "16 1\n");
+}
+
 // Releasing a variable a continuous assignment drives reestablishes the assignment (LRM
 // 10.6.2), however the assignment names it: as a member of an assignment pattern (10.9),
 // an operand of a stream (11.4.14) or, through an object handle, a static property (8.9).
