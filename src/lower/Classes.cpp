@@ -674,6 +674,13 @@ void Lowerer::compute_vtable(const slang::ast::ClassType& clt, ir::Ref class_ref
             if (it == slots.end() || filled[it->second]) {
                 continue;
             }
+            // A pure prototype hides any body a base class gives the name, and has
+            // none of its own: the slot takes the stand-in.
+            if (p.flags.has(slang::ast::MethodFlags::Pure)) {
+                table[it->second]  = pure_stub_id(p);
+                filled[it->second] = true;
+                continue;
+            }
             const slang::ast::SubroutineSymbol* impl = p.getSubroutine();
             if (impl == nullptr) {
                 continue;
@@ -875,14 +882,15 @@ void Lowerer::build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir
         b.ret(read(rv, return_type, b, el), el);
     }
     module_.set_function(id,
-                         ir::Function{ .name        = std::string(proto.name) + ".pure",
-                                       .return_type = return_type,
-                                       .param_types = std::move(param_types),
-                                       .arg_dirs    = std::move(arg_dirs),
-                                       .local_types = std::move(local_types),
-                                       .is_task     = is_task,
-                                       .span        = span_of(proto),
-                                       .ir          = b.finish() });
+                         ir::Function{ .name         = std::string(proto.name) + ".pure",
+                                       .return_type  = return_type,
+                                       .param_types  = std::move(param_types),
+                                       .arg_dirs     = std::move(arg_dirs),
+                                       .local_types  = std::move(local_types),
+                                       .is_task      = is_task,
+                                       .is_prototype = true,
+                                       .span         = span_of(proto),
+                                       .ir           = b.finish() });
 }
 
 // The slot map of `clt`, numbering the class first if nothing has yet.

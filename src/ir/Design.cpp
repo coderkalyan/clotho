@@ -838,6 +838,7 @@ Function signature_of(const Function& f) {
         .is_dpi              = f.is_dpi,
         .is_pure             = f.is_pure,
         .is_dpi_task         = f.is_dpi_task,
+        .is_prototype        = f.is_prototype,
         .extern_name         = f.extern_name,
         .dpi_arg_ctypes      = f.dpi_arg_ctypes,
         .dpi_ret_ctype       = f.dpi_ret_ctype,

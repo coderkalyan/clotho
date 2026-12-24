@@ -7,9 +7,32 @@
 #include <span>
 #include <vector>
 
+#include <ankerl/unordered_dense.h>
+
 #include "ir/Module.h"
 
 namespace clotho::ir {
+
+struct VirtualCallInfo;
+
+// The bodies a virtual call can dispatch to. Slot numbers are per inheritance hierarchy and
+// interface method indices are per method name, so the receiver's static class selects the
+// descriptors that count.
+class Dispatch {
+public:
+    explicit Dispatch(const Module& mod);
+
+    // Appends each body once.
+    void targets(const VirtualCallInfo& vci, std::vector<FunctionId>& out) const;
+
+private:
+    uint32_t type_id(Ref class_ref) const;
+
+    const Module&                                                         mod_;
+    ankerl::unordered_dense::map<uint32_t, uint32_t>                      type_ids_;
+    ankerl::unordered_dense::map<uint32_t, std::vector<const ClassDesc*>> subclasses_;
+    ankerl::unordered_dense::map<uint32_t, std::vector<const ClassDesc*>> implementers_;
+};
 
 // A set of edge kinds is the bitwise or of its members.
 enum class EdgeKind : uint8_t {

@@ -766,6 +766,9 @@ struct Function {
     // Void: declare_dpi_import emits i32 and lower_dpi_call binds no result Plane,
     // discarding the value until the disable protocol lands (phase T3).
     bool is_dpi_task = false;
+    // The stand-in for a pure virtual prototype (LRM 8.21), which gives a dispatch its
+    // signature. No object's method is one, so no call runs it.
+    bool is_prototype = false;
     // C linkage name of a DPI import (the `c_identifier`, or the SV name when the
     // import omits it — LRM 35.5.4). Empty for a non-DPI function.
     std::string extern_name;

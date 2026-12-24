@@ -11,70 +11,53 @@
 
 namespace clotho::ir {
 
-namespace {
-
-// The bodies a virtual call can dispatch to. Slot numbers are per inheritance hierarchy and
-// interface method indices are per method name, so the receiver's static class selects the
-// descriptors that count.
-class Dispatch {
-public:
-    explicit Dispatch(const Module& mod)
-      : mod_(mod) {
-        // A class interned by several tops has several Refs and one type id.
-        for (const ClassDesc& desc : mod.class_descs()) {
-            type_ids_.emplace(static_cast<uint32_t>(desc.class_ref), desc.type_id);
+Dispatch::Dispatch(const Module& mod)
+  : mod_(mod) {
+    // A class interned by several tops has several Refs and one type id.
+    for (const ClassDesc& desc : mod.class_descs()) {
+        type_ids_.emplace(static_cast<uint32_t>(desc.class_ref), desc.type_id);
+    }
+    for (const ClassDesc& desc : mod.class_descs()) {
+        // LRM 8.13. A class is dispatched to through itself and every base.
+        for (Ref k = desc.class_ref; k != Ref::Invalid; k = std::get<Type>(mod.pool.get(k)).element) {
+            subclasses_[type_id(k)].push_back(&desc);
         }
-        for (const ClassDesc& desc : mod.class_descs()) {
-            // LRM 8.13. A class is dispatched to through itself and every base.
-            for (Ref k = desc.class_ref; k != Ref::Invalid; k = std::get<Type>(mod.pool.get(k)).element) {
-                subclasses_[type_id(k)].push_back(&desc);
-            }
-            for (const uint32_t id : desc.iface_ids) {
-                implementers_[id].push_back(&desc);
-            }
+        for (const uint32_t id : desc.iface_ids) {
+            implementers_[id].push_back(&desc);
         }
     }
+}
 
-    // Appends each body once.
-    void targets(const VirtualCallInfo& vci, std::vector<FunctionId>& out) const {
-        const size_t first = out.size();
-        if (vci.iface_index != kNoIface) {
-            // LRM 8.26.
-            const std::optional<uint32_t> id = mod_.iface_type_id(vci.class_ref);
-            assert(id.has_value() && "an interface dispatch names an interface class");
-            if (const auto it = implementers_.find(*id); it != implementers_.end()) {
-                for (const ClassDesc* desc : it->second) {
-                    if (vci.iface_index < desc->iface_slots.size()) {
-                        out.push_back(desc->iface_slots[vci.iface_index]);
-                    }
-                }
-            }
-        } else if (const auto it = subclasses_.find(type_id(vci.class_ref)); it != subclasses_.end()) {
+void Dispatch::targets(const VirtualCallInfo& vci, std::vector<FunctionId>& out) const {
+    const size_t first = out.size();
+    if (vci.iface_index != kNoIface) {
+        // LRM 8.26.
+        const std::optional<uint32_t> id = mod_.iface_type_id(vci.class_ref);
+        assert(id.has_value() && "an interface dispatch names an interface class");
+        if (const auto it = implementers_.find(*id); it != implementers_.end()) {
             for (const ClassDesc* desc : it->second) {
-                if (vci.slot < desc->slots.size()) {
-                    out.push_back(desc->slots[vci.slot]);
+                if (vci.iface_index < desc->iface_slots.size()) {
+                    out.push_back(desc->iface_slots[vci.iface_index]);
                 }
             }
         }
-        const auto begin = out.begin() + static_cast<std::ptrdiff_t>(first);
-        std::sort(begin, out.end());
-        out.erase(std::unique(begin, out.end()), out.end());
+    } else if (const auto it = subclasses_.find(type_id(vci.class_ref)); it != subclasses_.end()) {
+        for (const ClassDesc* desc : it->second) {
+            if (vci.slot < desc->slots.size()) {
+                out.push_back(desc->slots[vci.slot]);
+            }
+        }
     }
+    const auto begin = out.begin() + static_cast<std::ptrdiff_t>(first);
+    std::sort(begin, out.end());
+    out.erase(std::unique(begin, out.end()), out.end());
+}
 
-private:
-    uint32_t type_id(Ref class_ref) const {
-        const auto it = type_ids_.find(static_cast<uint32_t>(class_ref));
-        assert(it != type_ids_.end() && "every class has a descriptor");
-        return it->second;
-    }
-
-    const Module&                                                         mod_;
-    ankerl::unordered_dense::map<uint32_t, uint32_t>                      type_ids_;
-    ankerl::unordered_dense::map<uint32_t, std::vector<const ClassDesc*>> subclasses_;
-    ankerl::unordered_dense::map<uint32_t, std::vector<const ClassDesc*>> implementers_;
-};
-
-} // namespace
+uint32_t Dispatch::type_id(Ref class_ref) const {
+    const auto it = type_ids_.find(static_cast<uint32_t>(class_ref));
+    assert(it != type_ids_.end() && "every class has a descriptor");
+    return it->second;
+}
 
 CallGraph::CallGraph(const Module& mod)
   : mod_(mod) {

@@ -80,7 +80,9 @@ to the calling process and start when it next blocks. LRM 13.4.4 also limits who
 may call a function that forks, or schedules an event by `<=`, `->>` or a
 clocking drive (not a static initializer, a continuous assignment, a `final`
 block or `$strobe`/`$monitor`); a DPI export may not fork. Clotho checks that
-once over the whole design's call graph after lowering.
+once over the design's call graph after lowering, and refuses a call only when
+every method it can run schedules an event. A virtual call that reaches such a
+method and one that schedules nothing is accepted, whichever runs.
 
 ## Bounding the scheduler's buffers
 
