@@ -652,20 +652,11 @@ ir::Index Lowerer::lower_sampled_value(std::string_view      name,
 // nothing about it (concurrent-assertions.md 9.3).
 void Lowerer::reject_unsampled_call(const Expression& expr) {
     struct Finder : ASTVisitor<Finder, VisitFlags::AllGood> {
-        const Expression*     inferred = nullptr;
-        bool                  found    = false;
-        const CallExpression* method   = nullptr;
+        bool                  found  = false;
+        const CallExpression* method = nullptr;
 
         void handle(const CallExpression& call) {
             if (call.isSystemCall() && is_sampled_value_fn(call.getSubroutineName())) {
-                return;
-            }
-            if (call.isSystemCall() && call.getSubroutineName() == "$inferred_disable") {
-                // It stands for the inferred expression (LRM 16.14.7), so that
-                // is what gets sampled.
-                if (inferred != nullptr) {
-                    inferred->visit(*this);
-                }
                 return;
             }
             if (call.isSystemCall() && is_pure_bitvec_sysfn(call.getSubroutineName())) {
@@ -683,7 +674,6 @@ void Lowerer::reject_unsampled_call(const Expression& expr) {
         }
     };
     Finder finder;
-    finder.inferred = default_disable();
     expr.visit(finder);
     if (finder.method != nullptr) {
         // TODO: sequence methods (concurrent-assertions.md 9.3). Each needs
@@ -816,7 +806,8 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
                                            const ir::AssertionMonitor& mon,
                                            uint32_t                    id,
                                            const AssertionActions&     act,
-                                           const MonitorControl*       ctl) {
+                                           const MonitorControl*       ctl,
+                                           const slang::ast::Scope*    disable_scope) {
     // Does this directive say anything? `restrict` is the one that does not,
     // and that is the whole of its simulation semantics: LRM 16.12 defines it
     // as a constraint on the input space a FORMAL tool may explore and gives
@@ -911,6 +902,17 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
     {
         const HistoryScope history(*this, &hist);
         for (uint32_t r = 0; r < lowered.root_index.size(); ++r) {
+            // A default disable condition is code of the scope that declares it
+            // (LRM 16.15), so its `$time` is in that scope's unit (20.3.1).
+            const Restore<const slang::ast::Scope*> scope(scope_);
+            const Restore<uint64_t>                 mul(time_mul_);
+            const Restore<uint64_t>                 prec(prec_over_tick_);
+            if (r == mon.reset_root && disable_scope != nullptr) {
+                scope_ = disable_scope;
+                if (tick_fs_ != 0) {
+                    apply_time_scale(*disable_scope);
+                }
+            }
             roots.push_back(eval_root(lowered, lowered.root_index[r], !root_reads_live(mon, r), b, l));
         }
     }

@@ -257,8 +257,20 @@ const Expression* Lowerer::body_disable(const AssertionExpr& expr) {
 // condition resolve there (LRM 16.15), and resolves the inheritance and override
 // rules: enclosing generate blocks and nested declarations, never across an
 // instantiation.
-const Expression* Lowerer::default_disable() const {
-    return scope_->getCompilation().getDefaultDisable(*scope_);
+Lowerer::DefaultDisable Lowerer::default_disable() const {
+    const slang::ast::Compilation& comp = scope_->getCompilation();
+    const Expression* const        cond = comp.getDefaultDisable(*scope_);
+    if (cond == nullptr) {
+        return {};
+    }
+    // The declaring scope is the outermost one the same condition is in effect in.
+    const Scope* scope = scope_;
+    for (const Scope* up = scope->asSymbol().getParentScope(); up != nullptr && comp.getDefaultDisable(*up) == cond;
+         up              = up->asSymbol().getParentScope()) {
+        scope = up;
+    }
+
+    return { cond, scope };
 }
 
 // The control code one of the nine named tasks stands for (LRM 20.12's
@@ -1609,8 +1621,11 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
     }
     // With neither, the default in scope applies (LRM 16.15). It covers the
     // concurrent assertion statements (16.14), of which `expect` is not one.
+    const Scope* disable_scope = nullptr;
     if (disable == nullptr && kind != ir::AssertionKind::Expect) {
-        disable = default_disable();
+        const DefaultDisable inherited = default_disable();
+        disable                        = inherited.condition;
+        disable_scope                  = inherited.scope;
     }
 
     const sva::Request request{
@@ -1657,7 +1672,7 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
         monitors_per_scope_.resize(cur_scope_id() + 1, 0);
     }
     monitor_ordinal_ = monitors_per_scope_[cur_scope_id()]++;
-    const ExpectPorts ports = emit_monitor(lowered, monitor, id, actions, control_for(a));
+    const ExpectPorts ports = emit_monitor(lowered, monitor, id, actions, control_for(a), disable_scope);
     module_.monitors.push_back(std::move(monitor));
 
     if (kind == ir::AssertionKind::Expect) {

@@ -2313,18 +2313,6 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         }
     }
 
-    // $inferred_disable (LRM 16.14.7): the truth of the default disable
-    // condition, 1'b0 with none. It occurs only as the default of a property or
-    // sequence formal, and scope_ is the scope of the assertion whose instance
-    // took that default.
-    if (name == "$inferred_disable") {
-        const Expression* cond = default_disable();
-        if (cond == nullptr) {
-            return zero_mask(1, b, l);
-        }
-        return b.convert(lower_predicate(*cond, b), lower_type(*call.type), false, l);
-    }
-
     // $realtime (LRM §20.3.3): the raw wheel tick count as a real, divided
     // by the unit multiplier so the fractional part below the module time
     // unit survives ($time's round-to-unit does not apply).

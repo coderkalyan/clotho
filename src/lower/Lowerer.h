@@ -131,16 +131,30 @@ bool delay_is_real(const TimingControl* tc);
 // turn-off selection Clotho does not represent) and for a control that is no delay.
 const Expression* single_delay_expr(const TimingControl& tc);
 
-// Visit the `default disable iff` condition in effect in `scope` (LRM 16.15). It
-// hangs off the scope and is a node of no member or assertion, so a design-wide
-// scan that has to see every expression calls this for each instance body and
-// generate block.
-template<class Visitor>
-void visit_default_disable(const slang::ast::Scope& scope, Visitor& visitor) {
-    if (const Expression* cond = scope.getCompilation().getDefaultDisable(scope)) {
-        cond->visit(visitor);
+// The base of a design-wide scan that has to see every expression. A `default
+// disable iff` condition (LRM 16.15) hangs off the scope that declares it and is
+// a node of no member or assertion, so it is visited after the scope's members.
+// A derived scan says `using ScopeConditionVisitor<Derived>::handle;`.
+template<class Derived>
+struct ScopeConditionVisitor : slang::ast::ASTVisitor<Derived, VisitFlags::AllGood> {
+    void handle(const slang::ast::InstanceBodySymbol& body) {
+        visit_scope(body);
     }
-}
+    void handle(const slang::ast::GenerateBlockSymbol& block) {
+        visit_scope(block);
+    }
+
+private:
+    template<class ScopeSymbol>
+    void visit_scope(const ScopeSymbol& symbol) {
+        this->visitDefault(symbol);
+        const slang::ast::Scope& scope    = symbol;
+        const auto&              declared = scope.getCompilation().getDefaultDisableMap();
+        if (const auto it = declared.find(&scope); it != declared.end()) {
+            it->second->visit(static_cast<Derived&>(*this));
+        }
+    }
+};
 
 // Walks a procedural block body for any real (`#1.5`-style) delay: a `#delay`
 // statement or an intra-assignment delay whose amount is floating. Existence-only
@@ -2875,8 +2889,13 @@ private:
 
     static const Expression* body_disable(const AssertionExpr& expr);
 
-    // The `default disable iff` condition in effect in scope_, or null (LRM 16.15).
-    const Expression* default_disable() const;
+    // The `default disable iff` in effect in scope_ and the scope that declares
+    // it, both null with none (LRM 16.15).
+    struct DefaultDisable {
+        const Expression*        condition = nullptr;
+        const slang::ast::Scope* scope     = nullptr;
+    };
+    DefaultDisable default_disable() const;
 
     // -- Assertion control (LRM 20.12) ---------------------------------------
     //
@@ -3467,10 +3486,13 @@ private:
     ir::Index eval_root(const sva::Result& lowered, uint32_t node, bool sampled, ir::Builder& b, ir::SourceLoc l);
 
     ExpectPorts emit_monitor(const sva::Result&          lowered,
-                            const ir::AssertionMonitor& mon,
-                            uint32_t                    id,
-                            const AssertionActions&     act,
-                            const MonitorControl*       ctl);
+                             const ir::AssertionMonitor& mon,
+                             uint32_t                    id,
+                             const AssertionActions&     act,
+                             const MonitorControl*       ctl,
+                             // The scope declaring the default disable condition
+                             // that disables `mon`, or null when none does.
+                             const slang::ast::Scope* disable_scope);
 
     void emit_counted_step(const ir::AssertionMonitor&   mon,
                            const MonitorState&           st,

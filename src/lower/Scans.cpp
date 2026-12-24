@@ -1721,23 +1721,14 @@ namespace {
 
 // Every call, in any top or outside them all, of a task or function that a
 // different top-level module's instances declare (`a.f()` in `top`).
-struct ForeignCallScan : ASTVisitor<ForeignCallScan, VisitFlags::AllGood> {
+struct ForeignCallScan : ScopeConditionVisitor<ForeignCallScan> {
+    using ScopeConditionVisitor<ForeignCallScan>::handle;
     ForeignCalls& out;
     // The top-level instance being walked; null in a package or `$unit`.
     const InstanceSymbol* top = nullptr;
 
     explicit ForeignCallScan(ForeignCalls& o)
       : out(o) {}
-
-    void handle(const slang::ast::InstanceBodySymbol& body) {
-        visit_default_disable(body, *this);
-        visitDefault(body);
-    }
-
-    void handle(const slang::ast::GenerateBlockSymbol& block) {
-        visit_default_disable(block, *this);
-        visitDefault(block);
-    }
 
     void handle(const InstanceSymbol& inst) {
         if (top == nullptr && inst.getParentScope()->asSymbol().kind == SymbolKind::Root) {
