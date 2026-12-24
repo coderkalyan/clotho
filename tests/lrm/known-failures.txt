@@ -562,11 +562,8 @@ bug "strings/conditional_literal" #756 `?:` of two string literals merges their 
 bug "strings/hextoa" #741 `hextoa`, `octtoa` and `bintoa` write a sign and magnitude, not the bits
 bug "strings/itoa_unknown" #741 `hextoa`, `octtoa` and `bintoa` write a sign and magnitude, not the bits
 bug "strings/repl_zero" #383 legal code rejected
-bug "enumerations/base_wide" #291 an enumeration variable holding x or z prints as a named member
 bug "enumerations/illegal_increment_operator" #504 illegal code accepted
 bug "enumerations/next_named_argument" #383 legal code rejected
-bug "enumerations/name_xz" #291 an enumeration variable holding x or z prints as a named member
-bug "enumerations/nonmember_x" #291 an enumeration variable holding x or z prints as a named member
 bug "enumerations/scope_struct" #383 legal code rejected
 bug "structures/default_associative_element" #225 member initializers ignored in array elements, and #272 the default value of a type is computed in eight places that disagree
 bug "structures/default_function_result" #272 the default value of a type is computed in eight places that disagree
@@ -716,7 +713,6 @@ bug "array_ordering_and_reduction/sort_slice" #720 an assignment to a queue slic
 bug "array_ordering_and_reduction/sum_in_always_comb" #719 variables read only in an array method's `with` clause are not waited on
 bug "array_ordering_and_reduction/sum_real_with" #383 legal code rejected
 bug "display_formatting/pattern_empty" #804 `%p` prints an empty array as `'{}` instead of `{}`
-bug "display_formatting/pattern_enum_unknown" #291 an enumeration variable holding x or z prints as a named member
 bug "display_formatting/pattern_literal" #769 `%P` misprints or crashes on literals, enums and structs
 bug "display_formatting/pattern_packed_union" #805 `%p` prints an untagged packed union by its first member
 bug "display_formatting/pattern_string_escape" #806 `%p` does not escape quotes, backslashes or newlines in strings
@@ -761,10 +757,6 @@ bug "file_output_and_string_formatting/sformat_to_enum" #504 illegal code accept
 bug "file_output_and_string_formatting/sformat_too_many" #773 a wrong argument count for a run-time format is fatal or silent
 bug "file_output_and_string_formatting/sformat_too_few" #773 a wrong argument count for a run-time format is fatal or silent
 bug "file_input/byte_values" #624 `$ungetc` returns the character instead of 0
-bug "file_input/ferror_descriptor" #298 `$ferror` does not report a failed `$fopen`, and keeps reporting an old error
-bug "file_input/ferror_open" #298 `$ferror` does not report a failed `$fopen`, and keeps reporting an old error
-bug "file_input/ferror_packed" #298 `$ferror` does not report a failed `$fopen`, and keeps reporting an old error
-bug "file_input/ferror_recent" #298 `$ferror` does not report a failed `$fopen`, and keeps reporting an old error
 bug "file_input/fread_range" #799 `$fread` with an x or z `start` loads from address 0
 bug "file_input/fread_struct_memory" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets, and #383 legal code rejected
 bug "file_input/fread_struct" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets, and #383 legal code rejected

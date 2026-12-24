@@ -103,8 +103,7 @@ policy.
   thread that calls it" (24.3.1; 24.5 for tasks in a module called from a
   program). A task called from both a program and a module keeps each
   caller's own region.
-- `build_shared_home_fns` (before `declare_function`, since it decides a
-  signature) intersects two call-graph closures: R (reactive-home: program
+- `build_shared_home_fns` intersects two call-graph closures: R (reactive-home: program
   `initial`s, program continuous processes, assertion action blocks, and
   everything they call) and A (every other process). `shared = R ∩ A` has no
   lexical home and asks its caller; `R` alone folds Reactive. Both closures
@@ -112,7 +111,7 @@ policy.
   the statically bound target: an override reached only through a handle
   would otherwise be in neither closure and silently fold Active.
 - The home reaches a callee as an `i8 home` parameter immediately after
-  `proc` in every `declare_function`/`declare_task` signature, whether or not
+  `proc` in every `Signature` (`src/ir/plan/Signature.h`), whether or not
   any body in the design is shared (a unit's code must not depend on what
   calls it; `docs/design/modular-compilation.md`). It is not in the task
   record, whose single pointer slot is the caller's parked handle and stays

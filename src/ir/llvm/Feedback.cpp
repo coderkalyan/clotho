@@ -44,7 +44,7 @@ void DesignEmitter::plan_feedback() {
     // An instance of a unit shares the unit's owner; one of no unit is an owner of
     // its own (unit_symbol), and code of no instance is root's.
     const auto owner_symbol = [&](uint32_t anchor) {
-        return (anchor != SignalSlot::no_anchor ? unit_symbol(anchors_[anchor]) : std::string(kRootSymbol)) + ".fb";
+        return (anchor != SignalSlot::no_anchor ? unit_symbol(tree_[anchor]) : std::string(kRootSymbol)) + ".fb";
     };
     const auto may_end_run = [&](const Ir& ir, Index i) {
         switch (ir.tag(i)) {
