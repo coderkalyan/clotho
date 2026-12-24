@@ -5,9 +5,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // Garbage collection for SystemVerilog class objects (LRM 8.4): the non-moving,
-// stop-the-world, generational mark-sweep collector of docs/design/architecture.md
-// (Memory). Gc.h is the ABI contract and carries the layout; this file carries the
-// mechanism.
+// stop-the-world, generational mark-sweep collector. Gc.h is the ABI contract and
+// carries the layout; this file carries the mechanism.
 //
 // Four properties are worth stating up front, because nearly every decision below
 // follows from one of them.
