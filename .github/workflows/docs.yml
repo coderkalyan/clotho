@@ -1,0 +1,16 @@
+name: Docs
+
+# Its own workflow because ci.yml ignores documentation-only pushes. Every pull
+# request runs it: an entry can also go stale when a file under src/ or tests/
+# moves.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  reference-entries:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 .github/scripts/check-docs.py
