@@ -917,11 +917,11 @@ llvm::StructType* DesignEmitter::handle_rec_ty(Signal sig) {
 
 void BodyEmitter::emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type) {
     if (is_assoc_type(type)) {
-        b_.CreateCall(RUNTIME_FN(rt_assoc_move), { dst, src, design_.elem_ops_global(type) });
+        engine_call(RUNTIME_FN(rt_assoc_move), { dst, src, design_.elem_ops_global(type) });
         return;
     }
-    b_.CreateCall(is_queue_type(type) ? RUNTIME_FN(rt_queue_move) : RUNTIME_FN(rt_dynarr_move),
-                  { dst, src, design_.elem_ops_global(type) });
+    engine_call(is_queue_type(type) ? RUNTIME_FN(rt_queue_move) : RUNTIME_FN(rt_dynarr_move),
+                { dst, src, design_.elem_ops_global(type) });
 }
 
 void BodyEmitter::emit_handle_whole_nba(Index i) {

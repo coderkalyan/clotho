@@ -1,0 +1,5 @@
+postfix x3 2
+prefix x4
+compound x6
+from x x1 0
+plus x x0

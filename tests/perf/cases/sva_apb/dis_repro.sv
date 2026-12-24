@@ -1,8 +1,9 @@
-// Minimal repro: Clotho ignores `default disable iff` (LRM 16.15). Three checkers see the same 4
-// reset ticks then 5 live ticks (rst_n low for 4 posedges). Counts observed (assert pass actions,
-// 5 live ticks expected; the fell cover counts the one real fall): chk1 default disable iff:
-// Clotho p1=9 fell=2, Verilator 5.052 --assert p1=5 fell=0 [its 2-state fell sees none]; chk2 explicit
-// disable iff: Clotho 5 / fell=1, Verilator 5 / 0; chk3 default only: Clotho 9, Verilator 5.
+// `default disable iff` (LRM 16.15) beside the written clause. Three checkers
+// see the same 4 reset ticks then 5 live ticks (rst_n low for 4 posedges), so
+// every assert passes 5 times and each fell cover counts the one real fall:
+// chk1 default disable iff, chk2 explicit disable iff, chk3 default only.
+// Verilator 5.052 --assert gives the same pass counts and fell=0 (its 2-state
+// $fell sees none).
 module chk1 (input logic clk, rst_n, a, b);
   default clocking cb @(posedge clk); endclocking
   default disable iff (!rst_n);
