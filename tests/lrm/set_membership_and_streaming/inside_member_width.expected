@@ -1,0 +1,5 @@
+carry in a value 1
+carry in a bound 0
+unsized ones 1
+left carry kept for an 8-bit member 1
+left carry lost for a 4-bit member 1

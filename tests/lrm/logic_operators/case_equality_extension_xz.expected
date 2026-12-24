@@ -1,0 +1,4 @@
+unsigned xxxx === xxxxxxxx: 0
+unsigned xxxx === 0000xxxx: 1
+signed x101 === xxxxx101: 1
+signed z101 === zzzzz101: 1

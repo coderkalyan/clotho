@@ -1,0 +1,4 @@
+6'(signed -1) = ff
+6'(unsigned 15) = 0f
+4'(signed 8) = f8
+6'(signed -1) + unsigned = 3f

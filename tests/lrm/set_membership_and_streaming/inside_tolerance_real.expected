@@ -1,0 +1,12 @@
+absolute 4.25 0
+absolute 4.50 1
+absolute 5.50 1
+absolute 5.75 0
+relative 5.00 0
+relative 5.25 1
+relative 8.75 1
+relative 9.00 0
+integral value, real A 5 0
+integral value, real A 6 1
+integral value, real A 7 1
+integral value, real A 8 0

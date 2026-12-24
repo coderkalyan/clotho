@@ -1,0 +1,17 @@
+// 11.3.1 (Table 11-1): a real operand is not allowed in a concatenation.
+module t;
+  real         x = 5.0;
+  logic [3:0]  u [0:1];
+  logic [3:0]  a = 4'h3;
+  logic [35:0] r;
+  initial begin
+    u[0] = 4'h1;
+    u[1] = 4'h2;
+    r = {x, a};
+    $display("%h", r);
+    r = {u[0], u[1], a};
+    $display("%h", r);
+    r = {a, {a}};
+    $display("%h", r);
+  end
+endmodule

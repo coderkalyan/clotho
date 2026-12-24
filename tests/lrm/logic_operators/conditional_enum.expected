@@ -1,0 +1,3 @@
+0 ? RED : GREEN: GREEN
+0 ? RED : 1 ? BLUE : GREEN: BLUE
+x ? RED : BLUE: x1

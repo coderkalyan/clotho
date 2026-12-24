@@ -1,0 +1,6 @@
+0 * x = xxxx
+0 / x = xxxx
+x % 1 = xxxx
+x - x = xxxx
+1 ** x = xxxx
+x ** 0 = xxxx

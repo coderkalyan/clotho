@@ -1,0 +1,3 @@
+signed -1 < unsigned 1: 0
+signed -1 < wider signed 5: 1
+signed -1 < wider unsigned 20: 1

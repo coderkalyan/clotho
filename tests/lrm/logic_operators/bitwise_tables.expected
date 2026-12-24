@@ -1,0 +1,6 @@
+&  000001xx0xxx0xxx
+|  01xx1111x1xxx1xx
+^  01xx10xxxxxxxxxx
+~^ 10xx01xxxxxxxxxx
+^~ 10xx01xxxxxxxxxx
+~  10xx

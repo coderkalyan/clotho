@@ -1,0 +1,4 @@
+$unsigned(-128 / 2) = 00c0
+unsigned'(-128 / 2) = 00c0
+$signed(240 / 16) = 000f
+signed'(240 / 16) = 000f
