@@ -20,7 +20,7 @@ permissions:
 env:
   # The libsva ci.yml builds with. The toolchain and Zig are pinned in
   # .github/scripts/setup-toolchain.sh.
-  LIBSVA_REF: "ea92f7bb4aa630a1b0af1487821f20bb167ce92e"
+  LIBSVA_REF: "92ea23beb3db4f2031f37c55c647f4f37e56845d"
 
 jobs:
   build:
