@@ -30,7 +30,7 @@ void Lowerer::store_gated(ir::Signal    sig,
                           ir::Index     active,
                           ir::Index     edge,
                           uint32_t      width,
-                          ir::Builder&  b,
+                          hir::Builder& b,
                           ir::SourceLoc l) {
     const ir::Place dst     = b.signal(sig, l);
     const ir::Index stepped = b.select(active, value, zero_mask(width, b, l), l);
@@ -47,7 +47,7 @@ ir::Index Lowerer::next_attempt_id(const MonitorState& st,
                                    uint32_t            ring,
                                    ir::Index           active,
                                    ir::Index           edge,
-                                   ir::Builder&        b,
+                                   hir::Builder&       b,
                                    ir::SourceLoc       l) {
     const ir::Index held   = load_signal(st.idnow, b, l);
     const ir::Index have   = mask_any(held, b, l);
@@ -82,7 +82,7 @@ std::vector<ir::Index> Lowerer::advance_attempt_ids(const ir::AssertionMonitor& 
                                                     ir::Index                   next,
                                                     ir::Index                   id_now,
                                                     ir::Index&                  fired,
-                                                    ir::Builder&                b,
+                                                    hir::Builder&               b,
                                                     ir::SourceLoc               l) {
     const uint32_t         trig = mon.trigger.state_count;
     std::vector<ir::Index> tid_next(trig);
@@ -99,10 +99,10 @@ std::vector<ir::Index> Lowerer::advance_attempt_ids(const ir::AssertionMonitor& 
             const ir::Index id_at   = load_signal(st.tid[p], b, l);
             const ir::Index none    = zero_mask(ring, b, l);
             const ir::Index carried = b.select(live, id_at, none, l);
-            acc                     = b.binary(ir::Inst::Tag::Bor, acc, carried, l);
+            acc                     = b.binary(hir::Inst::Tag::Bor, acc, carried, l);
         }
         if ((mon.trigger.first[s / 64] & (uint64_t{ 1 } << (s % 64))) != 0) {
-            acc = b.binary(ir::Inst::Tag::Bor, acc, id_now, l);
+            acc = b.binary(hir::Inst::Tag::Bor, acc, id_now, l);
         }
         const ir::Index live = mask_bit(next, s, trig, b, l);
         const ir::Index none = zero_mask(ring, b, l);
@@ -110,7 +110,7 @@ std::vector<ir::Index> Lowerer::advance_attempt_ids(const ir::AssertionMonitor& 
 
         // Whose antecedent completed a match this cycle.
         if ((mon.trigger.last[s / 64] & (uint64_t{ 1 } << (s % 64))) != 0) {
-            fired = b.binary(ir::Inst::Tag::Bor, fired, tid_next[s], l);
+            fired = b.binary(hir::Inst::Tag::Bor, fired, tid_next[s], l);
         }
     }
 
@@ -125,7 +125,7 @@ std::vector<ir::Index> Lowerer::advance_attempt_ids(const ir::AssertionMonitor& 
 ir::Index Lowerer::automaton_advance(const ir::AssertionAutomaton& au,
                                      ir::Index                     current,
                                      ir::Index                     satisfied,
-                                     ir::Builder&                  b,
+                                     hir::Builder&                 b,
                                      ir::SourceLoc                 l) {
     const uint32_t  states = au.state_count;
     const ir::Index zero   = zero_mask(states, b, l);
@@ -140,11 +140,11 @@ ir::Index Lowerer::automaton_advance(const ir::AssertionAutomaton& au,
         const ir::Index live  = mask_bit(current, s, states, b, l);
         const ir::Index bits  = b.constant(mask_const(row, states), l);
         const ir::Index taken = b.select(live, bits, zero, l);
-        next                  = any ? b.binary(ir::Inst::Tag::Bor, next, taken, l) : taken;
+        next                  = any ? b.binary(hir::Inst::Tag::Bor, next, taken, l) : taken;
         any                   = true;
     }
 
-    return b.binary(ir::Inst::Tag::Band, next, satisfied, l);
+    return b.binary(hir::Inst::Tag::Band, next, satisfied, l);
 }
 
 // `satisfy`: the states whose guard holds under this cycle's root valuation.
@@ -175,7 +175,7 @@ ir::Index Lowerer::automaton_advance(const ir::AssertionAutomaton& au,
 ir::Index Lowerer::automaton_satisfy(const ir::AssertionMonitor&   mon,
                                      const ir::AssertionAutomaton& au,
                                      std::span<const ir::Index>    roots,
-                                     ir::Builder&                  b,
+                                     hir::Builder&                 b,
                                      ir::SourceLoc                 l) {
     const uint32_t  states = au.state_count;
     const ir::Index zero   = zero_mask(states, b, l);
@@ -198,12 +198,12 @@ ir::Index Lowerer::automaton_satisfy(const ir::AssertionMonitor&   mon,
             if (lit.negated) {
                 bit = bit_not(bit, b, l);
             }
-            holds     = conjoined ? b.binary(ir::Inst::Tag::Band, holds, bit, l) : bit;
+            holds     = conjoined ? b.binary(hir::Inst::Tag::Band, holds, bit, l) : bit;
             conjoined = true;
         }
         // The empty cube is `true`, so its carriers are satisfied outright.
         const ir::Index add = conjoined ? b.select(holds, carriers, zero, l) : carriers;
-        sat                 = any ? b.binary(ir::Inst::Tag::Bor, sat, add, l) : add;
+        sat                 = any ? b.binary(hir::Inst::Tag::Bor, sat, add, l) : add;
         any                 = true;
     }
 
@@ -223,19 +223,18 @@ ir::Index Lowerer::automaton_satisfy(const ir::AssertionMonitor&   mon,
 Lowerer::AttemptVerdict Lowerer::ring_verdict(ir::Index     held,
                                               ir::Index     states,
                                               ir::Index     last,
-                                              ir::Builder&  b,
+                                              hir::Builder& b,
                                               ir::SourceLoc l) {
-    const ir::Index done  = mask_any(b.binary(ir::Inst::Tag::Band, states, last, l), b, l);
+    const ir::Index done  = mask_any(b.binary(hir::Inst::Tag::Band, states, last, l), b, l);
     const ir::Index empty = bit_not(mask_any(states, b, l), b, l);
 
     AttemptVerdict v;
-    v.holds = b.binary(ir::Inst::Tag::Band, held, done, l);
-    v.fails =
-      b.binary(ir::Inst::Tag::Band, held, b.binary(ir::Inst::Tag::Band, bit_not(done, b, l), empty, l), l);
+    v.holds = b.binary(hir::Inst::Tag::Band, held, done, l);
+    v.fails = b.binary(hir::Inst::Tag::Band, held, b.binary(hir::Inst::Tag::Band, bit_not(done, b, l), empty, l), l);
 
     // Either resolution frees the slot, so Pending is the rest of it.
-    const ir::Index resolved = b.binary(ir::Inst::Tag::Bor, v.holds, v.fails, l);
-    v.pending                = b.binary(ir::Inst::Tag::Band, held, bit_not(resolved, b, l), l);
+    const ir::Index resolved = b.binary(hir::Inst::Tag::Bor, v.holds, v.fails, l);
+    v.pending                = b.binary(hir::Inst::Tag::Band, held, bit_not(resolved, b, l), l);
 
     return v;
 }
@@ -275,11 +274,11 @@ void Lowerer::emit_counted_pends(ir::Index         count,
                                  ir::FunctionId    body,
                                  ir::Index         active,
                                  const ir::Signal* filter,
-                                 ir::Builder&      b,
+                                 hir::Builder&     b,
                                  ir::SourceLoc     l) {
     ir::Index take = active;
     if (filter != nullptr) {
-        take = b.binary(ir::Inst::Tag::Band, take, bit_not(load_signal(*filter, b, l), b, l), l);
+        take = b.binary(hir::Inst::Tag::Band, take, bit_not(load_signal(*filter, b, l), b, l), l);
     }
     const ir::Index gated = b.select(take, count, zero_mask(counter_bits, b, l), l);
 
@@ -335,7 +334,7 @@ bool Lowerer::is_pure_bitvec_sysfn(std::string_view name) {
 // time-zero value are both X. A gated ring seeds identically: a tick the
 // gate held back is a tick that never happened for it, so its shallow
 // entries stay at time zero for longer.
-ir::Signal Lowerer::sva_history_slot(ir::Signal live, const Expression* gate, uint32_t n, ir::Builder& b) {
+ir::Signal Lowerer::sva_history_slot(ir::Signal live, const Expression* gate, uint32_t n, hir::Builder& b) {
     SvaHistory& hist = *sva_history_;
 
     size_t at = hist.rings.size();
@@ -387,7 +386,7 @@ ir::Signal Lowerer::sva_history_slot(ir::Signal live, const Expression* gate, ui
 
 // Store when `when` holds, hold otherwise. store_gated's sibling for state
 // that must survive `disable iff` rather than be reset by it.
-void Lowerer::store_when(ir::Signal sig, ir::Index value, ir::Index when, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::store_when(ir::Signal sig, ir::Index value, ir::Index when, hir::Builder& b, ir::SourceLoc l) {
     const ir::Place dst = b.signal(sig, l);
     const ir::Index val = b.select(when, value, load_signal(sig, b, l), l);
     b.store(dst, val, l);
@@ -418,10 +417,9 @@ void Lowerer::store_when(ir::Signal sig, ir::Index value, ir::Index when, ir::Bu
 // side is unchanged, and an entry the gate holds back keeps the value it
 // already had. Folded into the select rather than branched around, so the step
 // stays straight-line like the rest of it.
-void Lowerer::emit_history_shift(const SvaHistory& hist, ir::Index edge, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::emit_history_shift(const SvaHistory& hist, ir::Index edge, hir::Builder& b, ir::SourceLoc l) {
     for (const SvaHistory::Ring& ring : hist.rings) {
-        const ir::Index tick =
-          ring.gate != nullptr ? b.binary(ir::Inst::Tag::Band, edge, ring.gate_value, l) : edge;
+        const ir::Index tick = ring.gate != nullptr ? b.binary(hir::Inst::Tag::Band, edge, ring.gate_value, l) : edge;
         for (size_t k = ring.entries.size(); k-- > 1;) {
             store_when(ring.entries[k], load_signal(ring.entries[k - 1], b, l), tick, b, l);
         }
@@ -433,12 +431,12 @@ void Lowerer::emit_history_shift(const SvaHistory& hist, ir::Index edge, ir::Bui
 // 4-state -> 2-state resize is LRM 6.3.1's collapse (x/z drop to 0), so it
 // answers "definitely 1"; SystemVerilog's `!` is true only when every bit is
 // definitely 0, so the same collapse over Lnot answers "definitely 0".
-ir::Index Lowerer::def_one(ir::Index v, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::def_one(ir::Index v, hir::Builder& b, ir::SourceLoc l) {
     return b.convert(v, module_.pool.bit_type, false, l);
 }
 
-ir::Index Lowerer::def_zero(ir::Index v, ir::Builder& b, ir::SourceLoc l) {
-    return b.convert(b.unary(ir::Inst::Tag::Lnot, v, l), module_.pool.bit_type, false, l);
+ir::Index Lowerer::def_zero(ir::Index v, hir::Builder& b, ir::SourceLoc l) {
+    return b.convert(b.unary(hir::Inst::Tag::Lnot, v, l), module_.pool.bit_type, false, l);
 }
 
 // $rose / $fell (LRM 16.9.3): did the bit move UP (resp. DOWN) the 4-state
@@ -451,7 +449,7 @@ ir::Index Lowerer::def_zero(ir::Index v, ir::Builder& b, ir::SourceLoc l) {
 // new_must)` over the must/may planes. With must = "definitely 1" and !may =
 // "definitely 0" that is exactly the form below, and the fall case is its
 // mirror image with the two ends of the order swapped.
-ir::Index Lowerer::edge_step(ir::Index old_v, ir::Index new_v, bool rising, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::edge_step(ir::Index old_v, ir::Index new_v, bool rising, hir::Builder& b, ir::SourceLoc l) {
     // `hi` is the end of the order being moved TOWARDS, `lo` the one moved
     // away from: a rise travels towards 1, a fall towards 0.
     const auto hi = [&](ir::Index v) { return rising ? def_one(v, b, l) : def_zero(v, b, l); };
@@ -463,11 +461,11 @@ ir::Index Lowerer::edge_step(ir::Index old_v, ir::Index new_v, bool rising, ir::
     // endpoints are indistinguishable.
     const ir::Index old_not_hi = bit_not(hi(old_v), b, l);
     const ir::Index new_not_lo = bit_not(lo(new_v), b, l);
-    const ir::Index moved      = b.binary(ir::Inst::Tag::Band, old_not_hi, new_not_lo, l);
+    const ir::Index moved      = b.binary(hir::Inst::Tag::Band, old_not_hi, new_not_lo, l);
     const ir::Index old_lo     = lo(old_v);
     const ir::Index new_hi     = hi(new_v);
-    const ir::Index definite   = b.binary(ir::Inst::Tag::Bor, old_lo, new_hi, l);
-    return b.binary(ir::Inst::Tag::Band, moved, definite, l);
+    const ir::Index definite   = b.binary(hir::Inst::Tag::Bor, old_lo, new_hi, l);
+    return b.binary(hir::Inst::Tag::Band, moved, definite, l);
 }
 
 // One sampled value function (LRM 16.9.3). All six read SAMPLED values, so
@@ -476,7 +474,7 @@ ir::Index Lowerer::edge_step(ir::Index old_v, ir::Index new_v, bool rising, ir::
 // stand in a root that is evaluated live, as the refusal below explains.
 ir::Index Lowerer::lower_sampled_value(std::string_view      name,
                                        const CallExpression& call,
-                                       ir::Builder&          b,
+                                       hir::Builder&         b,
                                        ir::SourceLoc         l) {
     if (sva_history_ == nullptr) {
         // LRM 16.9.3 also allows these in some procedural contexts, but
@@ -601,7 +599,7 @@ ir::Index Lowerer::lower_sampled_value(std::string_view      name,
         // sampled value changed, and an x bit that becomes a 1 is a change like
         // any other. `===` is the comparison that sees all four states and
         // still yields a definite bit.
-        const ir::Index same = b.binary(ir::Inst::Tag::CaseEq, now, then, l);
+        const ir::Index same = b.binary(hir::Inst::Tag::CaseEq, now, then, l);
         return name == "$stable" ? same : bit_not(same, b, l);
     }
 
@@ -690,7 +688,7 @@ void Lowerer::reject_unsampled_call(const Expression& expr) {
 // One atom as a definite 1-bit value. LRM 16.6 evaluates an SVA boolean at
 // full width and then interprets it exactly as an `if` condition, so this is
 // lower_predicate plus the unknown-is-false collapse.
-ir::Index Lowerer::eval_atom(const sva::Atom& atom, bool sampled, ir::Builder& b) {
+ir::Index Lowerer::eval_atom(const sva::Atom& atom, bool sampled, hir::Builder& b) {
     const ir::SourceLoc l = loc(*atom.expr);
     if (sampled) {
         reject_unsampled_call(*atom.expr);
@@ -709,7 +707,7 @@ ir::Index Lowerer::eval_atom(const sva::Atom& atom, bool sampled, ir::Builder& b
         // negation of its own expression. Lnot of the reduced bit is exactly
         // SystemVerilog's `!`: true only when every bit is definitely 0, x
         // when the operand is unknown and no bit is definitely 1.
-        value = b.unary(ir::Inst::Tag::Lnot, value, l);
+        value = b.unary(hir::Inst::Tag::Lnot, value, l);
     }
 
     // LRM 16.6: x and z are false. A 4-state -> 2-state resize is that
@@ -731,7 +729,7 @@ ir::Index Lowerer::eval_atom(const sva::Atom& atom, bool sampled, ir::Builder& b
 // between them (CaseAssertionExpr::fromSyntax), so a label narrower than the
 // selector would otherwise compare short. The rule is common_case_type's --
 // widest operand, 4-state if either is, signed only if both are.
-ir::Index Lowerer::eval_case_match(const sva::Atom& atom, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::eval_case_match(const sva::Atom& atom, hir::Builder& b, ir::SourceLoc l) {
     const slang::ast::Type& sel   = *atom.expr->type;
     const slang::ast::Type& label = *atom.match->type;
     if (sel.isFloating() || label.isFloating()) {
@@ -742,7 +740,7 @@ ir::Index Lowerer::eval_case_match(const sva::Atom& atom, ir::Builder& b, ir::So
         const ir::Ref   rty = module_.pool.real_type;
         const ir::Index lhs = coerce(lower_expr(*atom.expr, b), sel, rty, b, l);
         const ir::Index rhs = coerce(lower_expr(*atom.match, b), label, rty, b, l);
-        return b.binary(ir::Inst::Tag::FEq, lhs, rhs, l);
+        return b.binary(hir::Inst::Tag::FEq, lhs, rhs, l);
     }
     if (!sel.isIntegral() || !label.isIntegral()) {
         unsupported("a case property over a non-integral selector or item label is not supported");
@@ -751,7 +749,7 @@ ir::Index Lowerer::eval_case_match(const sva::Atom& atom, ir::Builder& b, ir::So
       make_int_type(std::max(sel.getBitWidth(), label.getBitWidth()), sel.isFourState() || label.isFourState());
     const ir::Index lhs = b.convert(lower_expr(*atom.expr, b), ty, sel.isSigned() && label.isSigned(), l);
     const ir::Index rhs = b.convert(lower_expr(*atom.match, b), ty, sel.isSigned() && label.isSigned(), l);
-    return b.binary(ir::Inst::Tag::CaseEq, lhs, rhs, l);
+    return b.binary(hir::Inst::Tag::CaseEq, lhs, rhs, l);
 }
 
 // One boolean root as a definite 1-bit value, from the flat forest libsva
@@ -761,7 +759,11 @@ ir::Index Lowerer::eval_case_match(const sva::Atom& atom, ir::Builder& b, ir::So
 // Every root is DEFINITE: the four-to-two collapse happens at the atom
 // (eval_atom), so And/Or here combine bits that are already 0 or 1 and a root's
 // value is the two-valued answer to "did this boolean hold this cycle".
-ir::Index Lowerer::eval_root(const sva::Result& lowered, uint32_t node, bool sampled, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::eval_root(const sva::Result& lowered,
+                             uint32_t           node,
+                             bool               sampled,
+                             hir::Builder&      b,
+                             ir::SourceLoc      l) {
     using Op                          = sva::Result::RootNode::Op;
     const sva::Result::RootNode& item = lowered.nodes[node];
     switch (item.op) {
@@ -772,12 +774,12 @@ ir::Index Lowerer::eval_root(const sva::Result& lowered, uint32_t node, bool sam
         case Op::And: {
             const ir::Index lhs = eval_root(lowered, item.lhs, sampled, b, l);
             const ir::Index rhs = eval_root(lowered, item.rhs, sampled, b, l);
-            return b.binary(ir::Inst::Tag::Band, lhs, rhs, l);
+            return b.binary(hir::Inst::Tag::Band, lhs, rhs, l);
         }
         case Op::Or: {
             const ir::Index lhs = eval_root(lowered, item.lhs, sampled, b, l);
             const ir::Index rhs = eval_root(lowered, item.rhs, sampled, b, l);
-            return b.binary(ir::Inst::Tag::Bor, lhs, rhs, l);
+            return b.binary(hir::Inst::Tag::Bor, lhs, rhs, l);
         }
         case Op::Not:
             // libsva's bnot, which clotho's own lowering never produces -- an SVA
@@ -864,7 +866,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         add_cover_report(mon.banner, cover_site_fmt('r', kind, mon.banner, next_temp_id()), tally, mon.span);
     }
     const ir::SourceLoc l  = mon.span.start;
-    ir::Builder         b(module_);
+    hir::Builder        b(module_);
 
     // The action blocks, as zero-formal tasks the verdicts below pend into the
     // Reactive region. A cover has only a match action (LRM 16.12.6, and slang
@@ -927,8 +929,8 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
     const ir::Index clk_now = b.convert(load_signal(mon.clock, b, l), module_.pool.bit_type, false, l);
     const ir::Index clk_was = load_signal(st.clkprev, b, l);
     const ir::Index edge    = mon.edge == ir::Edge::Positive
-                                ? b.binary(ir::Inst::Tag::Band, clk_now, bit_not(clk_was, b, l), l)
-                                : b.binary(ir::Inst::Tag::Band, clk_was, bit_not(clk_now, b, l), l);
+                                ? b.binary(hir::Inst::Tag::Band, clk_now, bit_not(clk_was, b, l), l)
+                                : b.binary(hir::Inst::Tag::Band, clk_was, bit_not(clk_now, b, l), l);
     // Ungated by the disable condition: clock history has to keep advancing
     // while the assertion is disabled, or re-enabling would see a stale edge.
     b.store(b.signal(st.clkprev, l), clk_now, l);
@@ -945,12 +947,12 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
     ir::Index disabled = roots[mon.reset_root];
     if (st.ctl != nullptr) {
         const ir::Index killed = load_signal(st.ctl->kill, b, l);
-        disabled               = b.binary(ir::Inst::Tag::Bor, disabled, killed, l);
+        disabled               = b.binary(hir::Inst::Tag::Bor, disabled, killed, l);
         const ir::Place dst    = b.signal(st.ctl->kill, l);
         const ir::Index val    = b.select(edge, zero_mask(1, b, l), killed, l);
         b.store(dst, val, l);
     }
-    const ir::Index active = b.binary(ir::Inst::Tag::Band, bit_not(disabled, b, l), edge, l);
+    const ir::Index active = b.binary(hir::Inst::Tag::Band, bit_not(disabled, b, l), edge, l);
 
     // Each abort's condition for this cycle. A `sync_` one is just its root:
     // the Preponed sample, read at the edge like every other guard. An
@@ -967,7 +969,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
             abort_cond[i] = now;
             continue;
         }
-        abort_cond[i] = b.binary(ir::Inst::Tag::Bor, load_signal(st.abort_seen[i], b, l), now, l);
+        abort_cond[i] = b.binary(hir::Inst::Tag::Bor, load_signal(st.abort_seen[i], b, l), now, l);
         // Consumed and cleared at every edge, enabled or not -- the window
         // belongs to the cycle, and a cycle the assertion is disabled for
         // discards it along with everything else. So the condition is tested
@@ -1037,8 +1039,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         const uint32_t  trig  = mon.trigger.state_count;
         const ir::Index sat_t = automaton_satisfy(mon, mon.trigger, roots, b, l);
         const ir::Index cur_t = load_signal(st.trigger, b, l);
-        ir::Index start =
-          b.binary(ir::Inst::Tag::Band, b.constant(mask_const(mon.trigger.first, trig), l), sat_t, l);
+        ir::Index start = b.binary(hir::Inst::Tag::Band, b.constant(mask_const(mon.trigger.first, trig), l), sat_t, l);
         if (st.ctl != nullptr) {
             // $assertoff stops attempts STARTING and lets the ones already
             // executing finish (LRM 20.12). For an implication an attempt
@@ -1051,9 +1052,9 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
             start                 = b.select(off, zeros, start, l);
         }
         const ir::Index stepped = automaton_advance(mon.trigger, cur_t, sat_t, b, l);
-        const ir::Index next    = b.binary(ir::Inst::Tag::Bor, stepped, start, l);
+        const ir::Index next    = b.binary(hir::Inst::Tag::Bor, stepped, start, l);
         const ir::Index done =
-          b.binary(ir::Inst::Tag::Band, next, b.constant(mask_const(mon.trigger.last, trig), l), l);
+          b.binary(hir::Inst::Tag::Band, next, b.constant(mask_const(mon.trigger.last, trig), l), l);
         fires     = mask_any(done, b, l);
         trig_next = next;
 
@@ -1066,7 +1067,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
                 // why (../libsva/test/backend.c:381-391).
                 in_flight_ids = zero_mask(ring, b, l);
                 for (const ir::Index in_state : tid_next) {
-                    in_flight_ids = b.binary(ir::Inst::Tag::Bor, in_flight_ids, in_state, l);
+                    in_flight_ids = b.binary(hir::Inst::Tag::Bor, in_flight_ids, in_state, l);
                 }
             }
         }
@@ -1116,16 +1117,16 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
             if (!mon.aborts[i].covers_trigger) {
                 continue;
             }
-            const ir::Index           hit       = b.binary(ir::Inst::Tag::Band, scope, abort_cond[i], l);
+            const ir::Index           hit       = b.binary(hir::Inst::Tag::Band, scope, abort_cond[i], l);
             const ir::Index           unclaimed = bit_not(claimed, b, l);
-            const ir::Index           fire      = b.binary(ir::Inst::Tag::Band, hit, unclaimed, l);
+            const ir::Index           fire      = b.binary(hir::Inst::Tag::Band, hit, unclaimed, l);
             std::optional<ir::Index>& into =
               mon.aborts[i].effect == ir::AssertionAbortEffect::Accept ? trigger_matched : trigger_failed;
-            into    = into.has_value() ? b.binary(ir::Inst::Tag::Bor, *into, fire, l) : fire;
-            claimed = b.binary(ir::Inst::Tag::Bor, claimed, abort_cond[i], l);
+            into    = into.has_value() ? b.binary(hir::Inst::Tag::Bor, *into, fire, l) : fire;
+            claimed = b.binary(hir::Inst::Tag::Bor, claimed, abort_cond[i], l);
         }
         if (trigger_matched.has_value() || trigger_failed.has_value()) {
-            fires = b.binary(ir::Inst::Tag::Band, fires, bit_not(claimed, b, l), l);
+            fires = b.binary(hir::Inst::Tag::Band, fires, bit_not(claimed, b, l), l);
 
             // Which attempts went with it. Every trigger-covering abort has the
             // SAME scope -- the whole antecedent -- so which one won is already
@@ -1161,7 +1162,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         const ir::Index busy    = mask_bit(occupied, k, mon.depth, b, l);
         for (uint32_t i = 0; i < mon.aborts.size(); ++i) {
             armed[i][k] = b.binary(
-              ir::Inst::Tag::Band, busy, mask_any(b.binary(ir::Inst::Tag::Band, current, arming[i], l), b, l), l);
+              hir::Inst::Tag::Band, busy, mask_any(b.binary(hir::Inst::Tag::Band, current, arming[i], l), b, l), l);
         }
         const ir::Index stepped = automaton_advance(mon.obligation, current, sat_o, b, l);
         pending[k]              = b.select(busy, stepped, current, l);
@@ -1177,7 +1178,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         seeding = bare_seed_gate(mon, st, b, l);
     }
     const ir::Index seed =
-      b.binary(ir::Inst::Tag::Band, b.constant(mask_const(mon.obligation.first, obl), l), sat_o, l);
+      b.binary(hir::Inst::Tag::Band, b.constant(mask_const(mon.obligation.first, obl), l), sat_o, l);
 
     // Which attempt owns the obligation seeded this cycle. `|->` seeds from
     // this cycle's match and `|=>` from last cycle's, so the id rides the same
@@ -1212,8 +1213,8 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
     ir::Index all_taken = true_const(b, l);
     for (uint32_t k = 0; k < mon.depth; ++k) {
         const ir::Index busy      = mask_bit(occupied, k, mon.depth, b, l);
-        const ir::Index free_here = b.binary(ir::Inst::Tag::Band, all_taken, bit_not(busy, b, l), l);
-        const ir::Index pick      = b.binary(ir::Inst::Tag::Band, seeding, free_here, l);
+        const ir::Index free_here = b.binary(hir::Inst::Tag::Band, all_taken, bit_not(busy, b, l), l);
+        const ir::Index pick      = b.binary(hir::Inst::Tag::Band, seeding, free_here, l);
         const ir::Index slot      = slot_mask(k, mon.depth, b, l);
         const ir::Index zeros     = zero_mask(mon.depth, b, l);
         const ir::Index claim     = b.select(pick, slot, zeros, l);
@@ -1222,11 +1223,11 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         if (group) {
             oid_next[k] = b.select(pick, seed_ids, oid_next[k], l);
         }
-        live      = b.binary(ir::Inst::Tag::Bor, live, claim, l);
-        all_taken = b.binary(ir::Inst::Tag::Band, all_taken, busy, l);
+        live      = b.binary(hir::Inst::Tag::Bor, live, claim, l);
+        all_taken = b.binary(hir::Inst::Tag::Band, all_taken, busy, l);
         for (uint32_t i = 0; i < mon.aborts.size(); ++i) {
             if (arms_on_seed[i]) {
-                armed[i][k] = b.binary(ir::Inst::Tag::Bor, armed[i][k], pick, l);
+                armed[i][k] = b.binary(hir::Inst::Tag::Bor, armed[i][k], pick, l);
             }
         }
     }
@@ -1265,18 +1266,17 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         const ir::Index keep_states = b.constant(mask_const(spared, obl), l);
 
         for (uint32_t k = 0; k < mon.depth; ++k) {
-            const ir::Index fire = b.binary(
-              ir::Inst::Tag::Band, b.binary(ir::Inst::Tag::Band, abort_cond[i], armed[i][k], l), held[k], l);
+            const ir::Index fire =
+              b.binary(hir::Inst::Tag::Band, b.binary(hir::Inst::Tag::Band, abort_cond[i], armed[i][k], l), held[k], l);
             if (!abort.resolves_attempt) {
-                pending[k] =
-                  b.select(fire, b.binary(ir::Inst::Tag::Band, pending[k], keep_states, l), pending[k], l);
+                pending[k] = b.select(fire, b.binary(hir::Inst::Tag::Band, pending[k], keep_states, l), pending[k], l);
                 continue;
             }
             std::optional<ir::Index>& into =
               abort.effect == ir::AssertionAbortEffect::Accept ? aborted_match[k] : aborted_fail[k];
-            into       = into.has_value() ? b.binary(ir::Inst::Tag::Bor, *into, fire, l) : fire;
+            into       = into.has_value() ? b.binary(hir::Inst::Tag::Bor, *into, fire, l) : fire;
             pending[k] = b.select(fire, zero_mask(obl, b, l), pending[k], l);
-            held[k]    = b.binary(ir::Inst::Tag::Band, held[k], bit_not(fire, b, l), l);
+            held[k]    = b.binary(hir::Inst::Tag::Band, held[k], bit_not(fire, b, l), l);
         }
     }
 
@@ -1303,15 +1303,15 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         const ir::Index still = b.select(v.pending, slot, zeros, l);
 
         pending[k] = b.select(matched[k], zero_mask(obl, b, l), pending[k], l);
-        remaining  = b.binary(ir::Inst::Tag::Bor, remaining, still, l);
+        remaining  = b.binary(hir::Inst::Tag::Bor, remaining, still, l);
 
         // An abort's verdict is the attempt's verdict, so it joins the slot's
         // own -- after `remaining`, which an aborted slot is already out of.
         if (aborted_match[k].has_value()) {
-            matched[k] = b.binary(ir::Inst::Tag::Bor, matched[k], *aborted_match[k], l);
+            matched[k] = b.binary(hir::Inst::Tag::Bor, matched[k], *aborted_match[k], l);
         }
         if (aborted_fail[k].has_value()) {
-            failed[k] = b.binary(ir::Inst::Tag::Bor, failed[k], *aborted_fail[k], l);
+            failed[k] = b.binary(hir::Inst::Tag::Bor, failed[k], *aborted_fail[k], l);
         }
     }
     // A trigger-covering abort's verdict belongs to an attempt that never reached a
@@ -1348,8 +1348,8 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
             seq_matched.reserve(static_cast<size_t>(mon.depth) * ring);
             for (uint32_t k = 0; k < mon.depth; ++k) {
                 for (uint32_t i = 0; i < ring; ++i) {
-                    seq_matched.push_back(b.binary(
-                      ir::Inst::Tag::Band, matched[k], mask_bit(oid_next[k], i, ring, b, l), l));
+                    seq_matched.push_back(
+                      b.binary(hir::Inst::Tag::Band, matched[k], mask_bit(oid_next[k], i, ring, b, l), l));
                 }
             }
         }
@@ -1371,12 +1371,12 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         // an attempt it took is as finished as one whose obligation failed.
         ir::Index failed_ids = none;
         for (uint32_t k = 0; k < mon.depth; ++k) {
-            failed_ids = b.binary(ir::Inst::Tag::Bor, failed_ids, b.select(failed[k], oid_next[k], none, l), l);
+            failed_ids = b.binary(hir::Inst::Tag::Bor, failed_ids, b.select(failed[k], oid_next[k], none, l), l);
         }
         if (rejected_ids.has_value()) {
-            failed_ids = b.binary(ir::Inst::Tag::Bor, failed_ids, *rejected_ids, l);
+            failed_ids = b.binary(hir::Inst::Tag::Bor, failed_ids, *rejected_ids, l);
         }
-        const ir::Index survives = b.unary(ir::Inst::Tag::Bnot, failed_ids, l);
+        const ir::Index survives = b.unary(hir::Inst::Tag::Bnot, failed_ids, l);
 
         // FINISHED is wider than survives, and the two must not be confused. An
         // ACCEPTING abort over the antecedent discharges its attempts: that is a
@@ -1387,7 +1387,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         // they coincide for every monitor without an abort over its antecedent.
         const ir::Index finished =
           discharged_ids.has_value()
-            ? b.unary(ir::Inst::Tag::Bnot, b.binary(ir::Inst::Tag::Bor, failed_ids, *discharged_ids, l), l)
+            ? b.unary(hir::Inst::Tag::Bnot, b.binary(hir::Inst::Tag::Bor, failed_ids, *discharged_ids, l), l)
             : survives;
 
         // A resolved attempt is finished. Its other obligations are abandoned --
@@ -1402,30 +1402,30 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         // a surviving attempt's, and still owes that attempt a verdict. Freeing
         // the slot on the first owner to fail loses every co-owner silently.
         for (uint32_t k = 0; k < mon.depth; ++k) {
-            const ir::Index survivors    = b.binary(ir::Inst::Tag::Band, oid_next[k], finished, l);
+            const ir::Index survivors    = b.binary(hir::Inst::Tag::Band, oid_next[k], finished, l);
             const ir::Index owned        = mask_any(oid_next[k], b, l);
             const ir::Index no_survivors = bit_not(mask_any(survivors, b, l), b, l);
-            const ir::Index doomed       = b.binary(ir::Inst::Tag::Band, owned, no_survivors, l);
+            const ir::Index doomed       = b.binary(hir::Inst::Tag::Band, owned, no_survivors, l);
             oid_next[k]                  = survivors;
-            matched[k]                   = b.binary(ir::Inst::Tag::Band, matched[k], bit_not(doomed, b, l), l);
+            matched[k]                   = b.binary(hir::Inst::Tag::Band, matched[k], bit_not(doomed, b, l), l);
             pending[k]                   = b.select(doomed, zero_mask(obl, b, l), pending[k], l);
             remaining                    = b.select(
               doomed,
               b.binary(
-                ir::Inst::Tag::Band, remaining, b.unary(ir::Inst::Tag::Bnot, slot_mask(k, mon.depth, b, l), l), l),
+                hir::Inst::Tag::Band, remaining, b.unary(hir::Inst::Tag::Bnot, slot_mask(k, mon.depth, b, l), l), l),
               remaining,
               l);
         }
-        fired_ids      = b.binary(ir::Inst::Tag::Band, fired_ids, finished, l);
+        fired_ids      = b.binary(hir::Inst::Tag::Band, fired_ids, finished, l);
         ir::Index kept = zero_mask(trig, b, l);
         for (uint32_t s = 0; s < trig; ++s) {
-            tid_next[s]             = b.binary(ir::Inst::Tag::Band, tid_next[s], finished, l);
+            tid_next[s]             = b.binary(hir::Inst::Tag::Band, tid_next[s], finished, l);
             const ir::Index present = mask_any(tid_next[s], b, l);
             const ir::Index slot    = slot_mask(s, trig, b, l);
             const ir::Index zeros   = zero_mask(trig, b, l);
-            kept                    = b.binary(ir::Inst::Tag::Bor, kept, b.select(present, slot, zeros, l), l);
+            kept                    = b.binary(hir::Inst::Tag::Bor, kept, b.select(present, slot, zeros, l), l);
         }
-        trig_next = b.binary(ir::Inst::Tag::Band, trig_next, kept, l);
+        trig_next = b.binary(hir::Inst::Tag::Band, trig_next, kept, l);
 
         // What can still give an attempt a verdict after this cycle: an
         // antecedent thread of it still running, an obligation of it still
@@ -1434,13 +1434,13 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         // report at its LATER obligation instead of its first.
         ir::Index live_ids = none;
         for (const ir::Index in_state : tid_next) {
-            live_ids = b.binary(ir::Inst::Tag::Bor, live_ids, in_state, l);
+            live_ids = b.binary(hir::Inst::Tag::Bor, live_ids, in_state, l);
         }
         if (!mon.overlap) {
-            live_ids = b.binary(ir::Inst::Tag::Bor, live_ids, fired_ids, l);
+            live_ids = b.binary(hir::Inst::Tag::Bor, live_ids, fired_ids, l);
         }
         for (uint32_t k = 0; k < mon.depth; ++k) {
-            live_ids = b.binary(ir::Inst::Tag::Bor,
+            live_ids = b.binary(hir::Inst::Tag::Bor,
                                 live_ids,
                                 b.select(mask_bit(remaining, k, mon.depth, b, l), oid_next[k], none, l),
                                 l);
@@ -1478,18 +1478,16 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         // very cycle rather than waiting.
         ir::Index matched_ids = none;
         for (uint32_t k = 0; k < mon.depth; ++k) {
-            matched_ids = b.binary(ir::Inst::Tag::Bor, matched_ids, b.select(matched[k], oid_next[k], none, l), l);
+            matched_ids = b.binary(hir::Inst::Tag::Bor, matched_ids, b.select(matched[k], oid_next[k], none, l), l);
         }
         if (discharged_ids.has_value()) {
-            matched_ids = b.binary(ir::Inst::Tag::Bor, matched_ids, *discharged_ids, l);
+            matched_ids = b.binary(hir::Inst::Tag::Bor, matched_ids, *discharged_ids, l);
         }
-        const ir::Index waiting =
-          b.binary(ir::Inst::Tag::Band,
-                   b.binary(ir::Inst::Tag::Bor, load_signal(st.passing, b, l), matched_ids, l),
-                   survives,
-                   l);
-        const ir::Index settle =
-          b.binary(ir::Inst::Tag::Band, waiting, b.unary(ir::Inst::Tag::Bnot, live_ids, l), l);
+        const ir::Index waiting = b.binary(hir::Inst::Tag::Band,
+                                           b.binary(hir::Inst::Tag::Bor, load_signal(st.passing, b, l), matched_ids, l),
+                                           survives,
+                                           l);
+        const ir::Index settle = b.binary(hir::Inst::Tag::Band, waiting, b.unary(hir::Inst::Tag::Bnot, live_ids, l), l);
 
         // One verdict bit per attempt id now, not per slot: a settling pass may
         // belong to an attempt whose slot was freed cycles ago.
@@ -1505,7 +1503,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
             store_gated(st.tid[s], tid_next[s], active, edge, ring, b, l);
         }
         store_gated(st.firedid, fired_ids, active, edge, ring, b, l);
-        store_gated(st.passing, b.binary(ir::Inst::Tag::Band, waiting, live_ids, l), active, edge, ring, b, l);
+        store_gated(st.passing, b.binary(hir::Inst::Tag::Band, waiting, live_ids, l), active, edge, ring, b, l);
     }
 
     // The antecedent's own state, stored down here because a failing
@@ -1538,7 +1536,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         // failed (docs/LRM_NOTES.md, note 23).
         ir::Index count = load_signal(st.covered, b, l);
         for (const ir::Index bit : hits) {
-            count = b.binary(ir::Inst::Tag::Add, count, b.convert(bit, mask_type(counter_bits), false, l), l);
+            count = b.binary(hir::Inst::Tag::Add, count, b.convert(bit, mask_type(counter_bits), false, l), l);
         }
         store_gated(st.covered, count, active, edge, counter_bits, b, l);
         emit_cover_attempt(st, active, edge, b, l);
@@ -1636,16 +1634,14 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
 void Lowerer::emit_cover_attempt(const MonitorState& st,
                                  ir::Index           active,
                                  ir::Index           edge,
-                                 ir::Builder&        b,
+                                 hir::Builder&       b,
                                  ir::SourceLoc       l) {
     ir::Index tried = active;
     if (st.ctl != nullptr) {
-        tried = b.binary(ir::Inst::Tag::Band, active, bit_not(load_signal(st.ctl->off, b, l), b, l), l);
+        tried = b.binary(hir::Inst::Tag::Band, active, bit_not(load_signal(st.ctl->off, b, l), b, l), l);
     }
-    const ir::Index count = b.binary(ir::Inst::Tag::Add,
-                                     load_signal(st.attempts, b, l),
-                                     b.convert(tried, mask_type(counter_bits), false, l),
-                                     l);
+    const ir::Index count = b.binary(
+      hir::Inst::Tag::Add, load_signal(st.attempts, b, l), b.convert(tried, mask_type(counter_bits), false, l), l);
     store_gated(st.attempts, count, active, edge, counter_bits, b, l);
 }
 
@@ -1673,7 +1669,7 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
                                 ir::Index                     active,
                                 ir::Index                     edge,
                                 SvaHistory&                   hist,
-                                ir::Builder&                  b,
+                                hir::Builder&                 b,
                                 ir::SourceLoc                 l) {
     const uint32_t  obl  = mon.obligation.state_count;
     const ir::Index zero = zero_mask(counter_bits, b, l);
@@ -1726,8 +1722,7 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
         const ir::Index sat_t = automaton_satisfy(mon, mon.trigger, roots, b, l);
         const ir::Index cur_t = load_signal(st.trigger, b, l);
 
-        ir::Index start =
-          b.binary(ir::Inst::Tag::Band, b.constant(mask_const(mon.trigger.first, trig), l), sat_t, l);
+        ir::Index start = b.binary(hir::Inst::Tag::Band, b.constant(mask_const(mon.trigger.first, trig), l), sat_t, l);
         if (st.ctl != nullptr) {
             // $assertoff stops attempts STARTING and lets those already running
             // finish (LRM 20.12), and an implication's attempt starts when its
@@ -1737,9 +1732,9 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
             start                 = b.select(off, zeros, start, l);
         }
         const ir::Index stepped = automaton_advance(mon.trigger, cur_t, sat_t, b, l);
-        trig_next               = b.binary(ir::Inst::Tag::Bor, stepped, start, l);
+        trig_next               = b.binary(hir::Inst::Tag::Bor, stepped, start, l);
         fires                   = mask_any(
-          b.binary(ir::Inst::Tag::Band, trig_next, b.constant(mask_const(mon.trigger.last, trig), l), l), b, l);
+          b.binary(hir::Inst::Tag::Band, trig_next, b.constant(mask_const(mon.trigger.last, trig), l), l), b, l);
 
         if (ids) {
             tid_next = advance_attempt_ids(mon, st, ring, cur_t, trig_next, id_now, fired_ids, b, l);
@@ -1771,7 +1766,7 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
         if (ids && covers_trigger) {
             ir::Index alive = zero_mask(ring, b, l);
             for (const ir::Index in_state : tid_next) {
-                alive = b.binary(ir::Inst::Tag::Bor, alive, in_state, l);
+                alive = b.binary(hir::Inst::Tag::Bor, alive, in_state, l);
             }
             in_flight = mask_popcount(alive, ring, b, l);
             scope     = mask_any(alive, b, l);
@@ -1782,16 +1777,16 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
             if (!mon.aborts[i].covers_trigger) {
                 continue;
             }
-            const ir::Index           hit       = b.binary(ir::Inst::Tag::Band, scope, abort_cond[i], l);
+            const ir::Index           hit       = b.binary(hir::Inst::Tag::Band, scope, abort_cond[i], l);
             const ir::Index           unclaimed = bit_not(claimed, b, l);
-            const ir::Index           fire      = b.binary(ir::Inst::Tag::Band, hit, unclaimed, l);
+            const ir::Index           fire      = b.binary(hir::Inst::Tag::Band, hit, unclaimed, l);
             std::optional<ir::Index>& into =
               mon.aborts[i].effect == ir::AssertionAbortEffect::Accept ? trigger_matched : trigger_failed;
-            into    = into.has_value() ? b.binary(ir::Inst::Tag::Bor, *into, fire, l) : fire;
-            claimed = b.binary(ir::Inst::Tag::Bor, claimed, abort_cond[i], l);
+            into    = into.has_value() ? b.binary(hir::Inst::Tag::Bor, *into, fire, l) : fire;
+            claimed = b.binary(hir::Inst::Tag::Bor, claimed, abort_cond[i], l);
         }
         if (trigger_matched.has_value() || trigger_failed.has_value()) {
-            fires = b.binary(ir::Inst::Tag::Band, fires, bit_not(claimed, b, l), l);
+            fires = b.binary(hir::Inst::Tag::Band, fires, bit_not(claimed, b, l), l);
 
             // The resolved attempts' threads go with them, or an antecedent
             // completing later would raise an obligation on an attempt already
@@ -1847,16 +1842,15 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
                 continue;
             }
             const ir::Index fire =
-              has_claimed ? b.binary(ir::Inst::Tag::Band, abort_cond[i], bit_not(claimed, b, l), l)
-                          : abort_cond[i];
+              has_claimed ? b.binary(hir::Inst::Tag::Band, abort_cond[i], bit_not(claimed, b, l), l) : abort_cond[i];
             const ir::Index retired = b.select(fire, cur[s], zero, l);
 
             std::optional<ir::Index>& into =
               mon.aborts[i].effect == ir::AssertionAbortEffect::Accept ? aborted_match : aborted_fail;
-            into = into.has_value() ? b.binary(ir::Inst::Tag::Add, *into, retired, l) : retired;
+            into = into.has_value() ? b.binary(hir::Inst::Tag::Add, *into, retired, l) : retired;
 
             cur[s]      = b.select(fire, zero, cur[s], l);
-            claimed     = has_claimed ? b.binary(ir::Inst::Tag::Bor, claimed, abort_cond[i], l) : abort_cond[i];
+            claimed     = has_claimed ? b.binary(hir::Inst::Tag::Bor, claimed, abort_cond[i], l) : abort_cond[i];
             has_claimed = true;
         }
     }
@@ -1898,13 +1892,12 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
                 continue;
             }
             const ir::Index sat_d = mask_bit(sat_o, d, obl, b, l);
-            const ir::Index wins =
-              claimed ? b.binary(ir::Inst::Tag::Band, sat_d, bit_not(taken, b, l), l) : sat_d;
+            const ir::Index wins  = claimed ? b.binary(hir::Inst::Tag::Band, sat_d, bit_not(taken, b, l), l) : sat_d;
             const ir::Index add = b.select(wins, cur[s], zero, l);
 
-            next[d] = any[d] ? b.binary(ir::Inst::Tag::Add, next[d], add, l) : add;
+            next[d] = any[d] ? b.binary(hir::Inst::Tag::Add, next[d], add, l) : add;
             any[d]  = true;
-            taken   = claimed ? b.binary(ir::Inst::Tag::Bor, taken, sat_d, l) : sat_d;
+            taken   = claimed ? b.binary(hir::Inst::Tag::Bor, taken, sat_d, l) : sat_d;
             claimed = true;
         }
     }
@@ -1965,16 +1958,16 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
         if (!rows_intersect(mon.obligation.first, mon.aborts[i].mask)) {
             continue;
         }
-        const ir::Index fire    = b.binary(ir::Inst::Tag::Band, seeding, abort_cond[i], l);
+        const ir::Index fire    = b.binary(hir::Inst::Tag::Band, seeding, abort_cond[i], l);
         const ir::Index retired = b.select(fire, seeded, zero, l);
 
         std::optional<ir::Index>& into =
           mon.aborts[i].effect == ir::AssertionAbortEffect::Accept ? aborted_match : aborted_fail;
-        into = into.has_value() ? b.binary(ir::Inst::Tag::Add, *into, retired, l) : retired;
+        into = into.has_value() ? b.binary(hir::Inst::Tag::Add, *into, retired, l) : retired;
 
         // Resolved, so nothing is seeded -- and `seeding` going low is what makes
         // the outer abort win over an inner one without a second chain.
-        seeding = b.binary(ir::Inst::Tag::Band, seeding, bit_not(abort_cond[i], b, l), l);
+        seeding = b.binary(hir::Inst::Tag::Band, seeding, bit_not(abort_cond[i], b, l), l);
     }
     ir::Index       entered;
     bool            entry_claimed = false;
@@ -1983,14 +1976,13 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
             continue;
         }
         const ir::Index sat_d = mask_bit(sat_o, d, obl, b, l);
-        const ir::Index wins =
-          entry_claimed ? b.binary(ir::Inst::Tag::Band, sat_d, bit_not(entered, b, l), l) : sat_d;
-        const ir::Index starts = b.binary(ir::Inst::Tag::Band, seeding, wins, l);
+        const ir::Index wins = entry_claimed ? b.binary(hir::Inst::Tag::Band, sat_d, bit_not(entered, b, l), l) : sat_d;
+        const ir::Index starts = b.binary(hir::Inst::Tag::Band, seeding, wins, l);
         const ir::Index add    = b.select(starts, seeded, zero, l);
 
-        next[d]       = any[d] ? b.binary(ir::Inst::Tag::Add, next[d], add, l) : add;
+        next[d]       = any[d] ? b.binary(hir::Inst::Tag::Add, next[d], add, l) : add;
         any[d]        = true;
-        entered       = entry_claimed ? b.binary(ir::Inst::Tag::Bor, entered, sat_d, l) : sat_d;
+        entered       = entry_claimed ? b.binary(hir::Inst::Tag::Bor, entered, sat_d, l) : sat_d;
         entry_claimed = true;
     }
 
@@ -2008,9 +2000,9 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
             continue;
         }
         if (row_has(mon.obligation.last, d)) {
-            matches = b.binary(ir::Inst::Tag::Add, matches, next[d], l);
+            matches = b.binary(hir::Inst::Tag::Add, matches, next[d], l);
         } else if (row_has(mon.obligation.dead, d)) {
-            failures = b.binary(ir::Inst::Tag::Add, failures, next[d], l);
+            failures = b.binary(hir::Inst::Tag::Add, failures, next[d], l);
         }
     }
 
@@ -2022,19 +2014,19 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
     // matches in a single cycle, because then the only attempt in flight is the one
     // whose match just ended, and a real count when it does not.
     if (aborted_match.has_value()) {
-        matches = b.binary(ir::Inst::Tag::Add, matches, *aborted_match, l);
+        matches = b.binary(hir::Inst::Tag::Add, matches, *aborted_match, l);
     }
     if (aborted_fail.has_value()) {
-        failures = b.binary(ir::Inst::Tag::Add, failures, *aborted_fail, l);
+        failures = b.binary(hir::Inst::Tag::Add, failures, *aborted_fail, l);
     }
     const ir::Index resolved_by_trigger_abort = ids ? in_flight : one;
     if (trigger_matched.has_value()) {
         matches =
-          b.binary(ir::Inst::Tag::Add, matches, b.select(*trigger_matched, resolved_by_trigger_abort, zero, l), l);
+          b.binary(hir::Inst::Tag::Add, matches, b.select(*trigger_matched, resolved_by_trigger_abort, zero, l), l);
     }
     if (trigger_failed.has_value()) {
-        failures = b.binary(
-          ir::Inst::Tag::Add, failures, b.select(*trigger_failed, resolved_by_trigger_abort, zero, l), l);
+        failures =
+          b.binary(hir::Inst::Tag::Add, failures, b.select(*trigger_failed, resolved_by_trigger_abort, zero, l), l);
     }
 
     // Only the carrying states persist; a resolved attempt is gone, and its
@@ -2067,7 +2059,7 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
         // reading available and both spellings get it.
         const ir::Index covered = load_signal(st.covered, b, l);
         const ir::Index wide    = b.convert(matches, mask_type(counter_bits), false, l);
-        const ir::Index count   = b.binary(ir::Inst::Tag::Add, covered, wide, l);
+        const ir::Index count   = b.binary(hir::Inst::Tag::Add, covered, wide, l);
         store_gated(st.covered, count, active, edge, counter_bits, b, l);
         emit_cover_attempt(st, active, edge, b, l);
     } else if (verdicts) {
@@ -2084,11 +2076,11 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
         // assumption about it.
         const ir::Index any_match = mask_any(matches, b, l);
         const ir::Index any_fail  = mask_any(failures, b, l);
-        const ir::Index verdict   = b.binary(ir::Inst::Tag::Bor, any_match, any_fail, l);
+        const ir::Index verdict    = b.binary(hir::Inst::Tag::Bor, any_match, any_fail, l);
         const ir::Index wake_match = act.pass != nullptr ? zero_mask(1, b, l) : any_match;
         const ir::Index wake_fail  = act.fail != nullptr ? zero_mask(1, b, l) : any_fail;
-        emit_expect_step(st, id, seeding, active, verdict,
-                         b.binary(ir::Inst::Tag::Bor, wake_match, wake_fail, l), b, l);
+        emit_expect_step(
+          st, id, seeding, active, verdict, b.binary(hir::Inst::Tag::Bor, wake_match, wake_fail, l), b, l);
     }
 
     // Last in the body, for emit_monitor's reason: every root above has already
@@ -2124,12 +2116,12 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
 void Lowerer::emit_counted_finish(const ir::AssertionMonitor& mon,
                                   const MonitorState&         st,
                                   const AssertionActions&     act,
-                                  ir::Builder&                b,
+                                  hir::Builder&               b,
                                   ir::SourceLoc               l) {
     ir::Index residue = zero_mask(counter_bits, b, l);
     for (uint32_t s = 0; s < mon.obligation.state_count; ++s) {
         if (counted_carries(mon.obligation, s)) {
-            residue = b.binary(ir::Inst::Tag::Add, residue, load_signal(st.counts[s], b, l), l);
+            residue = b.binary(hir::Inst::Tag::Add, residue, load_signal(st.counts[s], b, l), l);
         }
     }
     // An end-of-trace failure is a fail action like any other, so LRM 20.12's
@@ -2176,14 +2168,14 @@ void Lowerer::emit_action_pends(const std::vector<ir::Index>& verdict,
                                 ir::Index                     active,
                                 bool                          unlikely,
                                 const ir::Signal*             filter,
-                                ir::Builder&                  b,
+                                hir::Builder&                 b,
                                 ir::SourceLoc                 l) {
     // Hoisted: one load however many verdict bits share the filter.
     const ir::Index allow = filter != nullptr ? bit_not(load_signal(*filter, b, l), b, l) : ir::Index{};
     for (const ir::Index bit : verdict) {
-        ir::Index take = b.binary(ir::Inst::Tag::Band, active, bit, l);
+        ir::Index take = b.binary(hir::Inst::Tag::Band, active, bit, l);
         if (filter != nullptr) {
-            take = b.binary(ir::Inst::Tag::Band, take, allow, l);
+            take = b.binary(hir::Inst::Tag::Band, take, allow, l);
         }
 
         b.open_region();
@@ -2218,11 +2210,11 @@ void Lowerer::emit_action_pends(const std::vector<ir::Index>& verdict,
 // read as though the interaction had been forgotten rather than decided.
 ir::Index Lowerer::bare_seed_gate(const ir::AssertionMonitor& mon,
                                   const MonitorState&         st,
-                                  ir::Builder&                b,
+                                  hir::Builder&               b,
                                   ir::SourceLoc               l) {
     ir::Index gate = st.ctl != nullptr ? bit_not(load_signal(st.ctl->off, b, l), b, l) : true_const(b, l);
     if (mon.kind == ir::AssertionKind::Expect) {
-        gate = b.binary(ir::Inst::Tag::Band, gate, load_signal(st.expect_req, b, l), l);
+        gate = b.binary(hir::Inst::Tag::Band, gate, load_signal(st.expect_req, b, l), l);
     }
 
     return gate;
@@ -2256,9 +2248,9 @@ void Lowerer::emit_expect_step(const MonitorState& st,
                                ir::Index           active,
                                ir::Index           verdict,
                                ir::Index           wake,
-                               ir::Builder&        b,
+                               hir::Builder&       b,
                                ir::SourceLoc       l) {
-    const ir::Index started = b.binary(ir::Inst::Tag::Band, active, seeding, l);
+    const ir::Index started = b.binary(hir::Inst::Tag::Band, active, seeding, l);
     // `active` and not the bare verdict bits, and this is load bearing rather
     // than defensive. The verdicts are COMBINATIONAL over state the step stores
     // only at an edge, and the monitor body runs in every time slot -- so
@@ -2269,7 +2261,7 @@ void Lowerer::emit_expect_step(const MonitorState& st,
     // the first slot after a seed woke the process a whole half-cycle early
     // (t=10 rather than t=15 on tests/sva/diff_expect.sv), which is the OFFSET
     // that fixture exists to measure.
-    const ir::Index resolved = b.binary(ir::Inst::Tag::Band, active, verdict, l);
+    const ir::Index resolved = b.binary(hir::Inst::Tag::Band, active, verdict, l);
     const ir::Place req_lv   = b.signal(st.expect_req, l);
     const ir::Index zeros    = zero_mask(1, b, l);
     const ir::Index req_now  = load_signal(st.expect_req, b, l);
@@ -2285,13 +2277,13 @@ void Lowerer::emit_expect_step(const MonitorState& st,
     // carry it, and a plain store keeps this readable as the two-line state
     // machine it is.
     const ir::Place busy_lv    = b.signal(st.expect_busy, l);
-    const ir::Index busy_now   = b.binary(ir::Inst::Tag::Bor, load_signal(st.expect_busy, b, l), started, l);
+    const ir::Index busy_now   = b.binary(hir::Inst::Tag::Bor, load_signal(st.expect_busy, b, l), started, l);
     const ir::Index unresolved = bit_not(resolved, b, l);
-    const ir::Index busy_next  = b.binary(ir::Inst::Tag::Band, busy_now, unresolved, l);
+    const ir::Index busy_next  = b.binary(hir::Inst::Tag::Band, busy_now, unresolved, l);
     b.store(busy_lv, busy_next, l);
 
     // The waiters of a verdict whose user action block runs are woken by that block, at its end.
-    b.expect_wake(b.binary(ir::Inst::Tag::Band, active, wake, l), id, l);
+    b.expect_wake(b.binary(hir::Inst::Tag::Band, active, wake, l), id, l);
 }
 
 // Whether any of these verdict bits is set: one cycle's verdicts folded into
@@ -2301,12 +2293,12 @@ void Lowerer::emit_expect_step(const MonitorState& st,
 // the action pends' business, and they have already read them.
 ir::Index Lowerer::any_verdict(const std::vector<ir::Index>& pass,
                                const std::vector<ir::Index>& fail,
-                               ir::Builder&                  b,
+                               hir::Builder&                 b,
                                ir::SourceLoc                 l) {
     ir::Index any = zero_mask(1, b, l);
     for (const std::vector<ir::Index>* side : { &pass, &fail }) {
         for (const ir::Index bit : *side) {
-            any = b.binary(ir::Inst::Tag::Bor, any, bit, l);
+            any = b.binary(hir::Inst::Tag::Bor, any, bit, l);
         }
     }
 
@@ -2330,7 +2322,7 @@ void Lowerer::emit_monitor_finish(const ir::AssertionMonitor& mon,
                                   const MonitorState&         st,
                                   const AssertionActions&     act) {
     const ir::SourceLoc l = mon.span.start;
-    ir::Builder         b(module_);
+    hir::Builder        b(module_);
 
     if (act.fail != nullptr) {
         require_finish_inlinable(*act.fail);
@@ -2373,7 +2365,7 @@ void Lowerer::emit_monitor_finish(const ir::AssertionMonitor& mon,
             const ir::Index busy  = mask_bit(occupied, k, mon.depth, b, l);
             const ir::Index ids   = load_signal(st.oid[k], b, l);
             const ir::Index zeros = zero_mask(ring, b, l);
-            pending_ids           = b.binary(ir::Inst::Tag::Bor, pending_ids, b.select(busy, ids, zeros, l), l);
+            pending_ids           = b.binary(hir::Inst::Tag::Bor, pending_ids, b.select(busy, ids, zeros, l), l);
         }
     }
     const uint32_t reports = ring != 0 ? ring : mon.depth;
@@ -2381,7 +2373,7 @@ void Lowerer::emit_monitor_finish(const ir::AssertionMonitor& mon,
         ir::Index held = ring != 0 ? mask_bit(pending_ids, i, ring, b, l)
                                    : mask_bit(occupied, i, mon.depth, b, l);
         if (st.ctl != nullptr) {
-            held = b.binary(ir::Inst::Tag::Band, held, fail_ok, l);
+            held = b.binary(hir::Inst::Tag::Band, held, fail_ok, l);
         }
 
         b.open_region();
