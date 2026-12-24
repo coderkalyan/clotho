@@ -545,14 +545,21 @@ void report_bad_spawn(std::string_view where, ir::SourceLoc at, ir::SourceLoc si
 // `classes_complete` is false for a module whose lowering failed, where a class may
 // lack its descriptor and no virtual call is judged.
 void check_spawn_roots(const ir::Module& m, bool classes_complete, std::vector<Diagnostic>& out) {
-    const ir::CallGraph calls{ m };
-    const ir::EdgeKind  followed =
+    const ir::EdgeKind followed =
       classes_complete ? ir::EdgeKind::Direct | ir::EdgeKind::VirtualAll : ir::EdgeKind::Direct;
     const auto    is_fork = [](const ir::Ir& ir, ir::Index i) { return ir.tag(i) == ir::Inst::Tag::Fork; };
     const Holders events  = holders_of(m, [&](const ir::Ir& ir, ir::Index i) { return schedules_event(m, ir, i); });
-    const Holders forks   = holders_of(m, is_fork);
-    const std::vector<ir::FunctionId> reaches_event = calls.reaching(events.seeds, followed, ir::Reach::Must);
-    const std::vector<ir::FunctionId> reaches_fork  = calls.reaching(forks.seeds, followed, ir::Reach::Must);
+    // Without a function that schedules (a fork counts) no call can, and only the `fork`
+    // a process writes itself is left to report.
+    const Holders                forks = holders_of(m, is_fork);
+    std::optional<ir::CallGraph> calls;
+    std::vector<ir::FunctionId>  reaches_event;
+    std::vector<ir::FunctionId>  reaches_fork;
+    if (!events.seeds.empty()) {
+        calls.emplace(m, classes_complete);
+        reaches_event = calls->reaching(events.seeds, followed, ir::Reach::Must);
+        reaches_fork  = calls->reaching(forks.seeds, followed, ir::Reach::Must);
+    }
     for (const ir::Process& p : m.processes()) {
         const char* where = non_spawn_root(p);
         if (where == nullptr) {
@@ -568,16 +575,19 @@ void check_spawn_roots(const ir::Module& m, bool classes_complete, std::vector<D
                 forked = true;
             }
         }
-        if (forked) {
+        if (forked || !calls) {
             continue;
         }
-        if (const auto bad = first_scheduling_call(calls,
-                                                   calls.sites(p),
+        if (const auto bad = first_scheduling_call(*calls,
+                                                   calls->sites(p),
                                                    followed,
                                                    p.event_net ? forks : events,
                                                    p.event_net ? reaches_fork : reaches_event)) {
             report_bad_spawn(where, bad->call, bad->site, out);
         }
+    }
+    if (!calls) {
+        return;
     }
     // Bodies that are not processes and have no calling thread at all. A $strobe /
     // $monitor body runs in Postponed, where LRM 4.4.2.9 forbids a value change; a
@@ -588,23 +598,23 @@ void check_spawn_roots(const ir::Module& m, bool classes_complete, std::vector<D
             if (!ir::intersects(s.kind, ir::EdgeKind::Strobe | ir::EdgeKind::Monitor)) {
                 continue;
             }
-            const std::span<const ir::CallSite> body = calls.sites(calls.targets(s).front());
-            if (const auto bad = first_scheduling_call(calls, body, followed, events, reaches_event)) {
+            const std::span<const ir::CallSite> body = calls->sites(calls->targets(s).front());
+            if (const auto bad = first_scheduling_call(*calls, body, followed, events, reaches_event)) {
                 report_bad_spawn(
                   "a $strobe / $monitor body, which runs in the Postponed region", bad->call, bad->site, out);
             }
         }
     };
     for (const ir::Process& p : m.processes()) {
-        deferred_bodies(calls.sites(p));
+        deferred_bodies(calls->sites(p));
     }
     for (uint32_t f = 0; f < m.function_count(); ++f) {
-        deferred_bodies(calls.sites(static_cast<ir::FunctionId>(f)));
+        deferred_bodies(calls->sites(static_cast<ir::FunctionId>(f)));
     }
     // Whether an export can be entered at all with no thread is not 13.4.4's question,
     // and a virtual call is judged by the method it names.
     const std::vector<ir::FunctionId> export_forks =
-      calls.reaching(forks.seeds, ir::EdgeKind::Direct | ir::EdgeKind::VirtualHead, ir::Reach::May);
+      calls->reaching(forks.seeds, ir::EdgeKind::Direct | ir::EdgeKind::VirtualHead, ir::Reach::May);
     for (const ir::DpiExport& ex : m.dpi_exports) {
         const ir::FunctionId seed = export_forks[static_cast<uint32_t>(ex.func)];
         if (seed != ir::kNoFunction) {

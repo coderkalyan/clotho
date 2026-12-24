@@ -4,6 +4,7 @@
 #include <cassert>
 #include <limits>
 #include <optional>
+#include <ranges>
 
 #include <ankerl/unordered_dense.h>
 
@@ -19,8 +20,9 @@ namespace {
 // never dispatched through.
 class Dispatch {
 public:
-    explicit Dispatch(const Module& mod)
-      : mod_(mod) {
+    Dispatch(const Module& mod, bool complete)
+      : mod_(mod)
+      , complete_(complete) {
         // A class interned by several tops has several Refs and one type id.
         for (const ClassDesc& desc : mod.class_descs()) {
             type_ids_.emplace(static_cast<uint32_t>(desc.class_ref), desc.type_id);
@@ -47,6 +49,7 @@ public:
         const bool                    iface = vci.iface_index != kNoIface;
         const std::optional<uint32_t> id    = iface ? mod_.iface_type_id(vci.class_ref) : type_id(vci.class_ref);
         if (!id) {
+            assert(!complete_ && "an interface dispatch names an interface class");
             return std::nullopt;
         }
         return uint64_t{ iface } << 63 | uint64_t{ *id } << 32 | (iface ? vci.iface_index : vci.slot);
@@ -79,10 +82,12 @@ public:
 private:
     std::optional<uint32_t> type_id(Ref class_ref) const {
         const auto it = type_ids_.find(static_cast<uint32_t>(class_ref));
+        assert((it != type_ids_.end() || !complete_) && "every class has a descriptor");
         return it == type_ids_.end() ? std::nullopt : std::optional{ it->second };
     }
 
     const Module&                                                         mod_;
+    [[maybe_unused]] const bool                                           complete_;
     ankerl::unordered_dense::map<uint32_t, uint32_t>                      type_ids_;
     ankerl::unordered_dense::map<uint32_t, std::vector<const ClassDesc*>> subclasses_;
     ankerl::unordered_dense::map<uint32_t, std::vector<const ClassDesc*>> implementers_;
@@ -90,9 +95,9 @@ private:
 
 } // namespace
 
-CallGraph::CallGraph(const Module& mod)
+CallGraph::CallGraph(const Module& mod, bool complete)
   : mod_(mod) {
-    const Dispatch dispatch{ mod };
+    const Dispatch dispatch{ mod, complete };
     // Per dispatch key, the set of the calls that share it.
     ankerl::unordered_dense::map<uint64_t, uint32_t> dispatched;
 
@@ -105,9 +110,17 @@ CallGraph::CallGraph(const Module& mod)
         sets_.push_back({ static_cast<uint32_t>(first), static_cast<uint32_t>(targets_.size() - first) });
         return static_cast<uint32_t>(sets_.size() - 1);
     };
-    const auto set_of = [&](FunctionId to) {
-        targets_.push_back(to);
-        return close_set(targets_.size() - 1);
+    // The set of the one body a call names, shared by every site that names it.
+    constexpr uint32_t    kNoSet = UINT32_MAX;
+    std::vector<uint32_t> single(mod.function_count(), kNoSet);
+    const auto            set_of = [&](FunctionId to) {
+        assert(static_cast<size_t>(to) < single.size() && "a call edge names a function");
+        uint32_t& set = single[static_cast<size_t>(to)];
+        if (set == kNoSet) {
+            targets_.push_back(to);
+            set = close_set(targets_.size() - 1);
+        }
+        return set;
     };
     const auto scan = [&](const Ir& ir) {
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
@@ -168,13 +181,22 @@ CallGraph::CallGraph(const Module& mod)
     const size_t nfn = mod.function_count();
     first_.reserve(nfn + mod.processes().size() + 1);
     first_.push_back(0);
+    // Every export, which the C code of any import can call.
+    uint32_t exports = kNoSet;
+    if (!mod.dpi_exports.empty() && std::ranges::any_of(std::views::iota(size_t{ 0 }, nfn), [&](size_t f) {
+            return mod.function(static_cast<FunctionId>(f)).is_dpi;
+        })) {
+        const size_t first = targets_.size();
+        for (const DpiExport& ex : mod.dpi_exports) {
+            targets_.push_back(ex.func);
+        }
+        exports = close_set(first);
+    }
     for (size_t f = 0; f < nfn; ++f) {
         const Function& fn = mod.function(static_cast<FunctionId>(f));
         scan(fn.ir);
-        if (fn.is_dpi) {
-            for (const DpiExport& ex : mod.dpi_exports) {
-                sites_.push_back({ SourceLoc{ 0 }, set_of(ex.func), EdgeKind::DpiExport });
-            }
+        if (fn.is_dpi && exports != kNoSet) {
+            sites_.push_back({ SourceLoc{ 0 }, exports, EdgeKind::DpiExport });
         }
         end_body();
     }
