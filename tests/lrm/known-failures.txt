@@ -607,6 +607,7 @@ bug "unions_and_pattern_matching/if_z_is_no_wildcard" #383 legal code rejected
 bug "unions_and_pattern_matching/nonvoid_pattern_omitted" #504 illegal code accepted
 bug "unions_and_pattern_matching/soft_array" #383 legal code rejected
 bug "unions_and_pattern_matching/tagged_constant_function" #774 a tagged pattern in a constant function stops with an internal error
+bug "unions_and_pattern_matching/tagged_parameter" #504 illegal code accepted
 bug "unions_and_pattern_matching/tagged_value_not_primary" #504 illegal code accepted
 bug "unions_and_pattern_matching/void_member_nested_pattern" #504 illegal code accepted
 bug "unions_and_pattern_matching/x_z_match_themselves" #775 a `matches` constant loses its x and z bits against a 2-state value
@@ -615,8 +616,8 @@ bug "packed_and_unpacked_arrays/illegal_packed_named_int" #504 illegal code acce
 bug "packed_and_unpacked_arrays/invalid_read_struct_member_default" #272 the default value of a type is computed in eight places that disagree
 bug "packed_and_unpacked_arrays/packed_named_signed_element" #480 treated as signed
 bug "assignment_patterns/ctx_net_declaration" #487 whole-array declaration assignment
-bug "assignment_patterns/dynamic_index_keys" #383 legal code rejected
 bug "assignment_patterns/dynamic_default_only" #383 legal code rejected
+bug "assignment_patterns/dynamic_index_keys" #383 legal code rejected
 bug "assignment_patterns/illegal_empty_pattern" #504 illegal code accepted
 bug "assignment_patterns/illegal_lhs_typed_width" #504 illegal code accepted
 bug "assignment_patterns/lhs_array" #776 a pattern target that is also the source reads elements already written
@@ -629,18 +630,21 @@ bug "assignment_patterns/illegal_lhs_real" #750 a real value in an assignment pa
 bug "type_compatibility_and_casting/bitstream_from_class" #757 a bit-stream cast of a class handle does not read the object
 bug "type_compatibility_and_casting/bitstream_from_this" #757 a bit-stream cast of a class handle does not read the object
 bug "type_compatibility_and_casting/bitstream_dynamic_elements" #744 a bit-stream cast between two aggregate types is refused or crashes
-bug "type_compatibility_and_casting/bitstream_from_null" #757 a bit-stream cast of a class handle does not read the object
-bug "type_compatibility_and_casting/bitstream_greedy" #744 a bit-stream cast between two aggregate types is refused or crashes
 bug "type_compatibility_and_casting/bitstream_nested" #744 a bit-stream cast between two aggregate types is refused or crashes
-bug "type_compatibility_and_casting/chandle_not" #504 illegal code accepted
+bug "type_compatibility_and_casting/bitstream_greedy" #744 a bit-stream cast between two aggregate types is refused or crashes
+bug "type_compatibility_and_casting/bitstream_from_null" #757 a bit-stream cast of a class handle does not read the object
 bug "type_compatibility_and_casting/chandle_event" #504 illegal code accepted
+bug "type_compatibility_and_casting/chandle_not" #504 illegal code accepted
 bug "type_compatibility_and_casting/dyncast_chandle" #556 `$cast` of a handle into an integer succeeds
 bug "type_compatibility_and_casting/dyncast_discarded" #745 `void'($cast(...))` stops the run when the cast fails
+bug "type_compatibility_and_casting/dyncast_enum_member" #842 `$cast` to a packed structure does not check its enum members
 bug "type_compatibility_and_casting/dyncast_enum_value" #758 `$cast` to an enum converts the value before checking it
+bug "type_compatibility_and_casting/dyncast_tagged_union" #758 `$cast` to an enum converts the value before checking it
 bug "type_compatibility_and_casting/match_packed_shape" #759 `type(logic)` and `type(logic [0:0])` compare equal
 bug "type_compatibility_and_casting/bitstream_wide" #744 a bit-stream cast between two aggregate types is refused or crashes
 bug "type_compatibility_and_casting/type_dynamic_element" #504 illegal code accepted
 bug "type_compatibility_and_casting/dyncast_string" #760 `$cast` between a string and an integral type stops with an internal error
+bug "tasks_and_arguments/ref_nonexistent_fixed" #225 member initializers ignored in array elements
 refused "selection_statements/case_inside_array" #425 array as an item
 refused "selection_statements/report_flush_deferred_same_process" TODO: Deferred immediate assertion reports: `$display` as the action
 refused "selection_statements/violation_reports_off" TODO: Assertion control state for every assertion kind: `$assertcontrol` of violation reports
@@ -1741,13 +1745,14 @@ refused "structures/illegal_default_with_nested_union" #504 illegal code accepte
 refused "structures/illegal_default_with_union" #504 illegal code accepted, and TODO: Unpacked union with a non-integral member
 refused "structures/member_union" TODO: Unpacked union with a non-integral member
 refused "structures/nettype_applies_defaults" TODO: User-defined nettypes
-refused "unions_and_pattern_matching/bind_unpacked_member" TODO: Non-integral member of an unpacked tagged union
 refused "unions_and_pattern_matching/bind_string_member" TODO: Non-integral member of an unpacked tagged union
+refused "unions_and_pattern_matching/bind_unpacked_member" TODO: Non-integral member of an unpacked tagged union
 refused "unions_and_pattern_matching/casez_unpacked" TODO: Non-integral member of an unpacked tagged union
 refused "unions_and_pattern_matching/class_handle_in_untagged" #504 illegal code accepted
 refused "unions_and_pattern_matching/common_initial_sequence" TODO: Unpacked union with a non-integral member
 refused "unions_and_pattern_matching/event_in_untagged" #504 illegal code accepted
 refused "unions_and_pattern_matching/shortreal_in_nested_union" TODO: Unpacked union with a non-integral member
+refused "unions_and_pattern_matching/string_in_untagged" #504 illegal code accepted
 refused "unions_and_pattern_matching/struct_pattern_unpacked" TODO: Pattern matching over an unpacked aggregate subject
 refused "unions_and_pattern_matching/tagged_chandle" TODO: Non-integral member of an unpacked tagged union
 refused "unions_and_pattern_matching/tagged_class_handle" TODO: Non-integral member of an unpacked tagged union
@@ -1766,9 +1771,9 @@ refused "assignment_patterns/ctx_return" TODO: Assignment pattern as a queue or 
 refused "assignment_patterns/illegal_inout_port" #504 illegal code accepted
 refused "assignment_patterns/lhs_queue_source" #349 an assignment pattern cannot be assigned from a queue or dynamic array, and TODO: Assignment-pattern lvalue over a container, handle or non-variable source
 refused "assignment_patterns/lhs_typed" TODO: Assignment-pattern lvalue over a container, handle or non-variable source
+refused "type_compatibility_and_casting/bitstream_dynamic" #744 a bit-stream cast between two aggregate types is refused or crashes, and TODO: Bit-stream casting
 refused "type_compatibility_and_casting/bitstream_descending" #727 a cast between a packed value and an unpacked array is refused
 refused "type_compatibility_and_casting/bitstream_assoc" TODO: Bit-stream casting
-refused "type_compatibility_and_casting/bitstream_dynamic" #744 a bit-stream cast between two aggregate types is refused or crashes, and TODO: Bit-stream casting
 refused "type_compatibility_and_casting/bitstream_string_source" TODO: Bit-stream casting
 refused "type_compatibility_and_casting/bitstream_string" #744 a bit-stream cast between two aggregate types is refused or crashes
 refused "type_compatibility_and_casting/bitstream_struct" #744 a bit-stream cast between two aggregate types is refused or crashes, and TODO: By-value read of a whole unpacked struct or array
@@ -1777,4 +1782,3 @@ refused "type_compatibility_and_casting/dyncast_aggregate" #726 $cast to a fixed
 refused "type_compatibility_and_casting/dyncast_struct" #726 $cast to a fixed-size array reports success and stores wrong values, and #744 a bit-stream cast between two aggregate types is refused or crashes
 refused "type_compatibility_and_casting/dyncast_task_unchecked" #726 $cast to a fixed-size array reports success and stores wrong values
 refused "type_compatibility_and_casting/equiv_conditional" TODO: ?: over a queue, dynamic array or associative array, or a fixed array of them
-refused "unions_and_pattern_matching/string_in_untagged" #504 illegal code accepted
