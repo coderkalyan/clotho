@@ -1658,26 +1658,15 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::
     const bool                 ascending = r.left <= r.right;
     b.store(iter_lv, b.constant(module_.pool.put_int(ty, static_cast<uint64_t>(static_cast<uint32_t>(r.left))), l), l);
 
-    // Where no `int` lies past the last index, the step wraps around, so the loop
-    // ends on reaching the wrapped value instead of on passing the bound. The
-    // loop variable is read-only (12.7.3), so it cannot skip that value.
-    const bool at_limit =
-      r.right == (ascending ? std::numeric_limits<int32_t>::max() : std::numeric_limits<int32_t>::min());
-    const auto bound = static_cast<uint32_t>(r.right) + (at_limit ? (ascending ? 1u : ~0u) : 0u);
+    // The step goes one past the last index, which wraps where no `int` lies
+    // there, so the loop ends on reaching that value instead of on passing the
+    // bound. The loop variable is read-only (12.7.3), so it cannot skip it.
+    const auto end = static_cast<uint32_t>(r.right) + (ascending ? 1u : ~0u);
 
     b.open_region();
-    const ir::Index cur         = b.load(iter_lv, l);
-    const ir::Index lim         = b.constant(module_.pool.put_int(ty, static_cast<uint64_t>(bound)), l);
-    const bool      loop_signed = d.loopVar->getType().isSigned();
-    hir::Inst::Tag  cmp;
-    if (at_limit) {
-        cmp = hir::Inst::Tag::Ne;
-    } else if (ascending) {
-        cmp = loop_signed ? hir::Inst::Tag::SLe : hir::Inst::Tag::ULe;
-    } else {
-        cmp = loop_signed ? hir::Inst::Tag::SGe : hir::Inst::Tag::UGe;
-    }
-    const ir::Index      pred = b.binary(cmp, cur, lim, l);
+    const ir::Index      cur  = b.load(iter_lv, l);
+    const ir::Index      lim  = b.constant(module_.pool.put_int(ty, static_cast<uint64_t>(end)), l);
+    const ir::Index      pred = b.binary(hir::Inst::Tag::Ne, cur, lim, l);
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
