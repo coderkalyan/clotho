@@ -594,6 +594,7 @@ add_library(clotho_runtime STATIC
   src/runtime/Random.cpp
   src/runtime/Reports.cpp
   src/runtime/Scheduler.cpp
+  src/runtime/Sort.cpp
   src/runtime/Strings.cpp
   src/runtime/Values.cpp
   src/runtime/Vcd.cpp
@@ -1018,6 +1019,7 @@ add_library(clotho_runtime_exe STATIC
   src/runtime/Random.cpp
   src/runtime/Reports.cpp
   src/runtime/Scheduler.cpp
+  src/runtime/Sort.cpp
   src/runtime/Strings.cpp
   src/runtime/Values.cpp
   src/runtime/Vcd.cpp
@@ -1138,6 +1140,7 @@ if(clotho_rt_bitcode_built)
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/BitcodeImage.cpp" -o "${clotho_rt_bitcode}"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/BitcodeImage.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Queue.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/AssocKey.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Runtime.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Scalar.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Sequence.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Element.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Gc.h"

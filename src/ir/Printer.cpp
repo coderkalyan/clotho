@@ -578,6 +578,16 @@ private:
                 os_ << ")\n";
                 break;
             }
+            case Inst::Tag::ContainerSort: {
+                const SortInfo info = ir_.extra_data<SortInfo>(p.op_extra.extra);
+                ref(p.op_extra.op);
+                if (info.keys != kNoIndex) {
+                    os_ << ", by ";
+                    ref(info.keys);
+                }
+                os_ << (info.descending != 0 ? ", descending)\n" : ")\n");
+                break;
+            }
             case Inst::Tag::StrPutc: {
                 const StrPutcInfo sp = ir_.extra_data<StrPutcInfo>(p.op_extra.extra);
                 ref(p.op_extra.op);
