@@ -2541,10 +2541,11 @@ void keep_weak_referents() {
 // it old too, or cleared the word. No young collection frees an old object.
 //
 // A wait that reads get() parks on the event whose handle is at `weak_notify`. That
-// event is a field of the weak reference, so it was marked with it. It is put on the
-// chain `->>` pends events on, and the scheduler fires that chain as soon as the
-// collection returns to it, before any process runs (ir/llvm/GcEmit.cpp,
-// emit_gc_safepoint): the collector has no wheel to stamp a trigger time from.
+// event is a field of the weak reference, so it was marked with it. It is put in front
+// of the chain `->>` pends events on, and the scheduler fires what the collection put
+// there, and nothing else on the chain, as soon as the collection returns to it, before
+// any process runs (ir/llvm/GcEmit.cpp, emit_gc_safepoint): the collector has no wheel
+// to stamp a trigger time from.
 void clear_weak_referents() {
     assert(!g.weak_kept && "a collection that keeps referents clears none");
     for (void* weak : g.weak_reached) {

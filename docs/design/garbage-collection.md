@@ -330,9 +330,10 @@ configuration does not.
   time step to run in).
 - `wait (w.get() == null)` (8.30.3): a specialization some `wait`/`@` reads
   carries a second field, the referent's change notifier; `clear()` fires it as
-  any store to a waited-on property does; the collector pends it on the `->>`
-  chain and the safepoint fires that chain on the cold side of its poll, so
-  waiters run in the active region of the time step beginning. `get_id`
+  any store to a waited-on property does; the collector pends it in front of the
+  `->>` chain and the safepoint fires what the collection added, on the cold side
+  of its poll, so waiters run in the active region of the time step beginning
+  and a `->> #d e` due then keeps its NBA region. `get_id`
   (8.30.5) is the identity number.
 - What a design sees depends on when collections run (`--gc-nursery`,
   `--gc-full-every`, `--gc-stress`); a cadence that never collects never
