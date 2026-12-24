@@ -454,6 +454,7 @@ void BodyEmitter::emit_main(const std::vector<llvm::Function*>& procs) {
 
     b_.CreateCall(RUNTIME_FN(rt_sim_run), { state, wheel, drain, finals });
 
+    runs_once_ = true;
     for (const SignalSlot& s : design_.slots_) {
         if (s.is_string) {
             emit_string_slot_op(s, RUNTIME_FN(rt_string_deinit));

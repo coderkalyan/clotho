@@ -254,21 +254,23 @@ extern "C" void rt_enum_name(rt_string* dst, const uint8_t* val, uint32_t vbytes
         // LRM 21.2.1.6: "Otherwise the value shall print according to the base type
         // of the enumeration" — under %p that is the ordinary integral leaf, i.e. the
         // base type printed as it would be unformatted: decimal (21.2.1.1), signed
-        // when the base type is. Only the must plane reaches here, so an x/z-valued
-        // enum prints its must bits.
+        // when the base type is.
         clotho::FormatSpec spec{};
         spec.ok        = true;
         spec.conv      = 'd';
         spec.has_width = true; // width 0 => minimal digits (the %0d form)
 
-        // render_arg reads all three planes, so the unknown planes are materialized
-        // as zeros rather than left null.
-        const uint32_t        words = plane_words(width != 0 ? width : 1);
-        std::vector<uint64_t> mv(words, 0);
-        const std::vector<uint64_t> zero(words, 0);
-        std::memcpy(mv.data(), val, std::min<size_t>(vbytes, words * sizeof(uint64_t)));
+        // render_arg reads the three planes as words.
+        const uint32_t        words  = plane_words(width != 0 ? width : 1);
+        const uint32_t        pbytes = vbytes / 3;
+        std::vector<uint64_t> planes(size_t{ 3 } * words, 0);
+        for (uint32_t k = 0; k < 3; ++k) {
+            std::memcpy(planes.data() + size_t{ k } * words, val + size_t{ k } * pbytes, pbytes);
+        }
         std::string  s;
-        const rt_arg a{ width, is_signed != 0 ? 1u : 0u, mv.data(), zero.data(), zero.data() };
+        const rt_arg a{
+            width, is_signed != 0 ? 1u : 0u, planes.data(), planes.data() + words, planes.data() + size_t{ 2 } * words
+        };
         render_arg(s, a, spec);
         str_assign(dst, s.data(), static_cast<uint64_t>(s.size()), site);
         return;

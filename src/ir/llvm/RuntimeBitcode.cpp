@@ -11,10 +11,12 @@
 #include <cassert>
 #include <compare>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/StringSet.h>
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/IR/Function.h>
@@ -103,6 +105,69 @@ std::vector<llvm::GlobalVariable*> repeated_key_tables(llvm::Module& m) {
     return tables;
 }
 
+// The functions that copy and destroy one element, and the field of a descriptor that names the
+// copy made for its type.
+struct ElementFunction {
+    const char* name;
+    unsigned    field;
+};
+constexpr std::array<ElementFunction, 2> kElementFunctions = {
+    ElementFunction{ "rt_elem_copy", backend::rt_types::field_index<&rt_elem_ops::copy> },
+    ElementFunction{ "rt_elem_destroy", backend::rt_types::field_index<&rt_elem_ops::destroy> },
+};
+
+// The most parts an element has for a copy of the element functions to be made for it. More
+// make a loop that reads the table of parts, which the function for any descriptor does too.
+constexpr uint64_t kPartsUnrolled = 16;
+
+uint64_t number_field(const llvm::GlobalVariable& ops, unsigned field) {
+    return llvm::cast<llvm::ConstantInt>(ops.getInitializer()->getAggregateElement(field))->getZExtValue();
+}
+
+bool gets_element_copies(const llvm::GlobalVariable& ops) {
+    return number_field(ops, backend::rt_types::field_index<&rt_elem_ops::nleaves>) <= kPartsUnrolled;
+}
+
+// The descriptors of the struct elements that the runtime may copy or destroy more than once:
+// those a repeated call is given, and those inside them. An element of one part is left out,
+// where the runtime does as well without a copy.
+std::vector<llvm::GlobalVariable*> repeated_struct_descriptors(llvm::Module& m) {
+    std::vector<llvm::GlobalVariable*>           reached;
+    llvm::SmallPtrSet<llvm::GlobalVariable*, 16> seen;
+    const auto                                   reach = [&](llvm::Constant* c) {
+        auto* const ops = llvm::dyn_cast<llvm::GlobalVariable>(c);
+        if (ops != nullptr && seen.insert(ops).second) {
+            reached.push_back(ops);
+        }
+    };
+    for (llvm::GlobalVariable& gv : m.globals()) {
+        const auto* type = llvm::dyn_cast<llvm::StructType>(gv.getValueType());
+        if (type != nullptr && type->hasName() && type->getName().starts_with(kElemOpsTypeName) &&
+            gv.hasInitializer() && std::ranges::any_of(gv.users(), [](const llvm::User* user) {
+                const auto* call = llvm::dyn_cast<llvm::CallBase>(user);
+                return call != nullptr && !call->hasFnAttr(llvm::Attribute::Cold);
+            })) {
+            reach(&gv);
+        }
+    }
+    for (size_t i = 0; i < reached.size(); ++i) {
+        const llvm::Constant* const init = reached[i]->getInitializer();
+        reach(init->getAggregateElement(backend::rt_types::field_index<&rt_elem_ops::inner>));
+        if (const auto* leaves = llvm::dyn_cast<llvm::GlobalVariable>(
+              init->getAggregateElement(backend::rt_types::field_index<&rt_elem_ops::leaves>))) {
+            for (const llvm::Use& leaf : leaves->getInitializer()->operands()) {
+                reach(llvm::cast<llvm::Constant>(leaf)->getAggregateElement(
+                  backend::rt_types::field_index<&rt_elem_leaf::ops>));
+            }
+        }
+    }
+    std::erase_if(reached, [](const llvm::GlobalVariable* ops) {
+        return number_field(*ops, backend::rt_types::field_index<&rt_elem_ops::kind>) != rt_elem_aggregate ||
+               !gets_element_copies(*ops);
+    });
+    return reached;
+}
+
 bool has_repeated_engine_call(llvm::Module& m) {
     for (llvm::Function& f : m) {
         if (f.isDeclaration() && is_engine_entry(f.getName()) && !repeated_calls(f).empty()) {
@@ -165,10 +230,11 @@ bool route_repeated_calls(llvm::Module& m, llvm::Module& src) {
 
 // With `keep_param`, the copy has the type of the generic function and ignores the descriptor
 // it is passed.
-llvm::Function* clone_for_descriptor(llvm::Function&       generic,
-                                     unsigned              descriptor_param,
-                                     llvm::GlobalVariable* ops,
-                                     bool                  keep_param = false) {
+llvm::Function* clone_for_descriptor(llvm::Function&           generic,
+                                     unsigned                  descriptor_param,
+                                     llvm::GlobalVariable*     ops,
+                                     llvm::Attribute::AttrKind inlining,
+                                     bool                      keep_param = false) {
     const llvm::FunctionType* generic_ty = generic.getFunctionType();
     assert(descriptor_param < generic_ty->getNumParams() && "the descriptor is a parameter");
     assert(generic_ty->getParamType(descriptor_param)->isPointerTy() && "the descriptor is passed by pointer");
@@ -192,8 +258,9 @@ llvm::Function* clone_for_descriptor(llvm::Function&       generic,
     llvm::SmallVector<llvm::ReturnInst*, 4> returns;
     llvm::ClonedCodeInfo                    info;
     llvm::CloneAndPruneFunctionInto(clone, &generic, vmap, /*ModuleLevelChanges=*/false, returns, "", info);
-    // Leave descriptor-specialized copies out of line so call sites share them.
-    clone->addFnAttr(llvm::Attribute::NoInline);
+    if (inlining != llvm::Attribute::None) {
+        clone->addFnAttr(inlining);
+    }
     return clone;
 }
 
@@ -221,7 +288,11 @@ CopyKey copy_key(const llvm::GlobalVariable* ops) {
                ->getZExtValue() };
 }
 
-void specialize_on_descriptor(llvm::Function& generic, unsigned descriptor_param) {
+std::map<CopyKey, llvm::Function*> specialize_on_descriptor(
+  llvm::Function&           generic,
+  unsigned                  descriptor_param,
+  llvm::Attribute::AttrKind inlining,
+  bool (*wanted)(const llvm::GlobalVariable& ops) = [](const llvm::GlobalVariable& /*ops*/) { return true; }) {
     std::vector<llvm::CallBase*> sites;
     for (llvm::User* user : generic.users()) {
         if (auto* call = llvm::dyn_cast<llvm::CallBase>(user);
@@ -232,12 +303,12 @@ void specialize_on_descriptor(llvm::Function& generic, unsigned descriptor_param
     std::map<CopyKey, llvm::Function*> clones;
     for (llvm::CallBase* call : sites) {
         auto* ops = llvm::dyn_cast<llvm::GlobalVariable>(call->getArgOperand(descriptor_param));
-        if (ops == nullptr) {
+        if (ops == nullptr || !wanted(*ops)) {
             continue;
         }
         llvm::Function*& clone = clones[copy_key(ops)];
         if (clone == nullptr) {
-            clone = clone_for_descriptor(generic, descriptor_param, ops);
+            clone = clone_for_descriptor(generic, descriptor_param, ops, inlining);
         }
         std::vector<llvm::Value*> args;
         for (unsigned i = 0; i < call->arg_size(); ++i) {
@@ -249,75 +320,89 @@ void specialize_on_descriptor(llvm::Function& generic, unsigned descriptor_param
         at.CreateCall(clone->getFunctionType(), clone, args);
         call->eraseFromParent();
     }
-    if (generic.use_empty()) {
-        generic.eraseFromParent();
+    return clones;
+}
+
+void erase_unused(llvm::Function& f) {
+    if (f.use_empty()) {
+        f.eraseFromParent();
     }
 }
 
-// Folds the table a copy of the encoder was made for. The loop over the fields is unrolled
-// while its body is still one call, and inlining each call then copies only what its field
+// Folds the descriptor a function was copied for. A loop over the descriptor's rows is unrolled
+// while its body is still one call, and inlining each call then copies only what its row
 // needs. The baseline pipeline has no loop passes, so none of this waits for the design's own.
-class KeyTableFolder {
+class DescriptorFolder {
 public:
-    KeyTableFolder() {
-        pb_.registerModuleAnalyses(mam_);
-        pb_.registerCGSCCAnalyses(cgam_);
-        pb_.registerFunctionAnalyses(fam_);
-        pb_.registerLoopAnalyses(lam_);
-        pb_.crossRegisterProxies(lam_, fam_, cgam_, mam_);
-        llvm::cantFail(pb_.parsePassPipeline(unroll_, "loop(loop-unroll-full)"));
-        llvm::cantFail(pb_.parsePassPipeline(fold_,
-                                             "sroa,loop(loop-unroll-full),early-cse<memssa>,"
-                                             "instcombine<no-verify-fixpoint>,simplifycfg"));
-    }
-
-    void run(llvm::Function& encoder) {
-        unroll_.run(encoder, fam_);
-        std::vector<llvm::CallBase*> fields;
-        for (llvm::BasicBlock& block : encoder) {
+    void run(llvm::Function& f) {
+        if (!passes_) {
+            passes_.emplace();
+        }
+        llvm::FunctionAnalysisManager& fam = passes_->fam;
+        passes_->unroll.run(f, fam);
+        std::vector<llvm::CallBase*> rows;
+        for (llvm::BasicBlock& block : f) {
             for (llvm::Instruction& inst : block) {
                 auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
                 if (call != nullptr && call->getCalledFunction() != nullptr &&
                     !call->getCalledFunction()->isDeclaration()) {
-                    fields.push_back(call);
+                    rows.push_back(call);
                 }
             }
         }
-        for (llvm::CallBase* call : fields) {
+        for (llvm::CallBase* call : rows) {
             llvm::InlineFunctionInfo info;
             const auto               result = llvm::InlineFunction(*call, info);
-            assert(result.isSuccess() && "the encoder of a field can be inlined");
+            assert(result.isSuccess() && "what handles a row can be inlined");
             (void)result;
         }
-        fam_.invalidate(encoder, llvm::PreservedAnalyses::none());
-        fold_.run(encoder, fam_);
-        fam_.clear(encoder, encoder.getName());
+        fam.invalidate(f, llvm::PreservedAnalyses::none());
+        passes_->fold.run(f, fam);
+        fam.clear(f, f.getName());
     }
 
 private:
-    llvm::PassBuilder             pb_;
-    llvm::LoopAnalysisManager     lam_;
-    llvm::FunctionAnalysisManager fam_;
-    llvm::CGSCCAnalysisManager    cgam_;
-    llvm::ModuleAnalysisManager   mam_;
-    llvm::FunctionPassManager     unroll_;
-    llvm::FunctionPassManager     fold_;
+    // Set up on first use: most modules that link the bitcode have nothing to fold.
+    struct Passes {
+        Passes() {
+            pb.registerModuleAnalyses(mam);
+            pb.registerCGSCCAnalyses(cgam);
+            pb.registerFunctionAnalyses(fam);
+            pb.registerLoopAnalyses(lam);
+            pb.crossRegisterProxies(lam, fam, cgam, mam);
+            llvm::cantFail(pb.parsePassPipeline(unroll, "loop(loop-unroll-full)"));
+            llvm::cantFail(pb.parsePassPipeline(fold,
+                                                "sroa,loop(loop-unroll-full),early-cse<memssa>,"
+                                                "instcombine<no-verify-fixpoint>,simplifycfg"));
+        }
+
+        llvm::PassBuilder             pb;
+        llvm::LoopAnalysisManager     lam;
+        llvm::FunctionAnalysisManager fam;
+        llvm::CGSCCAnalysisManager    cgam;
+        llvm::ModuleAnalysisManager   mam;
+        llvm::FunctionPassManager     unroll;
+        llvm::FunctionPassManager     fold;
+    };
+    std::optional<Passes> passes_;
 };
 
-void specialize_key_encoders(llvm::Module& m, const std::vector<llvm::GlobalVariable*>& tables) {
+void specialize_key_encoders(llvm::Module&                             m,
+                             const std::vector<llvm::GlobalVariable*>& tables,
+                             DescriptorFolder&                         folder) {
     llvm::Function* generic = m.getFunction(engine_copy_name(kKeyEncoder));
     if (generic == nullptr) {
         assert(tables.empty() && "the encoder is linked for the tables that want a copy");
         return;
     }
-    KeyTableFolder folder;
     for (llvm::GlobalVariable* table : tables) {
         auto*                        init = llvm::cast<llvm::ConstantStruct>(table->getInitializer());
         std::vector<llvm::Constant*> fields;
         for (const llvm::Use& field : init->operands()) {
             fields.push_back(llvm::cast<llvm::Constant>(field));
         }
-        llvm::Function* const encoder = clone_for_descriptor(*generic, 0, table, /*keep_param=*/true);
+        llvm::Function* const encoder =
+          clone_for_descriptor(*generic, 0, table, llvm::Attribute::NoInline, /*keep_param=*/true);
         encoder->setAttributes(generic->getAttributes());
         folder.run(*encoder);
         fields[backend::rt_types::field_index<&rt_key_table::encode>] = encoder;
@@ -329,13 +414,55 @@ void specialize_key_encoders(llvm::Module& m, const std::vector<llvm::GlobalVari
 void apply_inlining_policy(llvm::Module& m) {
     for (const std::string_view name : kInlined) {
         if (llvm::Function* f = m.getFunction(engine_copy_name(name)); f != nullptr && !f->isDeclaration()) {
-            f->addFnAttr(llvm::Attribute::AlwaysInline);
+            specialize_on_descriptor(*f, 1, llvm::Attribute::AlwaysInline);
+            erase_unused(*f);
         }
     }
     for (const Specialized& s : kSpecialized) {
         if (llvm::Function* f = m.getFunction(engine_copy_name(s.name)); f != nullptr && !f->isDeclaration()) {
-            specialize_on_descriptor(*f, s.descriptor_param);
+            // One copy, shared by every call.
+            specialize_on_descriptor(*f, s.descriptor_param, llvm::Attribute::NoInline);
+            erase_unused(*f);
         }
+    }
+}
+
+// Copy the element functions for the types that the engine's functions call them with, and for
+// each of `descriptors`, which then name their copies for the runtime to call.
+void specialize_element_functions(llvm::Module&                             m,
+                                  const std::vector<llvm::GlobalVariable*>& descriptors,
+                                  DescriptorFolder&                         folder) {
+    std::array<std::vector<llvm::Function*>, kElementFunctions.size()> named;
+    for (size_t k = 0; k < kElementFunctions.size(); ++k) {
+        llvm::Function* const generic = m.getFunction(kElementFunctions[k].name);
+        if (generic == nullptr || generic->isDeclaration()) {
+            continue;
+        }
+        std::map<CopyKey, llvm::Function*> clones =
+          specialize_on_descriptor(*generic, 0, llvm::Attribute::None, gets_element_copies);
+        for (llvm::GlobalVariable* ops : descriptors) {
+            llvm::Function*& clone = clones[copy_key(ops)];
+            if (clone == nullptr) {
+                clone = clone_for_descriptor(*generic, 0, ops, llvm::Attribute::None);
+            }
+            named[k].push_back(clone);
+        }
+        for (const auto& [key, clone] : clones) {
+            clone->addFnAttr(llvm::Attribute::NoUnwind);
+            folder.run(*clone);
+        }
+        erase_unused(*generic);
+    }
+    for (size_t d = 0; d < descriptors.size(); ++d) {
+        auto*                        init = llvm::cast<llvm::ConstantStruct>(descriptors[d]->getInitializer());
+        std::vector<llvm::Constant*> fields;
+        for (const llvm::Use& field : init->operands()) {
+            fields.push_back(llvm::cast<llvm::Constant>(field));
+        }
+        for (size_t k = 0; k < kElementFunctions.size(); ++k) {
+            fields[kElementFunctions[k].field] = named[k][d];
+        }
+        descriptors[d]->setInitializer(llvm::ConstantStruct::get(init->getType(), fields));
     }
 }
 
@@ -346,16 +473,20 @@ std::span<const RuntimeSymbol> runtime_bitcode_callees() {
     RuntimeSymbol {                                 \
         #f, reinterpret_cast<const void*>(&f), true \
     }
-    static const std::array callees{ CALLEE(rt_gc_identity),     CALLEE(rt_key_buf_grow), CALLEE(rt_key_encode_nested),
-                                     CALLEE(rt_queue_drop_tail), CALLEE(rt_queue_grow),   CALLEE(rt_string_data),
-                                     CALLEE(rt_string_len) };
+    static const std::array callees{
+        CALLEE(rt_assoc_assign),     CALLEE(rt_assoc_reset),     CALLEE(rt_dynarr_assign),     CALLEE(rt_dynarr_delete),
+        CALLEE(rt_gc_identity),      CALLEE(rt_key_buf_grow),    CALLEE(rt_key_encode_nested), CALLEE(rt_queue_assign),
+        CALLEE(rt_queue_delete_all), CALLEE(rt_queue_drop_tail), CALLEE(rt_queue_grow),        CALLEE(rt_string_assign),
+        CALLEE(rt_string_data),      CALLEE(rt_string_deinit),   CALLEE(rt_string_len)
+    };
 #undef CALLEE
     return callees;
 }
 
 bool link_runtime_bitcode(llvm::Module& m) {
     const std::vector<llvm::GlobalVariable*> key_tables = repeated_key_tables(m);
-    if (key_tables.empty() && !has_repeated_engine_call(m)) {
+    const std::vector<llvm::GlobalVariable*> struct_ops = repeated_struct_descriptors(m);
+    if (key_tables.empty() && struct_ops.empty() && !has_repeated_engine_call(m)) {
         return false;
     }
     const std::span<const unsigned char> image = runtime_bitcode_image();
@@ -372,11 +503,17 @@ bool link_runtime_bitcode(llvm::Module& m) {
     }
     std::unique_ptr<llvm::Module> src = std::move(*parsed);
     const bool                    routed = route_repeated_calls(m, *src);
+    // A declaration is what makes the linker bring a function.
     if (!key_tables.empty()) {
-        // The declaration is what makes the linker bring the encoder.
         m.getOrInsertFunction(engine_copy_name(kKeyEncoder),
                               src->getFunction(engine_copy_name(kKeyEncoder))->getFunctionType());
-    } else if (!routed) {
+    }
+    if (!struct_ops.empty()) {
+        for (const ElementFunction& f : kElementFunctions) {
+            m.getOrInsertFunction(f.name, src->getFunction(f.name)->getFunctionType());
+        }
+    }
+    if (!routed && key_tables.empty() && struct_ops.empty()) {
         return false;
     }
 
@@ -409,8 +546,10 @@ bool link_runtime_bitcode(llvm::Module& m) {
     if (llvm::Linker::linkModules(m, std::move(src), llvm::Linker::Flags::LinkOnlyNeeded, internalize)) {
         llvm::report_fatal_error("clotho: cannot link the embedded runtime bitcode into the design");
     }
+    DescriptorFolder folder;
     apply_inlining_policy(m);
-    specialize_key_encoders(m, key_tables);
+    specialize_element_functions(m, struct_ops, folder);
+    specialize_key_encoders(m, key_tables, folder);
     return true;
 }
 
