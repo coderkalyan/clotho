@@ -185,6 +185,10 @@ bool subroutine_has_real_delay(const SubroutineSymbol& sub);
 // resolvers decide which properties get them; the design-wide pre-pass and the
 // wait lowering MUST agree, so both call these and nothing else.
 
+// Whether a call to `randomize` is `std::randomize` (LRM 18.12), which acts on
+// the variables named as its arguments, if any, and on no object.
+bool is_scope_randomize(const slang::ast::CallExpression& call);
+
 const slang::ast::ClassPropertySymbol* instance_class_prop(const Expression& e);
 
 bool is_notified_container(const slang::ast::Type& ty);
@@ -6310,6 +6314,7 @@ private:
                                       ir::Index                    self,
                                       uint64_t                     object_mask,
                                       uint64_t                     static_mask,
+                                      bool                         named,
                                       hir::Builder&                b,
                                       ir::SourceLoc                l);
 
@@ -6787,7 +6792,9 @@ private:
     // The lowered function set of each randsequence statement (LRM 18.17). Keyed on
     // the statement: a production takes everything it reads as a formal, so its
     // body does not depend on which enclosing body generated the block.
-    ankerl::unordered_dense::map<const RandSequenceStatement*, RandSeqCtx> randseq_;
+    // Segmented, so a RandSeqCtx stays put while its production bodies are built:
+    // a randsequence inside a code block of one of them inserts another.
+    ankerl::unordered_dense::segmented_map<const RandSequenceStatement*, RandSeqCtx> randseq_;
     // Femtoseconds per wheel tick (design-wide smallest time unit); 0 == unitless.
     uint64_t tick_fs_ = 0;
     // $system shell-exec access tier (LRM §20.17.1). Off rejects $system at

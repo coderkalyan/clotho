@@ -315,7 +315,6 @@ bug "interface_classes/return_extending_interface" #383 legal code rejected
 bug "random_variables_and_randomize/args_unconstrained" #383 legal code rejected
 bug "random_variables_and_randomize/hooks_inactive_object" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/hooks_rand_mode" #564 `rand_mode` acts on the object, not the handle
-bug "random_variables_and_randomize/hooks_super" #563 the `super` hook is skipped
 bug "random_variables_and_randomize/hooks_shared_object" #568 hooks run in the wrong order or recurse
 bug "random_variables_and_randomize/illegal_rand_mode_query_array" #566 a query of a whole array is accepted
 bug "random_variables_and_randomize/object_handle_inactive" #564 `rand_mode` acts on the object, not the handle, and TODO: Constraint blocks, and TODO: Inline constraints
@@ -329,7 +328,6 @@ bug "random_generation_and_stability/static_process_per_instance" #571 no initia
 bug "random_generation_and_stability/static_object" #571 no initialization RNG per instance
 bug "randcase_and_randsequence/rc_no_items" #504 illegal code accepted
 bug "randcase_and_randsequence/rc_sum_wraps_to_zero" #684 a sum of zero takes no branch
-bug "randcase_and_randsequence/rs_break_nested" #569 a nested `randsequence` crashes the compiler
 bug "randcase_and_randsequence/rs_case_evaluation" #686 items after the match are not evaluated
 bug "randcase_and_randsequence/rs_rand_join_out_of_range" #504 illegal code accepted
 bug "randcase_and_randsequence/rs_value_in_expressions" #383 legal code rejected
@@ -971,8 +969,8 @@ refused "interface_classes/randomize_classes_and_instances" TODO: Constraint blo
 refused "interface_classes/randomize_inline_scope" TODO: Constraint blocks, and TODO: Inline constraints
 refused "interface_classes/randomize_inline_state" TODO: Constraint blocks, and TODO: Inline constraints
 refused "interface_classes/randomize_object_modes" TODO: Constraint blocks, and TODO: constraint_mode()
-refused "random_variables_and_randomize/args_array" #567 an inactive variable is not randomized, and TODO: Inline constraints, and TODO: randomize(x) naming a non-rand property, and TODO: rand_mode() on a subelement
-refused "random_variables_and_randomize/args_override_rand_mode" #567 an inactive variable is not randomized, and TODO: Inline constraints
+refused "random_variables_and_randomize/args_array" TODO: Inline constraints, and TODO: randomize(x) naming a non-rand property, and TODO: rand_mode() on a subelement
+refused "random_variables_and_randomize/args_override_rand_mode" TODO: Inline constraints
 refused "random_variables_and_randomize/args_enum" TODO: randomize(x) naming a non-rand property, and TODO: Inline constraints
 refused "random_variables_and_randomize/args_object" TODO: Constraint blocks, and TODO: randomize(x) naming a non-rand property
 refused "random_variables_and_randomize/args_set" TODO: Constraint blocks, and TODO: randomize(x) naming a non-rand property
@@ -1059,7 +1057,7 @@ refused "random_generation_and_stability/scope_fixed_array" TODO: Inline constra
 refused "random_generation_and_stability/scope_four_state" TODO: Inline constraints
 refused "random_generation_and_stability/scope_in_class_method" TODO: Constraint blocks, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_in_expression" TODO: Inline constraints
-refused "random_generation_and_stability/scope_no_arguments" #570 `std::randomize()` without arguments, and TODO: Inline constraints
+refused "random_generation_and_stability/scope_no_arguments" TODO: Inline constraints
 refused "random_generation_and_stability/scope_omitted_parentheses" TODO: Constraint solver and the random-variable model
 refused "random_generation_and_stability/scope_real" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_related_variables" TODO: Inline constraints

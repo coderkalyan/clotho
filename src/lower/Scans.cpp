@@ -925,8 +925,7 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
         visitDefault(call);
         return;
     } else {
-        const auto args = call.arguments();
-        scope_randomize = !args.empty() && args[0]->kind == ExpressionKind::Assignment;
+        scope_randomize = is_scope_randomize(call);
     }
     if (!scope_randomize) {
         const ClassType* cls = nullptr;

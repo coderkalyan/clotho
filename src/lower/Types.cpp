@@ -1958,7 +1958,12 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
     }
     const std::optional<Home> home = home_of(prop.getParentScope());
     const ir::Ref             pty  = lower_type(prop.getType());
-    ir::SignalInfo            info;
+    // Lowering the type can lay out a class whose method bodies name this very
+    // property, which then has declared it.
+    if (const auto again = sigmap_.find(&prop); again != sigmap_.end()) {
+        return again->second;
+    }
+    ir::SignalInfo info;
     info.name            = (home ? home->instance_prefix : prefix_) + cls + std::string(prop.name);
     info.loc             = to_source_loc(prop.location);
     info.type            = pty;
