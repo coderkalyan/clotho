@@ -590,8 +590,9 @@ release build to read it.
 | `@clotho.inst.<path>.state`, `.shadow`, `.ctx` | the data of one instance |
 | `@clotho.<name>` | the scheduler's functions and data |
 
-A thunk can also have `.f<k>` in its name. It then runs `k` processes that were
-combined ([comb-logic.md](comb-logic.md)).
+A thunk can also have `.f<k>` in its name. It then runs `k` processes one after another.
+The backend combines processes that wait for the same changes, and combinational
+processes of one instance.
 
 ## Things that are easy to get wrong
 
