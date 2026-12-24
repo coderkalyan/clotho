@@ -1307,6 +1307,8 @@ bug "virtual_interfaces/handle_delayed_element_wakes_name" #510 a timed write th
 bug "virtual_interfaces/object_wait_own_class" #430 properties after a waited one are read at the wrong place
 bug "file_input/scan_unknown_bits" #388 `$sscanf` reads a string argument that holds x or z bits
 bug "vcd_files/version_variable" #768 VCD: $version does not show the $dumpfile call
+bug "file_output_and_string_formatting/runtime_scope" #89 Non-literal `$sformat` / `$sformatf` format: the runtime renderer is incomplete
+bug "file_output_and_string_formatting/runtime_strength" TODO: %v strength format
 refused "packages/package_checker" TODO: Checkers
 refused "packages/package_covergroup" TODO: Functional coverage beyond constant integral bins sampled by one event
 refused "packages/package_net" #544 a net outside a module
@@ -2203,7 +2205,7 @@ refused "file_input/scan_z_words" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `
 refused "file_input/sscanf_from_bytes" #145 `$sscanf` from an unpacked array of `byte` is refused
 refused "file_input/sscanf_into_source" #87 scan and plusargs tasks require a literal format or search string
 refused "memory_files/assoc_wildcard" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/uneven_subarrays" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets
+bug "memory_files/uneven_subarrays" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets
 refused "memory_files/write_2state" #58 `$writememh` / `$writememb` are not implemented
 refused "memory_files/write_assoc_index_kinds" #58 `$writememh` / `$writememb` are not implemented
 refused "memory_files/write_assoc_enum_index" #58 `$writememh` / `$writememb` are not implemented
@@ -2281,8 +2283,6 @@ refused "dpi/import_call_string_output" TODO: Import output / inout string argum
 refused "dpi/result_string" TODO: Export output / inout string argument and string return
 refused "dpi/signature_exports" #504 illegal code accepted, and TODO: Unpacked struct or fixed-size unpacked array argument
 refused "display_formatting/string_integer_format" #90 `%d`, `%h` and other non-`%s` conversions of a `string` argument are refused
-refused "file_output_and_string_formatting/runtime_scope" #89 Non-literal `$sformat` / `$sformatf` format: the runtime renderer is incomplete
-refused "file_output_and_string_formatting/runtime_strength" TODO: %v strength format
 refused "dynamic_arrays/illegal_new_in_expression" #504 illegal code accepted
 refused "associative_arrays/alloc_struct_member" TODO: Associative-array literal with an aggregate value element
 refused "array_locator_methods/index_second_dimension" #738 `item.index` of dimension 2 is reported as unsupported, not illegal
