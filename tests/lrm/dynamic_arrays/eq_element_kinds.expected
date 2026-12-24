@@ -1,0 +1,5 @@
+real 1
+wide 0
+struct same 1
+struct unknown x
+struct different 0

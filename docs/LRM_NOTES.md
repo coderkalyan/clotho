@@ -41,7 +41,7 @@ An out-of-range or x/z-indexed array read, and `pop_front` or `pop_back` on an
 empty queue, yield the value Table 7-1 gives the element type: 0 for a 2-state
 element and x for a 4-state one. A 2-state element never reads as x.
 
-Code: `src/ir/llvm/StateLayout.cpp` (`store_slot_default`). Tests: `tests/lrm/packed_and_unpacked_arrays/invalid_constant_index`, `tests/lrm/packed_and_unpacked_arrays/invalid_write_out_of_bounds`, `tests/lrm/packed_and_unpacked_arrays/invalid_write_unknown_index`, `tests/queue_test.cpp` ("queue pop from empty 2-state queue is default 0", "queue 4-state defaults to x").
+Code: `src/ir/llvm/StateLayout.cpp` (`store_slot_default`). Tests: `tests/lrm/packed_and_unpacked_arrays/invalid_constant_index`, `tests/lrm/packed_and_unpacked_arrays/invalid_write_out_of_bounds`, `tests/lrm/packed_and_unpacked_arrays/invalid_write_unknown_index`, `tests/lrm/queues/pop_empty_types`, `tests/lrm/queues/read_invalid_index`.
 
 ## 5. Out-of-range positions of an indexed array slice (7.4.5)
 
@@ -69,7 +69,7 @@ the same rule. Every overflowing operation prints one run-time warning on stderr
 suppressed, naming the queue (when it is a design variable) and giving the element count
 it could not hold; Icarus Verilog also warns on each.
 
-Code: `src/runtime/Queue.cpp` (`q_apply_bound_ops`, `rt_queue_drop_tail`), `src/runtime/Containers.cpp` (`rt_queue_assign`, `rt_queue_assign_dynarr`), `src/runtime/Reports.cpp` (`rt_queue_overflow_report`). Tests: `tests/queue_test.cpp` ("queue bounded push drops excess", "queue slice/concat into a bounded queue drops the tail", "a bounded queue keeps its first N+1 elements on every write path").
+Code: `src/runtime/Queue.cpp` (`q_apply_bound_ops`, `rt_queue_drop_tail`), `src/runtime/Containers.cpp` (`rt_queue_assign`, `rt_queue_assign_dynarr`), `src/runtime/Reports.cpp` (`rt_queue_overflow_report`). Tests: `tests/queue_test.cpp` ("a bounded queue keeps its first N+1 elements on every write path"), `tests/lrm/queues/bounded_push_back_overflow`, `tests/lrm/queues/bounded_push_front_overflow`, `tests/lrm/array_locator_methods/find_all`.
 
 ## 7. Unknown elements in `min` and `max` (7.12.1)
 
@@ -82,9 +82,15 @@ Code: `src/lower/Containers.cpp` (`lower_array_iter_method`). Tests: `tests/arra
 
 ## 8. Reduction of an empty array (7.12.3)
 
-7.12.3 gives no result for an empty array. Every reduction method (`sum`,
-`product`, `and`, `or`, `xor`) of an empty array returns 0, not the operator's
-identity, so `product` and `and` give 0 as well.
+7.12.3 gives no result for an empty array. It is the operator's identity, in the type of the
+result: `sum`, `or` and `xor` give 0, `product` gives 1 and `and` all ones. That is what the
+standard gives elsewhere for combining nothing, as `x ** 0` is 1, and only these values let an
+array be split anywhere and the two results combined. Against it, Table 7-1 is the standard's value
+where there is nothing, though it is for reading a missing entry.
+
+Deviation: every reduction of an empty array returns 0 (#737).
+
+Ruled by the LRM judges (Inferred).
 
 Code: `src/lower/Containers.cpp` (`lower_array_iter_method`). Tests: `tests/array_locator_test.cpp` ("array reduction of an empty array is zero").
 
@@ -159,7 +165,7 @@ the left-to-right order of elements". Against it, 7.6 says so of assignment, not
 
 Ruled by the LRM judges (Inferred).
 
-Code: `src/ir/Ir.h` (`AggEq`), `src/ir/llvm/Ops.cpp` (`lower_agg_eq`). Tests: `tests/lrm/structures/compare_whole`, `tests/lrm/structures/compare_unknown`, `tests/lrm/packed_and_unpacked_arrays/equality_unknown`, `tests/lrm/packed_and_unpacked_arrays/equality_nested`, `tests/queue_test.cpp` ("queue equality with x-propagation").
+Code: `src/ir/Ir.h` (`AggEq`), `src/ir/llvm/Ops.cpp` (`lower_agg_eq`). Tests: `tests/lrm/structures/compare_whole`, `tests/lrm/structures/compare_unknown`, `tests/lrm/packed_and_unpacked_arrays/equality_unknown`, `tests/lrm/packed_and_unpacked_arrays/equality_nested`, `tests/lrm/queues/equality_unknown`, `tests/lrm/queues/equality_value`, `tests/lrm/queues/equality_size`.
 
 ## 14. Short-circuit of `->` (11.3.5)
 
@@ -226,7 +232,7 @@ These containers are values, so an `input` formal of one of their types gets a
 deep copy at the call, and the callee's writes, resizes and deletes never reach
 the caller's container.
 
-Code: `src/ir/llvm/Subroutines.cpp` (`emit_copyin`), `src/ir/llvm/Containers.cpp` (`emit_handle_assign`). Tests: `tests/dynamic_array_test.cpp` ("dynamic array input argument is copy-in (value semantics)"), `tests/queue_test.cpp` ("queue input argument is copy-in (value semantics)"), `tests/associative_array_test.cpp` ("assoc input argument is copy-in").
+Code: `src/ir/llvm/Subroutines.cpp` (`emit_copyin`), `src/ir/llvm/Containers.cpp` (`emit_handle_assign`). Tests: `tests/lrm/array_assignment_and_arguments/arg_value_callee`, `tests/lrm/array_assignment_and_arguments/arg_value_callee`, `tests/lrm/associative_arrays/arg_by_value`.
 
 ## 21. Immediate `cover` (16.3)
 
@@ -1163,7 +1169,7 @@ index type by `ref` (7.9.4-7.9.8) and are not changed.
 iverilog 13 cannot parse an associative array, so the tests derive from the clauses above,
 with a 4-state index of the type's own width, which was always invalid, as the control.
 
-Code: `src/lower/Containers.cpp` (`lower_assoc_key`). Tests: `tests/associative_array_test.cpp` ("assoc invalid (x/z) index: the cast to a 2-state or narrower index type does not hide it", "assoc 4-state index without an x or z bit names the entry of its value through the cast", "assoc invalid (x/z) index: literals, queue and struct entries and nested arrays", "assoc invalid (x/z) index into a 2-state index type warns under --sanitize=bounds").
+Code: `src/lower/Containers.cpp` (`lower_assoc_key`). Tests: `tests/associative_array_test.cpp` ("assoc invalid (x/z) index: the cast to a 2-state or narrower index type does not hide it", "assoc invalid (x/z) index: literals, queue and struct entries and nested arrays", "assoc invalid (x/z) index into a 2-state index type warns under --sanitize=bounds"), `tests/lrm/associative_arrays/int_cast_truncate`, `tests/lrm/associative_arrays/int_wide_index`.
 
 ## 72. Bounds of a queue slice read as a value (7.10.1, 11.8.3)
 
@@ -1332,7 +1338,8 @@ Ruled by the LRM judges (Inferred). Tests: `tests/force_release_test.cpp`.
 
 `'{a, b} = q` is legal for a queue or dynamic array `q`, and a count other than two is a run-time
 error that writes nothing, as for a fixed-size array target (7.6). With an associative array on the
-right it is illegal: its entries have keys and no positions. slang rejects the untyped form (#349);
+right it is illegal: 7.9.9 has associative arrays assigned "only to another associative array of a
+compatible type". slang rejects the untyped form (#349);
 the typed form `T'{a, b} = q` runs without the count check (#380).
 
 Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`kGapErrors`). Tests:
@@ -3596,5 +3603,234 @@ a port (#504).
 - Index keys for a slice target are the array's own indices: `a[1:2] = '{2:5, 1:6};` writes `a[1]`
 and `a[2]`. 21.4 keeps addresses within "the bounds of the slice's range". With a variable position,
 `a[i +: 2]`, index keys are illegal. Against it, numbering from 0 would need no exception.
+
+Ruled by the LRM judges (Inferred).
+
+## 215. `new[]`: its target, size and initializer (7.5.1)
+
+- `new[]` on a subarray that does not exist does nothing, and a warning is allowed: with
+`int a[2][][];`, `a[1][0] = new[2];` leaves `a[1]` empty. A write with an invalid index "shall
+perform no operation". Against it, the neighbouring examples marked "illegal" mean compile errors.
+- `da_t d = new[3];` is legal when `da_t` is a typedef of a dynamic array: 7.5.1 asks that the
+left side "indicates a dynamic array". Against it, the syntax writes `[ ]` there.
+- The size is converted as if assigned to a `longint`, so `new[a + b]` keeps the carry and
+`new[2.5]` has size 3: "The type of this operand is longint". Against it, the list of
+assignment-like contexts does not name `new[]`. Deviation: Clotho drops the carry (#731) and
+rejects a real size (#383).
+- A negative size is a run-time error, even for a constant, and leaves the array alone: the error
+depends on "the value of this operand". A tool may reject it at compile time only where the
+statement is certain to run. Against it, 6.24.3 reports size errors "as soon as it is possible",
+but for casts.
+- `new[3]('{1, 2})` and `new[3]({x, y})` are legal: the initializer is an argument of the left
+side's type. Against it, a concatenation "shall not appear in any other context" than an
+assignment-like one. Deviation: Clotho takes only a dynamic array there (#525).
+
+Ruled by the LRM judges (Inferred).
+
+## 216. Slice bounds and the kind of a slice (7.4.5, 7.6, 7.10.1)
+
+- A slice written against the array's direction is a compile-time error, `d[2:1]` of a dynamic
+array, except on a queue, where it is empty. A slice is "one or more contiguous elements", and
+7.10.1 gives queues the empty result "Unlike other arrays". Against it, the order rule of 11.5.1 is
+worded for the significance of bits.
+- A slice of a fixed-size or dynamic array is a fixed-size array, and a slice of a queue a queue:
+`d[0:1] == e` is illegal for dynamic `d` and `e`. A slice's size "shall be constant". Against it,
+7.6 names "a fixed-size array or a slice" as two things.
+- `q[i +: c]` is cut to the queue like `q[a:b]`: `q[2 +: 4]` of `{1, 2, 3}` is `{3}`. 11.5.1 makes
+an indexed select the equivalent range, and 7.10.1 cuts those. Against it, 11.4.14.4 pads a
+streamed range even for a queue.
+- A queue slice as a target means the elements left after cutting, and the source must have that
+many, or nothing is written: a slice never grows a queue. 7.10.1 says `Q[a:b]` with `b` beyond the
+end "is the same as Q[a:$]". Against it, 7.4.6 allows writing only constant-width slices.
+Deviation: a write to a queue slice is dropped (#720).
+
+Ruled by the LRM judges (Inferred).
+
+## 217. Which arrays are compatible in assignments and arguments (6.22.2, 7.6, 7.7)
+
+- Only the outermost dimension may differ in kind: with `int A[2][100:1]; int D[3][][];`,
+`A = D[2];` is a compile-time error and `A[0] = D[2][0];` is checked at run time. Faster dimensions
+"shall meet the requirements for equivalence". Against it, the standard's own example shows
+`A = D[2]` as legal.
+- `int b[2][3]` cannot be passed to `int a[][]`, except to the formal of an imported DPI function.
+7.7 makes the rules those of assignment, and only DPI has "a relaxation of the argument-matching
+rules". Against it, 7.7 names dynamic arrays where it says any size is accepted.
+- "Compatible" element types and the "same index type" of associative arrays mean equivalent:
+`int a[int]; bit signed [0:31]` indices match, and `logic` elements do not match `int`. 7.7 calls
+`logic` for `int` an "incompatible element type". Against it, 6.22.3 uses "compatible" loosely.
+- `int [$:3]` and `int [$]` are equivalent types: queues are equivalent if both are "the same kind
+of array" with equivalent elements, and 7.10.5 discards an excess. No passage speaks against it.
+
+Ruled by the LRM judges (Inferred; bounded queues as equivalent types is Text).
+
+## 218. Unpacked array concatenations (10.10, 11.4.5)
+
+- Each item is evaluated on its own: with 8-bit `a = 200, b = 100`, `r = {a + b};` stores 44 in an
+`int` element while `r = '{a + b};` stores 300, and `{'1}` gives 1. Only the items of patterns are
+assignment-like contexts. Against it, 7.10.4 equates `{q, 6}` with `push_back(6)`, whose argument
+would keep a carry.
+- An associative array may be an item and adds its elements in index order; its default adds
+nothing. An item may be "an unpacked array", and streaming fixes the order. Against it, 7.9.9
+forbids assigning an associative array to another array.
+- `q = c ? {x, y} : {};` is legal: both arms are assignment-like contexts of the target's type. An
+unknown `c` gives the empty queue, since the sizes differ. Against it, 11.4.11 asks for the arms'
+own types, and these have none.
+- `q == {}` is illegal, and `q.size() == 0` or a cast serves: a concatenation "shall not appear in
+any other context", and comparison is none. Against it, 7.10.1 writes `Q[n:n] === {Q[n]}`.
+
+Ruled by the LRM judges (Inferred).
+
+## 219. Associative literals, defaults and self-assignment (7.9.11, 10.9)
+
+- Assigning a literal without a default removes the earlier default, while `delete()` keeps it:
+"the whole array contents can be replaced using an array literal", and a default does not affect
+the methods. Against it, "contents" might mean entries only.
+- A positional literal is illegal, `a = '{1, 2, 3};`: these literals "use the '{index:value}
+syntax", and an associative array has no positions. Against it, no clause calls it illegal.
+- `a = a` leaves the array and its default unchanged, though references into it become outdated:
+the value is computed before it is assigned. Against it, 7.9.9 read as steps clears the target
+first.
+
+Ruled by the LRM judges (Inferred).
+
+## 220. When a nonexistent associative element comes to exist (7.8.6, 7.8.7)
+
+- Calling a method that updates a nonexistent element creates it: `aq[3].push_back(1);` leaves one
+entry, and so do `push_front` and `insert`. `aq[8].size()` creates nothing, and neither does
+`delete`, which has no element to remove. 7.8.7 allocates for "both a read and write operation". Against it,
+7.8.7 names only assignment targets and reference actuals.
+- Passing a member of a nonexistent element by reference creates the element: after `f(b[2].x);`
+the other members of `b[2]` have their defaults. 7.8.7 shows `b[2].x = 5` allocating. Against it,
+the sentence on references names the element itself. Deviation: the member initializers are
+ignored (#225).
+- Passing an element with an x index by reference is legal and creates nothing: the formal is a
+detached variable that starts with the value a read would give, a user default included. The index
+is invalid, and a reference may refer to a variable whose changes are "not visible outside".
+Against it, "the write shall be ignored" could mean that the formal still reads that value after a
+write. Deviation: a read at an x index ignores the default (#722).
+
+Ruled by the LRM judges (Inferred).
+
+## 221. Traversal, index conversion and `foreach` of associative arrays (7.8, 7.9, 12.7.3)
+
+- `first`, `last`, `next` and `prev` with nothing to return give 0, also with an argument narrower
+than the index: -1 means that an index was delivered truncated. Against it, the condition for -1 in
+7.9.8 speaks only of types.
+- `first` and `last` on an empty array leave the argument unchanged: there is no index to assign.
+Against it, 7.9.4 and 7.9.5 do not say so, while `next` and `prev` do.
+- `next` and `prev` convert their argument to the index type before comparing, so an `int unsigned`
+that `first` filled with -1 continues the traversal. An index is evaluated "in terms of a cast to
+the index type". Against it, 7.9.8 describes conversion only on the way out. Deviation: Clotho
+rejects an argument of another width (#383).
+- An integer may index an array whose index type is an enum: the cast to the index type covers it.
+Against it, 6.19.4 requires an explicit cast for an integer assigned to an enum, and 6.22.3 has no
+implicit one. Deviation: Clotho rejects it (#383).
+- `foreach` visits an associative array in index order, and a class-indexed one in the array's own
+arbitrary order: 18.5.13.1 ranks soft constraints by "iteration order" and leaves it open only
+where no order is defined. Against it, 12.7.3 is silent.
+
+Ruled by the LRM judges (Inferred).
+
+## 222. What keeps a reference to a container element (7.10.3, 13.5.2)
+
+- Assigning a whole associative array outdates references to its old elements: they are "removed
+from the array" when the entries are cleared. Against it, 13.5.2 names queues and dynamic arrays
+for assignment and leaves associative arrays out. Deviation: the run stops (#118).
+- Assigning an element or a slice outdates no reference; assigning the whole queue or dynamic array
+does: 7.10.3 names "an entire queue". Against it, "updated by assignment" can include an element
+write. Deviation: `q = q` outdates nothing (#721).
+- A reference follows the bound of the actual queue, not that of the formal: a push through
+`ref int f[$:1]` onto an unbounded queue keeps every element, and one through an unbounded formal
+is still cut to a bounded actual. A reference shares "the same representation". Against it, 7.10.1
+limits "a queue declared with" a bound.
+
+Ruled by the LRM judges (Inferred).
+
+## 223. Missing queue elements by reference, and element reads outside procedures (6.21, 7.10.1)
+
+- A nonexistent queue element passed by reference is a detached variable, `q[$+1]` included, and a
+method that updates one is ignored, except on `q[$+1]`, where it creates the element. A method that
+changes its element is a write; passing by reference is not, and only associative arrays allocate
+for it. Against it, 7.8.7 could be extended to `q[$+1]`. Deviation: `q[$+1]` is refused (#164).
+- `assign y = q[0];` is illegal and `assign n = q.size();` is legal: "elements or members of dynamic
+variables" are for procedural code, and "dynamic" means a size that can change, not a lifetime.
+Against it, the term is undefined there.
+
+Ruled by the LRM judges (Inferred).
+
+## 224. Indices in array methods (7.4.5, 7.8.1, 7.12.1, 7.12.4)
+
+- On a wildcard `[*]` array, methods that return elements or one value are legal, and only those
+that hand out an index are not: the `*_index` locators and `item.index`. 7.12.4 and 7.12.1 ban just
+these, as the clauses of 7.9 ban traversal. Against it, 7.8.1 refuses methods that return "an index
+value or array of values", and a queue of elements is an array of values. Deviation: Clotho refuses
+the locators (#65) and the reductions (#717) on associative arrays.
+- `item.index` can be asked only about dimension 1, and another dimension is an error, at run time
+if the number is not constant: a method visits the elements of one dimension, so it has one index.
+Against it, 7.12.4 numbers the higher dimensions. Deviation: a constant one is reported as
+unsupported (#738).
+- `q.min(, i)` is legal and `i` is unused: the syntax allows it, and only an iterator argument
+"without also specifying a with clause" is banned. Against it, the reason for that ban applies to
+`i` too. Deviation: Clotho rejects it (#383).
+- `a[5:3].find_index` returns indices of `a`, 3 to 5: a slice is a selection of the array's
+elements, and 7.12.4 speaks of "the actual array indices". A queue slice is a new queue and counts
+from 0. Against it, numbering every slice from 0 would give one rule. Deviation: a constant
+function gets positions (#735).
+
+Ruled by the LRM judges (Inferred).
+
+## 225. Keys, order and conditions of the locator methods (7.12.1, 12.4)
+
+- `unique`, `min` and `max` without `with` are illegal on class handles and unpacked structures:
+the clause may be omitted only "if the relational operators (<, >, ==) are defined" for the element
+type. No passage speaks against it. Deviation: Clotho accepts class handles (#736).
+- `unique` and `unique_index` compare bit for bit, x and z included; each NaN is its own entry and
+0.0 and -0.0 are one. The result has one entry "for each of the expression values found", and x is
+a value. Against it, 7.12.1 names `==`, not `===`.
+- `min` and `max` never return a known value when a smaller or larger known one exists, but may
+return an unknown one: an x comparison is not true. Against it, one could demand a known result
+whenever there is one.
+- The order of the results of `find` and `find_index` is not fixed: the array is traversed "in an
+unspecified order". Clotho returns array order. Against it, only `unique` is said to be unordered,
+a sentence needed only if the others are ordered.
+- The `with` expression of `find` selects as an `if` condition would: integral, real, chandle and
+event values work and a virtual interface does not. `2'b1x` selects, being nonzero whatever the x
+is, and `2'bxx` does not. 16.6 reads a Boolean as "the condition of a procedural if statement".
+Against it, 12.4 also says "nonzero known value".
+
+Ruled by the LRM judges (Inferred; the ban on `unique` without `with` is Text).
+
+## 226. Ordering methods: direction, unknown keys and references (7.10.3, 7.12.2, 13.5.2)
+
+- `sort` puts the smallest element at the left bound, `a[3]` of `int a[3:0]`: array order is left
+to right in assignment and concatenation. Against it, "ascending" could mean by index.
+- Comparable keys come out in order, and where x and z keys land is open, as for NaN (note 48):
+no element may stand before one that is definitely smaller. Against it, with x in the array no
+total order exists, so the whole result could be called undefined.
+- A reference to an element stays with its position across `sort`, `rsort`, `reverse` and
+`shuffle`: the lists of what outdates a reference in 13.5.2 and 7.10.3 do not name them. Against
+it, 7.12.2 says the methods "reorder the elements", and a queue reference follows its element
+through `push_front`. Deviation: the run stops on a stale reference (#739).
+
+Ruled by the LRM judges (Inferred).
+
+## 227. Result of a reduction, and of `map` on a default (7.12.3, 7.12.5)
+
+- A reduction of one element returns it unchanged, x and z included: the elements are "joined by"
+the operator, and one has no join. Against it, an operator applied to z gives x elsewhere.
+Deviation: Clotho folds it with a start value (#740).
+- `sum` and `product` of a real array are legal, and `and`, `or` and `xor` are not: the operation
+must be defined for the element type. Against it, 7.12.3 says "unpacked array of integral values".
+Deviation: Clotho rejects a real reduction (#383).
+- Any element type can be reduced with a `with` expression whose type the operation accepts, as
+`s.sum() with (item.len())` on strings. 7.12.3 asks for it "for the type of the expression".
+Against it, the same first sentence of 7.12.3.
+- A reduction of an enum array has the enum type, assignable without a cast even when the value is
+no member; `sum() with (item + 0)` does not have the enum type. The result has "the same type as
+the array element type". Against it, 6.19.3 wants a cast before a value outside the enumeration
+reaches an enum variable.
+- The array that `map` returns on an associative array has no default: each element is replaced,
+and a default is not an element. Against it, a user who maps a table with a default would expect
+missing keys to keep working.
 
 Ruled by the LRM judges (Inferred).

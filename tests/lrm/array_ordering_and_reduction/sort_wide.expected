@@ -1,0 +1,11 @@
+unsigned sort 9
+unsigned sort 10000000000000005
+unsigned sort 20000000000000001
+signed sort -1180591620717411303424
+signed sort -5
+signed sort 5
+signed sort 1180591620717411303424
+signed rsort 1180591620717411303424
+signed rsort 5
+signed rsort -5
+signed rsort -1180591620717411303424

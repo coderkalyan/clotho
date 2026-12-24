@@ -1,0 +1,4 @@
+$cast 1 num 1 value HI
+$sscanf 1 num 1 value 42
+$sformat num 1 value v3
+member 1 value 17 2

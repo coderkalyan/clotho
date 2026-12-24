@@ -2121,29 +2121,6 @@ TEST_CASE("conditional operator over a fixed unpacked array") {
     }
 }
 
-// Aggregate equality is one recursion over the type, so nested combinations need no
-// case of their own. Oracle for every line: the
-// LRM 11.4.5 rules (definite mismatch 0, else any x gives x, else 1; case equality
-// compares x/z as values), different sizes or key sets a definite 0, derived by hand.
-TEST_CASE("aggregate equality composes: struct with an associative member") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { int k; int m[int]; } s_t;
-            s_t a, b;
-            initial begin
-                a.k = 1; b.k = 1; a.m[1] = 2; b.m[1] = 2;
-                $display("%b %b %b", a == b, a === b, a != b);
-                b.m[1] = 3;
-                $display("%b %b", a == b, a === b);
-                b.m[1] = 2; b.m[5] = 0;
-                $display("%b %b", a == b, a === b);
-                a.m[5] = 0; b.k = 2;
-                $display("%b %b", a == b, a === b);
-            end
-        endmodule
-    )") == "1 1 0\n0 0\n0 0\n0 0\n");
-}
-
 TEST_CASE("aggregate equality composes: associative array of structs with 4-state fields") {
     CHECK(run_capture(R"(
         module m;
@@ -2168,46 +2145,6 @@ TEST_CASE("aggregate equality composes: associative array of structs with 4-stat
     )");
     CHECK_FALSE(r.ok);
     CHECK(r.diagnostic_text().find("4-state-capable value element") != std::string::npos);
-}
-
-TEST_CASE("aggregate equality composes: queue of associative arrays, array of queues") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef int am_t[int];
-            am_t p[$], q[$];
-            am_t e1, e2;
-            int fa[0:1][$], fb[0:1][$];
-            initial begin
-                e1[1] = 5; e2[1] = 5;
-                p.push_back(e1); q.push_back(e2);
-                $display("%b %b", p == q, p === q);
-                e2[1] = 6; q[0] = e2;
-                $display("%b", p == q);
-                fa[0] = '{1, 2}; fb[0] = '{1, 2};
-                $display("%b %b", fa == fb, fa === fb);
-                fb[1].push_back(7);
-                $display("%b", fa == fb);
-            end
-        endmodule
-    )") == "1 1\n0\n1 1\n0\n");
-}
-
-TEST_CASE("aggregate equality: case equality of a container with 4-state elements") {
-    CHECK(run_capture(R"(
-        module m;
-            logic [3:0] a[$], b[$];
-            initial begin
-                a = '{4'b01x0, 4'b1}; b = '{4'b01x0, 4'b1};
-                $display("%b %b", a == b, a === b);
-                b[0] = 4'b01z0;
-                $display("%b %b", a == b, a === b);
-                b[0] = 4'b0000; a[0] = 4'b0000;
-                $display("%b %b", a == b, a === b);
-                b.push_back(1);
-                $display("%b %b", a == b, a === b);
-            end
-        endmodule
-    )") == "x 1\nx 0\n1 1\n0 0\n");
 }
 
 // LRM 9.4.2: a copy is an event for `@(expression)` where the value of the expression changes. The

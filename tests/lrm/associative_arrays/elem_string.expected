@@ -1,0 +1,6 @@
+character bello
+putc jello
+itoa 42
+overwritten de
+copied de x
+deleted num 0 1
