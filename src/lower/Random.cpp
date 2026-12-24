@@ -1458,17 +1458,14 @@ void Lowerer::gen_case_arm(const RsProd::CaseProd& cp,
     }
     const RsProd::CaseItem& ci = cp.items[k];
     const ir::SourceLoc     l  = loc(*ci.expressions[0]);
-    ir::Index               pred =
-      b.binary(hir::Inst::Tag::CaseEq, sel, b.convert(lower_expr(*ci.expressions[0], b), ty, signd, l), l);
-    for (size_t j = 1; j < ci.expressions.size(); j++) {
-        // Labels sharing one production (`1, 2 : DISK`) match as a set.
-        const ir::SourceLoc el = loc(*ci.expressions[j]);
-        pred                   = b.binary(
-          hir::Inst::Tag::Bor,
-          pred,
-          b.binary(hir::Inst::Tag::CaseEq, sel, b.convert(lower_expr(*ci.expressions[j], b), ty, signd, el), el),
-          el);
-    }
+    const ir::Index         pred = match_any(
+      ci.expressions,
+      [&](const slang::ast::Expression& e) {
+          const ir::SourceLoc el = loc(e);
+          return b.binary(hir::Inst::Tag::CaseEq, sel, b.convert(lower_expr(e, b), ty, signd, el), el);
+      },
+      /*stop_at_match=*/true,
+      b);
 
     b.open_region();
     gen_prod_item(ci.item, rs, vars, b);

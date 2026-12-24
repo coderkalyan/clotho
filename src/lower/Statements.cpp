@@ -1658,16 +1658,26 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::
     const bool                 ascending = r.left <= r.right;
     b.store(iter_lv, b.constant(module_.pool.put_int(ty, static_cast<uint64_t>(static_cast<uint32_t>(r.left))), l), l);
 
+    // Where no `int` lies past the last index, the step wraps around, so the loop
+    // ends on reaching the wrapped value instead of on passing the bound. The
+    // loop variable is read-only (12.7.3), so it cannot skip that value.
+    const bool at_limit =
+      r.right == (ascending ? std::numeric_limits<int32_t>::max() : std::numeric_limits<int32_t>::min());
+    const auto bound = static_cast<uint32_t>(r.right) + (at_limit ? (ascending ? 1u : ~0u) : 0u);
+
     b.open_region();
-    const ir::Index cur = b.load(iter_lv, l);
-    const ir::Index lim =
-      b.constant(module_.pool.put_int(ty, static_cast<uint64_t>(static_cast<uint32_t>(r.right))), l);
-    const bool           loop_signed = d.loopVar->getType().isSigned();
-    const ir::Index      pred        = b.binary(ascending ? (loop_signed ? hir::Inst::Tag::SLe : hir::Inst::Tag::ULe)
-                                                          : (loop_signed ? hir::Inst::Tag::SGe : hir::Inst::Tag::UGe),
-                                                cur,
-                                                lim,
-                                                l);
+    const ir::Index cur         = b.load(iter_lv, l);
+    const ir::Index lim         = b.constant(module_.pool.put_int(ty, static_cast<uint64_t>(bound)), l);
+    const bool      loop_signed = d.loopVar->getType().isSigned();
+    hir::Inst::Tag  cmp;
+    if (at_limit) {
+        cmp = hir::Inst::Tag::Ne;
+    } else if (ascending) {
+        cmp = loop_signed ? hir::Inst::Tag::SLe : hir::Inst::Tag::ULe;
+    } else {
+        cmp = loop_signed ? hir::Inst::Tag::SGe : hir::Inst::Tag::UGe;
+    }
+    const ir::Index      pred = b.binary(cmp, cur, lim, l);
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
@@ -2080,22 +2090,56 @@ ir::Index Lowerer::lower_inside_label_pred(const Expression& label,
     return b.binary(hir::Inst::Tag::WildEq, sel, val, loc(label));
 }
 
-// OR of a case-inside item's range_list member predicates (12.5.4: a
-// case_item is matched when the inside operation returns 1'b1 for any of
-// its members). No dedup: 11.4.13 explicitly allows repeated/overlapping
-// members, so unlike case_dedup nothing is ever dropped here.
+// Whether any of an item's labels matches. The linear search ends at the first
+// match (LRM 12.5), inside a label list too, so with `stop_at_match` a label
+// whose evaluation can be observed is evaluated only if none before it matched.
+// unique and unique0 "shall continue the evaluations" (12.5.3). For `inside`,
+// 12.5.4 evaluates the range_list members "in the order specified by a normal
+// case, unique-case, or priority-case statement", read here as the same rule.
+ir::Index Lowerer::match_any(std::span<const Expression* const>                labels,
+                             slang::function_ref<ir::Index(const Expression&)> label_pred,
+                             bool                                              stop_at_match,
+                             hir::Builder&                                     b) {
+    ir::Index pred = label_pred(*labels[0]);
+    for (const Expression* e : labels.subspan(1)) {
+        const ir::SourceLoc l = loc(*e);
+        if (!stop_at_match || is_speculation_safe(*e)) {
+            pred = b.binary(hir::Inst::Tag::Lor, pred, label_pred(*e), l);
+            continue;
+        }
+        // Only a definite 1 is a match, and select_lazy branches on a 2-state value.
+        const auto pred_ty = b.type_of(pred);
+        if (pred_ty.four_state) {
+            const ir::Index one = b.constant(module_.pool.put_int(make_int_type(1, true), 1), l);
+            pred                = b.binary(hir::Inst::Tag::CaseEq, pred, one, l);
+        }
+        b.open_region();
+        const ir::Index      next        = label_pred(*e);
+        const ir::ExtraSlice else_region = b.close_region();
+
+        b.open_region();
+        const ir::Ref        next_ty     = make_int_type(1, b.type_of(next).four_state);
+        const ir::Index      matched     = b.constant(module_.pool.put_int(next_ty, 1), l);
+        const ir::ExtraSlice then_region = b.close_region();
+
+        pred = b.select_lazy(pred, then_region, matched, else_region, next, l);
+    }
+    return pred;
+}
+
+// No dedup: 11.4.13 allows repeated and overlapping members, so unlike
+// case_dedup nothing is ever dropped here.
 ir::Index Lowerer::lower_inside_item_pred(const CaseStatement::ItemGroup& item,
                                           ir::Index                       sel,
                                           ir::Ref                         ty,
                                           bool                            is_signed,
+                                          bool                            stop_at_match,
                                           hir::Builder&                   b) {
-    ir::Index pred = lower_inside_label_pred(*item.expressions[0], sel, ty, is_signed, b);
-    for (size_t j = 1; j < item.expressions.size(); j++) {
-        const Expression* e   = item.expressions[j];
-        const ir::Index   one = lower_inside_label_pred(*e, sel, ty, is_signed, b);
-        pred                  = b.binary(hir::Inst::Tag::Lor, pred, one, loc(*e));
-    }
-    return pred;
+    return match_any(
+      item.expressions,
+      [&](const Expression& e) { return lower_inside_label_pred(e, sel, ty, is_signed, b); },
+      stop_at_match,
+      b);
 }
 
 // Lazy first-match chain for `case ... inside`, mirroring lower_case_item:
@@ -2141,7 +2185,7 @@ void Lowerer::lower_case_inside_item(const CaseStatement&                  c,
         return;
     }
 
-    const ir::Index pred = lower_inside_item_pred(c.items[k], sel, ty, is_signed, b);
+    const ir::Index pred = lower_inside_item_pred(c.items[k], sel, ty, is_signed, /*stop_at_match=*/true, b);
 
     b.open_region();
     lower_stmt(*c.items[k].stmt, b);
@@ -2169,7 +2213,7 @@ void Lowerer::lower_case_inside_unique(const CaseStatement&          c,
     std::vector<ir::Index> preds;
     preds.reserve(c.items.size());
     for (const CaseStatement::ItemGroup& item : c.items) {
-        preds.push_back(lower_inside_item_pred(item, sel, ty, is_signed, b));
+        preds.push_back(lower_inside_item_pred(item, sel, ty, is_signed, /*stop_at_match=*/false, b));
     }
     emit_overlap_check(preds, case_banner(c), loc(c), b);
     dispatch_preds(c, 0, sel, width, key_width, astCtx, preds, no_match_report, b);
@@ -2253,7 +2297,6 @@ ir::Index Lowerer::real_case_label_pred(const Expression& label, ir::Index sel, 
     return b.binary(hir::Inst::Tag::FEq, sel, val, loc(label));
 }
 
-// OR of one case_item's label predicates, as the integral paths build it.
 ir::Index Lowerer::real_case_item_pred(const CaseStatement::ItemGroup& item,
                                        ir::Index                       sel,
                                        ir::Ref                         rty,
@@ -2329,15 +2372,12 @@ ir::Index Lowerer::string_case_label_pred(const Expression& label, ir::Index sel
     return b.binary(hir::Inst::Tag::Eq, sel, lower_expr(label, b), loc(label));
 }
 
-// OR of one case_item's label predicates, as every other case path builds it.
-ir::Index Lowerer::string_case_item_pred(const CaseStatement::ItemGroup& item, ir::Index sel, hir::Builder& b) {
-    ir::Index pred = string_case_label_pred(*item.expressions[0], sel, b);
-    for (size_t j = 1; j < item.expressions.size(); j++) {
-        const Expression* e   = item.expressions[j];
-        const ir::Index   one = string_case_label_pred(*e, sel, b);
-        pred                  = b.binary(hir::Inst::Tag::Lor, pred, one, loc(*e));
-    }
-    return pred;
+ir::Index Lowerer::string_case_item_pred(const CaseStatement::ItemGroup& item,
+                                         ir::Index                       sel,
+                                         bool                            stop_at_match,
+                                         hir::Builder&                   b) {
+    return match_any(
+      item.expressions, [&](const Expression& e) { return string_case_label_pred(e, sel, b); }, stop_at_match, b);
 }
 
 // Lazy first-match chain, the shape lower_case_real_item uses and for the same
@@ -2357,7 +2397,7 @@ void Lowerer::lower_case_string_item(const CaseStatement& c,
         }
         return;
     }
-    const ir::Index pred = string_case_item_pred(c.items[k], sel, b);
+    const ir::Index pred = string_case_item_pred(c.items[k], sel, /*stop_at_match=*/true, b);
 
     b.open_region();
     lower_stmt(*c.items[k].stmt, b);
@@ -2405,7 +2445,7 @@ void Lowerer::lower_case_string(const CaseStatement& c, hir::Builder& b) {
     std::vector<ir::Index> preds;
     preds.reserve(c.items.size());
     for (const CaseStatement::ItemGroup& item : c.items) {
-        preds.push_back(string_case_item_pred(item, sel, b));
+        preds.push_back(string_case_item_pred(item, sel, /*stop_at_match=*/false, b));
     }
     emit_overlap_check(preds, case_banner(c), loc(c), b);
     slang::ast::ASTContext astCtx(*scope_, slang::ast::LookupLocation::max);
@@ -2440,7 +2480,7 @@ void Lowerer::lower_case_real_item(const CaseStatement& c,
         }
         return;
     }
-    const ir::Index pred = real_case_item_pred(c.items[k], sel, rty, b);
+    const ir::Index pred = real_case_item_pred(c.items[k], sel, rty, /*stop_at_match=*/true, b);
 
     b.open_region();
     lower_stmt(*c.items[k].stmt, b);
@@ -2484,7 +2524,7 @@ void Lowerer::lower_case_real(const CaseStatement& c, hir::Builder& b) {
     std::vector<ir::Index> preds;
     preds.reserve(c.items.size());
     for (const CaseStatement::ItemGroup& item : c.items) {
-        preds.push_back(real_case_item_pred(item, sel, rty, b));
+        preds.push_back(real_case_item_pred(item, sel, rty, /*stop_at_match=*/false, b));
     }
     emit_overlap_check(preds, case_banner(c), loc(c), b);
     slang::ast::ASTContext astCtx(*scope_, slang::ast::LookupLocation::max);
@@ -2964,15 +3004,13 @@ void Lowerer::lower_case_unique(const CaseStatement&          c,
         // A case_item's predicate is the OR of (selector <cmp> label) over its
         // labels; every item has at least one label. No dedup (a duplicate is
         // a reportable overlap, not a dead label).
-        ir::Index pred{};
-        bool      have = false;
-        for (const Expression* e : item.expressions) {
-            const ir::Index val = b.convert(lower_expr(*e, b), ty, is_signed, loc(*e));
-            const ir::Index one = b.binary(cmp, sel, val, loc(*e));
-            pred                = have ? b.binary(hir::Inst::Tag::Lor, pred, one, loc(*e)) : one;
-            have                = true;
-        }
-        preds.push_back(pred);
+        preds.push_back(match_any(
+          item.expressions,
+          [&](const Expression& e) {
+              return b.binary(cmp, sel, b.convert(lower_expr(e, b), ty, is_signed, loc(e)), loc(e));
+          },
+          /*stop_at_match=*/false,
+          b));
     }
 
     emit_overlap_check(preds, case_banner(c), loc(c), b);
@@ -3123,26 +3161,28 @@ void Lowerer::lower_case_item(const CaseStatement&                  c,
 
     const CaseStatement::ItemGroup& item = c.items[k];
 
-    // Match predicate: OR of (selector <cmp> label) over the group's labels,
-    // skipping labels dropped by case_dedup.
-    ir::Index pred{};
-    bool      have = false;
+    // The labels case_dedup left.
+    std::vector<const Expression*> labels;
+    labels.reserve(item.expressions.size());
     for (size_t j = 0; j < item.expressions.size(); j++) {
-        if (!keep[k][j]) {
-            continue;
+        if (keep[k][j]) {
+            labels.push_back(item.expressions[j]);
         }
-        const Expression* e   = item.expressions[j];
-        const ir::Index   val = b.convert(lower_expr(*e, b), ty, is_signed, loc(*e));
-        const ir::Index   one = b.binary(cmp, sel, val, loc(*e));
-        pred                  = have ? b.binary(hir::Inst::Tag::Lor, pred, one, loc(*e)) : one;
-        have                  = true;
     }
-    if (!have) {
+    if (labels.empty()) {
         // No surviving label (empty group, or every label deduped away): the
         // body is unreachable, so continue the chain in the current region.
         lower_case_item(c, k + 1, sel, cmp, ty, is_signed, width, key_width, keep, astCtx, report_viol, b);
         return;
     }
+
+    const ir::Index pred = match_any(
+      labels,
+      [&](const Expression& e) {
+          return b.binary(cmp, sel, b.convert(lower_expr(e, b), ty, is_signed, loc(e)), loc(e));
+      },
+      /*stop_at_match=*/true,
+      b);
 
     b.open_region();
     lower_stmt(*item.stmt, b);

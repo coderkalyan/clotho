@@ -3935,10 +3935,16 @@ private:
                                       bool              is_signed,
                                       hir::Builder&     b);
 
+    ir::Index match_any(std::span<const slang::ast::Expression* const>                labels,
+                        slang::function_ref<ir::Index(const slang::ast::Expression&)> label_pred,
+                        bool                                                          stop_at_match,
+                        hir::Builder&                                                 b);
+
     ir::Index lower_inside_item_pred(const CaseStatement::ItemGroup& item,
                                      ir::Index                       sel,
                                      ir::Ref                         ty,
                                      bool                            is_signed,
+                                     bool                            stop_at_match,
                                      hir::Builder&                   b);
 
     void lower_case_inside_item(const CaseStatement&                  c,
@@ -3969,11 +3975,18 @@ private:
 
     ir::Index real_case_label_pred(const Expression& label, ir::Index sel, ir::Ref rty, hir::Builder& b);
 
-    ir::Index real_case_item_pred(const CaseStatement::ItemGroup& item, ir::Index sel, ir::Ref rty, hir::Builder& b);
+    ir::Index real_case_item_pred(const CaseStatement::ItemGroup& item,
+                                  ir::Index                       sel,
+                                  ir::Ref                         rty,
+                                  bool                            stop_at_match,
+                                  hir::Builder&                   b);
 
     ir::Index string_case_label_pred(const Expression& label, ir::Index sel, hir::Builder& b);
 
-    ir::Index string_case_item_pred(const CaseStatement::ItemGroup& item, ir::Index sel, hir::Builder& b);
+    ir::Index string_case_item_pred(const CaseStatement::ItemGroup& item,
+                                    ir::Index                       sel,
+                                    bool                            stop_at_match,
+                                    hir::Builder&                   b);
 
     void lower_case_string_item(const CaseStatement& c, size_t k, ir::Index sel, bool report_viol, hir::Builder& b);
 
