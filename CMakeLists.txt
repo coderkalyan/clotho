@@ -392,6 +392,11 @@ FetchContent_Declare(
   # Compilation::addSystemSubroutine keeps the subroutine already registered under
   # a name. Not upstream.
   #
+  # slang-literal-operator-result: a number is not a string without a cast (LRM 6.16,
+  # Table 6-9). slang took an operator applied to a string literal, a tolerance range, and a
+  # `?:`, concatenation or range with a literal in only one part, for a string literal, so
+  # `s = -"a"` was accepted and some of these forms crashed. Not upstream.
+  #
   # slang-type-param-override: `-G T=<type>` on a top-level type parameter was dropped
   # silently: slang's cli overrides skipped `isTypeParam` and parsed every value as an
   # expression. The value now parses as a data type when it is no expression, and the
