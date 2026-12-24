@@ -289,7 +289,6 @@ bug "class_inheritance/const_instance_in_subclass" #504 illegal code accepted
 bug "class_inheritance/chain_property_after_super" #554 properties are initialized before the base constructor
 bug "class_inheritance/chain_order" #554 properties are initialized before the base constructor
 bug "class_inheritance/const_instance_twice" #504 illegal code accepted
-bug "class_inheritance/default_argument_implicit_call" #350 `new(default)` drops the arguments
 bug "class_inheritance/default_name_clash" #562 a name clash is reported at the wrong place
 bug "class_inheritance/local_name_outer" #383 legal code rejected
 bug "class_inheritance/override_const_ref" #504 illegal code accepted
@@ -298,9 +297,7 @@ bug "class_inheritance/super_new_not_first" #561 an extra error for the base arg
 bug "class_inheritance/super_pure_redeclared" #382 a call of a pure virtual method is accepted
 bug "class_inheritance/super_pure_virtual" #382 a call of a pure virtual method is accepted
 bug "class_inheritance/super_virtual_chain" #667 the call is dispatched virtually
-bug "class_inheritance/default_expanded_scope" #355 `extends Base(default)` fails
-bug "class_inheritance/extends_arguments_property" #355 `extends Base(default)` fails
-bug "class_inheritance/extends_arguments_order" #355 `extends Base(default)` fails, and #554 properties are initialized before the base constructor
+bug "class_inheritance/extends_arguments_order" #554 properties are initialized before the base constructor
 bug "class_scope_and_parameters/extern_type_names" #504 illegal code accepted
 bug "class_scope_and_parameters/extern_type_rebinding" #504 illegal code accepted
 bug "class_scope_and_parameters/match_types_vector" #558 one specialization is taken for two
@@ -984,9 +981,6 @@ refused "programs/port_string_in_reactive" TODO: Port copies of strings, contain
 refused "programs/top_level_references" TODO: One signal map across top-level modules
 refused "class_objects/object_kept_by_nonblocking" TODO: Deferred record with an owned payload or a target that is not a signal
 refused "class_objects/object_kept_pending_value" #557 a timed nonblocking assignment to a class handle
-refused "class_inheritance/default_argument_next_type" #350 `new(default)` drops the arguments
-refused "class_inheritance/default_argument_placement" #350 `new(default)` drops the arguments
-refused "class_inheritance/extends_default" #350 `new(default)` drops the arguments, and #355 `extends Base(default)` fails
 refused "class_inheritance/super_new_initialized_local" #668 a local before `super.new` is refused
 refused "interface_classes/randomize_classes_and_instances" TODO: Constraint blocks
 refused "interface_classes/randomize_inline_scope" TODO: Constraint blocks, and TODO: Inline constraints
