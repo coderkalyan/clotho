@@ -1287,12 +1287,15 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
         b_.SetInsertPoint(run_bb);
         llvm::Value* record = entry_alloca(ptr_ty, "monitor.record");
         b_.CreateStore(llvm::ConstantPointerNull::get(ptr_ty), record);
-        // Must match the Signature of a task without formals.
-        auto* rampty = llvm::FunctionType::get(
-          ptr_ty, { ptr_ty, ptr_ty, ptr_ty, ptr_ty, llvm::Type::getInt8Ty(ctx_), ptr_ty }, false);
-        std::vector<llvm::Value*> margv{ b_.CreateCall(RUNTIME_FN(rt_monitor_active_record), {}), design_.sym(design_.rng_global_), wheel,
-                                         llvm::ConstantPointerNull::get(ptr_ty), b_.getInt8(0), record };
-        llvm::Value* hdl = b_.CreateCall(rampty, ramp, margv);
+        const Signature sig    = plain_task_convention(mod_);
+        llvm::Value*    active = b_.CreateCall(RUNTIME_FN(rt_monitor_active_record), {});
+        CallArgs        call   = begin_call(sig,
+                                            { .rng     = design_.sym(design_.rng_global_),
+                                              .wheel   = wheel,
+                                              .process = llvm::ConstantPointerNull::get(ptr_ty),
+                                              .home    = b_.getInt8(0) },
+                                            record);
+        llvm::Value*    hdl    = emit_call(call, ramp, active);
         emit_trace_spawn(b_, hdl, RT_TRACE_ORG_MONITOR, "<$monitor>", nullptr);
         emit_trace_dispatch(b_, hdl, RT_TRACE_RUN_ONCE);
         b_.CreateCall(coro_intr(llvm::Intrinsic::coro_resume), { hdl });

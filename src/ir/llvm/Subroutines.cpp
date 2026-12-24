@@ -457,23 +457,134 @@ bool Emitter::has_z_word(Ref type) const {
     return mod_.pool.layout(type).may_z;
 }
 
-void BodyEmitter::push_scalar_arg(std::vector<llvm::Value*>& argv, Plane pl, Ref formal) {
-    if (pl.fp != nullptr) {
-        pl = real_to_planes(fp_of(pl));
+BodyEmitter::Caller BodyEmitter::this_caller() {
+    return { .rng = rng_slot_, .wheel = wheel_, .process = proc_arg(), .home = callee_home() };
+}
+
+BodyEmitter::CallArgs BodyEmitter::begin_call(const Signature& sig, const Caller& caller, llvm::Value* resume) {
+    CallArgs call{ .sig = sig, .argv = std::vector<llvm::Value*>(sig.params.size(), nullptr), .written = {} };
+    call.argv[sig.rng] = caller.rng;
+    if (sig.wheel != Signature::none) {
+        call.argv[sig.wheel] = caller.wheel;
     }
-    emit_encoding_check(pl, abi_four_state(formal), cur_inst_);
-    argv.push_back(pl.mm);
-    if (has_z_word(formal)) {
-        argv.push_back(pl.z);
+    call.argv[sig.process] = caller.process;
+    call.argv[sig.home]    = caller.home;
+    if (sig.caller != Signature::none) {
+        call.argv[sig.caller] = resume;
+    }
+    return call;
+}
+
+void BodyEmitter::pass_value(CallArgs& call, const Formal& formal, Plane value) {
+    assert(formal.how == Passing::Value);
+    if (value.fp != nullptr) {
+        value = real_to_planes(fp_of(value));
+    }
+    emit_encoding_check(value, abi_four_state(formal.type), cur_inst_);
+    call.argv[formal.first] = value.mm;
+    if (formal.z != Formal::none) {
+        call.argv[formal.z] = value.z;
     }
 }
 
-void BodyEmitter::push_scalar_out_arg(std::vector<llvm::Value*>& argv, const LValue& lv, Ref formal) {
-    assert(lv.four_state == abi_four_state(formal) && "an out / inout temp is the native slot of its domain");
-    assert(lv.has_z == has_z_word(formal) && "an actual passed by address has the formal's layout (mark_never_z)");
-    argv.push_back(lv_mm_ptr(lv));
-    if (has_z_word(formal)) {
-        argv.push_back(lv_z_ptr(lv));
+void BodyEmitter::pass_actuals(CallArgs& call, const std::string& callee, std::span<const Index> actuals) {
+    if (actuals.size() != call.sig.formals.size()) {
+        throw BackendError{ ErrorReason::Internal,
+                            std::format("internal: call to '{}' passes {} arguments for {} formals",
+                                        callee,
+                                        actuals.size(),
+                                        call.sig.formals.size()) };
+    }
+    // A container is written through its address, so what waits on it is woken at the return
+    // (LRM 9.4.3).
+    const auto container_written = [&](const Guarded& lv) {
+        if (lv.ref_wake_fn != nullptr || lv.chg != nullptr || lv.is_signal || lv.mut_sig_valid) {
+            call.written.emplace_back(lv, ServiceSnapshot{ .container = true });
+        }
+    };
+    for (size_t k = 0; k < actuals.size(); ++k) {
+        const Formal& formal = call.sig.formals[k];
+        llvm::Value*& first  = call.argv[formal.first];
+        switch (formal.how) {
+            case Passing::Value:
+                pass_value(call, formal, value_of(actuals[k]));
+                break;
+            case Passing::Planes: {
+                const LValue lv = place(actuals[k], Access::Create).unguarded();
+                assert(lv.four_state == abi_four_state(formal.type) &&
+                       "an out / inout temp is the native slot of its domain");
+                assert(lv.has_z == (formal.z != Formal::none) &&
+                       "an actual passed by address has the formal's layout (mark_never_z)");
+                first = lv_mm_ptr(lv);
+                if (formal.z != Formal::none) {
+                    call.argv[formal.z] = lv_z_ptr(lv);
+                }
+                break;
+            }
+            case Passing::Storage: {
+                const Guarded lv = place(actuals[k], arg_access(formal.dir));
+                first            = agg_arg_ptr(lv, formal.type, formal.dir);
+                assert((formal.dir == ArgDir::In || lv.epoch_chain.empty()) &&
+                       "an aggregate output actual is a caller temp, not a place in a container's payload");
+                break;
+            }
+            case Passing::String:
+                // The temporary of an output is a frame local or a signal, so its address
+                // survives the suspends of a task.
+                first = formal.dir == ArgDir::In ? str_of(actuals[k])
+                                                 : lv_string_ptr(place(actuals[k], Access::Create), StringUse::Place);
+                break;
+            case Passing::Container: {
+                const Guarded lv = place(actuals[k], arg_access(formal.dir));
+                first            = container_ptr(lv, formal.type, HandleUse::Place);
+                if (formal.dir != ArgDir::In) {
+                    assert(lv.epoch_chain.empty() && "a container output actual is not inside a container's payload");
+                    container_written(lv);
+                }
+                break;
+            }
+            case Passing::Ref: {
+                const Guarded lv = place(actuals[k], Access::Create);
+                // The callee's own barrier logs stores through ref formals via emit_gc_note_ref_store.
+                const RefActual actual  = ref_actual_arg(lv, formal.type);
+                first                   = actual.slot;
+                call.argv[formal.chain] = ref_witness_chain(actual);
+                if (formal.bound != Formal::none) {
+                    call.argv[formal.bound] = queue_bound_of(lv);
+                }
+                if (pass_wake(call, formal, lv)) {
+                    break;
+                }
+                if (is_handle_type(formal.type)) {
+                    container_written(lv);
+                } else {
+                    call.written.emplace_back(lv, service_snapshot(lv));
+                }
+                break;
+            }
+        }
+    }
+}
+
+llvm::CallInst* BodyEmitter::emit_call(CallArgs& call, llvm::Value* callee, llvm::Value* record) {
+    call.argv[call.sig.record] = record;
+    assert(std::ranges::none_of(call.argv, [](const llvm::Value* v) { return v == nullptr; }) &&
+           "a call passes every parameter");
+    return b_.CreateCall(design_.function_ty(call.sig), callee, call.argv);
+}
+
+Plane BodyEmitter::call_result(const Signature& sig, llvm::Value* returned) {
+    const ValueType t      = value_type_of(mod_.pool, sig.return_type);
+    const Plane     planes = has_z_word(sig.return_type)
+                               ? Plane{ b_.CreateExtractValue(returned, { 0 }), b_.CreateExtractValue(returned, { 1 }) }
+                             : t.four_state ? Plane{ returned, zero(t.width) }
+                                            : two_val(returned);
+    return t.is_real ? real_plane(planes_to_real(planes, t.width)) : planes;
+}
+
+void BodyEmitter::service_call(const CallArgs& call) {
+    for (const auto& [lv, snapshot] : call.written) {
+        service_after_write(lv, snapshot);
     }
 }
 
@@ -554,12 +665,7 @@ llvm::Function* Emitter::declare_dpi_import(FunctionId id) {
     return fn;
 }
 
-llvm::Function* DesignEmitter::declare_function(FunctionId id) {
-    const Function& f = mod_.function(id);
-    if (f.is_dpi) {
-        return declare_dpi_import(id);
-    }
-    const Signature&         sig = signature(id);
+llvm::FunctionType* DesignEmitter::function_ty(const Signature& sig) {
     auto* const              ptr = raw_ptr_ty();
     std::vector<llvm::Type*> params;
     params.reserve(sig.params.size());
@@ -567,11 +673,20 @@ llvm::Function* DesignEmitter::declare_function(FunctionId id) {
         params.push_back(bits == Signature::address ? ptr : static_cast<llvm::Type*>(int_ty(bits)));
     }
     // A task returns its coroutine.
-    llvm::Type* const result = f.is_task                       ? ptr
+    llvm::Type* const result = sig.caller != Signature::none   ? ptr
                                : sig.result != Signature::none ? b_.getVoidTy()
-                                                               : fn_return_ty(f.return_type);
-    auto* const       fn =
-      llvm::Function::Create(llvm::FunctionType::get(result, params, false),
+                                                               : fn_return_ty(sig.return_type);
+    return llvm::FunctionType::get(result, params, false);
+}
+
+llvm::Function* DesignEmitter::declare_function(FunctionId id) {
+    const Function& f = mod_.function(id);
+    if (f.is_dpi) {
+        return declare_dpi_import(id);
+    }
+    const Signature& sig = signature(id);
+    auto* const      fn =
+      llvm::Function::Create(function_ty(sig),
                              f.is_task ? llvm::Function::ExternalLinkage : llvm::Function::InternalLinkage,
                              subroutine_symbol(f, f.is_task ? ".task." : ".fn."),
                              env_->llmod);
@@ -638,7 +753,7 @@ void BodyEmitter::make_vtable_entries() {
         for (llvm::Argument& arg : thunk->args()) {
             args.push_back(&arg);
         }
-        args[0]    = design_.ensure_ctx(anchor);
+        args[design_.signature(fid).record] = design_.ensure_ctx(anchor);
         auto* call = tb.CreateCall(callee->getFunctionType(), design_.sym(callee), args);
         if (callee->getReturnType()->isVoidTy()) {
             tb.CreateRetVoid();
@@ -1383,7 +1498,7 @@ void BodyEmitter::lower_call_inst(Index i) {
         return;
     }
     llvm::Function* cf = design_.sym(design_.fn_decls_[static_cast<uint32_t>(ci.func)]);
-    lower_call_common(i, f, cf->getFunctionType(), cf, callee_record(ci.func), ci.args);
+    lower_call_common(i, ci.func, cf, callee_record(ci.func), ci.args);
     emit_finish_check(design_.callee_may_finish(ci.func));
 }
 
@@ -1407,130 +1522,48 @@ llvm::Value* BodyEmitter::load_vtable_callee(const VirtualCallInfo& vci, Index a
 }
 
 void BodyEmitter::lower_virtual_call_inst(Index i) {
-    const auto      vci  = ir_->extra_data<VirtualCallInfo>(ir_->payload(i).extra);
-    const Function& f    = mod_.function(vci.func); // signature shared by all overrides
-    llvm::FunctionType* fnty =
-        design_.fn_decls_[static_cast<uint32_t>(vci.func)]->getFunctionType();
-    lower_call_common(i, f, fnty, load_vtable_callee(vci, i), design_.dispatch_record(), vci.args);
+    const auto vci = ir_->extra_data<VirtualCallInfo>(ir_->payload(i).extra);
+    // Every override has the signature of vci.func.
+    llvm::Value* const callee = load_vtable_callee(vci, i);
+    lower_call_common(i, vci.func, callee, design_.dispatch_record(), vci.args);
     emit_finish_check(design_.virtual_call_may_finish());
 }
 
-void BodyEmitter::lower_call_common(Index               i,
-                                const Function&     f,
-                                llvm::FunctionType* fnty,
-                                llvm::Value*        callee,
-                                llvm::Value*        record,
-                                ExtraSlice          arg_slice) {
-    if (ir_->region(arg_slice).size() != f.param_types.size()) {
-        throw BackendError{ ErrorReason::Internal,
-                            std::format("internal: call to '{}' passes {} arguments for {} formals",
-                                        f.name,
-                                        ir_->region(arg_slice).size(),
-                                        f.param_types.size()) };
-    }
-    std::vector<llvm::Value*> argv;
-    argv.push_back(record);
-    argv.push_back(rng_slot_);
-    argv.push_back(proc_arg());
-    // LRM 24.3.1.
-    argv.push_back(callee_home());
-    std::vector<std::pair<Guarded, ServiceSnapshot>> ref_svc;
-    size_t k = 0;
-    for (Index a : ir_->region(arg_slice)) {
-        const ArgDir dir = f.arg_dirs.empty() ? ArgDir::In : f.arg_dirs[k];
-        if (dir == ArgDir::Ref) {
-            const Guarded lv = place(a, Access::Create);
-            // The callee's own barrier logs stores through ref formals via emit_gc_note_ref_store.
-            const RefActual rb = ref_actual_arg(lv, f.param_types[k]);
-            argv.push_back(rb.slot);
-            argv.push_back(ref_witness_chain(rb));
-            if (is_queue_type(f.param_types[k])) {
-                argv.push_back(queue_bound_of(lv));
-            }
-            const bool woken = push_ref_wake(argv, lv, f.param_types[k]);
-            if (woken) {
-            } else if (!is_handle_type(f.param_types[k])) {
-                ref_svc.emplace_back(lv, service_snapshot(lv));
-            } else if (lv.chg != nullptr || lv.is_signal || lv.mut_sig_valid) {
-                // Notify at return because a ref container is mutated through a raw alias (LRM 9.4.3).
-                ref_svc.emplace_back(lv, ServiceSnapshot{ .container = true });
-            }
-        } else if (is_handle_type(f.param_types[k])) {
-            const Guarded alv = place(a, arg_access(dir));
-            argv.push_back(container_ptr(alv, f.param_types[k], HandleUse::Place));
-            // Out/inout container actuals cannot live inside another container's payload.
-            if (dir == ArgDir::Out || dir == ArgDir::Inout) {
-                assert(alv.epoch_chain.empty() && "a container output actual is not inside a container's payload");
-                if (alv.chg != nullptr || alv.is_signal || alv.mut_sig_valid) {
-                    ref_svc.emplace_back(alv, ServiceSnapshot{ .container = true });
-                }
-            }
-        } else if (is_string_type(f.param_types[k]) && !is_agg_abi(f.param_types[k])) {
-            argv.push_back(dir == ArgDir::In ? str_of(a) : lv_string_ptr(place(a, Access::Create), StringUse::Place));
-        } else if ((dir == ArgDir::Out || dir == ArgDir::Inout) && !is_agg_abi(f.param_types[k])) {
-            push_scalar_out_arg(argv, place(a, Access::Create).unguarded(), f.param_types[k]);
-        } else if (is_agg_abi(f.param_types[k])) {
-            const Guarded alv = place(a, arg_access(dir));
-            argv.push_back(agg_arg_ptr(alv, f.param_types[k], dir));
-            assert((dir == ArgDir::In || alv.epoch_chain.empty()) &&
-                   "an aggregate output actual is a caller temp, not a place in a container's payload");
+void BodyEmitter::lower_call_common(Index        i,
+                                    FunctionId   id,
+                                    llvm::Value* callee,
+                                    llvm::Value* record,
+                                    ExtraSlice   actuals) {
+    const Signature& sig  = design_.signature(id);
+    CallArgs         call = begin_call(sig, this_caller());
+    pass_actuals(call, mod_.function(id).name, ir_->region(actuals));
+    if (sig.result != Signature::none) {
+        llvm::Value*& out = call.argv[sig.result];
+        if (sig.returns == Passing::String) {
+            out = str_of(i);
         } else {
-            push_scalar_arg(argv, value_of(a), f.param_types[k]);
+            LValue lv{};
+            lv.type = sig.return_type;
+            if (sig.returns == Passing::Storage) {
+                // Managed-leaf results use a body-lifetime buffer so leaves are constructed and released at exit.
+                lv.root_ty = design_.agg_storage_ty(sig.return_type);
+                lv.base    = member_.agg_elem_rets[static_cast<uint32_t>(i)];
+                lv.is_agg  = true;
+                if (lv.base == nullptr) {
+                    lv.base = entry_alloca(lv.root_ty, "call.agg.ret");
+                }
+            } else {
+                lv.base    = member_.dynarr_rets[static_cast<uint32_t>(i)];
+                lv.slot_ty = handle_slot_ty(sig.return_type);
+            }
+            out = lv.base;
+            set_lvalue(i, lv);
         }
-        ++k;
     }
-    if (is_agg_abi(f.return_type)) {
-        // Managed-leaf results use a body-lifetime buffer so leaves are constructed and released at exit.
-        auto*        st  = design_.agg_storage_ty(f.return_type);
-        llvm::Value* tmp = member_.agg_elem_rets[static_cast<uint32_t>(i)];
-        if (tmp == nullptr) {
-            tmp = entry_alloca(st, "call.agg.ret");
-        }
-        argv.push_back(tmp);
-        b_.CreateCall(fnty, callee, argv);
-        LValue lv{};
-        lv.type    = f.return_type;
-        lv.base    = tmp;
-        lv.root_ty = st;
-        lv.is_agg  = true;
-        set_lvalue(i, lv);
-        return;
-    }
-    if (is_string_type(f.return_type)) {
-        argv.push_back(str_of(i));
-        b_.CreateCall(fnty, callee, argv);
-        for (auto& [lv, snap] : ref_svc) {
-            service_after_write(lv, snap);
-        }
-        return;
-    }
-    if (is_handle_type(f.return_type)) {
-        llvm::Value* temp = member_.dynarr_rets[static_cast<uint32_t>(i)];
-        LValue       lv;
-        lv.type    = f.return_type;
-        lv.base    = temp;
-        lv.slot_ty = handle_slot_ty(f.return_type);
-        set_lvalue(i, lv);
-        argv.push_back(temp);
-        b_.CreateCall(fnty, callee, argv);
-        for (auto& [lv2, snap] : ref_svc) {
-            service_after_write(lv2, snap);
-        }
-        return;
-    }
-    llvm::Value* r = b_.CreateCall(fnty, callee, argv);
-    for (auto& [lv, snap] : ref_svc) {
-        service_after_write(lv, snap);
-    }
-    if (f.return_type != mod_.pool.void_type) {
-        const ValueType t  = value_type_of(mod_.pool, f.return_type);
-        Plane pl = has_z_word(f.return_type) ? Plane{ b_.CreateExtractValue(r, { 0 }), b_.CreateExtractValue(r, { 1 }) }
-                   : t.four_state            ? Plane{ r, zero(t.width) }
-                                             : two_val(r);
-        if (t.is_real) {
-            pl = real_plane(planes_to_real(pl, t.width));
-        }
-        set_value(i, pl);
+    llvm::Value* const returned = emit_call(call, callee, record);
+    service_call(call);
+    if (sig.returns == Passing::Value) {
+        set_value(i, call_result(sig, returned));
     }
 }
 
@@ -1562,8 +1595,7 @@ void BodyEmitter::lower_task_call_inst(Index i) {
                                     : ir_->extra_data<TaskCallInfo>(ir_->payload(i).extra).func;
     const ExtraSlice    argslice = virt ? ir_->extra_data<VirtualCallInfo>(ir_->payload(i).extra).args
                                         : ir_->extra_data<TaskCallInfo>(ir_->payload(i).extra).args;
-    const Function&     tf   = mod_.function(fid);
-    llvm::FunctionType* fnty = design_.fn_decls_[static_cast<uint32_t>(fid)]->getFunctionType();
+    const Function&     tf       = mod_.function(fid);
     llvm::Value*        cf =
         virt ? load_vtable_callee(ir_->extra_data<VirtualCallInfo>(ir_->payload(i).extra), i)
              : static_cast<llvm::Value*>(design_.sym(design_.fn_decls_[static_cast<uint32_t>(fid)]));
@@ -1575,71 +1607,15 @@ void BodyEmitter::lower_task_call_inst(Index i) {
     b_.CreateStore(null, record);
 
     const std::span<const Index> args = ir_->region(argslice);
-    if (args.size() != tf.param_types.size()) {
-        throw BackendError{ ErrorReason::Internal,
-                            std::format("internal: task enable of '{}' passes {} arguments for {} formals",
-                                        tf.name,
-                                        args.size(),
-                                        tf.param_types.size()) };
-    }
-    std::vector<llvm::Value*>    argv;
-    argv.push_back(virt ? design_.dispatch_record() : callee_record(fid));
-    argv.push_back(rng_slot_);
-    argv.push_back(wheel_);
-    argv.push_back(proc_arg());
-    // LRM 24.5. Propagate the caller's home region.
-    argv.push_back(callee_home());
     // TODO: a task writing a ref signal across #delay wakes waiters only once at completion.
-    std::vector<std::pair<Guarded, ServiceSnapshot>> ref_svc;
-    for (uint32_t k = 0; k < args.size(); ++k) {
-        if (tf.arg_dirs[k] == ArgDir::Ref) {
-            const Guarded lv = place(args[k], Access::Create);
-            // The callee's own barrier logs stores through ref formals via emit_gc_note_ref_store.
-            const RefActual rb = ref_actual_arg(lv, tf.param_types[k]);
-            argv.push_back(rb.slot);
-            argv.push_back(ref_witness_chain(rb));
-            if (is_queue_type(tf.param_types[k])) {
-                argv.push_back(queue_bound_of(lv));
-            }
-            const bool woken = push_ref_wake(argv, lv, tf.param_types[k]);
-            if (woken) {
-            } else if (!is_handle_type(tf.param_types[k])) {
-                ref_svc.emplace_back(lv, service_snapshot(lv));
-            } else if (lv.chg != nullptr || lv.is_signal || lv.mut_sig_valid) {
-                // Notify at cont_bb after the task's suspends.
-                ref_svc.emplace_back(lv, ServiceSnapshot{ .container = true });
-            }
-        } else if (is_handle_type(tf.param_types[k])) {
-            const Guarded alv = place(args[k], arg_access(tf.arg_dirs[k]));
-            argv.push_back(container_ptr(alv, tf.param_types[k], HandleUse::Place));
-            if (tf.arg_dirs[k] == ArgDir::Out || tf.arg_dirs[k] == ArgDir::Inout) {
-                assert(alv.epoch_chain.empty() && "a container output actual is not inside a container's payload");
-                if (alv.chg != nullptr || alv.is_signal || alv.mut_sig_valid) {
-                    ref_svc.emplace_back(alv, ServiceSnapshot{ .container = true });
-                }
-            }
-        } else if (is_agg_abi(tf.param_types[k])) {
-            const Guarded alv = place(args[k], arg_access(tf.arg_dirs[k]));
-            argv.push_back(agg_arg_ptr(alv, tf.param_types[k], tf.arg_dirs[k]));
-            assert((tf.arg_dirs[k] == ArgDir::In || alv.epoch_chain.empty()) &&
-                   "an aggregate output actual is a caller temp, not a place in a container's payload");
-        } else if (is_string_type(tf.param_types[k])) {
-            // Out/inout string temps must be frame locals or signals so pointers survive suspends.
-            argv.push_back(tf.arg_dirs[k] == ArgDir::In
-                             ? str_of(args[k])
-                             : lv_string_ptr(place(args[k], Access::Create), StringUse::Place));
-        } else if (tf.arg_dirs[k] == ArgDir::In) {
-            push_scalar_arg(argv, value_of(args[k]), tf.param_types[k]);
-        } else {
-            push_scalar_out_arg(argv, place(args[k], Access::Create).unguarded(), tf.param_types[k]);
-        }
-    }
-    argv.push_back(record);
+    llvm::Value* const owner = virt ? design_.dispatch_record() : callee_record(fid);
+    CallArgs           call  = begin_call(design_.signature(fid), this_caller(), record);
+    pass_actuals(call, tf.name, args);
 
     // The callee may store a handle into this frame while this coroutine is parked in the call.
     const bool opens_frame = coro().gc_frame_node != nullptr && task_call_opens_frame(tf, args);
 
-    llvm::Value* task_hdl = b_.CreateCall(fnty, cf, argv);
+    llvm::Value* task_hdl = emit_call(call, cf, owner);
     emit_trace_spawn(b_, task_hdl, RT_TRACE_ORG_TASK, trace_here(), in_coroutine_body() ? coro().handle : nullptr);
     // Hold the scheduled flag set during the inline run so a disable or kill only marks
     // without double-pushing this frame onto the drain.
@@ -1671,9 +1647,7 @@ void BodyEmitter::lower_task_call_inst(Index i) {
     b_.CreateBr(cont_bb);
 
     b_.SetInsertPoint(cont_bb);
-    for (auto& [lv, snap] : ref_svc) {
-        service_after_write(lv, snap);
-    }
+    service_call(call);
     emit_finish_check(virt ? design_.virtual_call_may_finish() : design_.callee_may_finish(fid));
 }
 

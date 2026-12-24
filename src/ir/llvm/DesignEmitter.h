@@ -230,6 +230,8 @@ private:
         return signatures_[static_cast<uint32_t>(id)];
     }
 
+    llvm::FunctionType* function_ty(const Signature& sig);
+
     uint32_t subroutine_anchor(const Function& f) const;
 
     llvm::Value* dispatch_record();
