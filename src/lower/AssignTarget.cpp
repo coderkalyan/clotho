@@ -5,29 +5,23 @@
 namespace clotho::lower {
 
 // Evaluates the index expressions of `target` once and binds the places they name, however many
-// reads and writes follow (LRM 11.4.1, 11.4.2, 13.5).
+// reads and writes follow (LRM 11.4.1, 11.4.2, 13.5). Those of a Slice are left to its write.
 Lowerer::AssignTarget Lowerer::bind_target(const Expression& target, hir::Builder& b) {
     if (is_positional_array_slice(target)) {
         return { &target, AssignTarget::Slice{ &target.as<RangeSelectExpression>() } };
     }
     if (target.kind == ExpressionKind::Concatenation) {
-        AssignTarget::Concat concat{ &target.as<ConcatenationExpression>(), {} };
-        // The leaf operands in source order; a nested concatenation recurses.
-        const auto bind = [&](auto&& self, const ConcatenationExpression& cc) -> void {
-            for (const Expression* e : cc.operands()) {
-                const Expression& op = unwrap_lvalue_elem(*e);
-                if (op.kind == ExpressionKind::Concatenation) {
-                    self(self, op.as<ConcatenationExpression>());
-                    continue;
-                }
-                if (is_string_expr(op)) {
-                    illegal("a concatenation with a string operand is not legal as an lvalue: \"String "
-                            "concatenation is not allowed on the left-hand side of an assignment\" (LRM 11.4.12.2)");
-                }
-                concat.leaves.emplace(&op, lower_lvalue(op, b, Access::Write));
+        const auto&          ops = target.as<ConcatenationExpression>().operands();
+        AssignTarget::Concat concat;
+        concat.operands.reserve(ops.size());
+        for (const Expression* e : ops) {
+            const Expression& op = unwrap_lvalue_elem(*e);
+            if (is_string_expr(op)) {
+                illegal("a concatenation with a string operand is not legal as an lvalue: \"String "
+                        "concatenation is not allowed on the left-hand side of an assignment\" (LRM 11.4.12.2)");
             }
-        };
-        bind(bind, *concat.expr);
+            concat.operands.push_back(bind_target(op, b));
+        }
         return { &target, std::move(concat) };
     }
     if (target.kind == ExpressionKind::ElementSelect &&
@@ -49,35 +43,36 @@ ir::Index Lowerer::read_target(const AssignTarget& target, hir::Builder& b, ir::
     }
     const auto* concat = std::get_if<AssignTarget::Concat>(&target.storage);
     assert(concat != nullptr && "a slice of an array is not read as a value");
-    // One concatenation level: its operands' values, joined most significant first. A leaf is
-    // narrowed to its declared type for the reason LValueReference narrows (narrow_to_declared).
-    const auto read = [&](auto&& self, const ConcatenationExpression& cc) -> ir::Index {
-        std::vector<ir::Index> parts;
-        parts.reserve(cc.operands().size());
-        for (const Expression* e : cc.operands()) {
-            const Expression& op = unwrap_lvalue_elem(*e);
-            parts.push_back(op.kind == ExpressionKind::Concatenation
-                              ? self(self, op.as<ConcatenationExpression>())
-                              : narrow_to_declared(b.load(concat->leaves.at(&op), l), *op.type, b, l));
-        }
-        return parts.size() == 1 ? parts.front() : b.concat(parts, l);
-    };
-    return read(read, *concat->expr);
+    std::vector<ir::Index> parts;
+    parts.reserve(concat->operands.size());
+    for (const AssignTarget& op : concat->operands) {
+        const ir::Index v = read_target(op, b, l);
+        // For the reason LValueReference narrows (narrow_to_declared).
+        parts.push_back(
+          std::holds_alternative<AssignTarget::Concat>(op.storage) ? v : narrow_to_declared(v, *op.expr->type, b, l));
+    }
+    return parts.size() == 1 ? parts.front() : b.concat(parts, l);
 }
 
 // Assigns `value`, which is of the target's type, except where a force holds (LRM 10.6.2).
 void Lowerer::write_target(const AssignTarget& target, ir::Index value, hir::Builder& b, ir::SourceLoc l) {
-    using T = hir::Inst::Tag;
     if (const auto* place = std::get_if<ir::Place>(&target.storage)) {
-        store_or_gate(
-          pca_info_of_lvalue(*target.expr), T::Store, *place, in_lvalue_domain(*place, value, b, l), b, l);
-    } else if (const auto* c = std::get_if<AssignTarget::StringChar>(&target.storage)) {
+        store_or_gate(pca_info_of_lvalue(*target.expr), hir::Inst::Tag::Store, *place, value, b, l);
+        return;
+    }
+    if (const auto* c = std::get_if<AssignTarget::StringChar>(&target.storage)) {
         // An index outside the string, or a zero byte, leaves it unchanged (LRM 6.16.2).
         b.str_putc(c->str, c->index, value, l);
-    } else {
-        const auto* concat = std::get_if<AssignTarget::Concat>(&target.storage);
-        assert(concat != nullptr && "a slice of an array is not written as a value");
-        store_concat(*concat->expr, value, T::Store, b, l, nullptr, &concat->leaves);
+        return;
+    }
+    const auto* concat = std::get_if<AssignTarget::Concat>(&target.storage);
+    assert(concat != nullptr && "a slice of an array is not written as a value");
+    uint32_t offset = 0;
+    for (const AssignTarget& op : concat->operands | std::views::reverse) {
+        const ir::Index bits =
+          offset == 0 ? value : b.binary(hir::Inst::Tag::Srl, value, int_const(offset, 32, b, l), l);
+        write_target(op, b.convert(bits, lower_type(*op.expr->type), op.expr->type->isSigned(), l), b, l);
+        offset += op.expr->type->getBitWidth();
     }
 }
 

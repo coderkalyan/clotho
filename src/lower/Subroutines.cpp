@@ -2438,7 +2438,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 }
                 const ir::Place temp = make_canonical_agg_temp(pty, b, l);
                 args.push_back(temp);
-                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType() });
+                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), default_arg_this_ });
                 continue;
             }
             // A slice is a legal whole-array actual (LRM 7.4.5): same element
@@ -2481,7 +2481,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 }
             }
             if (dir != slang::ast::ArgumentDirection::In) {
-                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType() });
+                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), default_arg_this_ });
             }
             args.push_back(temp);
             continue;
@@ -2540,7 +2540,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                     emit_container_place_copy(temp, pty, lower_lvalue(src, b, Access::Read), src_ty, b, l);
                 }
                 args.push_back(temp);
-                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType() });
+                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), default_arg_this_ });
                 continue;
             }
             args.push_back(lower_lvalue(src, b, Access::Write));
@@ -2579,7 +2579,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             b.store(temp, in, l);
         }
         args.push_back(temp);
-        outs.push_back(CopyOutArg{ temp, actual, &formals[i]->getType() });
+        outs.push_back(CopyOutArg{ temp, actual, &formals[i]->getType(), default_arg_this_ });
     }
     return args;
 }
@@ -2620,6 +2620,7 @@ ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, hir::Bui
 // Assign each output / inout temp to its actual after the call (LRM 13.5).
 void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, hir::Builder& b, ir::SourceLoc l) {
     for (const CopyOutArg& oc : outs) {
+        const Restore<std::optional<CtorThis>> scope(default_arg_this_, oc.default_this);
         write_target_from(bind_target(*oc.actual, b), oc.temp, *oc.formal_ty, b, l);
     }
 }

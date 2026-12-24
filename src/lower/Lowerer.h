@@ -4855,17 +4855,14 @@ private:
 
     ir::Index lower_compound_assign(const AssignmentExpression& a, hir::Builder& b);
 
-    // The lvalue each leaf operand of an lvalue concatenation evaluated to, bound
-    // ahead of a scatter that must not evaluate them again.
-    using ConcatLvalues = ankerl::unordered_dense::map<const Expression*, ir::Place>;
-
     // The target of an assignment that reads its target first or gets its value from a call:
     // `op=`, `++`, an output of a subroutine or of a system task. bind_target evaluates the
-    // target expression, once; what follows reads and writes what it bound (AssignTarget.cpp).
+    // target expression, once, except for a Slice; what follows reads and writes what it bound
+    // (AssignTarget.cpp).
     struct AssignTarget {
+        // The operands of a concatenation, the most significant first (LRM 11.4.12).
         struct Concat {
-            const ConcatenationExpression* expr;
-            ConcatLvalues                  leaves;
+            std::vector<AssignTarget> operands;
         };
         // One character of a string (LRM 6.16.2, 6.16.3).
         struct StringChar {
@@ -4919,16 +4916,14 @@ private:
                       hir::Inst::Tag                 tag,
                       hir::Builder&                  b,
                       ir::SourceLoc                  l,
-                      const IntraNbTiming*           nbt   = nullptr,
-                      const ConcatLvalues*           bound = nullptr);
+                      const IntraNbTiming*           nbt = nullptr);
 
     void store_concat_ops(std::span<const Expression* const> ops,
                           ir::Index                          rhs,
                           hir::Inst::Tag                     tag,
                           hir::Builder&                      b,
                           ir::SourceLoc                      l,
-                          const IntraNbTiming*               nbt   = nullptr,
-                          const ConcatLvalues*               bound = nullptr);
+                          const IntraNbTiming*               nbt = nullptr);
 
     [[noreturn]] void fail_keyed_pattern_lvalue();
 
@@ -6342,6 +6337,9 @@ private:
         ir::Place               temp;
         const Expression*       actual;
         const slang::ast::Type* formal_ty;
+        // default_arg_this_ where the actual was built: a default one is evaluated in the
+        // scope of the subroutine's declaration then and now (LRM 13.5.3).
+        std::optional<CtorThis> default_this;
     };
 
     std::vector<ir::Operand> build_call_args(std::span<const FormalArgumentSymbol* const> formals,

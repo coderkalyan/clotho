@@ -1787,8 +1787,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             return ir::Index{};
         }
     }
-    // A compound assignment gates its own write-back (write_target).
-    if (ForceInfo* fi = a.isCompound() ? nullptr : pca_info_of_lvalue(a.left())) {
+    if (ForceInfo* fi = pca_info_of_lvalue(a.left())) {
         if (a.timingControl != nullptr) {
             // TODO: intra-assignment timing (`x = #5 e` / `x <= @e2 e`) on a
             // write to a force target. LRM 10.6.2 suppresses the update, which
@@ -1799,7 +1798,9 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             unsupported("intra-assignment timing on a write to a force-target variable "
                         "is not supported");
         }
-        return gated_store(a, *fi, b);
+        if (!a.isCompound()) { // whose write-back write_target gates
+            return gated_store(a, *fi, b);
+        }
     }
     if (a.left().kind == ExpressionKind::MemberAccess &&
         a.left().as<MemberAccessExpression>().value().type->getCanonicalType().isVirtualInterface() &&
@@ -2200,17 +2201,14 @@ ir::Index Lowerer::lower_compound_assign(const AssignmentExpression& a, hir::Bui
 // widths partition the RHS bits. Lowered to one store per operand: the slice
 // is `rhs >> offset` truncated to the operand width via resize (the upper bits
 // are discarded by the narrowing store). The RHS is sampled once by the caller,
-// so a nonblocking concat assignment keeps single-evaluation semantics. `bound`,
-// when given, holds the lvalues of the leaf operands already evaluated (a
-// compound assignment's), which the scatter must not evaluate again.
+// so a nonblocking concat assignment keeps single-evaluation semantics.
 void Lowerer::store_concat(const ConcatenationExpression& cc,
                            ir::Index                      rhs,
                            hir::Inst::Tag                 tag,
                            hir::Builder&                  b,
                            ir::SourceLoc                  l,
-                           const IntraNbTiming*           nbt,
-                           const ConcatLvalues*           bound) {
-    store_concat_ops(cc.operands(), rhs, tag, b, l, nbt, bound);
+                           const IntraNbTiming*           nbt) {
+    store_concat_ops(cc.operands(), rhs, tag, b, l, nbt);
 }
 
 // Shared slice-and-scatter loop for a packed concatenation lvalue (LRM
@@ -2225,8 +2223,7 @@ void Lowerer::store_concat_ops(std::span<const Expression* const> ops,
                                hir::Inst::Tag                     tag,
                                hir::Builder&                      b,
                                ir::SourceLoc                      l,
-                               const IntraNbTiming*               nbt,
-                               const ConcatLvalues*               bound) {
+                               const IntraNbTiming*               nbt) {
     uint32_t offset = 0;
     for (size_t k = ops.size(); k-- > 0;) {
         const Expression& op = unwrap_lvalue_elem(*ops[k]);
@@ -2241,7 +2238,7 @@ void Lowerer::store_concat_ops(std::span<const Expression* const> ops,
         }
         const ir::Index val = b.convert(chunk, lower_type(*op.type), op.type->isSigned(), l);
         if (op.kind == ExpressionKind::Concatenation) {
-            store_concat(op.as<ConcatenationExpression>(), val, tag, b, l, nbt, bound);
+            store_concat(op.as<ConcatenationExpression>(), val, tag, b, l, nbt);
         } else if (const auto* nested = as_assignment_pattern(op)) {
             if (op.kind != ExpressionKind::SimpleAssignmentPattern) {
                 fail_keyed_pattern_lvalue();
@@ -2252,7 +2249,7 @@ void Lowerer::store_concat_ops(std::span<const Expression* const> ops,
             // gates per operand: a forced operand keeps its forced value while
             // its siblings still take their slice (LRM 10.6.2, matching
             // iverilog 13). Unforced operands lower to a plain store.
-            const ir::Place lv = bound != nullptr ? bound->at(&op) : lower_lvalue(op, b, Access::Write);
+            const ir::Place lv = lower_lvalue(op, b, Access::Write);
             store_or_gate(pca_info_of_lvalue(op), tag, lv, val, b, l, nbt);
         }
         offset += op.type->getBitWidth();

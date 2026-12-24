@@ -377,3 +377,31 @@ TEST_CASE("force: a variable forced in a task and in a procedural block takes bo
         endmodule)";
     CHECK(run_capture_finish(src) == "v=0\nv=1\n");
 }
+
+// LRM 10.6.2, 6.3.1: the member takes and keeps values of its own type, bit, with the struct
+// forced or not.
+TEST_CASE("force: a 2-state member of a 4-state packed struct is written before and after") {
+    CHECK(run_capture_finish(R"(
+module t;
+  struct packed { logic [3:0] a; bit [3:0] b; } s;
+  logic [3:0] c;
+  initial begin
+    s = 8'h12;
+    s.b = 5;            $display("%h", s);
+    {s.b, c} = 8'h34;   $display("%h %h", s, c);
+    {s.b, c} += 1;      $display("%h %h", s, c);
+    force s = 8'h77;
+    s.b = 1; {s.b, c} = 8'h29; $display("%h %h", s, c);
+    release s;
+    s.b = 1;            $display("%h", s);
+    $finish;
+  end
+endmodule
+)") == "15\n13 4\n13 5\n77 9\n71\n");
+}
+
+// LRM 10.4.1, Syntax 10-2: an operator assignment takes no delay.
+TEST_CASE("force: a compound assignment with a delay is rejected") {
+    const LowerResult r = lower_text("module t; int x = 1; initial begin force x = 5; x += #5 1; end endmodule\n");
+    CHECK_FALSE(r.ok);
+}

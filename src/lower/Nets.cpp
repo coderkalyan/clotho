@@ -1997,6 +1997,7 @@ void Lowerer::store_or_gate(const ForceInfo*     fi,
         unsupported("intra-assignment timing on a write to a force-target variable "
                     "is not supported");
     }
+    v = in_lvalue_domain(lv, v, b, l);
     // Through a virtual interface handle, the state of the instance it names.
     const ir::Index handle = vif_handle_of(lv, b);
     if (tag == hir::Inst::Tag::StoreNb) {
