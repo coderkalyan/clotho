@@ -152,11 +152,10 @@ void BodyEmitter::lower_strobe_pend(Index i) {
     const auto      info = ir_->extra_data<StrobePendInfo>(ir_->payload(i).extra);
     llvm::Function* cf   = design_.sym(design_.fn_decls_[static_cast<uint32_t>(info.func)]);
 
-    std::vector<llvm::Value*> argv{ callee_record(info.func), rng_slot_, wheel_ };
-    argv.push_back(proc_arg());
-    argv.push_back(callee_home());
-    argv.push_back(design_.pend_record_slot());
-    llvm::Value* hdl = b_.CreateCall(cf->getFunctionType(), cf, argv);
+    llvm::Value* const record  = callee_record(info.func);
+    const Caller       caller  = this_caller();
+    CallArgs           call    = begin_call(design_.signature(info.func), caller, design_.pend_record_slot());
+    llvm::Value*       hdl     = emit_call(call, cf, record);
     emit_trace_spawn(b_, hdl, RT_TRACE_ORG_STROBE, trace_here(), in_coroutine_body() ? coro().handle : nullptr);
     b_.CreateCall(RUNTIME_FN(rt_strobe_pend), { hdl });
 }
@@ -166,12 +165,13 @@ void BodyEmitter::lower_reactive_pend(Index i) {
     const auto      info = ir_->extra_data<StrobePendInfo>(ir_->payload(i).extra);
     llvm::Function* cf   = design_.sym(design_.fn_decls_[static_cast<uint32_t>(info.func)]);
 
-    std::vector<llvm::Value*> argv{ callee_record(info.func), rng_slot_, wheel_ };
-    argv.push_back(proc_arg());
+    llvm::Value* const record = callee_record(info.func);
     // LRM 4.4.2.5. Action blocks are always reactive-home, not inherited from Observed.
-    argv.push_back(b_.getInt8(kReactiveHomeTag));
-    argv.push_back(design_.pend_record_slot());
-    llvm::Value* hdl = b_.CreateCall(cf->getFunctionType(), cf, argv);
+    const Caller caller{
+        .rng = rng_slot_, .wheel = wheel_, .process = proc_arg(), .home = b_.getInt8(kReactiveHomeTag)
+    };
+    CallArgs     call = begin_call(design_.signature(info.func), caller, design_.pend_record_slot());
+    llvm::Value* hdl  = emit_call(call, cf, record);
     emit_trace_spawn(b_, hdl, RT_TRACE_ORG_PEND, trace_here(), in_coroutine_body() ? coro().handle : nullptr);
     emit_trace_wake(b_, hdl, { .kind = RT_TRACE_PEND, .ring = b_.getInt32(RT_TRACE_QUEUE_REACTIVE) });
     emit_reactive_push(b_, hdl);
@@ -208,7 +208,8 @@ llvm::Value* BodyEmitter::expect_trace_id(uint32_t monitor) {
     const auto [owner, ordinal] = design_.tree_.expect_home(monitor);
     (void)ordinal;
     if (owner != SignalSlot::no_anchor && owner == own_anchor_) {
-        return own_ctx_ != nullptr ? static_cast<llvm::Value*>(own_ctx_) : static_cast<llvm::Value*>(design_.ensure_ctx(design_.anchors_[owner]));
+        return own_ctx_ != nullptr ? static_cast<llvm::Value*>(own_ctx_)
+                                   : static_cast<llvm::Value*>(design_.ensure_ctx(owner));
     }
     return expect_queue_ptr(monitor);
 }
@@ -498,8 +499,7 @@ llvm::Value* BodyEmitter::cover_type_value(uint32_t t) {
         return b_.getInt32(t);
     }
     if (owner == own_anchor_ && own_ctx_ != nullptr) {
-        Anchor& a = design_.anchors_[owner];
-        return ctx_field(a, RecordPart::Cover, ordinal);
+        return ctx_field(owner, RecordPart::Cover, ordinal);
     }
     design_.taint("names a covergroup type of another instance");
     return b_.getInt32(t);
@@ -1383,17 +1383,18 @@ llvm::Value* BodyEmitter::defer_gen_ptr_of(uint32_t process) {
 llvm::Value* BodyEmitter::defer_gen_ptr_for(uint32_t g) {
     const uint32_t ga = design_.sched_state_.group_unit_anchor[g];
     if (ga != SignalSlot::no_anchor) {
-        Anchor&      a   = design_.anchors_[ga];
         llvm::Value* rec = nullptr;
         if (ga == own_anchor_ && own_ctx_ != nullptr) {
             rec = own_ctx_;
         } else {
             design_.taint("names the deferred-assertion counter of another instance");
-            rec = design_.ensure_ctx(a);
+            rec = design_.ensure_ctx(ga);
         }
         const uint32_t process = design_.sched_state_.proc_sched_ord[design_.sched_state_.groups[g].front()];
         return b_.CreateInBoundsGEP(
-          a.ctx_ty, rec, { b_.getInt32(0), b_.getInt32(a.record->field(RecordPart::DeferGeneration, process)) });
+          design_.record_ty(ga),
+          rec,
+          { b_.getInt32(0), b_.getInt32(design_.record_layout(ga).field(RecordPart::DeferGeneration, process)) });
     }
     if (decls_.defer_gen_gv.size() <= g) {
         decls_.defer_gen_gv.resize(g + 1, nullptr);
