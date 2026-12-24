@@ -146,8 +146,8 @@ std::vector<uint32_t> Emitter::elem_handle_offsets(Ref elem_type, const DynElem&
     return out;
 }
 
-llvm::ConstantStruct* DesignEmitter::elem_ops_init(Ref elem_type) {
-    if (const auto it = env_->elem_ops_inits.find(static_cast<uint32_t>(elem_type)); it != env_->elem_ops_inits.end()) {
+llvm::Constant* DesignEmitter::elem_ops_for(Ref elem_type) {
+    if (const auto it = env_->elem_ops.find(static_cast<uint32_t>(elem_type)); it != env_->elem_ops.end()) {
         return it->second;
     }
     const DynElem   e       = elem_desc(elem_type);
@@ -192,34 +192,29 @@ llvm::ConstantStruct* DesignEmitter::elem_ops_init(Ref elem_type) {
                                            llvm::GlobalValue::InternalLinkage,
                                            elem_proto_const(e), "clotho.elem.proto");
     align_storage(proto);
-    auto* init = llvm::cast<llvm::ConstantStruct>(llvm::ConstantStruct::get(
-      elem_ops_ty(),
-      { b_.getInt32(kind), b_.getInt32(nleaves), b_.getInt64(dynarr_stride(e)), proto, inner,
-        leaves, b_.getInt32(static_cast<uint32_t>(handle_offs.size())),
-        b_.getInt32(static_cast<uint32_t>(key_shape_words.size())),
-        gc_offsets_global(handle_offs, "clotho.elem.handles"),
-        gc_offsets_global(key_shape_words, "clotho.elem.keyshape"),
-        llvm::Constant::getNullValue(raw_ptr_ty()), llvm::Constant::getNullValue(raw_ptr_ty()),
-        b_.getInt64(queue_bound) }));
-    env_->elem_ops_inits.emplace(static_cast<uint32_t>(elem_type), init);
-    return init;
-}
-
-llvm::Constant* DesignEmitter::elem_ops_for(Ref elem_type) {
-    if (const auto it = env_->elem_ops.find(static_cast<uint32_t>(elem_type)); it != env_->elem_ops.end()) {
-        return it->second;
-    }
-    auto* gv = new llvm::GlobalVariable(env_->llmod, elem_ops_ty(), /*isConstant=*/true,
-                                        llvm::GlobalValue::InternalLinkage, elem_ops_init(elem_type),
-                                        "clotho.elem.ops");
+    llvm::Constant* init = llvm::ConstantStruct::get(elem_ops_ty(),
+                                                     { b_.getInt32(kind),
+                                                       b_.getInt32(nleaves),
+                                                       b_.getInt64(dynarr_stride(e)),
+                                                       proto,
+                                                       inner,
+                                                       leaves,
+                                                       b_.getInt32(static_cast<uint32_t>(handle_offs.size())),
+                                                       b_.getInt32(static_cast<uint32_t>(key_shape_words.size())),
+                                                       gc_offsets_global(handle_offs, "clotho.elem.handles"),
+                                                       gc_offsets_global(key_shape_words, "clotho.elem.keyshape"),
+                                                       llvm::Constant::getNullValue(raw_ptr_ty()),
+                                                       llvm::Constant::getNullValue(raw_ptr_ty()),
+                                                       b_.getInt64(queue_bound) });
+    auto*           gv   = new llvm::GlobalVariable(
+      env_->llmod, elem_ops_ty(), /*isConstant=*/true, llvm::GlobalValue::InternalLinkage, init, "clotho.elem.ops");
     env_->elem_ops.emplace(static_cast<uint32_t>(elem_type), gv);
     return gv;
 }
 
-// Queues use queue_elem_ops (kernel-bearing); other containers use the plain descriptor.
 llvm::Constant* DesignEmitter::elem_ops_global(Ref container_type) {
     const Ref element = std::get<Type>(mod_.pool.get(container_type)).element;
-    return is_queue_type(container_type) ? queue_elem_ops(element) : elem_ops_for(element);
+    return elem_ops_for(element);
 }
 
 Emitter::SortDesc Emitter::dynarr_sort_desc(Ref array_type) const {

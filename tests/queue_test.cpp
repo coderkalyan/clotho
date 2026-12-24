@@ -2991,39 +2991,22 @@ TEST_CASE("a string element is copied by a direct call to the string runtime") {
     }
 }
 
-TEST_CASE("a struct with many heap leaves is copied and destroyed by a loop over its leaves") {
-    // `string tags[200]` is 200 leaves of one type: a statement each would make the
-    // kernel as long as the element is wide.
-    constexpr std::string_view big = R"(
-        typedef struct { int id; string tags[200]; int n; } big_t;
-        module m;
-            big_t q[$];
-            big_t x;
+// `string tags[200]` is 200 strings to copy and to destroy. A statement for each would make the
+// code as long as the element is wide.
+TEST_CASE("the code that copies and destroys an element does not grow with a large array in it") {
+    const auto copies = [](uint32_t tags) {
+        return count_of(
+          emit_ir("module m; typedef struct { int id; string tags[" + std::to_string(tags) + R"(]; int n; } rec_t;
+            rec_t q[$], x;
             initial begin
-                x.id = 1; x.tags[199] = "last-tag-that-is-long-enough-for-the-heap";
-                q.push_back(x);
-                q.delete(0);
+                for (int i = 0; i < 3; i++) begin q.push_back(x); q.delete(0); end
                 $display("%0d", q.size());
             end
-        endmodule
-    )";
-    constexpr std::string_view small = R"(
-        typedef struct { int id; string a; string b; } small_t;
-        module m;
-            small_t q[$];
-            small_t x;
-            initial begin
-                x.id = 1; x.a = "first-string-that-is-long-enough-for-the-heap";
-                q.push_back(x);
-                q.delete(0);
-                $display("%0d", q.size());
-            end
-        endmodule
-    )";
-    const std::string many = emit_ir(big);
-    CHECK(count_of(many, "leaf.head") >= 2);
-    // A few leaves are straight-line code.
-    CHECK(count_of(emit_ir(small), "leaf.head") == 0);
+        endmodule)"),
+          "call void @rt_string_assign(");
+    };
+    CHECK(copies(200) == copies(400));
+    CHECK(copies(200) < 10);
 }
 
 TEST_CASE("a design with no queue links no runtime bitcode") {
@@ -3088,12 +3071,20 @@ TEST_CASE("the runtime bitcode calls nothing but runtime functions left out of i
             undefined.insert(f.getName().str());
         }
     }
-    CHECK(undefined == std::set<std::string>{ "rt_gc_identity",
+    CHECK(undefined == std::set<std::string>{ "rt_assoc_assign",
+                                              "rt_assoc_reset",
+                                              "rt_dynarr_assign",
+                                              "rt_dynarr_delete",
+                                              "rt_gc_identity",
                                               "rt_key_buf_grow",
                                               "rt_key_encode_nested",
+                                              "rt_queue_assign",
+                                              "rt_queue_delete_all",
                                               "rt_queue_drop_tail",
                                               "rt_queue_grow",
+                                              "rt_string_assign",
                                               "rt_string_data",
+                                              "rt_string_deinit",
                                               "rt_string_len" });
     // No data of its own, so there is nothing for two copies of the engine to disagree about.
     CHECK(module.global_empty());
