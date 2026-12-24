@@ -107,8 +107,9 @@ svScope svSetScope(const svScope scope) {
     return old;
 }
 
-// The svdpi.h of LRM Annex I makes a call with an invalid scope or a null key an error:
-// svPutUserData returns -1, the functions that return a pointer return null.
+// Error values of the svdpi.h of LRM Annex I: svPutUserData returns -1 for a null scope
+// or a null userKey (a null userData is stored), and svGetUserData and
+// svGetNameFromScope return null for a null scope.
 const char* svGetNameFromScope(const svScope scope) {
     if (scope == nullptr) {
         return nullptr;

@@ -2386,15 +2386,12 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             const Expression& src = unwrap_conversion(*actual);
             // An inout takes its size from the actual on the way in, so only `output`
             // is an output direction mode here.
-            const SymbolKind kind = src.type->getCanonicalType().kind;
-            if (dir == slang::ast::ArgumentDirection::Out &&
-                (kind == SymbolKind::DynamicArrayType || kind == SymbolKind::QueueType)) {
-                throw LowerError{ ErrorReason::Illegal,
-                                  "a dynamic array or queue cannot be passed to an `output` DPI open-array "
-                                  "formal (LRM 7.7: \"A dynamic array or queue shall not be passed as an actual "
-                                  "argument if the DPI formal argument has unsized dimensions and an output "
-                                  "direction mode.\")",
-                                  to_source_span(src.sourceRange) };
+            // A queue actual does not get this far: slang refuses it as a type mismatch.
+            if (dir == slang::ast::ArgumentDirection::Out && is_dyn_array(src)) {
+                cur_range_ = src.sourceRange;
+                illegal("a dynamic array cannot be passed to an `output` DPI open-array formal (LRM 7.7: \"A "
+                        "dynamic array or queue shall not be passed as an actual argument if the DPI formal "
+                        "argument has unsized dimensions and an output direction mode.\")");
             }
             args.push_back(lower_lvalue(src, b, Access::Read));
             continue;
