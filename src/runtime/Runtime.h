@@ -1446,13 +1446,13 @@ static inline uint64_t rt_queue_slot(const rt_queue* h, uint64_t i) {
     return s >= h->cap ? s - h->cap : s;
 }
 
-// Make room for `need` elements in `h`'s ring: allocate a larger buffer (geometric
-// growth, so repeated pushes stay amortised O(1)), move the live elements into it
-// from head == 0 and free the old one. `stride` is the element slot size and `site`
-// locates the push for the report if the buffer cannot be allocated (fatal). Called
-// only when `need > h->cap`: the queue engine (Queue.cpp) tests that itself, so that
-// the test inlines into a design and this does not.
-void rt_queue_grow(rt_queue* h, uint64_t stride, uint64_t need, const rt_alloc_site* site);
+// Add a copy of `elem` before position `at` to a ring that is full: allocate a larger
+// buffer (geometric growth, so repeated pushes stay amortised O(1)), put the copy and
+// the live elements into it from head == 0 and free the old one. `h->len` is left for
+// the caller to advance. `site` locates the push for the report if the buffer cannot be
+// allocated (fatal). Called only when `h->len == h->cap`: the queue engine (Queue.cpp)
+// tests that itself, so that the test inlines into a design and this does not.
+void rt_queue_grow(rt_queue* h, const rt_elem_ops* ops, uint64_t at, const void* elem, const rt_alloc_site* site);
 
 // Destroy the elements of a bounded queue past its limit and keep the first
 // `bound + 1` (LRM 7.10.5: elements beyond the bound are discarded), then report the overflow at `site`
@@ -1483,6 +1483,9 @@ void rt_queue_overflow_report(const rt_alloc_site* site, uint64_t bound, uint64_
 // q.push_back(e) / q.push_front(e): append `elem` (a `stride`-byte element slot)
 // to the tail / head, growing the ring as needed. `site` is the push's source
 // location, for the report if the ring cannot be grown.
+//
+// Here and in rt_queue_insert, `elem` may be an element of `h` or lie inside one: it
+// is copied before any slot is moved or freed.
 void rt_queue_push_back(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, const void* elem,
                         const rt_alloc_site* site);
 void rt_queue_push_front(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, const void* elem,

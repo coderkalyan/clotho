@@ -699,7 +699,7 @@ llvm::Value* BodyEmitter::callee_record(FunctionId fid) {
             assert(body.anchor == own_anchor_ && "the imports are the instance's of the body");
             body.fbinds.resize(a.inst.decl.fn_externs.size(), 0);
             body.fbinds[it->second] = 1;
-            return own_field(a.ctx_fbind_base + it->second, llvm::PointerType::getUnqual(ctx_));
+            return own_field(RecordPart::FunctionRecord, it->second);
         }
     }
     return design_.ensure_ctx(design_.anchors_[callee]);
