@@ -2079,11 +2079,6 @@ uint64_t rt_event_detach_ready(uint32_t i);
 // where the collector looks.
 uint64_t rt_event_new(void);
 
-// The same for an element of a container: never collects, because element
-// construction runs inside container operations whose buffers the collector
-// cannot see until the operation is complete.
-uint64_t rt_event_new_elem(void);
-
 // The detached timer of a `->> #d e`: a wheel node that keeps the event `handle`
 // names alive until it expires. rt_event_timer_take, called by the expiry thunk,
 // returns the handle and frees the node.

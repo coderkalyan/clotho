@@ -233,9 +233,14 @@ configuration does not.
   path after `kEmergencyFactor` (4) budgets with no collection, before the
   allocation (no half-built object), by the ordinary young/full policy.
   Failing loudly was rejected: the loop is legal SV. No stack base recorded
-  (static init, tests) means allocation never collects. An event constructed as
-  a container element never collects (`rt_gc_alloc_held`: the elements built so
-  far sit in a buffer its container does not name yet).
+  (static init, tests) means allocation never collects.
+- Event elements (`new[n]`, a new associative entry or default) are made while
+  their buffer is named by no container, so the buffer is a conservative range
+  for the length of the build (`rt_gc_build_begin`). The barrier ran before the
+  operation and a collection in it clears the log, so `rt_gc_build_end` then
+  collects once more, before the buffer is published: every element is old and
+  no record is owed. Copying elements makes no event, so queue operations and
+  whole-container assignments allocate no collected object.
 - `--gc-heap-max`: growth past the ceiling (whole 4 MiB chunks) runs a full
   emergency collection, retries, then a located fatal at the `new` site.
   Counts the object heap only, not owned buffers. The fatal does

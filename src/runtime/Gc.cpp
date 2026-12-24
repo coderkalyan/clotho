@@ -129,10 +129,11 @@ constexpr uint64_t kLargeObjectBytes = RT_GC_LARGE_OBJECT_BYTES;
 // because a release build compiles the assertions that read them away.
 [[maybe_unused]] constexpr uint64_t kFrameScanMax   = 1ull << 20;
 [[maybe_unused]] constexpr uint32_t kRootHandlesMax = 1u << 28;
-// A conservatively scanned region is a coroutine frame or a staging pool. Neither
-// is remotely this large, so a bigger `bytes` means the registry node or the range
-// registration is corrupt and the word-wise loop below would run off the end.
-[[maybe_unused]] constexpr uint64_t kScanBytesMax = 1ull << 32;
+// A conservatively scanned region is a coroutine frame, a staging pool or a container
+// buffer being built (rt_gc_build_begin). None is remotely this large, so a bigger
+// `bytes` means the registry node or the range registration is corrupt and the
+// word-wise loop below would run off the end.
+[[maybe_unused]] constexpr uint64_t kScanBytesMax = 1ull << 40;
 // Runaway bounds for the container walk, design limits neither. A corrupt
 // element descriptor whose `inner` chain closed on itself would reinterpret element
 // bytes as containers forever, and a container handle read out of bytes that are no
@@ -403,9 +404,6 @@ struct GcState {
     // Where it starts, and non-zero only while an emergency collection is marking: the
     // address of a frame below every register the collector has spilled.
     uintptr_t stack_lo = 0;
-    // Set for the length of rt_gc_alloc_held: the caller holds handles no collection
-    // would find, so the allocation must not run one.
-    int32_t held = 0;
     // Every word of the stack that is not a pointer into the object heap, sorted: the
     // candidates for a pointer into a malloc'd buffer the running code is still using.
     std::vector<uintptr_t> inflight;
@@ -637,12 +635,7 @@ rt_gc_mutator g_mutator{ .cursor      = nullptr,
                   g.cfg.heap_bytes_max, size);
     char note[224];
     if (g.stack_base == nullptr) {
-        std::snprintf(note, sizeof(note),
-                      "reached before the simulation started, where nothing can be reclaimed");
-    } else if (g.held != 0) {
-        std::snprintf(note, sizeof(note),
-                      "reached while a container element was being constructed, where the "
-                      "collector cannot run");
+        std::snprintf(note, sizeof(note), "reached before the simulation started, where nothing can be reclaimed");
     } else {
         std::snprintf(note, sizeof(note),
                       "%" PRIu64 " bytes of objects are live after an emergency collection, and "
@@ -1273,7 +1266,7 @@ uint64_t pressure_since_gc() {
 // no collection, the region boundary that normally answers the request flag never having
 // come.
 bool emergency_due() {
-    if (g.stack_base == nullptr || g.held != 0) {
+    if (g.stack_base == nullptr) {
         return false;
     }
     if (g.cfg.stress != 0) {
@@ -1324,7 +1317,7 @@ bool emergency_due() {
 // longer reach. Whether that made room is the caller's to find out by trying again, so
 // that the one definition of "room" is the allocator's own.
 void collect_for_room() {
-    if (g.stack_base != nullptr && g.held == 0) {
+    if (g.stack_base != nullptr) {
         emergency_collect(RT_GC_KIND_FULL);
     }
 }
@@ -3997,14 +3990,6 @@ extern "C" void* rt_gc_alloc(rt_gc_mutator* mut, uint64_t size, const rt_gc_map*
     return alloc_object(mut, size, map, site);
 }
 
-extern "C" void* rt_gc_alloc_held(uint64_t size, const rt_gc_map* map) {
-    assert(g.held == 0 && "a held allocation does not nest");
-    g.held             = 1;
-    void* const handle = alloc_object(&g_mutator, size, map, nullptr);
-    g.held             = 0;
-    return handle;
-}
-
 extern "C" void* rt_gc_alloc_slow(rt_gc_mutator* mut, uint64_t size, const rt_gc_map* map,
                                   const rt_alloc_site* site) {
     // rt_gc_alloc's body behind two extra assertions, deliberately: one function means
@@ -4157,6 +4142,20 @@ extern "C" void rt_gc_range_add(const void* base, uint64_t bytes) {
                         [p](const Range& r) { return r.base == p; }) == g.ranges.end() &&
            "this range is already registered");
     g.ranges.push_back(Range{ p, bytes });
+}
+
+extern "C" uint64_t rt_gc_build_begin(const void* base, uint64_t bytes) {
+    rt_gc_range_add(base, bytes);
+    return g.stats.collections;
+}
+
+extern "C" void rt_gc_build_end(const void* base, uint64_t since) {
+    // Only an allocation collects while a buffer is being built, so a count that has moved
+    // means a stack was recorded to scan.
+    if (g.stats.collections != since) {
+        emergency_collect(choose_kind());
+    }
+    rt_gc_range_remove(base);
 }
 
 extern "C" void rt_gc_range_remove(const void* base) {

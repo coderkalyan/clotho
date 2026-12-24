@@ -396,13 +396,6 @@ rt_gc_mutator* rt_gc_mutator_current(void);
 void* rt_gc_alloc(rt_gc_mutator* mut, uint64_t size, const rt_gc_map* map,
                   const struct rt_alloc_site* site);
 
-// rt_gc_alloc for a runtime caller that holds handles where no collection would
-// find them (a container buffer being built): it never collects, at the price
-// that the nursery budget and --gc-heap-max are only enforced by the next
-// ordinary allocation or safepoint. An object that does not fit under the
-// ceiling without a collection ends the run.
-void* rt_gc_alloc_held(uint64_t size, const rt_gc_map* map);
-
 // The out-of-line half of the inlined fast path: the current free run cannot hold
 // the object, so find another (the next run in this block, then a block with
 // room, then a new chunk) and allocate. Refreshing `cursor` / `limit` is this
@@ -433,6 +426,18 @@ void rt_gc_frame_ran(rt_gc_frame* node);
 // emitted root table.
 void rt_gc_range_add(const void* base, uint64_t bytes);
 void rt_gc_range_remove(const void* base);
+
+// A buffer of elements that no container names yet, and into which the caller allocates
+// collected objects. Between the two calls it is a conservative range, so those
+// allocations may collect; all `bytes` of it must be initialized at the first call.
+//
+// Call rt_gc_build_end, with what rt_gc_build_begin returned, BEFORE the buffer is
+// published to its container. A collection during the build clears the barrier's record
+// of the container, which would leave the objects made after it young and unrecorded, so
+// after such a collection rt_gc_build_end collects once more: every object the buffer
+// names is then old.
+uint64_t rt_gc_build_begin(const void* base, uint64_t bytes);
+void     rt_gc_build_end(const void* base, uint64_t since);
 
 // An NBA staging queue (rt_nba_arr_*, Runtime.h) whose records may hold a class handle
 // between staging and the NBA commit. The queue is a growable byte buffer of fixed-stride
