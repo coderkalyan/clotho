@@ -423,11 +423,12 @@ TEST_CASE("feedback: instances of a module that call functions of which only one
           function automatic void g(int v); h(v); endfunction
         endinterface
         module leaf(ifc i, input int v);
-          int n;
+          int n, m;
           always @(posedge i.clk) begin
             i.g(v);
             if (v > 2) n++;                           // [after]
           end
+          always @(posedge i.clk) if (v > 1) m++;     // [second]
         endmodule
         module quiet(input bit clk);
           function automatic void h(int v); endfunction
@@ -449,9 +450,16 @@ TEST_CASE("feedback: instances of a module that call functions of which only one
     // Both see v = 0..2 and take no `then`. At v == 3 `last`'s leaf does not come back from the
     // call. The other one runs first when it is the first instance.
     for (const std::string& src : { top("quiet", "last"), top("last", "quiet") }) {
-        const Counts counts = site(report_of(src), line_of(src, "// [after]"), "cond");
-        CHECK(counts.at("else") == 6);
-        CHECK(counts.at("then") <= 1);
+        const std::string report = report_of(src);
+        const Counts      after  = site(report, line_of(src, "// [after]"), "cond");
+        CHECK(after.at("else") == 6);
+        CHECK(after.at("then") <= 1);
+        // The block after it takes `else` for v = 0 and 1, and `then` for 2. Whether it runs at
+        // v == 3 depends on the order, but a run that did not happen is no `else`.
+        const Counts second = site(report, line_of(src, "// [second]"), "cond");
+        CHECK(second.at("else") == 4);
+        CHECK(second.at("then") >= 2);
+        CHECK(second.at("then") <= 4);
     }
 }
 
