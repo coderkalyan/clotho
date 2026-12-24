@@ -188,9 +188,6 @@ bool Emitter::is_assoc_type(Ref type) const {
 
 // What each signal is, before anything is known of where it lies.
 void DesignEmitter::build_slots() {
-    shadows_.resize(tree_.size());
-    record_gvs_.resize(tree_.size());
-    used_imports_.resize(tree_.size());
     const auto sigs = mod_.signals();
     slots_.resize(sigs.size());
     for (uint32_t i = 0; i < sigs.size(); ++i) {
@@ -320,15 +317,14 @@ void DesignEmitter::place_signals(const StateLayout& layout, const StateTypes& t
         slot.field       = layout.field(Signal{ i });
         slot.cflag_base  = layout.flag(Signal{ i });
         if (slot.stored) {
-            slot.element = element_of(
-              slot.anchor == SignalSlot::no_anchor ? types.root : types.regions[layout.region_of(slot.anchor)],
-              slot.field);
+            slot.element = element_of(types.of(layout, slot.anchor), slot.field);
         }
     }
 }
 
 void DesignEmitter::build_shadow_types() {
     const auto sigs = mod_.signals();
+    shadows_.resize(tree_.size());
     // Shadow staging fields for NBA targets. Per-scope fields go into per-definition
     // sub-structs so sh_* indices are def-local and twin instances stage through
     // identical constants.
@@ -999,7 +995,10 @@ RecordPlan::Uses DesignEmitter::record_uses() const {
     };
 }
 
-RecordTypes DesignEmitter::record_types(const PortPlan& ports, const RecordPlan& records) {
+RecordTypes DesignEmitter::record_types(const StateLayout& layout,
+                                        const StateTypes&  states,
+                                        const PortPlan&    ports,
+                                        const RecordPlan&  records) {
     RecordTypes types;
     // LLVM lays out a struct that is not packed for itself, so its offsets are held to the plan's.
     [[maybe_unused]] const auto agree = [&](llvm::StructType* st, const FieldLayout& fields) {
@@ -1032,7 +1031,7 @@ RecordTypes DesignEmitter::record_types(const PortPlan& ports, const RecordPlan&
             }
         }
         types.records.push_back(
-          llvm::StructType::create(ctx_, fields, state_ty(record.instance())->getName().str() + ".ctx"));
+          llvm::StructType::create(ctx_, fields, states.of(layout, record.instance())->getName().str() + ".ctx"));
         assert(agree(types.records.back(), record.fields()) && "LLVM puts a record's fields where the plan does");
     }
     return types;

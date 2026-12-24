@@ -98,11 +98,15 @@ inline constexpr uint32_t kListHeader = 1;
 
 inline constexpr uint32_t kTriggerBits = 31;
 
-// Each scope owns `@clotho.inst.<hier>.state` so unit code stays def-relative.
 // The state structs of a StateLayout.
 struct StateTypes {
     std::vector<llvm::StructType*> regions;
     llvm::StructType*              root = nullptr;
+
+    // Of an instance, or of the signals of none.
+    llvm::StructType* of(const StateLayout& layout, uint32_t anchor) const {
+        return anchor == SignalSlot::no_anchor ? root : regions[layout.region_of(anchor)];
+    }
 };
 
 // The structs of a PortPlan's and a RecordPlan's layouts.

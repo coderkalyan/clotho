@@ -104,7 +104,9 @@ void DesignEmitter::run() {
     assign_id_fields();
     ports_.emplace(mod_, tree_, *layout_, port_facts(), design_uses_vcd_, config_.port_wake_needs);
     records_.emplace(tree_, *layout_, *ports_, sched_state_.n_owned, record_uses());
-    record_tys_ = record_types(*ports_, *records_);
+    record_tys_ = record_types(*layout_, state_tys_, *ports_, *records_);
+    record_gvs_.resize(tree_.size());
+    used_imports_.resize(tree_.size());
     build_nba_state();
 
     // Must precede declarations because ref wakeup widens ref formal parameters.
@@ -411,7 +413,9 @@ std::string DesignEmitter::unit_name(uint32_t anchor) const {
 ModuleEnv& DesignEmitter::unit_env(uint32_t anchor) {
     const Instance& inst = tree_[anchor];
     auto [it, inserted]  = unit_env_of_.try_emplace(
-      std::pair{ inst.decl.unit, inst.decl.unit != InstanceScope::no_unit ? 0 : layout_->region_of(anchor) }, nullptr);
+      std::pair{ inst.decl.unit,
+                 inst.decl.unit != InstanceScope::no_unit ? StateLayout::none : layout_->region_of(anchor) },
+      nullptr);
     if (inserted) {
         const std::string name = inst.decl.unit_key.empty() ? unit_name(anchor) : inst.decl.unit_key;
         auto m = std::make_unique<llvm::Module>(name, ctx_);

@@ -140,9 +140,8 @@ private:
     const StateRegion& region_of(uint32_t anchor) const;
     llvm::StructType*  region_ty(const StateRegion& region, const std::string& name);
 
-    // The state struct of an instance, or of the signals of none.
     llvm::StructType* state_ty(uint32_t anchor) const {
-        return anchor == SignalSlot::no_anchor ? state_tys_.root : state_tys_.regions[layout_->region_of(anchor)];
+        return state_tys_.of(*layout_, anchor);
     }
     llvm::GlobalVariable* state_gv(uint32_t anchor) const {
         return anchor == SignalSlot::no_anchor ? state_global_ : state_gvs_[anchor];
@@ -165,7 +164,10 @@ private:
     // The parts of an instance record that this design needs.
     RecordPlan::Uses record_uses() const;
 
-    RecordTypes record_types(const PortPlan& ports, const RecordPlan& records);
+    RecordTypes record_types(const StateLayout& layout,
+                             const StateTypes&  states,
+                             const PortPlan&    ports,
+                             const RecordPlan&  records);
 
     void classify_intra_target(const Ir& ir, Index lv_idx, const NbaTarget& t);
 
