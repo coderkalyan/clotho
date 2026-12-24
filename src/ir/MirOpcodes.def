@@ -1,6 +1,9 @@
 // The opcodes only MIR has, which lowering therefore cannot emit. They follow the rows of
 // ir/Opcodes.def, which states the columns, in the numeric order of ir::Inst::Tag.
 
+// An `assign` to a variable a `force` or procedural `assign` can own, in the NBA region
+// (LRM 10.6): the commit reads the target's state.
+OPCODE(StoreNbGated,          "store_nb_gated",           OpExtra,     fx::none,    ty::none,      StoreNbGatedInfo)
 // A formal's value, read-only. A lowered body reads the formal's Local instead, which the
 // backend fills at entry.
 OPCODE(Arg,                   "arg",                      Arg,         fx::synth,   ty::declared)
