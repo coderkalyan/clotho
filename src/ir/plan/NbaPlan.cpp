@@ -21,9 +21,11 @@ std::optional<Signal> target_signal(const Ir& body, Index lv) {
 NbaLeaf join(const NbaLeaf& a, const NbaLeaf& b) {
     assert((a.route == NbaRoute::None || b.route == NbaRoute::None || a.route == b.route) &&
            "the route follows from the leaf's type and whether a handle writes it");
-    return {
-        std::max(a.route, b.route), a.partial || b.partial, a.run_time_bits || b.run_time_bits, a.timed || b.timed
-    };
+    return { .route         = std::max(a.route, b.route),
+             .partial       = a.partial || b.partial,
+             .run_time_bits = a.run_time_bits || b.run_time_bits,
+             .timed         = a.timed || b.timed,
+             .timed_partial = a.timed_partial || b.timed_partial };
 }
 
 } // namespace
@@ -80,11 +82,11 @@ void NbaPlan::scan(const Module& m, const DesignFacts& facts, const Ir& body) {
         }
         const ZLeaves::Range range = leaves_.place(body, std::nullopt, lv);
         assert(range.count == 1 && "an assignment of a whole struct is one store for each leaf");
+        const SelectShape shape = select_shape(body, lv);
         if (timed) {
-            plan_[range.first].timed = true;
+            plan_[range.first] = join(plan_[range.first], { .timed = true, .timed_partial = shape.partial });
             continue;
         }
-        const SelectShape shape = select_shape(body, lv);
         const bool        bits  = types::storage_class(m.pool, place_type(m, nullptr, body, lv)) == types::StorageClass::Plane;
         // The elements of an array share a leaf, and so do the instances a handle can name.
         const bool one_address = !shape.element && !facts.vif_nba[static_cast<uint32_t>(*sig)];

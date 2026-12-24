@@ -1072,33 +1072,36 @@ void BodyEmitter::emit_string_whole_commit(Signal sig) {
     }
 }
 
-// Adds the shapes of the leaves of `type` that `held` picks to `out`. `next` is the position in
+// Adds the shapes of the leaves of `type` that `use` picks to `out`. `next` is the position in
 // `plan` of its first leaf, and becomes that of the one after its last.
-void DesignEmitter::collect_leaf_shapes(Ref                                      type,
-                                        std::span<const NbaLeaf>                 plan,
-                                        uint32_t&                                next,
-                                        llvm::function_ref<bool(const NbaLeaf&)> held,
-                                        std::vector<LeafShape>&                  out) {
+void DesignEmitter::collect_leaf_shapes(Ref                                         type,
+                                        std::span<const NbaLeaf>                    plan,
+                                        uint32_t&                                   next,
+                                        llvm::function_ref<LeafUse(const NbaLeaf&)> use,
+                                        std::vector<RecordShape>&                   out) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
-        collect_leaf_shapes(t.element, plan, next, held, out);
+        collect_leaf_shapes(t.element, plan, next, use, out);
         return;
     }
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
         for (const Field& f : mod_.pool.struct_fields(t.fields_id)) {
-            collect_leaf_shapes(f.type, plan, next, held, out);
+            collect_leaf_shapes(f.type, plan, next, use, out);
         }
         return;
     }
     const uint32_t leaf = next;
     next += nba_.leaf_count(type);
-    if (types::storage_class(mod_.pool, type) != types::StorageClass::Plane || !held(plan[leaf])) {
+    const LeafUse used = use(plan[leaf]);
+    if (types::storage_class(mod_.pool, type) != types::StorageClass::Plane || !used.held) {
         return;
     }
     const LeafShape shape = leaf_shape(type);
-    if (std::ranges::find(out, shape.slot_ty, &LeafShape::slot_ty) == out.end()) {
-        out.push_back(shape);
+    auto            at    = std::ranges::find(out, shape.slot_ty, &RecordShape::slot_ty);
+    if (at == out.end()) {
+        at = out.insert(at, RecordShape{ shape });
     }
+    at->masked = at->masked || used.partial;
 }
 
 // The plan and the type are the same for all instances that run one code or that one handle can
@@ -1108,19 +1111,23 @@ void DesignEmitter::plan_leaf_shapes(Signal sig) {
     if (!s.is_agg) {
         return;
     }
-    const auto collect = [&](llvm::function_ref<bool(const NbaLeaf&)> held, std::vector<LeafShape>& out) {
+    const auto collect = [&](llvm::function_ref<LeafUse(const NbaLeaf&)> use, std::vector<RecordShape>& out) {
         uint32_t next = 0;
-        collect_leaf_shapes(s.ir_type, nba_.of(sig), next, held, out);
+        collect_leaf_shapes(s.ir_type, nba_.of(sig), next, use, out);
     };
-    collect([](const NbaLeaf& l) { return l.route == NbaRoute::Record; }, s.rec_shapes);
+    collect([](const NbaLeaf& l) { return LeafUse{ l.route == NbaRoute::Record, l.partial }; }, s.rec_shapes);
     if (is_intra_target(sig)) {
         // A plain assignment can add a record behind timed ones (emit_intra_nba_ordered).
-        collect([](const NbaLeaf& l) { return l.timed || l.route != NbaRoute::None; }, s.intra_shapes);
+        collect(
+          [](const NbaLeaf& l) {
+              return LeafUse{ l.timed || l.route != NbaRoute::None, l.partial || l.timed_partial };
+          },
+          s.intra_shapes);
     }
 }
 
 // Room for a slot of any of the shapes.
-llvm::ArrayType* Emitter::leaf_bytes_ty(std::span<const LeafShape> shapes) {
+llvm::ArrayType* Emitter::leaf_bytes_ty(std::span<const RecordShape> shapes) {
     uint64_t bytes = 0;
     for (const LeafShape& shape : shapes) {
         bytes = std::max(bytes, layout_of(shape.slot_ty).extent().bytes);
@@ -1165,17 +1172,17 @@ llvm::Value* BodyEmitter::agg_arg_ptr(const Guarded& g, Ref type, ArgDir dir) {
 }
 
 // Stages a write to a leaf of an aggregate in a record: the leaf's address, its shape's place in
-// `shapes`, the value as the leaf's slot holds it, and the bits written unless `mask` is null.
-void BodyEmitter::stage_leaf(std::span<const LeafShape> shapes,
-                             const LValue&              lv,
-                             const Plane&               rhs,
-                             llvm::Value*               dest,
-                             llvm::Value*               shape_no,
-                             llvm::Value*               value,
-                             llvm::Value*               mask) {
+// `shapes`, the value as the leaf's slot holds it, and the bits written if its shape is masked.
+void BodyEmitter::stage_leaf(std::span<const RecordShape> shapes,
+                             const LValue&                lv,
+                             const Plane&                 rhs,
+                             llvm::Value*                 dest,
+                             llvm::Value*                 shape_no,
+                             llvm::Value*                 value,
+                             llvm::Value*                 mask) {
     const uint32_t    W = lv.store_width;
     const llvm::Align a1{ 1 }; // records are packed
-    const auto        shape = std::ranges::find(shapes, lv.slot_ty, &LeafShape::slot_ty);
+    const auto        shape = std::ranges::find(shapes, lv.slot_ty, &RecordShape::slot_ty);
     assert(shape != shapes.end() && "the plan has every leaf a record holds");
     b_.CreateAlignedStore(slot_ptr(lv), dest, a1);
     b_.CreateAlignedStore(b_.getInt32(static_cast<uint32_t>(shape - shapes.begin())), shape_no, a1);
@@ -1190,20 +1197,19 @@ void BodyEmitter::stage_leaf(std::span<const LeafShape> shapes,
             b_.CreateAlignedStore(z, to.z, a1);
         }
     }
-    if (mask != nullptr) {
+    if (mask != nullptr && shape->masked) {
         b_.CreateAlignedStore(store_mask(lv, W), mask, a1);
     }
 }
 
 // Performs the update a record made by stage_leaf holds, and tells whether the value changed.
-llvm::Value* BodyEmitter::commit_staged_leaf(std::span<const LeafShape> shapes,
-                                             llvm::Value*               dest,
-                                             llvm::Value*               shape_no,
-                                             llvm::Value*               value,
-                                             llvm::Value*               mask) {
-    const auto commit = [&](const LeafShape& shape) {
-        llvm::Value* bits =
-          mask == nullptr ? nullptr : b_.CreateAlignedLoad(int_ty(shape.width), mask, llvm::Align{ 1 });
+llvm::Value* BodyEmitter::commit_staged_leaf(std::span<const RecordShape> shapes,
+                                             llvm::Value*                 dest,
+                                             llvm::Value*                 shape_no,
+                                             llvm::Value*                 value,
+                                             llvm::Value*                 mask) {
+    const auto commit = [&](const RecordShape& shape) {
+        llvm::Value* bits = shape.masked ? b_.CreateAlignedLoad(int_ty(shape.width), mask, llvm::Align{ 1 }) : nullptr;
         return differs(update_leaf(shape, planes_at(shape, dest), planes_at(shape, value, /*packed=*/true), bits));
     };
     assert(!shapes.empty() && "a queue exists only for leaves the plan sends to it");

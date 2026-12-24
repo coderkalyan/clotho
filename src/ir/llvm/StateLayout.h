@@ -27,6 +27,10 @@ struct LeafShape {
     bool              has_z      = false;
 };
 
+struct RecordShape : LeafShape {
+    bool masked = false; // some write to a leaf of this shape selects bits
+};
+
 // A leaf of a signal whose nonblocking updates wait in the shadow (NbaRoute::Shadow).
 struct ShadowLeaf : LeafShape {
     uint32_t              leaf = 0; // NbaPlan::leaf_of
@@ -69,8 +73,8 @@ struct SignalSlot {
     std::vector<ShadowLeaf> shadow; // by ascending leaf
     // Of an aggregate, the shapes of the leaves that records of its plain and of its timed
     // assignments hold. A record names its leaf's by the place in the list.
-    std::vector<LeafShape> rec_shapes;
-    std::vector<LeafShape> intra_shapes;
+    std::vector<RecordShape> rec_shapes;
+    std::vector<RecordShape> intra_shapes;
     // The signal's fields of the shadow struct are contiguous.
     uint32_t sh_first = 0;
     uint32_t sh_count = 0;

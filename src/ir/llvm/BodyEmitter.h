@@ -1115,19 +1115,19 @@ private:
 
     llvm::Value* agg_arg_ptr(const Guarded& lv, Ref type, ArgDir dir);
 
-    void stage_leaf(std::span<const LeafShape> shapes,
-                    const LValue&              lv,
-                    const Plane&               rhs,
-                    llvm::Value*               dest,
-                    llvm::Value*               shape_no,
-                    llvm::Value*               value,
-                    llvm::Value*               mask);
+    void stage_leaf(std::span<const RecordShape> shapes,
+                    const LValue&                lv,
+                    const Plane&                 rhs,
+                    llvm::Value*                 dest,
+                    llvm::Value*                 shape_no,
+                    llvm::Value*                 value,
+                    llvm::Value*                 mask);
 
-    llvm::Value* commit_staged_leaf(std::span<const LeafShape> shapes,
-                                    llvm::Value*               dest,
-                                    llvm::Value*               shape_no,
-                                    llvm::Value*               value,
-                                    llvm::Value*               mask);
+    llvm::Value* commit_staged_leaf(std::span<const RecordShape> shapes,
+                                    llvm::Value*                 dest,
+                                    llvm::Value*                 shape_no,
+                                    llvm::Value*                 value,
+                                    llvm::Value*                 mask);
 
     void emit_agg_nba(const LValue& lv, Plane rhs);
 

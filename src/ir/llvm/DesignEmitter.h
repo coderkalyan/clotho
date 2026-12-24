@@ -459,11 +459,16 @@ private:
 
     uint32_t str_buf_idx(Signal sig) const;
 
-    void collect_leaf_shapes(Ref                                      type,
-                             std::span<const NbaLeaf>                 plan,
-                             uint32_t&                                next,
-                             llvm::function_ref<bool(const NbaLeaf&)> held,
-                             std::vector<LeafShape>&                  out);
+    // Whether a queue has records for a leaf, and whether one of them is for some bits only.
+    struct LeafUse {
+        bool held;
+        bool partial;
+    };
+    void collect_leaf_shapes(Ref                                         type,
+                             std::span<const NbaLeaf>                    plan,
+                             uint32_t&                                   next,
+                             llvm::function_ref<LeafUse(const NbaLeaf&)> use,
+                             std::vector<RecordShape>&                   out);
 
     void plan_leaf_shapes(Signal sig);
 
