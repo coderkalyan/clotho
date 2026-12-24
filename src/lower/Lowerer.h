@@ -6502,16 +6502,15 @@ private:
 
     void emit_call_copyouts(const std::vector<CopyOutArg>& outs, hir::Builder& b, ir::SourceLoc l);
 
-    bool place_in_container_payload(const Expression& e);
-
-    bool container_actual_needs_temp(const Expression& actual, ir::Ref actual_ty, ir::Ref formal_ty);
+    ir::Ref without_bound(ir::Ref type);
 
     void emit_container_place_copy(ir::Place     dst,
                                    ir::Ref       dst_ty,
                                    ir::Place     src,
                                    ir::Ref       src_ty,
                                    hir::Builder& b,
-                                   ir::SourceLoc l);
+                                   ir::SourceLoc l,
+                                   bool          last_use = false);
 
     void emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 

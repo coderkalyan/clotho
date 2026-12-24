@@ -1273,6 +1273,7 @@ struct ValueSweep {
                 }
                 case Inst::Tag::QueueCopy:
                 case Inst::Tag::QueueCopyDyn:
+                case Inst::Tag::ContainerMove:
                 case Inst::Tag::HandleCopyNb:
                     copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<QueueArg>(p.op_extra.extra).arg);
                     val_z[raw] = 0;

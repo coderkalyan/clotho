@@ -495,13 +495,9 @@ void BodyEmitter::pass_actuals(CallArgs& call, const std::string& callee, std::s
                                         actuals.size(),
                                         call.sig.formals.size()) };
     }
-    // A container is written through its address, so what waits on it is woken at the return
-    // (LRM 9.4.3).
-    const auto container_written = [&](const Guarded& lv) {
-        if (lv.ref_wake_fn != nullptr || lv.chg != nullptr || lv.is_signal || lv.mut_sig_valid) {
-            call.written.emplace_back(lv, ServiceSnapshot{ .container = true });
-        }
-    };
+    // The actual of an output or inout is a temp of the caller: a frame local or a hidden signal,
+    // whose address survives the suspends of a task, and on which nothing waits. The assignment
+    // from it to the actual follows the call.
     for (size_t k = 0; k < actuals.size(); ++k) {
         const Formal& formal = call.sig.formals[k];
         llvm::Value*& first  = call.argv[formal.first];
@@ -524,23 +520,19 @@ void BodyEmitter::pass_actuals(CallArgs& call, const std::string& callee, std::s
             case Passing::Storage: {
                 const Guarded lv = place(actuals[k], arg_access(formal.dir));
                 first            = agg_arg_ptr(lv, formal.type, formal.dir);
-                assert((formal.dir == ArgDir::In || lv.epoch_chain.empty()) &&
-                       "an aggregate output actual is a caller temp, not a place in a container's payload");
+                assert((formal.dir == ArgDir::In || lv.epoch_chain.empty()) && "an output is a caller temp");
                 break;
             }
             case Passing::String:
-                // The temporary of an output is a frame local or a signal, so its address
-                // survives the suspends of a task.
                 first = formal.dir == ArgDir::In ? str_of(actuals[k])
                                                  : lv_string_ptr(place(actuals[k], Access::Create), StringUse::Place);
                 break;
             case Passing::Container: {
                 const Guarded lv = place(actuals[k], arg_access(formal.dir));
                 first            = container_ptr(lv, formal.type, HandleUse::Place);
-                if (formal.dir != ArgDir::In) {
-                    assert(lv.epoch_chain.empty() && "a container output actual is not inside a container's payload");
-                    container_written(lv);
-                }
+                assert((formal.dir == ArgDir::In ||
+                        (lv.epoch_chain.empty() && lv.chg == nullptr && lv.ref_wake_fn == nullptr)) &&
+                       "an output is a caller temp");
                 break;
             }
             case Passing::Ref: {
@@ -555,10 +547,11 @@ void BodyEmitter::pass_actuals(CallArgs& call, const std::string& callee, std::s
                 if (pass_wake(call, formal, lv)) {
                     break;
                 }
-                if (is_handle_type(formal.type)) {
-                    container_written(lv);
-                } else {
+                // What waits on it is woken at the return: the callee has only its address.
+                if (!is_handle_type(formal.type)) {
                     call.written.emplace_back(lv, service_snapshot(lv));
+                } else if (lv.chg != nullptr || lv.is_signal || lv.mut_sig_valid) {
+                    call.written.emplace_back(lv, ServiceSnapshot{ .container = true });
                 }
                 break;
             }
@@ -1364,6 +1357,13 @@ void BodyEmitter::emit_copyin() {
             case Passing::Storage: // emit_agg_copyin
                 break;
             case Passing::Container:
+                // The caller's temp of an inout has no use until the copy-out, unless a `disable`
+                // skips that (LRM 9.6.2): then the actual gets the value copied in here.
+                if (formal.dir == ArgDir::Inout && cur_fn_->disable_target == kNoDisableTarget &&
+                    (!is_queue_type(formal.type) || queue_type_bound(formal.type) == 0)) {
+                    emit_handle_move(frame_field(k), fn_->getArg(formal.first), formal.type);
+                    break;
+                }
                 // A bounded formal truncates what the actual holds. No call site is in
                 // scope in a prologue, so the report points at the subroutine.
                 emit_handle_assign(frame_field(k),
@@ -1407,8 +1407,8 @@ void BodyEmitter::emit_copyout() {
             continue;
         }
         llvm::Value* const out = fn_->getArg(formal.first);
-        // The actual may be a class property or design state, which the caller
-        // cannot have remembered for a store that happens now.
+        // The caller's temp is design state in a process, and the caller cannot have
+        // remembered it for a store that happens now.
         const auto note = [&] {
             if (design_.queries_->reaches_class_handle(formal.type)) {
                 emit_gc_note_ref_store(out, nullptr, storage_.extent(formal.type).bytes);
@@ -1421,7 +1421,8 @@ void BodyEmitter::emit_copyout() {
                 break;
             case Passing::Container:
                 note();
-                emit_handle_assign(out, frame_field(k), formal.type);
+                // Nothing uses the formal after this.
+                emit_handle_move(out, frame_field(k), formal.type);
                 break;
             case Passing::String:
                 // Safe to move instead of copy because copy-out immediately precedes deinit_body_strings.

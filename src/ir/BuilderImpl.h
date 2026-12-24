@@ -539,6 +539,13 @@ Index BasicBuilder<I>::handle_copy_nb(Place dst, Place src, Ref queue_type, Sour
 }
 
 template<class I>
+Index BasicBuilder<I>::container_move(Place dst, Place src, Ref type, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(QueueArg{ src.i_, type });
+
+    return emit({ Tag::ContainerMove, InstPayload{ .op_extra = { dst.i_, extra } } }, loc);
+}
+
+template<class I>
 Index BasicBuilder<I>::queue_copy_dynarr(Place dst, Place src, Ref queue_type, SourceLoc loc) {
     const ExtraIndex extra = add_extra(QueueArg{ src.i_, queue_type });
 

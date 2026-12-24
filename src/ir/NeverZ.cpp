@@ -168,6 +168,7 @@ private:
             }
             case Inst::Tag::QueueCopy:
             case Inst::Tag::QueueCopyDyn:
+            case Inst::Tag::ContainerMove:
                 storage_.join(of(p.op_extra.op), of(body_.extra_data<QueueArg>(p.op_extra.extra).arg));
                 break;
             case Inst::Tag::QueueAppendRange:

@@ -112,7 +112,8 @@ void Lowerer::write_target(const AssignTarget&  target,
       l);
 }
 
-// Assigns the variable `from` of type `type`, as a subroutine's output is (LRM 13.5).
+// Assigns the variable `from` of type `type`, as a subroutine's output is (LRM 13.5). `from` is
+// a temp of no further use, so a container may be moved out of it.
 void Lowerer::write_target_from(const AssignTarget&     target,
                                 ir::Place               from,
                                 const slang::ast::Type& type,
@@ -124,7 +125,7 @@ void Lowerer::write_target_from(const AssignTarget&     target,
         if (!is_handle_ref(to_ty)) {
             unsupported(std::string(kMixedArrayArgument));
         }
-        emit_container_place_copy(std::get<ir::Place>(target.storage), to_ty, from, from_ty, b, l);
+        emit_container_place_copy(std::get<ir::Place>(target.storage), to_ty, from, from_ty, b, l, /*last_use=*/true);
         return;
     }
     if (!is_agg_abi_ref(from_ty)) {

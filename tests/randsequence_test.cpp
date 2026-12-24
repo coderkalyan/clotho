@@ -231,6 +231,26 @@ TEST_CASE("%m in a production code block names the enclosing scope") {
     )") == "first top.blk\nsecond top.blk\n");
 }
 
+// LRM 18.17.7: arguments are passed as those of a task call.
+TEST_CASE("rand join copies container outputs of its productions to their actuals") {
+    CHECK(run_capture(R"(
+        module m;
+            int q[$], d[] = '{5}, n;
+            always @(q.size()) $display("woke %0d", q.size());
+            initial begin
+                #1 randsequence(main)
+                    main : rand join A(q) B(d);
+                    A(output int o[$]) : { o = {1, 2, 3}; } A2;
+                    A2 : { n++; };
+                    B(inout int o[]) : { o = new[o.size() + 1](o); } B2;
+                    B2 : { n++; };
+                endsequence
+                #1 $display("%p %p %0d", q, d, n);
+            end
+        endmodule
+    )") == "woke 3\n'{1, 2, 3} '{5, 0} 2\n");
+}
+
 TEST_CASE("rand join: a slice of a fixed array for a queue output is rejected") {
     const LowerResult r = lower_text(R"(
 module t;

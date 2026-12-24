@@ -3216,3 +3216,36 @@ bounds are computed (11.4.13).
 Inferred, except the `?:` and concatenation assignments, which the text settles. Code:
 `patches/slang-literal-operator-result.patch`. Tests: `tests/string_test.cpp` ("a number does
 not convert to a string without a cast").
+
+## 193. When the actual of an output or inout argument is evaluated (13.3, 13.5, 4.9.3, 4.9.7, 9.6.3)
+
+Copy-in and copy-out are two assignments, one at the call and one at the return, and each evaluates
+the actual when it is made. Only `ref` binds the actual at the call.
+
+```
+function automatic void f(output int o); i = 2; o = 7; endfunction
+function automatic void g(inout int o);  i = 2; o = o + 1; endfunction
+i = 0; f(a[i]);     // writes a[2]
+i = 0; g(a[i]);     // reads a[0], writes a[2]
+f(a[next()]);       // one call of next, at the return; an inout makes two
+```
+
+- An output goes to the variable the actual names at the return, for a scalar, a container with or
+  without a bound, and a task that takes time. 4.9.7 has the copy-out behave "in the same manner as
+  does any blocking assignment", and 4.9.3 determines the target of one when it is made. Against it,
+  13.3 says the enabling statement defines "the variables that receive the results". (Inferred)
+- An inout can be read from one variable and written to another. Against it, `a[i] += 2` evaluates
+  its index once, but 11.4.1 states that as an exception, and there is none here. (Inferred)
+- The LRM leaves the order of the copy-outs of one call open. Clotho makes them in the order of the
+  formals, each with its actual evaluated just before, so `two(i, a[i])` uses the new `i`. (Inferred)
+- A call ended by `process::kill` or `disable fork` copies nothing out. 13.5 makes the copy-out part
+  of the return, which it never reaches, and the example in 9.6.3 relies on it. Against it, 9.6.2
+  leaves the results of a disabled task unspecified. (Inferred)
+
+After a `disable` of the task itself, which 9.6.2 leaves unspecified, an inout has the value it had
+at the call, and an output a default value. This note is not about system tasks, which bind their
+output arguments at the call.
+
+Ruled by the LRM judges (Inferred).
+
+Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tests: `tests/task_test.cpp` ("copy-out: ...").

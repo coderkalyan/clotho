@@ -287,6 +287,17 @@ void BodyEmitter::lower_container_reset(Index i) {
     emit_handle_delete(lv_handle_ptr(dst, HandleUse::Mutate), dst.type);
 }
 
+void BodyEmitter::lower_container_move(Index i) {
+    const auto&   p   = ir_->payload(i).op_extra;
+    const Guarded dst = place(p.op, Access::Create);
+    emit_gc_container_barrier(dst);
+    llvm::Value* const to  = lv_handle_ptr(dst, HandleUse::Mutate);
+    const Guarded      src = place(ir_->extra_data<QueueArg>(p.extra).arg, Access::Read);
+    assert(src.epoch_chain.empty() && src.chg == nullptr && src.ref_wake_fn == nullptr &&
+           "what moves out is a temporary");
+    emit_handle_move(to, container_ptr(src, dst.type, HandleUse::Read), dst.type);
+}
+
 // LRM 7.4.5, Table 7-1. Invalid nested-container accesses redirect to an emptied sink.
 llvm::Value* Emitter::handle_sink_global(Ref elem_type) {
     const auto key = static_cast<uint32_t>(elem_type);
