@@ -53,9 +53,9 @@ public:
     // mark_override names the write as one of theirs: that one is never tested.
     ir::Index assign(ir::Place place, ir::Index value, ir::SourceLoc loc, When when = When::Now);
 
-    // The `force_site` of each variable the body assigns by name that has force state, in the
-    // order of the assignments, marked writes aside: what a continuous assignment also waits
-    // on, so that a release reestablishes it (LRM 10.6.2).
+    // The `force_site` of each variable the body assigns by name that has force state, once each,
+    // in the order of the first assignments, marked writes aside: what a continuous assignment
+    // also waits on, so that a release reestablishes it (LRM 10.6.2).
     [[nodiscard]] std::vector<ir::Signal> force_sites() const;
 
     using BasicBuilder::finish; // $finish
@@ -64,10 +64,7 @@ public:
     ir::Ir finish();
 
 private:
-    // The record of each `assign` (AssignInfo). One a rollback() leaves behind is unused.
-    std::vector<AssignInfo> assigns_;
-
-    // The force state that gates the `assign` at instruction `k`, or null: that of the variable
+    // The force state that gates the `assign` or `assign_nb` at instruction `k`, or null: that of the variable
     // its place is rooted at, unless mark_override names the write. `handle` gets the virtual
     // interface handle the place reaches the variable through, or kNoIndex.
     [[nodiscard]] const ir::ForceState* gate_of(size_t k, ir::Index& handle) const;
