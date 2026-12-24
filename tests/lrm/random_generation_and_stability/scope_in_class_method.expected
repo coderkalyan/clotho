@@ -1,0 +1,2 @@
+local variable: ok=1 v=8 p=7
+hidden property: ok=1 local=3 property=9

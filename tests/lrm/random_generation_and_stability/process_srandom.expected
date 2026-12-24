@@ -1,0 +1,3 @@
+$urandom repeats: 1
+$urandom_range repeats: 1
+std::randomize repeats: 1

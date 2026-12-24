@@ -1,0 +1,8 @@
+ok=1 len=4 d.size=4 q.size=4
+  d[0]=1 q[0]=11
+  d[1]=2 q[1]=12
+  d[2]=3 q[2]=13
+  d[3]=4 q[3]=14
+ok=1 len=1 d.size=1 q.size=1
+  d[0]=1 q[0]=11
+ok=1 len=0 d.size=0 q.size=0

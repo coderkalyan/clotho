@@ -1,0 +1,6 @@
+global 100 static 7
+instance 5 100
+derived 9 18
+plain 6 60
+changed 50
+written 70
