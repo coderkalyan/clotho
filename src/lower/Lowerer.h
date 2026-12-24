@@ -4875,9 +4875,12 @@ private:
 
     // An output argument of a system task (bind_output).
     struct TaskOutput {
+        // What the actual is bound to: the place it names, the places a target such as a
+        // concatenation writes, or a slice of an array that has no place of its own.
+        using Target = std::variant<ir::Place, RmwPlace, const RangeSelectExpression*>;
+
         const Expression*        actual;
-        std::optional<RmwPlace>  rmw  = {}; // the actual, where it is not one place
-        std::optional<ir::Place> at   = {}; // the actual otherwise, unless it is a slice with no storage
+        Target                   target;
         std::optional<ir::Place> temp = {}; // what the task writes, unless it yields a value
     };
 

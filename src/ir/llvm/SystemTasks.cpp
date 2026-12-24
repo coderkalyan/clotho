@@ -741,12 +741,13 @@ void BodyEmitter::lower_fgets(Index i) {
     const TaskDest dst  = task_dest(p.op);
     llvm::Value*   fd   = cast(must_of(info.fd), 32, true);
     llvm::Value*   r    = nullptr;
-    if (dst.str != nullptr) {
+    if (const auto* s = std::get_if<StringDest>(&dst)) {
         r = b_.CreateCall(RUNTIME_FN(rt_fgets_str),
-                          { dst.str, fd, b_.getInt32(info.limit), alloc_site_global(loc_text(i), "string") });
+                          { s->str, fd, b_.getInt32(info.limit), alloc_site_global(loc_text(i), "string") });
     } else {
-        r = b_.CreateCall(RUNTIME_FN(rt_fgets),
-                          { dst.mm, dst.z, b_.getInt32(dst.width), fd, b_.getInt32(dst.two_state ? 1u : 0u) });
+        const auto& v = std::get<VectorDest>(dst);
+        r             = b_.CreateCall(RUNTIME_FN(rt_fgets),
+                                      { v.mm, v.z, b_.getInt32(v.width), fd, b_.getInt32(v.two_state ? 1u : 0u) });
     }
     set_value(i, two_val(r));
 }
@@ -757,12 +758,12 @@ BodyEmitter::TaskDest BodyEmitter::task_dest(Index i) {
     assert((ir_->tag(i) == Inst::Tag::Local || ir_->tag(i) == Inst::Tag::Signal) && "a system task writes a variable");
     const LValue lv = place(i, Access::Create).unguarded();
     if (lv.is_string) {
-        return { .str = lv_string_ptr(lv, StringUse::Write) };
+        return StringDest{ lv_string_ptr(lv, StringUse::Write) };
     }
-    return { .mm        = lv_mm_ptr(lv),
-             .z         = lv.has_z ? lv_z_ptr(lv) : llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)),
-             .width     = lv.store_width,
-             .two_state = !lv.four_state };
+    llvm::Value* const mm = lv_mm_ptr(lv);
+    llvm::Value* const z =
+      lv.has_z ? lv_z_ptr(lv) : llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
+    return VectorDest{ mm, z, lv.store_width, !lv.four_state };
 }
 
 BodyEmitter::FormatArg BodyEmitter::format_arg(Index i, Index fmt_value, ExtraIndex fmt, uint32_t fmt_len, TickScale scale) {
@@ -784,8 +785,8 @@ void BodyEmitter::lower_sformat(Index i) {
     llvm::Value*                 arr  = build_rt_args(args, ir_->words(info.signs));
     llvm::Value*                 argc = b_.getInt32(static_cast<uint32_t>(args.size()));
     const FormatArg              f    = format_arg(i, info.fmt_value, info.fmt, info.fmt_len, info.tick_scale);
-    const TaskDest               dst  = task_dest(info.dst);
-    assert(dst.str == nullptr && "text for a string is the value of a sformatf");
+    // Text for a string is the value of a sformatf.
+    const VectorDest dst = std::get<VectorDest>(task_dest(info.dst));
     b_.CreateCall(
       RUNTIME_FN(rt_sformat),
       { dst.mm, dst.z, b_.getInt32(dst.width), f.fmt, argc, arr, b_.getInt32(dst.two_state ? 1u : 0u), f.dyn });
@@ -806,11 +807,12 @@ void BodyEmitter::lower_ferror(Index i) {
     const TaskDest dst = task_dest(ir_->payload(i).binary.l);
     llvm::Value*   fd  = cast(must_of(ir_->payload(i).binary.r), 32, true);
     llvm::Value*   r   = nullptr;
-    if (dst.str != nullptr) {
-        r = b_.CreateCall(RUNTIME_FN(rt_ferror_str), { fd, dst.str, alloc_site_global(loc_text(i), "string") });
+    if (const auto* s = std::get_if<StringDest>(&dst)) {
+        r = b_.CreateCall(RUNTIME_FN(rt_ferror_str), { fd, s->str, alloc_site_global(loc_text(i), "string") });
     } else {
-        r = b_.CreateCall(RUNTIME_FN(rt_ferror),
-                          { fd, dst.mm, dst.z, b_.getInt32(dst.width), b_.getInt32(dst.two_state ? 1u : 0u) });
+        const auto& v = std::get<VectorDest>(dst);
+        r             = b_.CreateCall(RUNTIME_FN(rt_ferror),
+                                      { fd, v.mm, v.z, b_.getInt32(v.width), b_.getInt32(v.two_state ? 1u : 0u) });
     }
     set_value(i, two_val(r));
 }
@@ -818,16 +820,25 @@ void BodyEmitter::lower_ferror(Index i) {
 // Fills the rt_scan_arg at `arg`: flags bit0 marks a 2-state target, which takes only the
 // value (parsed x/z digits drop to 0, LRM 6.3.1), and bit1 a string.
 void BodyEmitter::store_scan_arg(Index i, llvm::Value* arg, const TaskDest& dst) {
-    llvm::StructType* const sty  = scan_arg_struct_ty();
-    llvm::Value* const      none = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
-    const bool              str  = dst.str != nullptr;
-    const auto store = [&](uint32_t field, llvm::Value* v) { b_.CreateStore(v, b_.CreateStructGEP(sty, arg, field)); };
-    store(rt_types::field_index<&rt_scan_arg::mm>, str ? none : dst.mm);
-    store(rt_types::field_index<&rt_scan_arg::z>, str ? none : dst.z);
-    store(rt_types::field_index<&rt_scan_arg::width>, b_.getInt32(dst.width));
-    store(rt_types::field_index<&rt_scan_arg::flags>, b_.getInt32(str ? 2u : dst.two_state ? 1u : 0u));
-    store(rt_types::field_index<&rt_scan_arg::str>, str ? dst.str : none);
-    store(rt_types::field_index<&rt_scan_arg::site>, str ? alloc_site_global(loc_text(i), "string") : none);
+    llvm::StructType* const sty   = scan_arg_struct_ty();
+    llvm::Value* const      none  = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
+    const auto              store = [&](uint32_t field, llvm::Value* v) {
+        b_.CreateStore(v, b_.CreateStructGEP(sty, arg, field));
+    };
+    const auto              fill  = [&](const VectorDest& v, uint32_t flags, llvm::Value* str, llvm::Value* site) {
+        store(rt_types::field_index<&rt_scan_arg::mm>, v.mm);
+        store(rt_types::field_index<&rt_scan_arg::z>, v.z);
+        store(rt_types::field_index<&rt_scan_arg::width>, b_.getInt32(v.width));
+        store(rt_types::field_index<&rt_scan_arg::flags>, b_.getInt32(flags));
+        store(rt_types::field_index<&rt_scan_arg::str>, str);
+        store(rt_types::field_index<&rt_scan_arg::site>, site);
+    };
+    if (const auto* s = std::get_if<StringDest>(&dst)) {
+        fill({ none, none, 0, false }, 2u, s->str, alloc_site_global(loc_text(i), "string"));
+    } else {
+        const auto& v = std::get<VectorDest>(dst);
+        fill(v, v.two_state ? 1u : 0u, none, none);
+    }
 }
 
 // Lower a $fscanf / $sscanf: build the rt_scan_arg[] array from the output variables, then
@@ -877,9 +888,9 @@ void BodyEmitter::lower_value_plusargs(Index i) {
     llvm::Value*      conv       = b_.getInt32(info.conv);
     const TaskDest    dst        = task_dest(ir_->payload(i).op_extra.op);
     llvm::Value*      r          = nullptr;
-    if (dst.str != nullptr) {
+    if (const auto* s = std::get_if<StringDest>(&dst)) {
         r = b_.CreateCall(RUNTIME_FN(rt_value_plusargs_str),
-                          { prefix_ptr, prefix_len, conv, dst.str, alloc_site_global(loc_text(i), "string") });
+                          { prefix_ptr, prefix_len, conv, s->str, alloc_site_global(loc_text(i), "string") });
     } else {
         llvm::Value* arg = entry_alloca(scan_arg_struct_ty(), "plusarg_val");
         store_scan_arg(i, arg, dst);
@@ -1152,10 +1163,9 @@ void BodyEmitter::finish_mem_load(const MemTarget& t, llvm::Value* changed, cons
 }
 
 void BodyEmitter::lower_fread_word(Index i) {
-    const TaskDest dst  = task_dest(ir_->payload(i).binary.l);
-    llvm::Value*   fd   = cast(must_of(ir_->payload(i).binary.r), 32, true);
-    auto* const    none = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
-    assert(dst.str == nullptr && "$fread reads into an integral variable");
+    const VectorDest dst  = std::get<VectorDest>(task_dest(ir_->payload(i).binary.l));
+    llvm::Value*     fd   = cast(must_of(ir_->payload(i).binary.r), 32, true);
+    auto* const      none = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     // A memory of one word.
     llvm::Value* r = b_.CreateCall(RUNTIME_FN(rt_fread),
                                    { fd,

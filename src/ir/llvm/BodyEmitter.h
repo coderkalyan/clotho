@@ -1395,13 +1395,16 @@ private:
     void lower_fgets(Index i);
 
     // The variable a system task writes its result to.
-    struct TaskDest {
-        llvm::Value* str       = nullptr; // a string variable; the rest is unset
-        llvm::Value* mm        = nullptr; // i(2*width) must|may, or iW when `two_state`
-        llvm::Value* z         = nullptr; // iW z plane, a null pointer when there is none
-        uint32_t     width     = 0;
-        bool         two_state = false;
+    struct VectorDest {
+        llvm::Value* mm; // i(2*width) must|may, or iW when `two_state`
+        llvm::Value* z;  // iW z plane, a null pointer when there is none
+        uint32_t     width;
+        bool         two_state;
     };
+    struct StringDest {
+        llvm::Value* str;
+    };
+    using TaskDest = std::variant<VectorDest, StringDest>;
     TaskDest task_dest(Index i);
 
     void store_scan_arg(Index i, llvm::Value* arg, const TaskDest& dst);
