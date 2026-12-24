@@ -1,0 +1,5 @@
+start     y=4
+mem[1]=6  y=6
+mem[2]=8  y=6
+i=2       y=8
+mem[2]=3  y=3

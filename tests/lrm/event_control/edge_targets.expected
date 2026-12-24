@@ -1,0 +1,11 @@
+packed member at 3
+bit of an element at 4
+bit of an element at 7
+property, negedge at 9
+property, posedge at 10
+gate output at 11
+input port at 12
+method result, change: 13 14 15 16 17
+method result, posedge: 14 17
+method result, negedge: 15 16
+method result, edge: 14 15 16 17

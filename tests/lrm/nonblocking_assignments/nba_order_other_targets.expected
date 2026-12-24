@@ -1,0 +1,7 @@
+array, element: 1 9 3
+element, array: 1 2 3
+struct, member: 1 member 1.5
+member, struct: 1 one 1.5
+concatenation, item: 7 2
+item, concatenation: 1 2
+real: 2.5

@@ -1,0 +1,4 @@
+array before 0 0 0
+struct before 0 none 0.0
+array after 1 2 3
+struct after 1 one 1.5

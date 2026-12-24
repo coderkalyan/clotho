@@ -1,0 +1,6 @@
+semaphore, first returned: 1
+semaphore, third blocked with a key there: 0
+semaphore, fourth returned: 0
+mailbox, first got: 1
+mailbox, third blocked with a message there: 0
+mailbox, fourth got: 0

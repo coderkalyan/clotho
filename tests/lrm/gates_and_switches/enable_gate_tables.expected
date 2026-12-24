@@ -1,0 +1,17 @@
+d c : bufif0 bufif1 notif0 notif1
+0 0 : St0 HiZ St1 HiZ
+0 1 : HiZ St0 HiZ St1
+0 x : StL StL StH StH
+0 z : StL StL StH StH
+1 0 : St1 HiZ St0 HiZ
+1 1 : HiZ St1 HiZ St0
+1 x : StH StH StL StL
+1 z : StH StH StL StL
+x 0 : StX HiZ StX HiZ
+x 1 : HiZ StX HiZ StX
+x x : StX StX StX StX
+x z : StX StX StX StX
+z 0 : StX HiZ StX HiZ
+z 1 : HiZ StX HiZ StX
+z x : StX StX StX StX
+z z : StX StX StX StX

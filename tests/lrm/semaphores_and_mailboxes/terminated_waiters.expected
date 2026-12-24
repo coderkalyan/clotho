@@ -1,0 +1,4 @@
+semaphore get returned: 1
+mailbox get: 7
+mailbox put: 1 then 3
+num: 0

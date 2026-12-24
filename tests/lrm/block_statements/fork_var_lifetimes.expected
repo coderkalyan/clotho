@@ -1,0 +1,13 @@
+3 static: 101
+3 initialized: 2
+3 initialized from another: 11
+3 uninitialized: 1
+6 static: 102
+6 initialized: 3
+6 initialized from another: 12
+6 uninitialized: 1
+8 static: 103
+8 initialized: 4
+8 initialized from another: 13
+8 uninitialized: 1
+initializer calls: 3

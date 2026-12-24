@@ -1,0 +1,3 @@
+d=1 e=1 l=1 : bufif1=1 notif0=z nmos=1 and=1 xor=0 select=1
+d=1 e=0 l=x : bufif1=z notif0=0 nmos=z and=x xor=x select=0
+d=0 e=1 l=x : bufif1=0 notif0=z nmos=0 and=0 xor=x select=0

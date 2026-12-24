@@ -1,0 +1,5 @@
+supply Su1 Su0
+strong St1 St0
+pull Pu1 Pu0
+weak We1 We0
+default St1 St0
