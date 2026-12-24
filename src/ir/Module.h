@@ -766,9 +766,6 @@ struct Function {
     // Void: declare_dpi_import emits i32 and lower_dpi_call binds no result Plane,
     // discarding the value until the disable protocol lands (phase T3).
     bool is_dpi_task = false;
-    // The stand-in for a pure virtual prototype (LRM 8.21), which gives a dispatch its
-    // signature. No object's method is one, so no call runs it.
-    bool is_prototype = false;
     // C linkage name of a DPI import (the `c_identifier`, or the SV name when the
     // import omits it — LRM 35.5.4). Empty for a non-DPI function.
     std::string extern_name;
@@ -870,6 +867,9 @@ struct ClassDesc {
     // its base chain (LRM 8.26.2: a subclass implicitly implements everything its
     // superclass implements). One bit each in the descriptor's bitmap.
     std::vector<uint32_t> iface_ids;
+    // An abstract (virtual or interface) class, of which there is no object (LRM 8.21): its
+    // tables are never dispatched through.
+    bool is_abstract = false;
 };
 
 // -- Functional coverage (LRM 19, docs/design/functional-coverage.md) ----------
@@ -1215,9 +1215,10 @@ public:
                         uint32_t                type_id,
                         uint32_t                decl_id,
                         std::vector<FunctionId> iface_slots = {},
-                        std::vector<uint32_t>   iface_ids   = {}) {
+                        std::vector<uint32_t>   iface_ids   = {},
+                        bool                    is_abstract = false) {
         class_descs_.push_back(
-          { class_ref, std::move(slots), type_id, decl_id, std::move(iface_slots), std::move(iface_ids) });
+          { class_ref, std::move(slots), type_id, decl_id, std::move(iface_slots), std::move(iface_ids), is_abstract });
     }
 
     // Record an interface class's bitmap bit (LRM 8.26). Keyed on the interned Ref

@@ -396,8 +396,8 @@ void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vect
 // shape: a static-variable initializer calling such a function, with the same
 // verdict for a continuous assignment. The error is the call's.
 //
-// TODO(#335): a blocking trigger `->` is not counted. It unblocks its waiters at
-// once (15.5.1), and whether the clause covers it is open.
+// A blocking trigger `->` is not counted: it acts at once (15.5.1; docs/LRM_NOTES.md,
+// note 175).
 //
 // The offending pair is (scheduling body, calling context) and neither half can see
 // the other -- a function is lowered once and knows nothing of its callers -- so it
@@ -433,94 +433,28 @@ bool schedules_event(const ir::Module& m, const ir::Ir& ir, ir::Index i) {
     }
 }
 
-// Fills `out` with the functions the call or enable at instruction `i` can run, and
-// leaves it empty for any other instruction. A virtual call can run whatever its
-// receiver's class dispatches to (LRM 8.20, 8.26), and with no `dispatch` it is taken to
-// run nothing that is known. Fork children are not followed: the body that forks is
-// marked by the Fork itself, and a child is a thread of its own whose legality follows
-// its parent's.
-void call_targets(const ir::Module&            m,
-                  const ir::Dispatch*          dispatch,
-                  const ir::Ir&                ir,
-                  ir::Index                    i,
-                  std::vector<ir::FunctionId>& out) {
-    out.clear();
-    const ir::Inst::Payload& p = ir.payload(i);
-    switch (ir.tag(i)) {
-        case ir::Inst::Tag::Call:
-            out.push_back(ir.extra_data<ir::CallInfo>(p.extra).func);
-            break;
-        case ir::Inst::Tag::TaskCall:
-            out.push_back(ir.extra_data<ir::TaskCallInfo>(p.extra).func);
-            break;
-        case ir::Inst::Tag::CallVirtual:
-        case ir::Inst::Tag::TaskCallVirtual:
-            if (dispatch != nullptr) {
-                dispatch->targets(ir.extra_data<ir::VirtualCallInfo>(p.extra), out);
-                std::erase_if(out,
-                              [&](ir::FunctionId f) { return m.function(f).is_prototype || f == m.iface_unreachable; });
-            }
-            break;
-        default:
-            break;
-    }
-}
+// The functions that hold a statement matching a predicate, with the closure a call of one
+// is judged by.
+struct Holders {
+    std::vector<ir::SourceLoc>  site;  // per function, its first such statement
+    std::vector<ir::FunctionId> seeds; // the functions that have one
+};
 
-// Per function, a statement matching `direct` that every call of it reaches, or
-// SourceLoc{0} when a call may reach none. A call reaches one when every function
-// `targets` gives for it does, so a virtual call that some override leaves without
-// does not.
-template<typename Direct, typename Targets>
-std::vector<ir::SourceLoc> reached_by_call(const ir::Module& m, Direct direct, Targets targets) {
-    const auto                 nfn = static_cast<uint32_t>(m.function_count());
-    std::vector<ir::SourceLoc> site(nfn, ir::SourceLoc{ 0 });
-    std::vector<uint32_t>      work;
-    for (uint32_t f = 0; f < nfn; ++f) {
+template<typename Direct>
+Holders holders_of(const ir::Module& m, Direct direct) {
+    Holders h{ .site = std::vector<ir::SourceLoc>(m.function_count(), ir::SourceLoc{ 0 }), .seeds = {} };
+    for (uint32_t f = 0; f < m.function_count(); ++f) {
         const ir::Ir& ir = m.function(static_cast<ir::FunctionId>(f)).ir;
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
             const auto i = static_cast<ir::Index>(k);
             if (direct(ir, i)) {
-                site[f] = ir.loc(i);
-                work.push_back(f);
+                h.site[f] = ir.loc(i);
+                h.seeds.push_back(static_cast<ir::FunctionId>(f));
                 break;
             }
         }
     }
-    if (work.empty()) {
-        return site;
-    }
-    // Each call with the number of its targets not yet reached, and per function the
-    // calls that wait for it.
-    struct Call {
-        uint32_t caller;
-        uint32_t remaining;
-    };
-    std::vector<Call>                  calls;
-    std::vector<std::vector<uint32_t>> waiting(nfn);
-    std::vector<ir::FunctionId>        to;
-    for (uint32_t f = 0; f < nfn; ++f) {
-        const ir::Ir& ir = m.function(static_cast<ir::FunctionId>(f)).ir;
-        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-            targets(ir, static_cast<ir::Index>(k), to);
-            for (const ir::FunctionId t : to) {
-                waiting[static_cast<uint32_t>(t)].push_back(static_cast<uint32_t>(calls.size()));
-            }
-            if (!to.empty()) {
-                calls.push_back(Call{ .caller = f, .remaining = static_cast<uint32_t>(to.size()) });
-            }
-        }
-    }
-    // A function enters the worklist once, when it is first reached.
-    for (size_t k = 0; k < work.size(); ++k) {
-        for (const uint32_t c : waiting[work[k]]) {
-            const uint32_t f = calls[c].caller;
-            if (--calls[c].remaining == 0 && site[f] == ir::SourceLoc{ 0 }) {
-                site[f] = site[work[k]];
-                work.push_back(f);
-            }
-        }
-    }
-    return site;
+    return h;
 }
 
 // A call in a body that reaches a scheduling statement, and that statement.
@@ -529,19 +463,23 @@ struct SchedulingCall {
     ir::SourceLoc site;
 };
 
-// The first such call in `ir`, `reached` and `targets` being those of reached_by_call.
-template<typename Targets>
-std::optional<SchedulingCall> first_scheduling_call(const std::vector<ir::SourceLoc>& reached,
-                                                    const ir::Ir&                     ir,
-                                                    Targets                           targets) {
-    std::vector<ir::FunctionId> to;
-    for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-        const auto i = static_cast<ir::Index>(k);
-        targets(ir, i, to);
+// The first call among `sites`, of a kind in `mask`, whose every target `reaches` one of
+// the statements `held` lists.
+std::optional<SchedulingCall> first_scheduling_call(const ir::CallGraph&               calls,
+                                                    std::span<const ir::CallSite>      sites,
+                                                    ir::EdgeKind                       mask,
+                                                    const Holders&                     held,
+                                                    const std::vector<ir::FunctionId>& reaches) {
+    for (const ir::CallSite& s : sites) {
+        if (!ir::intersects(s.kind, mask)) {
+            continue;
+        }
+        const std::span<const ir::FunctionId> to = calls.targets(s);
         if (!to.empty() && std::ranges::all_of(to, [&](ir::FunctionId f) {
-                return reached[static_cast<uint32_t>(f)] != ir::SourceLoc{ 0 };
+                return reaches[static_cast<uint32_t>(f)] != ir::kNoFunction;
             })) {
-            return SchedulingCall{ ir.loc(i), reached[static_cast<uint32_t>(to.front())] };
+            const ir::FunctionId seed = reaches[static_cast<uint32_t>(to.front())];
+            return SchedulingCall{ s.loc, held.site[static_cast<uint32_t>(seed)] };
         }
     }
     return std::nullopt;
@@ -607,17 +545,14 @@ void report_bad_spawn(std::string_view where, ir::SourceLoc at, ir::SourceLoc si
 // `classes_complete` is false for a module whose lowering failed, where a class may
 // lack its descriptor and no virtual call is judged.
 void check_spawn_roots(const ir::Module& m, bool classes_complete, std::vector<Diagnostic>& out) {
-    std::optional<ir::Dispatch> dispatch;
-    if (classes_complete) {
-        dispatch.emplace(m);
-    }
-    const auto targets = [&](const ir::Ir& ir, ir::Index i, std::vector<ir::FunctionId>& to) {
-        call_targets(m, dispatch ? &*dispatch : nullptr, ir, i, to);
-    };
-    const auto is_fork = [](const ir::Ir& ir, ir::Index i) { return ir.tag(i) == ir::Inst::Tag::Fork; };
-    const std::vector<ir::SourceLoc> reached =
-      reached_by_call(m, [&](const ir::Ir& ir, ir::Index i) { return schedules_event(m, ir, i); }, targets);
-    const std::vector<ir::SourceLoc> forking = reached_by_call(m, is_fork, targets);
+    const ir::CallGraph calls{ m };
+    const ir::EdgeKind  followed =
+      classes_complete ? ir::EdgeKind::Direct | ir::EdgeKind::VirtualAll : ir::EdgeKind::Direct;
+    const auto    is_fork = [](const ir::Ir& ir, ir::Index i) { return ir.tag(i) == ir::Inst::Tag::Fork; };
+    const Holders events  = holders_of(m, [&](const ir::Ir& ir, ir::Index i) { return schedules_event(m, ir, i); });
+    const Holders forks   = holders_of(m, is_fork);
+    const std::vector<ir::FunctionId> reaches_event = calls.reaching(events.seeds, followed, ir::Reach::Must);
+    const std::vector<ir::FunctionId> reaches_fork  = calls.reaching(forks.seeds, followed, ir::Reach::Must);
     for (const ir::Process& p : m.processes()) {
         const char* where = non_spawn_root(p);
         if (where == nullptr) {
@@ -625,18 +560,22 @@ void check_spawn_roots(const ir::Module& m, bool classes_complete, std::vector<D
         }
         // A `final` block can hold a `fork` of its own. Its other statements are not
         // calls, and the synthesized processes store nonblocking.
-        bool forks = false;
-        for (uint32_t k = 0; k < p.ir.inst_count() && !forks; ++k) {
+        bool forked = false;
+        for (uint32_t k = 0; k < p.ir.inst_count() && !forked; ++k) {
             const auto i = static_cast<ir::Index>(k);
-            if (p.ir.tag(i) == ir::Inst::Tag::Fork) {
+            if (is_fork(p.ir, i)) {
                 report_bad_spawn(where, p.ir.loc(i), p.ir.loc(i), out);
-                forks = true;
+                forked = true;
             }
         }
-        if (forks) {
+        if (forked) {
             continue;
         }
-        if (const auto bad = first_scheduling_call(p.event_net ? forking : reached, p.ir, targets)) {
+        if (const auto bad = first_scheduling_call(calls,
+                                                   calls.sites(p),
+                                                   followed,
+                                                   p.event_net ? forks : events,
+                                                   p.event_net ? reaches_fork : reaches_event)) {
             report_bad_spawn(where, bad->call, bad->site, out);
         }
     }
@@ -644,46 +583,32 @@ void check_spawn_roots(const ir::Module& m, bool classes_complete, std::vector<D
     // $monitor body runs in Postponed, where LRM 4.4.2.9 forbids a value change; a
     // DPI export is entered from native C. An action block (ReactivePend) is NOT
     // here: it is reactive code of the assertion's own thread and may schedule.
-    const auto deferred_bodies = [&](const ir::Ir& ir) {
-        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-            const auto  i   = static_cast<ir::Index>(k);
-            const auto  tag = ir.tag(i);
-            if (tag != ir::Inst::Tag::StrobePend && tag != ir::Inst::Tag::MonitorSet) {
+    const auto deferred_bodies = [&](std::span<const ir::CallSite> sites) {
+        for (const ir::CallSite& s : sites) {
+            if (!ir::intersects(s.kind, ir::EdgeKind::Strobe | ir::EdgeKind::Monitor)) {
                 continue;
             }
-            const ir::FunctionId body = ir.extra_data<ir::StrobePendInfo>(ir.payload(i).extra).func;
-            if (const auto bad = first_scheduling_call(reached, m.function(body).ir, targets)) {
+            const std::span<const ir::CallSite> body = calls.sites(calls.targets(s).front());
+            if (const auto bad = first_scheduling_call(calls, body, followed, events, reaches_event)) {
                 report_bad_spawn(
                   "a $strobe / $monitor body, which runs in the Postponed region", bad->call, bad->site, out);
             }
         }
     };
     for (const ir::Process& p : m.processes()) {
-        deferred_bodies(p.ir);
+        deferred_bodies(calls.sites(p));
     }
     for (uint32_t f = 0; f < m.function_count(); ++f) {
-        deferred_bodies(m.function(static_cast<ir::FunctionId>(f)).ir);
-    }
-    if (m.dpi_exports.empty()) {
-        return;
+        deferred_bodies(calls.sites(static_cast<ir::FunctionId>(f)));
     }
     // Whether an export can be entered at all with no thread is not 13.4.4's question,
     // and a virtual call is judged by the method it names.
-    const std::vector<ir::SourceLoc> export_forks =
-      reached_by_call(m, is_fork, [](const ir::Ir& ir, ir::Index i, std::vector<ir::FunctionId>& to) {
-          to.clear();
-          const ir::Inst::Tag tag = ir.tag(i);
-          if (tag == ir::Inst::Tag::Call) {
-              to.push_back(ir.extra_data<ir::CallInfo>(ir.payload(i).extra).func);
-          } else if (tag == ir::Inst::Tag::TaskCall) {
-              to.push_back(ir.extra_data<ir::TaskCallInfo>(ir.payload(i).extra).func);
-          } else if (tag == ir::Inst::Tag::CallVirtual || tag == ir::Inst::Tag::TaskCallVirtual) {
-              to.push_back(ir.extra_data<ir::VirtualCallInfo>(ir.payload(i).extra).func);
-          }
-      });
+    const std::vector<ir::FunctionId> export_forks =
+      calls.reaching(forks.seeds, ir::EdgeKind::Direct | ir::EdgeKind::VirtualHead, ir::Reach::May);
     for (const ir::DpiExport& ex : m.dpi_exports) {
-        const ir::SourceLoc site = export_forks[static_cast<uint32_t>(ex.func)];
-        if (site != ir::SourceLoc{ 0 }) {
+        const ir::FunctionId seed = export_forks[static_cast<uint32_t>(ex.func)];
+        if (seed != ir::kNoFunction) {
+            const ir::SourceLoc site = forks.site[static_cast<uint32_t>(seed)];
             out.push_back(LowerError{ ErrorReason::Unsupported,
                                       "exporting through DPI a subroutine that forks a process is not supported: "
                                       "an export runs with no thread the process could belong to",

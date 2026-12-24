@@ -1,5 +1,6 @@
-// The call graph of a frozen Module: one typed edge list per function and process. A closure is
-// a seed set, the edge kinds it follows and a direction.
+// The call graph of a frozen Module: the call sites of each function and process, each with its
+// kind and the set of bodies it can run. A virtual dispatch has one set however many sites make
+// it. A closure is a seed set, the edge kinds it follows and a direction.
 
 #pragma once
 
@@ -7,32 +8,9 @@
 #include <span>
 #include <vector>
 
-#include <ankerl/unordered_dense.h>
-
 #include "ir/Module.h"
 
 namespace clotho::ir {
-
-struct VirtualCallInfo;
-
-// The bodies a virtual call can dispatch to. Slot numbers are per inheritance hierarchy and
-// interface method indices are per method name, so the receiver's static class selects the
-// descriptors that count.
-class Dispatch {
-public:
-    explicit Dispatch(const Module& mod);
-
-    // Appends each body once.
-    void targets(const VirtualCallInfo& vci, std::vector<FunctionId>& out) const;
-
-private:
-    uint32_t type_id(Ref class_ref) const;
-
-    const Module&                                                         mod_;
-    ankerl::unordered_dense::map<uint32_t, uint32_t>                      type_ids_;
-    ankerl::unordered_dense::map<uint32_t, std::vector<const ClassDesc*>> subclasses_;
-    ankerl::unordered_dense::map<uint32_t, std::vector<const ClassDesc*>> implementers_;
-};
 
 // A set of edge kinds is the bitwise or of its members.
 enum class EdgeKind : uint8_t {
@@ -65,9 +43,32 @@ constexpr bool intersects(EdgeKind a, EdgeKind b) {
     return (static_cast<uint8_t>(a) & static_cast<uint8_t>(b)) != 0;
 }
 
+// No function.
+inline constexpr FunctionId kNoFunction{ UINT32_MAX };
+
+// How a call reaches the seeds of a closure: when one of the bodies it can run does, or when
+// all of them do. A call that can run none reaches nothing.
+enum class Reach : uint8_t { May, Must };
+
+// One instruction of a body that can run other bodies, or one kind of them for a virtual call.
+struct CallSite {
+    SourceLoc loc;
+    uint32_t  set; // CallGraph::targets
+    EdgeKind  kind;
+};
+
 class CallGraph {
 public:
+    // Accepts a module whose lowering failed: a virtual call on a class with no descriptor
+    // can run nothing.
     explicit CallGraph(const Module& mod);
+
+    // The body's call sites, in instruction order.
+    std::span<const CallSite> sites(FunctionId from) const;
+    std::span<const CallSite> sites(const Process& from) const;
+
+    // What a site can run.
+    std::span<const FunctionId> targets(const CallSite& site) const;
 
     // Appends the targets of the body's edges in `mask`: instruction order, duplicates kept.
     void callees(FunctionId from, EdgeKind mask, std::vector<FunctionId>& out) const;
@@ -79,20 +80,27 @@ public:
     // Functions from which a seed is reachable over edges in `mask`, seeds included.
     std::vector<bool> reached_by(std::span<const FunctionId> seeds, EdgeKind mask) const;
 
+    // Per function, a seed that running it reaches over calls in `mask`, or kNoFunction. A
+    // seed reaches itself.
+    std::vector<FunctionId> reaching(std::span<const FunctionId> seeds, EdgeKind mask, Reach how) const;
+
 private:
-    struct Edge {
-        FunctionId to;
-        EdgeKind   kind;
+    // A slice of targets_.
+    struct Set {
+        uint32_t first;
+        uint32_t count;
     };
 
     // Bodies are numbered functions first, then processes.
-    size_t                body_of(const Process& p) const;
-    std::span<const Edge> edges(size_t body) const;
-    void                  append(size_t body, EdgeKind mask, std::vector<FunctionId>& out) const;
+    size_t                    body_of(const Process& p) const;
+    std::span<const CallSite> body_sites(size_t body) const;
+    void                      append(size_t body, EdgeKind mask, std::vector<FunctionId>& out) const;
 
-    const Module&         mod_;
-    std::vector<Edge>     edges_;
-    std::vector<uint32_t> first_; // per body, its first edge; one past the last body ends the list
+    const Module&           mod_;
+    std::vector<CallSite>   sites_;
+    std::vector<Set>        sets_;
+    std::vector<FunctionId> targets_;
+    std::vector<uint32_t>   first_; // per body, its first site; one past the last body ends the list
 };
 
 } // namespace clotho::ir

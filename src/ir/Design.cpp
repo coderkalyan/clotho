@@ -553,7 +553,8 @@ private:
                                   cd.type_id,
                                   cd.decl_id,
                                   map_functions(mapper, cd.iface_slots),
-                                  cd.iface_ids);
+                                  cd.iface_ids,
+                                  cd.is_abstract);
             }
 
             for (const DpiExport& e : u.dpi_exports) {
@@ -838,7 +839,6 @@ Function signature_of(const Function& f) {
         .is_dpi              = f.is_dpi,
         .is_pure             = f.is_pure,
         .is_dpi_task         = f.is_dpi_task,
-        .is_prototype        = f.is_prototype,
         .extern_name         = f.extern_name,
         .dpi_arg_ctypes      = f.dpi_arg_ctypes,
         .dpi_ret_ctype       = f.dpi_ret_ctype,

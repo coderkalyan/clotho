@@ -1037,9 +1037,9 @@ ir::Index Lowerer::bits_of_expr(const Expression& e, hir::Builder& b, ir::Source
         return bitstream_width(lower_lvalue(bare, b, Access::Read), t, b, l);
     }
     // slang rejects a dynamically sized call that is itself the operand
-    // (patches/slang-bits-dynamic-call.patch), so a call found here is under a cast.
-    // One that is not a constant is refused rather than run: 20.6.2 has $bits evaluate
-    // no operand.
+    // (patches/slang-bits-dynamic-call.patch), so a call found here is under a cast. One
+    // that is not a constant is refused. A `string'` cast does not get here
+    // (lower_bit_query) and runs its call, against 20.6.2 (#640).
     if (bare.kind == ExpressionKind::Call) {
         if (bare.type->isFixedSize()) {
             unsupported("$bits of a call converted to a dynamically sized type is not supported");
