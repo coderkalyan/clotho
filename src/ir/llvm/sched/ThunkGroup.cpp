@@ -31,7 +31,7 @@ llvm::Function* BodyEmitter::emit_thunk_group(const std::vector<uint32_t>&      
         for (const uint32_t m : members) {
             for (const Signal s : design_.facts_.processes[m].body.writes) {
                 const auto si = static_cast<uint32_t>(s);
-                if (design_.sched_state_.local_net[si] == 0 || local_alloca_.contains(si)) {
+                if (design_.slots_[si].stored || local_alloca_.contains(si)) {
                     continue;
                 }
                 if (design_.signal_has_waiters(s) || design_.port_of(design_.slots_[si]) != nullptr) {

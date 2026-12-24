@@ -1297,3 +1297,92 @@ endmodule
     const bool in_order = out == "top.x 3 7\ntop.y 4 6\n" || out == "top.y 4 6\ntop.x 3 7\n";
     CHECK_MESSAGE(in_order, out);
 }
+
+// LRM 27.5, 23.10.4.1: parameter values select the generate block, and so the nets an instance
+// declares. Each instance has an input of its own and a register that holds while the logic
+// before it runs again.
+TEST_CASE("comb fusion: instances that differ in how many wires only their own logic reads") {
+    const std::string leaf = R"sv(
+module leaf #(parameter bit LONG = 0) (input logic clk, input logic [7:0] a, output logic [7:0] y);
+  logic [7:0] m, held;
+  if (LONG) begin : g
+    logic [7:0] t0, t1, t2;
+    always_comb t0 = a ^ 8'h11;
+    always_comb t1 = t0 + 8'd1;
+    always_comb t2 = t1 ^ 8'h03;
+    always_comb m = t2 + 8'd7;
+  end else begin : g
+    logic [7:0] t0;
+    always_comb t0 = a ^ 8'h11;
+    always_comb m = t0 + 8'd1;
+  end
+  always_ff @(posedge clk) held <= m;
+  always_comb y = held;
+endmodule
+)sv";
+    const auto top = [](const std::string& leaves) {
+        return "module top;\n  logic clk = 0;\n  logic [7:0] as = 8'h20, al = 8'h40, s, l;\n" + leaves + R"sv(
+  initial begin
+    #1 clk = 1;
+    #1 $display("%h %h", s, l);
+    as = 8'h42; al = 8'h05;
+    #1 $display("%h %h", s, l);
+    clk = 0;
+    #1 clk = 1;
+    #1 $display("%h %h", s, l);
+  end
+endmodule
+)sv";
+    };
+    const std::string wide = "  leaf #(1) u1(clk, al, l);\n", narrow = "  leaf #(0) u0(clk, as, s);\n";
+    CHECK(run_capture(leaf + top(wide + narrow)) == "32 58\n32 58\n54 1d\n");
+    CHECK(run_capture(leaf + top(narrow + wide)) == "32 58\n32 58\n54 1d\n");
+}
+
+// LRM 10.3.2, 8.4: the wires follow the handle, in each instance its own.
+TEST_CASE("comb fusion: class handles that only an instance's own logic reads") {
+    SUBCASE("beside other signals") {
+        CHECK(run_capture(R"sv(
+class C;
+endclass
+module leaf(input logic d, output logic y);
+  C h, t, u;
+  assign t = h;
+  assign u = t;
+  assign y = (u != null) ^ d;
+endmodule
+module top;
+  wire y0, y1;
+  logic d = 0;
+  leaf a(d, y0);
+  leaf b(d, y1);
+  initial begin
+    a.h = new;
+    #1 $display("%b %b", y0, y1);
+    a.h = null;
+    b.h = new;
+    #1 $display("%b %b", y0, y1);
+  end
+endmodule
+)sv") == "1 0\n0 1\n");
+    }
+    SUBCASE("alone") {
+        CHECK(run_capture(R"sv(
+class C;
+endclass
+C g, r;
+module leaf;
+  C t;
+  assign t = g;
+  assign r = t;
+endmodule
+module top;
+  leaf l();
+  initial begin
+    g = new;
+    #1 $display("%0d", r == g);
+  end
+endmodule
+)sv") == "1\n");
+    }
+}

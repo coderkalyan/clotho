@@ -848,13 +848,13 @@ void BodyEmitter::emit_thunk_end(uint32_t front) {
     emit_thunk_return();
 }
 
-// Local nets must hold in every instance of the unit; PreInit stores do not count.
-void DesignEmitter::classify_local_nets() {
+// PreInit stores do not count. StateLayout has the instances of a region agree.
+std::vector<uint8_t> DesignEmitter::classify_local_nets() {
     const auto all  = mod_.processes();
     const auto sigs = mod_.signals();
-    sched_state_.local_net.assign(sigs.size(), 0);
+    std::vector<uint8_t> ok(sigs.size(), 0);
     if (facts_.uses.vcd || config_.as_written) {
-        return;
+        return ok;
     }
     std::vector<int64_t> group(all.size(), -1);
     for (uint32_t g = 0; g < sched_state_.groups.size(); ++g) {
@@ -941,7 +941,6 @@ void DesignEmitter::classify_local_nets() {
     for (uint32_t f = 0; f < mod_.function_count(); ++f) {
         touch_all(mod_.function(static_cast<FunctionId>(f)).ir, many);
     }
-    std::vector<uint8_t> ok(sigs.size(), 0);
     for (uint32_t s = 0; s < sigs.size(); ++s) {
         const SignalSlot& slot = slots_[s];
         // Thunk groups only.
@@ -952,23 +951,7 @@ void DesignEmitter::classify_local_nets() {
           !slot.is_array && types::storage_class(mod_.pool, sigs[s].type) == types::StorageClass::Plane &&
           slot.storage_ty != nullptr;
     }
-    std::map<std::pair<llvm::Type*, std::vector<uint32_t>>, uint8_t> unit_ok;
-    for (uint32_t s = 0; s < sigs.size(); ++s) {
-        const SignalSlot& slot = slots_[s];
-        if (slot.anchor == SignalSlot::no_anchor) {
-            continue;
-        }
-        const auto [it, fresh] = unit_ok.try_emplace({ anchors_[slot.anchor].ty, slot.path }, ok[s]);
-        if (!fresh) {
-            it->second = it->second & ok[s];
-        }
-    }
-    for (uint32_t s = 0; s < sigs.size(); ++s) {
-        const SignalSlot& slot = slots_[s];
-        if (slot.anchor != SignalSlot::no_anchor && unit_ok[{ anchors_[slot.anchor].ty, slot.path }] != 0) {
-            sched_state_.local_net[s] = 1;
-        }
-    }
+    return ok;
 }
 
 uint32_t DesignEmitter::trigger_mask(uint32_t g, Signal sig) const {
