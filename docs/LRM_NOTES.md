@@ -1943,19 +1943,15 @@ assign w.b = en ? d : 1'bz;        // en = 0, in place of g: w is z0
 
 Ruled by the LRM judges (Inferred; reading the member is Text).
 
-## 127. A tolerance range over string literals (11.4.13, Table 11-1, 6.16)
+## 127. What converts to a string without a cast (6.16, Table 6-9, 11.4.11, 11.4.13, 11.10)
 
-`[A +/- B]` and `[A +%- B]` in a string `inside` or `case ... inside` are illegal. 11.4.13
-defines the bounds by arithmetic, which strings have none of, and bounds computed from
-integral literals are numbers, which do not compare with a string (Table 6-9).
+A string literal does, and so does a concatenation, replication or `?:` built only from string
+literals. An operator that computes with a literal treats it as a number (11.10), so its result
+needs a cast, and so does a form with a number in any part: `s = -"a"`, `s == ("a" ^ "b")`,
+`s = c ? "a" : 8'h41`, `s = {8'h41, "c"}`, `s inside {["a" : 8'h7a]}` and `{s, "0" + n}`
+are illegal. So is a tolerance range in a string comparison, `[A +/- B]` or `[A +%- B]`, whose
+bounds are computed (11.4.13).
 
-Inferred. Code: `patches/slang-literal-operator-result.patch`. Tests: `tests/string_test.cpp`
-("an operator on string literals does not yield a string").
-
-## 128. An operator applied to string literals (6.16, 11.10, Table 6-9)
-
-`s == ("a" ^ "b")` and `s = -"a"` are illegal: the operator treats its literals as numbers
-(11.10) and yields one, which needs a cast to become a string.
-
-Inferred. Code: `patches/slang-literal-operator-result.patch`. Tests: `tests/string_test.cpp`
-("an operator on string literals does not yield a string").
+Inferred, except the `?:` and concatenation assignments, which the text settles. Code:
+`patches/slang-literal-operator-result.patch`. Tests: `tests/string_test.cpp` ("a number does
+not convert to a string without a cast").

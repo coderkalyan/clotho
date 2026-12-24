@@ -2669,41 +2669,56 @@ a558
     std::remove(path.c_str());
 }
 
-// An operator treats a string literal as a number (11.10), and its result needs a cast to be a
-// string (6.16).
-TEST_CASE("an operator on string literals does not yield a string") {
-    for (const char* const stmt : { R"(s = "a" ^ "b";)",
-                                    R"(s = -"a";)",
-                                    R"(if (s == ("a" ^ "b")) ;)",
-                                    R"(if (s == ~"a") ;)",
-                                    R"(if (s == ("a" == "a")) ;)",
-                                    R"(case (s) "a" | "b": ; default: ; endcase)",
-                                    R"(if (s inside {["a" +/- "c"]}) ;)",
-                                    R"(case (s) inside ["a" +%- "b"]: ; default: ; endcase)" }) {
-        const LowerResult r = lower_text(std::format("module m; string s; initial begin {} end endmodule", stmt));
-        INFO(stmt);
-        CHECK_FALSE(r.ok);
-        CHECK(std::ranges::any_of(r.diagnostics, [](const Diagnostic& d) {
-            return d.severity == Severity::Error && d.reason == ErrorReason::Illegal;
-        }));
+// Only string literals, and concatenations, replications and `?:` of nothing else, convert to a
+// string without a cast (6.16, Table 6-9). An operator treats a literal as a number (11.10).
+TEST_CASE("a number does not convert to a string without a cast") {
+    struct Row {
+        std::string_view stmt;
+        std::string_view needle;
+    };
+    constexpr std::string_view assign = "no implicit conversion";
+    constexpr std::string_view binary = "invalid operands to binary expression";
+    constexpr std::string_view common = "is not comparable to common type";
+    for (const Row row : { Row{ R"(s = "a" ^ "b";)", assign },
+                           Row{ R"(s = -"a";)", assign },
+                           Row{ R"(s = c ? ("a" ^ "b") : "c";)", assign },
+                           Row{ R"(s = c ? "a" : 8'h41;)", assign },
+                           Row{ R"(s = {8'h41, "c"};)", assign },
+                           Row{ R"(s = {"a" ^ "b", "c"};)", assign },
+                           Row{ R"(if (s == ("a" ^ "b")) ;)", binary },
+                           Row{ R"(if (s == ~"a") ;)", binary },
+                           Row{ R"(if (s == ("a" == "a")) ;)", binary },
+                           Row{ R"(if (s == (c ? ("a" == "b") : "c")) ;)", binary },
+                           Row{ R"(if (s == (c ? "ab" : 16'd5)) ;)", binary },
+                           Row{ R"(case (s) "a" | "b": ; default: ; endcase)", common },
+                           Row{ R"(if (s inside {["a" : !"b"]}) ;)", common },
+                           Row{ R"(if (s inside {["a" : 8'h7a]}) ;)", common },
+                           Row{ R"(if (s inside {["a" +/- "c"]}) ;)", common },
+                           Row{ R"(case (s) inside ["a" +%- "b"]: ; default: ; endcase)", common },
+                           Row{ R"(if (s inside {[s +/- "c"]}) ;)", "invalid bounds in value range" },
+                           Row{ R"($display({s, "0" + n});)", "cannot mix strings and integers" } }) {
+        const LowerResult r =
+          lower_text(std::format("module m; string s; bit c; int n; initial begin {} end endmodule", row.stmt));
+        INFO(row.stmt);
+        clotho::test::check_error(r, ErrorReason::Illegal, row.needle);
     }
 }
 
-TEST_CASE("string literals stay strings through concatenation, ?: and a cast") {
+TEST_CASE("string literals stay strings through replication, ?: and a cast") {
     constexpr std::string_view src = R"(
         module m;
-            string s = "ab";
+            string s = "aa";
             byte b = "b";
             bit c = 1;
             initial begin
-                $display(s == {"a", "b"});
                 $display(s == {2{"a"}});
+                s = "ab";
                 $display(s == (c ? "ab" : "cd"));
                 s = "\003";
                 $display(s == string'("a" ^ "b"));
-                $display(b inside {["a" +/- 1]});
+                $display(b inside {["a" +/- "\001"]});
             end
         endmodule
     )";
-    CHECK(run_capture(src) == "1\n0\n1\n1\n1\n");
+    CHECK(run_capture(src) == "1\n1\n1\n1\n");
 }
