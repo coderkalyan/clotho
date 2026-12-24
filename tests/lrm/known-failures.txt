@@ -309,7 +309,6 @@ bug "interface_classes/illegal_conflict_redeclared_in_diamond" #504 illegal code
 bug "interface_classes/illegal_default_not_constant" #504 illegal code accepted
 bug "interface_classes/illegal_default_value" #504 illegal code accepted
 bug "interface_classes/illegal_implements_class_scope" #504 illegal code accepted
-bug "interface_classes/illegal_inherited_mismatch" #549 reported on the base class
 bug "interface_classes/return_extending_interface" #383 legal code rejected
 bug "random_variables_and_randomize/args_unconstrained" #383 legal code rejected
 bug "random_variables_and_randomize/hooks_inactive_object" #564 `rand_mode` acts on the object, not the handle
