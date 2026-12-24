@@ -17,6 +17,7 @@
 
 #include "Gc.h"
 #include "Runtime.h"
+#include "Scalar.h"
 
 #include <cassert>
 #include <cstdint>
@@ -28,6 +29,8 @@
 
 using namespace rt_internal;
 #endif
+
+using rt_internal::load_bits;
 
 namespace {
 
@@ -93,18 +96,6 @@ void encode_words(Writer& w, const rt_key_field& f, const uint8_t* place) {
         n += places;
     }
     w.unknown |= xz & mask;
-}
-
-// Bits [at, at + bits) of the little-endian integer at `slot`, which is a whole number of
-// 8-byte words, for `bits` in 1 to 64.
-uint64_t load_bits(const uint8_t* slot, uint32_t at, uint32_t bits) {
-    const uint8_t* const p     = slot + at / 64 * 8;
-    const uint32_t       shift = at % 64;
-    uint64_t             v     = load<uint64_t>(p) >> shift;
-    if (shift + bits > 64) {
-        v |= load<uint64_t>(p + 8) << (64 - shift);
-    }
-    return v & (~uint64_t{ 0 } >> (64 - bits));
 }
 
 // The places of an integral field of any other width, 64 bits at a time from the top.

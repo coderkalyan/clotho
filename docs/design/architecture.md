@@ -178,7 +178,8 @@ them in step.
 - Associative arrays are a hash map with a sorted index rebuilt after each
   insert or delete.
 - Every associative-array key is serialized to bytes.
-- Array methods with a per-element expression (sort with a key, find, unique,
-  reductions with a clause) are expanded by the frontend into primitive IR.
+- Array methods with a per-element expression (find, unique, reductions with a
+  clause) are expanded by the frontend into primitive IR; for a sort with a key only
+  the evaluation of the keys is.
 - Virtual calls dispatch through a per-class method table.
 - A wait on a class property is woken by hidden per-property notifier fields.

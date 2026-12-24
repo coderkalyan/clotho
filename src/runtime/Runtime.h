@@ -1309,7 +1309,9 @@ void rt_assoc_visit(const struct rt_assoc* h,
 // Every container handle carries a monotone `epoch`, bumped by each operation
 // that can change the mapping from a logical index to a byte address: a
 // reallocation, a reindexing insert / delete, a length change, or a whole-value
-// replacement. Writing an existing element does NOT bump it.
+// replacement. Writing an existing element does NOT bump it, and neither does
+// reversing, shuffling or sorting the elements; but a container that is inside
+// one of them counts as replaced then.
 //
 // Its purpose is `ref` safety (docs/design/data-model.md). A `ref` whose
 // actual is a container element carries a witness chain: `&handle->epoch` plus
@@ -1341,8 +1343,7 @@ void rt_assoc_visit(const struct rt_assoc* h,
 typedef struct rt_dynarr {
     void*    data;
     uint64_t len;
-    // Relocation epoch: bumped by new / new_copy / delete / assign / move and by
-    // reverse / sort / shuffle (which reindex without reallocating).
+    // Relocation epoch: bumped by new / new_copy / delete / assign / move.
     uint64_t epoch;
 } rt_dynarr;
 
@@ -1378,30 +1379,40 @@ void rt_dynarr_move(rt_dynarr* dst, rt_dynarr* src, const rt_elem_ops* ops);
 
 // -- Array ordering methods (LRM 7.12.2) --
 //
-// `kind` selects the sort comparator over an element's `width`-bit value:
-// 0 = unsigned integral, 1 = signed integral, 2 = IEEE real (double),
-// 3 = unsigned 4-state integral, 4 = signed 4-state integral. The frontend
-// restricts sort()/rsort() to an integral (width <= 64) or real element;
-// reverse() is element-agnostic (whole-slot move) and takes no kind.
-//
-// The 4-state kinds read the slot's must/may planes and order under clotho's
-// total order for unknowns (docs/design/containers.md): an element with any
-// x or z bit precedes every defined element ascending, all unknowns are mutually
-// equal, and the sort is stable so their input order survives. `rev` orders
-// descending directly there rather than reversing an ascending sort, which would
-// flip that one tie group.
-//
-// All three take the element descriptor rather than a bare stride: they reindex
-// the container, so they bump the relocation epoch, and taking `ops` keeps every
-// container entry point on one signature shape.
+// They reorder the elements in place, moving whole slots.
+
+// How a container stores a number or a string: an element of it, or a key to sort by.
+enum {
+    rt_scalar_integral = 0,
+    rt_scalar_real     = 1, // a double, or a float where `width` is 32
+    rt_scalar_string   = 2, // an rt_string
+};
+
+typedef struct rt_scalar {
+    uint64_t stride; // from one to the next
+    uint32_t kind;
+    uint32_t width;
+    // rt_scalar_integral only. The slot starts with an integer that holds the `width` bits
+    // of the value and, for a 4-state one, `width` more above them that differ from the value
+    // exactly in its x and z bits. `z_off` is the offset of the slot's z word, 0 for none.
+    uint32_t is_signed;
+    uint32_t four_state;
+    uint32_t z_off;
+} rt_scalar;
 
 // arr.reverse(): reverse the element order in place.
 void rt_dynarr_reverse(rt_dynarr* h, const rt_elem_ops* ops);
 
-// arr.sort() (rev == 0) / arr.rsort() (rev == 1): order elements ascending /
-// descending by value.
-void rt_dynarr_sort(rt_dynarr* h, const rt_elem_ops* ops, uint32_t kind, uint32_t width,
-                    uint32_t rev);
+// arr.sort() and, `descending`, arr.rsort(). `keys` holds the value of the `with` clause for
+// each element and `key` describes it; without a clause `keys` is null, the elements are the
+// keys, and `key` describes them. Equal keys leave their elements in the order they are in.
+// `site` locates the call, for the report if memory runs out.
+void rt_dynarr_sort(rt_dynarr*           h,
+                    const rt_elem_ops*   ops,
+                    const rt_dynarr*     keys,
+                    const rt_scalar*     key,
+                    uint32_t             descending,
+                    const rt_alloc_site* site);
 
 // arr.shuffle() (LRM 7.12.2): randomize element order in place via `rng`, the
 // process's 256-bit xoshiro256++ frame state (LRM 18.13); advances that state.
@@ -1424,9 +1435,9 @@ typedef struct rt_queue {
     uint64_t len;
     uint64_t cap;
     // Relocation epoch: bumped by every push / pop / insert / delete / assign /
-    // move / append_range and by reverse / sort / shuffle. A ring grow relocates
+    // move / append_range. A ring grow relocates
     // the buffer and an insert or delete reindexes it, and even a push that fits
-    // changes `len` — hence the meaning of `q[$]` — so every mutation bumps.
+    // changes `len` — hence the meaning of `q[$]` — so every one of these bumps.
     uint64_t epoch;
 } rt_queue;
 
@@ -1527,14 +1538,13 @@ void rt_queue_append_range(rt_queue* dst, const rt_queue* src, const rt_elem_ops
                            uint64_t bound, int64_t lo, int64_t hi, const rt_alloc_site* site);
 
 // Render a queue (is_queue != 0) or dynamic array as `%p` text `'{e0, ...}`
-// (LRM 21.2.1.6) into `out`. `kind`: 0 integral, 1 real, 2 string element. An
-// integral slot is `must | (may << width)` plus an optional z plane at `z_off`
-// (a 2-state slot is the bare value); element `width` <= 64. The frontend
-// guards non-POD / wider elements. `site` locates the format for an
-// allocation-failure report.
-void rt_container_format_p(rt_string* out, const void* handle, int32_t is_queue, int32_t kind,
-                           uint32_t width, uint32_t is_signed, uint32_t four_state, uint32_t has_z,
-                           uint32_t z_off, uint64_t stride, const rt_alloc_site* site);
+// (LRM 21.2.1.6) into `out`. An integral element has at most 64 bits. `site`
+// locates the format for an allocation-failure report.
+void rt_container_format_p(rt_string*           out,
+                           const void*          handle,
+                           int32_t              is_queue,
+                           const rt_scalar*     elem,
+                           const rt_alloc_site* site);
 
 // Render a tagged union as `%p` assignment-pattern text (LRM 21.2.1.6: "In the
 // case of a tagged union, it shall print "tag:value" along with the currently
@@ -1549,11 +1559,14 @@ void rt_tagged_format_p(rt_string* out, const rt_arg* v, uint32_t width, uint32_
                         uint32_t count, const char* const* names, const uint32_t* name_lens,
                         const uint32_t* widths, const uint32_t* signs, const rt_alloc_site* site);
 
-// q.reverse() / q.sort() / q.rsort() (LRM 7.12.2). `kind` / `width` / `rev` match
-// the rt_dynarr_* ordering entry points; operates on the ring's logical order.
+// The same for a queue, whose positions are those of the ring's logical order.
 void rt_queue_reverse(rt_queue* h, const rt_elem_ops* ops);
-void rt_queue_sort(rt_queue* h, const rt_elem_ops* ops, uint32_t kind, uint32_t width,
-                   uint32_t rev);
+void rt_queue_sort(rt_queue*            h,
+                   const rt_elem_ops*   ops,
+                   const rt_dynarr*     keys,
+                   const rt_scalar*     key,
+                   uint32_t             descending,
+                   const rt_alloc_site* site);
 void rt_queue_shuffle(rt_queue* h, const rt_elem_ops* ops, uint64_t* rng);
 
 // -- Associative-array key tables --

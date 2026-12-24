@@ -257,17 +257,6 @@ protected:
 
     uint64_t dynarr_stride(const DynElem& e);
 
-    struct ContainerFmt {
-        int32_t  is_queue  = 0;
-        int32_t  kind      = 0;
-        uint32_t width     = 0;
-        uint32_t is_signed = 0;
-        uint32_t four      = 0;
-        uint32_t has_z     = 0;
-        uint32_t z_off     = 0;
-        uint64_t stride    = 0;
-    };
-
     // -- Garbage collection --
 
     int32_t gc_mutator_bytes();
@@ -286,14 +275,6 @@ protected:
     bool assoc_key_is_class_handle(Ref assoc_type);
 
     std::vector<uint32_t> elem_handle_offsets(Ref elem_type, const DynElem& e);
-
-    // `kind` values (LRM 7.12.2): 0 unsigned integral, 1 signed, 2 real, 3 unsigned 4-state,
-    // 4 signed 4-state. 4-state kinds are separate so a 2-state element avoids a plane test.
-    struct SortDesc {
-        uint32_t kind;
-        uint32_t width;
-    };
-    SortDesc dynarr_sort_desc(Ref array_type) const;
 
     bool is_queue_type(Ref type) const;
 
@@ -492,6 +473,7 @@ protected:
 
     llvm::StructType* elem_ops_ty();
     llvm::StructType* elem_leaf_ty();
+    llvm::StructType* scalar_ty();
     llvm::StructType* key_field_ty();
     llvm::StructType* key_table_ty();
 

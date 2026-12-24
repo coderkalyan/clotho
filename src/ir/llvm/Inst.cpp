@@ -570,26 +570,17 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::DynArrayReverse:
             lower_dyn_array_reverse(i);
             return;
-        case Inst::Tag::DynArraySort:
-            lower_dyn_array_sort(i, /*reversed=*/false);
-            return;
-        case Inst::Tag::DynArrayRsort:
-            lower_dyn_array_sort(i, /*reversed=*/true);
-            return;
         case Inst::Tag::DynArrayShuffle:
             lower_dyn_array_shuffle(i);
             return;
         case Inst::Tag::QueueReverse:
             lower_queue_reverse(i);
             return;
-        case Inst::Tag::QueueSort:
-            lower_queue_sort(i, /*reversed=*/false);
-            return;
-        case Inst::Tag::QueueRsort:
-            lower_queue_sort(i, /*reversed=*/true);
-            return;
         case Inst::Tag::QueueShuffle:
             lower_queue_shuffle(i);
+            return;
+        case Inst::Tag::ContainerSort:
+            lower_container_sort(i);
             return;
 
         case Inst::Tag::AssocNum:
@@ -1066,19 +1057,12 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::ContainerFmtP: {
-            const Guarded      box = place(p.op_type.op, Access::Read);
-            const ContainerFmt cf  = design_.container_fmt(box.type);
+            const Guarded box = place(p.op_type.op, Access::Read);
             b_.CreateCall(RUNTIME_FN(rt_container_format_p),
                           { str_of(i),
                             lv_handle_ptr(box, HandleUse::Read),
-                            b_.getInt32(cf.is_queue),
-                            b_.getInt32(cf.kind),
-                            b_.getInt32(cf.width),
-                            b_.getInt32(cf.is_signed),
-                            b_.getInt32(cf.four),
-                            b_.getInt32(cf.has_z),
-                            b_.getInt32(cf.z_off),
-                            b_.getInt64(cf.stride),
+                            b_.getInt32(is_queue_type(box.type) ? 1 : 0),
+                            design_.elem_scalar_global(box.type),
                             alloc_site_global(loc_text(i), "string") });
             return;
         }

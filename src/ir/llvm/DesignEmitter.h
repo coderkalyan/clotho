@@ -73,8 +73,7 @@ private:
 
     llvm::StructType* slot_type(uint32_t width, bool four_state, bool has_z);
     DynElem elem_desc(Ref elem_type);
-    DynElem dynarr_elem(Ref array_type);
-    ContainerFmt container_fmt(Ref container_type);
+    DynElem           dynarr_elem(Ref array_type);
 
     // -- Garbage collection --
 
@@ -89,6 +88,7 @@ private:
     llvm::GlobalVariable* elem_constant(llvm::Constant* value, const char* name);
     llvm::Constant* elem_ops_for(Ref elem_type);
     llvm::Constant* elem_ops_global(Ref container_type);
+    llvm::Constant*       elem_scalar_global(Ref container_type);
 
     llvm::Constant* chg_shared_slot(uint32_t k);
 
