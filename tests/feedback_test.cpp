@@ -429,6 +429,7 @@ TEST_CASE("feedback: instances of a module that call functions of which only one
             if (v > 2) n++;                           // [after]
           end
           always @(posedge i.clk) if (v > 1) m++;     // [second]
+          final $display("%0d %0d", n, m);
         endmodule
         module quiet(input bit clk);
           function automatic void h(int v); endfunction
