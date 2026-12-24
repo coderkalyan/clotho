@@ -132,7 +132,7 @@ Lowerer::CoverSpace Lowerer::cover_space_of(const slang::ast::Type& t) {
     const uint64_t ones = ~uint64_t{ 0 } >> (64 - s.width);
     s.max               = s.is_signed ? ones >> 1 : ones;
     s.min               = s.is_signed ? ~s.max : 0;
-    s.cardinality = s.width >= 64 ? ~uint64_t{ 0 } : (uint64_t{ 1 } << s.width);
+    s.cardinality       = CoverWide{ 1 } << s.width;
     return s;
 }
 
@@ -145,24 +145,6 @@ uint64_t Lowerer::cover_cast(uint64_t v, const CoverSpace& s) {
     const uint64_t mask = (uint64_t{ 1 } << s.width) - 1;
     const bool     sign = s.is_signed && ((v >> (s.width - 1)) & 1) != 0;
     return sign ? v | ~mask : v & mask;
-}
-
-// LRM 19.5.7: "b shall be statically cast to the effective type of e", and b takes part
-// unchanged unless it is negative under an unsigned type, has x or z bits, or differs from
-// the cast value "under normal comparison rules for ==". Between two signed values == is
-// numeric; with an unsigned side it compares bit patterns, so an unsigned b that fits the
-// width is equal whatever the coverpoint's signedness (8'hFF is -1 to a signed byte). The
-// values of b taken unchanged are therefore one interval, which depends on b's signedness.
-Lowerer::CoverBound Lowerer::cover_bound_in(const CoverSpace& s, bool b_signed) {
-    CoverBound out;
-    if (s.is_signed && b_signed) {
-        out.min = static_cast<int64_t>(s.min);
-        out.max = static_cast<int64_t>(s.max);
-    } else {
-        out.min = 0;
-        out.max = static_cast<CoverWide>(s.cardinality) - (s.width < 64 ? 1 : 0);
-    }
-    return out;
 }
 
 Lowerer::CoverBound Lowerer::cover_bound(const Expression& e, const char* what, const CoverSpace& s) {
@@ -181,7 +163,7 @@ Lowerer::CoverBound Lowerer::cover_bound(const Expression& e, const char* what, 
     const slang::ConstantValue cv = fold_const(*written, Fold::Required);
     if (cv.isInteger()) {
         const slang::SVInt& b   = cv.integer();
-        CoverBound          out = cover_bound_in(s, b.isSigned());
+        CoverBound          out{ .is_signed = b.isSigned() };
         if (b.hasUnknown()) {
             out.unknown = true;
         } else if (b.isSigned() && b.isNegative()) {
@@ -197,7 +179,7 @@ Lowerer::CoverBound Lowerer::cover_bound(const Expression& e, const char* what, 
     }
     if (cv.isReal() || cv.isShortReal()) {
         const double d   = cv.convertToReal().real();
-        CoverBound   out = cover_bound_in(s, true);
+        CoverBound   out;
         if (std::isnan(d)) {
             out.unknown = true;
         } else {
@@ -213,32 +195,55 @@ Lowerer::CoverBound Lowerer::cover_bound(const Expression& e, const char* what, 
 }
 
 // The warning 19.5.7 asks for where b does not take part as written. slang's own
-// conversion warning covers every such value but one: a negative value whose bits an
-// unsigned coverpoint keeps.
+// conversion warning covers the other such values, but not x or z bits, nor a negative
+// value whose bits an unsigned coverpoint keeps.
 void Lowerer::warn_bin_value(const Expression& e, const CoverBound& b, const CoverSpace& s) {
-    if (!s.is_signed && !b.unknown && b.floor < 0 && -b.floor <= static_cast<CoverWide>(s.max / 2) + 1) {
-        report_once(Severity::Warning,
-                    "coverage-bin-value",
-                    "a negative coverage bin value is not a value of an unsigned coverpoint and takes no part in "
-                    "the bin (LRM 19.5.7)",
-                    to_source_span(e.sourceRange));
+    const char* what = nullptr;
+    if (b.unknown) {
+        what = "a coverage bin value with x or z bits, and a range it bounds, takes no part in the bin";
+    } else if (!s.is_signed && b.floor < 0 && -b.floor <= static_cast<CoverWide>(s.max / 2) + 1) {
+        what = "a negative coverage bin value is not a value of an unsigned coverpoint and takes no part in the bin";
+    } else {
+        return;
     }
+    report_once(
+      Severity::Warning, "coverage-bin-value", std::string(what) + " (LRM 19.5.7)", to_source_span(e.sourceRange));
 }
 
-// The values [lo, hi], written in b's own domain, cast to the coverpoint's type. An
-// unsigned b can name values past a signed type's maximum: they are its negative ones.
-void Lowerer::cover_push_range(CoverWide lo, CoverWide hi, const CoverSpace& s, std::vector<ir::CoverRange>& out) {
-    const CoverWide max  = s.is_signed ? static_cast<CoverWide>(static_cast<int64_t>(s.max)) : 0;
-    const CoverWide span = static_cast<CoverWide>(s.cardinality) + (s.width < 64 ? 0 : 1);
-    const auto      word = [](CoverWide v) { return static_cast<uint64_t>(v); };
-    if (!s.is_signed || hi <= max) {
-        out.push_back({ word(lo), word(hi) });
-    } else if (lo > max) {
-        out.push_back({ word(lo - span), word(hi - span) });
-    } else {
-        out.push_back({ word(lo), s.max });
-        out.push_back({ s.min, word(hi - span) });
+// The values of the coverpoint's type in the written range [lo, hi], a single value being
+// the range from itself to itself (LRM 19.5.7). "b shall be statically cast to the
+// effective type of e", and b takes part unchanged unless it is negative under an unsigned
+// type, has x or z bits, or differs from the cast value "under normal comparison rules for
+// ==", which with an unsigned side compares bit patterns: 8'hFF is -1 to a signed byte.
+// So each end that takes part is that value of the type, one beyond the type cuts the
+// range at the type's extreme, and the two are compared as values of the type. Two
+// unsigned ends on a signed coverpoint are the exception: the range they write is one of
+// bit patterns, whose upper half are the type's negative values.
+void Lowerer::cover_values_in_type(const CoverBound&            lo,
+                                   const CoverBound&            hi,
+                                   const CoverSpace&            s,
+                                   std::vector<ir::CoverRange>& out) {
+    if (lo.unknown || hi.unknown) {
+        return;
     }
+    const CoverWide top    = s.is_signed ? static_cast<CoverWide>(static_cast<int64_t>(s.max)) : s.max;
+    const CoverWide bottom = s.is_signed ? static_cast<CoverWide>(static_cast<int64_t>(s.min)) : 0;
+    const auto      push   = [&](CoverWide a, CoverWide b) {
+        if (a <= b) {
+            out.push_back({ static_cast<uint64_t>(a), static_cast<uint64_t>(b) });
+        }
+    };
+    if (s.is_signed && !lo.is_signed && !hi.is_signed) {
+        const CoverWide a = std::max(lo.ceil, CoverWide{ 0 });
+        const CoverWide b = std::min(hi.floor, s.cardinality - 1);
+        push(a, std::min(b, top));
+        push(std::max(a, top + 1) - s.cardinality, b - s.cardinality);
+        return;
+    }
+    const auto value = [&](CoverWide v, bool b_signed) {
+        return s.is_signed && !b_signed && v > top && v < s.cardinality ? v - s.cardinality : v;
+    };
+    push(std::max(value(lo.ceil, lo.is_signed), bottom), std::min(value(hi.floor, hi.is_signed), top));
 }
 
 // Ordering on the coverpoint's own value space: a signed coverpoint compares
@@ -276,44 +281,20 @@ std::vector<ir::CoverRange> Lowerer::cover_ranges_of(const slang::ast::CoverageB
                 unsupported("a tolerance range in a coverage bin is not supported");
             }
             // `$` on either end stays an unbounded literal in slang's AST
-            // (it is not rewritten to the type's extreme), so resolve it here.
-            const bool lo_unbounded = vr.left().type->isUnbounded();
-            const bool hi_unbounded = vr.right().type->isUnbounded();
-            CoverBound left         = cover_bound_in(space, true);
-            CoverBound right        = left;
-            left.floor = left.ceil = left.min;
-            right.floor = right.ceil = right.max;
-            if (!lo_unbounded) {
-                left = cover_bound(vr.left(), "bin bound", space);
-                warn_bin_value(vr.left(), left, space);
-            }
-            if (!hi_unbounded) {
-                right = cover_bound(vr.right(), "bin bound", space);
-                warn_bin_value(vr.right(), right, space);
-            }
-            // `$` is the type's own extreme, so the other bound is compared as a value of
-            // the type.
-            if ((lo_unbounded || hi_unbounded) && space.is_signed) {
-                CoverBound&     other = lo_unbounded ? right : left;
-                const CoverWide max   = static_cast<int64_t>(space.max);
-                if (other.floor > max && other.ceil <= other.max) {
-                    const CoverWide span = max - static_cast<int64_t>(space.min) + 1;
-                    other.floor -= span;
-                    other.ceil -= span;
+            // (it is not rewritten to the type's extreme), so resolve it here: the
+            // type's own extreme, of the type's signedness.
+            const auto end = [&](const Expression& bound, uint64_t extreme) {
+                if (bound.type->isUnbounded()) {
+                    const CoverWide v = space.is_signed ? static_cast<CoverWide>(static_cast<int64_t>(extreme))
+                                                        : static_cast<CoverWide>(extreme);
+                    return CoverBound{ .is_signed = space.is_signed, .floor = v, .ceil = v };
                 }
-                other.min = static_cast<int64_t>(space.min);
-                other.max = max;
-            }
-            if (left.unknown || right.unknown) {
-                continue;
-            }
-            // The range's values that the type expresses (19.5.7). Empty for a range
-            // reversed as written, of which slang has already warned.
-            const CoverWide lo = std::max(left.ceil, left.min);
-            const CoverWide hi = std::min(right.floor, right.max);
-            if (lo <= hi) {
-                cover_push_range(lo, hi, space, out);
-            }
+                const CoverBound b = cover_bound(bound, "bin bound", space);
+                warn_bin_value(bound, b, space);
+                return b;
+            };
+            const CoverBound lo = end(vr.left(), space.min);
+            cover_values_in_type(lo, end(vr.right(), space.max), space, out);
             continue;
         }
         if (e->type->isUnbounded()) {
@@ -330,9 +311,7 @@ std::vector<ir::CoverRange> Lowerer::cover_ranges_of(const slang::ast::CoverageB
             unsupported("a coverage bin value with x or z bits is not supported");
         }
         warn_bin_value(*e, b, space);
-        if (!b.unknown && b.floor == b.ceil && b.floor >= b.min && b.floor <= b.max) {
-            cover_push_range(b.floor, b.floor, space, out);
-        }
+        cover_values_in_type(b, b, space, out);
     }
     return out;
 }
@@ -358,8 +337,10 @@ void Lowerer::cover_merge_ranges(std::vector<ir::CoverRange>& rs, const CoverSpa
 }
 
 // LRM 19.5.5, 19.5.6: each ignored or illegal value "is removed from the set of values
-// associated with any coverage bin", after the values were distributed to the bins. A bin
-// left with none stays in the model, and counts in neither term of the coverage (19.11.1).
+// associated with any coverage bin", after the values were distributed to the bins. The
+// runtime keeps such a value out of the counts at sample time, so what the model has to
+// say is which bins it leaves with no value, to count in neither term of the coverage
+// (19.11.1): a range those values cover entirely is dropped.
 void Lowerer::cover_remove_excluded(ir::CoverPoint& cp, const CoverSpace& s) {
     std::vector<ir::CoverRange> gone;
     for (const ir::CoverBin& bin : cp.bins) {
@@ -371,33 +352,16 @@ void Lowerer::cover_remove_excluded(ir::CoverPoint& cp, const CoverSpace& s) {
         return;
     }
     cover_merge_ranges(gone, s);
-    std::vector<ir::CoverRange> kept;
     for (ir::CoverBin& bin : cp.bins) {
         if (bin.kind != ir::CoverBinKind::Normal) {
             continue;
         }
-        kept.clear();
-        for (const ir::CoverRange& r : bin.ranges) {
-            uint64_t lo   = r.lo;
-            bool     rest = true; // whether [lo, r.hi] is still to be kept
-            for (auto it = std::ranges::partition_point(
-                   gone, [&](const ir::CoverRange& g) { return !cover_le(r.lo, g.hi, s); });
-                 it != gone.end() && cover_le(it->lo, r.hi, s);
-                 ++it) {
-                if (!cover_le(it->lo, lo, s)) {
-                    kept.push_back({ lo, it->lo - 1 });
-                }
-                if (cover_le(r.hi, it->hi, s)) {
-                    rest = false;
-                    break;
-                }
-                lo = it->hi + 1;
-            }
-            if (rest) {
-                kept.push_back({ lo, r.hi });
-            }
-        }
-        bin.ranges = kept;
+        // Merged, so a range is covered entirely only if one range of `gone` holds it.
+        std::erase_if(bin.ranges, [&](const ir::CoverRange& r) {
+            const auto it =
+              std::ranges::partition_point(gone, [&](const ir::CoverRange& g) { return !cover_le(r.lo, g.hi, s); });
+            return it != gone.end() && cover_le(it->lo, r.lo, s) && cover_le(r.hi, it->hi, s);
+        });
     }
 }
 
@@ -536,6 +500,8 @@ void Lowerer::cover_expand_bin(const slang::ast::CoverageBinSymbol& bin,
             rs.push_back({ vals[at + k], vals[at + k] });
         }
         at += take;
+        // A sample matches a bin once, so runs of values need one range each.
+        cover_merge_ranges(rs, space);
         // An empty bin is kept: 19.5.1's "some of the bins will be empty" is
         // observable, and 19.11.1 excludes it from the ratio by having no value.
         cp.bins.push_back({ name + "[" + std::to_string(bi) + "]", kind, std::move(rs) });
@@ -552,12 +518,6 @@ void Lowerer::cover_auto_bins(const slang::ast::Type& type,
                               const CoverSpace&       space,
                               const CoverOpts&        opts,
                               ir::CoverPoint&         cp) {
-    // LRM 19.5.3 and 19.7 give a negative auto_bin_max no meaning and do not forbid it. It
-    // is an error only here, where a coverpoint needs automatic bins.
-    if (opts.auto_bin_max < 0) {
-        illegal("coverage option 'auto_bin_max' is " + std::to_string(opts.auto_bin_max) + ", and coverpoint '" +
-                cp.name + "' needs automatic bins, which take a value of zero or more (LRM 19.5.3, 19.7)");
-    }
     const slang::ast::Type& ct = type.getCanonicalType();
     if (ct.isEnum()) {
         const auto& et = ct.as<slang::ast::EnumType>();
@@ -576,28 +536,32 @@ void Lowerer::cover_auto_bins(const slang::ast::Type& type,
         }
         return;
     }
-    const uint64_t cardinality = space.cardinality;
-    const uint64_t nbins       = std::min<uint64_t>(static_cast<uint64_t>(opts.auto_bin_max), cardinality);
+    // LRM 19.5.3 and 19.7 give a negative auto_bin_max no meaning and do not forbid it. It
+    // is an error only here, where the number of bins depends on it.
+    if (opts.auto_bin_max < 0) {
+        illegal("coverage option 'auto_bin_max' is " + std::to_string(opts.auto_bin_max) + ", and coverpoint '" +
+                cp.name + "' needs automatic bins, which take a value of zero or more (LRM 19.5.3, 19.7)");
+    }
+    const uint64_t nbins =
+      static_cast<uint64_t>(std::min(static_cast<CoverWide>(opts.auto_bin_max), space.cardinality));
     if (nbins == 0) {
         return; // auto_bin_max of 0: no automatic bins.
     }
     if (nbins > kCoverMaxBins) {
         unsupported("option.auto_bin_max above " + std::to_string(kCoverMaxBins) + " is not supported");
     }
-    const uint64_t per = cardinality / nbins; // >= 1, since nbins <= cardinality
-    uint64_t       lo  = space.min;
+    const CoverWide per = space.cardinality / nbins; // >= 1, since nbins <= cardinality
+    uint64_t        lo  = space.min;
     for (uint64_t bi = 0; bi < nbins; ++bi) {
         // Walk the value space in the coverpoint's own order, so a signed
         // coverpoint's first automatic bin starts at its most negative value.
-        const uint64_t    span = bi + 1 == nbins ? cardinality - per * bi : per;
-        const uint64_t    hi = space.is_signed
-                                 ? static_cast<uint64_t>(static_cast<int64_t>(lo) + static_cast<int64_t>(span) - 1)
-                                 : lo + span - 1;
+        const CoverWide   span = bi + 1 == nbins ? space.cardinality - per * bi : per;
+        const uint64_t    hi   = lo + static_cast<uint64_t>(span - 1);
         const std::string nm = span == 1
                                  ? "auto[" + cover_val_str(lo, space) + "]"
                                  : "auto[" + cover_val_str(lo, space) + ":" + cover_val_str(hi, space) + "]";
         cp.bins.push_back({ nm, ir::CoverBinKind::Normal, { { lo, hi } } });
-        lo = space.is_signed ? static_cast<uint64_t>(static_cast<int64_t>(hi) + 1) : hi + 1;
+        lo = hi + 1;
     }
 }
 

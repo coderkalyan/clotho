@@ -41,8 +41,9 @@ extern "C" {
 // One inclusive value range of one bin, in the coverpoint's own value space.
 // Already cast, clamped and x/z-filtered by the frontend (LRM 19.5.7), so a
 // comparison here is a plain unsigned or signed 64-bit compare depending on
-// rt_cover_point::is_signed. A normal bin's ranges hold no ignored or illegal
-// value (19.5.5, 19.5.6).
+// rt_cover_point::is_signed. A normal bin's ranges may hold ignored or illegal
+// values, which rt_cover_hit keeps out of the counts (19.5.5, 19.5.6); a range
+// that holds nothing else is dropped, so a bin with no value left has no range.
 typedef struct rt_cover_range {
     uint64_t lo;
     uint64_t hi;

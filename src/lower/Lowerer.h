@@ -6257,6 +6257,9 @@ private:
 
     ir::Index lower_cover_option_write(const AssignmentExpression& a, const CoverOptRef& r, ir::Builder& b);
 
+    // A number outside 64 bits of either signedness.
+    using CoverWide = __int128;
+
     // The value space a coverpoint's bins live in: what `$` means, and how many
     // automatic bins 19.5.3 would create.
     struct CoverSpace {
@@ -6265,8 +6268,8 @@ private:
         bool     four      = false;
         uint64_t min       = 0;
         uint64_t max       = 0;
-        // 2^width, saturated at UINT64_MAX for a 64-bit coverpoint.
-        uint64_t cardinality = 0;
+        // 2^width.
+        CoverWide cardinality = 0;
     };
 
     // What kind of expression a folded value is: LRM 19.5 restricts the variables a
@@ -6284,27 +6287,23 @@ private:
 
     static uint64_t cover_cast(uint64_t v, const CoverSpace& s);
 
-    // A number outside 64 bits of either signedness.
-    using CoverWide = __int128;
-
-    // One value of a bins range list as written, with the values of its signedness that
-    // the coverpoint's type takes unchanged (LRM 19.5.7).
+    // One value of a bins range list as written.
     struct CoverBound {
-        bool unknown = false; // x or z bits, or a NaN
+        bool unknown   = false; // x or z bits, or a NaN
+        bool is_signed = true;
         // The integers either side of the value; equal for an integral one.
         CoverWide floor = 0;
         CoverWide ceil  = 0;
-        CoverWide min   = 0;
-        CoverWide max   = 0;
     };
-
-    static CoverBound cover_bound_in(const CoverSpace& s, bool b_signed);
 
     CoverBound cover_bound(const Expression& e, const char* what, const CoverSpace& s);
 
     void warn_bin_value(const Expression& e, const CoverBound& b, const CoverSpace& s);
 
-    static void cover_push_range(CoverWide lo, CoverWide hi, const CoverSpace& s, std::vector<ir::CoverRange>& out);
+    static void cover_values_in_type(const CoverBound&            lo,
+                                     const CoverBound&            hi,
+                                     const CoverSpace&            s,
+                                     std::vector<ir::CoverRange>& out);
 
     static void cover_merge_ranges(std::vector<ir::CoverRange>& rs, const CoverSpace& s);
 

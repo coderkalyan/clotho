@@ -132,8 +132,9 @@ processes), and changes none of them.
   `B = max(1, floor(total/N))` values with the remainder in the last, 19.5.1);
   with only ignore/illegal bins synthesize automatic bins (19.5.3: an enum's
   cardinality named `auto[red]`, else `min(2^M, auto_bin_max)` named `auto[v]`
-  or `auto[low:high]`); then remove the ignored and illegal values from every
-  other bin (19.5.5, 19.5.6). Names are rendered here once
+  or `auto[low:high]`); then drop from every other bin each range that ignored
+  and illegal values cover entirely, so that a bin they empty has no range
+  (19.5.5, 19.5.6; keeping them out of the counts is `rt_cover_hit`'s). Names are rendered here once
   because 19.11.3 merges bins across instances by name. The model is emitted as
   read-only LLVM constants (`cover_config_global`) mirroring
   `src/runtime/Coverage.h`, struct sizes cross-checked at `rt_cover_init`;

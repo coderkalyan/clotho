@@ -1304,8 +1304,9 @@ start. `auto_bin_max = 0` is legal and creates no automatic bins. In a covergrou
 Clotho refuses a negative `goal` or `at_least` as unsupported.
 
 A negative `auto_bin_max` has no meaning in 19.5.3 or 19.7, and neither forbids it. Clotho
-reports an error that names the option and its value when a coverpoint needs automatic bins.
-Where none does, the value has no effect.
+reports an error that names the option and its value when a coverpoint needs automatic bins
+whose number depends on it, which an enum coverpoint's does not (19.5.3). Where none does, the
+value has no effect.
 
 Ruled by the LRM judges (Inferred), except for the error. Code: `src/lower/Coverage.cpp`.
 
