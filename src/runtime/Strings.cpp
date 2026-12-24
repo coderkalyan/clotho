@@ -313,7 +313,7 @@ namespace {
 // white space, and only the low 32 bits of the value.
 int32_t str_atoi_base(const rt_string* s, int base) {
     uint64_t     value = 0;
-    NumberReader number(base, NumberReader::kDigits, { &value, nullptr, nullptr, 1 });
+    NumberReader number(base, NumberReader::kLeadingUnderscore, { &value, nullptr, nullptr, 1 });
     number.read(str_data(s), str_data(s) + str_len(s));
     return static_cast<int32_t>(static_cast<uint32_t>(value));
 }

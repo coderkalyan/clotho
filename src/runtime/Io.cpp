@@ -531,10 +531,15 @@ extern "C" void rt_sformat_str(rt_string*           dst,
                                uint32_t             argc,
                                const rt_arg*        argv,
                                const rt_alloc_site* site,
-                               const rt_fmt_dyn*    dyn) {
+                               const rt_fmt_dyn*    dyn,
+                               uint32_t             keep_nul) {
     std::string out;
     render(out, { fmt, fmt_len }, argc, argv, dyn);
-    rt_string_assign_bytes(dst, out.data(), out.size(), site);
+    if (keep_nul != 0) {
+        rt_string_assign_bytes(dst, out.data(), out.size(), site);
+    } else {
+        store_string_value(dst, out.data(), out.size(), site);
+    }
 }
 
 extern "C" int32_t rt_fgets_str(rt_string* dst, int32_t fd, uint32_t limit, const rt_alloc_site* site) {
@@ -554,11 +559,17 @@ extern "C" int32_t rt_fgets_str(rt_string* dst, int32_t fd, uint32_t limit, cons
             break;
         }
     }
-    if (line.empty()) {
+    const auto count = static_cast<int32_t>(line.size()); // the characters read
+    if (count == 0) {
         return 0;
     }
-    rt_string_assign_bytes(dst, line.data(), line.size(), site);
-    return static_cast<int32_t>(line.size());
+    // A limit is the size of an array of byte, which keeps a NUL; 0 is a string variable.
+    if (limit != 0) {
+        rt_string_assign_bytes(dst, line.data(), line.size(), site);
+    } else {
+        store_string_value(dst, line.data(), line.size(), site);
+    }
+    return count;
 }
 
 extern "C" int32_t rt_ferror(int32_t fd, uint8_t* mm, uint8_t* z, uint32_t width, uint32_t flags) {
@@ -814,7 +825,7 @@ int32_t scan_run(ScanSource& src, std::string_view fmt, uint32_t argc, const rt_
                 assert(a.str != nullptr && "a string destination carries its handle");
                 if (conv == 's') {
                     assert(!tok.empty() && "an empty %s token is an input failure, not a store");
-                    rt_string_assign_bytes(a.str, reinterpret_cast<const char*>(tok.data()), tok.size(), a.site);
+                    store_string_value(a.str, reinterpret_cast<char*>(tok.data()), tok.size(), a.site);
                 } else {
                     const std::string s = numeric_to_string(must.data(), words, conv == 'd', digit_bits);
                     rt_string_assign_bytes(a.str, s.data(), s.size(), a.site);
@@ -1353,8 +1364,8 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
 
     // LRM 21.4: the file holds white space (a carriage return being part of a newline),
     // comments, numbers and `@` addresses, and white space or comments separate the
-    // numbers. A number or an address does not start with `_` (LRM 5.7.1). Anything else
-    // is an error that ends the load, as an address outside the range is.
+    // numbers. Anything else is an error that ends the load, as an address outside the
+    // range is.
     const auto space   = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f'; };
     const auto comment = [&](size_t k) {
         return buf[k] == '/' && k + 1 < n && (buf[k + 1] == '/' || buf[k + 1] == '*');
@@ -1409,23 +1420,14 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
         if (c == '@') {
             // Address directive @hexaddr (always hex, regardless of readmemh/b).
             ++i;
-            uint64_t at_bits = 0;
-            bool         fits    = true;
+            uint64_t     at_bits = 0;
             NumberReader address(16, NumberReader::kDigits, { &at_bits, nullptr, nullptr, 1 });
-            const bool   digit = i < n && digit_value(buf[i], 16) >= 0;
-            while (digit && i < n) {
-                const bool top = at_bits >> 60 != 0; // one more digit would shift it out
-                if (!address.take(buf[i])) {
-                    break;
-                }
-                fits = fits && (!top || buf[i] == '_');
-                ++i;
-            }
-            if (!digit || !ends(i)) {
+            i = static_cast<size_t>(address.read(buf.data() + i, buf.data() + n) - buf.data());
+            if (address.digits() == 0 || !ends(i)) {
                 file_error(token, fmt::format("holds '{}', which is no address", quoted(token)));
                 break;
             }
-            if (!fits) {
+            if (address.overflowed()) {
                 file_error(token, fmt::format("holds the address '{}', which does not fit in 64 bits", quoted(token)));
                 break;
             }
@@ -1450,7 +1452,7 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
         }
         NumberReader number(a.hex ? 16 : 2, NumberReader::kUnknown, { must.data(), may.data(), z.data(), words });
         i = static_cast<size_t>(number.read(buf.data() + i, buf.data() + n) - buf.data());
-        if (number.digits() == 0 || buf[token] == '_' || !ends(i)) {
+        if (number.digits() == 0 || !ends(i)) {
             file_error(token, fmt::format("holds '{}', which is no number, address or comment", quoted(token)));
             break;
         }

@@ -3748,21 +3748,18 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, ir::Bui
     const ir::SourceLoc     l      = loc(call);
     const Expression&       actual = output_actual(*args[0]);
     const ir::Ref           type   = text_temp_type(actual);
-    // Text for an integral target is written to a vector, other text is a string value.
-    const bool              vector = actual.type->isIntegral();
-    const TaskOutput        out    = vector ? bind_output(actual, type, b) : bind_output(actual, b);
+    // A string variable takes a string value, which holds no NUL (LRM 6.16). The text for
+    // an integral target or an array of byte is written to a temporary as rendered.
+    const bool              to_string = actual.type->isString();
+    const TaskOutput        out       = to_string ? bind_output(actual, b) : bind_output(actual, type, b);
     std::string             fmt;
     std::vector<ir::FmtArg> values;
     const auto              format = [&] {
-        if (vector) {
+        if (to_string) {
+            assign_output(out, b.sformatf(fmt, values, l), b, l);
+        } else {
             b.sformat(*out.temp, fmt, values, l);
             assign_output(out, b, l);
-        } else {
-            // A string variable holds no NUL (LRM 6.16); an array of byte does.
-            if (actual.type->isString()) {
-                std::erase(fmt, '\0');
-            }
-            assign_output(out, b.sformatf(fmt, values, l), b, l);
         }
     };
     if (!is_sformat) {
@@ -3788,11 +3785,11 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, ir::Bui
         return;
     }
     const ir::Index fv = lower_dynamic_format(*args[1], args.subspan(2), 3, values, b, "$sformat");
-    if (vector) {
+    if (to_string) {
+        assign_output(out, b.sformatf_dyn(fv, values, time_mul_, l), b, l);
+    } else {
         b.sformat_dyn(*out.temp, fv, values, time_mul_, l);
         assign_output(out, b, l);
-    } else {
-        assign_output(out, b.sformatf_dyn(fv, values, time_mul_, l), b, l);
     }
 }
 
@@ -3830,7 +3827,6 @@ ir::Index Lowerer::lower_sformatf(const CallExpression& call, ir::Builder& b) {
     std::vector<ir::FmtArg> values;
     if (lit->kind == ExpressionKind::StringLiteral) {
         build_format(args, fmt, values, b);
-        std::erase(fmt, '\0'); // the result is a string (LRM 6.16)
         return b.sformatf(fmt, values, loc(call));
     }
     if (const std::optional<std::string> text = const_format_text(*args[0])) {

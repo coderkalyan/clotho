@@ -1414,6 +1414,13 @@ private:
 
     void store_scan_arg(Index i, llvm::Value* arg, const TaskDest& dst);
 
+    // The bytes of a constant string as the runtime takes them: a pointer and a length.
+    struct TextArg {
+        llvm::Value* ptr;
+        llvm::Value* len;
+    };
+    TextArg const_text(const std::string& text);
+
     // LRM 21.3.3. A runtime format passes the string's own bytes, borrowed for the call.
     struct FormatArg {
         llvm::Value* fmt;

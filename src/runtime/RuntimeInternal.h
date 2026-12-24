@@ -214,8 +214,10 @@ std::string unpack_ascii(const char* buf, uint32_t len);
 //
 // The length is explicit (O(1) str_len) and authoritative; a NUL terminator is
 // ALSO maintained at byte[len] so str_data() is a valid C string (C interop /
-// DPI). Embedded NULs are legal — only a C-string *view* truncates at the first;
-// every clotho op uses the length. A heap buffer never shrinks back to inline —
+// DPI). A string variable holds no NUL (LRM 6.16, store_string_value), but the
+// temporary that carries text to an array of byte may — only a C-string *view*
+// truncates at the first; every clotho op uses the length. A heap buffer never
+// shrinks back to inline —
 // the capacity is kept for reuse so reassignment in a loop stops allocating.
 //
 // A heap-form handle may be BORROWED (Runtime.h, rt_string_heap_flag): the backend
@@ -297,6 +299,12 @@ inline void str_assign(rt_string* s, const char* p, uint64_t n, const rt_alloc_s
     buf[n] = 0;
     buffer_free(h.ptr, h.cap + 1);
     str_set_heap(s, StrHeap{ buf, n, cap });
+}
+
+// Store the `n` bytes of text at `p` into a string variable, which holds no NUL (LRM
+// 6.16). The bytes at `p` are compacted in place.
+inline void store_string_value(rt_string* s, char* p, uint64_t n, const rt_alloc_site* site) {
+    str_assign(s, p, static_cast<uint64_t>(std::remove(p, p + n, '\0') - p), site);
 }
 
 // One xoshiro256++ step against a thread's RNG state. Byte-for-byte the

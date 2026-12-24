@@ -838,7 +838,10 @@ void rt_sformat_str(struct rt_string*    dst,
                     uint32_t             argc,
                     const rt_arg*        argv,
                     const rt_alloc_site* site,
-                    const rt_fmt_dyn*    dyn);
+                    const rt_fmt_dyn*    dyn,
+                    uint32_t             keep_nul);
+// `keep_nul` != 0 says `dst` carries text to an array of byte; otherwise it is a
+// string value, which holds no NUL (LRM 6.16).
 
 // $fgets(str, fd) into a `string` destination: a line is read (stopping after a
 // newline, at EOF, or after `limit` characters unless that is 0) and assigned to `dst`.
