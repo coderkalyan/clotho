@@ -479,7 +479,7 @@ void rt_ref_names(const rt_container_name* table, uint64_t count);
 
 // Dereferencing a `ref` formal whose actual was an element of a container that
 // has since been restructured (a push, an insert, a delete, a resize, a whole
-// -value assignment, a sort). The interior pointer the ref holds no longer names
+// -value assignment, a move with the element it is inside). The interior pointer the ref holds no longer names
 // that element, and may point outside the buffer entirely, so LRM 13.5.2's
 // "the formal refers to the actual" no longer holds.
 //
@@ -1310,8 +1310,8 @@ void rt_assoc_visit(const struct rt_assoc* h,
 // that can change the mapping from a logical index to a byte address: a
 // reallocation, a reindexing insert / delete, a length change, or a whole-value
 // replacement. Writing an existing element does NOT bump it, and neither does
-// reversing, shuffling or sorting the elements; but a container that is inside
-// one of them counts as replaced then.
+// reversing, shuffling or sorting the elements, except for the epoch of a
+// container inside one of them, which has moved.
 //
 // Its purpose is `ref` safety (docs/design/data-model.md). A `ref` whose
 // actual is a container element carries a witness chain: `&handle->epoch` plus

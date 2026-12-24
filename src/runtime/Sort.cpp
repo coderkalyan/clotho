@@ -75,7 +75,7 @@ bool rank_of(const uint8_t* slot, const rt_scalar& key, uint64_t* rank) {
         default: {
             const uint32_t top     = (key.width - 1) / 64 * 64;
             uint64_t       unknown = 0;
-            for (uint32_t at = 0; at < top; at += 64) {
+            for (uint32_t at = 0; key.four_state != 0 && at < top; at += 64) {
                 unknown |= scalar_word(slot, key, at).unknown;
             }
             const ScalarWord word = scalar_word(slot, key, top);

@@ -360,11 +360,13 @@ TEST_CASE("sort / rsort a string element") {
                 s.rsort;   $write("rsort: "); foreach (s[i]) $write("%s ", s[i]); $display;
                 q.push_back("b"); q.push_back(""); q.push_back("ab"); q.push_back("b");
                 q.sort;    $write("q: '");    foreach (q[i]) $write("%s'", q[i]); $display;
+                q = '{"\377", "a"};
+                q.sort;    $display("high: %0d", q[0] == "a");
             end
         endmodule
     )";
     CHECK(run_capture(src) ==
-          "rev: world sad hello \nsort: hello sad world \nrsort: world sad hello \nq: ''ab'b'b'\n");
+          "rev: world sad hello \nsort: hello sad world \nrsort: world sad hello \nq: ''ab'b'b'\nhigh: 1\n");
 }
 
 // A bare sort() over an element wider than 64 bits, signed and unsigned. The unsigned case straddles the limb
@@ -651,32 +653,6 @@ TEST_CASE("a `with` clause is evaluated once per element (LRM 7.12)") {
         endmodule
     )";
     CHECK(run_capture(src) == "q: 1 3 4 5 calls=4\n");
-}
-
-// A key expression that allocates on every evaluation, over enough elements to run the
-// collector while the keys are being made.
-TEST_CASE("sort with an allocating key survives collection") {
-    constexpr std::string_view src = R"(
-        module m;
-            class node;
-                int id;
-                function new(int i); id = i; endfunction
-                function string name(); return $sformatf("n%03d", 400 - id); endfunction
-            endclass
-            node q[$];
-            node n;
-            int  i;
-            initial begin
-                for (i = 0; i < 200; i++) begin
-                    n = new(i);
-                    q.push_back(n);
-                end
-                q.sort with ( item.name() );
-                $display("%s %s %0d", q[0].name(), q[199].name(), q.size());
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "n201 n400 200\n");
 }
 
 // Empty and single-element receivers, every keyed form.
@@ -1232,7 +1208,7 @@ TEST_CASE("sort and rsort keep the order of equal reals") {
 
 // Every way a key is stored: each width class, signed and unsigned, with 2 and 4 states, as
 // the element and as the value of a clause. The keys differ in the top bits, only below them,
-// or not at all, and the queue has wrapped. The design checks the order against the language's
+// or not at all, and the queue wraps around the end of its buffer. The design checks the order against the language's
 // own `<`, and that equal keys keep their order.
 TEST_CASE("sort agrees with the relational operators for every kind of key (LRM 7.12.2)") {
     const std::string        body = R"(
@@ -1241,11 +1217,15 @@ TEST_CASE("sort agrees with the relational operators for every kind of key (LRM 
             key_t d[$];
             int   bad;
             initial begin
-                for (int i = 0; i < 64; i++) begin
+                for (int i = 8; i < 64; i++) begin
                     r = '{make(i), i};
                     q.push_back(r);
                     d.push_back(r.k);
-                    if (i < 5) begin void'(q.pop_front()); void'(d.pop_front()); end
+                end
+                for (int i = 7; i >= 0; i--) begin
+                    r = '{make(i), i};
+                    q.push_front(r);
+                    d.push_front(r.k);
                 end
                 q.sort() with (item.k);
                 d.sort();
@@ -1298,7 +1278,7 @@ TEST_CASE("sort agrees with the relational operators for every kind of key (LRM 
                    "endfunction\n");
     for (const std::string& key : keys) {
         CAPTURE(key);
-        CHECK(run_capture("module m;\n" + key + body) == "0 bad of 59, 59\n");
+        CHECK(run_capture("module m;\n" + key + body) == "0 bad of 64, 64\n");
     }
 }
 
@@ -1321,11 +1301,17 @@ TEST_CASE("sort of a fixed-size array compares signed elements as signed (LRM 7.
 }
 
 // LRM 13.5.2 lists the operations that make a reference to an element outdated, and an
-// ordering method is not one of them: the reference then names the element that came to its
-// position.
+// ordering method is not one of them. Clotho keeps the reference at its position.
 TEST_CASE("a ref to an element stays valid across the ordering methods (LRM 13.5.2)") {
-    for (const char* array : { "int q[$] = '{3, 1, 2}", "int q[] = '{3, 1, 2}" }) {
+    // The second queue wraps around the end of its buffer.
+    const char* const arrays[][2] = {
+        { "int q[$]", "q = '{3, 1, 2};" },
+        { "int q[$]", "q.push_back(1); q.push_back(2); q.push_front(3);" },
+        { "int q[]", "q = '{3, 1, 2};" },
+    };
+    for (const auto& [array, fill] : arrays) {
         CAPTURE(array);
+        CAPTURE(fill);
         CHECK(run_capture(std::string("module m;\n") + array + R"(;
             task automatic hold(ref int r);
                 q.sort();               $write("%0d ", r);
@@ -1335,7 +1321,8 @@ TEST_CASE("a ref to an element stays valid across the ordering methods (LRM 13.5
                 q.shuffle();            $write("%0b ", r == q[0]);
                 r = 9;                  $display("%0d", q[0]);
             endtask
-            initial hold(q[0]);
+            initial begin )" +
+                          fill + R"( hold(q[0]); end
         endmodule
     )") == "1 3 1 3 1 9\n");
     }

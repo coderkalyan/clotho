@@ -916,10 +916,10 @@ TEST_CASE("a push_back under a live ref to a queue element is a located fatal") 
     CHECK(run.err.find("(LRM 13.5.2)") != std::string::npos);
 }
 
-// A queue inside a queue's element is another queue after the outer one is reordered, so a
-// reference to one of its elements has lost its element, while one to the element of the
-// outer queue has not (LRM 13.5.2).
-TEST_CASE("a ref into a container that an ordering method moved is a located fatal") {
+// The reference has the address of an element of an inner queue, which `reverse` moves to
+// another position. Clotho cannot follow it and says so, instead of writing to a queue that
+// the reference does not name any more. The LRM has no such stop (13.5.2).
+TEST_CASE("a ref into a container that an ordering method moved is reported") {
     constexpr std::string_view src = "module m;\n"
                                      "    int q[$][$];\n"
                                      "    task automatic hold(ref int r);\n"

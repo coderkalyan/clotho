@@ -283,28 +283,40 @@ uint64_t* epoch_in(const rt_elem_ops* o, uint8_t* p) {
     }
 }
 
+// Whether an element is a container or has one as a member.
+bool holds_container(const rt_elem_ops* ops) {
+    const auto is_container = [](uint32_t kind) {
+        return kind == rt_elem_dynarr || kind == rt_elem_queue || kind == rt_elem_assoc;
+    };
+    return is_container(ops->kind) ||
+           std::any_of(ops->leaves, ops->leaves + ops->nleaves, [&](const rt_elem_leaf& leaf) {
+               return is_container(leaf.ops->kind);
+           });
+}
+
 // Call `f` for the epoch of each container that is an element of `s` or a member of one.
 template<typename F>
 void each_inner_epoch(Sequence s, const rt_elem_ops* ops, F f) {
-    const auto all = [&](const rt_elem_ops* o, uint64_t offset) {
-        if (s.len == 0 || epoch_in(o, s.at(0) + offset) == nullptr) {
-            return;
-        }
-        for (uint64_t i = 0; i < s.len; ++i) {
-            f(epoch_in(o, s.at(i) + offset));
+    const auto visit = [&](const rt_elem_ops* o, uint8_t* p) {
+        if (uint64_t* const epoch = epoch_in(o, p)) {
+            f(epoch);
         }
     };
-    all(ops, 0);
-    for (uint32_t i = 0; i < ops->nleaves; ++i) {
-        all(ops->leaves[i].ops, ops->leaves[i].offset);
+    for (uint64_t i = 0; i < s.len; ++i) {
+        uint8_t* const slot = s.at(i);
+        visit(ops, slot);
+        for (uint32_t k = 0; k < ops->nleaves; ++k) {
+            visit(ops->leaves[k].ops, slot + ops->leaves[k].offset);
+        }
     }
 }
 
-// Run `f` on the elements of a container it reorders. A `ref` to an element stays valid and
-// then names the element that came to its position: LRM 13.5.2 lists what makes one outdated,
-// and an ordering method is not in the list. So the container's epoch stays. A container
-// inside an element is another one afterwards, as if it had been assigned, which does outdate
-// a `ref` to an element of it. The epoch of each advances past any it can have had.
+// Run `f` on the elements of a container it reorders. LRM 13.5.2 lists what makes a `ref` to an
+// element outdated, and an ordering method is not in the list, so the container's epoch stays.
+// The `ref` stays with the position, whatever element comes to it. One into a container inside
+// an element has the address of a buffer that is now at another position. Clotho cannot follow
+// it, so its next use has to stop the run: the epoch of each inner container advances past any
+// it can have had.
 template<typename Handle, typename F>
 void reorder(Handle* h, const rt_elem_ops* ops, F f) {
     const Sequence s = sequence_of(h, ops->stride);
@@ -312,6 +324,9 @@ void reorder(Handle* h, const rt_elem_ops* ops, F f) {
         return;
     }
     f(s);
+    if (!holds_container(ops)) {
+        return;
+    }
     uint64_t newest = 0;
     each_inner_epoch(s, ops, [&](const uint64_t* epoch) { newest = std::max(newest, *epoch); });
     each_inner_epoch(s, ops, [&](uint64_t* epoch) { *epoch = newest + 1; });
