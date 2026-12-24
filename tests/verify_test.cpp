@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "Lower.h"
+#include "hir/Builder.h"
 #include "ir/Builder.h"
 #include "ir/InternPool.h"
 #include "ir/Ir.h"
@@ -383,15 +384,16 @@ TEST_CASE("typing: a call to a function reserved but not yet built has its decla
 }
 
 TEST_CASE("typing: rolling back the builder drops the types of the discarded instructions") {
-    Body                t;
-    const Builder::Mark mark = t.b.mark();
-    const Index         c1   = t.konst(t.bits(8), 1);
-    CHECK(t.b.type_of(c1) == ValueType{ 8, false });
-    t.b.rollback(mark);
+    Body                             t;
+    clotho::hir::Builder             b(t.m);
+    const clotho::hir::Builder::Mark mark = b.mark();
+    const Index                      c1   = b.constant(t.m.pool.put_int(t.bits(8), 1), kLoc);
+    CHECK(b.type_of(c1) == ValueType{ 8, false });
+    b.rollback(mark);
     // The next instruction reuses c1's index with a different type.
-    const Index c2 = t.konst(t.logic(8), 1);
+    const Index c2 = b.constant(t.m.pool.put_int(t.logic(8), 1), kLoc);
     CHECK(c2 == c1);
-    CHECK(t.b.type_of(c2) == ValueType{ 8, true });
+    CHECK(b.type_of(c2) == ValueType{ 8, true });
 }
 
 // The shapes the frontend once delivered in a domain the language did not give them
