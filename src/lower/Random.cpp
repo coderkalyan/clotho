@@ -1548,13 +1548,9 @@ void Lowerer::emit_result_copy(ir::Place place, ir::Place temp, ir::Ref ty, hir:
     }
     switch (std::get<ir::Type>(module_.pool.get(ty)).kind) {
         case ir::Type::Kind::DynArray:
-            b.dyn_array_copy(place, temp, ty, l);
-            return;
         case ir::Type::Kind::Queue:
-            b.queue_copy(place, temp, ty, l);
-            return;
         case ir::Type::Kind::Assoc:
-            b.assoc_copy(place, temp, ty, l);
+            b.container_copy(place, temp, ty, l);
             return;
         default:
             b.store(place, b.load(temp, l), l);

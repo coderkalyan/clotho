@@ -92,7 +92,7 @@ void Lowerer::emit_fixed_place_into_container(ir::Place     dst,
         const ir::Place tmp  = make_arg_temp(daty, b, l);
         b.dyn_array_new(tmp, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, daty, l);
         emit_fixed_place_into_dynarr(tmp, src_lv, src_ty, daty, n, b, l);
-        b.queue_copy_dynarr(dst, tmp, dst_ty, l);
+        b.container_copy(dst, tmp, dst_ty, l);
         return;
     }
     b.dyn_array_new(dst, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, dst_ty, l);
@@ -114,10 +114,7 @@ void Lowerer::emit_fixed_array_into_container(ir::Place         dst,
 // direct runtime path exists (rt_queue_append_range only walks an
 // rt_queue source); stage through a temp dynamic array of the same
 // element type/size -- emit_fixed_array_into_dynarr, the exact fill the
-// dynamic-array-target case uses -- and reuse queue_copy_dynarr, the
-// already-proven dynarr -> queue path. `dst` is cleared inside
-// queue_copy_dynarr's runtime call, matching every other whole-queue
-// assignment source.
+// dynamic-array-target case uses -- and copy that.
 void Lowerer::emit_fixed_array_into_queue(ir::Place         dst,
                                           const Expression& src,
                                           ir::Ref           queue_ty,
@@ -131,7 +128,7 @@ void Lowerer::emit_fixed_array_into_queue(ir::Place         dst,
     const ir::Ref   i32  = make_int_type(32, false);
     b.dyn_array_new(tmp, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, daty, l);
     emit_fixed_array_into_dynarr(tmp, src, daty, n, b, l);
-    b.queue_copy_dynarr(dst, tmp, queue_ty, l);
+    b.container_copy(dst, tmp, queue_ty, l);
 }
 
 // Whole dynamic-array assignment (LRM 7.5): `arr = new[n]` / `arr = new[n](src)`
@@ -241,14 +238,11 @@ void Lowerer::emit_dyn_array_store(ir::Place         dst,
     }
     const Expression& rhs = unwrap_conversion(rhs_expr);
     if (is_queue(rhs)) {
-        // `d = q` (LRM 7.5.1's resizeable assignment): allocate to the
-        // queue's RUNTIME size() and deep-copy, ring-indexed source into
-        // linear destination -- rt_dynarr_assign_queue, the mirror of
-        // rt_queue_assign_dynarr (queue = dynamic array). materialize_queue_rvalue
+        // `d = q` (LRM 7.5.1's resizeable assignment). materialize_queue_rvalue
         // resolves ANY queue rvalue shape (a variable, a slice, a
         // concatenation) to a handle lvalue, matching the plain-dynarr
         // fallback below.
-        b.dyn_array_copy_queue(dst, materialize_queue_rvalue(rhs, b), aty, l);
+        b.container_copy(dst, materialize_queue_rvalue(rhs, b), aty, l);
         return;
     }
     if (is_unpacked_array(rhs)) {
@@ -265,7 +259,7 @@ void Lowerer::emit_dyn_array_store(ir::Place         dst,
         return;
     }
     // arr = other: deep copy the source handle (value semantics).
-    b.dyn_array_copy(dst, lower_lvalue(rhs_expr, b, Access::Read), aty, l);
+    b.container_copy(dst, lower_lvalue(rhs_expr, b, Access::Read), aty, l);
 }
 
 // Store each element of an assignment-pattern literal into an already-allocated
@@ -300,19 +294,19 @@ ir::Operand Lowerer::lower_dyn_array_method(std::string_view      name,
     const ir::Place arr = lower_lvalue(*call.arguments()[0], b, method_access(name));
     const ir::Ref   aty = lower_type(*call.arguments()[0]->type);
     if (name == "size") {
-        return b.convert(b.dyn_array_size(arr, aty, l), lower_type(*call.type), call.type->isSigned(), l);
+        return b.convert(b.container_size(arr, aty, l), lower_type(*call.type), call.type->isSigned(), l);
     }
     if (name == "delete") {
-        return b.dyn_array_delete(arr, aty, l);
+        return b.container_delete(arr, aty, l);
     }
     if (name == "reverse") {
-        return b.dyn_array_reverse(arr, aty, l);
+        return b.container_reverse(arr, aty, l);
     }
     if (name == "sort" || name == "rsort") {
         return lower_array_sort(name, call, arr, arr, b, l);
     }
     if (name == "shuffle") {
-        return b.dyn_array_shuffle(arr, aty, l);
+        return b.container_shuffle(arr, aty, l);
     }
     if (is_locator_method(name) || is_reduction_method(name)) {
         return lower_array_iter_method(name, call, arr, b, l);
@@ -429,15 +423,15 @@ ir::Operand Lowerer::lower_fixed_array_order(std::string_view      name,
     emit_fixed_mirror_copy(arr, aty, mirror, mty, map, /*to_mirror=*/true, b, l);
 
     if (name == "reverse") {
-        b.dyn_array_reverse(mirror, mty, l);
+        b.container_reverse(mirror, mty, l);
     } else if (name == "shuffle") {
-        b.dyn_array_shuffle(mirror, mty, l);
+        b.container_shuffle(mirror, mty, l);
     } else {
         lower_array_sort(name, call, arr, mirror, b, l);
     }
 
     emit_fixed_mirror_copy(arr, aty, mirror, mty, map, /*to_mirror=*/false, b, l);
-    b.dyn_array_delete(mirror, mty, l);
+    b.container_delete(mirror, mty, l);
     return arr;
 }
 
@@ -569,8 +563,7 @@ Lowerer::ElementWalk Lowerer::open_element_walk(const CallExpression& call,
                          .idx       = make_temp_cell(i32, "arrm_idx"),
                          .bound     = make_temp_cell(i32, "arrm_bound") };
     const ir::Index   size =
-      w.map.fixed ? iconst(i32, w.map.fixed_count, b, l)
-                  : b.convert(is_queue(recv) ? b.queue_size(arr, aty, l) : b.dyn_array_size(arr, aty, l), i32, true, l);
+      w.map.fixed ? iconst(i32, w.map.fixed_count, b, l) : b.convert(b.container_size(arr, aty, l), i32, true, l);
     b.store(w.bound.lv(b, l), size, l);
     if (iter_var != nullptr) {
         declare_storage(iter_var->as<slang::ast::VariableSymbol>(), /*force_frame*/ true);
@@ -708,7 +701,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
         b.store(acc_lv, acc_init, l);
     } else {
         res = make_arg_temp(rty, b, l);
-        b.queue_delete(*res, std::nullopt, rty, l);
+        b.container_delete(*res, rty, l);
     }
 
     TempCell best, have, key_cell, dup, scan;
@@ -749,7 +742,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
             b.open_region();
             b.store(have.lv(b, l), one1, l);
             b.store(best.lv(b, l), key, l);
-            b.queue_delete(*res, std::nullopt, rty, l);
+            b.container_delete(*res, rty, l);
             b.queue_push(*res, push_val(k), /*front=*/false, rty, l);
             const ir::ExtraSlice take_r = b.close_region();
             b.open_region();
@@ -814,7 +807,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
             const ir::Index p = lower_predicate(*iter_expr, b);
             b.open_region();
             if (name.starts_with("find_last")) {
-                b.queue_delete(*res, std::nullopt, rty, l);
+                b.container_delete(*res, rty, l);
             }
             b.queue_push(*res, indexed ? walk_decl_index(w, k, b, l) : push_val(k), /*front=*/false, rty, l);
             if (name.starts_with("find_first")) {
@@ -852,7 +845,7 @@ ir::Place Lowerer::var_elem_select(const ElementSelectExpression& es,
     const ir::Ref arr_ty = lower_type(*es.value().type);
     if (is_queue(es.value()) && es.selector().type->isUnbounded()) {
         const ir::Ref   i32  = make_int_type(32, false);
-        const ir::Index size = b.queue_size(base, arr_ty, l);
+        const ir::Index size = b.container_size(base, arr_ty, l);
         const ir::Index idx  = b.binary(hir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
         return b.elem_select(base, idx, arr_ty, l);
     }
@@ -1026,7 +1019,7 @@ ir::Place Lowerer::materialize_queue_rvalue(const Expression& expr, hir::Builder
     temp_ty.left     = 0;
     const ir::Ref   qty = module_.pool.put(ir::Item{ temp_ty });
     const ir::Place tmp = make_arg_temp(qty, b, l);
-    b.queue_delete(tmp, std::nullopt, qty, l);
+    b.container_delete(tmp, qty, l);
     append_queue_pieces(tmp, e, qty, b, l);
     return tmp;
 }
@@ -1177,10 +1170,8 @@ void Lowerer::emit_queue_store(ir::Place         dst,
                                const Expression& rhs_expr,
                                hir::Builder&     b,
                                ir::SourceLoc     l) {
-    // q = d: whole dynamic-array-into-queue copy (LRM 7.10). The source is an
-    // rt_dynarr handle, not an rt_queue, so it takes its own runtime path
-    // (feeding a dynarr handle to rt_queue_assign reads past the struct and
-    // runs away). An empty source clears the queue to size 0.
+    // q = d: whole dynamic-array-into-queue copy (LRM 7.10). An empty source
+    // clears the queue to size 0.
     const Expression& rhs = unwrap_conversion(rhs_expr);
     if (is_dyn_array(rhs)) {
         if (!is_plain_handle_place(rhs)) {
@@ -1189,7 +1180,7 @@ void Lowerer::emit_queue_store(ir::Place         dst,
             // materialized into a temp dynarray handle first.
             unsupported("queue assignment from this dynamic-array expression is not supported");
         }
-        b.queue_copy_dynarr(dst, lower_lvalue(rhs, b, Access::Read), qty, l);
+        b.container_copy(dst, lower_lvalue(rhs, b, Access::Read), qty, l);
         return;
     }
     if (is_unpacked_array(rhs)) {
@@ -1199,7 +1190,7 @@ void Lowerer::emit_queue_store(ir::Place         dst,
         emit_fixed_array_into_queue(dst, rhs, qty, b, l);
         return;
     }
-    b.queue_copy(dst, materialize_queue_rvalue(rhs_expr, b), qty, l);
+    b.container_copy(dst, materialize_queue_rvalue(rhs_expr, b), qty, l);
 }
 
 // Whole-associative-array assignment (LRM 7.9): `a = other` deep-copies the
@@ -1257,7 +1248,7 @@ void Lowerer::emit_assoc_store(ir::Place         dst,
         // guard rather than a known gap.
         unsupported("associative array assignment from a non-variable value is not supported");
     }
-    b.assoc_copy(dst, lower_lvalue(rhs_expr, b, Access::Read), aty, l);
+    b.container_copy(dst, lower_lvalue(rhs_expr, b, Access::Read), aty, l);
 }
 
 // One element value on its way into a container, in the form the backend wants:
@@ -1283,7 +1274,7 @@ ir::Operand Lowerer::lower_container_element_value(const Expression& val,
             const Expression& arr = unwrap_conversion(val);
             if (is_dyn_array(arr) || is_unpacked_array(arr)) {
                 const ir::Place tmp = make_arg_temp(er, b, l);
-                b.queue_delete(tmp, std::nullopt, er, l);
+                b.container_delete(tmp, er, l);
                 emit_queue_store(tmp, er, val, b, l);
                 return tmp;
             }
@@ -1340,7 +1331,7 @@ ir::Operand Lowerer::lower_queue_method(std::string_view      name,
     const ir::Place q    = lower_lvalue(*args[0], b, method_access(name));
     const ir::Ref   qty  = lower_type(*args[0]->type);
     if (name == "size") {
-        return b.convert(b.queue_size(q, qty, l), lower_type(*call.type), call.type->isSigned(), l);
+        return b.convert(b.container_size(q, qty, l), lower_type(*call.type), call.type->isSigned(), l);
     }
     if (name == "push_back" || name == "push_front") {
         return b.queue_push(q, lower_container_element_value(*args[1], qty, b, l), name == "push_front", qty, l);
@@ -1358,16 +1349,16 @@ ir::Operand Lowerer::lower_queue_method(std::string_view      name,
         if (args.size() > 1) {
             return b.queue_delete(q, lower_index(*args[1], b), qty, l);
         }
-        return b.queue_delete(q, std::nullopt, qty, l);
+        return b.container_delete(q, qty, l);
     }
     if (name == "reverse") {
-        return b.queue_reverse(q, qty, l);
+        return b.container_reverse(q, qty, l);
     }
     if (name == "sort" || name == "rsort") {
         return lower_array_sort(name, call, q, q, b, l);
     }
     if (name == "shuffle") {
-        return b.queue_shuffle(q, qty, l);
+        return b.container_shuffle(q, qty, l);
     }
     if (is_locator_method(name) || is_reduction_method(name)) {
         return lower_array_iter_method(name, call, q, b, l);
@@ -1387,7 +1378,7 @@ ir::Index Lowerer::lower_assoc_method(std::string_view      name,
     const ir::Place a    = lower_lvalue(*args[0], b, method_access(name));
     const ir::Ref   aty  = lower_type(*args[0]->type);
     if (name == "num" || name == "size") {
-        return b.convert(b.assoc_num(a, aty, l), lower_type(*call.type), call.type->isSigned(), l);
+        return b.convert(b.container_size(a, aty, l), lower_type(*call.type), call.type->isSigned(), l);
     }
     if (name == "exists") {
         return b.convert(b.assoc_exists(a, lower_assoc_key(*args[1], aty, b, l), aty, l),
@@ -1400,7 +1391,7 @@ ir::Index Lowerer::lower_assoc_method(std::string_view      name,
         if (args.size() > 1) {
             return b.assoc_delete(a, lower_assoc_key(*args[1], aty, b, l), aty, l);
         }
-        return b.assoc_delete(a, std::nullopt, aty, l);
+        return b.container_delete(a, aty, l);
     }
     if (name == "first" || name == "last" || name == "next" || name == "prev") {
         using Step            = hir::Builder::AssocStep;
@@ -1633,10 +1624,7 @@ void Lowerer::collect_stream_chunks(const StreamingConcatenationExpression& sc,
         if (is_queue(u) || is_dyn_array(u)) {
             const ir::Ref  cty = lower_type(*u.type);
             const ir::Type ct  = std::get<ir::Type>(module_.pool.get(cty));
-            StreamChunk    c{ .kind     = StreamChunk::Kind::Elems,
-                              .elems    = lower_lvalue(u, b, Access::Read),
-                              .ty       = cty,
-                              .is_queue = ct.kind == ir::Type::Kind::Queue };
+            StreamChunk    c{ .kind = StreamChunk::Kind::Elems, .elems = lower_lvalue(u, b, Access::Read), .ty = cty };
             if (value_cat(ct.element) == ValueCat::string) {
                 c.elem_is_str = true;
             } else {
@@ -1706,9 +1694,7 @@ void Lowerer::collect_agg_stream_chunks(ir::Place                 lv,
         unsupported("streaming an associative-array aggregate member is not supported (LRM 11.4.14.1)");
     }
     if (t.kind == ir::Type::Kind::Queue || t.kind == ir::Type::Kind::DynArray) {
-        StreamChunk c{
-            .kind = StreamChunk::Kind::Elems, .elems = lv, .ty = ty, .is_queue = t.kind == ir::Type::Kind::Queue
-        };
+        StreamChunk c{ .kind = StreamChunk::Kind::Elems, .elems = lv, .ty = ty };
         if (value_cat(t.element) == ValueCat::string) {
             c.elem_is_str = true;
         } else {
@@ -1818,7 +1804,7 @@ ir::Index Lowerer::stream_granule_count(std::span<const StreamChunk> chunks,
             });
             add = b.load(acc.lv(b, l), l);
         } else {
-            const ir::Index size  = c.is_queue ? b.queue_size(*c.elems, c.ty, l) : b.dyn_array_size(*c.elems, c.ty, l);
+            const ir::Index size  = b.container_size(*c.elems, c.ty, l);
             const ir::Index count = b.convert(size, i32, true, l);
             const ir::Index per   = b.constant(module_.pool.put_int(i32, c.width / g), l);
             add                   = b.binary(T::Mul, count, per, l);

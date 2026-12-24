@@ -516,22 +516,7 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::DynArrayNewInit:
             lower_dyn_array_new_init(i);
             return;
-        case Inst::Tag::DynArraySize:
-            lower_dyn_array_size(i);
-            return;
-        case Inst::Tag::DynArrayDelete:
-            lower_container_delete_all(i);
-            return;
-        case Inst::Tag::DynArrayCopy:
-            lower_dyn_array_copy(i);
-            return;
-        case Inst::Tag::DynArrayCopyQueue:
-            lower_dyn_array_copy_queue(i);
-            return;
 
-        case Inst::Tag::QueueSize:
-            lower_queue_size(i);
-            return;
         case Inst::Tag::QueuePushBack:
             lower_queue_push(i, /*front=*/false);
             return;
@@ -550,15 +535,6 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::QueueDeleteIdx:
             lower_queue_delete_idx(i);
             return;
-        case Inst::Tag::QueueDeleteAll:
-            lower_container_delete_all(i);
-            return;
-        case Inst::Tag::QueueCopy:
-            lower_queue_copy(i);
-            return;
-        case Inst::Tag::QueueCopyDyn:
-            lower_queue_copy_dynarr(i);
-            return;
         case Inst::Tag::HandleCopyNb:
             emit_handle_whole_nba(i);
             return;
@@ -566,39 +542,33 @@ void BodyEmitter::lower_inst(Index i) {
             lower_queue_append_range(i);
             return;
 
-        case Inst::Tag::DynArrayReverse:
-            lower_dyn_array_reverse(i);
+        case Inst::Tag::ContainerSize:
+            lower_container_size(i);
             return;
-        case Inst::Tag::DynArrayShuffle:
-            lower_dyn_array_shuffle(i);
+        case Inst::Tag::ContainerDelete:
+            lower_container_delete(i);
             return;
-        case Inst::Tag::QueueReverse:
-            lower_queue_reverse(i);
+        case Inst::Tag::ContainerReset:
+            lower_container_reset(i);
             return;
-        case Inst::Tag::QueueShuffle:
-            lower_queue_shuffle(i);
+        case Inst::Tag::ContainerCopy:
+            lower_container_copy(i);
+            return;
+        case Inst::Tag::ContainerReverse:
+            lower_container_reverse(i);
+            return;
+        case Inst::Tag::ContainerShuffle:
+            lower_container_shuffle(i);
             return;
         case Inst::Tag::ContainerSort:
             lower_container_sort(i);
             return;
 
-        case Inst::Tag::AssocNum:
-            lower_assoc_num(i);
-            return;
         case Inst::Tag::AssocExists:
             lower_assoc_exists(i);
             return;
         case Inst::Tag::AssocDeleteKey:
             lower_assoc_delete_key(i);
-            return;
-        case Inst::Tag::AssocDeleteAll:
-            lower_assoc_delete_all(i);
-            return;
-        case Inst::Tag::ContainerReset:
-            lower_container_reset(i);
-            return;
-        case Inst::Tag::AssocCopy:
-            lower_assoc_copy(i);
             return;
         case Inst::Tag::AssocFirst:
         case Inst::Tag::AssocLast:

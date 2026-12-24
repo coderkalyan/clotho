@@ -423,7 +423,7 @@ TEST_CASE("dynamic array decl initializer copied from another dynamic array is a
 // each of the latter two needs its own runtime path (a fixed array has no
 // handle at all, just flat storage; a queue's is ring-indexed, not linear),
 // previously missing: `lower_dyn_array_assign`'s fallback fed the mismatched
-// source straight to `lower_lvalue`/`dyn_array_copy`, which either hit an
+// source straight to `lower_lvalue`/`container_copy`, which either hit an
 // unrelated "unsupported assignment target" refusal (a fixed-array source,
 // wrapped in slang's implicit Conversion node) or silently misread another
 // container's handle bytes as an rt_dynarr (a queue source -- no Conversion

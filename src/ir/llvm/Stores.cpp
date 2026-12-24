@@ -925,7 +925,7 @@ void BodyEmitter::emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type)
 
 void BodyEmitter::emit_handle_whole_nba(Index i) {
     const auto&       p    = ir_->payload(i).op_extra;
-    const auto        qa   = ir_->extra_data<QueueArg>(p.extra);
+    const auto        info = ir_->extra_data<ContainerCopyInfo>(p.extra);
     const Guarded     dlv  = place(p.op, Access::Create);
     assert(dlv.gc_owner == nullptr && "a whole-container NBA targets a signal");
     emit_gc_container_barrier(dlv);
@@ -938,7 +938,7 @@ void BodyEmitter::emit_handle_whole_nba(Index i) {
     const auto   hsz    = storage_.extent(dlv.type).bytes;
     b_.CreateMemSet(staged, b_.getInt8(0), b_.getInt64(hsz), llvm::MaybeAlign{ 1 });
     emit_handle_assign(staged,
-                       container_ptr(place(qa.arg, Access::Read), dlv.type, HandleUse::Read),
+                       container_ptr(place(info.src, Access::Read), dlv.type, HandleUse::Read),
                        dlv.type,
                        loc_text(i),
                        queue_site_name(dlv));

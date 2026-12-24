@@ -606,7 +606,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
     const auto field = [&](uint32_t idx) {
         return b.member_select(b.handle_deref(handle, ref, l), idx, ref, l);
     };
-    const auto size  = [&] { return b.queue_size(field(kMbxFifo), fifo_ty, l); };
+    const auto size   = [&] { return b.container_size(field(kMbxFifo), fifo_ty, l); };
     const auto bound  = [&] { return b.load(field(kMbxBound), l); };
     const auto zero64 = [&] { return b.constant(module_.pool.put_int(i64, 0), l); };
     const auto one32  = [&] { return b.constant(module_.pool.put_int(int_ty, 1), l); };

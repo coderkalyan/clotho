@@ -1225,7 +1225,7 @@ TEST_CASE("queue assignment from a concatenation") {
 // path exists for this shape (rt_queue_append_range only walks an rt_queue
 // source, and a fixed array has no handle at all -- just flat storage), so
 // it stages through a temp dynamic array (the same fill a dynamic-array
-// TARGET uses) and reuses queue_copy_dynarr. Previously this silently
+// TARGET uses) and reuses container_copy. Previously this silently
 // misread the fixed array's flat bytes as an rt_queue{base,head,len,cap}
 // handle instead of refusing or working -- a genuine data-corrupting bug, not
 // merely an unsupported construct. No oracle: iverilog crashes an internal

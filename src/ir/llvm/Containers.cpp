@@ -236,23 +236,35 @@ llvm::StructType* Emitter::handle_slot_ty(Ref type) {
 // `type` is the destination's; a queue destination's bound truncates the copy.
 void BodyEmitter::emit_handle_assign(llvm::Value* dst, llvm::Value* src, Ref type, const SourceText& at,
                                  std::string_view name) {
-    if (is_assoc_type(type)) {
-        engine_call(RUNTIME_FN(rt_assoc_assign),
-                    { dst, src, design_.elem_ops_global(type), alloc_site_global(at, "associative array") });
+    const uint64_t bound = is_queue_type(type) ? queue_type_bound(type) : 0;
+    // Only a bounded queue can overflow, so no other is named.
+    emit_container_assign(dst, src, type, type, b_.getInt64(bound), at, bound != 0 ? name : std::string_view{});
+}
+
+// Assign the container of type `from` at `src` to the one of type `to` at `dst`. For a queue,
+// `bound` is the destination's and `name` the one to report an overflow of it with; for any
+// other container neither is used.
+void BodyEmitter::emit_container_assign(llvm::Value*      dst,
+                                        llvm::Value*      src,
+                                        Ref               to,
+                                        Ref               from,
+                                        llvm::Value*      bound,
+                                        const SourceText& at,
+                                        std::string_view  name) {
+    llvm::Value* const ops = design_.elem_ops_global(to);
+    if (is_assoc_type(to)) {
+        assert(is_assoc_type(from) && "only an associative array can be assigned to one (LRM 7.9.9)");
+        engine_call(RUNTIME_FN(rt_assoc_assign), { dst, src, ops, alloc_site_global(at, "associative array") });
         return;
     }
-    if (is_queue_type(type)) {
-        const uint64_t bound = std::get<Type>(mod_.pool.get(type)).left;
-        engine_call(RUNTIME_FN(rt_queue_assign),
-                    { dst,
-                      src,
-                      design_.elem_ops_global(type),
-                      b_.getInt64(bound),
-                      alloc_site_global(at, "queue", bound != 0 ? name : std::string_view{}) });
+    assert(!is_assoc_type(from) && "an associative array can only be assigned to one (LRM 7.9.9)");
+    if (is_queue_type(to)) {
+        engine_call(is_queue_type(from) ? RUNTIME_FN(rt_queue_assign) : RUNTIME_FN(rt_queue_assign_dynarr),
+                    { dst, src, ops, bound, alloc_site_global(at, "queue", name) });
         return;
     }
-    engine_call(RUNTIME_FN(rt_dynarr_assign),
-                { dst, src, design_.elem_ops_global(type), alloc_site_global(at, "dynamic array") });
+    engine_call(is_queue_type(from) ? RUNTIME_FN(rt_dynarr_assign_queue) : RUNTIME_FN(rt_dynarr_assign),
+                { dst, src, ops, alloc_site_global(at, "dynamic array") });
 }
 
 void BodyEmitter::emit_handle_delete(llvm::Value* handle, Ref type) {
@@ -483,9 +495,9 @@ void BodyEmitter::build_agg_elem_temps() {
 // LRM 7.5.
 void BodyEmitter::lower_dyn_array_new(Index i) {
     const auto&   p  = ir_->payload(i).op_extra;
-    const auto    da = ir_->extra_data<DynArrayArg>(p.extra);
+    const auto    da = ir_->extra_data<DynArrayNewInfo>(p.extra);
     // LRM 7.5.1. Sign-extend signed counts so negative counts are rejected instead of wrapping.
-    llvm::Value* n = cast(must_of(da.arg), 64, true);
+    llvm::Value*  n   = cast(must_of(da.size), 64, true);
     const Guarded dst = place(p.op, Access::Create);
     engine_call(RUNTIME_FN(rt_dynarr_new),
                 { lv_handle_ptr(dst, HandleUse::Mutate),
@@ -509,53 +521,6 @@ void BodyEmitter::lower_dyn_array_new_init(Index i) {
                   container_ptr(place(da.src, Access::Read), dst.type, HandleUse::Read),
                   alloc_site_global(loc_text(i), "dynamic array") });
     emit_gc_container_barrier(dst);
-}
-
-void BodyEmitter::lower_dyn_array_size(Index i) {
-    llvm::Value* handle = lv_handle_ptr(place(ir_->payload(i).op_type.op, Access::Read), HandleUse::Read);
-    llvm::Value* len =
-      b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(dynarr_slot_ty(), handle, 1));
-    set_value(i, two_val(cast(len, 32, false)));
-}
-
-void BodyEmitter::lower_dyn_array_copy(Index i) {
-    const auto& p  = ir_->payload(i).op_extra;
-    const auto  da = ir_->extra_data<DynArrayArg>(p.extra);
-    const Guarded dst = place(p.op, Access::Create);
-    engine_call(RUNTIME_FN(rt_dynarr_assign),
-                { lv_handle_ptr(dst, HandleUse::Mutate),
-                  container_ptr(place(da.arg, Access::Read), dst.type, HandleUse::Read),
-                  design_.elem_ops_global(dst.type),
-                  alloc_site_global(loc_text(i), "dynamic array") });
-    emit_gc_container_barrier(dst);
-}
-
-void BodyEmitter::lower_dyn_array_copy_queue(Index i) {
-    const auto& p  = ir_->payload(i).op_extra;
-    const auto  da = ir_->extra_data<DynArrayArg>(p.extra);
-    // LRM 7.5.1.
-    const Guarded dst = place(p.op, Access::Create);
-    engine_call(RUNTIME_FN(rt_dynarr_assign_queue),
-                { lv_handle_ptr(dst, HandleUse::Mutate),
-                  container_ptr(place(da.arg, Access::Read), dst.type, HandleUse::Read),
-                  design_.elem_ops_global(dst.type),
-                  alloc_site_global(loc_text(i), "dynamic array") });
-    emit_gc_container_barrier(dst);
-}
-
-// LRM 7.12.2.
-void BodyEmitter::lower_dyn_array_reverse(Index i) {
-    const Guarded dst = place(ir_->payload(i).op_type.op, Access::Create);
-    engine_call(RUNTIME_FN(rt_dynarr_reverse),
-                { lv_handle_ptr(dst, HandleUse::Mutate), design_.elem_ops_global(dst.type) });
-}
-
-void BodyEmitter::lower_dyn_array_shuffle(Index i) {
-    // rng_slot_ is non-null in every body.
-    assert(rng_slot_ != nullptr && "shuffle needs an RNG");
-    const Guarded dst = place(ir_->payload(i).op_type.op, Access::Create);
-    engine_call(RUNTIME_FN(rt_dynarr_shuffle),
-                { lv_handle_ptr(dst, HandleUse::Mutate), design_.elem_ops_global(dst.type), rng_slot_ });
 }
 
 // LRM 7.4.5.
@@ -600,14 +565,6 @@ LValue Emitter::elem_scratch_lvalue(llvm::Value* ptr, const DynElem& e) {
     lv.width       = e.width;
     lv.is_signal   = false;
     return lv;
-}
-
-// LRM 7.10.2.
-void BodyEmitter::lower_queue_size(Index i) {
-    llvm::Value* handle = lv_handle_ptr(place(ir_->payload(i).op_type.op, Access::Read), HandleUse::Read);
-    llvm::Value* len =
-      b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 2));
-    set_value(i, two_val(cast(len, 32, false)));
 }
 
 void BodyEmitter::lower_queue_push(Index i, bool front) {
@@ -748,37 +705,6 @@ void BodyEmitter::lower_queue_delete_idx(Index i) {
     engine_call(RUNTIME_FN(rt_queue_delete_idx), { handle, design_.elem_ops_global(qlv.type), idx });
 }
 
-void BodyEmitter::lower_container_delete_all(Index i) {
-    const Guarded box = place(ir_->payload(i).op_type.op, Access::Existing);
-    emit_handle_delete(lv_handle_ptr(box, HandleUse::Mutate), box.type);
-}
-
-void BodyEmitter::lower_queue_copy(Index i) {
-    const auto& p  = ir_->payload(i).op_extra;
-    const auto  qa = ir_->extra_data<QueueArg>(p.extra);
-    const Guarded dst = place(p.op, Access::Create);
-    engine_call(RUNTIME_FN(rt_queue_assign),
-                { lv_handle_ptr(dst, HandleUse::Mutate),
-                  container_ptr(place(qa.arg, Access::Read), dst.type, HandleUse::Read),
-                  design_.elem_ops_global(dst.type),
-                  queue_bound_of(dst),
-                  alloc_site_global(loc_text(i), "queue", queue_site_name(dst)) });
-    emit_gc_container_barrier(dst);
-}
-
-void BodyEmitter::lower_queue_copy_dynarr(Index i) {
-    const auto& p  = ir_->payload(i).op_extra;
-    const auto  qa = ir_->extra_data<QueueArg>(p.extra);
-    const Guarded dst = place(p.op, Access::Create);
-    engine_call(RUNTIME_FN(rt_queue_assign_dynarr),
-                { lv_handle_ptr(dst, HandleUse::Mutate),
-                  container_ptr(place(qa.arg, Access::Read), dst.type, HandleUse::Read),
-                  design_.elem_ops_global(dst.type),
-                  queue_bound_of(dst),
-                  alloc_site_global(loc_text(i), "queue", queue_site_name(dst)) });
-    emit_gc_container_barrier(dst);
-}
-
 void BodyEmitter::lower_queue_append_range(Index i) {
     const auto& p     = ir_->payload(i).op_extra;
     const auto     qs      = ir_->extra_data<QueueSliceInfo>(p.extra);
@@ -801,11 +727,54 @@ void BodyEmitter::lower_queue_append_range(Index i) {
     emit_gc_container_barrier(dst);
 }
 
+void BodyEmitter::lower_container_size(Index i) {
+    const Guarded box    = place(ir_->payload(i).op_type.op, Access::Read);
+    llvm::Value*  handle = lv_handle_ptr(box, HandleUse::Read);
+    llvm::Value*  n =
+      is_assoc_type(box.type) ? b_.CreateCall(RUNTIME_FN(rt_assoc_num), { handle }) : container_len(handle, box.type);
+    set_value(i, two_val(cast(n, 32, false)));
+}
+
+void BodyEmitter::lower_container_delete(Index i) {
+    const Guarded box    = place(ir_->payload(i).op_type.op, Access::Existing);
+    llvm::Value*  handle = lv_handle_ptr(box, HandleUse::Mutate);
+    if (is_assoc_type(box.type)) {
+        // Unlike emit_handle_delete, this keeps the pattern default (LRM 7.9.11).
+        engine_call(RUNTIME_FN(rt_assoc_delete_all), { handle, design_.elem_ops_global(box.type) });
+        return;
+    }
+    emit_handle_delete(handle, box.type);
+}
+
+void BodyEmitter::lower_container_copy(Index i) {
+    const auto&   p    = ir_->payload(i).op_extra;
+    const auto    info = ir_->extra_data<ContainerCopyInfo>(p.extra);
+    const Guarded dst  = place(p.op, Access::Create);
+    llvm::Value*  to   = lv_handle_ptr(dst, HandleUse::Mutate);
+    const Guarded src  = place(info.src, Access::Read);
+    emit_container_assign(to,
+                          container_ptr(src, dst.type, HandleUse::Read),
+                          dst.type,
+                          src.type,
+                          is_queue_type(dst.type) ? queue_bound_of(dst) : nullptr,
+                          loc_text(i),
+                          queue_site_name(dst));
+    emit_gc_container_barrier(dst);
+}
+
 // LRM 7.12.2.
-void BodyEmitter::lower_queue_reverse(Index i) {
+void BodyEmitter::lower_container_reverse(Index i) {
     const Guarded dst = place(ir_->payload(i).op_type.op, Access::Create);
-    engine_call(RUNTIME_FN(rt_queue_reverse),
+    engine_call(is_queue_type(dst.type) ? RUNTIME_FN(rt_queue_reverse) : RUNTIME_FN(rt_dynarr_reverse),
                 { lv_handle_ptr(dst, HandleUse::Mutate), design_.elem_ops_global(dst.type) });
+}
+
+void BodyEmitter::lower_container_shuffle(Index i) {
+    // rng_slot_ is non-null in every body.
+    assert(rng_slot_ != nullptr && "shuffle needs an RNG");
+    const Guarded dst = place(ir_->payload(i).op_type.op, Access::Create);
+    engine_call(is_queue_type(dst.type) ? RUNTIME_FN(rt_queue_shuffle) : RUNTIME_FN(rt_dynarr_shuffle),
+                { lv_handle_ptr(dst, HandleUse::Mutate), design_.elem_ops_global(dst.type), rng_slot_ });
 }
 
 void BodyEmitter::lower_container_sort(Index i) {
@@ -829,20 +798,16 @@ void BodyEmitter::lower_container_sort(Index i) {
                   alloc_site_global(loc_text(i), queue ? "queue" : "dynamic array") });
 }
 
-void BodyEmitter::lower_queue_shuffle(Index i) {
-    assert(rng_slot_ != nullptr && "shuffle needs an RNG");
-    const Guarded dst = place(ir_->payload(i).op_type.op, Access::Create);
-    engine_call(RUNTIME_FN(rt_queue_shuffle),
-                { lv_handle_ptr(dst, HandleUse::Mutate), design_.elem_ops_global(dst.type), rng_slot_ });
+// The number of elements of a queue or dynamic array.
+llvm::Value* BodyEmitter::container_len(llvm::Value* handle, Ref type) {
+    return b_.CreateLoad(b_.getInt64Ty(),
+                         is_queue_type(type) ? b_.CreateStructGEP(queue_slot_ty(), handle, 2)
+                                             : b_.CreateStructGEP(dynarr_slot_ty(), handle, 1));
 }
 
 std::pair<llvm::Value*, llvm::Value*> BodyEmitter::container_len_base(llvm::Value* handle, Ref type) {
-    if (is_queue_type(type)) {
-        return { b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 2)),
-                 b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 0)) };
-    }
-    return { b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(dynarr_slot_ty(), handle, 1)),
-             b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(dynarr_slot_ty(), handle, 0)) };
+    llvm::Value* const len = container_len(handle, type);
+    return { len, b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(handle_slot_ty(type), handle, 0)) };
 }
 
 // Requires `idx < len <= cap`. No nuw/nsw so out-of-range results stay defined.

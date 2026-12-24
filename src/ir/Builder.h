@@ -291,32 +291,11 @@ public:
     // 1-bit equality of two whole unpacked aggregates or containers of `type`, `==` or
     // `===` by `mode`.
     Index agg_eq(Place lhs, Place rhs, Ref type, AggEqMode mode, SourceLoc loc);
-    // Dynamic-array operations on the handle place `arr` (LRM 7.5). new /
-    // delete / copy are statements; size yields a 32-bit int. Each emits its
-    // dedicated DynArray* tag. `array_type` is the interned DynArray type
-    // (element stride / slot).
+    // Operations on the handle place of a container. `array_type`, `queue_type` and
+    // `assoc_type` are its interned type.
     // arr = new[size] [ (init) ]: reallocate, copying from the source handle place
     // `init` when there is one.
     Index dyn_array_new(Place arr, Index size, std::optional<Place> init, Ref array_type, SourceLoc loc);
-    // arr.size(): current element count.
-    Index dyn_array_size(Place arr, Ref array_type, SourceLoc loc);
-    // arr.delete(): free storage, size -> 0.
-    Index dyn_array_delete(Place arr, Ref array_type, SourceLoc loc);
-    // dst = src: deep copy of another dynamic array (value semantics).
-    Index dyn_array_copy(Place dst, Place src, Ref array_type, SourceLoc loc);
-    // dst = src: deep copy of a QUEUE into a dynamic array (LRM 7.5.1's
-    // resizeable assignment; src is a queue handle place).
-    Index dyn_array_copy_queue(Place dst, Place src, Ref array_type, SourceLoc loc);
-    // arr.reverse() (LRM 7.12.2): reverse element order in place.
-    Index dyn_array_reverse(Place arr, Ref array_type, SourceLoc loc);
-    // arr.shuffle() (LRM 7.12.2): randomize element order via the process RNG.
-    Index dyn_array_shuffle(Place arr, Ref array_type, SourceLoc loc);
-    // Queue operations on the handle place `q` (LRM 7.10.2). size yields a value and
-    // pop* the element; push* / insert / delete / copy are statements. Each emits its
-    // dedicated Queue* tag. `queue_type` is the interned Queue type (element
-    // stride / slot / bound).
-    // q.size(): current element count (32-bit int).
-    Index queue_size(Place q, Ref queue_type, SourceLoc loc);
     // q.push_back(e) / q.push_front(e): append the element `elem`.
     Index queue_push(Place q, Operand elem, bool front, Ref queue_type, SourceLoc loc);
     // q.pop_back() / q.pop_front(): remove and return the tail / head element. An
@@ -324,23 +303,29 @@ public:
     Operand queue_pop(Place q, bool front, Ref queue_type, SourceLoc loc);
     // q.insert(idx, e): insert `elem` before position `idx`.
     Index queue_insert(Place q, Index idx, Operand elem, Ref queue_type, SourceLoc loc);
-    // q.delete(idx): remove the element at `idx`. q.delete(), with no `idx`: remove all.
-    Index queue_delete(Place q, std::optional<Index> idx, Ref queue_type, SourceLoc loc);
-    // dst = src: deep copy of another queue (value semantics).
-    Index queue_copy(Place dst, Place src, Ref queue_type, SourceLoc loc);
+    // q.delete(idx): remove the element at `idx`.
+    Index queue_delete(Place q, Index idx, Ref queue_type, SourceLoc loc);
     // dst <= src: nonblocking deep copy (staged in Active, moved into dst in the
     // NBA region).
-    Index handle_copy_nb(Place dst, Place src, Ref queue_type, SourceLoc loc);
-    // dst = src: deep copy of a dynamic array into a queue (src is a dynarray
-    // handle place).
-    Index queue_copy_dynarr(Place dst, Place src, Ref queue_type, SourceLoc loc);
+    Index handle_copy_nb(Place dst, Place src, Ref type, SourceLoc loc);
     // Append src[lo:hi] (inclusive, i64 values; full-queue append passes lo = 0,
     // hi = INT64_MAX) onto the dst handle — a queue slice / concatenation operand.
     Index queue_append_range(Place dst, Place src, Index lo, Index hi, Ref queue_type, SourceLoc loc);
-    // q.reverse() (LRM 7.12.2): reverse element order in place.
-    Index queue_reverse(Place q, Ref queue_type, SourceLoc loc);
-    // q.shuffle() (LRM 7.12.2): randomize element order via the process RNG.
-    Index queue_shuffle(Place q, Ref queue_type, SourceLoc loc);
+    // The operations that every kind of container has. `type` is that of `box` or `dst`.
+    // The number of elements (32-bit int).
+    Index container_size(Place box, Ref type, SourceLoc loc);
+    // box.delete(): remove every element.
+    Index container_delete(Place box, Ref type, SourceLoc loc);
+    // Empty `box` as the target of an assignment, which unlike `delete` allocates it where it
+    // is a missing entry of an associative array, and drops its own pattern default.
+    Index container_reset(Place box, Ref type, SourceLoc loc);
+    // dst = src: deep copy (value semantics). A queue and a dynamic array can be copied to
+    // each other (LRM 7.5.1, 7.10.2).
+    Index container_copy(Place dst, Place src, Ref type, SourceLoc loc);
+    // Reverse the elements of a queue or dynamic array (LRM 7.12.2).
+    Index container_reverse(Place box, Ref type, SourceLoc loc);
+    // Shuffle them with the thread's RNG.
+    Index container_shuffle(Place box, Ref type, SourceLoc loc);
     // Sort a queue or dynamic array (LRM 7.12.2) by the dynamic array `keys`, or by its
     // elements if there is none.
     Index container_sort(Place handle, std::optional<Place> keys, bool descending, SourceLoc loc);
@@ -350,19 +335,13 @@ public:
     // The place `a[key]`. The operation that uses it decides whether an absent entry is
     // allocated.
     Place assoc_select(Place a, Operand key, Ref assoc_type, SourceLoc loc);
-    // a.num() / a.size(): entry count (32-bit int).
-    Index assoc_num(Place a, Ref assoc_type, SourceLoc loc);
     // a.exists(key): 32-bit int 0/1.
     Index assoc_exists(Place a, Operand key, Ref assoc_type, SourceLoc loc);
-    // a.delete(key): remove one key if present. a.delete(), with no `key`: remove all.
-    Index assoc_delete(Place a, std::optional<Operand> key, Ref assoc_type, SourceLoc loc);
+    // a.delete(key): remove one key if present.
+    Index assoc_delete(Place a, Operand key, Ref assoc_type, SourceLoc loc);
     // The `'{default: v}` slot as a place (LRM 7.9.11): a Store into it sets the
     // value a read of an absent key yields.
     Place assoc_default(Place a, Ref assoc_type, SourceLoc loc);
-    // Whole-array replacement: drop every entry and the pattern default.
-    Index container_reset(Place box, Ref type, SourceLoc loc);
-    // dst = src: deep copy of another associative array (value semantics).
-    Index assoc_copy(Place dst, Place src, Ref assoc_type, SourceLoc loc);
     // a.first(k)/last(k)/next(k)/prev(k) (LRM 7.9.3): ordered traversal. `key`
     // is the key-variable place; returns 32-bit int 1 if a key was written,
     // 0 at the end. `which` selects first/last/next/prev.
