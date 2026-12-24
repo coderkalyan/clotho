@@ -1252,13 +1252,11 @@ void Lowerer::build_copy_thunk(const slang::ast::ClassType& clt, ir::Ref class_r
 }
 
 // Run class `clt`'s constructor `ctor` (may be null) against object `handle`
-// with the given actual argument expressions (LRM 8.7). The constructor of a
-// derived class starts the construction itself (emit_construction_start, at its
-// entry or at its `super.new`); without a constructor body (no `new`, or an
-// implicit one) that start is all there is, and is emitted here. A class without a
-// base has no base constructor to wait for, so its properties are initialized
-// here, before the arguments, which a default argument value may then read.
-// Mutually recursive with emit_construction_start.
+// with the given actual argument expressions (LRM 8.7). A non-null ctor is
+// called directly and starts the construction itself (emit_construction_start,
+// at its entry or at its `super.new`). Without a constructor body (no `new`, or
+// an implicit one) the start of the construction is all there is, and is emitted
+// here. Mutually recursive with emit_construction_start.
 void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
                              const SubroutineSymbol*            ctor,
                              std::span<const Expression* const> actuals,
@@ -1279,9 +1277,6 @@ void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
           actuals.empty() ? slang::SourceLocation::NoLocation : actuals[0]->sourceRange.start();
         emit_sync_ctor(clt, actuals, handle, lower_type(clt), where, b, l);
         return;
-    }
-    if (clt.getBaseClass() == nullptr) {
-        emit_class_property_inits(clt, handle, b);
     }
     if (ctor == nullptr || is_implicit_default_ctor(*ctor)) {
         emit_construction_start(clt, handle, b, l, actuals);
@@ -1304,11 +1299,11 @@ void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
     emit_call_copyouts(outs, b, l);
 }
 
-// What a derived class `clt`'s construction does before the code of its constructor
-// (LRM 8.7): the base constructor, as base_construction says, then the properties
-// of `clt`. Emitted where a written `super.new` stands, else at the constructor's
-// entry, or from emit_ctor_call for a class without a constructor body. Nothing for
-// a class without a base. `passed` is what `clt`'s constructor was given.
+// What class `clt`'s construction does before the code of its constructor (LRM 8.7):
+// the base constructor, as base_construction says, then the properties of `clt`.
+// Emitted where a written `super.new` stands, else at the constructor's entry, or
+// from emit_ctor_call for a class without a constructor body. `passed` is what
+// `clt`'s constructor was given.
 void Lowerer::emit_construction_start(const slang::ast::ClassType&       clt,
                                       ir::Index                          handle,
                                       hir::Builder&                      b,
@@ -1317,8 +1312,8 @@ void Lowerer::emit_construction_start(const slang::ast::ClassType&       clt,
     const BaseConstruction base = base_construction(clt, passed);
     if (base.base != nullptr) {
         emit_ctor_call(*base.base, base.ctor, base.actuals, handle, b, l);
-        emit_class_property_inits(clt, handle, b);
     }
+    emit_class_property_inits(clt, handle, b);
 }
 
 // 8.18 hides a local constructor from subclasses, so the class cannot be extended

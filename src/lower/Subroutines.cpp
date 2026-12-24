@@ -1971,18 +1971,16 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
         install_capture_boxes(sub, sub.getBody(), b);
         sync_formal_mirrors(b, to_source_loc(sub.location));
 
-        // A constructor of a derived class starts its construction (LRM 8.7). A
-        // written `super.new` does it where it stands, the first statement executed
-        // (8.15), where the variables its arguments name are declared; otherwise the
-        // base constructor is implicit or `extends B(args)`, and the start is here.
+        // A constructor starts the construction of its class (LRM 8.7). A written
+        // `super.new` does it where it stands, the first statement executed (8.15),
+        // where the variables its arguments name are declared; otherwise the base
+        // constructor is implicit or `extends B(args)`, and the start is here.
         if (sub.flags.has(slang::ast::MethodFlags::Constructor) && sub.thisVar != nullptr) {
-            const auto& clt = sub.thisVar->getType().getCanonicalType().as<slang::ast::ClassType>();
-            if (clt.getBaseClass() != nullptr) {
-                const Expression* call = clt.getBaseConstructorCall();
-                if (call == nullptr || call->kind != ExpressionKind::NewClass) {
-                    const ir::SourceLoc bl = to_source_loc(sub.location);
-                    emit_construction_start(clt, this_handle(b, bl), b, bl);
-                }
+            const auto&       clt  = sub.thisVar->getType().getCanonicalType().as<slang::ast::ClassType>();
+            const Expression* call = clt.getBaseConstructorCall();
+            if (call == nullptr || call->kind != ExpressionKind::NewClass) {
+                const ir::SourceLoc bl = to_source_loc(sub.location);
+                emit_construction_start(clt, this_handle(b, bl), b, bl);
             }
         }
 

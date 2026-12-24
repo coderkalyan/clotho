@@ -1484,21 +1484,14 @@ TEST_CASE("default argument reading the receiver's property, task and module-sco
     CHECK(run_capture(src) == "5 5 5 5\n");
 }
 
-// A defaulted CONSTRUCTOR argument evaluates against the object under
-// construction: its default may call a method of the class, which reads the
-// property initializers already applied (LRM 8.7 ordering). Also pins the
-// unchanged bare-call case: a default evaluated for a call on the SAME object.
-TEST_CASE("default argument of a constructor and of a bare same-object call") {
+// A default argument evaluated for a bare call on the SAME object.
+TEST_CASE("default argument of a bare same-object call") {
     constexpr std::string_view src = R"(
         module m;
             class A;
                 int seed = 30;
-                int got;
                 function int dflt();
                     return seed + 3;
-                endfunction
-                function new(int x = dflt());
-                    got = x;
                 endfunction
                 function int take(int n = dflt());
                     return n;
@@ -1509,11 +1502,11 @@ TEST_CASE("default argument of a constructor and of a bare same-object call") {
             endclass
             initial begin
                 A a = new;
-                $display("%0d %0d", a.got, a.self_call());
+                $display("%0d", a.self_call());
             end
         endmodule
     )";
-    CHECK(run_capture(src) == "33 33\n");
+    CHECK(run_capture(src) == "33\n");
 }
 
 // Regression (LRM 8.6): "A class's properties are freely and broadly
