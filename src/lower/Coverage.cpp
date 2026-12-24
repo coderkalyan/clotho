@@ -1017,7 +1017,7 @@ ir::FunctionId Lowerer::build_cover_sample(const slang::ast::CovergroupType&    
     }
     const FnScope fn_scope(*this, &ctx);
 
-    ir::Builder               b(module_);
+    hir::Builder              b(module_);
     std::optional<LowerError> failure;
     try {
         const ir::Place handle = b.local(0, word, l);
@@ -1040,7 +1040,7 @@ ir::FunctionId Lowerer::build_cover_sample(const slang::ast::CovergroupType&    
             // not matter while wildcard bins are refused -- so $isunknown is
             // the whole mask.
             const ir::Index xmask =
-              sp.four ? b.convert(b.unary(ir::Inst::Tag::IsUnknown, v, l), word, false, l) : int_const(0, 64, b, l);
+              sp.four ? b.convert(b.unary(hir::Inst::Tag::IsUnknown, v, l), word, false, l) : int_const(0, 64, b, l);
             b.cover_ctl(
               ir::CoverOp::Hit, { { b.load(handle, l), b.convert(val, word, false, l), xmask } }, type_idx, k, l);
         }
@@ -1111,19 +1111,19 @@ void Lowerer::cover_event_process(const slang::ast::CovergroupType& cgt, uint32_
     const ir::Signal prev = declare_temp(mask_type(1), "cover_clk");
     const TempCell   cur  = make_temp_cell(word, "cover_inst");
 
-    ir::Builder     b(module_);
+    hir::Builder    b(module_);
     const ir::Index clk_now = b.convert(load_signal(clock, b, l), module_.pool.bit_type, false, l);
     const ir::Index clk_was = load_signal(prev, b, l);
     ir::Index       fired   = ir::Index{};
     switch (edge) {
         case ir::Edge::Positive:
-            fired = b.binary(ir::Inst::Tag::Band, clk_now, bit_not(clk_was, b, l), l);
+            fired = b.binary(hir::Inst::Tag::Band, clk_now, bit_not(clk_was, b, l), l);
             break;
         case ir::Edge::Negative:
-            fired = b.binary(ir::Inst::Tag::Band, clk_was, bit_not(clk_now, b, l), l);
+            fired = b.binary(hir::Inst::Tag::Band, clk_was, bit_not(clk_now, b, l), l);
             break;
         case ir::Edge::Any:
-            fired = b.binary(ir::Inst::Tag::Ne, clk_now, clk_was, l);
+            fired = b.binary(hir::Inst::Tag::Ne, clk_now, clk_was, l);
             break;
     }
     b.store(b.signal(prev, l), clk_now, l);
@@ -1137,7 +1137,7 @@ void Lowerer::cover_event_process(const slang::ast::CovergroupType& cgt, uint32_
     b.store(cur_lv, first, l);
     b.open_region();
     const ir::Index      h    = b.load(cur.lv(b, l), l);
-    const ir::Index      pred = b.binary(ir::Inst::Tag::Ne, h, int_const(0, 64, b, l), l);
+    const ir::Index      pred = b.binary(hir::Inst::Tag::Ne, h, int_const(0, 64, b, l), l);
     const ir::ExtraSlice cond = b.close_region();
     b.open_region();
     const ir::Index bh = b.load(cur.lv(b, l), l);
@@ -1172,7 +1172,7 @@ void Lowerer::cover_event_process(const slang::ast::CovergroupType& cgt, uint32_
 // every instance of the module, and so is this body. Outside every instance (a
 // package or `$unit` constructs it) the prefix is empty, and what the type's own
 // name makes of it is the whole name.
-ir::Index Lowerer::lower_new_covergroup(const slang::ast::NewCovergroupExpression& nc, ir::Builder& b) {
+ir::Index Lowerer::lower_new_covergroup(const slang::ast::NewCovergroupExpression& nc, hir::Builder& b) {
     const slang::ast::Type& t = nc.type->getCanonicalType();
     if (!t.isCovergroup()) {
         internal_error("internal: a covergroup constructor of a type that is not a covergroup");
@@ -1240,7 +1240,7 @@ bool Lowerer::is_cover_method(const slang::ast::SubroutineSymbol& sub) {
 // member of the receiver (`h.cp`), which the handle is read off.
 ir::Index Lowerer::lower_cover_method(const slang::ast::CallExpression&   call,
                                       const slang::ast::SubroutineSymbol& sub,
-                                      ir::Builder&                        b) {
+                                      hir::Builder&                       b) {
     const ir::SourceLoc      l     = loc(call);
     const slang::ast::Scope* owner = sub.getParentScope();
     if (owner->asSymbol().kind == SymbolKind::CoverCross) {
@@ -1437,8 +1437,9 @@ std::optional<Lowerer::CoverOptRef> Lowerer::cover_option_ref(const Expression& 
 
 // A read of an instance option. The ones nothing can assign after the definition are
 // constants of the type; weight, goal, at_least and the strings live in the instance.
-ir::Index Lowerer::lower_cover_option_read(const slang::ast::MemberAccessExpression& ma, const CoverOptRef& r,
-                                           ir::Builder& b) {
+ir::Index Lowerer::lower_cover_option_read(const slang::ast::MemberAccessExpression& ma,
+                                           const CoverOptRef&                        r,
+                                           hir::Builder&                             b) {
     const ir::SourceLoc l = loc(ma);
     if (r.on_cross) {
         unsupported("cross coverage (LRM 19.6) is not supported");
@@ -1525,7 +1526,7 @@ ir::Index Lowerer::lower_cover_option_read(const slang::ast::MemberAccessExpress
 // be assigned procedurally after a covergroup has been instantiated"). Only a blocking
 // assignment: a coverage option is runtime state of the instance, not a signal, so there is
 // nothing to stage in the NBA region, and a compound update has no lvalue to read back.
-ir::Index Lowerer::lower_cover_option_write(const AssignmentExpression& a, const CoverOptRef& r, ir::Builder& b) {
+ir::Index Lowerer::lower_cover_option_write(const AssignmentExpression& a, const CoverOptRef& r, hir::Builder& b) {
     const ir::SourceLoc l = loc(a);
     if (r.on_cross) {
         unsupported("cross coverage (LRM 19.6) is not supported");

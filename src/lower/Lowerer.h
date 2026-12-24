@@ -82,7 +82,7 @@
 
 #include "SourceMap.h"
 #include "Sva.h"
-#include "ir/Builder.h"
+#include "hir/Builder.h"
 #include "ir/Partition.h"
 #include "ir/TypeModel.h"
 #include "runtime/Coverage.h"
@@ -1324,7 +1324,7 @@ public:
                                             const slang::ast::InstanceBodySymbol* named,
                                             std::string_view                      what);
 
-    ir::Place vif_null_place(const slang::ast::Type& type, ir::Builder& b, ir::SourceLoc l);
+    ir::Place vif_null_place(const slang::ast::Type& type, hir::Builder& b, ir::SourceLoc l);
 
     uint32_t iface_scope_of(const InstanceSymbol& inst);
 
@@ -1556,7 +1556,7 @@ private:
     //    exactly where it was.
     //
     //  * No partial process. A procedural block, continuous assign or gate
-    //    builds into an `ir::Builder` local to its own lowering function and
+    //    builds into an `hir::Builder` local to its own lowering function and
     //    appends the process only at the very end, so a throw discards the
     //    partial body wholesale.
     //
@@ -1574,7 +1574,7 @@ private:
     template<typename Fn>
     void recover(Fn&& fn) {
         const bool                             had_preinit = preinit_.has_value();
-        const std::optional<ir::Builder::Mark> pre = had_preinit ? std::optional{ preinit_->mark() } : std::nullopt;
+        const std::optional<hir::Builder::Mark> pre = had_preinit ? std::optional{ preinit_->mark() } : std::nullopt;
         try {
             fn();
         } catch (const LowerError& e) {
@@ -1598,14 +1598,14 @@ private:
     ir::SourceLoc loc(const Expression& e) const;
     ir::SourceLoc loc(const Statement& s) const;
 
-    ir::Index lower_index(const Expression& e, ir::Builder& b);
+    ir::Index lower_index(const Expression& e, hir::Builder& b);
 
     // An operand the backend reads as a SIGNED number -- an index, a size, a count.
     // A signed value passes through, and the backend sign-extends it; an unsigned
     // one is zero-extended one bit past its width (at least to 64 bits first), so
     // that reading is exact and the top bit of an unsigned value is never taken for
     // a sign.
-    ir::Index as_signed_number(ir::Index v, const slang::ast::Type& t, ir::Builder& b, ir::SourceLoc l);
+    ir::Index as_signed_number(ir::Index v, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l);
 
     static ir::SourceSpan span_of(const Symbol& sym);
 
@@ -1613,7 +1613,7 @@ private:
 
     std::string banner_at(slang::SourceLocation sl) const;
 
-    void emit_report(ir::Builder&                b,
+    void emit_report(hir::Builder&               b,
                      uint32_t                    level,
                      const std::string&          where,
                      std::string_view            fmt,
@@ -1697,7 +1697,7 @@ private:
                         ir::Index                          handle,
                         ir::Ref                            class_ref,
                         slang::SourceLocation              where,
-                        ir::Builder&                       b,
+                        hir::Builder&                      b,
                         ir::SourceLoc                      l);
 
     ir::Ref lower_weak_class(const slang::ast::ClassType& clt);
@@ -1709,12 +1709,12 @@ private:
     void emit_weak_ctor(std::span<const Expression* const> actuals,
                         ir::Index                          handle,
                         ir::Ref                            class_ref,
-                        ir::Builder&                       b,
+                        hir::Builder&                      b,
                         ir::SourceLoc                      l);
 
-    std::pair<ir::Index, ir::Ref> builtin_receiver(const CallExpression& call, ir::Builder& b);
+    std::pair<ir::Index, ir::Ref> builtin_receiver(const CallExpression& call, hir::Builder& b);
 
-    ir::Index weak_notifier_handle(const CallExpression& get, ir::Builder& b);
+    ir::Index weak_notifier_handle(const CallExpression& get, hir::Builder& b);
 
     static bool is_process_method(const slang::ast::SubroutineSymbol& sub);
 
@@ -1810,20 +1810,20 @@ private:
         bool                           is_event = false;
     };
 
-    ir::Index bit_like(ir::Index like, uint64_t value, ir::Builder& b, ir::SourceLoc l);
-    ir::Index in_lvalue_domain(ir::Place lv, ir::Index v, ir::Builder& b, ir::SourceLoc l);
-    void      store_leaf(ir::Inst::Tag        tag,
+    ir::Index bit_like(ir::Index like, uint64_t value, hir::Builder& b, ir::SourceLoc l);
+    ir::Index in_lvalue_domain(ir::Place lv, ir::Index v, hir::Builder& b, ir::SourceLoc l);
+    void      store_leaf(hir::Inst::Tag       tag,
                          const IntraNbTiming* t,
                          ir::Place            lv,
                          ir::Index            v,
-                         ir::Builder&         b,
+                         hir::Builder&        b,
                          ir::SourceLoc        l);
 
     void emit_struct_store(ir::Place            lhs_base,
                            ir::Ref              sty,
                            const Expression&    rhs,
-                           ir::Inst::Tag        tag,
-                           ir::Builder&         b,
+                           hir::Inst::Tag       tag,
+                           hir::Builder&        b,
                            ir::SourceLoc        l,
                            const IntraNbTiming* nbt = nullptr);
 
@@ -1832,29 +1832,29 @@ private:
     void emit_struct_field_defaults(ir::Place               lhs,
                                     ir::Ref                 sty,
                                     const slang::ast::Type& sv_type,
-                                    ir::Builder&            b,
+                                    hir::Builder&           b,
                                     ir::SourceLoc           l);
 
     static bool aggregate_has_field_defaults(const slang::ast::Type& t);
 
-    void emit_field_defaults(ir::Place lv, const slang::ast::Type& sv_type, ir::Builder& b, ir::SourceLoc l);
+    void emit_field_defaults(ir::Place lv, const slang::ast::Type& sv_type, hir::Builder& b, ir::SourceLoc l);
 
     void emit_string_literal_array_store(ir::Place            lhs,
                                          ir::Ref              type,
                                          const ir::Type&      t,
                                          std::string_view     text,
-                                         ir::Inst::Tag        tag,
-                                         ir::Builder&         b,
+                                         hir::Inst::Tag       tag,
+                                         hir::Builder&        b,
                                          ir::SourceLoc        l,
                                          const IntraNbTiming* nbt = nullptr);
 
-    void emit_string_array_store(ir::Place lhs, ir::Ref type, ir::Index str, ir::Builder& b, ir::SourceLoc l);
+    void emit_string_array_store(ir::Place lhs, ir::Ref type, ir::Index str, hir::Builder& b, ir::SourceLoc l);
 
     void emit_agg_store(ir::Place            lhs,
                         ir::Ref              type,
                         const Expression&    rhs,
-                        ir::Inst::Tag        tag,
-                        ir::Builder&         b,
+                        hir::Inst::Tag       tag,
+                        hir::Builder&        b,
                         ir::SourceLoc        l,
                         const IntraNbTiming* nbt = nullptr);
 
@@ -1865,16 +1865,16 @@ private:
     void emit_agg_conditional(ir::Place                    lhs,
                               ir::Ref                      type,
                               const ConditionalExpression& c,
-                              ir::Inst::Tag                tag,
-                              ir::Builder&                 b,
+                              hir::Inst::Tag               tag,
+                              hir::Builder&                b,
                               ir::SourceLoc                l);
 
     void emit_agg_cond_ambiguous(ir::Place                    lhs,
                                  ir::Ref                      type,
                                  const slang::ast::Type&      sv_type,
                                  const ConditionalExpression& c,
-                                 ir::Inst::Tag                tag,
-                                 ir::Builder&                 b,
+                                 hir::Inst::Tag               tag,
+                                 hir::Builder&                b,
                                  ir::SourceLoc                l);
 
     void emit_agg_cond_elementwise(ir::Place               lhs,
@@ -1882,17 +1882,17 @@ private:
                                    const slang::ast::Type& sv_type,
                                    ir::Place               ta,
                                    ir::Place               tb,
-                                   ir::Inst::Tag           tag,
-                                   ir::Builder&            b,
+                                   hir::Inst::Tag          tag,
+                                   hir::Builder&           b,
                                    ir::SourceLoc           l);
 
-    ir::Index agg_cond_elem_match(ir::Place a, ir::Place other, ir::Ref ety, ir::Builder& b, ir::SourceLoc l);
+    ir::Index agg_cond_elem_match(ir::Place a, ir::Place other, ir::Ref ety, hir::Builder& b, ir::SourceLoc l);
 
     void emit_table7_1_default(ir::Place               lv,
                                ir::Ref                 ty,
                                const slang::ast::Type& sv_type,
-                               ir::Inst::Tag           tag,
-                               ir::Builder&            b,
+                               hir::Inst::Tag          tag,
+                               hir::Builder&           b,
                                ir::SourceLoc           l);
 
     void emit_handle_literal_init(ir::Place                          lhs,
@@ -1900,37 +1900,34 @@ private:
                                   const ir::Type&                    t,
                                   std::span<const Expression* const> elems,
                                   uint32_t                           reps,
-                                  ir::Inst::Tag                      tag,
-                                  ir::Builder&                       b,
+                                  hir::Inst::Tag                     tag,
+                                  hir::Builder&                      b,
                                   ir::SourceLoc                      l);
 
     void emit_assoc_literal_init(ir::Place         lhs,
                                  ir::Ref           type,
                                  const Expression& rhs,
-                                 ir::Inst::Tag     tag,
-                                 ir::Builder&      b,
+                                 hir::Inst::Tag    tag,
+                                 hir::Builder&     b,
                                  ir::SourceLoc     l);
 
-    ir::Index lower_assoc_value(const Expression&       e,
-                                const slang::ast::Type& elem,
-                                ir::Builder&            b,
-                                ir::SourceLoc           l);
+    ir::Index lower_assoc_value(const Expression& e, const slang::ast::Type& elem, hir::Builder& b, ir::SourceLoc l);
 
     // Copies the value at place `rhs` to place `lhs`, both of `type`. A blocking copy of an
     // aggregate is one instruction. A nonblocking one is a deferred store of each leaf.
     void emit_agg_copy(ir::Place            lhs,
                        ir::Place            rhs,
                        ir::Ref              type,
-                       ir::Inst::Tag        tag,
-                       ir::Builder&         b,
+                       hir::Inst::Tag       tag,
+                       hir::Builder&        b,
                        ir::SourceLoc        l,
                        const IntraNbTiming* nbt = nullptr);
 
     void emit_handle_member_copy(ir::Place         lhs,
                                  const Expression& rhs,
                                  ir::Ref           type,
-                                 ir::Inst::Tag     tag,
-                                 ir::Builder&      b,
+                                 hir::Inst::Tag    tag,
+                                 hir::Builder&     b,
                                  ir::SourceLoc     l);
 
     static bool is_whole_array_lvalue(const Expression& e);
@@ -1957,14 +1954,14 @@ private:
 
     static const slang::ast::AssignmentPatternExpressionBase* as_assignment_pattern(const Expression& e);
 
-    ir::Index lower_packed_pattern(const Expression& expr, ir::Builder& b);
+    ir::Index lower_packed_pattern(const Expression& expr, hir::Builder& b);
 
-    ir::Place lower_agg_eq_operand(const Expression& e, ir::Builder& b);
+    ir::Place lower_agg_eq_operand(const Expression& e, hir::Builder& b);
 
     ir::Index lower_struct_eq(const Expression& lhs,
                               const Expression& rhs,
                               ir::AggEqMode     mode,
-                              ir::Builder&      b,
+                              hir::Builder&     b,
                               ir::SourceLoc     l);
 
     void guard_agg_eq_members(ir::Ref type, ir::AggEqMode mode);
@@ -2023,11 +2020,11 @@ private:
     ir::Index coerce(ir::Index               v,
                      const slang::ast::Type& from,
                      ir::Ref                 to,
-                     ir::Builder&            b,
+                     hir::Builder&           b,
                      ir::SourceLoc           l,
                      std::optional<bool>     sign_extend = std::nullopt);
 
-    ir::Index narrow_to_declared(ir::Index v, const slang::ast::Type& declared, ir::Builder& b, ir::SourceLoc l);
+    ir::Index narrow_to_declared(ir::Index v, const slang::ast::Type& declared, hir::Builder& b, ir::SourceLoc l);
 
     ir::Ref lower_int_literal(const IntegerLiteral& lit);
 
@@ -2052,7 +2049,7 @@ private:
                          ir::Ref                     ty,
                          const slang::ast::Type&     sv_type,
                          const slang::ConstantValue& cv,
-                         ir::Builder&                b,
+                         hir::Builder&               b,
                          ir::SourceLoc               l);
 
     // -- Signals --
@@ -2113,7 +2110,7 @@ private:
 
     NetDelay net_delay_of(const NetSymbol& net);
 
-    ir::Index scaled_net_delay(const NetDelay& d, ir::Builder& b);
+    ir::Index scaled_net_delay(const NetDelay& d, hir::Builder& b);
 
     static bool is_modeled_net_kind(NetType::NetKind kind);
 
@@ -2159,7 +2156,7 @@ private:
     // whole-net/array driver) covers the whole net and so overlaps every other
     // driver. Procedural writes are not continuous drivers and are not tracked.
 
-    static ir::Inst::Tag net_resolve_tag(NetType::NetKind kind);
+    static hir::Inst::Tag net_resolve_tag(NetType::NetKind kind);
 
     static std::optional<int> net_pull_value(NetType::NetKind kind);
 
@@ -2191,9 +2188,9 @@ private:
 
     static bool is_elaboration_constant(const ValueSymbol& s);
 
-    std::optional<ir::Index> try_lower_constant_select(const Expression& expr, ir::Builder& b, ir::SourceLoc l);
+    std::optional<ir::Index> try_lower_constant_select(const Expression& expr, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place select_base_lvalue(const Expression& base, ir::Builder& b, ir::SourceLoc l);
+    ir::Place select_base_lvalue(const Expression& base, hir::Builder& b, ir::SourceLoc l);
 
     void record_net_driver(const Expression& lhs);
 
@@ -2317,7 +2314,7 @@ private:
     ir::Index build_driver_slot_value(ir::Signal        net,
                                       const Expression& left,
                                       ir::Index         driven,
-                                      ir::Builder&      b,
+                                      hir::Builder&     b,
                                       ir::SourceLoc     l);
 
     void reject_concat_resolved_driver(const Expression& lhs);
@@ -2327,13 +2324,13 @@ private:
                            ir::Signal        slot,
                            ir::Index         val,
                            const Expression* delay_expr,
-                           ir::Builder&      b,
+                           hir::Builder&     b,
                            ir::SourceLoc     l);
 
     void emit_resolved_driver(ir::Signal                  net,
                               const AssignmentExpression& a,
                               const Expression&           left,
-                              ir::Builder&                b,
+                              hir::Builder&               b,
                               ir::SourceLoc               l,
                               uint16_t                    strength   = 0x0303,
                               const Expression*           delay_expr = nullptr);
@@ -2382,7 +2379,7 @@ private:
 
     void check_mos_switch_strength(const PrimitiveInstanceSymbol& gi, const Expression& out_left);
 
-    void store_every_element(ir::Place lv, ir::Ref ty, ir::Index val, ir::Builder& b, ir::SourceLoc l);
+    void store_every_element(ir::Place lv, ir::Ref ty, ir::Index val, hir::Builder& b, ir::SourceLoc l);
 
     // -- Processes --
 
@@ -2392,7 +2389,7 @@ private:
 
     void add_continuous_process(std::vector<ir::WaitEvent> wait_events,
                                 ir::SourceLoc              l,
-                                ir::Builder&               b,
+                                hir::Builder&              b,
                                 bool                       reactive_home = false);
 
     // -- Procedural continuous assignment: force / release (LRM 10.6.2) --
@@ -2463,35 +2460,38 @@ private:
 
     static const MemberAccessExpression* vif_member_access(const Expression& lhs);
 
-    ir::Index vif_handle_of(ir::Place lv, const ir::Builder& b);
+    ir::Index vif_handle_of(ir::Place lv, const hir::Builder& b);
 
-    ir::Place pca_state_lv(ir::Signal state, ir::Index handle, ir::Builder& b, ir::SourceLoc l);
+    ir::Place pca_state_lv(ir::Signal state, ir::Index handle, hir::Builder& b, ir::SourceLoc l);
 
     std::vector<ir::WaitEvent> with_force_wake(std::vector<ir::WaitEvent> ev, const Expression& lhs);
 
-    ir::Index site_const(uint32_t id, ir::Builder& b, ir::SourceLoc l);
+    ir::Index site_const(uint32_t id, hir::Builder& b, ir::SourceLoc l);
 
     // `state_lv`, when given, receives the lvalue of the state signal the predicate reads, for
     // the override mark of a store the predicate guards.
     ir::Index site_is(ir::Signal                site,
                       uint32_t                  id,
-                      ir::Builder&              b,
+                      hir::Builder&             b,
                       ir::SourceLoc             l,
                       ir::Index                 handle   = ir::kNoIndex,
                       std::optional<ir::Place>* state_lv = nullptr);
 
-    ir::Index not_forced(const ForceInfo& fi, bool also_assign, ir::Builder& b, ir::SourceLoc l,
-                         ir::Index handle = ir::kNoIndex);
+    ir::Index not_forced(const ForceInfo& fi,
+                         bool             also_assign,
+                         hir::Builder&    b,
+                         ir::SourceLoc    l,
+                         ir::Index        handle = ir::kNoIndex);
 
-    ir::Index gated_store(const AssignmentExpression& a, const ForceInfo& fi, ir::Builder& b);
+    ir::Index gated_store(const AssignmentExpression& a, const ForceInfo& fi, hir::Builder& b);
 
     ForceInfo* pca_info_of_lvalue(const Expression& lhs);
 
     void store_or_gate(const ForceInfo*     fi,
-                       ir::Inst::Tag        tag,
+                       hir::Inst::Tag       tag,
                        ir::Place            lv,
                        ir::Index            v,
-                       ir::Builder&         b,
+                       hir::Builder&        b,
                        ir::SourceLoc        l,
                        const IntraNbTiming* nbt = nullptr);
 
@@ -2512,7 +2512,7 @@ private:
                         std::optional<ir::OverrideKind> apply,
                         const std::optional<ir::Place>& state_lv,
                         PredFn                          pred_fn) {
-        ir::Builder     rb(module_);
+        hir::Builder    rb(module_);
         const ir::Index pred = pred_fn(rb);
         rb.open_region();
         const ir::Place dst   = rb.signal(v, l);
@@ -2530,11 +2530,11 @@ private:
         add_continuous_process(std::move(ev), l, rb);
     }
 
-    void lower_proc_assign(const ProceduralAssignStatement& s, ir::Builder& b);
+    void lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder& b);
 
-    void lower_proc_deassign(const ProceduralDeassignStatement& s, ir::Builder& b);
+    void lower_proc_deassign(const ProceduralDeassignStatement& s, hir::Builder& b);
 
-    void release_net(const Expression& lv, const ValueSymbol& root, ir::Builder& b, ir::SourceLoc l);
+    void release_net(const Expression& lv, const ValueSymbol& root, hir::Builder& b, ir::SourceLoc l);
 
     void lower_net_initializer(const NetSymbol& ns);
 
@@ -2576,7 +2576,7 @@ private:
 
     static std::optional<GateOp> gate_op_of(std::string_view name);
 
-    static ir::Inst::Tag gate_fold_tag(GateOp op);
+    static hir::Inst::Tag gate_fold_tag(GateOp op);
 
     static bool gate_inverted(GateOp op);
 
@@ -2619,32 +2619,32 @@ private:
 
     void lower_gate(const PrimitiveInstanceSymbol& gi);
 
-    ir::Place gate_bit_lvalue(ir::Signal sig, uint32_t bit, ir::Builder& b, ir::SourceLoc l);
+    ir::Place gate_bit_lvalue(ir::Signal sig, uint32_t bit, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index gate_output_value(const Expression& left, ir::Index val, ir::Builder& b, ir::SourceLoc l);
+    ir::Index gate_output_value(const Expression& left, ir::Index val, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index gate_input_value(const GateInput& in, ir::Builder& b, ir::SourceLoc l, bool pass_z = false);
+    ir::Index gate_input_value(const GateInput& in, hir::Builder& b, ir::SourceLoc l, bool pass_z = false);
 
     void collect_gate_sensitivity(std::span<const GateInput> inputs, std::vector<ir::WaitEvent>& wait_events);
 
     ir::Index gate_folded_value(GateOp                      op,
                                 std::span<const GateInput>  inputs,
                                 std::vector<ir::WaitEvent>& wait_events,
-                                ir::Builder&                b,
+                                hir::Builder&               b,
                                 ir::SourceLoc               l);
 
     ir::Index gate_tristate_value(TriGate                     tg,
                                   const GateInput&            data,
                                   const GateInput&            ctrl,
                                   std::vector<ir::WaitEvent>& wait_events,
-                                  ir::Builder&                b,
+                                  hir::Builder&               b,
                                   ir::SourceLoc               l,
                                   bool                        pass_z = false);
 
     void emit_gate_as_process(GateTerm                   output,
                               ir::Index                  val,
                               std::vector<ir::WaitEvent> wait_events,
-                              ir::Builder&               b,
+                              hir::Builder&              b,
                               ir::SourceLoc              l,
                               const Expression*          delay_expr = nullptr);
 
@@ -2652,7 +2652,7 @@ private:
                                    ir::Signal                 net,
                                    ir::Index                  val,
                                    std::vector<ir::WaitEvent> wait_events,
-                                   ir::Builder&               b,
+                                   hir::Builder&              b,
                                    ir::SourceLoc              l,
                                    uint16_t                   strength   = 0x0303,
                                    const Expression*          delay_expr = nullptr);
@@ -2663,7 +2663,7 @@ private:
 
     void collect_expr_reads(const Expression& expr, std::vector<ir::WaitEvent>& out);
 
-    ir::Index lower_port_output(const AssignmentExpression& a, ir::Index port_value, ir::Builder& b);
+    ir::Index lower_port_output(const AssignmentExpression& a, ir::Index port_value, hir::Builder& b);
 
     static const Statement& unwrap_blocks(const Statement& stmt);
 
@@ -2700,7 +2700,7 @@ private:
     ir::Index prop_notifier_handle(const Expression&                      e,
                                    const slang::ast::ClassPropertySymbol& prop,
                                    ir::Edge                               edge,
-                                   ir::Builder&                           b,
+                                   hir::Builder&                          b,
                                    bool                                   null_ok = false);
 
     // True when a `@(...)` on this expression needs a runtime event HANDLE rather
@@ -2717,7 +2717,7 @@ private:
     // Set while an INTRA-BODY wait is being collected: the builder its handle
     // expressions lower into. Null while a process's static sensitivity is
     // collected, which is what makes event_signal refuse a frame-held event there.
-    ir::Builder* wait_builder_ = nullptr;
+    hir::Builder* wait_builder_ = nullptr;
     // Set when a listed event was a member of a never-bound virtual interface:
     // the located LRM 25.9 run-time fatal just emitted replaces the wait, so an
     // empty event list is complete rather than malformed (lower_event_wait).
@@ -2754,7 +2754,7 @@ private:
 
     void add_callee_wait_events(const Expression& e, std::vector<ir::WaitEvent>& reads);
 
-    void push_wait_edges(const ExprWaitDeps& deps, ir::Builder& b, ir::SourceLoc l, std::vector<ir::WaitEdge>& edges);
+    void push_wait_edges(const ExprWaitDeps& deps, hir::Builder& b, ir::SourceLoc l, std::vector<ir::WaitEdge>& edges);
 
     // Whether the event expression `e` is waited on by sampling it: it reads heap state
     // (event_expr_reads_heap, or a fork-captured automatic) and something can wake the
@@ -2785,10 +2785,10 @@ private:
                                 ir::Index            cur,
                                 ir::Ref              ty,
                                 slang::ast::EdgeKind edge,
-                                ir::Builder&         b,
+                                hir::Builder&        b,
                                 ir::SourceLoc        l);
 
-    void lower_sampled_event_wait(std::span<const SignalEventControl* const> members, ir::Builder& b, ir::SourceLoc l);
+    void lower_sampled_event_wait(std::span<const SignalEventControl* const> members, hir::Builder& b, ir::SourceLoc l);
 
     void declare_shared_notifiers(const RootSymbol& root);
 
@@ -2796,35 +2796,34 @@ private:
 
     void register_shared_notifier(const slang::ast::Symbol& sym, ir::Ref class_ref, uint32_t field, bool container);
 
-    void lower_vif_clocking_drive(const MemberAccessExpression& ma, const AssignmentExpression& a,
-                                  ir::Builder& b);
+    void lower_vif_clocking_drive(const MemberAccessExpression& ma, const AssignmentExpression& a, hir::Builder& b);
 
-    void lower_event_wait(const TimingControl& tc, ir::Builder& b, ir::SourceLoc l);
+    void lower_event_wait(const TimingControl& tc, hir::Builder& b, ir::SourceLoc l);
 
-    void lower_implicit_event_wait(const Statement& body, ir::Builder& b, ir::SourceLoc l);
+    void lower_implicit_event_wait(const Statement& body, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_inferred_park(const Statement& body, SensitivityMode mode, ir::Builder& b, ir::SourceLoc l);
+    void emit_inferred_park(const Statement& body, SensitivityMode mode, hir::Builder& b, ir::SourceLoc l);
 
-    void lower_inferred_loop(const Statement& body, bool comb, ir::Builder& b, ir::SourceLoc l);
+    void lower_inferred_loop(const Statement& body, bool comb, hir::Builder& b, ir::SourceLoc l);
 
-    void lower_wait_order(const slang::ast::WaitOrderStatement& s, ir::Builder& b);
+    void lower_wait_order(const slang::ast::WaitOrderStatement& s, hir::Builder& b);
 
-    void emit_guarded_body(const Statement& body, const Expression& guard, ir::Builder& b, ir::SourceLoc l);
+    void emit_guarded_body(const Statement& body, const Expression& guard, hir::Builder& b, ir::SourceLoc l);
 
     void emit_guarded_wait(const std::vector<ir::WaitEdge>& edges,
                            const Expression&                guard,
-                           ir::Builder&                     b,
+                           hir::Builder&                    b,
                            ir::SourceLoc                    l);
 
-    void lower_intra_timing(const TimingControl& tc, ir::Builder& b, ir::SourceLoc l);
+    void lower_intra_timing(const TimingControl& tc, hir::Builder& b, ir::SourceLoc l);
 
     ir::Signal trigger_target(const Expression& target);
 
-    ir::Index event_handle(const Expression& e, ir::Builder& b);
+    ir::Index event_handle(const Expression& e, hir::Builder& b);
 
     uint32_t repeat_count_const(const Expression& e);
 
-    void lower_event_trigger(const EventTriggerStatement& ev, ir::Builder& b);
+    void lower_event_trigger(const EventTriggerStatement& ev, hir::Builder& b);
 
     const Expression* triggered_event(const Expression& e);
 
@@ -2837,15 +2836,15 @@ private:
 
     // -- Statements --
 
-    void lower_stmt(const Statement& stmt, ir::Builder& b);
+    void lower_stmt(const Statement& stmt, hir::Builder& b);
 
-    void lower_disable(const slang::ast::DisableStatement& s, ir::Builder& b);
+    void lower_disable(const slang::ast::DisableStatement& s, hir::Builder& b);
 
-    void lower_fork(const BlockStatement& blk, ir::Builder& b);
+    void lower_fork(const BlockStatement& blk, hir::Builder& b);
 
-    ir::Index lower_predicate(const Expression& cond, ir::Builder& b);
+    ir::Index lower_predicate(const Expression& cond, hir::Builder& b);
 
-    ir::Index lower_loop_cond(const Expression& cond, ir::Builder& b);
+    ir::Index lower_loop_cond(const Expression& cond, hir::Builder& b);
 
     bool chain_has_final_else(const ConditionalStatement& c) const;
 
@@ -2853,9 +2852,9 @@ private:
                               uint32_t              defer_mode,
                               bool                  is_fail,
                               slang::SourceLocation site,
-                              ir::Builder&          b);
+                              hir::Builder&         b);
 
-    void lower_deferred_assertion(const ImmediateAssertionStatement& a, ir::Builder& b);
+    void lower_deferred_assertion(const ImmediateAssertionStatement& a, hir::Builder& b);
 
     static const TimingControl* local_event_with_syntax(const TimingControl*             local,
                                                         const slang::syntax::SyntaxNode* want);
@@ -2974,7 +2973,7 @@ private:
 
     bool subroutine_parks(const SubroutineSymbol& sub);
 
-    void flush_deferred_on_resume(ir::Builder& b, ir::SourceLoc l);
+    void flush_deferred_on_resume(hir::Builder& b, ir::SourceLoc l);
 
     bool design_virtual_forks(slang::ast::Compilation& comp);
 
@@ -3010,13 +3009,13 @@ private:
 
     int32_t const_control_arg(const Expression& e, const char* what);
 
-    void store_control_bit(ir::Signal sig, bool set, ir::Builder& b, ir::SourceLoc l);
+    void store_control_bit(ir::Signal sig, bool set, hir::Builder& b, ir::SourceLoc l);
 
-    void store_control_locked(const MonitorControl& ctl, ir::Signal sig, bool set, ir::Builder& b, ir::SourceLoc l);
+    void store_control_locked(const MonitorControl& ctl, ir::Signal sig, bool set, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_control_write(const MonitorControl& ctl, AssertCtl code, ir::Builder& b, ir::SourceLoc l);
+    void emit_control_write(const MonitorControl& ctl, AssertCtl code, hir::Builder& b, ir::SourceLoc l);
 
-    void lower_assert_control(std::string_view name, const CallExpression& call, ir::Builder& b);
+    void lower_assert_control(std::string_view name, const CallExpression& call, hir::Builder& b);
 
     // -- Concurrent assertions (LRM 16) --------------------------------------
     //
@@ -3048,14 +3047,14 @@ private:
         ir::Signal busy{ 0 };
     };
 
-    void lower_concurrent_assertion(const slang::ast::ConcurrentAssertionStatement& a, ir::Builder& b);
+    void lower_concurrent_assertion(const slang::ast::ConcurrentAssertionStatement& a, hir::Builder& b);
 
     void expect_shape_check(const ir::AssertionMonitor& monitor, const Expression* disable);
 
     void emit_expect_wait(uint32_t                                        id,
-                          const ExpectPorts&                             ports,
+                          const ExpectPorts&                              ports,
                           const slang::ast::ConcurrentAssertionStatement& a,
-                          ir::Builder&                                    b);
+                          hir::Builder&                                   b);
 
     // The action blocks of one concurrent assertion (LRM 16.14), as slang
     // statements. Either may be absent. An absent fail action still reports: the
@@ -3202,37 +3201,37 @@ private:
 
     ir::Ref mask_const(std::span<const uint64_t> row, uint32_t states);
 
-    ir::Index zero_mask(uint32_t width, ir::Builder& b, ir::SourceLoc l);
+    ir::Index zero_mask(uint32_t width, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index slot_mask(uint32_t bit, uint32_t width, ir::Builder& b, ir::SourceLoc l);
+    ir::Index slot_mask(uint32_t bit, uint32_t width, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index load_signal(ir::Signal sig, ir::Builder& b, ir::SourceLoc l);
+    ir::Index load_signal(ir::Signal sig, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index bit_not(ir::Index v, ir::Builder& b, ir::SourceLoc l);
+    ir::Index bit_not(ir::Index v, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index mask_any(ir::Index mask, ir::Builder& b, ir::SourceLoc l);
+    ir::Index mask_any(ir::Index mask, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index mask_bit(ir::Index mask, uint32_t bit, uint32_t width, ir::Builder& b, ir::SourceLoc l);
+    ir::Index mask_bit(ir::Index mask, uint32_t bit, uint32_t width, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index mask_popcount(ir::Index mask, uint32_t width, ir::Builder& b, ir::SourceLoc l);
+    ir::Index mask_popcount(ir::Index mask, uint32_t width, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index int_const(uint64_t v, uint32_t width, ir::Builder& b, ir::SourceLoc l);
+    ir::Index int_const(uint64_t v, uint32_t width, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index rotl1(ir::Index v, uint32_t width, ir::Builder& b, ir::SourceLoc l);
+    ir::Index rotl1(ir::Index v, uint32_t width, hir::Builder& b, ir::SourceLoc l);
 
     void store_gated(ir::Signal    sig,
                      ir::Index     value,
                      ir::Index     active,
                      ir::Index     edge,
                      uint32_t      width,
-                     ir::Builder&  b,
+                     hir::Builder& b,
                      ir::SourceLoc l);
 
     ir::Index next_attempt_id(const MonitorState& st,
                               uint32_t            ring,
                               ir::Index           active,
                               ir::Index           edge,
-                              ir::Builder&        b,
+                              hir::Builder&       b,
                               ir::SourceLoc       l);
 
     std::vector<ir::Index> advance_attempt_ids(const ir::AssertionMonitor& mon,
@@ -3242,19 +3241,19 @@ private:
                                                ir::Index                   next,
                                                ir::Index                   id_now,
                                                ir::Index&                  fired,
-                                               ir::Builder&                b,
+                                               hir::Builder&               b,
                                                ir::SourceLoc               l);
 
     ir::Index automaton_advance(const ir::AssertionAutomaton& au,
                                 ir::Index                     current,
                                 ir::Index                     satisfied,
-                                ir::Builder&                  b,
+                                hir::Builder&                 b,
                                 ir::SourceLoc                 l);
 
     ir::Index automaton_satisfy(const ir::AssertionMonitor&   mon,
                                 const ir::AssertionAutomaton& au,
                                 std::span<const ir::Index>    roots,
-                                ir::Builder&                  b,
+                                hir::Builder&                 b,
                                 ir::SourceLoc                 l);
 
     // -- The verdict lattice -------------------------------------------------
@@ -3279,7 +3278,7 @@ private:
         ir::Index pending{};
     };
 
-    AttemptVerdict ring_verdict(ir::Index held, ir::Index states, ir::Index last, ir::Builder& b, ir::SourceLoc l);
+    AttemptVerdict ring_verdict(ir::Index held, ir::Index states, ir::Index last, hir::Builder& b, ir::SourceLoc l);
 
     // -- The counted discipline ----------------------------------------------
     //
@@ -3313,14 +3312,14 @@ private:
     // loop -- the one part of the counted path that is not straight-line, and only
     // ever around reporting. The automaton step itself stays branch-free.
     template<typename Body>
-    void repeat_verdict(ir::Index count, const Body& body, ir::Builder& b, ir::SourceLoc l) {
+    void repeat_verdict(ir::Index count, const Body& body, hir::Builder& b, ir::SourceLoc l) {
         const ir::Ref  ty  = mask_type(counter_bits);
         const TempCell rem = make_temp_cell(ty, "sva_verdicts");
         b.store(rem.lv(b, l), count, l);
 
         b.open_region();
         const ir::Index      cur  = b.load(rem.lv(b, l), l);
-        const ir::Index      pred = b.binary(ir::Inst::Tag::Ne, cur, zero_mask(counter_bits, b, l), l);
+        const ir::Index      pred = b.binary(hir::Inst::Tag::Ne, cur, zero_mask(counter_bits, b, l), l);
         const ir::ExtraSlice cond = b.close_region();
 
         b.open_region();
@@ -3330,7 +3329,7 @@ private:
         b.open_region();
         const ir::Index step_cur = b.load(rem.lv(b, l), l);
         const ir::Place dst      = rem.lv(b, l);
-        const ir::Index next     = b.binary(ir::Inst::Tag::Sub, step_cur, int_const(1, counter_bits, b, l), l);
+        const ir::Index next     = b.binary(hir::Inst::Tag::Sub, step_cur, int_const(1, counter_bits, b, l), l);
         b.store(dst, next, l);
         const ir::ExtraSlice step = b.close_region();
 
@@ -3341,7 +3340,7 @@ private:
                             ir::FunctionId    body,
                             ir::Index         active,
                             const ir::Signal* filter,
-                            ir::Builder&      b,
+                            hir::Builder&     b,
                             ir::SourceLoc     l);
 
     // Redirects assertion-expression operands to their Preponed shadows for the
@@ -3431,26 +3430,26 @@ private:
 
     static bool is_pure_bitvec_sysfn(std::string_view name);
 
-    ir::Signal sva_history_slot(ir::Signal live, const Expression* gate, uint32_t n, ir::Builder& b);
+    ir::Signal sva_history_slot(ir::Signal live, const Expression* gate, uint32_t n, hir::Builder& b);
 
-    void store_when(ir::Signal sig, ir::Index value, ir::Index when, ir::Builder& b, ir::SourceLoc l);
+    void store_when(ir::Signal sig, ir::Index value, ir::Index when, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_history_shift(const SvaHistory& hist, ir::Index edge, ir::Builder& b, ir::SourceLoc l);
+    void emit_history_shift(const SvaHistory& hist, ir::Index edge, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index def_one(ir::Index v, ir::Builder& b, ir::SourceLoc l);
-    ir::Index def_zero(ir::Index v, ir::Builder& b, ir::SourceLoc l);
+    ir::Index def_one(ir::Index v, hir::Builder& b, ir::SourceLoc l);
+    ir::Index def_zero(ir::Index v, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index edge_step(ir::Index old_v, ir::Index new_v, bool rising, ir::Builder& b, ir::SourceLoc l);
+    ir::Index edge_step(ir::Index old_v, ir::Index new_v, bool rising, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_sampled_value(std::string_view name, const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
+    ir::Index lower_sampled_value(std::string_view name, const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
     void reject_unsampled_call(const Expression& expr);
 
-    ir::Index eval_atom(const sva::Atom& atom, bool sampled, ir::Builder& b);
+    ir::Index eval_atom(const sva::Atom& atom, bool sampled, hir::Builder& b);
 
-    ir::Index eval_case_match(const sva::Atom& atom, ir::Builder& b, ir::SourceLoc l);
+    ir::Index eval_case_match(const sva::Atom& atom, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index eval_root(const sva::Result& lowered, uint32_t node, bool sampled, ir::Builder& b, ir::SourceLoc l);
+    ir::Index eval_root(const sva::Result& lowered, uint32_t node, bool sampled, hir::Builder& b, ir::SourceLoc l);
 
     ExpectPorts emit_monitor(const sva::Result&          lowered,
                             const ir::AssertionMonitor& mon,
@@ -3458,8 +3457,8 @@ private:
                             const AssertionActions&     act,
                             const MonitorControl*       ctl);
 
-    void emit_counted_step(const ir::AssertionMonitor&   mon,
-                           const MonitorState&           st,
+    void emit_counted_step(const ir::AssertionMonitor& mon,
+                           const MonitorState&         st,
                            // For expect_wake, which names the monitor whose waiters it
                            // drains. Unused by every other directive.
                            uint32_t                      id,
@@ -3473,13 +3472,13 @@ private:
                            ir::Index                     active,
                            ir::Index                     edge,
                            SvaHistory&                   hist,
-                           ir::Builder&                  b,
+                           hir::Builder&                 b,
                            ir::SourceLoc                 l);
 
     void emit_counted_finish(const ir::AssertionMonitor& mon,
                              const MonitorState&         st,
                              const AssertionActions&     act,
-                             ir::Builder&                b,
+                             hir::Builder&               b,
                              ir::SourceLoc               l);
 
     void emit_action_pends(const std::vector<ir::Index>& verdict,
@@ -3487,13 +3486,10 @@ private:
                            ir::Index                     active,
                            bool                          unlikely,
                            const ir::Signal*             filter,
-                           ir::Builder&                  b,
+                           hir::Builder&                 b,
                            ir::SourceLoc                 l);
 
-    ir::Index bare_seed_gate(const ir::AssertionMonitor& mon,
-                             const MonitorState&         st,
-                             ir::Builder&                b,
-                             ir::SourceLoc               l);
+    ir::Index bare_seed_gate(const ir::AssertionMonitor& mon, const MonitorState& st, hir::Builder& b, ir::SourceLoc l);
 
     void emit_expect_step(const MonitorState& st,
                           uint32_t            id,
@@ -3501,19 +3497,19 @@ private:
                           ir::Index           active,
                           ir::Index           verdict,
                           ir::Index           wake,
-                          ir::Builder&        b,
+                          hir::Builder&       b,
                           ir::SourceLoc       l);
 
     ir::Index any_verdict(const std::vector<ir::Index>& pass,
                           const std::vector<ir::Index>& fail,
-                          ir::Builder&                  b,
+                          hir::Builder&                 b,
                           ir::SourceLoc                 l);
 
     void emit_monitor_finish(const ir::AssertionMonitor& mon, const MonitorState& st, const AssertionActions& act);
 
-    void emit_cover_attempt(const MonitorState& st, ir::Index active, ir::Index edge, ir::Builder& b, ir::SourceLoc l);
+    void emit_cover_attempt(const MonitorState& st, ir::Index active, ir::Index edge, hir::Builder& b, ir::SourceLoc l);
 
-    void lower_immediate_assertion(const ImmediateAssertionStatement& a, ir::Builder& b);
+    void lower_immediate_assertion(const ImmediateAssertionStatement& a, hir::Builder& b);
 
     // -- Cover statistics (docs/design/functional-coverage.md, "Cover statements") --
     //
@@ -3522,20 +3518,20 @@ private:
     // what the `--coverage` report lists. `fmt` names the site to the runtime: the
     // record's operation, its kind, an ordinal per instance, and its source location.
     ir::Signal  new_cover_counter(ir::SourceLoc l);
-    void        bump_cover_counter(ir::Signal counter, ir::Builder& b, ir::SourceLoc l);
+    void        bump_cover_counter(ir::Signal counter, hir::Builder& b, ir::SourceLoc l);
     std::string cover_site_fmt(char op, std::string_view kind, const std::string& banner, uint32_t ordinal) const;
-    void        emit_cover_record(const std::string&         banner,
-                                  const std::string&         fmt,
+    void        emit_cover_record(const std::string&          banner,
+                                  const std::string&          fmt,
                                   std::span<const ir::Signal> counters,
-                                  ir::SourceLoc              l,
-                                  uint32_t                   defer,
-                                  ir::Builder&               b);
+                                  ir::SourceLoc               l,
+                                  uint32_t                    defer,
+                                  hir::Builder&               b);
     void        add_cover_report(const std::string&         banner,
                                  const std::string&         fmt,
                                  std::span<const ir::Signal> counters,
                                  ir::SourceSpan             span);
 
-    void lower_conditional(const ConditionalStatement& c, ir::Builder& b);
+    void lower_conditional(const ConditionalStatement& c, hir::Builder& b);
 
     // One arm of a collected if / else-if chain: the arm's cond_predicate and the
     // statement it guards. The predicate is a span because `&&&` makes a
@@ -3546,7 +3542,7 @@ private:
         const Statement*                                 body;
     };
 
-    void lower_unique_if(const ConditionalStatement& c, ir::Builder& b);
+    void lower_unique_if(const ConditionalStatement& c, hir::Builder& b);
 
     void dispatch_if_arms(const std::vector<IfArm>&     arms,
                           size_t                        k,
@@ -3555,19 +3551,19 @@ private:
                           bool                          no_match_report,
                           const std::string&            banner,
                           ir::SourceLoc                 rloc,
-                          ir::Builder&                  b);
+                          hir::Builder&                 b);
 
     void lower_if_chain(const ConditionalStatement& c,
                         bool                        report_no_match,
                         const std::string&          banner,
                         ir::SourceLoc               rloc,
-                        ir::Builder&                b);
+                        hir::Builder&               b);
 
-    ir::Index true_const(ir::Builder& b, ir::SourceLoc l);
+    ir::Index true_const(hir::Builder& b, ir::SourceLoc l);
 
-    void lower_var_decl(const VariableSymbol& vs, ir::Builder& b, bool force_frame = false);
+    void lower_var_decl(const VariableSymbol& vs, hir::Builder& b, bool force_frame = false);
 
-    void emit_default_init(ir::Place lv, ir::Ref ty, ir::Builder& b, ir::SourceLoc l);
+    void emit_default_init(ir::Place lv, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
 
     void lower_var_initializer(const VariableSymbol& vs);
 
@@ -3685,7 +3681,7 @@ private:
 
     const ClockingBlockState& default_clocking_state();
 
-    void lower_cycle_delay(const CycleDelayControl& cd, ir::Builder& b, ir::SourceLoc l);
+    void lower_cycle_delay(const CycleDelayControl& cd, hir::Builder& b, ir::SourceLoc l);
 
     const ClockingBlockSymbol& global_clocking();
 
@@ -3693,43 +3689,43 @@ private:
 
     const TimingControl& clocking_event_of(const TimingControl& tc);
 
-    void lower_clocking_drive(const ClockVarSymbol& cv, const AssignmentExpression& a, ir::Builder& b);
+    void lower_clocking_drive(const ClockVarSymbol& cv, const AssignmentExpression& a, hir::Builder& b);
 
     const ClockingBlockState& clocking_state(const ClockingBlockSymbol& cb);
 
-    void lower_for(const ForLoopStatement& f, ir::Builder& b);
+    void lower_for(const ForLoopStatement& f, hir::Builder& b);
 
-    void lower_while(const WhileLoopStatement& w, ir::Builder& b);
+    void lower_while(const WhileLoopStatement& w, hir::Builder& b);
 
-    void lower_do_while(const DoWhileLoopStatement& d, ir::Builder& b);
+    void lower_do_while(const DoWhileLoopStatement& d, hir::Builder& b);
 
-    void lower_wait_stmt(const WaitStatement& w, ir::Builder& b);
+    void lower_wait_stmt(const WaitStatement& w, hir::Builder& b);
 
-    void lower_forever(const Statement& body, ir::Builder& b);
+    void lower_forever(const Statement& body, hir::Builder& b);
 
-    void lower_repeat(const RepeatLoopStatement& r, ir::Builder& b);
+    void lower_repeat(const RepeatLoopStatement& r, hir::Builder& b);
 
-    void lower_foreach(const ForeachLoopStatement& f, ir::Builder& b);
+    void lower_foreach(const ForeachLoopStatement& f, hir::Builder& b);
 
     ir::Ref foreach_dim_ref(const ForeachLoopStatement& f, size_t dim);
 
-    ir::Place foreach_base_lv(const ForeachLoopStatement& f, size_t dim, ir::Builder& b, ir::SourceLoc l);
+    ir::Place foreach_base_lv(const ForeachLoopStatement& f, size_t dim, hir::Builder& b, ir::SourceLoc l);
 
-    void lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, ir::Builder& b);
+    void lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::Builder& b);
 
     void lower_foreach_runtime_dim(const ForeachLoopStatement& f,
                                    size_t                      dim,
                                    ir::Ref                     ty,
                                    ir::Place                   iter_lv,
                                    ir::Index                   len,
-                                   ir::Builder&                b,
+                                   hir::Builder&               b,
                                    ir::SourceLoc               l);
 
     void lower_foreach_assoc_dim(const ForeachLoopStatement& f,
                                  size_t                      dim,
                                  ir::Ref                     ty,
                                  ir::Place                   iter_lv,
-                                 ir::Builder&                b,
+                                 hir::Builder&               b,
                                  ir::SourceLoc               l);
 
     // Storage for a hidden compiler temporary: a loop counter, a once-evaluated
@@ -3746,7 +3742,7 @@ private:
         uint32_t   local    = 0;
         ir::Signal sig{};
 
-        ir::Place lv(ir::Builder& b, ir::SourceLoc l) const {
+        ir::Place lv(hir::Builder& b, ir::SourceLoc l) const {
             return is_local ? b.local(local, type, l) : b.signal(sig, l);
         }
     };
@@ -3757,7 +3753,7 @@ private:
 
     uint32_t next_temp_id();
 
-    void lower_for_step(const Expression& e, ir::Builder& b);
+    void lower_for_step(const Expression& e, hir::Builder& b);
 
     // The width/four-state/signedness a case's selector and labels are
     // compared at, plus the interned type built from them. Threading width/
@@ -3790,18 +3786,18 @@ private:
         ir::Index hi;
     };
 
-    InsideBounds inside_range_bounds(const ValueRangeExpression& vr, ir::Ref ty, bool is_signed, ir::Builder& b);
+    InsideBounds inside_range_bounds(const ValueRangeExpression& vr, ir::Ref ty, bool is_signed, hir::Builder& b);
 
     // The same range over a real selector: `sel >= lo && sel <= hi` at `real`.
-    ir::Index inside_real_range_pred(const ValueRangeExpression& vr, ir::Index sel, ir::Ref rty, ir::Builder& b);
+    ir::Index inside_real_range_pred(const ValueRangeExpression& vr, ir::Index sel, ir::Ref rty, hir::Builder& b);
 
-    ir::Index type_extreme(ir::Ref ty, bool is_signed, bool high, ir::Builder& b, ir::SourceLoc l);
+    ir::Index type_extreme(ir::Ref ty, bool is_signed, bool high, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index inside_assoc_pred(const Expression& m,
                                 ir::Index         sel,
                                 ir::Ref           ty,
                                 bool              real,
-                                ir::Builder&      b,
+                                hir::Builder&     b,
                                 ir::SourceLoc     l);
 
     CaseCompareType common_inside_type(const CaseStatement& c);
@@ -3810,13 +3806,13 @@ private:
                                       ir::Index         sel,
                                       ir::Ref           ty,
                                       bool              is_signed,
-                                      ir::Builder&      b);
+                                      hir::Builder&     b);
 
     ir::Index lower_inside_item_pred(const CaseStatement::ItemGroup& item,
                                      ir::Index                       sel,
                                      ir::Ref                         ty,
                                      bool                            is_signed,
-                                     ir::Builder&                    b);
+                                     hir::Builder&                   b);
 
     void lower_case_inside_item(const CaseStatement&                  c,
                                 size_t                                k,
@@ -3828,7 +3824,7 @@ private:
                                 const std::vector<std::vector<char>>& keep,
                                 const slang::ast::ASTContext&         astCtx,
                                 bool                                  report_viol,
-                                ir::Builder&                          b);
+                                hir::Builder&                         b);
 
     void lower_case_inside_unique(const CaseStatement&          c,
                                   ir::Index                     sel,
@@ -3838,32 +3834,32 @@ private:
                                   uint32_t                      key_width,
                                   const slang::ast::ASTContext& astCtx,
                                   bool                          no_match_report,
-                                  ir::Builder&                  b);
+                                  hir::Builder&                 b);
 
-    void lower_case_inside(const CaseStatement& c, ir::Builder& b);
+    void lower_case_inside(const CaseStatement& c, hir::Builder& b);
 
     static bool has_real_case_operand(const CaseStatement& c);
 
-    ir::Index real_case_label_pred(const Expression& label, ir::Index sel, ir::Ref rty, ir::Builder& b);
+    ir::Index real_case_label_pred(const Expression& label, ir::Index sel, ir::Ref rty, hir::Builder& b);
 
-    ir::Index real_case_item_pred(const CaseStatement::ItemGroup& item, ir::Index sel, ir::Ref rty, ir::Builder& b);
+    ir::Index real_case_item_pred(const CaseStatement::ItemGroup& item, ir::Index sel, ir::Ref rty, hir::Builder& b);
 
-    ir::Index string_case_label_pred(const Expression& label, ir::Index sel, ir::Builder& b);
+    ir::Index string_case_label_pred(const Expression& label, ir::Index sel, hir::Builder& b);
 
-    ir::Index string_case_item_pred(const CaseStatement::ItemGroup& item, ir::Index sel, ir::Builder& b);
+    ir::Index string_case_item_pred(const CaseStatement::ItemGroup& item, ir::Index sel, hir::Builder& b);
 
-    void lower_case_string_item(const CaseStatement& c, size_t k, ir::Index sel, bool report_viol, ir::Builder& b);
+    void lower_case_string_item(const CaseStatement& c, size_t k, ir::Index sel, bool report_viol, hir::Builder& b);
 
-    void lower_case_string(const CaseStatement& c, ir::Builder& b);
+    void lower_case_string(const CaseStatement& c, hir::Builder& b);
 
     void lower_case_real_item(const CaseStatement& c,
                               size_t               k,
                               ir::Index            sel,
                               ir::Ref              rty,
                               bool                 report_viol,
-                              ir::Builder&         b);
+                              hir::Builder&        b);
 
-    void lower_case_real(const CaseStatement& c, ir::Builder& b);
+    void lower_case_real(const CaseStatement& c, hir::Builder& b);
 
     std::vector<std::vector<char>> case_dedup(const CaseStatement&          c,
                                               uint32_t                      width,
@@ -3892,8 +3888,8 @@ private:
                                              const std::vector<std::vector<char>>* keep,
                                              const slang::ast::ASTContext&         astCtx);
 
-    std::vector<ir::Builder::SwitchArmBuild> lower_switch_arm_bodies(const std::vector<SwitchArmPlan>& plan,
-                                                                     ir::Builder&                      b);
+    std::vector<hir::Builder::SwitchArmBuild> lower_switch_arm_bodies(const std::vector<SwitchArmPlan>& plan,
+                                                                      hir::Builder&                     b);
 
     // A one-hot reverse-case plan: the base packed value and, per arm, the IR
     // bit position it selects and the body to run. `descending` picks Clz
@@ -3907,25 +3903,25 @@ private:
 
     std::optional<OneHotPlan> build_onehot_plan(const CaseStatement& c);
 
-    void emit_onehot(const CaseStatement& c, const OneHotPlan& plan, ir::Builder& b);
+    void emit_onehot(const CaseStatement& c, const OneHotPlan& plan, hir::Builder& b);
 
-    void lower_case(const CaseStatement& c, ir::Builder& b);
+    void lower_case(const CaseStatement& c, hir::Builder& b);
 
     void lower_case_unique(const CaseStatement&          c,
                            ir::Index                     sel,
-                           ir::Inst::Tag                 cmp,
+                           hir::Inst::Tag                cmp,
                            ir::Ref                       ty,
                            bool                          is_signed,
                            uint32_t                      width,
                            uint32_t                      key_width,
                            const slang::ast::ASTContext& astCtx,
                            bool                          no_match_report,
-                           ir::Builder&                  b);
+                           hir::Builder&                 b);
 
     void emit_overlap_check(const std::vector<ir::Index>& preds,
                             const std::string&            banner,
                             ir::SourceLoc                 rloc,
-                            ir::Builder&                  b);
+                            hir::Builder&                 b);
 
     void dispatch_preds(const CaseStatement&          c,
                         size_t                        k,
@@ -3935,13 +3931,13 @@ private:
                         const slang::ast::ASTContext& astCtx,
                         const std::vector<ir::Index>& preds,
                         bool                          no_match_report,
-                        ir::Builder&                  b,
+                        hir::Builder&                 b,
                         bool                          allow_switch = true);
 
     void lower_case_item(const CaseStatement&                  c,
                          size_t                                k,
                          ir::Index                             sel,
-                         ir::Inst::Tag                         cmp,
+                         hir::Inst::Tag                        cmp,
                          ir::Ref                               ty,
                          bool                                  is_signed,
                          uint32_t                              width,
@@ -3949,9 +3945,9 @@ private:
                          const std::vector<std::vector<char>>& keep,
                          const slang::ast::ASTContext&         astCtx,
                          bool                                  report_viol,
-                         ir::Builder&                          b);
+                         hir::Builder&                         b);
 
-    void lower_randcase(const slang::ast::RandCaseStatement& rc, ir::Builder& b);
+    void lower_randcase(const slang::ast::RandCaseStatement& rc, hir::Builder& b);
 
     // One weighted-choice draw: a value below the weight sum and the type it
     // carries, which is the type a cumulative weight is converted to for the compare.
@@ -3960,14 +3956,14 @@ private:
         ir::Ref   type;
     };
 
-    WeightDraw emit_weight_draw(ir::Index sum, uint32_t width, ir::Builder& b, ir::SourceLoc l);
+    WeightDraw emit_weight_draw(ir::Index sum, uint32_t width, hir::Builder& b, ir::SourceLoc l);
 
     void lower_randcase_arm(const slang::ast::RandCaseStatement& rc,
                             size_t                               k,
                             ir::Index                            acc,
                             const WeightDraw&                    draw,
                             const std::vector<ir::Index>&        weights,
-                            ir::Builder&                         b);
+                            hir::Builder&                        b);
 
     // -- randsequence (LRM 18.17) --
     //
@@ -4084,7 +4080,7 @@ private:
         }
     }
 
-    void lower_randsequence(const RandSequenceStatement& rs, ir::Builder& b);
+    void lower_randsequence(const RandSequenceStatement& rs, hir::Builder& b);
 
     void declare_capture_formals(const RandSeqCtx&        rs,
                                  FnCtx&                   ctx,
@@ -4097,7 +4093,7 @@ private:
                                    std::vector<ir::Ref>&    param_types,
                                    std::vector<ir::ArgDir>& arg_dirs);
 
-    void push_capture_args(const RandSeqCtx& rs, std::vector<ir::Operand>& args, ir::Builder& b, ir::SourceLoc l);
+    void push_capture_args(const RandSeqCtx& rs, std::vector<ir::Operand>& args, hir::Builder& b, ir::SourceLoc l);
 
     const RandSeqCtx& randseq_block(const RandSequenceStatement& rs);
 
@@ -4117,16 +4113,16 @@ private:
                         ir::Index                     rule_val,
                         ir::Place                     pos_lv,
                         ir::Ref                       i32,
-                        ir::Builder&                  b);
+                        hir::Builder&                 b);
 
     void gen_step_units(const RandSeqCtx&   rs,
                         const RsProd::Rule& rule,
                         uint32_t            u,
                         ir::Place           pos_lv,
                         ir::Ref             i32,
-                        ir::Builder&        b);
+                        hir::Builder&       b);
 
-    void gen_production(const RsProd& p, const RandSeqCtx& rs, ir::Builder& b);
+    void gen_production(const RsProd& p, const RandSeqCtx& rs, hir::Builder& b);
 
     // LRM 18.17.1's weighted choice among a production's alternative rules, with
     // `emit(k, b)` producing whatever the k-th rule means to the caller: generating
@@ -4139,7 +4135,7 @@ private:
     // precision, one draw over the total, and no draw at all when the total is zero
     // -- there is then no rule to pick, and drawing would shift the stream.
     template<typename F>
-    void gen_weighted_rules(const RsProd& p, std::span<const RsProd::Rule> rules, ir::Builder& b, F&& emit) {
+    void gen_weighted_rules(const RsProd& p, std::span<const RsProd::Rule> rules, hir::Builder& b, F&& emit) {
         const ir::SourceLoc l = to_source_loc(p.location);
 
         // An omitted weight is the integer literal 1 (LRM 18.17.1), whose
@@ -4164,7 +4160,7 @@ private:
         }
         ir::Index sum = weights[0];
         for (size_t k = 1; k < weights.size(); k++) {
-            sum = b.binary(ir::Inst::Tag::Add, sum, weights[k], l);
+            sum = b.binary(hir::Inst::Tag::Add, sum, weights[k], l);
         }
 
         const ir::Index zero = b.constant(module_.pool.put_int(wty, 0), l);
@@ -4174,7 +4170,7 @@ private:
         const ir::ExtraSlice pick_region = b.close_region();
         b.open_region();
         const ir::ExtraSlice none_region = b.close_region();
-        b.cond(b.binary(ir::Inst::Tag::Ne, sum, zero, l), pick_region, none_region, l);
+        b.cond(b.binary(hir::Inst::Tag::Ne, sum, zero, l), pick_region, none_region, l);
     }
 
     // One arm of the rule-selection ladder, shaped exactly like randcase's.
@@ -4184,14 +4180,14 @@ private:
                       ir::Index                     acc,
                       const WeightDraw&             draw,
                       const std::vector<ir::Index>& weights,
-                      ir::Builder&                  b,
+                      hir::Builder&                 b,
                       F&                            emit) {
         if (k == weights.size()) {
             return;
         }
         const ir::SourceLoc l    = to_source_loc(rules[k].ruleBlock->location);
-        const ir::Index     next = b.binary(ir::Inst::Tag::Add, acc, weights[k], l);
-        const ir::Index     pred = b.binary(ir::Inst::Tag::ULt, draw.value, b.convert(next, draw.type, false, l), l);
+        const ir::Index     next = b.binary(hir::Inst::Tag::Add, acc, weights[k], l);
+        const ir::Index     pred = b.binary(hir::Inst::Tag::ULt, draw.value, b.convert(next, draw.type, false, l), l);
 
         b.open_region();
         emit(k, b);
@@ -4204,11 +4200,11 @@ private:
         b.cond(pred, then_region, else_region, l);
     }
 
-    void gen_rule(const RsProd::Rule& rule, const RandSeqCtx& rs, ir::Builder& b);
+    void gen_rule(const RsProd::Rule& rule, const RandSeqCtx& rs, hir::Builder& b);
 
-    RandSeqRuleVars rule_vars(const RsProd::Rule& rule, bool declare, ir::Builder& b);
+    RandSeqRuleVars rule_vars(const RsProd::Rule& rule, bool declare, hir::Builder& b);
 
-    void gen_rand_join(const RsProd::Rule& rule, const RandSeqCtx& rs, const RandSeqRuleVars& vars, ir::Builder& b);
+    void gen_rand_join(const RsProd::Rule& rule, const RandSeqCtx& rs, const RandSeqRuleVars& vars, hir::Builder& b);
 
     // A boxed `output` / `inout` formal of a `rand join` operand: the driver's cell of
     // `type` the copy-out reads, and the cell holding the box of class `cls` the
@@ -4225,7 +4221,7 @@ private:
                                     bool                        boxed,
                                     std::vector<CopyOutArg>&    outs,
                                     std::vector<RandJoinBox>&   unbox,
-                                    ir::Builder&                b,
+                                    hir::Builder&               b,
                                     ir::SourceLoc               l);
 
     static void rand_join_rule_vars(const RsProd& p, std::vector<const VariableSymbol*>& out);
@@ -4234,7 +4230,7 @@ private:
     // clamped: LRM 18.17.5 constrains it to [0.0, 1.0] and defaults it to 0.5.
     static constexpr int64_t kRandJoinScale = 1024;
 
-    ir::Index rand_join_bias(const RsProd::Rule& rule, ir::Ref i32, ir::Builder& b, ir::SourceLoc l);
+    ir::Index rand_join_bias(const RsProd::Rule& rule, ir::Ref i32, hir::Builder& b, ir::SourceLoc l);
 
     // One arm of the interleaving pick: advance operand k by a single unit.
     template<typename OpVec>
@@ -4246,13 +4242,13 @@ private:
                            ir::Ref                       u32,
                            const RandSeqCtx&             rs,
                            const RandSeqRuleVars&        vars,
-                           ir::Builder&                  b,
+                           hir::Builder&                 b,
                            ir::SourceLoc                 l) {
         if (k == ops.size()) {
             return;
         }
-        const ir::Index next = b.binary(ir::Inst::Tag::Add, acc, weights[k], l);
-        const ir::Index pred = b.binary(ir::Inst::Tag::ULt, draw, next, l);
+        const ir::Index next = b.binary(hir::Inst::Tag::Add, acc, weights[k], l);
+        const ir::Index pred = b.binary(hir::Inst::Tag::ULt, draw, next, l);
 
         b.open_region();
         gen_rand_join_step(ops[k], rs, vars, b, l);
@@ -4269,7 +4265,7 @@ private:
     void gen_rand_join_step(const Op&              op,
                             const RandSeqCtx&      rs,
                             const RandSeqRuleVars& vars,
-                            ir::Builder&           b,
+                            hir::Builder&          b,
                             ir::SourceLoc          l) {
         const ir::Ref i32    = make_int_type(32, false);
         const auto    kconst = [&](int64_t v) { return b.constant(module_.pool.put_int(i32, v), l); };
@@ -4301,12 +4297,12 @@ private:
         const ir::Place pos_lv = op.pos.lv(b, l);
         const ir::Index cur    = b.load(op.pos.lv(b, l), l);
         const ir::Index one    = kconst(1);
-        const ir::Index next   = b.binary(ir::Inst::Tag::Add, cur, one, l);
+        const ir::Index next   = b.binary(hir::Inst::Tag::Add, cur, one, l);
         b.store(pos_lv, next, l);
         const ir::Index left     = b.load(op.nleft.lv(b, l), l);
-        const ir::Index dec      = b.binary(ir::Inst::Tag::Sub, left, kconst(1), l);
+        const ir::Index dec      = b.binary(hir::Inst::Tag::Sub, left, kconst(1), l);
         const ir::Place nleft_lv = op.nleft.lv(b, l);
-        const ir::Index stopped  = b.unary(ir::Inst::Tag::RedOr, b.load(op.stop.lv(b, l), l), l);
+        const ir::Index stopped  = b.unary(hir::Inst::Tag::RedOr, b.load(op.stop.lv(b, l), l), l);
         const ir::Index zero     = kconst(0);
         const ir::Index nleft    = b.select(stopped, zero, dec, l);
         b.store(nleft_lv, nleft, l);
@@ -4320,18 +4316,18 @@ private:
             const ir::ExtraSlice then_region = b.close_region();
             b.open_region();
             const ir::ExtraSlice else_region = b.close_region();
-            b.cond(b.unary(ir::Inst::Tag::RedOr, b.load(op.stop.lv(b, l), l), l), then_region, else_region, l);
+            b.cond(b.unary(hir::Inst::Tag::RedOr, b.load(op.stop.lv(b, l), l), l), then_region, else_region, l);
         }
         emit_abort_check(b, l);
     }
 
     static void count_rule_items(const RsProd::Rule& rule, RandSeqRuleVars& vars);
 
-    void gen_prod(const RsProdBase& prod, const RandSeqCtx& rs, const RandSeqRuleVars& vars, ir::Builder& b);
+    void gen_prod(const RsProdBase& prod, const RandSeqCtx& rs, const RandSeqRuleVars& vars, hir::Builder& b);
 
-    void gen_code_block(const RsProd::CodeBlockProd& cb, ir::Builder& b);
+    void gen_code_block(const RsProd::CodeBlockProd& cb, hir::Builder& b);
 
-    void gen_case_prod(const RsProd::CaseProd& cp, const RandSeqCtx& rs, const RandSeqRuleVars& vars, ir::Builder& b);
+    void gen_case_prod(const RsProd::CaseProd& cp, const RandSeqCtx& rs, const RandSeqRuleVars& vars, hir::Builder& b);
 
     void gen_case_arm(const RsProd::CaseProd& cp,
                       size_t                  k,
@@ -4340,47 +4336,47 @@ private:
                       bool                    signd,
                       const RandSeqCtx&       rs,
                       const RandSeqRuleVars&  vars,
-                      ir::Builder&            b);
+                      hir::Builder&           b);
 
-    void gen_prod_item(const RsProdItem& item, const RandSeqCtx& rs, const RandSeqRuleVars& vars, ir::Builder& b);
+    void gen_prod_item(const RsProdItem& item, const RandSeqCtx& rs, const RandSeqRuleVars& vars, hir::Builder& b);
 
-    void emit_result_copy(ir::Place place, ir::Place temp, ir::Ref ty, ir::Builder& b, ir::SourceLoc l);
+    void emit_result_copy(ir::Place place, ir::Place temp, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place abort_lvalue(ir::Builder& b, ir::SourceLoc l);
+    ir::Place abort_lvalue(hir::Builder& b, ir::SourceLoc l);
 
-    void emit_abort_check(ir::Builder& b, ir::SourceLoc l);
+    void emit_abort_check(hir::Builder& b, ir::SourceLoc l);
 
     ir::Place result_slot(const RsProdItem&      item,
                           const RsProd&          target,
                           const RandSeqRuleVars& vars,
-                          ir::Builder&           b,
+                          hir::Builder&          b,
                           ir::SourceLoc          l);
 
     // -- System tasks --
 
-    ir::Index lower_system_call(const CallExpression& call, ir::Builder& b);
+    ir::Index lower_system_call(const CallExpression& call, hir::Builder& b);
 
-    void lower_call(const CallExpression& call, ir::Builder& b);
+    void lower_call(const CallExpression& call, hir::Builder& b);
 
-    void lower_dumpvars(const CallExpression& call, ir::Builder& b);
+    void lower_dumpvars(const CallExpression& call, hir::Builder& b);
 
-    void lower_readmem(const CallExpression& call, bool hex, ir::Builder& b);
+    void lower_readmem(const CallExpression& call, bool hex, hir::Builder& b);
 
-    void lower_timeformat(const CallExpression& call, ir::Builder& b);
+    void lower_timeformat(const CallExpression& call, hir::Builder& b);
 
-    void lower_printtimescale(const CallExpression& call, ir::Builder& b);
+    void lower_printtimescale(const CallExpression& call, hir::Builder& b);
 
-    ir::Index scaled_delay(const Expression& amount, ir::Builder& b);
+    ir::Index scaled_delay(const Expression& amount, hir::Builder& b);
 
     ir::Index saturating_ticks(ir::Index     scaled,
                                uint64_t      tick_mul,
-                               ir::Builder&  b,
+                               hir::Builder& b,
                                ir::SourceLoc l,
                                bool          is_signed = false);
 
-    ir::Index lower_string_arg(const Expression& expr, ir::Builder& b);
+    ir::Index lower_string_arg(const Expression& expr, hir::Builder& b);
 
-    ir::Index lower_address_arg(const Expression& expr, ir::Builder& b);
+    ir::Index lower_address_arg(const Expression& expr, hir::Builder& b);
 
     // The array a $readmem / $fread loads (LRM 21.4, 21.3.4.4), as ReadMemInfo and
     // FreadMemInfo name it: `target` the array lvalue, or the one an indexed slice
@@ -4397,15 +4393,15 @@ private:
 
     static bool is_mem_target_shape(const Expression& e);
 
-    MemTarget lower_mem_target(const Expression& e, ir::Builder& b);
+    MemTarget lower_mem_target(const Expression& e, hir::Builder& b);
 
-    void lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, ir::Builder& b);
+    void lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, hir::Builder& b);
 
-    std::pair<ir::Index, ir::Index> lower_queue_bounds(const RangeSelectExpression& rs, ir::Builder& b);
+    std::pair<ir::Index, ir::Index> lower_queue_bounds(const RangeSelectExpression& rs, hir::Builder& b);
 
     std::vector<char> scan_conversion_chars(std::string_view fmt);
 
-    ir::Index lower_scanf(const CallExpression& call, bool is_sscanf, ir::Builder& b, ir::SourceLoc l);
+    ir::Index lower_scanf(const CallExpression& call, bool is_sscanf, hir::Builder& b, ir::SourceLoc l);
 
     // An enum member in declaration order: its constant value and source name.
     struct EnumMember {
@@ -4421,7 +4417,7 @@ private:
     // `rows` never dangle behind a reallocation.
     struct EnumNameTable {
         std::vector<std::vector<uint8_t>>     valbufs;
-        std::vector<ir::Builder::EnumNameRow> rows;
+        std::vector<hir::Builder::EnumNameRow> rows;
     };
 
     EnumNameTable enum_name_table(const slang::ast::EnumType& et);
@@ -4429,7 +4425,7 @@ private:
     ir::Index lower_enum_method(std::string_view            name,
                                 const slang::ast::EnumType& et,
                                 const CallExpression&       call,
-                                ir::Builder&                b,
+                                hir::Builder&               b,
                                 ir::SourceLoc               l);
 
     std::string format_typename(const slang::ast::Type& type);
@@ -4438,32 +4434,32 @@ private:
 
     ir::Index lower_bit_query(std::string_view      name,
                               const CallExpression& call,
-                              ir::Builder&          b,
+                              hir::Builder&         b,
                               const ir::SourceLoc   l);
 
-    ir::Index bits_of_expr(const Expression& e, ir::Builder& b, ir::SourceLoc l);
+    ir::Index bits_of_expr(const Expression& e, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index bitstream_width(ir::Place lv, const slang::ast::Type& t, ir::Builder& b, ir::SourceLoc l);
+    ir::Index bitstream_width(ir::Place lv, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_cast_fatal(const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
+    void emit_cast_fatal(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_cast_fatal_unless(ir::Index valid, const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
+    void emit_cast_fatal_unless(ir::Index valid, const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_cast(const CallExpression& call, ir::Builder& b, bool task_form);
+    ir::Index lower_cast(const CallExpression& call, hir::Builder& b, bool task_form);
 
-    ir::Operand lower_sysfunc(const CallExpression& call, ir::Builder& b);
+    ir::Operand lower_sysfunc(const CallExpression& call, hir::Builder& b);
 
-    // The result of a call, user or system, used as an expression (see ir::Builder::call).
-    ir::Operand lower_call_result(const CallExpression& call, ir::Builder& b);
+    // The result of a call, user or system, used as an expression (see hir::Builder::call).
+    ir::Operand lower_call_result(const CallExpression& call, hir::Builder& b);
 
     // lower_call_result of a call that returns an aggregate or container: its place.
-    ir::Place lower_call_place(const CallExpression& call, ir::Builder& b);
+    ir::Place lower_call_place(const CallExpression& call, hir::Builder& b);
 
     // Read `place`, of type `type`, as an operand: the place itself for an aggregate or
     // container (ir::types::is_by_address), else the value a load produces.
-    ir::Operand read(ir::Place place, ir::Ref type, ir::Builder& b, ir::SourceLoc l);
+    ir::Operand read(ir::Place place, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_string_method(std::string_view name, const CallExpression& call, ir::Builder& b);
+    ir::Index lower_string_method(std::string_view name, const CallExpression& call, hir::Builder& b);
 
     // How the hierarchical name of the scope being lowered (LRM 21.2.1.3) is spelled.
     // Code that belongs to one instance starts the name with that instance's path and
@@ -4474,7 +4470,7 @@ private:
     // A packed value holding a packed tagged union whose tag names no member is not a value
     // of the type ($cast, docs/LRM_NOTES.md note 76).
     bool      packed_has_tagged_union(const slang::ast::Type& ct);
-    ir::Index packed_tags_valid(ir::Index v, const slang::ast::Type& ct, ir::Builder& b, ir::SourceLoc l);
+    ir::Index packed_tags_valid(ir::Index v, const slang::ast::Type& ct, hir::Builder& b, ir::SourceLoc l);
     // every instance.
     struct ScopeName {
         bool        in_instance = false;
@@ -4508,30 +4504,30 @@ private:
     void append_format_literal(std::string&              fmt,
                                std::string_view          text,
                                std::vector<PendingSpec>& pending,
-                               ir::Builder&              b);
+                               hir::Builder&             b);
 
-    void expand_p_arg(const Expression& arg, std::string& frag, std::vector<ir::FmtArg>& args, ir::Builder& b);
+    void expand_p_arg(const Expression& arg, std::string& frag, std::vector<ir::FmtArg>& args, hir::Builder& b);
 
     static const Scope& union_scope(const slang::ast::Type& ct);
 
-    ir::Index packed_slice(ir::Index v, uint32_t lsb, ir::Ref fty, ir::Builder& b, ir::SourceLoc l);
+    ir::Index packed_slice(ir::Index v, uint32_t lsb, ir::Ref fty, hir::Builder& b, ir::SourceLoc l);
 
     bool expand_p_packed(ir::Index                v,
                          const slang::ast::Type&  sty,
                          std::string&             frag,
                          std::vector<ir::FmtArg>& args,
-                         ir::Builder&             b,
+                         hir::Builder&            b,
                          ir::SourceLoc            l);
 
     static std::optional<std::string_view> handle_p_name(const slang::ast::Type& ct);
 
-    ir::Index handle_p_render(ir::Index v, std::string_view name, ir::Builder& b, ir::SourceLoc l);
+    ir::Index handle_p_render(ir::Index v, std::string_view name, hir::Builder& b, ir::SourceLoc l);
 
     void expand_p_scalar(ir::Index                v,
                          const slang::ast::Type&  sty,
                          std::string&             frag,
                          std::vector<ir::FmtArg>& args,
-                         ir::Builder&             b,
+                         hir::Builder&            b,
                          ir::SourceLoc            l);
 
     void expand_p_lvalue(ir::Place                lv,
@@ -4539,21 +4535,21 @@ private:
                          const slang::ast::Type*  sty,
                          std::string&             frag,
                          std::vector<ir::FmtArg>& args,
-                         ir::Builder&             b,
+                         hir::Builder&            b,
                          ir::SourceLoc            l);
 
     ir::Index build_container_p_string(ir::Place               lv,
                                        ir::Ref                 ty,
                                        const ir::Type&         t,
                                        const slang::ast::Type* sty,
-                                       ir::Builder&            b,
+                                       hir::Builder&           b,
                                        ir::SourceLoc           l);
 
     ir::Index build_assoc_p_string(ir::Place               lv,
                                    ir::Ref                 ty,
                                    const ir::Type&         t,
                                    const slang::ast::Type* sty,
-                                   ir::Builder&            b,
+                                   hir::Builder&           b,
                                    ir::SourceLoc           l);
 
     static std::pair<size_t, size_t> find_p_spec(std::string_view fmt);
@@ -4561,7 +4557,7 @@ private:
     void build_format(std::span<const Expression* const> format_args,
                       std::string&                       fmt,
                       std::vector<ir::FmtArg>&           args,
-                      ir::Builder&                       b,
+                      hir::Builder&                      b,
                       char                               default_conv = 'd',
                       std::string_view                   lead_text    = {},
                       bool                               monitor      = false);
@@ -4572,17 +4568,17 @@ private:
                        const std::string&                 banner,
                        std::span<const Expression* const> msg_args,
                        const CallExpression&              call,
-                       ir::Builder&                       b);
+                       hir::Builder&                      b);
 
-    void lower_severity_task(const CallExpression& call, std::string_view name, ir::Builder& b);
+    void lower_severity_task(const CallExpression& call, std::string_view name, hir::Builder& b);
 
-    void lower_display(const CallExpression& call, bool newline, ir::Builder& b, char default_conv);
+    void lower_display(const CallExpression& call, bool newline, hir::Builder& b, char default_conv);
 
-    void lower_strobe(const CallExpression& call, ir::Builder& b, char default_conv, bool fd_arg);
+    void lower_strobe(const CallExpression& call, hir::Builder& b, char default_conv, bool fd_arg);
 
-    void lower_monitor(const CallExpression& call, ir::Builder& b, char default_conv, bool fd_arg);
+    void lower_monitor(const CallExpression& call, hir::Builder& b, char default_conv, bool fd_arg);
 
-    void lower_fdisplay(const CallExpression& call, bool newline, ir::Builder& b, char default_conv);
+    void lower_fdisplay(const CallExpression& call, bool newline, hir::Builder& b, char default_conv);
 
     std::optional<std::string> const_format_text(const Expression& e);
 
@@ -4592,14 +4588,14 @@ private:
                                    std::span<const Expression* const> value_args,
                                    size_t                             first_pos,
                                    std::vector<ir::FmtArg>&           args,
-                                   ir::Builder&                       b,
+                                   hir::Builder&                      b,
                                    std::string_view                   who);
 
-    void lower_sformat(const CallExpression& call, bool is_sformat, ir::Builder& b, char default_conv = 'd');
+    void lower_sformat(const CallExpression& call, bool is_sformat, hir::Builder& b, char default_conv = 'd');
 
-    ir::Index lower_sformatf(const CallExpression& call, ir::Builder& b);
+    ir::Index lower_sformatf(const CallExpression& call, hir::Builder& b);
 
-    ir::Index scale_to_ticks(const Expression& arg, ir::Index v, ir::Builder& b);
+    ir::Index scale_to_ticks(const Expression& arg, ir::Index v, hir::Builder& b);
 
     static bool intra_nb_target_path(const Expression& e);
 
@@ -4607,29 +4603,29 @@ private:
 
     static bool intra_nb_target_decomposes(const Expression& e);
 
-    std::optional<IntraNbTiming> lower_intra_nb_event(const AssignmentExpression& a, ir::Builder& b);
+    std::optional<IntraNbTiming> lower_intra_nb_event(const AssignmentExpression& a, hir::Builder& b);
 
-    std::optional<IntraNbTiming> lower_intra_nb_timing(const AssignmentExpression& a, ir::Builder& b);
+    std::optional<IntraNbTiming> lower_intra_nb_timing(const AssignmentExpression& a, hir::Builder& b);
 
     bool intra_nb_delay_is_const_zero(const Expression& delay_expr);
 
-    IntraNbTiming lower_intra_nb_delay(const Expression& delay_expr, ir::Builder& b);
+    IntraNbTiming lower_intra_nb_delay(const Expression& delay_expr, hir::Builder& b);
 
     void check_subroutine_nba_target(const Expression& lhs, bool through_handle = false);
 
-    ir::Operand lower_assign(const AssignmentExpression& a, ir::Builder& b);
+    ir::Operand lower_assign(const AssignmentExpression& a, hir::Builder& b);
 
     void emit_dyn_array_new_expr(ir::Place                             dst,
                                  const slang::ast::NewArrayExpression& na,
                                  ir::Ref                               aty,
-                                 ir::Builder&                          b,
+                                 hir::Builder&                         b,
                                  ir::SourceLoc                         l);
 
     void emit_fixed_array_into_dynarr(ir::Place         dst,
                                       const Expression& src,
                                       ir::Ref           dst_ty,
                                       uint32_t          n,
-                                      ir::Builder&      b,
+                                      hir::Builder&     b,
                                       ir::SourceLoc     l);
 
     void emit_fixed_place_into_dynarr(ir::Place     dst,
@@ -4637,43 +4633,43 @@ private:
                                       ir::Ref       src_ty,
                                       ir::Ref       dst_ty,
                                       uint32_t      n,
-                                      ir::Builder&  b,
+                                      hir::Builder& b,
                                       ir::SourceLoc l);
 
     void emit_fixed_place_into_container(ir::Place     dst,
                                          ir::Ref       dst_ty,
                                          ir::Place     src_lv,
                                          ir::Ref       src_ty,
-                                         ir::Builder&  b,
+                                         hir::Builder& b,
                                          ir::SourceLoc l);
 
     void emit_fixed_array_into_container(ir::Place         dst,
                                          ir::Ref           dst_ty,
                                          const Expression& src,
-                                         ir::Builder&      b,
+                                         hir::Builder&     b,
                                          ir::SourceLoc     l);
 
     void emit_fixed_array_into_queue(ir::Place         dst,
                                      const Expression& src,
                                      ir::Ref           queue_ty,
-                                     ir::Builder&      b,
+                                     hir::Builder&     b,
                                      ir::SourceLoc     l);
 
-    ir::Place lower_dyn_array_assign(const AssignmentExpression& a, ir::Builder& b);
+    ir::Place lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b);
 
-    void emit_container_store(ir::Place dst, ir::Ref ty, const Expression& rhs, ir::Builder& b, ir::SourceLoc l);
+    void emit_container_store(ir::Place dst, ir::Ref ty, const Expression& rhs, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_dyn_array_store(ir::Place dst, ir::Ref aty, const Expression& rhs_expr, ir::Builder& b, ir::SourceLoc l);
+    void emit_dyn_array_store(ir::Place dst, ir::Ref aty, const Expression& rhs_expr, hir::Builder& b, ir::SourceLoc l);
 
     void emit_dyn_pattern_fill(ir::Place                                          dst,
                                ir::Ref                                            aty,
                                const slang::ast::AssignmentPatternExpressionBase& pat,
-                               ir::Builder&                                       b,
+                               hir::Builder&                                      b,
                                ir::SourceLoc                                      l);
 
     ir::Operand lower_dyn_array_method(std::string_view      name,
                                        const CallExpression& call,
-                                       ir::Builder&          b,
+                                       hir::Builder&         b,
                                        ir::SourceLoc         l);
 
     void guard_ordering_sort(std::string_view name, const CallExpression& call);
@@ -4713,7 +4709,7 @@ private:
         bool                           desc      = false; // rsort
     };
 
-    ir::Index iconst(ir::Ref ty, uint64_t v, ir::Builder& b, ir::SourceLoc l);
+    ir::Index iconst(ir::Ref ty, uint64_t v, hir::Builder& b, ir::SourceLoc l);
 
     // How an array-method receiver's iteration positions map to the indices the
     // LRM reports for them. Position `p` (0 .. count-1, walked in the order
@@ -4738,19 +4734,19 @@ private:
 
     static DeclIndexMap decl_index_map(const Expression& recv);
 
-    ir::Index decl_index_at(const DeclIndexMap& m, ir::Index pos, ir::Ref i32, ir::Builder& b, ir::SourceLoc l);
+    ir::Index decl_index_at(const DeclIndexMap& m, ir::Index pos, ir::Ref i32, hir::Builder& b, ir::SourceLoc l);
 
-    void sort_bind(const SortIter& s, const TempCell& pos, ir::Builder& b, ir::SourceLoc l);
+    void sort_bind(const SortIter& s, const TempCell& pos, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index sort_key(const SortIter& s, const TempCell& pos, ir::Builder& b, ir::SourceLoc l);
+    ir::Index sort_key(const SortIter& s, const TempCell& pos, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index sort_right_wins(const SortIter& s, ir::Builder& b, ir::SourceLoc l);
+    ir::Index sort_right_wins(const SortIter& s, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_merge_step(const SortIter& s, ir::Builder& b, ir::SourceLoc l);
+    void emit_merge_step(const SortIter& s, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_merge_pass(const SortIter& s, ir::Builder& b, ir::SourceLoc l);
+    void emit_merge_pass(const SortIter& s, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_sort_permute(const SortIter& s, bool queue, ir::Builder& b, ir::SourceLoc l);
+    void emit_sort_permute(const SortIter& s, bool queue, hir::Builder& b, ir::SourceLoc l);
 
     ir::Place lower_array_sort_iter(std::string_view      name,
                                     const CallExpression& call,
@@ -4758,10 +4754,10 @@ private:
                                     ir::Ref               cty,
                                     bool                  queue,
                                     const DeclIndexMap&   map,
-                                    ir::Builder&          b,
+                                    hir::Builder&         b,
                                     ir::SourceLoc         l);
 
-    void emit_sort_body(const SortIter& s, bool queue, ir::Builder& b, ir::SourceLoc l);
+    void emit_sort_body(const SortIter& s, bool queue, hir::Builder& b, ir::SourceLoc l);
 
     static bool is_locator_method(std::string_view name);
 
@@ -4769,17 +4765,17 @@ private:
 
     static bool is_ordering_method(std::string_view name);
 
-    std::optional<ir::Operand> lower_container_method(const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
+    std::optional<ir::Operand> lower_container_method(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
     ir::Operand lower_fixed_array_method(std::string_view      name,
                                          const CallExpression& call,
-                                         ir::Builder&          b,
+                                         hir::Builder&         b,
                                          ir::SourceLoc         l);
 
     ir::Operand lower_fixed_array_order(std::string_view      name,
                                         const CallExpression& call,
                                         ir::Place             arr,
-                                        ir::Builder&          b,
+                                        hir::Builder&         b,
                                         ir::SourceLoc         l);
 
     void emit_fixed_mirror_copy(ir::Place           arr,
@@ -4788,10 +4784,10 @@ private:
                                 ir::Ref             mty,
                                 const DeclIndexMap& map,
                                 bool                to_mirror,
-                                ir::Builder&        b,
+                                hir::Builder&       b,
                                 ir::SourceLoc       l);
 
-    ir::Place canonical_elem_ptr(ir::Place elem, ir::Ref er, ir::Builder& b, ir::SourceLoc l);
+    ir::Place canonical_elem_ptr(ir::Place elem, ir::Ref er, hir::Builder& b, ir::SourceLoc l);
 
     // An active `with` iterator clause (LRM 7.12 / 7.12.4): the element variable
     // slang created for the clause, and the cell holding the index that the
@@ -4807,67 +4803,67 @@ private:
     };
     std::vector<IterBinding> iter_stack_;
 
-    std::optional<ir::Index> lower_iterator_index(const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
+    std::optional<ir::Index> lower_iterator_index(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
     ir::Operand lower_array_iter_method(std::string_view      name,
                                         const CallExpression& call,
                                         ir::Place             arr,
-                                        ir::Builder&          b,
+                                        hir::Builder&         b,
                                         ir::SourceLoc         l);
 
-    ir::Place var_elem_select(const ElementSelectExpression& es, ir::Place base, ir::Builder& b, ir::SourceLoc l);
+    ir::Place var_elem_select(const ElementSelectExpression& es, ir::Place base, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Operand lower_assoc_key(const Expression& key, ir::Ref assoc_ty, ir::Builder& b, ir::SourceLoc l);
+    ir::Operand lower_assoc_key(const Expression& key, ir::Ref assoc_ty, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Operand capture_assoc_key(ir::Operand key, ir::Ref assoc_ty, ir::Builder& b, ir::SourceLoc l);
+    ir::Operand capture_assoc_key(ir::Operand key, ir::Ref assoc_ty, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place var_assoc_select(const ElementSelectExpression& es, ir::Place base, ir::Builder& b, ir::SourceLoc l);
+    ir::Place var_assoc_select(const ElementSelectExpression& es, ir::Place base, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place materialize_queue_rvalue(const Expression& expr, ir::Builder& b);
+    ir::Place materialize_queue_rvalue(const Expression& expr, hir::Builder& b);
 
-    void append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qty, ir::Builder& b, ir::SourceLoc l);
+    void append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qty, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place lower_queue_assign(const AssignmentExpression& a, ir::Builder& b);
+    ir::Place lower_queue_assign(const AssignmentExpression& a, hir::Builder& b);
 
     static bool is_plain_handle_place(const Expression& e);
 
-    void emit_queue_store(ir::Place dst, ir::Ref qty, const Expression& rhs_expr, ir::Builder& b, ir::SourceLoc l);
+    void emit_queue_store(ir::Place dst, ir::Ref qty, const Expression& rhs_expr, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place lower_assoc_assign(const AssignmentExpression& a, ir::Builder& b);
+    ir::Place lower_assoc_assign(const AssignmentExpression& a, hir::Builder& b);
 
     bool is_assoc_source_place(const Expression& e);
 
-    void emit_assoc_store(ir::Place dst, ir::Ref aty, const Expression& rhs_expr, ir::Builder& b, ir::SourceLoc l);
+    void emit_assoc_store(ir::Place dst, ir::Ref aty, const Expression& rhs_expr, hir::Builder& b, ir::SourceLoc l);
 
     ir::Operand lower_container_element_value(const Expression& val,
                                               ir::Ref           container_ty,
-                                              ir::Builder&      b,
+                                              hir::Builder&     b,
                                               ir::SourceLoc     l);
 
     static Access method_access(std::string_view name);
 
-    ir::Operand lower_queue_method(std::string_view name, const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
+    ir::Operand lower_queue_method(std::string_view name, const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_assoc_method(std::string_view name, const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
+    ir::Index lower_assoc_method(std::string_view name, const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_assoc_traverse(ir::Place              a,
-                                   const Expression&      arg,
-                                   ir::Builder::AssocStep step,
-                                   ir::Ref                aty,
-                                   ir::Builder&           b,
-                                   ir::SourceLoc          l);
+    ir::Index lower_assoc_traverse(ir::Place               a,
+                                   const Expression&       arg,
+                                   hir::Builder::AssocStep step,
+                                   ir::Ref                 aty,
+                                   hir::Builder&           b,
+                                   ir::SourceLoc           l);
 
-    ir::Index lower_compound_rhs(const AssignmentExpression& a, ir::Place lv, ir::Builder& b);
+    ir::Index lower_compound_rhs(const AssignmentExpression& a, ir::Place lv, hir::Builder& b);
 
-    ir::Index lower_compound_assign(const AssignmentExpression& a, ir::Builder& b);
+    ir::Index lower_compound_assign(const AssignmentExpression& a, hir::Builder& b);
 
     // A read-modify-write target with no single lvalue to Load and Store through
     // (a concatenation, a string character): `read` yields the target's current
     // value, `write` stores a new one, and both go through lvalues bound once when
     // the place was made, so a compound assignment or `++`/`--` evaluates its
     // target's index expressions exactly once (LRM 11.4.1, 11.4.2).
-    using CompoundRead  = std::function<ir::Index(ir::Builder&, ir::SourceLoc)>;
-    using CompoundWrite = std::function<void(ir::Index, ir::Builder&, ir::SourceLoc)>;
+    using CompoundRead  = std::function<ir::Index(hir::Builder&, ir::SourceLoc)>;
+    using CompoundWrite = std::function<void(ir::Index, hir::Builder&, ir::SourceLoc)>;
 
     struct RmwPlace {
         CompoundRead  read;
@@ -4875,7 +4871,7 @@ private:
     };
 
     // Null for an ordinary single-lvalue target.
-    std::optional<RmwPlace> bind_rmw_place(const Expression& target, ir::Builder& b);
+    std::optional<RmwPlace> bind_rmw_place(const Expression& target, hir::Builder& b);
 
     // An output argument of a system task (bind_output).
     struct TaskOutput {
@@ -4896,23 +4892,23 @@ private:
 
     ir::Ref text_temp_type(const Expression& actual);
 
-    TaskOutput bind_output(const Expression& actual, ir::Builder& b);
+    TaskOutput bind_output(const Expression& actual, hir::Builder& b);
 
-    TaskOutput bind_output(const Expression& actual, ir::Ref temp_type, ir::Builder& b);
+    TaskOutput bind_output(const Expression& actual, ir::Ref temp_type, hir::Builder& b);
 
-    void assign_output(const TaskOutput& out, ir::Index value, ir::Builder& b, ir::SourceLoc l);
+    void assign_output(const TaskOutput& out, ir::Index value, hir::Builder& b, ir::SourceLoc l);
 
-    void assign_output(const TaskOutput& out, ir::Builder& b, ir::SourceLoc l);
+    void assign_output(const TaskOutput& out, hir::Builder& b, ir::SourceLoc l);
 
     void assign_output_if_above(ir::Index         result,
                                 uint32_t          floor,
                                 const TaskOutput& out,
-                                ir::Builder&      b,
+                                hir::Builder&     b,
                                 ir::SourceLoc     l);
 
-    ir::Index lower_fgets(const Expression& actual, const Expression& fd_arg, ir::Builder& b, ir::SourceLoc l);
+    ir::Index lower_fgets(const Expression& actual, const Expression& fd_arg, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_compound_rhs(const AssignmentExpression& a, const CompoundRead& read, ir::Builder& b);
+    ir::Index lower_compound_rhs(const AssignmentExpression& a, const CompoundRead& read, hir::Builder& b);
 
     // The lvalue each leaf operand of an lvalue concatenation evaluated to, bound
     // ahead of a scatter that must not evaluate them again.
@@ -4920,16 +4916,16 @@ private:
 
     void store_concat(const ConcatenationExpression& cc,
                       ir::Index                      rhs,
-                      ir::Inst::Tag                  tag,
-                      ir::Builder&                   b,
+                      hir::Inst::Tag                 tag,
+                      hir::Builder&                  b,
                       ir::SourceLoc                  l,
                       const IntraNbTiming*           nbt   = nullptr,
                       const ConcatLvalues*           bound = nullptr);
 
     void store_concat_ops(std::span<const Expression* const> ops,
                           ir::Index                          rhs,
-                          ir::Inst::Tag                      tag,
-                          ir::Builder&                       b,
+                          hir::Inst::Tag                     tag,
+                          hir::Builder&                      b,
                           ir::SourceLoc                      l,
                           const IntraNbTiming*               nbt   = nullptr,
                           const ConcatLvalues*               bound = nullptr);
@@ -4938,24 +4934,24 @@ private:
 
     ir::Index lower_pattern_assign(const slang::ast::AssignmentPatternExpressionBase& pat,
                                    const Expression&                                  rhs_expr,
-                                   ir::Inst::Tag                                      tag,
-                                   ir::Builder&                                       b,
+                                   hir::Inst::Tag                                     tag,
+                                   hir::Builder&                                      b,
                                    ir::SourceLoc                                      l,
                                    const IntraNbTiming*                               nbt = nullptr);
 
     void store_pattern(const slang::ast::AssignmentPatternExpressionBase& pat,
                        ir::Place                                          rhs_addr,
                        ir::Ref                                            rhs_ty,
-                       ir::Inst::Tag                                      tag,
-                       ir::Builder&                                       b,
+                       hir::Inst::Tag                                     tag,
+                       hir::Builder&                                      b,
                        ir::SourceLoc                                      l,
                        const IntraNbTiming*                               nbt = nullptr);
 
     void store_pattern_elem(const Expression&    member,
                             ir::Place            rhs_elem_addr,
                             ir::Ref              elem_ty,
-                            ir::Inst::Tag        tag,
-                            ir::Builder&         b,
+                            hir::Inst::Tag       tag,
+                            hir::Builder&        b,
                             ir::SourceLoc        l,
                             const IntraNbTiming* nbt = nullptr);
 
@@ -4963,11 +4959,11 @@ private:
 
     bool is_agg_bitstream_operand(const Expression& e) const;
 
-    ir::Index serialize_agg_lvalue(ir::Place lv, ir::Ref ty, ir::Builder& b, ir::SourceLoc l);
+    ir::Index serialize_agg_lvalue(ir::Place lv, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_streaming_concat(const StreamingConcatenationExpression& sc,
                                      ir::Ref                                 target_ty,
-                                     ir::Builder&                            b,
+                                     hir::Builder&                           b,
                                      ir::SourceLoc                           l);
 
     // -- Streaming concatenation with a dynamically sized operand, or into a
@@ -5001,14 +4997,14 @@ private:
 
     void collect_stream_chunks(const StreamingConcatenationExpression& sc,
                                std::vector<StreamChunk>&               out,
-                               ir::Builder&                            b,
+                               hir::Builder&                           b,
                                ir::SourceLoc                           l,
                                bool                                    dyn_slice_ok = false);
 
     void collect_agg_stream_chunks(ir::Place                 lv,
                                    ir::Ref                   ty,
                                    std::vector<StreamChunk>& out,
-                                   ir::Builder&              b,
+                                   hir::Builder&             b,
                                    ir::SourceLoc             l);
 
     // Loop over the live elements of an Elems chunk, calling `body(elem_lvalue)`
@@ -5016,8 +5012,8 @@ private:
     // other runtime-length walk here (LRM 12.7.3 leaves a mid-loop resize
     // undefined), and each region re-emits its own leaves (see TempCell).
     template<typename Body>
-    void emit_stream_elem_loop(const StreamChunk& c, ir::Builder& b, ir::SourceLoc l, Body body) {
-        using T                   = ir::Inst::Tag;
+    void emit_stream_elem_loop(const StreamChunk& c, hir::Builder& b, ir::SourceLoc l, Body body) {
+        using T                   = hir::Inst::Tag;
         const ir::Ref   i32       = make_int_type(32, false);
         const TempCell  idx       = make_temp_cell(i32, "stream_i");
         const TempCell  bound     = make_temp_cell(i32, "stream_n");
@@ -5054,8 +5050,8 @@ private:
     // value inside the body region (LRM 11.4.14: a string contributes 8*len bits,
     // byte 0 first).
     template<typename Body>
-    void emit_stream_byte_loop(ir::Index str, ir::Builder& b, ir::SourceLoc l, Body body) {
-        using T                   = ir::Inst::Tag;
+    void emit_stream_byte_loop(ir::Index str, hir::Builder& b, ir::SourceLoc l, Body body) {
+        using T                   = hir::Inst::Tag;
         const ir::Ref   i32       = make_int_type(32, false);
         const ir::Ref   byte_ty   = make_int_type(8, false);
         const TempCell  idx       = make_temp_cell(i32, "stream_bi");
@@ -5090,7 +5086,7 @@ private:
 
     void check_stream_byte_multiple(uint32_t w);
 
-    ir::Index stream_to_string(std::span<const StreamChunk> chunks, ir::Builder& b, ir::SourceLoc l);
+    ir::Index stream_to_string(std::span<const StreamChunk> chunks, hir::Builder& b, ir::SourceLoc l);
 
     // Feed the stream to a destination that takes `g`-bit granules, calling
     // `emit(value)` with each one in stream order (most significant first within
@@ -5099,10 +5095,10 @@ private:
     void walk_stream_granules(std::span<const StreamChunk> chunks,
                               uint32_t                     g,
                               ir::Ref                      gty,
-                              ir::Builder&                 b,
+                              hir::Builder&                b,
                               ir::SourceLoc                l,
                               Emit                         emit) {
-        using T          = ir::Inst::Tag;
+        using T          = hir::Inst::Tag;
         const auto split = [&](ir::Index v, uint32_t w) {
             if (w % g != 0) {
                 // TODO: a stream whose operand does not divide into whole
@@ -5148,21 +5144,18 @@ private:
         }
     }
 
-    ir::Index stream_granule_count(std::span<const StreamChunk> chunks,
-                                   uint32_t                     g,
-                                   ir::Builder&                 b,
-                                   ir::SourceLoc                l);
+    ir::Index stream_granule_count(std::span<const StreamChunk> chunks, uint32_t g, hir::Builder& b, ir::SourceLoc l);
 
     void stream_fill_queue(ir::Place                    dst,
                            std::span<const StreamChunk> chunks,
                            ir::Ref                      qty,
-                           ir::Builder&                 b,
+                           hir::Builder&                b,
                            ir::SourceLoc                l);
 
     void stream_fill_dynarr(ir::Place                    dst,
                             std::span<const StreamChunk> chunks,
                             ir::Ref                      aty,
-                            ir::Builder&                 b,
+                            hir::Builder&                b,
                             ir::SourceLoc                l);
 
     ir::Index stream_reorder_pos(ir::Index     p,
@@ -5170,19 +5163,19 @@ private:
                                  ir::Index     nfull,
                                  ir::Index     leftover,
                                  uint32_t      slice,
-                                 ir::Builder&  b,
+                                 hir::Builder& b,
                                  ir::SourceLoc l);
 
     void check_stream_fits_fixed(ir::Index                               w,
                                  uint32_t                                tw,
                                  const StreamingConcatenationExpression& sc,
-                                 ir::Builder&                            b,
+                                 hir::Builder&                           b,
                                  ir::SourceLoc                           l);
 
     ir::Index stream_to_fixed(std::span<const StreamChunk>            chunks,
                               const StreamingConcatenationExpression& sc,
                               ir::Ref                                 target_ty,
-                              ir::Builder&                            b,
+                              hir::Builder&                           b,
                               ir::SourceLoc                           l);
 
     // -- Streaming concatenation as an assignment target: unpack (LRM 11.4.14.3) --
@@ -5205,63 +5198,63 @@ private:
         bool     dyn_taken = false;
     };
 
-    ir::Index take_stream_bits(StreamUnpack& u, uint32_t w, ir::Ref ty, ir::Builder& b, ir::SourceLoc l);
+    ir::Index take_stream_bits(StreamUnpack& u, uint32_t w, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
 
     std::optional<uint32_t> first_dynamic_dest_granule(const StreamingConcatenationExpression& sc);
 
     void unpack_stream_dest(const Expression&    dest,
                             StreamUnpack&        u,
-                            ir::Inst::Tag        tag,
-                            ir::Builder&         b,
+                            hir::Inst::Tag       tag,
+                            hir::Builder&        b,
                             ir::SourceLoc        l,
                             const IntraNbTiming* nbt = nullptr);
 
     void unpack_stream_agg(ir::Place            lv,
                            ir::Ref              ty,
                            StreamUnpack&        u,
-                           ir::Inst::Tag        tag,
-                           ir::Builder&         b,
+                           hir::Inst::Tag       tag,
+                           hir::Builder&        b,
                            ir::SourceLoc        l,
                            const IntraNbTiming* nbt = nullptr);
 
     void unpack_stream_dynamic_dest(const Expression& dest,
                                     uint32_t          bits,
                                     StreamUnpack&     u,
-                                    ir::Builder&      b,
+                                    hir::Builder&     b,
                                     ir::SourceLoc     l);
 
     void store_stream_target(const StreamingConcatenationExpression& sc,
                              const Expression&                       rhs_expr,
                              ir::Index                               rhs,
-                             ir::Inst::Tag                           tag,
-                             ir::Builder&                            b,
+                             hir::Inst::Tag                          tag,
+                             hir::Builder&                           b,
                              ir::SourceLoc                           l,
                              const IntraNbTiming*                    nbt = nullptr);
 
     // The value of `expr`. An integral expression is in the domain of its slang
     // type (LRM 6.3.1), whichever domain its lowering found it in: a system
     // function's result or a builtin method's return value is the usual case.
-    ir::Index lower_expr(const Expression& expr, ir::Builder& b);
-    ir::Index lower_expr_value(const Expression& expr, ir::Builder& b);
+    ir::Index lower_expr(const Expression& expr, hir::Builder& b);
+    ir::Index lower_expr_value(const Expression& expr, hir::Builder& b);
 
-    ir::Index lower_unary(const UnaryExpression& u, ir::Builder& b);
+    ir::Index lower_unary(const UnaryExpression& u, hir::Builder& b);
 
-    ir::Index lower_short_circuit(const BinaryExpression& bin, ir::Builder& b);
+    ir::Index lower_short_circuit(const BinaryExpression& bin, hir::Builder& b);
 
-    ir::Index lower_lazy_conditional(const ConditionalExpression& c, ir::Index pred, ir::Builder& b);
+    ir::Index lower_lazy_conditional(const ConditionalExpression& c, ir::Index pred, hir::Builder& b);
 
-    ir::Index real_zero(const Expression& operand, ir::Builder& b, ir::SourceLoc l);
+    ir::Index real_zero(const Expression& operand, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_real_binary(const BinaryExpression& bin, ir::Index lhs, ir::Index rhs, ir::Builder& b);
+    ir::Index lower_real_binary(const BinaryExpression& bin, ir::Index lhs, ir::Index rhs, hir::Builder& b);
 
-    ir::Index lower_binary(const BinaryExpression& bin, ir::Builder& b);
+    ir::Index lower_binary(const BinaryExpression& bin, hir::Builder& b);
 
     ir::Index inside_leaf_eq(ir::Index               sel,
                              ir::Index               val,
                              const slang::ast::Type& vt,
                              ir::Ref                 ty,
                              bool                    real,
-                             ir::Builder&            b,
+                             hir::Builder&           b,
                              ir::SourceLoc           l);
 
     ir::Index inside_fixed_array_pred(ir::Place               base,
@@ -5269,19 +5262,19 @@ private:
                                       ir::Index               sel,
                                       ir::Ref                 ty,
                                       bool                    real,
-                                      ir::Builder&            b,
+                                      hir::Builder&           b,
                                       ir::SourceLoc           l);
 
     ir::Index inside_container_pred(const Expression& m,
                                     ir::Index         sel,
                                     ir::Ref           ty,
                                     bool              real,
-                                    ir::Builder&      b,
+                                    hir::Builder&     b,
                                     ir::SourceLoc     l);
 
-    ir::Index lower_inside(const InsideExpression& e, ir::Builder& b);
+    ir::Index lower_inside(const InsideExpression& e, hir::Builder& b);
 
-    ir::Place lower_range_select(const RangeSelectExpression& rs, ir::Place base, ir::Builder& b, ir::SourceLoc l);
+    ir::Place lower_range_select(const RangeSelectExpression& rs, ir::Place base, hir::Builder& b, ir::SourceLoc l);
 
     static bool is_indexed_array_slice(const Expression& e);
 
@@ -5291,23 +5284,23 @@ private:
 
     void guard_indexed_array_slice(const RangeSelectExpression& rs);
 
-    ir::Index elem_coord_const(const ir::Type& t, uint32_t pos, ir::Builder& b, ir::SourceLoc l);
+    ir::Index elem_coord_const(const ir::Type& t, uint32_t pos, hir::Builder& b, ir::SourceLoc l);
 
     void emit_indexed_slice_copy(const RangeSelectExpression& rs,
                                  ir::Place                    other,
                                  bool                         into_slice,
-                                 ir::Inst::Tag                tag,
-                                 ir::Builder&                 b,
+                                 hir::Inst::Tag               tag,
+                                 hir::Builder&                b,
                                  ir::SourceLoc                l);
 
-    ir::Place materialize_indexed_slice(const RangeSelectExpression& rs, ir::Builder& b, ir::SourceLoc l);
+    ir::Place materialize_indexed_slice(const RangeSelectExpression& rs, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place lower_array_operand(const Expression& e, ir::Builder& b);
+    ir::Place lower_array_operand(const Expression& e, hir::Builder& b);
 
     ir::Place array_rvalue_lvalue(const Expression&       src,
                                   const slang::ast::Type& dst,
                                   ir::Ref                 ty,
-                                  ir::Builder&            b,
+                                  hir::Builder&           b,
                                   ir::SourceLoc           l);
 
     // Whether `src` is a call whose result a copy into an array of type `dst` can read as it
@@ -5321,33 +5314,33 @@ private:
     ir::Place array_copy_source(const Expression& dst,
                                 const Expression& src,
                                 ir::Ref           ty,
-                                ir::Builder&      b,
+                                hir::Builder&     b,
                                 ir::SourceLoc     l);
 
     ir::Place lower_packed_element_lvalue(const ElementSelectExpression& es,
                                           ir::Place                      base,
-                                          ir::Builder&                   b,
+                                          hir::Builder&                  b,
                                           ir::SourceLoc                  l);
 
     uint32_t union_tag_bits(const slang::ast::Type& ct);
 
-    ir::Index lower_tagged_union_set(const slang::ast::TaggedUnionExpression& tu, ir::Builder& b);
+    ir::Index lower_tagged_union_set(const slang::ast::TaggedUnionExpression& tu, hir::Builder& b);
 
     void check_union_tag(const MemberAccessExpression& ma,
                          const FieldSymbol&            field,
                          ir::Place                     base,
                          Access                        access,
-                         ir::Builder&                  b,
+                         hir::Builder&                 b,
                          ir::SourceLoc                 l);
 
     ir::Index lower_pattern(const slang::ast::Pattern& pat,
                             ir::Index                  subject,
                             const slang::ast::Type&    sty,
-                            ir::Inst::Tag              cmp,
-                            ir::Builder&               b,
+                            hir::Inst::Tag             cmp,
+                            hir::Builder&              b,
                             ir::SourceLoc              l);
 
-    static ir::Inst::Tag pattern_cmp(CaseStatementCondition cond);
+    static hir::Inst::Tag pattern_cmp(CaseStatementCondition cond);
 
     // One `&&&` step of a cond_predicate (LRM 12.4 / 12.6): `acc &&& next`.
     // Conjuncts are evaluated left to right and stop at the first false one,
@@ -5359,8 +5352,8 @@ private:
     // binding made inside the branch runs only when its conjunct is reached and
     // is still visible to later conjuncts and to the guarded body.
     template<typename LowerNext>
-    ir::Index lower_cond_and(ir::Index acc, LowerNext&& lower_next, ir::Builder& b, ir::SourceLoc l) {
-        using T = ir::Inst::Tag;
+    ir::Index lower_cond_and(ir::Index acc, LowerNext&& lower_next, hir::Builder& b, ir::SourceLoc l) {
+        using T = hir::Inst::Tag;
         // Every conjunct predicate is 1 bit; case-equality against 0 is a
         // definite bit even for an x/z `acc`, so the backend branches on it.
         const ir::Index zero = b.constant(module_.pool.put_int(make_int_type(1, b.type_of(acc).four_state), 0), l);
@@ -5387,13 +5380,13 @@ private:
     // ConditionalExpression::Condition are distinct nested structs with the same
     // { expr, pattern } shape (the `if` and `?:` forms), so one body serves both.
     template<typename Cond>
-    ir::Index lower_conditions(std::span<const Cond> conds, ir::Builder& b, ir::SourceLoc l) {
+    ir::Index lower_conditions(std::span<const Cond> conds, hir::Builder& b, ir::SourceLoc l) {
         const auto lower_one = [&](const Cond& cond) {
             if (cond.pattern != nullptr) {
                 return lower_pattern(*cond.pattern,
                                      lower_expr(*cond.expr, b),
                                      cond.expr->type->getCanonicalType(),
-                                     ir::Inst::Tag::CaseEq,
+                                     hir::Inst::Tag::CaseEq,
                                      b,
                                      l);
             }
@@ -5409,20 +5402,20 @@ private:
         return acc;
     }
 
-    void lower_pattern_case(const slang::ast::PatternCaseStatement& c, ir::Builder& b);
+    void lower_pattern_case(const slang::ast::PatternCaseStatement& c, hir::Builder& b);
 
     ir::Index lower_pattern_item_pred(const slang::ast::PatternCaseStatement&            c,
                                       const slang::ast::PatternCaseStatement::ItemGroup& item,
                                       ir::Index                                          subject,
-                                      ir::Builder&                                       b,
+                                      hir::Builder&                                      b,
                                       ir::SourceLoc                                      l);
 
     void lower_pattern_case_item(const slang::ast::PatternCaseStatement& c,
                                  size_t                                  k,
                                  ir::Index                               subject,
-                                 ir::Builder&                            b);
+                                 hir::Builder&                           b);
 
-    void lower_pattern_case_checked(const slang::ast::PatternCaseStatement& c, ir::Index subject, ir::Builder& b);
+    void lower_pattern_case_checked(const slang::ast::PatternCaseStatement& c, ir::Index subject, hir::Builder& b);
 
     void dispatch_pattern_preds(const slang::ast::PatternCaseStatement& c,
                                 size_t                                  k,
@@ -5430,11 +5423,11 @@ private:
                                 bool                                    no_match_report,
                                 const std::string&                      banner,
                                 ir::SourceLoc                           rloc,
-                                ir::Builder&                            b);
+                                hir::Builder&                           b);
 
-    ir::Place lower_member_lvalue(const MemberAccessExpression& ma, ir::Builder& b, ir::SourceLoc l, Access access);
+    ir::Place lower_member_lvalue(const MemberAccessExpression& ma, hir::Builder& b, ir::SourceLoc l, Access access);
 
-    ir::Place lower_lvalue(const Expression& expr, ir::Builder& b, Access access);
+    ir::Place lower_lvalue(const Expression& expr, hir::Builder& b, Access access);
 
     uint64_t const_uint(const Expression& e, std::string_view what);
 
@@ -5461,7 +5454,7 @@ private:
     ir::Index lower_packed_offset(const Expression&    idx,
                                   slang::ConstantRange range,
                                   int32_t              bias,
-                                  ir::Builder&         b,
+                                  hir::Builder&        b,
                                   ir::SourceLoc        l,
                                   uint32_t             stride = 1);
 
@@ -5469,10 +5462,10 @@ private:
     ir::Index lower_wide_packed_offset(const Expression& idx,
                                        bool              descending,
                                        int64_t           adj,
-                                       ir::Builder&      b,
+                                       hir::Builder&     b,
                                        uint32_t          stride);
 
-    ir::Index packed_bit_index(const ElementSelectExpression& es, ir::Builder& b, ir::SourceLoc l);
+    ir::Index packed_bit_index(const ElementSelectExpression& es, hir::Builder& b, ir::SourceLoc l);
 
     // -- Functions --
     //
@@ -5617,31 +5610,31 @@ private:
 
     bool box_is_notified(ir::Ref cls) const;
 
-    ir::Place box_field_lvalue(ir::Index handle, ir::Ref cls, ir::Builder& b, ir::SourceLoc l);
+    ir::Place box_field_lvalue(ir::Index handle, ir::Ref cls, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place boxed_lvalue(const FnCtx::Boxed& bx, ir::Builder& b, ir::SourceLoc l);
+    ir::Place boxed_lvalue(const FnCtx::Boxed& bx, hir::Builder& b, ir::SourceLoc l);
 
     bool is_boxed_symbol(const ValueSymbol& vs) const;
 
-    ir::Index boxed_notifier_handle(const ValueSymbol& vs, ir::Builder& b, ir::SourceLoc l);
+    ir::Index boxed_notifier_handle(const ValueSymbol& vs, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index this_handle(ir::Builder& b, ir::SourceLoc l);
+    ir::Index this_handle(hir::Builder& b, ir::SourceLoc l);
 
-    void install_capture_boxes(const SubroutineSymbol& sub, const Statement& body, ir::Builder& b);
+    void install_capture_boxes(const SubroutineSymbol& sub, const Statement& body, hir::Builder& b);
 
-    void box_one_capture(const ValueSymbol& vs, ir::Builder& b, ir::SourceLoc l);
+    void box_one_capture(const ValueSymbol& vs, hir::Builder& b, ir::SourceLoc l);
 
-    void box_formal_capture(const FormalArgumentSymbol& fa, ir::Builder& b, ir::SourceLoc l);
+    void box_formal_capture(const FormalArgumentSymbol& fa, hir::Builder& b, ir::SourceLoc l);
 
     [[noreturn]] void refuse_ref_capture(const FormalArgumentSymbol& fa);
 
-    void sync_capture_boxes(ir::Builder& b, ir::SourceLoc l, bool with_return_var);
+    void sync_capture_boxes(hir::Builder& b, ir::SourceLoc l, bool with_return_var);
 
-    void box_if_captured(const VariableSymbol& vs, bool force_frame, ir::Builder& b);
+    void box_if_captured(const VariableSymbol& vs, bool force_frame, hir::Builder& b);
 
-    void emit_decl_box(const VariableSymbol& vs, ir::Builder& b, ir::SourceLoc l);
+    void emit_decl_box(const VariableSymbol& vs, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index capture_handle(const ValueSymbol& vs, ir::Builder& b, ir::SourceLoc l);
+    ir::Index capture_handle(const ValueSymbol& vs, hir::Builder& b, ir::SourceLoc l);
 
     // The static-lifetime locals `sub` declares through declaration statements, in
     // source order: the variables lower_var_decl gives persistent storage (a `for`
@@ -5765,7 +5758,7 @@ private:
         uint32_t                   home_   = ir::Process::no_scope;
         bool                       active_ = false;
         // The caller's open segment, set aside while the home's is open.
-        std::optional<ir::Builder> saved_;
+        std::optional<hir::Builder> saved_;
     };
 
     uint32_t fn_local(const ValueSymbol& vs);
@@ -5784,7 +5777,7 @@ private:
 
     // Copy each dumped formal's value into its signal, so a dump sampled while the
     // body is parked, or after it returned, sees what the body last wrote.
-    void sync_formal_mirrors(ir::Builder& b, ir::SourceLoc l);
+    void sync_formal_mirrors(hir::Builder& b, ir::SourceLoc l);
 
     ir::Signal declare_static_return(const SubroutineSymbol& sub);
 
@@ -5794,13 +5787,13 @@ private:
 
     void declare_storage(const VariableSymbol& vs, bool force_frame);
 
-    ir::Place value_lvalue(const ValueSymbol& vs, ir::Builder& b, ir::SourceLoc l);
+    ir::Place value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place agg_return_operand(const Expression& src, ir::Builder& b, ir::SourceLoc l);
+    ir::Place agg_return_operand(const Expression& src, hir::Builder& b, ir::SourceLoc l);
 
-    void lower_break(const Statement& stmt, ir::Builder& b);
+    void lower_break(const Statement& stmt, hir::Builder& b);
 
-    void lower_return(const ReturnStatement& r, ir::Builder& b);
+    void lower_return(const ReturnStatement& r, hir::Builder& b);
 
     static bool is_global_subroutine(const SubroutineSymbol& sub);
 
@@ -5941,7 +5934,7 @@ private:
 
     bool vif_ctx_arg_wanted(const SubroutineSymbol& sub) const;
 
-    std::optional<ir::Index> vif_ctx_arg(const SubroutineSymbol& sub, ir::Builder& b, ir::SourceLoc l);
+    std::optional<ir::Index> vif_ctx_arg(const SubroutineSymbol& sub, hir::Builder& b, ir::SourceLoc l);
 
     void splice_this(const SubroutineSymbol&  sub,
                      std::vector<ir::Ref>&    param_types,
@@ -5950,7 +5943,7 @@ private:
     ir::Place class_member_lvalue(ir::Index                 handle_val,
                                   const slang::ast::Symbol& prop,
                                   ir::Ref                   class_ref,
-                                  ir::Builder&              b,
+                                  hir::Builder&             b,
                                   ir::SourceLoc             l,
                                   ir::SourceSpan            handle_span = {});
 
@@ -5958,8 +5951,8 @@ private:
 
     void emit_unsupported_body_stub(const SubroutineSymbol& sub,
                                     const LowerError&       e,
-                                    ir::Builder&            b,
-                                    ir::Builder::Mark       body_mark);
+                                    hir::Builder&           b,
+                                    hir::Builder::Mark      body_mark);
 
     void build_task(const SubroutineSymbol& sub, ir::FunctionId id);
 
@@ -5975,25 +5968,25 @@ private:
                                        bool                               monitor);
 
     // The frame cell a `return expr` stages an aggregate in and hands the caller.
-    ir::Place ret_var_ref(FnCtx& ctx, ir::SourceLoc l, ir::Builder& b);
+    ir::Place ret_var_ref(FnCtx& ctx, ir::SourceLoc l, hir::Builder& b);
 
     // The function's implicit return variable (LRM 13.4.1): what a bare `return;`
     // and the end of the body hand the caller.
-    ir::Place implicit_return_ref(FnCtx& ctx, ir::SourceLoc l, ir::Builder& b);
+    ir::Place implicit_return_ref(FnCtx& ctx, ir::SourceLoc l, hir::Builder& b);
 
     void build_function(const SubroutineSymbol& sub, ir::FunctionId id);
 
-    ir::Index lower_new_class(const slang::ast::NewClassExpression& nc, ir::Builder& b);
+    ir::Index lower_new_class(const slang::ast::NewClassExpression& nc, hir::Builder& b);
 
     void emit_object_rng_seed(const slang::ast::ClassType& clt,
                               ir::Index                    handle,
                               ir::Ref                      class_ref,
-                              ir::Builder&                 b,
+                              hir::Builder&                b,
                               ir::SourceLoc                l);
 
-    ir::Index lower_copy_class(const slang::ast::CopyClassExpression& cc, ir::Builder& b);
+    ir::Index lower_copy_class(const slang::ast::CopyClassExpression& cc, hir::Builder& b);
 
-    void emit_class_body_copy(ir::Index dst, ir::Index src, ir::Ref class_ref, ir::Builder& b, ir::SourceLoc l);
+    void emit_class_body_copy(ir::Index dst, ir::Index src, ir::Ref class_ref, hir::Builder& b, ir::SourceLoc l);
 
     ir::FunctionId copy_thunk_id(const slang::ast::ClassType& clt, ir::Ref class_ref);
 
@@ -6013,7 +6006,7 @@ private:
     void emit_rand_hook(const slang::ast::ClassType& clt,
                         std::string_view             name,
                         ir::Index                    self,
-                        ir::Builder&                 b,
+                        hir::Builder&                b,
                         ir::SourceLoc                l);
 
     void build_randomize_body(const slang::ast::ClassType& clt, ir::Ref class_ref, ir::FunctionId id);
@@ -6026,27 +6019,27 @@ private:
                           const ClassRand& rd,
                           ir::Place        body,
                           ir::Ref          class_ref,
-                          ir::Builder&     b,
+                          hir::Builder&    b,
                           ir::SourceLoc    l);
 
     void emit_rand_value(ir::Place               lv,
                          const slang::ast::Type& ty,
                          const RandDraw&         draw,
-                         ir::Builder&            b,
+                         hir::Builder&           b,
                          ir::SourceLoc           l);
 
-    void emit_rand_recurse(ir::Place lv, const slang::ast::ClassType& pointee, ir::Builder& b, ir::SourceLoc l);
+    void emit_rand_recurse(ir::Place lv, const slang::ast::ClassType& pointee, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index emit_rand_scalar(const slang::ast::Type& ty,
                                ir::Ref                 target,
                                const RandDraw&         draw,
-                               ir::Builder&            b,
+                               hir::Builder&           b,
                                ir::SourceLoc           l);
 
     ir::Index emit_rand_enum(const slang::ast::EnumType& et,
                              ir::Ref                     target,
                              ir::Index                   draw,
-                             ir::Builder&                b,
+                             hir::Builder&               b,
                              ir::SourceLoc               l);
 
     void build_randops_body(const slang::ast::ClassType& clt, ir::Ref class_ref, ir::FunctionId id);
@@ -6055,35 +6048,37 @@ private:
                         const SubroutineSymbol*            ctor,
                         std::span<const Expression* const> actuals,
                         ir::Index                          handle,
-                        ir::Builder&                       b,
+                        hir::Builder&                      b,
                         ir::SourceLoc                      l);
 
-    void emit_base_construction(const slang::ast::ClassType& clt, ir::Index handle, ir::Builder& b, ir::SourceLoc l);
+    void emit_base_construction(const slang::ast::ClassType& clt, ir::Index handle, hir::Builder& b, ir::SourceLoc l);
 
     void emit_class_property_inits(const slang::ast::ClassType& clt,
                                    ir::Index                    handle,
                                    ir::Ref                      class_ref,
-                                   ir::Builder&                 b);
+                                   hir::Builder&                b);
 
-    std::optional<ir::Index> lower_process_method(const CallExpression&    call,
-                                                 const SubroutineSymbol&  sub,
-                                                 ir::Builder&             b);
+    std::optional<ir::Index> lower_process_method(const CallExpression&   call,
+                                                  const SubroutineSymbol& sub,
+                                                  hir::Builder&           b);
 
     std::optional<ir::Index> lower_sync_method(const CallExpression&   call,
                                                const SubroutineSymbol& sub,
-                                               ir::Builder&            b);
+                                               hir::Builder&           b);
 
     std::optional<ir::Index> lower_mailbox_method(const CallExpression&   call,
                                                   const SubroutineSymbol& sub,
-                                                  ir::Builder&            b);
+                                                  hir::Builder&           b);
 
-    std::optional<ir::Index> lower_weak_method(const CallExpression& call, const SubroutineSymbol& sub, ir::Builder& b);
+    std::optional<ir::Index> lower_weak_method(const CallExpression&   call,
+                                               const SubroutineSymbol& sub,
+                                               hir::Builder&           b);
 
     void emit_mbx_message_arrived(ir::Place     get_head,
                                   ir::Place     get_tail,
                                   ir::Place     peek_head,
                                   ir::Place     peek_tail,
-                                  ir::Builder&  b,
+                                  hir::Builder& b,
                                   ir::SourceLoc l);
 
     // The park / retest / leave loop every blocking synchronization method shares:
@@ -6098,10 +6093,10 @@ private:
                              ir::Index                     queue_empty,
                              Ready&&                       ready,
                              bool                          require_head,
-                             ir::Builder&                  b,
+                             hir::Builder&                 b,
                              ir::SourceLoc                 l) {
         const std::array<ir::Place, 2> qw{ qwords_[0], qwords_[1] };
-        const ir::Index fast = b.binary(ir::Inst::Tag::Land, queue_empty, ready(), l);
+        const ir::Index                fast = b.binary(hir::Inst::Tag::Land, queue_empty, ready(), l);
         b.open_region();
         {
             b.open_region();
@@ -6114,8 +6109,7 @@ private:
                 // what preserves LRM 15.4.5 / 15.3.3 arrival order. A `peek` waiter
                 // consumes nothing, so 15.4.7 unblocks it whenever a message is
                 // there, whatever its position.
-                const ir::Index mine =
-                  require_head ? b.binary(ir::Inst::Tag::Land, head, ready(), l) : ready();
+                const ir::Index mine = require_head ? b.binary(hir::Inst::Tag::Land, head, ready(), l) : ready();
                 b.open_region();
                 b.break_(l);
                 const ir::ExtraSlice then_r = b.close_region();
@@ -6135,11 +6129,11 @@ private:
         b.cond(fast, fast_r, slow, l);
     }
 
-    std::optional<ir::Operand> lower_user_call(const CallExpression& call, ir::Builder& b);
+    std::optional<ir::Operand> lower_user_call(const CallExpression& call, hir::Builder& b);
 
     void lower_task_call(const CallExpression&    call,
                          const SubroutineSymbol&  sub,
-                         ir::Builder&             b,
+                         hir::Builder&            b,
                          std::optional<ir::Index> this_val = std::nullopt);
 
     ir::Ref virtual_recv_class(const CallExpression& call);
@@ -6148,20 +6142,20 @@ private:
 
     std::optional<ir::Index> resolve_method_this(const CallExpression&   call,
                                                  const SubroutineSymbol& sub,
-                                                 ir::Builder&            b);
+                                                 hir::Builder&           b);
 
     std::optional<CtorThis> default_arg_recv(const SubroutineSymbol&  sub,
                                              std::optional<ir::Index> this_val);
 
-    std::pair<ir::Index, const slang::ast::ClassType*> implicit_this(ir::Builder& b, ir::SourceLoc l);
+    std::pair<ir::Index, const slang::ast::ClassType*> implicit_this(hir::Builder& b, ir::SourceLoc l);
 
     const slang::ast::ClassType* class_of_ref(ir::Ref ref);
 
-    ir::Index lower_randomize_call(const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
+    ir::Index lower_randomize_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_scope_randomize(const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
+    ir::Index lower_scope_randomize(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_rand_mode_call(const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
+    ir::Index lower_rand_mode_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
     uint32_t rand_slot_of(const slang::ast::ClassType& clt, std::string_view slot);
 
@@ -6174,18 +6168,18 @@ private:
                                     ir::Index                    self,
                                     ir::Index                    op,
                                     ir::Index                    arg,
-                                    ir::Builder&                 b,
+                                    hir::Builder&                b,
                                     ir::SourceLoc                l);
 
     ir::Index emit_randomize_dispatch(const slang::ast::ClassType& clt,
                                       ir::Index                    self,
                                       uint64_t                     mask,
-                                      ir::Builder&                 b,
+                                      hir::Builder&                b,
                                       ir::SourceLoc                l);
 
     std::optional<ir::Index> lower_builtin_class_method(const CallExpression&   call,
                                                         const SubroutineSymbol& sub,
-                                                        ir::Builder&            b);
+                                                        hir::Builder&           b);
     // -- Functional coverage (LRM 19, docs/design/functional-coverage.md) -------
     //
     // A covergroup type lowers to a 64-bit 2-state handle, not a class: an
@@ -6253,9 +6247,9 @@ private:
 
     std::optional<CoverOptRef> cover_option_ref(const Expression& e);
 
-    ir::Index lower_cover_option_read(const MemberAccessExpression& ma, const CoverOptRef& r, ir::Builder& b);
+    ir::Index lower_cover_option_read(const MemberAccessExpression& ma, const CoverOptRef& r, hir::Builder& b);
 
-    ir::Index lower_cover_option_write(const AssignmentExpression& a, const CoverOptRef& r, ir::Builder& b);
+    ir::Index lower_cover_option_write(const AssignmentExpression& a, const CoverOptRef& r, hir::Builder& b);
 
     // A number outside 64 bits of either signedness.
     using CoverWide = __int128;
@@ -6351,13 +6345,13 @@ private:
 
     void cover_event_process(const slang::ast::CovergroupType& cgt, uint32_t type_idx, ir::FunctionId sample);
 
-    ir::Index lower_new_covergroup(const slang::ast::NewCovergroupExpression& nc, ir::Builder& b);
+    ir::Index lower_new_covergroup(const slang::ast::NewCovergroupExpression& nc, hir::Builder& b);
 
     static bool is_cover_method(const slang::ast::SubroutineSymbol& sub);
 
     ir::Index lower_cover_method(const slang::ast::CallExpression&   call,
                                  const slang::ast::SubroutineSymbol& sub,
-                                 ir::Builder&                        b);
+                                 hir::Builder&                       b);
 
     static const Expression* cover_receiver(const slang::ast::CallExpression& call);
 
@@ -6390,13 +6384,13 @@ private:
     std::vector<ir::Operand> build_call_args(std::span<const FormalArgumentSymbol* const> formals,
                                              std::span<const Expression* const>           actuals,
                                              std::vector<CopyOutArg>&                     outs,
-                                             ir::Builder&                                 b,
+                                             hir::Builder&                                b,
                                              ir::SourceLoc                                l,
                                              const std::optional<CtorThis>&               recv = std::nullopt);
 
-    ir::Place agg_input_actual(const Expression& src, ir::Ref pty, ir::Builder& b, ir::SourceLoc l);
+    ir::Place agg_input_actual(const Expression& src, ir::Ref pty, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_call_copyouts(const std::vector<CopyOutArg>& outs, ir::Builder& b, ir::SourceLoc l);
+    void emit_call_copyouts(const std::vector<CopyOutArg>& outs, hir::Builder& b, ir::SourceLoc l);
 
     bool place_in_container_payload(const Expression& e);
 
@@ -6406,18 +6400,18 @@ private:
                                    ir::Ref       dst_ty,
                                    ir::Place     src,
                                    ir::Ref       src_ty,
-                                   ir::Builder&  b,
+                                   hir::Builder& b,
                                    ir::SourceLoc l);
 
-    void emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, ir::Builder& b, ir::SourceLoc l);
+    void emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
     bool is_whole_ref_actual(const Expression& a);
 
-    ir::Place lower_ref_actual(const Expression& actual, ir::Builder& b);
+    ir::Place lower_ref_actual(const Expression& actual, hir::Builder& b);
 
-    ir::Place make_arg_temp(ir::Ref type, ir::Builder& b, ir::SourceLoc l);
+    ir::Place make_arg_temp(ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place make_canonical_agg_temp(ir::Ref type, ir::Builder& b, ir::SourceLoc l);
+    ir::Place make_canonical_agg_temp(ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
     ir::Module& module_;
     // Scope tree of the top instance this Lowerer walks, handed to the module in
@@ -6616,7 +6610,7 @@ private:
     ankerl::unordered_dense::map<uint32_t, ir::SourceLoc>         resolved_loc_;
     // Per resolved net: which reducer folds its slots (WireRes / WandRes /
     // WorRes), from the net kind (net_resolve_tag).
-    ankerl::unordered_dense::map<uint32_t, ir::Inst::Tag> net_resolve_op_;
+    ankerl::unordered_dense::map<uint32_t, hir::Inst::Tag> net_resolve_op_;
     // tri0 / tri1 nets: the resistive pull applied after the fold, and the home
     // scope / loc for the resolver (so even a driverless net emits one).
     struct PullInfo {
@@ -6968,7 +6962,7 @@ private:
     // instance, so the flat process order keeps today's interleaving of a parent's
     // initializers with its children's. Whatever Collect / Classify and the code after
     // the walk append goes to the top's own processes. Lazily engaged.
-    std::optional<ir::Builder> preinit_;
+    std::optional<hir::Builder> preinit_;
     // (Sampling scope id << 32 | live signal) -> its Preponed shadow. LRM 16.5:
     // assertion expressions read sampled values, and what is sampled is the
     // VARIABLE, not the expression.

@@ -476,7 +476,7 @@ std::optional<VifClockVar> Lowerer::vif_clockvar(const slang::ast::ClockVarSymbo
 // null virtual interface a fatal run-time error, so that is what this emits;
 // the throwaway storage exists only to give the surrounding read or write a
 // well-formed target on the unreachable path after it.
-ir::Place Lowerer::vif_null_place(const slang::ast::Type& type, ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::vif_null_place(const slang::ast::Type& type, hir::Builder& b, ir::SourceLoc l) {
     const std::string banner = banner_at(cur_range_.start());
     emit_report(b,
                static_cast<uint32_t>(ir::Severity::Fatal),
@@ -1407,7 +1407,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
 
         const ir::Signal           child_sig = signal_of(p.internalSymbol->as<ValueSymbol>());
         const ir::SourceLoc        l         = to_source_loc(p.location);
-        ir::Builder                b(module_);
+        hir::Builder               b(module_);
         std::vector<ir::WaitEvent> sens;
         const slang::ast::Type&    ptype = p.getType();
         // The port's own storage: the child net, or the bits of it a select port
@@ -1473,14 +1473,14 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 // equivalent (LRM 23.3.3).
                 const ir::Place dst = lower_lvalue(a.left(), b, Access::Write);
                 const ir::Place src = port_lvalue(Access::Read);
-                emit_agg_copy(dst, src, lower_type(*a.left().type), ir::Inst::Tag::Store, b, l);
+                emit_agg_copy(dst, src, lower_type(*a.left().type), hir::Inst::Tag::Store, b, l);
             } else if (a.left().kind == ExpressionKind::Concatenation) {
                 // Output connected to a concatenation target `.o({a,b})`:
                 // sample the child net once and scatter it MSB-first into the
                 // operands, the same destructure as `{a,b} = x` (store_concat).
                 reject_concat_resolved_driver(a.left());
                 const ir::Index val = lower_port_output(a, port_rvalue(), b);
-                store_concat(a.left().as<ConcatenationExpression>(), val, ir::Inst::Tag::Store, b, l);
+                store_concat(a.left().as<ConcatenationExpression>(), val, hir::Inst::Tag::Store, b, l);
             } else {
                 const ir::Index val = port_rvalue();
                 const ir::Place dst = lower_lvalue(a.left(), b, Access::Write);
@@ -1490,7 +1490,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 // (LRM 10.6.2), like `assign v = child_net;`. The gate is only where the
                 // root is a force target; every other copy is the plain store.
                 if (ForceInfo* fi = pca_info_of_lvalue(a.left())) {
-                    store_or_gate(fi, ir::Inst::Tag::Store, dst, src, b, l);
+                    store_or_gate(fi, hir::Inst::Tag::Store, dst, src, b, l);
                 } else {
                     b.store(dst, src, l);
                 }
@@ -1560,7 +1560,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 const Expression& src = unwrap_conversion(*expr);
                 const ir::Place   av =
                   is_struct_lvalue_shape(src) ? lower_lvalue(src, b, Access::Read) : agg_input_actual(src, ty, b, l);
-                emit_agg_copy(port_lvalue(Access::Write), av, ty, ir::Inst::Tag::Store, b, l);
+                emit_agg_copy(port_lvalue(Access::Write), av, ty, hir::Inst::Tag::Store, b, l);
             } else {
                 const ir::Place dst = port_lvalue(Access::Write);
                 const ir::Index val = coerce(lower_expr(*expr, b), *expr->type, ty, b, l);
@@ -1585,7 +1585,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
 // sign-extended whatever the connected net's sign), and a real becomes integral
 // or the reverse. The type of `a.right()` is already the converted one, so
 // coerce() by it would extend by the connected expression's sign.
-ir::Index Lowerer::lower_port_output(const AssignmentExpression& a, ir::Index port_value, ir::Builder& b) {
+ir::Index Lowerer::lower_port_output(const AssignmentExpression& a, ir::Index port_value, hir::Builder& b) {
     const Expression* leaf = &a.right();
     while (leaf->kind == ExpressionKind::Conversion) {
         leaf = &leaf->as<ConversionExpression>().operand();
