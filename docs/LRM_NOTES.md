@@ -1348,3 +1348,17 @@ Not implemented for a constant expression, such as a `localparam`, which slang e
 other rules (#387).
 
 Decided by the project owner. Code: `src/runtime/Strings.cpp` (`parse_double`, `rt_string_atoreal`). Tests: `tests/string_test.cpp` ("atoreal reads the real number a string begins with", "atoreal ignores underscores after a digit").
+
+## 90. A coverage bin range with one signed and one unsigned end (19.5.7, 11.8.1)
+
+19.5.7 casts each expression of a range to the coverpoint's type and takes the intersection of
+the range with the values that type expresses. It does not say in which type a range whose ends
+differ in signedness is ordered. Clotho's reading, for a signed coverpoint, one signed and one
+unsigned integer end and no `$`: the ends are compared as bit patterns of the type, as 11.8.1
+compares operands of which one is unsigned. An end the type can hold stands for its pattern, a
+non-negative end above the largest pattern is clipped to it, and a negative end the type cannot
+hold, or reversed patterns, leave the range empty. On a signed byte, `[-3:8'hFE]` is -3 to -2,
+`[0:8'hFF]` is every value and `[-2:8'h03]` is empty. `$` is the type's own extreme in the
+type's order, so `[8'hFE:$]` is -2 to 127.
+
+Code: `src/lower/Coverage.cpp` (`cover_values_in_type`).

@@ -6290,6 +6290,7 @@ private:
     // One value of a bins range list as written.
     struct CoverBound {
         bool unknown   = false; // x or z bits, or a NaN
+        bool integer   = true;  // written as an integral value: not `$`, not a real
         bool is_signed = true;
         // The integers either side of the value; equal for an integral one.
         CoverWide floor = 0;

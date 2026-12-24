@@ -179,7 +179,7 @@ Lowerer::CoverBound Lowerer::cover_bound(const Expression& e, const char* what, 
     }
     if (cv.isReal() || cv.isShortReal()) {
         const double d   = cv.convertToReal().real();
-        CoverBound   out;
+        CoverBound   out{ .integer = false };
         if (std::isnan(d)) {
             out.unknown = true;
         } else {
@@ -215,10 +215,13 @@ void Lowerer::warn_bin_value(const Expression& e, const CoverBound& b, const Cov
 // effective type of e", and b takes part unchanged unless it is negative under an unsigned
 // type, has x or z bits, or differs from the cast value "under normal comparison rules for
 // ==", which with an unsigned side compares bit patterns: 8'hFF is -1 to a signed byte.
-// So each end that takes part is that value of the type, one beyond the type cuts the
-// range at the type's extreme, and the two are compared as values of the type. Two
-// unsigned ends on a signed coverpoint are the exception: the range they write is one of
-// bit patterns, whose upper half are the type's negative values.
+//
+// An integer range with an unsigned end is one of bit patterns, as 11.8.1 makes a
+// comparison with one unsigned operand. On a signed coverpoint an end the type holds
+// stands for its pattern, whose upper half are the negative values, one above the largest
+// pattern cuts the range there, and a negative one the type cannot hold leaves nothing
+// (docs/LRM_NOTES.md 90). `$` is the type's own extreme in the type's order, so a range
+// with it, like one between two signed ends or with a real end, is of values.
 void Lowerer::cover_values_in_type(const CoverBound&            lo,
                                    const CoverBound&            hi,
                                    const CoverSpace&            s,
@@ -233,9 +236,13 @@ void Lowerer::cover_values_in_type(const CoverBound&            lo,
             out.push_back({ static_cast<uint64_t>(a), static_cast<uint64_t>(b) });
         }
     };
-    if (s.is_signed && !lo.is_signed && !hi.is_signed) {
-        const CoverWide a = std::max(lo.ceil, CoverWide{ 0 });
-        const CoverWide b = std::min(hi.floor, s.cardinality - 1);
+    if (s.is_signed && lo.integer && hi.integer && !(lo.is_signed && hi.is_signed)) {
+        const auto      pattern = [&](CoverWide v) { return v < 0 && v >= bottom ? v + s.cardinality : v; };
+        const CoverWide a       = pattern(lo.ceil);
+        const CoverWide b       = std::min(pattern(hi.floor), s.cardinality - 1);
+        if (a < 0 || b < 0) {
+            return;
+        }
         push(a, std::min(b, top));
         push(std::max(a, top + 1) - s.cardinality, b - s.cardinality);
         return;
@@ -287,7 +294,7 @@ std::vector<ir::CoverRange> Lowerer::cover_ranges_of(const slang::ast::CoverageB
                 if (bound.type->isUnbounded()) {
                     const CoverWide v = space.is_signed ? static_cast<CoverWide>(static_cast<int64_t>(extreme))
                                                         : static_cast<CoverWide>(extreme);
-                    return CoverBound{ .is_signed = space.is_signed, .floor = v, .ceil = v };
+                    return CoverBound{ .integer = false, .is_signed = space.is_signed, .floor = v, .ceil = v };
                 }
                 const CoverBound b = cover_bound(bound, "bin bound", space);
                 warn_bin_value(bound, b, space);
