@@ -13,7 +13,7 @@
 #include <string_view>
 #include <vector>
 
-#include "PosixIo.h"
+#include "Capture.h"
 #include "Subprocess.h"
 #include "runtime/Runtime.h"
 #include "runtime/svdpi.h"
@@ -589,42 +589,20 @@ struct Arg {
 
 // Capture what rt_fwrite writes to the standard-output MCD.
 std::string capture_fwrite(const char* fmt, std::initializer_list<Arg> args) {
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    // `store` holds each plane triple; a deque keeps element addresses stable as
-    // it grows, so the rt_arg plane pointers stay valid through rt_fwrite.
-    std::deque<std::array<uint64_t, 3>> store;
-    std::vector<rt_arg>                 argv;
-    for (const Arg& a : args) {
-        if ((a.flags & 2u) != 0) {
-            argv.push_back(rt_arg{ a.width, a.flags, reinterpret_cast<const uint64_t*>(a.val), nullptr, nullptr });
-            continue;
+    return clotho::test::capture_stdout([&] {
+        std::deque<std::array<uint64_t, 3>> store;
+        std::vector<rt_arg>                 argv;
+        for (const Arg& a : args) {
+            if ((a.flags & 2u) != 0) {
+                argv.push_back(rt_arg{ a.width, a.flags, reinterpret_cast<const uint64_t*>(a.val), nullptr, nullptr });
+                continue;
+            }
+            store.push_back({ a.val, a.xz, a.z });
+            const auto& w = store.back();
+            argv.push_back(rt_arg{ a.width, a.flags, &w[0], &w[1], &w[2] });
         }
-        store.push_back({ a.val, a.xz, a.z });
-        const auto& w = store.back();
-        argv.push_back(rt_arg{ a.width, a.flags, &w[0], &w[1], &w[2] });
-    }
-    rt_fwrite(1, fmt, static_cast<uint32_t>(argv.size()), argv.data());
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
+        rt_fwrite(1, fmt, static_cast<uint32_t>(argv.size()), argv.data());
+    });
 }
 
 // A real-flagged descriptor (val = double bit pattern, flags bit 2 + signed).

@@ -1,52 +1,17 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
+using test::run_capture;
 
 // Unbased unsized literals '0/'1/'x/'z (LRM 5.7.1): the single bit fills the
 // whole context-determined width. Expectations cross-checked against Icarus
 // Verilog.
-
-namespace {
-
-// JIT-run a module and capture stdout (mirrors display_test.cpp).
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
-
-} // namespace
 
 // Based unsized literals whose high-order digit is x or z (LRM 5.7.1): "Unsized
 // unsigned literal constants where the high-order bit is unknown (X or x) or

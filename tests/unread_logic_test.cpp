@@ -4,12 +4,13 @@
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "Subprocess.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
+using test::run_capture;
 
 // The processes whose results nothing reads are removed (docs/design/
 // modular-compilation.md, "Unread logic"). Each case is logic that looks unread
@@ -17,38 +18,6 @@ using namespace clotho;
 // to logic that is unread; the outputs follow from the LRM clause each cites and
 // match iverilog 13, except the concurrent assertion, which iverilog 13 does not
 // parse.
-
-namespace {
-
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
-
-} // namespace
 
 TEST_CASE("unread logic: a register chain read hierarchically stays beside one nothing reads") {
     // LRM 10.4.2, 23.6. Only l4 and c are read, both from the testbench; the x

@@ -1,56 +1,16 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
 #include "Subprocess.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
+using test::run_capture;
 
 namespace {
-
-// Read the whole of a temp file into a string (helper for the capture routines).
-std::string slurp(std::FILE* f) {
-    std::rewind(f);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) {
-        out.append(buf, n);
-    }
-    return out;
-}
-
-// JIT-run a module's initial blocks and return everything it wrote to stdout.
-// Loop bodies report their progress with $display, so the captured text is the
-// observable behavior.
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::string out = slurp(tmp);
-    std::fclose(tmp);
-
-    return out;
-}
 
 // JIT-run a design that ends via $finish and return its stdout. The simulation
 // gets a process of its own (Subprocess.h explains why $finish cannot share

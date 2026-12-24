@@ -1,10 +1,10 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
-#include <cstdio>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "ConfigMatrix.h"
 #include "Lower.h"
 #include "PosixIo.h"
@@ -14,50 +14,9 @@
 #include "runtime/Runtime.h"
 
 using namespace clotho;
+using test::run_capture;
 
 namespace {
-
-// JIT-run a design and return its stdout (the harness of class_test.cpp and
-// comb_fusion_test.cpp, unchanged). In-process rather than through
-// Subprocess.h, for two reasons: the child mode test_main.cpp implements takes
-// no configuration, so a subprocess run can select neither the stress cadence nor
-// a nursery size; and the collector's own counters are read back out of the
-// clotho_runtime this executable links, which only works if the design ran here.
-//
-// Every design in this file therefore ends by running out of events, never at
-// $finish. That is not stylistic: $finish longjmps out of live coroutine frames
-// (Subprocess.h, cooperative-finish.md:24-28) and a collector holding a frame
-// registry across that inherits the corruption directly -- abandoned frames are
-// never unlinked (garbage-collection.md). A $finish design here would be
-// testing the hazard, not the collector.
-std::string run_capture(std::string_view source, ir::SimulationConfig config) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module, nullptr, config);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[4096];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof buf, tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
 
 // One Immix block (Gc.h:36). The shipped default is 8 MiB
 // (SimConfig.h `gc_nursery_bytes`) and no design in this file allocates a tenth

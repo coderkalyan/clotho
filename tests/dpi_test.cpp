@@ -1,11 +1,11 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 
 #include <llvm/Support/raw_ostream.h>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "Subprocess.h"
@@ -14,6 +14,7 @@
 #include "runtime/svdpi.h"
 
 using namespace clotho;
+using test::run_capture;
 
 // DPI-C open-array imports (LRM 35.5.6.2) used by the open-array tests below. They
 // are external-linkage `extern "C"` symbols the JIT's process-symbol generator
@@ -118,42 +119,6 @@ void dpi_oa_inc_logic(const svOpenArrayHandle h) {
 } // extern "C"
 
 namespace {
-
-// JIT-run a module and capture stdout (mirrors string_test.cpp). The DPI imports
-// resolve against libc / libm, which are dynamic symbols in the test process, so
-// run_jit's process-symbol generator finds them with no --dpi-lib needed. The
-// scalar marshaling (int / longint / real) is exercised end to end; the
-// byte/shortint/bit/logic and svLogic x/z paths, and the --dpi-lib .so path, are
-// exercised at the CLI instead (see docs/design/dpi-c.md). `config` carries a
-// `--dpi-lib` object for the tests whose C calls an export.
-std::string run_capture(std::string_view source, const ir::SimulationConfig& config = {}) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module, nullptr, config);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
 
 // Lower a design expected to fail a DPI guard; return the rendered diagnostics.
 std::string lower_fail(std::string_view source) {
