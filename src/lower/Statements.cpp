@@ -2257,14 +2257,10 @@ ir::Index Lowerer::real_case_label_pred(const Expression& label, ir::Index sel, 
 ir::Index Lowerer::real_case_item_pred(const CaseStatement::ItemGroup& item,
                                        ir::Index                       sel,
                                        ir::Ref                         rty,
+                                       bool                            stop_at_match,
                                        hir::Builder&                   b) {
-    ir::Index pred = real_case_label_pred(*item.expressions[0], sel, rty, b);
-    for (size_t j = 1; j < item.expressions.size(); j++) {
-        const Expression* e   = item.expressions[j];
-        const ir::Index   one = real_case_label_pred(*e, sel, rty, b);
-        pred                  = b.binary(hir::Inst::Tag::Lor, pred, one, loc(*e));
-    }
-    return pred;
+    return match_any(
+      item.expressions, [&](const Expression& e) { return real_case_label_pred(e, sel, rty, b); }, stop_at_match, b);
 }
 
 // -- `case` over a string selector --
