@@ -1,0 +1,5 @@
+161 forced: n=z
+171 changed and released: n=1
+211 bit 0 forced: v=01
+215 bit 0 released: v=00
+218 bit 1 changed: v=10

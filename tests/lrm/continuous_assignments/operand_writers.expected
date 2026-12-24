@@ -1,0 +1,5 @@
+task body      y=1
+task output    y=2
+void function  y=3
+nonblocking    y=4
+fork           y=5

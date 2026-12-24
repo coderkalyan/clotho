@@ -1,0 +1,17 @@
+00 to 00: change 0, posedge 0, negedge 0, edge 0
+00 to 01: change 1, posedge 1, negedge 0, edge 1
+00 to 0x: change 1, posedge 1, negedge 0, edge 1
+00 to 0z: change 1, posedge 1, negedge 0, edge 1
+01 to 00: change 1, posedge 0, negedge 1, edge 1
+01 to 01: change 0, posedge 0, negedge 0, edge 0
+01 to 0x: change 1, posedge 0, negedge 1, edge 1
+01 to 0z: change 1, posedge 0, negedge 1, edge 1
+0x to 00: change 1, posedge 0, negedge 1, edge 1
+0x to 01: change 1, posedge 1, negedge 0, edge 1
+0x to 0x: change 0, posedge 0, negedge 0, edge 0
+0x to 0z: change 1, posedge 0, negedge 0, edge 0
+0z to 00: change 1, posedge 0, negedge 1, edge 1
+0z to 01: change 1, posedge 1, negedge 0, edge 1
+0z to 0x: change 1, posedge 0, negedge 0, edge 0
+0z to 0z: change 0, posedge 0, negedge 0, edge 0
+00 to 10: change 1, posedge 0, negedge 0, edge 0

@@ -1,0 +1,8 @@
+real    3.00
+string  one
+enum    1
+struct  1 2
+real    0.50
+string  three
+enum    2
+struct  1 7

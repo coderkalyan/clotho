@@ -1,0 +1,6 @@
+bit 1 forced: 0001
+bits 4:3 forced too: 1101
+driver changed: 11z1
+bit 1 released: 11z0
+bits 4:3 released: 00z0
+bits 3:2 forced: 0x10

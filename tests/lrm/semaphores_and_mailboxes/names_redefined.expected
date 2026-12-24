@@ -1,0 +1,4 @@
+user class: 42
+user variable: 7
+std::semaphore: 1
+std::mailbox: 1

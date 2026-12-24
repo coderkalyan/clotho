@@ -1,0 +1,5 @@
+x in the minimum: x
+negative gate rise: 0
+negative net rise: 0
+negative in the minimum, before: gate=0 net=0
+negative in the minimum, after: gate=x net=x
