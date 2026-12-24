@@ -691,6 +691,14 @@ target_include_directories(clotho_ir_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
 target_link_libraries(clotho_ir_core PUBLIC unordered_dense::unordered_dense)
 target_link_libraries(clotho_ir_core PRIVATE clotho_warnings)
 
+# HIR: what lowering builds. Its Builder converts each body to the IR of clotho_ir_core,
+# so nothing after lowering links this.
+add_library(clotho_hir STATIC
+  src/hir/Builder.cpp
+)
+target_link_libraries(clotho_hir PUBLIC clotho_ir_core)
+target_link_libraries(clotho_hir PRIVATE clotho_warnings)
+
 # Simulation code generator: process IR -> LLVM IR -> ORC JIT. The only part of
 # the IR layer that needs LLVM, so the only part that links it — and the only
 # part that needs the runtime's C ABI layouts (rt_string, rt_queue, ...).
@@ -829,7 +837,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   target_compile_options(clotho_ir PRIVATE "SHELL:-Xclang -fno-pch-timestamp")
   target_compile_options(clotho PRIVATE "SHELL:-Xclang -fno-pch-timestamp")
 endif()
-target_link_libraries(clotho PUBLIC clotho_ir_core slang::slang)
+target_link_libraries(clotho PUBLIC clotho_hir slang::slang)
 target_link_libraries(clotho PRIVATE clotho_warnings)
 
 # Concurrent assertions: the front-end builds an SVA IR through libsva's C API,
