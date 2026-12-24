@@ -1462,7 +1462,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 const ir::Index  child_val = lower_port_output(a, port_rvalue(), b);
                 const ir::Index  val  = build_driver_slot_value(*net, a.left(), child_val, b, l);
                 const ir::Signal slot = driver_slot(*net, a.left(), l, /*strength=*/0x0303, child_is_program);
-                b.store(b.signal(slot, l), val, l);
+                b.assign(b.signal(slot, l), val, l);
                 sens.push_back(ir::WaitEvent{ .signal = child_sig, .edge = ir::Edge::Any });
                 add_continuous_process(std::move(sens), l, b, child_is_program);
                 continue;
@@ -1530,7 +1530,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 // resolution identity, in the rest.
                 const ir::Index  val = sel != nullptr ? build_driver_slot_value(child_sig, *sel, driven, b, l) : driven;
                 const ir::Signal slot = alloc_driver_slot(child_sig, l, /*strength=*/0x0303, child_is_program);
-                b.store(b.signal(slot, l), val, l);
+                b.assign(b.signal(slot, l), val, l);
                 collect_expr_reads(*expr, sens);
                 add_continuous_process(std::move(sens), l, b, child_is_program);
                 continue;
@@ -1556,7 +1556,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
             } else {
                 const ir::Place dst = port_lvalue(Access::Write);
                 const ir::Index val = coerce(lower_expr(*expr, b), *expr->type, ty, b, l);
-                b.store(dst, val, l);
+                b.assign(dst, val, l);
             }
             collect_expr_reads(*expr, sens);
         }

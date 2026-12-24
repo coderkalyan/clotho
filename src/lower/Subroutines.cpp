@@ -448,7 +448,7 @@ void Lowerer::box_one_capture(const ValueSymbol& vs, hir::Builder& b, ir::Source
     fn_ctx_->local_types.push_back(cls);
     const ir::Place dst = b.local(slot, cls, l);
     const ir::Index obj = b.class_new(cls, l);
-    b.store(dst, obj, l);
+    b.assign(dst, obj, l);
     // The formal's own Local, which the backend's prologue has filled.
     emit_place_copy(boxed_lvalue({ slot, cls }, b, l), b.local(fn_local(vs), inner, l), inner, b, l);
     fn_ctx_->boxed[&vs] = { slot, cls };
@@ -549,7 +549,7 @@ void Lowerer::emit_decl_box(const VariableSymbol& vs, hir::Builder& b, ir::Sourc
         }
         const ir::Place dst = b.local(slot, cls, l);
         const ir::Index obj = b.class_new(cls, l);
-        b.store(dst, obj, l);
+        b.assign(dst, obj, l);
         return;
     }
     const auto it = proc_fork_boxes_.find(&vs);
@@ -564,7 +564,7 @@ void Lowerer::emit_decl_box(const VariableSymbol& vs, hir::Builder& b, ir::Sourc
     const ProcForkBox& pb  = proc_fork_boxes_.at(&vs);
     const ir::Place    dst = b.signal(pb.sig, l);
     const ir::Index    obj = b.class_new(cls, l);
-    b.store(dst, obj, l);
+    b.assign(dst, obj, l);
 }
 
 // The box handle a fork child's formal takes, by value: an rvalue, so nothing the
@@ -1899,7 +1899,7 @@ void Lowerer::sync_formal_mirrors(hir::Builder& b, ir::SourceLoc l) {
     }
     for (const auto& [fa, sig] : fn_ctx_->formal_mirrors) {
         const ir::Index value = b.load(value_lvalue(*fa, b, l), l);
-        b.store(b.signal(sig, l), value, l);
+        b.assign(b.signal(sig, l), value, l);
     }
 }
 
@@ -2563,7 +2563,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             // no resize (the write deep-copies it), like the In case above.
             const ir::Index in = is_string_ref(pty) ? lower_expr(*actual, b)
                                                     : coerce(lower_expr(*actual, b), *actual->type, pty, b, l);
-            b.store(temp, in, l);
+            b.assign(temp, in, l);
         }
         args.push_back(temp);
         outs.push_back(CopyOutArg{ temp, actual, &formals[i]->getType(), default_arg_this_ });
@@ -2698,7 +2698,7 @@ void Lowerer::emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, hir::B
     } else if (is_agg_abi_ref(type)) {
         emit_agg_copy(dst, src, type, b, l);
     } else {
-        b.store(dst, b.load(src, l), l);
+        b.assign(dst, b.load(src, l), l);
     }
 }
 

@@ -952,13 +952,13 @@ ir::Index Lowerer::inside_container_pred(const Expression& m,
     const ir::Index size     = is_queue(m) ? b.queue_size(arr, aty, l) : b.dyn_array_size(arr, aty, l);
     const ir::Place hit_lv   = hit.lv(b, l);
     const ir::Index hit_init = b.constant(module_.pool.put_int(log1, 0), l);
-    b.store(hit_lv, hit_init, l);
+    b.assign(hit_lv, hit_init, l);
     const ir::Place bound_lv  = bound.lv(b, l);
     const ir::Index bound_val = b.convert(size, i32, true, l);
-    b.store(bound_lv, bound_val, l);
+    b.assign(bound_lv, bound_val, l);
     const ir::Place idx_lv   = idx.lv(b, l);
     const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-    b.store(idx_lv, idx_init, l);
+    b.assign(idx_lv, idx_init, l);
 
     b.open_region();
     const ir::Index      cur  = b.load(idx.lv(b, l), l);
@@ -976,7 +976,7 @@ ir::Index Lowerer::inside_container_pred(const Expression& m,
     const ir::Index seen     = b.load(hit.lv(b, l), l);
     const ir::Index match    = inside_leaf_eq(sel, elem, et, ty, real, b, l);
     const ir::Index hit_any  = b.binary(T::Lor, seen, match, l);
-    b.store(hit_slot, hit_any, l);
+    b.assign(hit_slot, hit_any, l);
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
@@ -984,7 +984,7 @@ ir::Index Lowerer::inside_container_pred(const Expression& m,
     const ir::Index sc       = b.load(idx.lv(b, l), l);
     const ir::Index one      = b.constant(module_.pool.put_int(i32, 1), l);
     const ir::Index next     = b.binary(T::Add, sc, one, l);
-    b.store(idx_slot, next, l);
+    b.assign(idx_slot, next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
@@ -1028,10 +1028,10 @@ ir::Index Lowerer::inside_assoc_pred(const Expression& m,
 
     const ir::Place hit_lv   = hit.lv(b, l);
     const ir::Index hit_init = b.constant(module_.pool.put_int(log1, 0), l);
-    b.store(hit_lv, hit_init, l);
+    b.assign(hit_lv, hit_init, l);
     const ir::Place ok_lv    = ok.lv(b, l);
     const ir::Index ok_first = b.convert(b.assoc_traverse(arr, key.lv(b, l), Step::First, aty, l), bit1, false, l);
-    b.store(ok_lv, ok_first, l);
+    b.assign(ok_lv, ok_first, l);
 
     b.open_region();
     const ir::Index      pred = b.load(ok.lv(b, l), l);
@@ -1042,13 +1042,13 @@ ir::Index Lowerer::inside_assoc_pred(const Expression& m,
     const ir::Place hit_slot = hit.lv(b, l);
     const ir::Index seen     = b.load(hit.lv(b, l), l);
     const ir::Index match    = inside_leaf_eq(sel, elem, et, ty, real, b, l);
-    b.store(hit_slot, b.binary(T::Lor, seen, match, l), l);
+    b.assign(hit_slot, b.binary(T::Lor, seen, match, l), l);
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
     const ir::Place ok_step = ok.lv(b, l);
     const ir::Index ok_next = b.convert(b.assoc_traverse(arr, key.lv(b, l), Step::Next, aty, l), bit1, false, l);
-    b.store(ok_step, ok_next, l);
+    b.assign(ok_step, ok_next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
@@ -1870,7 +1870,7 @@ ir::Index Lowerer::lower_pattern(const slang::ast::Pattern& pat,
             box_if_captured(var, /*force_frame=*/true, b);
             declare_storage(var, /*force_frame*/ true);
             const ir::Place slot = value_lvalue(var, b, l);
-            b.store(slot, b.convert(subject, lower_type(var.getType()), var.getType().isSigned(), l), l);
+            b.assign(slot, b.convert(subject, lower_type(var.getType()), var.getType().isSigned(), l), l);
             return true_const(b, l);
         }
         case PK::Constant: {

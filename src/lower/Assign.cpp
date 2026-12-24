@@ -49,7 +49,7 @@ void Lowerer::assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::S
         // is fixed instead, which put it after a later `<=` to the same signal.
         // Per leaf, like the repeat count below: the delay is evaluated once.
         b.open_region();
-        b.store_nb(lv, v, l);
+        b.assign(lv, v, l, hir::When::Nonblocking);
         const ir::ExtraSlice now_r = b.close_region();
 
         b.open_region();
@@ -78,7 +78,7 @@ void Lowerer::assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::S
     // free, whereas wrapping the walk would re-lower every leaf's RHS inside
     // both arms and break 9.4.5's single evaluation.
     b.open_region();
-    b.store_nb(lv, v, l);
+    b.assign(lv, v, l, hir::When::Nonblocking);
     const ir::ExtraSlice now_r = b.close_region();
 
     b.open_region();
@@ -144,9 +144,9 @@ void Lowerer::emit_struct_field_defaults(ir::Place               lhs,
             const ir::Place fld_lv = b.member_select(lhs, idx, sty, l);
             const ir::Index rhs    = lower_expr(*init, b);
             if (f.getType().getCanonicalType().isString()) {
-                b.store(fld_lv, rhs, l);
+                b.assign(fld_lv, rhs, l);
             } else {
-                b.store(fld_lv, coerce(rhs, *init->type, lower_type(f.getType()), b, l), l);
+                b.assign(fld_lv, coerce(rhs, *init->type, lower_type(f.getType()), b, l), l);
             }
         } else if (aggregate_has_field_defaults(f.getType())) {
             emit_field_defaults(b.member_select(lhs, idx, sty, l), f.getType(), b, l);
@@ -931,7 +931,7 @@ void Lowerer::emit_handle_literal_init(ir::Place                          lhs,
             }
             const ir::Place slot = b.elem_select(lhs, idx, type, l);
             const ir::Index val  = lower_expr(*elems[k % n], b);
-            b.store(slot, val, l);
+            b.assign(slot, val, l);
         }
         return;
     }
@@ -1004,12 +1004,12 @@ void Lowerer::emit_assoc_literal_init(ir::Place         lhs,
     b.container_reset(lhs, type, l);
     if (sap.defaultSetter != nullptr) {
         const ir::Index dv = lower_assoc_value(*sap.defaultSetter, elem, b, l);
-        b.store(b.assoc_default(lhs, type, l), dv, l);
+        b.assign(b.assoc_default(lhs, type, l), dv, l);
     }
     for (const auto& setter : sap.indexSetters) {
         const ir::Operand key = lower_assoc_key(*setter.index, type, b, l);
         const ir::Index val = lower_assoc_value(*setter.expr, elem, b, l);
-        b.store(b.assoc_select(lhs, key, type, l), val, l);
+        b.assign(b.assoc_select(lhs, key, type, l), val, l);
     }
 }
 
