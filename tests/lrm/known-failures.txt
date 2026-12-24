@@ -951,7 +951,7 @@ refused "programs/anonymous_reads_module" TODO: One signal map across top-level 
 refused "programs/checker_in_program" #138 checkers, and TODO: One signal map across top-level modules
 refused "programs/legal_alias" #542 `alias`
 refused "programs/legal_specify" TODO: Specify blocks, timing checks and back-annotation
-refused "programs/legal_static_deferred_assertion" TODO: Deferred immediate assertion reports, and #441
+refused "programs/legal_static_deferred_assertion" TODO: Deferred immediate assertion reports
 refused "programs/legal_udp_instance" TODO: User-defined primitives
 refused "programs/port_string_in_reactive" TODO: Port copies of strings, containers and aggregates
 refused "programs/top_level_references" TODO: One signal map across top-level modules

@@ -1086,21 +1086,17 @@ void Lowerer::lower_event_trigger(const EventTriggerStatement& ev, hir::Builder&
         // edge matures the subscription, the event is triggered in the NBA
         // region, which is what `->>` means.
         const TimingControl* inner = &*ev.timing;
-        const Expression*    repeat = nullptr;
+        uint32_t             count = 1;
         if (inner->kind == slang::ast::TimingControlKind::RepeatedEvent) {
             const auto& rec = inner->as<slang::ast::RepeatedEventControl>();
-            repeat          = &rec.expr;
             inner           = &rec.event;
-        }
-        if (!is_event_control(*inner)) {
-            // A lone delay is handled above and slang refuses a cycle delay
-            // (diag::EventTriggerCycleDelay), so this is a `repeat` without one.
-            illegal("event-controlled nonblocking trigger requires an event control: LRM 15.5.1 "
-                    "allows `repeat (expression)` only before an event control");
-        }
-        uint32_t count = 1;
-        if (repeat != nullptr) {
-            const std::optional<uint64_t> n = const_repeat_count(*repeat);
+            // Without a `repeat` the control is an event control: a lone delay is handled
+            // above and slang refuses a cycle delay (diag::EventTriggerCycleDelay).
+            if (!is_event_control(*inner)) {
+                illegal("event-controlled nonblocking trigger requires an event control: LRM 15.5.1 "
+                        "allows `repeat (expression)` only before an event control");
+            }
+            const std::optional<uint64_t> n = const_repeat_count(rec.expr);
             if (!n) {
                 // TODO: a runtime repeat count on `->> repeat(n) @(x) e`.
                 unsupported("a non-constant repeat count on an event-controlled nonblocking "
