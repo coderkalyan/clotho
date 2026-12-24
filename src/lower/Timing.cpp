@@ -387,8 +387,9 @@ bool Lowerer::event_wait_needs_handle(const Expression& e) {
     if (e.kind != ExpressionKind::NamedValue && e.kind != ExpressionKind::HierarchicalValue) {
         return true; // an element select, a member access, ...
     }
-    // A frame-resident event (a formal or an automatic local) has no signal.
-    if (fn_ctx_ != nullptr && fn_ctx_->localmap.contains(&e.as<ValueExpressionBase>().symbol)) {
+    // A frame-resident or boxed event (a formal or an automatic local) has no signal.
+    if (const ValueSymbol& vs = e.as<ValueExpressionBase>().symbol;
+        (fn_ctx_ != nullptr && fn_ctx_->localmap.contains(&vs)) || is_boxed_symbol(vs)) {
         return true;
     }
     // A bare `@e` in a method, `e` an event-typed INSTANCE property (LRM 9.4.2

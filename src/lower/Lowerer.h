@@ -156,6 +156,53 @@ private:
     }
 };
 
+// Walk everything a randsequence block can read. slang's generic ASTVisitor
+// stops dead at RandSequenceStatement (it has neither visitExprs nor
+// visitStmts) and RandSeqProductionSymbol::visitExprs deliberately skips code
+// blocks, so the walk has to be spelled out.
+template<typename V>
+void visit_randseq(const slang::ast::RandSequenceStatement& rs, V& v) {
+    using Prod = slang::ast::RandSeqProductionSymbol;
+    for (const Prod* p : rs.productions) {
+        if (p == nullptr) {
+            continue;
+        }
+        for (const slang::ast::FormalArgumentSymbol* fa : p->arguments) {
+            if (const slang::ast::Expression* dv = fa->getDefaultValue()) {
+                dv->visit(v);
+            }
+        }
+        p->visitExprs(v);
+        for (const Prod::Rule& rule : p->getRules()) {
+            for (const Prod::ProdBase* prod : rule.prods) {
+                if (prod->kind != Prod::ProdKind::CodeBlock) {
+                    continue;
+                }
+                if (const slang::ast::Statement* s = prod->as<Prod::CodeBlockProd>().block->tryGetStatement()) {
+                    s->visit(v);
+                }
+            }
+            if (rule.codeBlock) {
+                if (const slang::ast::Statement* s = rule.codeBlock->block->tryGetStatement()) {
+                    s->visit(v);
+                }
+            }
+        }
+    }
+}
+
+// The base of a scan of procedural code that decides where an automatic lives or
+// how it is waited on. A fork or a wait in a randsequence code block counts as
+// one anywhere else in the body, so every such scan derives from this and sees
+// the same statements. A derived scan with a `handle` of its own says
+// `using BodyVisitor<Derived>::handle;`.
+template<class Derived>
+struct BodyVisitor : slang::ast::ASTVisitor<Derived, VisitFlags::AllGood> {
+    void handle(const slang::ast::RandSequenceStatement& rs) {
+        visit_randseq(rs, static_cast<Derived&>(*this));
+    }
+};
+
 // Walks a procedural block body for any real (`#1.5`-style) delay: a `#delay`
 // statement or an intra-assignment delay whose amount is floating. Existence-only
 // (stops mattering once `found` is set), so it never needs to descend further,
@@ -477,7 +524,9 @@ struct WaitedProps {
 
 // The pre-pass itself: every `@`/`wait` in the design, contributing the edges its
 // operand's property needs. Runs once over the whole AST before any top is lowered.
-struct WaitPropScan : slang::ast::ASTVisitor<WaitPropScan, VisitFlags::AllGood> {
+struct WaitPropScan : BodyVisitor<WaitPropScan> {
+    using BodyVisitor<WaitPropScan>::handle;
+
     WaitedProps* out = nullptr;
 
     void handle(const slang::ast::SignalEventControl& ev);
@@ -809,45 +858,12 @@ struct LocalRefDetector : ASTVisitor<LocalRefDetector, VisitFlags::AllGood> {
     void handle(const HierarchicalValueExpression& hv);
 };
 
-// Walk everything a randsequence block can read. slang's generic ASTVisitor
-// stops dead at RandSequenceStatement (it has neither visitExprs nor
-// visitStmts) and RandSeqProductionSymbol::visitExprs deliberately skips code
-// blocks, so the walk has to be spelled out.
-template<typename V>
-void visit_randseq(const slang::ast::RandSequenceStatement& rs, V& v) {
-    using Prod = slang::ast::RandSeqProductionSymbol;
-    for (const Prod* p : rs.productions) {
-        if (p == nullptr) {
-            continue;
-        }
-        for (const slang::ast::FormalArgumentSymbol* fa : p->arguments) {
-            if (const slang::ast::Expression* dv = fa->getDefaultValue()) {
-                dv->visit(v);
-            }
-        }
-        p->visitExprs(v);
-        for (const Prod::Rule& rule : p->getRules()) {
-            for (const Prod::ProdBase* prod : rule.prods) {
-                if (prod->kind != Prod::ProdKind::CodeBlock) {
-                    continue;
-                }
-                if (const slang::ast::Statement* s = prod->as<Prod::CodeBlockProd>().block->tryGetStatement()) {
-                    s->visit(v);
-                }
-            }
-            if (rule.codeBlock) {
-                if (const slang::ast::Statement* s = rule.codeBlock->block->tryGetStatement()) {
-                    s->visit(v);
-                }
-            }
-        }
-    }
-}
-
 // Every value symbol an expression references. Used by BoxCandidateScan below, which
 // needs the references of a fork child before any storage exists to filter them
 // against.
-struct ValueRefScan : ASTVisitor<ValueRefScan, VisitFlags::AllGood> {
+struct ValueRefScan : BodyVisitor<ValueRefScan> {
+    using BodyVisitor<ValueRefScan>::handle;
+
     ankerl::unordered_dense::set<const slang::ast::ValueSymbol*>* out;
     // Set when a bare non-static class property is referenced, i.e. a read through the
     // enclosing method's implicit `this`. Optional: only BoxCandidateScan cares.
@@ -859,9 +875,6 @@ struct ValueRefScan : ASTVisitor<ValueRefScan, VisitFlags::AllGood> {
 
     void handle(const NamedValueExpression& nv);
     void handle(const HierarchicalValueExpression& hv);
-    void handle(const slang::ast::RandSequenceStatement& rs) {
-        visit_randseq(rs, *this);
-    }
 
     void take(const slang::ast::ValueSymbol& sym);
 };
@@ -908,7 +921,9 @@ inline void for_each_fork_stmt(const BlockStatement& blk, F&& fn) {
 // (docs/design/processes.md), which left a child holding a pointer into a freed
 // coroutine frame. One storage rule for all three kinds retires both problems, and
 // costs nothing in a body whose forks capture nothing.
-struct BoxCandidateScan : ASTVisitor<BoxCandidateScan, VisitFlags::AllGood> {
+struct BoxCandidateScan : BodyVisitor<BoxCandidateScan> {
+    using BodyVisitor<BoxCandidateScan>::handle;
+
     ankerl::unordered_dense::set<const slang::ast::ValueSymbol*> candidates;
     // A child reads a class property of the enclosing method through the implicit
     // `this`. The handle it needs is the method's own `this` automatic, which is not a
@@ -917,9 +932,6 @@ struct BoxCandidateScan : ASTVisitor<BoxCandidateScan, VisitFlags::AllGood> {
     bool implicit_this = false;
 
     void handle(const BlockStatement& blk);
-    void handle(const slang::ast::RandSequenceStatement& rs) {
-        visit_randseq(rs, *this);
-    }
 };
 
 // Collects what a `fork` child body reads or writes out of the ENCLOSING
@@ -934,7 +946,9 @@ struct BoxCandidateScan : ASTVisitor<BoxCandidateScan, VisitFlags::AllGood> {
 // slang ValueSymbol (SubroutineSymbol::thisVar) living in localmap like any other
 // automatic, so it is captured by exactly the same machinery -- an explicit `this.p`
 // already arrived that way.
-struct ForkCaptureDetector : ASTVisitor<ForkCaptureDetector, VisitFlags::AllGood> {
+struct ForkCaptureDetector : BodyVisitor<ForkCaptureDetector> {
+    using BodyVisitor<ForkCaptureDetector>::handle;
+
     const ankerl::unordered_dense::map<const slang::ast::ValueSymbol*, uint32_t>* locals;
     // Boxed captures are NOT in `locals`: a boxed declared local has no frame slot of
     // its own, precisely so nothing initializes the variable through a slot typed as
@@ -952,10 +966,6 @@ struct ForkCaptureDetector : ASTVisitor<ForkCaptureDetector, VisitFlags::AllGood
 
     void handle(const CallExpression& call);
 
-    // A randsequence inside the body reads the frame through this one too.
-    void handle(const slang::ast::RandSequenceStatement& rs) {
-        visit_randseq(rs, *this);
-    }
 };
 
 // Detects everything an assertion action block may not contain, for
