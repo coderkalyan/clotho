@@ -56,11 +56,17 @@ struct VcdVar {
     std::string suffix;
 };
 
+// The sections of a dump (LRM §21.7.2.3): a keyword, value changes, `$end`.
+enum class VcdSection : uint8_t { Vars, Off, On, All };
+constexpr std::string_view kVcdSectionKeyword[] = { "$dumpvars\n", "$dumpoff\n", "$dumpon\n", "$dumpall\n" };
+
 // The producer -> sink record stream is a byte buffer of self-describing records,
 // so a value of any width travels inline and the sink stays stateless. A record is
 // a tag byte followed by:
-//   tag 1 (time):   u64 tick
-//   tag 0 (change): u32 idx, u32 nwords, then nwords u64 each of must, may, z
+//   tag 1 (time):        u64 tick
+//   tag 0 (change):      u32 idx, u32 nwords, then nwords u64 each of must, may, z
+//   tag 2 (section):     u8 VcdSection
+//   tag 3 (section end): nothing
 // Keeping the planes in the record (not a shadow reference) is what lets the sink
 // run on another thread or format an alternate backend (FST, viewer).
 
@@ -87,9 +93,10 @@ struct VcdEngine {
     uint32_t max_nwords = 1;    // widest variable, in words (sizes scratch / buffers)
     uint32_t next_id    = 0;    // next VCD identifier index (assigned per registration)
     bool started        = false;   // header finished ($enddefinitions written)
-    bool active         = false;   // dumping (cleared by $dumpoff)
-    bool force_all      = false;   // next flush emits every var ($dumpall / $dumpon / initial)
-    bool pending_off    = false;   // next flush emits an all-x checkpoint, then deactivates
+    bool     active         = false;   // dumping: set by $dumpvars / $dumpon, cleared by $dumpoff, at the call
+    // The sections the next flush writes, in order (vcd_queue_section).
+    std::array<VcdSection, 4> sections{};
+    uint8_t                   nsections = 0;
 
     static constexpr size_t iobuf_size = 1u << 20;   // 1 MiB
 };
@@ -418,6 +425,70 @@ bool vcd_scan_var(uint32_t i, bool force) {
     return true;
 }
 
+// Append one section: every variable's value, or x under $dumpoff (LRM 21.7.1.3).
+// A section no variable has a value in (events alone, none triggered) is left out.
+// Returns whether it was appended.
+bool vcd_scan_section(VcdSection s) {
+    const size_t mark     = g_vcd.recbuf.size();
+    uint8_t*     d        = vcd_rec_grow(2);
+    d[0]                  = 2;
+    d[1]                  = static_cast<uint8_t>(s);
+    uint64_t* const scan  = g_vcd.scratch.data();
+    const uint32_t  nvars = static_cast<uint32_t>(g_vcd.vars.size());
+    bool            any   = false;
+    for (uint32_t i = 0; i < nvars; ++i) {
+        VcdVar& v = g_vcd.vars[i];
+        if (s == VcdSection::Off) {
+            // An event has no value to make unknown, and `1<id>` here would read as
+            // a trigger that never happened.
+            if (v.is_event) {
+                continue;
+            }
+            const uint32_t nw = v.nwords;
+            std::memset(scan, 0, static_cast<size_t>(3) * nw * 8); // must = 0, z = 0
+            for (uint32_t k = 0; k < nw; ++k) {
+                scan[nw + k] = ~0ull; // may = all ones (x)
+            }
+            scan[2 * nw - 1] &= vcd_topmask(v.width);
+            // The shadow is left stale: only a section resumes the dump, and it
+            // states every value and rewrites the shadows.
+            vcd_rec_change(i, scan, nw);
+            any = true;
+        } else if (!v.is_event) {
+            any |= vcd_scan_var(i, true);
+        } else if (g_vcd.epoch[i] != 0) {
+            // An event has no current value: it shows only if it triggered in this step.
+            any |= vcd_scan_var(i, false);
+        } else {
+            // A trigger missed while dumping was off must not surface as a pulse later.
+            std::memcpy(v.shadow.data(), v.mm, v.mm_bytes);
+        }
+    }
+    if (!any) {
+        g_vcd.recbuf.resize(mark);
+        return false;
+    }
+    *vcd_rec_grow(1) = 3;
+    return true;
+}
+
+// Add a section to those this time step ends with. 21.7.1.3 makes a checkpoint where
+// $dumpoff and $dumpon execute, but the file holds one settled value per variable per
+// time (21.7.1.2 starts the dump at the end of the time unit), so the sections are
+// written when the step ends and each appears at most once. A section leaves the dump
+// off ($dumpoff) or on (the rest), so a task run again restores the state its earlier
+// section left, and the sections after that one are dropped. $dumpoff and $dumpon
+// therefore alternate, and the last one run decides.
+void vcd_queue_section(VcdSection s) {
+    for (uint8_t i = 0; i < g_vcd.nsections; ++i) {
+        if (g_vcd.sections[i] == s) {
+            g_vcd.nsections = static_cast<uint8_t>(i + 1);
+            return;
+        }
+    }
+    g_vcd.sections[g_vcd.nsections++] = s;
+}
+
 // Writer-thread scratch for the aligned plane copy (only the writer touches it).
 std::vector<uint64_t> vcd_writer_scratch;
 
@@ -452,11 +523,14 @@ bool vcd_limit_reached() {
 // and the read-only var table (no diff / shadow state), so it runs on the writer
 // thread while the sim thread fills the next buffer.
 void vcd_write_records(const std::vector<uint8_t>& buf) {
+    if (vcd_limit_hit.load(std::memory_order_relaxed)) {
+        return; // capped: a buffer may begin inside the instant that was dropped
+    }
     size_t p = 0;
     while (p < buf.size()) {
         const uint8_t tag = buf[p++];
         if (tag == 1) {
-            if (vcd_limit_hit.load(std::memory_order_relaxed) || vcd_limit_reached()) {
+            if (vcd_limit_reached()) {
                 return;   // capped: this instant and everything after it is dropped
             }
             uint64_t tick = 0;
@@ -465,6 +539,10 @@ void vcd_write_records(const std::vector<uint8_t>& buf) {
             vcd_put('#');
             vcd_put_dec(tick);
             vcd_put('\n');
+        } else if (tag == 2) {
+            vcd_puts(kVcdSectionKeyword[buf[p++]]);
+        } else if (tag == 3) {
+            vcd_puts("$end\n");
         } else {
             uint32_t idx = 0, nw = 0;
             std::memcpy(&idx, &buf[p], sizeof(idx));
@@ -530,7 +608,8 @@ void vcd_writer_loop() {
     }
 }
 
-// Hand the current record buffer to the writer and take a recycled one. Blocks
+// Hand the current record buffer to the writer and take a recycled one. A buffer
+// ends between instants or between sections, never inside one. Blocks
 // only if every pooled buffer is in flight (backpressure). A no-op on an empty
 // buffer.
 void vcd_handoff() {
@@ -556,10 +635,9 @@ bool vcd_capped() {
     if (!vcd_limit_hit.load(std::memory_order_acquire)) {
         return false;
     }
-    g_vcd.active      = false;
-    rt_vcd_active     = 0;
-    g_vcd.pending_off = false;
-    g_vcd.force_all   = false;
+    g_vcd.active    = false;
+    rt_vcd_active   = 0;
+    g_vcd.nsections = 0;
     g_vcd.recbuf.clear();
     return true;
 }
@@ -776,11 +854,11 @@ static void vcd_start() {
     g_vcd.epoch.assign(g_vcd.vars.size(), 0);
     vcd_writer_scratch.reserve(static_cast<size_t>(3) * g_vcd.max_nwords);
     // Size every record buffer to hold a full handoff batch plus one more whole
-    // instant, so the producer never allocates and never splits an instant
-    // across buffers. A worst-case instant is a full-dump change for every
-    // variable plus one time marker. Spawn the writer only after the header is
-    // fully written on this (sim) thread, so file access never overlaps.
-    size_t instant_bytes = 1 + sizeof(uint64_t); // one time marker
+    // instant or section, so the producer never allocates. The worst case is a
+    // full-dump change for every variable plus a time marker and the two section
+    // records. Spawn the writer only after the header is fully written on this
+    // (sim) thread, so file access never overlaps.
+    size_t instant_bytes = 1 + sizeof(uint64_t) + 3; // time marker, section open and end
     for (const VcdVar& v : g_vcd.vars) {
         instant_bytes += 1 + 2 * sizeof(uint32_t) + static_cast<size_t>(3) * v.nwords * 8;
     }
@@ -813,85 +891,35 @@ extern "C" void rt_vcd_dumpvars(void* wheel, uint64_t tick_fs, const rt_vcd_row*
     if (vcd_capped()) {
         return;   // the cap was already reached: $dumpvars does not restart the dump
     }
-    g_vcd.active    = true;
-    rt_vcd_active   = 1;
-    g_vcd.force_all = true;   // the first flush emits every variable's initial value
+    g_vcd.active  = true;
+    rt_vcd_active = 1;
+    vcd_queue_section(VcdSection::Vars); // the step lists every variable's value
 }
 
 extern "C" void rt_vcd_flush(uint64_t tick) {
-    if (g_vcd.file == nullptr || vcd_capped()) {
+    if (g_vcd.file == nullptr || vcd_capped() || (!g_vcd.active && g_vcd.nsections == 0)) {
         return;
     }
-    uint64_t* const scan  = g_vcd.scratch.data();
-    const uint32_t  nvars = static_cast<uint32_t>(g_vcd.vars.size());
-    if (g_vcd.pending_off) {
-        // $dumpoff checkpoint: mark every variable all-x at this instant. An event
-        // is skipped -- it has no value to make unknown, and `1<id>` here would
-        // read as a trigger that never happened.
-        const size_t cmark = g_vcd.recbuf.size();
-        vcd_rec_time(tick);
-        bool checkpointed = false;
-        for (uint32_t i = 0; i < nvars; ++i) {
-            VcdVar& v = g_vcd.vars[i];
-            if (v.is_event) {
-                g_vcd.epoch[i] = 0;
-                continue;
-            }
-            const uint32_t nw = v.nwords;
-            std::memset(scan, 0, static_cast<size_t>(3) * nw * 8);   // must = 0, z = 0
-            for (uint32_t k = 0; k < nw; ++k) {
-                scan[nw + k] = ~0ull;   // may = all ones (x)
-            }
-            scan[2 * nw - 1] &= vcd_topmask(v.width);
-            vcd_rec_change(i, scan, nw);
-            checkpointed = true;
-            // The shadow (raw slot) is left stale: $dumpon re-arms a full dump
-            // (force_all), which re-emits every variable and rewrites the shadow.
-            v.seen         = true;
-            g_vcd.epoch[i] = 0;
-        }
-        if (!checkpointed) {
-            // Nothing to make unknown (a design whose only dumped variables are
-            // events): drop the marker rather than write a bare `#tick`.
-            g_vcd.recbuf.resize(cmark);
-        }
-        g_vcd.pending_off = false;
-        g_vcd.active      = false;
-        rt_vcd_active     = 0;
-        vcd_handoff();
-        return;
-    }
-    if (!g_vcd.active) {
-        return;
-    }
-    // Produce a time marker followed by the changed variables; drop the marker if
-    // nothing changed (no-change instants emit nothing). Scan in index order,
-    // reading + diffing only the variables the dirty set marked. No per-instant
-    // sort: index order is byte-identical to a full scan for free, and the epoch
-    // check skips the expensive read/diff for the rest.
+    const uint32_t nvars = static_cast<uint32_t>(g_vcd.vars.size());
+    // Produce a time marker followed by this step's sections, or else by the changed
+    // variables; drop the marker if there is neither (no-change instants emit
+    // nothing). Scan in index order, reading + diffing only the variables the dirty
+    // set marked. No per-instant sort: index order is byte-identical to a full scan
+    // for free, and the epoch check skips the expensive read/diff for the rest.
     const size_t mark = g_vcd.recbuf.size();
     vcd_rec_time(tick);
     bool any = false;
-    if (g_vcd.force_all) {
-        for (uint32_t i = 0; i < nvars; ++i) {
-            const bool touched = g_vcd.epoch[i] != 0;
-            g_vcd.epoch[i]     = 0;
-            VcdVar& v          = g_vcd.vars[i];
-            if (v.is_event) {
-                // A forced dump ($dumpvars / $dumpall / $dumpon) states current
-                // values, and an event has none -- it is emitted only when it
-                // actually triggers. So pulse only if it triggered this instant,
-                // and otherwise resync the shadow, which keeps a trigger that
-                // happened while dumping was off from surfacing as a pulse here.
-                if (touched) {
-                    any |= vcd_scan_var(i, false);
-                } else {
-                    std::memcpy(v.shadow.data(), v.mm, v.mm_bytes);
+    if (g_vcd.nsections != 0) {
+        for (uint8_t k = 0; k < g_vcd.nsections; ++k) {
+            if (vcd_scan_section(g_vcd.sections[k])) {
+                any = true;
+                if (g_vcd.recbuf.size() >= kVcdHandoffBytes) {
+                    vcd_handoff(); // a buffer has room for one section past the mark
                 }
-                continue;
             }
-            any |= vcd_scan_var(i, true);
         }
+        std::fill(g_vcd.epoch.begin(), g_vcd.epoch.end(), uint8_t{ 0 });
+        g_vcd.nsections = 0;
     } else {
         // Hot loop over one dense byte array (no fat-struct access): scan a var
         // iff it was written this instant.
@@ -906,32 +934,35 @@ extern "C" void rt_vcd_flush(uint64_t tick) {
     if (!any) {
         g_vcd.recbuf.resize(mark);
     }
-    g_vcd.force_all = false;
     // Hand the batch to the writer once it is large enough; small instants
     // accumulate to amortize the handoff. The remainder flushes at $dumpflush /
-    // close.
-    if (g_vcd.recbuf.size() >= kVcdHandoffBytes) {
+    // close. A step that leaves the dump off hands off at once, as no later step
+    // adds to the batch.
+    if (!g_vcd.active || g_vcd.recbuf.size() >= kVcdHandoffBytes) {
         vcd_handoff();
     }
 }
 
 extern "C" void rt_vcd_off(void) {
     if (g_vcd.active) {
-        g_vcd.pending_off = true;
+        g_vcd.active  = false;
+        rt_vcd_active = 0;
+        vcd_queue_section(VcdSection::Off);
     }
 }
 
 extern "C" void rt_vcd_on(void) {
-    if (g_vcd.started && !vcd_capped()) {
-        g_vcd.active    = true;
-        rt_vcd_active   = 1;
-        g_vcd.force_all = true;
+    // No effect on a dump that is running.
+    if (g_vcd.started && !g_vcd.active && !vcd_capped()) {
+        g_vcd.active  = true;
+        rt_vcd_active = 1;
+        vcd_queue_section(VcdSection::On);
     }
 }
 
 extern "C" void rt_vcd_all(void) {
     if (g_vcd.active) {
-        g_vcd.force_all = true;
+        vcd_queue_section(VcdSection::All);
     }
 }
 
@@ -985,7 +1016,7 @@ extern "C" void rt_vcd_close(void) {
         g_vcd = VcdEngine{};
         return;
     }
-    if (g_vcd.active || g_vcd.pending_off) {
+    if (g_vcd.active || g_vcd.nsections != 0) {
         const uint64_t now = g_vcd.wheel != nullptr ? unwrap(g_vcd.wheel)->now() : 0;
         rt_vcd_flush(now);
     }

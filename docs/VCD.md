@@ -85,8 +85,15 @@ Tasks: `$dumpfile`, `$dumpvars`, `$dumpoff`, `$dumpon`, `$dumpall`,
   instance's scope (`scope_type` has no class) and its formals are not dumped.
 - `$dumpoff` / `$dumpon` — suspend / resume. `$dumpoff` writes an all-`x`
   checkpoint for every dumped var (`rNaN` for a real, which has no x);
-  `$dumpon` re-dumps current values.
-- `$dumpall` — dump current values of all selected vars now.
+  `$dumpon` re-dumps current values, and does nothing to a running dump. The
+  last of the two run in a time step decides whether the dump is on.
+- `$dumpall` — dump current values of all selected vars.
+- `$dumpvars`, `$dumpoff`, `$dumpon` and `$dumpall` values are each written as a
+  section, a keyword, the value changes and `$end` (21.7.2.3), at the end of the
+  time step with the values it settled on. A step's sections come in the order
+  the tasks ran. A step holds at most one of each: a task run again drops the
+  sections after its earlier one, so `$dumpoff; $dumpon; $dumpoff;` writes one
+  `$dumpoff` section.
 - `$dumpflush` — flush buffered output to disk, keep dumping.
 - `$dumplimit(n)` — stop dumping once the file reaches `n` bytes; `n` = 0 is
   unlimited. The cap is tested at instant boundaries, so the file ends with a
@@ -148,11 +155,11 @@ between them:
  store of dumped sig:              neutral, self-              open(vartable)
    rt_vcd_touch(idx)               describing,                 time(tick)
                                    chunkable at                change(idx, planes)
- settled instant (wcheck):         TimeMarkers:                off() / on()
+ settled instant (wcheck):         TimeMarkers:                section(kind) / end()
    rt_vcd_flush(tick):               TimeMarker{tick}          flush() / close()
      for each touched sig:           ValueChange{idx,           ── VCD: format ascii
        diff vs shadow                  planes}                  ── FST: encode
-       if changed:                     Off / On / Close        ── viewer: push shm
+       if changed:                     Section / SectionEnd    ── viewer: push shm
          update shadow
          push record  ───────────►
 ```
@@ -169,18 +176,19 @@ between them:
   crucially, means the sink needs **no prior-value state**: each record is
   self-contained.
 - **Stateless, chunkable records enable multithreaded formatting.**
-  Because a chunk boundary is always a `TimeMarker` and every `ValueChange`
-  carries full planes, any run of records starting at a `TimeMarker` formats
-  independently. VCD lines within one instant are order-independent (anything
-  after `#time` may be in any order); instants are ordered. So later work shards
-  the record stream by instant-chunk across a thread pool and gathers formatted
-  bytes back in instant order — no producer or formatter change required.
+  Every record carries what its text needs (a `ValueChange` has the full
+  planes), so any run of whole records formats independently. Value changes
+  outside a section are order-independent within their instant; sections and
+  instants are ordered. So later work shards the record stream across a thread
+  pool and gathers formatted bytes back in stream order — no producer or
+  formatter change required.
 
 ### 4.2 Sink interface (runtime)
 
 The seam that exists today is the **record stream**, not a vtable: the producer
-appends `TimeMarker` / `ValueChange` / control records to a byte buffer, and one
-concrete consumer (`vcd_drain`, on the writer thread) turns them into VCD text.
+appends `TimeMarker` / `ValueChange` / section records to a byte buffer, and one
+concrete consumer (`vcd_write_records`, on the writer thread) turns them into VCD
+text.
 Nothing else in the runtime reads records, so a second backend is a second
 drain, not a registration.
 
@@ -189,8 +197,8 @@ here so the producer is not designed around a single consumer — but it is a
 plan, not code:
 
 ```c
-// A backend-neutral value-change sink. NOT IMPLEMENTED: today vcd_drain is
-// called directly.
+// A backend-neutral value-change sink. NOT IMPLEMENTED: today vcd_write_records
+// is called directly.
 typedef struct rt_dump_sink {
     void (*open)(void* ctx, const rt_vcd_vartable* vars);   // header / var defs
     void (*time)(void* ctx, uint64_t tick);                 // #<tick>
@@ -261,9 +269,11 @@ holds the full hierarchical path; the leaf is the tail after the scope prefix.
   `#tick` record lazily (once, only if something changed) and a value-change
   record. Index order is what makes the output byte-identical to a full scan.
   Emits nothing (not even a `#time`) for an all-no-change instant.
-- `$dumpvars` / `$dumpall` / `$dumpon` arm `force_all`, which scans every var
-  once regardless of the flags. `$dumpoff` emits the all-`x` checkpoint (`rNaN`
-  for a real) and clears `active`.
+- `$dumpoff` / `$dumpon` clear / set `active` at the call, and they,
+  `$dumpvars` and `$dumpall` queue a section. A flush with sections queued writes
+  them in place of the changed variables: each scans every var regardless of the
+  flags, `$dumpoff` as all-`x` (`rNaN` for a real). A section with no value in it
+  (events alone, none triggered) is left out.
 
 ### 5.4 VCD sink — the formatter (this must match iverilog byte-for-byte)
 
@@ -282,9 +292,9 @@ Emitted forms:
   64-bit last-trigger tick instead of a value slot, so the ordinary shadow diff
   is the trigger detector; the never-triggered sentinel is `UINT64_MAX`, which
   is what the shadow is seeded with so a trigger at tick 0 still reads as a
-  change. A forced dump (`$dumpvars` / `$dumpall` / `$dumpon`) resyncs that
-  shadow *without* emitting unless the event fired in that same instant, and the
-  `$dumpoff` checkpoint skips events — both would otherwise report an occurrence
+  change. A `$dumpvars` / `$dumpall` / `$dumpon` section resyncs that shadow
+  *without* emitting unless the event fired in that same instant, and the
+  `$dumpoff` section skips events — both would otherwise report an occurrence
   that never happened (iverilog reports all three).
 - Idcode: precomputed per var (dense printable ASCII 33..126), stored in the var
   table → emit is a `memcpy`.
@@ -320,8 +330,9 @@ a single preallocated buffer sized to the max var width.
 
 The sim thread fills a record buffer and, at instant boundaries only, hands a
 full one to the writer through a bounded, recycled pool. Whole buffers move
-under one lock — there is no per-record locking, and an instant never splits
-across buffers, so the writer can format a buffer without looking at any other.
+under one lock — there is no per-record locking. A record never splits across
+buffers, and an instant splits only between two sections, so that a buffer is
+sized for one full dump; the writer formats buffers in order.
 Backpressure is the pool running dry: the sim thread waits for a recycled
 buffer, and never for the disk otherwise.
 
