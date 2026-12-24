@@ -1,0 +1,7 @@
+ok=200
+bit [7:0]: ones=1 zeros=1
+byte: ones=1 zeros=1
+bit [99:0]: ones=1 zeros=1
+logic [7:0]: ones=1 zeros=1
+packed structure: ones=1 zeros=1
+fixed array: ones=1 zeros=1

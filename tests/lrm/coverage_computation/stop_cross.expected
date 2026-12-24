@@ -1,0 +1,4 @@
+stopped g1.ab 25.00
+coverpoints g1.a 100.00 g1.b 100.00
+other instance g2.ab 25.00
+started g1.ab 50.00

@@ -1,0 +1,4 @@
+instance 1: fail at 5
+instance 2: fail at 10
+instance 1: fail at 25
+instance 2: fail at 30

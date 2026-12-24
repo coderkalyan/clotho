@@ -1,0 +1,11 @@
+randomize grows
+  d modes 1 0 1 1
+  q modes 1 0 1 1
+  ok=1 d[1]=42 q[1]=43
+new grows d
+  d modes 1 0 1 1 1
+  q modes 1 0 1 1
+shrunk and grown
+  d modes 1 1
+  q modes 1 1
+  ok=2

@@ -1,0 +1,2 @@
+a is 0 and b is x: pass=0 fail=1
+a is x and b is 0: pass=0 fail=1

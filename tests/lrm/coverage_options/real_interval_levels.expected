@@ -1,0 +1,4 @@
+default: 1.00, 2 bins
+inherited: 0.50, 4 bins
+own, 1.0: 1.00, 2 bins
+own, 0.25: 0.25, 8 bins

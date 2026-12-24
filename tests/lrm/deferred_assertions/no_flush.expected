@@ -1,0 +1,11 @@
+past ##1
+resumes from ##1: reported
+resumes from #0: 1
+resumes from join: 1
+wait, already true: 1
+wait, changed but still false: 1
+event with a false iff: 1
+resumes from mailbox get: 1
+ended by disable fork: 1
+ended by kill: 1
+wait fork, no children: 1

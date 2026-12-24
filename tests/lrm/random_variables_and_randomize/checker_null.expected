@@ -1,0 +1,3 @@
+null: ok=1 x=3 y=9
+hooks: pre=1 post=1
+random again: ok=20 changed=1

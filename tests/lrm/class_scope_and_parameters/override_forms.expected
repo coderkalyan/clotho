@@ -1,0 +1,6 @@
+none size=1 depth=2 bits=1
+first size=10 depth=20 bits=10
+both size=10 depth=3 bits=10
+named depth size=1 depth=9 bits=1
+named size size=4 depth=8 bits=4
+empty size size=1 depth=7 bits=1

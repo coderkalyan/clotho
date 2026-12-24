@@ -1,0 +1,7 @@
+off lo=0 hi=0
+5 ok=1 x=5
+25 ok=1 x=25
+contained object: kv=1 50 ok=0
+on lo=1 hi=1
+5 ok=0
+25 ok=0

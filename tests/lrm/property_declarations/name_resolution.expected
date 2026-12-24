@@ -1,0 +1,3 @@
+body    fail 0110
+default fail 0110
+actual  fail 0010

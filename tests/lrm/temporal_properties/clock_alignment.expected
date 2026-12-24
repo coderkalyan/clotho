@@ -1,0 +1,6 @@
+after c1, 01100, failures: nexttime=0 s_nexttime[0]=1 always=0 s_eventually=0
+after c1, 11000, failures: nexttime=0 s_nexttime[0]=0 always=1 s_eventually=0
+after c1, 10000, failures: nexttime=1 s_nexttime[0]=0 always=1 s_eventually=1
+after c1, 00100, failures: nexttime=1 s_nexttime[0]=1 always=1 s_eventually=0
+with c1, 01000, failures: nexttime=0 s_nexttime[0]=1 always=1 s_eventually=0
+with c1, 10100, failures: nexttime=1 s_nexttime[0]=0 always=1 s_eventually=0
