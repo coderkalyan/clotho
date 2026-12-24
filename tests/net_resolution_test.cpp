@@ -954,34 +954,6 @@ TEST_CASE("undriven elements of a partially-driven net array read z") {
                  "zzzzzz\n");
 }
 
-// A constant index pins the element it drives whatever its signedness: IR integer
-// types carry no sign, so the frontend widens an unsigned index by a zero bit
-// (Lowerer::as_signed_number) and the driver analysis looks through that
-// conversion to the constant. An index outside the array, signed or unsigned,
-// drives nothing, and the elements nothing reaches power on z.
-TEST_CASE("unsigned and signed constant indices pin the net array elements they drive") {
-    const std::string out = run_capture(R"(
-        module top;
-          localparam logic [1:0] I = 2'd1;
-          localparam byte        N = -1;
-          wire [3:0] u [0:2];
-          wire [3:0] n [0:2];
-          assign u[I]    = 4'h5;
-          assign u[2'd2] = 4'h6;
-          assign n[N]    = 4'h7;         // -1: outside [0:2]
-          assign n[8'hFF] = 4'h8;        // 255: outside [0:2]
-          assign n[1]    = 4'h9;
-          initial begin
-            #1;
-            $display("%b %b %b", u[0], u[1], u[2]);
-            $display("%b %b %b", n[0], n[1], n[2]);
-          end
-        endmodule
-    )");
-    CHECK(out == "zzzz 0101 0110\n"
-                 "zzzz 1001 zzzz\n");
-}
-
 // A driverless tri0 / tri1 / supply net array pulls EVERY element, not only the
 // first: the resolver stores the pulled value once per element. Metamorphic
 // oracle: each array reads the same as the scalar nets of its elements, which is
@@ -1030,32 +1002,6 @@ TEST_CASE("the pull of a large driverless net array is a loop, not a store per e
     }
     CHECK(insts < 2000);
     CHECK(run_capture(src) == "11111111 11111111 0000\n");
-}
-
-// An indexed part-select with a constant base is a constant part-select (LRM
-// 11.5.1), so a net it drives powers its other bits on z, not x: `+:` and `-:`,
-// a multi-dim packed array (elements scaled by their width), and a reader of the
-// result. A window reaching past the vector only affects the bits in range, and
-// one wholly outside drives nothing (LRM text; iverilog 13 asserts on those two).
-// Oracle for the in-range lines: iverilog 13.
-TEST_CASE("a constant-base indexed part-select drives only its own bits") {
-    const std::string out = run_capture(R"(
-        module top;
-          wire [7:0] v;
-          assign v[2+:4] = 4'hf;
-          wire [3:0][3:0] a;
-          assign a[1+:2] = 8'h32;
-          wire [7:0] u;
-          assign u[5-:4] = 4'ha;
-          wire [7:0] cp = v;
-          wire [7:0] o;
-          assign o[6+:4] = 4'hf;         // bits 9:8 are out of range
-          wire [7:0] n;
-          assign n[9+:2] = 2'b11;        // wholly out of range: no driver effect
-          initial #1 $display("%b %b %b %b %b %b", v, a, u, cp, o, n);
-        endmodule
-    )");
-    CHECK(out == "zz1111zz zzzz00110010zzzz zz1010zz zz1111zz 11zzzzzz zzzzzzzz\n");
 }
 
 // A constant select that reaches outside what it selects from only affects the

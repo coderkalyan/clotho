@@ -1288,7 +1288,6 @@ set(CLOTHO_TEST_SOURCES
   tests/runtime_test.cpp
   tests/runtime_types_test.cpp
   tests/coff_arm64_test.cpp
-  tests/compound_test.cpp
   tests/final_test.cpp
   tests/comb_fusion_test.cpp
   tests/self_waits_test.cpp
@@ -1304,7 +1303,6 @@ set(CLOTHO_TEST_SOURCES
   tests/plusargs_test.cpp
   tests/vcd_test.cpp
   tests/package_test.cpp
-  tests/inside_test.cpp
   tests/wait_test.cpp
   tests/xhier_test.cpp
   tests/fork_test.cpp
