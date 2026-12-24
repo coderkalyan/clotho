@@ -1,0 +1,3 @@
+t.a reg 1: 0:0 5:1
+t.u.b reg 1: 0:0 6:1
+other.c reg 1: 0:0 7:1

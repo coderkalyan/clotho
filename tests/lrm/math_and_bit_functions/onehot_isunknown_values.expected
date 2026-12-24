@@ -1,0 +1,9 @@
+0000 ones 0 onehot 0 onehot0 1 isunknown 0
+0100 ones 1 onehot 1 onehot0 1 isunknown 0
+0110 ones 2 onehot 0 onehot0 0 isunknown 0
+0111 ones 3 onehot 0 onehot0 0 isunknown 0
+1x0z ones 1 onehot 1 onehot0 1 isunknown 1
+xxxx ones 0 onehot 0 onehot0 1 isunknown 1
+00z0 ones 0 onehot 0 onehot0 1 isunknown 1
+11x0 ones 2 onehot 0 onehot0 0 isunknown 1
+2-state isunknown 0 count 0

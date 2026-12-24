@@ -1,0 +1,5 @@
+elements 4
+mem[2]=22
+mem[3]=33
+mem[7]=dd
+mem[256]=44

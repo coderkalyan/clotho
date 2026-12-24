@@ -1,0 +1,3 @@
+start: always_comb 6 assign 6
+variable changed: always_comb 60 assign 60
+element changed: always_comb 90 assign 90

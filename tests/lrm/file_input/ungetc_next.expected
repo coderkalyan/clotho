@@ -1,0 +1,5 @@
+read a
+ungetc 0
+read X
+read b
+file abc

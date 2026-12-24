@@ -1,0 +1,13 @@
+a+b 8
+a+w 16
+a<<w 8
+a==w 1
+c?a:w 16
+concatenation 24
+replication 24
+part-select 4
+bit-select 1
+unpacked slice 64
+size cast 17
+sized literal 12
+string literal 24

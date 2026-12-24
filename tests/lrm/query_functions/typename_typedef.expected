@@ -1,0 +1,4 @@
+once: bit
+twice: bit
+vector: bit[2:0]
+staged vector: bit[1:10][1:5]

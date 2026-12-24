@@ -1,0 +1,4 @@
+wait: 1 1
+event control: 1 0 1
+same values again: 1 0 1
+$fread: 2 0 2, 41 42
