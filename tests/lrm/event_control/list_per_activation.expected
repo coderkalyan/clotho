@@ -1,0 +1,9 @@
+task call 1 at 1
+task call 0 at 2
+thread 2 at 3
+thread 0 at 4
+thread 1 at 5
+own variable or object 0 at 10
+own variable or object 1 at 11
+own variable or object 1 at 20
+own variable or object 0 at 21

@@ -1,0 +1,11 @@
+1 task: k=1 b=10 n=5 j=4
+2 task: k=2 b=20 n=6 j=4
+3 task: k=3 b=30 n=7 j=4
+11 function: k=1 b=10 n=5 j=4
+12 function: k=2 b=20 n=6 j=4
+13 function: k=3 b=30 n=7 j=4
+21 initial: k=1 b=10 n=5 j=4
+22 initial: k=2 b=20 n=6 j=4
+23 initial: k=3 b=30 n=7 j=4
+31 nested: v=10
+32 nested: v=20

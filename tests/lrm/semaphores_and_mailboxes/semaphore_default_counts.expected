@@ -1,0 +1,6 @@
+after get, three keys: 0
+after get, two keys: 1
+after put, two keys: 0
+after two puts, try_get: 1
+one key left: 1
+another: 0

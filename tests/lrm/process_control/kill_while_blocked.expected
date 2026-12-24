@@ -1,0 +1,12 @@
+delay in a task: KILLED
+event: KILLED
+wait: KILLED
+await: KILLED
+wait fork: KILLED
+semaphore get: KILLED
+mailbox get: KILLED
+mailbox peek: KILLED
+mailbox put: KILLED
+key still there: 1
+messages not taken by get: 1
+messages left by put: 0

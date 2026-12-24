@@ -1,0 +1,9 @@
+net, through an input port: 9
+real: 1.5
+string: b
+bit of a wide vector: 1
+union, written as another member: 5
+dynamic array element: 9
+queue element, after pop_front: 2
+queue size: 1
+static class property: 5
