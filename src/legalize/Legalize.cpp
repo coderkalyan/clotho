@@ -354,9 +354,9 @@ private:
         return result_.signals.back();
     }
 
-    void reject(Finding f, ir::Inst::Tag tag, ir::SourceSpan span) {
+    void reject(Finding f, const ir::Ir& ir, ir::Index at) {
         result_.synthesizable = false;
-        notes_.push_back({ f, proc_, ir::Signal{}, span, tag });
+        notes_.push_back({ f, proc_, ir::Signal{}, { ir.loc(at), ir::SourceLoc{ 0 } }, ir.tag(at) });
     }
 
     using SigSet = ankerl::unordered_dense::set<uint32_t>;
@@ -506,7 +506,7 @@ private:
                         guard = push(guard, { pred, AtomKind::CondTrue, {}, 0, 0 });
                         continue;
                     }
-                    reject(Finding::UnmodelledJump, tag, {});
+                    reject(Finding::UnmodelledJump, ir, i);
 
                     return;
                 }
@@ -519,7 +519,7 @@ private:
             // writer emitted a bit-select of a 1-bit `logic q`.
             if (tag == ir::Inst::Tag::Signal &&
                 unsynthesizable_type(module_.pool, module_.signal(ir.payload(i).signal).type) != nullptr) {
-                reject(Finding::UnsynthesizableOp, tag, {});
+                reject(Finding::UnsynthesizableOp, ir, i);
                 continue;
             }
             switch (tag) {
@@ -614,7 +614,7 @@ private:
                 case ir::Inst::Tag::TaskCall: {
                     const auto info = ir.extra_data<ir::TaskCallInfo>(ir.payload(i).extra);
                     if (!fns_.ok(info.func)) {
-                        reject(Finding::Call, ir::Inst::Tag::TaskCall, {});
+                        reject(Finding::Call, ir, i);
                     }
                     break;
                 }
@@ -625,7 +625,7 @@ private:
                 case ir::Inst::Tag::Call: {
                     const auto info = ir.extra_data<ir::CallInfo>(ir.payload(i).extra);
                     if (!fns_.ok(info.func)) {
-                        reject(Finding::Call, ir::Inst::Tag::Call, {});
+                        reject(Finding::Call, ir, i);
                     }
                     break;
                 }
@@ -653,7 +653,7 @@ private:
                             default:
                                 break;
                         }
-                        reject(f, tag, {});
+                        reject(f, ir, i);
                     }
                     break;
                 }

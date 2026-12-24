@@ -1635,17 +1635,30 @@ int main(int argc, char** argv) {
                                            .keep_guards          = true });
             resp = &res;
         }
-        if (!write_text(out, clotho::legalize::materialize(*result.module, resp, cfg))) {
+        std::vector<clotho::legalize::Omission> omissions;
+        if (!write_text(out, clotho::legalize::materialize(*result.module, resp, cfg, &omissions))) {
             return 1;
         }
         if (options.sidecar.has_value() &&
             !write_text(*options.sidecar, clotho::legalize::sidecar(*result.module, resp, cfg))) {
             return 1;
         }
+        std::vector<clotho::Diagnostic> left_out;
+        left_out.reserve(omissions.size());
+        for (clotho::legalize::Omission& o : omissions) {
+            left_out.push_back({ .severity = clotho::Severity::Error,
+                                 .reason   = clotho::ErrorReason::Unsupported,
+                                 .code     = "not-synthesizable",
+                                 .message  = std::move(o.message),
+                                 .span     = o.span });
+        }
+        if (!left_out.empty()) {
+            std::print(stderr, "{}", clotho::render(left_out, result.sources.get()));
+        }
         if (want_time) {
             report_timings(timings, command);
         }
-        return 0;
+        return left_out.empty() ? 0 : 1;
     }
 #endif
 

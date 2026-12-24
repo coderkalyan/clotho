@@ -47,6 +47,12 @@ struct EmittedNames {
     std::vector<std::string> scope; // by scope id: the full instance path
 };
 
+// Something of the design that the written SystemVerilog leaves out.
+struct Omission {
+    ir::SourceSpan span;
+    std::string    message;
+};
+
 // Render `module` as SystemVerilog.
 //
 // `result` is OPTIONAL. Given one (produced with Options::keep_guards, since the
@@ -56,9 +62,11 @@ struct EmittedNames {
 // absent, and nothing is inferred. The second path is the simpler of the two --
 // there is no tree to rebuild, because the region tree already is one.
 //
-// A process the analysis rejected, or one using an expression this renderer does
-// not cover, is emitted as a comment naming the reason rather than as source
-// that would silently mean something else.
+// Whatever of the design the output cannot say -- a process the analysis
+// rejected, an expression this renderer does not cover, a subroutine, a
+// declaration or a connection with no written form -- is left out, marked by a
+// comment where there is a place for one, and appended to `omissions`. An output
+// with no omissions says the whole design.
 // The JSON sidecar: everything the emitted SystemVerilog cannot carry.
 //
 // Two things downstream needs and the text cannot hold. The NAME MAP, because
@@ -73,6 +81,9 @@ struct EmittedNames {
 // by construction rather than by agreement.
 [[nodiscard]] std::string sidecar(const ir::Module& module, const Result* result = nullptr, SynthConfig cfg = {});
 
-[[nodiscard]] std::string materialize(const ir::Module& module, const Result* result = nullptr, SynthConfig cfg = {});
+[[nodiscard]] std::string materialize(const ir::Module&      module,
+                                      const Result*          result    = nullptr,
+                                      SynthConfig            cfg       = {},
+                                      std::vector<Omission>* omissions = nullptr);
 
 } // namespace clotho::legalize
