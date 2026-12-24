@@ -1,0 +1,8 @@
+popped 1, left 2 null
+copy 1 2 null
+reversed null 2 1
+swapped 1 2 null
+inserted 1 2 2 null
+deleted 2 2 null
+written 0 4
+fixed array 0 6

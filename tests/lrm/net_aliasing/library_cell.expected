@@ -1,0 +1,2 @@
+reset: q=0 q_bar=1
+clocked: q=1 q_bar=0

@@ -1,0 +1,4 @@
+unsigned input 00ff
+signed input ffff
+unsigned outside 00ff
+signed outside ffff

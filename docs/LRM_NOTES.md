@@ -384,16 +384,17 @@ an `always` block sensitive to a variable it stored, runs before the implicit
 `$finish`. Clotho stops at once and empties the run queues exactly as an explicit
 `$finish` does, so that work does not run.
 
-Code: `src/ir/llvm/Scheduler.cpp` (`emit_program_end`), `src/ir/llvm/SystemTasks.cpp` (`lower_finish`). Tests: `tests/program_test.cpp` ("implicit finish does not drain work the last program initial woke").
+Code: `src/ir/llvm/Scheduler.cpp` (`emit_program_end`), `src/ir/llvm/SystemTasks.cpp` (`lower_finish`). Tests: `tests/lrm/programs/finish_drops_slot`.
 
-## 36. Re-export through `export p::*` (26.4)
+## 36. Re-export through `export p::*` (26.6)
 
 A package's own imports are not visible through a further import of that package
-unless it exports them. `export p::*` re-exports a name when the package's own
-body also references that name somewhere. Clotho takes this resolution from
+unless it exports them. `export p::*` exports "all declarations that were actually imported from"
+`p` at package level: by an explicit import, referenced or not, or by a wildcard import that a
+reference used. What only a function of the package imported is not exported (26.6, 26.3). Clotho takes this resolution from
 slang as it is, and the fully general case has no independent confirmation.
 
-Tests: `tests/package_test.cpp` ("package-internal import does not leak without export", "export re-export via a further import").
+Tests: `tests/lrm/packages` (`not_exported_wildcard`, `export_package_star`).
 
 ## 37. Weak L and H results of three-state gates and MOS switches (28.6, 28.7)
 
@@ -524,7 +525,7 @@ Code: `src/lower/Subroutines.cpp` (`declare_static_return`, `implicit_return_ref
 - an **input** port whose net the module drives itself (an `assign`, a gate output, a child's output port): the outer net sees that driver when coerced and does not when copied;
 - an **output** port whose outer net has other drivers (another assignment, gate or output port reaching the same bits, or the pull of a `tri0` / `tri1` / supply net), when the module **reads** its own net: it sees the resolved value when coerced and only its own drivers when copied. "The same bits" is decided as the driver tracking decides it: constant and genvar selects of a packed, multi-dimensional or unpacked-array net (an element, a part select, an indexed `+:` / `-:` select) are told apart per instance, so the instances of a generate loop that each drive their own slice of one net, as basejump_stl's `bsg_wormhole_concentrator_in` does with `.data_o(fifo_data_lo[i])`, do not count against each other. A net's continuous drivers cannot be indexed at run time (slang rejects it), so the whole-net fallback covers only a shape the tracking cannot place.
 
-A module that only drives its output net cannot tell, and any number of output ports driving one net is the multiple-driver case 23.3.3.2 permits, so those are accepted. A variable port is never coerced (23.3.3.2), and an unconnected port has no outer net. The message says which case it is and names `--allow-port-coercion`.
+A module that only drives its output net cannot tell, and any number of output ports driving one net is the multiple-driver case 23.3.3.2 permits, so those are accepted. A variable port is never coerced (23.3.3.2), and an unconnected port has no outer net. The message says which case it is and names `--allow-port-coercion`. A modport port is not copied: it names the interface's own item, "a local name for a hierarchical reference" (25.5). Of modport ports, only a net listed as `input` or `output` can meet these two cases.
 
 `--allow-port-coercion` coerces exactly those ports: the inner net takes the outer net's storage, as for an `inout` port, so every driver of both resolves together. It needs a port connected to a whole net of its own width; a variable, a select, a concatenation, an expression or another width is an error. slang's own `port-coercion` warnings ("coerced to 'inout'") are not shown, since they flag every net with a port driver beside another driver and claim a coercion that did not happen. iverilog always coerces, so it matches the flag and not the default.
 
@@ -642,6 +643,8 @@ Code: `src/lower/Nets.cpp` (`emit_wire_resolvers`, `release_net`). Tests: `tests
 24.3.1: "Statements and constructs within a program block that are sensitive to changes (e.g., update events) on design signals are scheduled in the Reactive region. [...] The continuous assignment assign tclk = clk; would also be scheduled in the Reactive region. Likewise, initial procedures within program blocks are scheduled in the Reactive region." 24.3.2: "Program ports are program-scope objects", and "the driving and resolution of nets on the other side of a program port connection also occurs in the reactive region set". So a program's port copy and `assign` are Reactive-region events, in the region its own code runs in. 4.7: "active events can be taken off the Active or Reactive event region and processed in any order", so no clause says whether the copy that feeds an input port runs before the program thread that reads it.
 
 Clotho keeps the copy and the `assign` in the Reactive region, where 24.3.1 and 24.3.2 put them, and picks the order 4.7 leaves open: every queued reactive continuous process (a program's port copy, its `assign`, and the resolver of a net it drives) runs before any program procedural code, at the start of the region and again each time program code wakes one. A program thread therefore never reads a port or continuous assign that has an update pending: `initial $display(a)` on an input port prints the design's value at time zero, not `x`, and a `#5` read in the slot where the design writes the port's source reads the new value. Settling the copy in the Active region would give the same reads but contradicts 24.3.1. The first-in-first-out order used before made both reads depend on seed order and wake order.
+
+Deviation: a net that a program drives has one resolver, which Clotho runs in the Reactive region whichever driver changed. 24.3.2 puts resolution in the reactive region set "immediately after an event causes a change to a driver on a program net", and a design driver is not one, so its change resolves in the Active region (4.9.1). In Clotho a design driver's change reaches such a net only after the active region set has drained.
 
 Code: `src/ir/llvm/Scheduler.cpp` (`emit_active_run`, `emit_wake_push`, `ensure_reactive_cont_queue`), `src/ir/llvm/BodyEmitter.h` (`kReactiveContTag`). Tests: `tests/program_test.cpp` ("a program initial reads an input port settled at time zero", "a program thread resuming in the slot of a design write reads the port settled", "a program waiter on an input port wakes on the design change, not the settle", "a program initial reads its own assign of an input port settled", "a port copy woken behind a queued program thread still settles before it reads"). Oracle: Verilator 5.050 agrees on every case; iverilog 13 agrees except where the program resumes in the slot of the design write, where it prints the old value because it runs program code in the Active region (`docs/design/program-blocks.md`). Design: `docs/design/program-blocks.md`.
 
@@ -855,6 +858,11 @@ interface shall result in a fatal run-time error". An explicit control evaluates
 expression where the wait begins, so a null handle in any term of a list, or in a lone
 compound term, is a located fatal at the wait, as for `@(obj.x)`. An inferred `@*` is
 different (note 57): it reads nothing until its body runs, so it waits on the handle.
+
+Only ordinary members follow a handle that is assigned during the wait. `@(v.e)` on a named event,
+`@(v.cb)` and `@(v.cb.d)` stay with the instance found when the wait starts: `cb` is an event
+(14.10), and 14.15 has dynamic indices "evaluated once when the @ expression executes". Against it,
+9.4.2 has ordinary expressions follow the handle.
 
 Code: `src/lower/Timing.cpp` (`classify_event_control`, `lower_sampled_event_wait`), `src/lower/Scans.cpp` (`event_expr_reads_heap`, `WaitPropScan::handle(EventListControl)`). Tests: `tests/lrm/event_control` (`list_*`, `own_member_list`), `tests/interface_test.cpp` ("virtual interface: an event list over member expressions" and the four after it). No oracle parses these designs; the plain-signal analogs of the edge and list traces agree with iverilog 13.
 
@@ -1942,3 +1950,548 @@ assign w.b = en ? d : 1'bz;        // en = 0, in place of g: w is z0
   same bit then reads differently by name and by index. (Text)
 
 Ruled by the LRM judges (Inferred; reading the member is Text).
+
+## 127. Non-ANSI port declarations (23.2.1, 23.2.2.1-23.2.2.3)
+
+- `module m(q); output logic q; ... endmodule` declares a variable, completely, so a later
+  `logic q;` is an error. 23.2.2.3 makes an output with an explicit data type a variable, and
+  23.2.2.2 gives the two styles "the same syntax". Against it, 23.2.2.3 states its rules for ANSI
+  lists.
+- A body may not declare a port that the list lacks: `module m(a); input a; input b; endmodule` is
+  an error on `b`. 23.2.2.1 has the body give "declarations of the port characteristics", and there
+  is no port to give them for. Against it, no sentence forbids it, and Example 1 of 23.2.3 omits a
+  listed port.
+- The two declarations of a port must agree in range: `output [7:0] q; logic q;` is an error, and so
+  is `output q; logic [7:0] q;`. 23.2.2.1 requires the two ranges to "be identical". Against it,
+  that sentence opens "If the net or variable is declared as a vector", and here one side is scalar.
+- `output [31:0] q; integer q;` is legal, and so is a typedef with the same bit range for `[7:0]`.
+  7.4.1 calls `integer` the "same as logic signed [31:0]". `output q; integer q;` and a `[0:7]` type
+  against `[7:0]` are errors. Against it, the variable's declaration writes no range.
+- Unpacked dimensions must appear in both declarations and agree: `output q [0:1]; logic q [2];` is
+  legal, `output q [0:1]; logic q;` is not. 23.2.2.3 likewise has unpacked dimensions "repeated".
+  Against it, 23.2.2.1 states its matching rule for vector ranges.
+- The net or variable may be declared first: `logic q; output q;`. 23.2.2.1 says the name "shall
+  also be declared in the body of the module" and gives no order. Against it, it says a port not
+  completely declared "can be again declared", which suggests that the port comes first.
+- A port reference may select a structure member or an array element, as in
+  `module m(.p(s.a), .r(s.b));`: `port_reference` takes a `constant_select` (A.8.4). Against it,
+  23.2.2.1 says a port reference "can be one of" a list without members or elements.
+
+Ruled by the LRM judges (Inferred).
+
+## 128. ANSI port lists: inheritance, patterns, defaults and queues (23.2.2.2-23.2.2.4)
+
+- After an interface port, a bare name is another port of that interface: `module m(bus a, b)`. In
+  `module n(bus a, logic b)`, `b` is an `inout` wire. 23.2.2.3 inherits from the previous port only
+  when direction, kind and type "are all omitted"; an interface port has no direction to give, so
+  the first-port rule applies, "it shall default to inout". Against it, a silent `inout` hides a
+  forgotten direction.
+- An assignment pattern may not be a port expression: `input .p(T'{a, b})` is an error. 10.9 says
+  such an expression "shall not be used in a port expression in a module, interface, or program
+  declaration". Against it, 23.2.2.2 lists patterns as allowed.
+- An unpacked array input cannot have a default. 23.2.2.4 gives defaults to "each singular input
+  port", and an unpacked array is not singular (6.4). Against it, the syntax allows one.
+- A top-level module's inputs take their defaults: `module top(input logic a = 1'b1);` sees 1.
+  23.3.1 has a top-level module "implicitly instantiated", with every port omitted. Against it,
+  23.2.2.4 speaks of omission "from the instantiation", and none is written.
+- A whole queue or dynamic array may be an input or output port if the port is a variable:
+  `input var int p[$]`. 7.6 defines whole-array assignment, and 6.21 restricts only "elements". A
+  net port, or one element as a connection, is illegal. Against it, assigning the array writes its
+  elements.
+
+Ruled by the LRM judges (Inferred).
+
+## 129. Two ports with one name (23.2.2.1, 23.2.2.2)
+
+- `module m(a, a); input a;` is legal, and each connection drives `a`: `m u(1'b1, 1'b0);` leaves it
+  x. Example 6 of 23.2.2.1 says "This is legal". The ban in the same subclause on a second port
+  "with this same name" covers names given explicitly, so `(.a(i), .a(j))` is an error. Against it,
+  a "shall not" outranks an example if the two conflict.
+- A named connection `.a(x)` to such a module connects `x` once, to both ports, which "are tied
+  together". Neither port counts as unconnected, so `` `unconnected_drive `` pulls neither.
+  `.a(x), .a(y)` is an error. Against it, a name that fits two ports could be called ambiguous.
+
+Ruled by the LRM judges (Inferred).
+
+## 130. Named, `.name` and `.*` port connections (23.3.2, 23.3.3.5)
+
+- Naming a port twice is an error even when both connections are empty: `m u(.q(), .q());`. 23.3.2
+  says "Multiple module instance port connections are not allowed", and `.p()` is an "empty named
+  port connection" (23.3.2.2). Against it, two empty entries do not conflict in effect.
+- A packed connection as wide as the port goes whole to every instance of an instance array, even if
+  its type differs: `logic signed [7:0] x; m u[1:0](x);` with an `[7:0]` port. 28.3.6 compares only
+  the port expression's width with "the bit length of each single-instance port or terminal".
+  Against it, 23.3.3.5 compares the "size and type" of port and connection.
+- `.name` connects to any name visible by ordinary lookup, in an enclosing scope too. 23.3.2.3
+  connects it when "the instance port name matches the connecting port name", with equivalent types,
+  and names no scope. Against it, the same clause errs on a signal that "does not exist in the
+  instantiating module".
+- `.*` on a port with a default connects a visible name, takes the default when there is no such
+  name, and is an error when the module declares the name later. 23.3.2.4 uses the default "if the
+  name does not exist in the instantiating scope"; a later declaration exists, and 23.3.2.3 wants it
+  declared "prior". A `$unit` declaration after the module is not searched, so the default is used.
+  Against it, "instantiating scope" could mean only the generate block that holds the instance.
+
+Ruled by the LRM judges (Inferred).
+
+## 131. What an `extern` module declaration decides (23.5, 23.10.2.1)
+
+- Where the `extern` and the module give a parameter different defaults, the module's applies:
+  23.10.2.1 means the value assigned "within the module definition". With `module m(.*);` the
+  `extern` list becomes the module's own, default included. Against it, a separate compilation may
+  see only the `extern`.
+- An `extern` written inside a module may describe an outermost module, and must then match it. 23.5
+  says such declarations "can appear at any level". A nested module of that name is matched first,
+  and such an `extern` cannot supply the list of an outermost `module m(.*)`, which cannot see it.
+  Against it, a declaration inside a module normally declares something local.
+
+Ruled by the LRM judges (Inferred).
+
+## 132. What a `bind` statement's connections and instance list mean (23.11, 6.10)
+
+- An undeclared name in the connections of a bind creates an implicit net in the target:
+  `bind t chk c(nosuch);`. 23.11 has the instance act as if it "was present at the very end of the
+  target scope", where 6.10 makes a net. The `` `default_nettype `` in force at the bind applies.
+  Binds that name the net share it; `.nosuch` or `.*` of another bind does not see it, since the
+  order of binds must not matter. Against it, a bind is meant not to intrude on the target.
+- An instance of another module in the target list is an error: with `b x();` in `top`,
+  `bind a : top.x c i();` fails. The list selects "specified instances of the target scope" (23.11).
+  Against it, the list could be read as a filter that selects nothing.
+
+Ruled by the LRM judges (Inferred).
+
+## 133. Nets joined through ports (23.3.3, 4.9.6)
+
+- Across an `inout` port between a `wire` and a `wand`, a merged net is a `wand` (Table 23-1), and
+  unmerged each net applies its own table to all the drivers. With the outer `wire` driven 1 and the
+  `wand` port driven 0, the two sides read `0 0` merged and `x 0` unmerged. Merging is only
+  "permissible" (23.3.3.7), so a portable test accepts both. Against it, the `tran` that 4.9.6
+  describes might pass each net's resolved value and not its drivers.
+- Merged nets of one type with different delays take the external delay: the wire/wire cell of
+  Table 23-1 is "external", and the merged net has "the delay specified for that net". Against it,
+  the clause is titled "dissimilar net types".
+- A `force` on a net reaches the other side of an `inout` port: the port still conducts, and 10.6.2
+  has a `force` on a net "override all drivers of the net". Against it, 10.6.2 speaks only of the
+  net named.
+- The bits of an `inout` connection of another width join from the least significant end, and the
+  extra bits join nothing: a 4-bit net on an 8-bit port reads `zzzz1010`. 10.7 aligns assignments at
+  the low bit, and item 8 of 37.16 speaks of an expression "not connected to any of the bits of the
+  port" on a size mismatch. Against it, 10.7 covers assignments, and `alias`, the other two-way
+  join, requires equal sizes.
+
+Ruled by the LRM judges (Inferred).
+
+## 134. Unconnected ports and unconnected interconnect (22.9, 23.3.3)
+
+- An unconnected input takes its net type's own value, not always z: `tri0`, `tri1`, `trireg`,
+  `supply0`, `supply1` and `wire` inputs read `01x01z`. The `'z` of 23.3.3.3 is what the missing
+  connection supplies, and the net then resolves it: "Nets with drivers shall assume the output
+  value of their drivers", and a `trireg` starts at x (6.6.5, 6.6.6, 6.7.1). Against it, 23.3.3.3
+  says the input "shall have the value 'z".
+- `` `unconnected_drive `` goes by where the module is defined, not where it is instantiated, and
+  pulls unconnected variable ports too, "instead of the normal default" (22.9). A `real` port is not
+  pulled, and a port that takes its default is connected. Against it, 23.3.3.2 gives an unconnected
+  variable its initial value, and pulls belong to nets.
+- An `interconnect` net connected to nothing is an error at the end of elaboration. 23.3.3.7.1 makes
+  it "illegal for the type of a simulated net" to be an interconnect then, and a net that merges
+  with nothing is its own simulated net. Against it, 23.3.3.7 defines a simulated net as the result
+  of a merge.
+
+Ruled by the LRM judges (Inferred).
+
+## 135. Expressions connected to output ports (23.2.2.2, 23.3.3)
+
+- An output may connect to a concatenation that mixes nets and variables: `m u({w, v});` with a wire
+  `w` and a variable `v`. 23.3.3.3 allows "a concatenation of nets or variables". Against it, a port
+  connection is a continuous assignment, whose syntax does not mix the two.
+- An output's port expression may be `a + b`, as in `output .p(a + b)`: an output is driven "from a
+  local output expression" (4.9.6). The expression is self-determined, so its carry is lost. The
+  same expression on the instance side of an output, or on an input's port expression, is a target
+  and is illegal. Against it, 23.2.2.2 names only elements, concatenations and assignment patterns.
+
+Ruled by the LRM judges (Inferred).
+
+## 136. `defparam` and parameter overrides (23.10, 6.20.1)
+
+- Of several `defparam`s of one parameter in one file, the last wins. 23.10.1 says so and keeps
+  "undefined" for multiple source files. Against it, C.4.1 says two `defparam`s give "undefined
+  results" without that limit.
+- A `defparam` does not supply a required value: `module m #(parameter P)();` needs an override at
+  the instance. 6.20.1 has the value "specified in every instantiation", and 23.10.3 says it
+  "requires an instantiation override". Against it, 23.10 counts `defparam` as an override.
+- `defparam d[0].P = 7;` changes only that element of the instance array `d`, and
+  `defparam d.P = 7;` is an error. A path with a select names one element, and 23.10.1 keeps a
+  `defparam` in an element from changing "a parameter value outside that hierarchy". A connection
+  spread across the array to a port whose width then differs between elements is an error (28.3.6).
+  Against it, 28.3.5 says instances of an array differ "only by the index".
+- `#(.P(), .P(2))` is an error, in either order: with `.P()` "the parameter retains its default
+  value" (23.10.2.2), which `.P(2)` would make false. Against it, `.P()` is "without assigning
+  anything to it", so there is only one assignment.
+- A `defparam` whose target never exists is an error. 23.10.4.1 defers it only "until the next
+  iteration", and after the last one the name refers to nothing. One inside an uninstantiated block
+  does not exist. Against it, no sentence states the error.
+
+Ruled by the LRM judges (Inferred).
+
+## 137. Types and values of parameters (6.20.2, 6.20.3, 6.20.6)
+
+- An integral value makes an untyped parameter "a logic vector of the same size" (6.20.2), even if
+  it came from an enum: its sign follows the value, and `P.name()` is illegal. Against it, 23.10
+  says it takes the "type" of the value.
+- `parameter logic signed B = 8'hFF;` is one bit, -1; `int A = 8'hFF` is 255 in 32 bits and
+  `signed C = 8'hFF` is 8 bits, -1. 6.9 has `logic` "without a range specification" be one bit, and
+  only the bare `signed` leaves the size to the value. Against it, `logic signed` can be called "a
+  signed type specification" with no range.
+- `parameter P = '1;` is 32 bits of ones, as note 45 says: 6.20.2 gives an unsized value an MSB "of
+  at least 31". Against it, 10.8 does not make this an assignment-like context, and a
+  self-determined `'1` is one bit.
+- `parameter signed P = 3.7;` is an integer of at least 32 bits, here 4. `signed` rules out a real
+  parameter, the value is rounded (6.12.1), and a real has no size, so 6.20.2's rule for an
+  "unsized" value gives the width. Against it, "unsized" is defined only for integer literals.
+- `const int c = v;` is illegal for a static `c` and a variable `v`: 6.20.6 lists what a static
+  constant can be set to, without variables, and gives only automatic ones "any expression". Against
+  it, the list says "can", not "can only".
+- A `parameter type class` does not accept an interface class, and `type interface class` does not
+  accept a class. 6.20.3 restricts a type parameter by the keyword of a "basic data type", listing
+  `class` and `interface class` apart. Against it, an interface class is loosely a kind of class.
+
+Ruled by the LRM judges (Inferred).
+
+## 138. Hierarchical names (23.6, 23.8, 23.9, 6.21)
+
+- A static variable of an automatic function can be read by path, `top.f.s`. 6.21 permits
+  hierarchical names for "static variables declared inside automatic tasks and functions". Against
+  it, 23.6 says without exception that objects in automatic subroutines "cannot be accessed by
+  hierarchical name references".
+- An automatic variable can never be read by path, in a static task or block either. A path names
+  one object that exists for the whole simulation, and 6.21 makes it "permissible to hierarchically
+  reference any static variable". Against it, no sentence bans this case outright.
+- `u[0].v` is illegal when `u` is a single instance. 23.6 allows a select only after names that
+  "refer to instance arrays or loop generate blocks". Against it, the grammar allows it.
+- An upward reference takes a module name at a nearer level before an instance name farther up:
+  names are "searched first at the current level and then in higher level modules" (23.9). Instance
+  precedence settles a tie within one level. Against it, the sentence that gives instances
+  precedence states no such limit.
+- A loop generate block with no iterations still ends the search in its own module: `g[0].v` there
+  is an error, not a `g` farther up. 27.4 has the array "considered to be declared", and under 23.8
+  a) a name found in the module is a downward reference from there. In a module above the reference
+  the failed match continues upward. An unselected conditional block declares nothing (27.5).
+  Against it, 23.8 looks for a scope, and none exists.
+
+Ruled by the LRM judges (Inferred).
+
+## 139. What generate constructs may contain and how blocks are named (27.2-27.6, A.1)
+
+- A module, interface or program may not be declared in a generate block. Footnote 35 makes the item
+  "only be legal" as a `module_or_generate_item`. Against it, 27.2 lists its exclusions and these
+  are not among them.
+- `generate` regions are legal in interfaces, programs and checkers, never nested: A.1.6 to A.1.8
+  each include `generate_region`. Against it, 27.3 says regions "only occur directly within a
+  module".
+- An end name on an unnamed block is illegal: `if (1) begin int v; end : g`. 9.3.4 allows a
+  "matching block name", and there is nothing to match. Against it, the stated error is for a name
+  that is "different".
+- A directly nested construct takes no number: after `if (1) if (1) begin ... end` the next block is
+  `genblk2`. 27.5 has the nested blocks "treated as if they belong to the outer construct". Against
+  it, 27.6 numbers each generate construct in the scope.
+- `genblk1.v` written inside that block is illegal; write `v`. 27.6 says "an unnamed generate block
+  has no name that can be used in a hierarchical name", and the assigned name is for "external
+  interfaces". Against it, 23.6 and 27.5 allow hierarchical names from inside the block.
+
+Ruled by the LRM judges (Inferred; `genblk1.v` is Text).
+
+## 140. How generate schemes are evaluated (27.3-27.5)
+
+- A case-generate matches as a `case` statement does (12.5, note 19 for reals): x and z compare
+  exactly, the first match wins and a second `default` is an error. 27.3 gives it the syntax of the
+  statement. Against it, 27.5 does not refer to 12.5.
+- A genvar declared in the loop header is local to that loop, so two loops may each declare `i`, and
+  a later loop cannot use it undeclared. 12.7.1 has a `for` loop declaration make "the variables
+  local to the loop scope". Against it, 12.7.1 does it through an implicit block, which 27.4 does
+  not mention.
+- A generate condition is true when it is known and nonzero: `if (1'bx)` takes the `else` and
+  `2'b1x` is true, as in 12.4, where true is "a nonzero known value". Against it, an x here is
+  probably a mistake, and 27.4 makes an x genvar an error.
+- In an uninstantiated block only syntax errors and duplicate names must be reported. 23.9 forbids
+  duplicates "regardless of whether the generate block is instantiated", which implies that other
+  checks follow instantiation. Against it, an undeclared simple name can be found from the text.
+- A genvar behaves as an `integer`: it wraps, and a real assigned to it rounds, so `i = i + 0.4`
+  from 1 repeats a value and is an error. 27.4 has a genvar "used as an integer". Against it,
+  "integer" may mean a mathematical integer, or that reals are illegal.
+
+Ruled by the LRM judges (Inferred).
+
+## 141. Net aliasing (10.11)
+
+- `wire` and `tri` are one type for `alias`, as are `wand` and `triand`, `wor` and `trior`: 6.6.1
+  says wire and tri nets "shall be identical" in syntax and functions. Against it, Table 6-1 gives
+  a list of "distinct types".
+- An alias repeats another when it names an unordered pair of bits again:
+  `alias a = b; alias b = a;` is an error, `alias a = b; alias b = c; alias a = c;` is legal, and
+  `alias a = b = c;` already pairs `a` with `b`. 10.11 bans specifying a pair "more than once", not
+  implying it. Against it, the VPI list of aliases in 37.76 does not show `a = b`.
+- Two different bits of one vector may be aliased, `alias bus[1] = bus[0];`. The ban is on a signal
+  aliased "to itself", and each bit resolves independently (6.6.7). Against it, the comment in the
+  illegal example of 10.11 says "the bits of bus16 are being aliased to itself".
+- One alias may join pairs of different types if each pair matches: with `wire a, c; wand b, d;`,
+  `alias {a, b} = {c, d};` is legal. The rule is about "the nets connected". Against it, it can be
+  read to cover every net of the statement.
+- Aliased nets with different delays or charge strengths are an error: an alias names "the same
+  physical net", which has one of each, and no side is external. A delay in a net declaration
+  assignment belongs to the assignment (10.3.3). Against it, 10.11 does not list this error.
+- Whole unpacked arrays may be aliased, element by element from the left. A net may have "A
+  fixed-size unpacked array" type (6.7.1), and assignments (7.6) and ports (23.3.3.5) pair left to
+  left. Against it, 10.11 overlays by packed-union rules, and a packed union holds no unpacked
+  member.
+- Parts of a user-defined nettype net may not be aliased: such a net is atomic, "a single connection
+  point" (6.6.7). A whole element of an array of such nets may. Against it, 10.11 does not mention
+  it.
+- A constant select outside the vector is an error, wholly or partly: an alias names "the same
+  physical net, or bits within a net", there is none, and 11.5.1 defines only reads and writes.
+  Against it, by 11.5.1 the missing bit could simply join nothing.
+
+Ruled by the LRM judges (Inferred).
+
+## 142. Interface ports and their types (23.3.3.4, 25.3, 25.4, 25.9)
+
+- A port `bus p` accepts an instance of `bus` with any parameter values, and takes them from it:
+  after `bus #(16) i();`, `p.d` has 16 bits. 25.9 puts parameters into the type "used in the
+  instantiation of an interface or the declaration of a virtual interface variable", and a port
+  header is neither. Against it, `virtual PBus v8` with no parameters means the defaults (25.9), so
+  a port could too.
+- A generic `interface a` port may be connected by position; only `.a` and `.*` are errors. 25.3.3
+  says "A named port shall be used" against an implicit one, and 25.5.3 connects generic ports by
+  position. Against it, that "shall" is normative and examples are not.
+- `p.W` through an interface port is a constant, usable in a `localparam` and a range. 23.7 a) makes
+  a name that starts at an interface port "a select of that" port, not a hierarchical name, which
+  6.20.2 would forbid; `i.W` through the instance name stays illegal there. Against it,
+  `constant_primary` (A.8.4) has no form for a parameter reached through a port.
+- What follows an interface port (see the note on ANSI port lists) takes its modport too:
+  `bus.mp a, b` makes `b` a `bus.mp`. Array dimensions are not inherited, so in `bus a[4], b` `b` is
+  a single `bus`. `var logic b` after one is an error, as it would be an `inout`. 23.2.2.3 says that
+  parts which "are all omitted" are inherited from the previous port. Against it, its rule "If the
+  direction is omitted, it shall be inherited from the previous port" could make any `logic b` there
+  an error.
+- `extern interface` and `interface bus (.*);` work as for modules, and programs do the same. Syntax
+  25-1 has both forms, and 25.4 gives ports the "syntax and semantics" of modules'. Against it, 23.5
+  says "module" throughout.
+
+Ruled by the LRM judges (Inferred).
+
+## 143. Interface instances: arrays, nesting and `defparam` (23.3.3.5, 23.4, 23.6, 25)
+
+- A `defparam` is not allowed inside an interface; write `sub #(4) s();`. `parameter_override`
+  belongs to `module_or_generate_item`, and `interface_or_generate_item` (A.1.6) omits it. Against
+  it, 25.9 speaks of a `defparam` "declared outside the interface", as if one could be inside.
+- Interface arrays connect left to left: `bus arr[0:3]` on `bus p[3:0]` makes `p[3]` be `arr[0]`.
+  23.3.3.5 matches "left index to left index" for instance arrays, and 7.6 uses "left-to-right
+  order". Against it, the sentence of 23.3.3.5 on array ports gives no order.
+- A constant slice such as `arr[3:2]` may be connected to a port array of two, within range and in
+  the declared direction. 7.4.5 defines a slice of "an array", and 28.3.5 selects an instance "in
+  the same manner as referencing an element of an array". Against it, 23.6 gives instance arrays
+  only a single index, the "instance select".
+- The index of a port array must be constant: `p[k].v` with a variable `k` is an error. 23.6 takes
+  "a constant expression" for a name of an instance array, and the port names one; run-time choice
+  is what virtual interfaces are for. Against it, 23.7 a) calls `p[k]` a select, and array selects
+  may vary.
+- A nested interface sees the names around it, except in its modport lists. 23.4 makes "The outer
+  name space is visible to the inner module" for one declared and instantiated in the same scope,
+  and 25.5 bans names "declared by another enclosing interface" from modports. Against it, 23.9
+  stops the search for a variable at a module boundary.
+
+Ruled by the LRM judges (Inferred).
+
+## 144. What a modport port is (25.5.4, 23.3.3)
+
+- A modport port names the interface's item and copies nothing: 25.5 has it give "a local name for a
+  hierarchical reference". So an `input` of a variable is a variable port, to which assigning is an
+  error, and an `input` net is a net port, which 23.3.3.1 governs. An expression follows its
+  operands. Against it, 25.5.4 gives a port only a type, and 23.2.2.3 makes a plain `input` a net.
+- An `output` is the interface's own variable, not a copy driven by a continuous assignment: a write
+  shows at once under every name, and two instances may use one modport. An implied assignment would
+  make those two drivers of one variable, and 6.5 makes it "an error to have multiple continuous
+  assignments", yet 25.7.4 connects two such modules. The rules of 6.5 still apply to the writes
+  actually made. Against it, 23.3.3.2 implies an assignment "when a variable is connected to the
+  output port of an instance".
+- The bits of `.P(r[7:4])` are numbered 3 down to 0, `P[3]` being `r[7]`, since "The self-determined
+  type of the port expression becomes the type for the port". A whole variable, member or element
+  keeps its range, and an unpacked slice its indices (note 67). Against it, note 67's rule for
+  slices suggests that a packed part-select keeps `[7:4]` too.
+- One bit of an output that names a concatenation may be written: `p.P[0] = 1` for
+  `output .P({a, b})` writes `b`. 11.4.12 bans writing to a select "of a concatenation", and this
+  selects a port whose type is a vector. Against it, 11.4.12 extends its ban to "any equivalent
+  use".
+- An output may be a typed assignment pattern, `.P(T'{a, b})`, and assigning `P` writes `a` and `b`:
+  25.5.4 allows "assignment pattern expressions of elements". An untyped `'{a, b}` has no type and
+  is illegal. Against it, 10.9 bans one "in a port expression in a module, interface, or program
+  declaration", and a modport is part of an interface declaration.
+- `.P()` declares a port without a type, so using `p.P` is an error. 23.2.2.3 does not extend its
+  default of `logic` to such ports: "The preceding rules do not apply". Against it, ports "that do
+  not connect to anything" (25.5.4) could be writable ports whose writes vanish.
+- A queue may be listed as `input` or `output`, and `p.q.push_back(4)` through an `output` changes
+  the interface's queue. No continuous assignment exists, so 6.21 is not triggered; `.P(q[0])` is
+  illegal, as references to elements "shall be limited to procedural blocks". Against it, 25.5.4
+  refers to 23.3.3, where a port is a continuous assignment.
+
+Ruled by the LRM judges (Inferred).
+
+## 145. Access and names through a modport (23.6, 25.5, 25.7, 25.10)
+
+- `arr.mp` on a whole interface array is illegal; name the modport in the header, `bus.mp p[4]`.
+  25.5 calls the modport name "hierarchical from the interface instance", and 23.6 says of an array
+  name that is not last in a path, "the instance select expression is required". `p.mp` on a port
+  array is illegal for the same reason (inferred). Against it, the grammar admits the name as a port
+  connection.
+- A modport restriction follows the port down the hierarchy: a module that receives `p` of type
+  `bus.mp` and passes it to a plain `bus q` port gives `q` only the modport. What is passed is the
+  restricted view, and a modport serves to restrict access to objects "referenced through a port
+  connection or virtual interface". Against it, 25.5 makes everything accessible if "no modport is
+  specified in the module header or in the port connection".
+- An imported prototype must also match in argument directions, return type and task against
+  function. 25.7 has it specify "the types and directions of the arguments and the return value".
+  Against it, the sentence on imports asks only for number, types and names.
+- A nested interface instance stays accessible when the modport does not mention it, `p.s.x`. 25.10
+  keeps "objects that are not permissible to be listed in a modport" accessible, and an instance
+  cannot be listed. Tasks and clocking blocks can, so unlisted ones are closed. Against it, if
+  "object" means data object, nothing is said of instances.
+- A modport expression may use package constants and types, and `sub.x` through an instance the
+  interface declares, but no name of an enclosing scope and no package variable. 25.5 excludes names
+  "in particular" of "another enclosing interface". Against it, it also says "All of the names used
+  in a modport declaration shall be declared by the same interface".
+
+Ruled by the LRM judges (Inferred; `arr.mp` is Text).
+
+## 146. Operations on virtual interfaces (25.9)
+
+25.9 allows "Only the following operations" on a virtual interface variable.
+
+- An instance that any `defparam` reaches cannot be assigned to a virtual interface, and no
+  `defparam` can be inside the interface, so `defparam i.W = 16;` rules `i` out; write
+  `bus #(16) i();`. 25.9 bars an instance holding values affected by a `defparam` "declared outside
+  the interface". Against it, that wording implies that one could be declared inside.
+- `v <= b;` is legal and updates the handle in the NBA region: it is the listed assignment,
+  deferred, and 10.4.2 bars only nonblocking assignments "to automatic variables or to elements of
+  dynamically sized array variables". Against it, the list writes the operator "( = )".
+- `v.P`, a name a modport expression defines, is legal only if the type of `v` selects that modport.
+  25.5.4 makes it "visible only through the modport connection". Against it, "connection" can be
+  read as ports only.
+- `m = v.mon;` is legal and means `m = v;` for a `virtual bus.mon m`: a handle stands for an
+  instance, and 25.9 lets one "with no modport selected" be assigned where one is selected. A null
+  `v` gives a null `m`, and a `v` of another modport is an error. Against it, the list of sources
+  does not mention this form.
+- A whole instance array may be assigned to an array of handles, `va = arr;`, left to left: each
+  element assignment is the allowed one, from "An interface instance of the same type", and 7.6
+  pairs equal sizes. Against it, the standard never uses an instance array as a value, and its own
+  example writes `'{ b1, b2 }`.
+
+Ruled by the LRM judges (Inferred).
+
+## 147. Where a virtual interface member may be used (10.6, 16.12, 25.9)
+
+- `force x = v.y;` and a procedural `assign x = v.y;` are legal and follow both `v` and `v.y`. 25.9
+  has components "used in procedural statements", 10.6 says these "are procedural statements", and
+  re-evaluates on a change of "any variable on the right-hand side". Against it, 10.6 treats the
+  right side "just as a continuous assignment", where 25.9 forbids components.
+- `v.cb.p` in a concurrent assertion is illegal, inside a procedure too; through an interface port,
+  `b1.sb.p`, it is legal. Outside a procedure 25.9 has components "only be used in procedural
+  statements"; inside one, a named property is replaced by its body before simulation (16.12,
+  F.4.1), which needs a known instance. Against it, 25.9 makes "all the components" available, and
+  an embedded assertion is a procedural statement.
+
+Ruled by the LRM judges (Inferred).
+
+## 148. Reassigning a virtual interface under a wait or a drive (9.4.2, 14.15, 14.16)
+
+- `@(v.e)` on a named event keeps waiting on the event of the instance `v` named when the wait
+  began. 15.5.1 unblocks "all processes currently waiting on that event" (note 115).
+  `wait (v.e.triggered)` and `@(v.x)` on a data member follow the new handle. Against it, the
+  example of 9.4.2 that follows a new handle could be extended to events.
+- `@(v.cb)` and `@(v.cb.d)` keep waiting on the old instance: `cb` is an event (14.10), and 14.15
+  has dynamic indices "evaluated once when the @ expression executes". Against it, 14.15 says this
+  of slices, and 9.4.2 has ordinary expressions follow the handle.
+- `v.cb.q <= e;` drives the instance `v` named when the statement ran. 10.4.2 evaluates a "virtual
+  interface reference" of the target with the right-hand side, and 14.16 delays only "the processing
+  of the drive". Against it, 14.16.1 says drives and nonblocking assignments "are not the same".
+
+Ruled by the LRM judges (Inferred).
+
+## 149. The end of a simulation with programs (9.2.3, 9.6.1, 24.3, 24.7)
+
+- After the implicit `$finish` only `final` procedures run: a pending nonblocking update, a woken
+  `always` and a `$strobe` are later events and are dropped (note 35). 24.3 terminates "immediately
+  after" the program threads end, and `$finish` "causes the simulator to exit" (20.2). Against it,
+  9.2.3 puts `final` "at the end of simulation time", and nothing says the current slot is
+  abandoned.
+- A nonblocking update already scheduled by a program happens although its program has ended, while
+  the simulation goes on. 24.3 ends a program by having it "terminate all descendant threads", as
+  24.7 does for `$exit`: and an update is an event of its own (4.9.4). Against it, 9.6.2 leaves such
+  updates unspecified for a disabled task.
+- `final` runs when events run out, even if a program still waits. 9.6.1 ends simulation "when there
+  is no further activity of any kind", and 9.2.3 puts `final` at its end. Against it, 9.2.3 also
+  names the end "due to an explicit or implicit call to $finish", and 9.6.1 names no call.
+
+Ruled by the LRM judges (Inferred).
+
+## 150. Regions, visibility and time units of programs (24.3, 24.5, 24.6)
+
+- A program's input port follows the design in the Reactive region (note 50): the connection is a
+  continuous assignment to a "program-scope object" (24.3.2), and 24.3.1 puts such an `assign`
+  there. Against it, 23.3.3.7 permits merging a net port with the outer net, which would then follow
+  in Active.
+- A net that a program and the design both drive resolves in the region of the driver that changed:
+  Active for a design driver, Reactive for a program driver. 24.3.2 puts resolution in the reactive
+  set "immediately after an event causes a change to a driver on a program net", and a design driver
+  is not one (4.9.1). Against it, the sentence before speaks of "resolution of nets on the other
+  side" without that limit.
+- A module that calls a program class's method through a base-class handle gets a run-time error and
+  the method does not run. 24.5 says "Calling program subroutines from within design modules is
+  illegal and shall result in an error", and 24.3.1 relies on it. Against it, the reason 24.5 gives
+  is that the design be unaware of the testbench, which such a module is.
+- A program's parameters, types and named blocks are closed to the design: `$display(p.W)` and
+  `disable p.b` are errors, while `defparam` and `#(...)` overrides work (23.10.1). 24.6 makes
+  program data "accessible only to programs". Against it, the error stated in 24.3 covers "program
+  signals".
+- A nested program takes the time unit and precision of the module or interface around it. 3.14.2.3
+  leaves programs out of that rule because they "cannot be nested", and 24.3 nests them. Against it,
+  rule a) names modules and interfaces only.
+
+Ruled by the LRM judges (Inferred).
+
+## 151. Package imports and exports (26.3, 26.6)
+
+- An explicit import after a wildcard use of the same item is legal:
+  `import p::*; int a = c; import p::c;`. 26.3 says "Importing an identifier from the same package
+  multiple times is allowed". Against it, 26.5 makes a later explicit import of a wildcard-imported
+  identifier an error, without that limit; its example has two packages.
+- A package cannot export under one package's name what it imported under another's: after
+  `import p2::x;`, `export p1::x;` is an error, and `export p2::x;` is meant. 26.6 requires the
+  declaration "imported from the same package_name used in the export". Against it, an import
+  through an export is "equivalent to an import of the original declaration".
+- Importing a name the package does not offer is an error at the import, used or not: 26.3 has an
+  explicit import import "the symbols specifically referenced", and there is none. `import p::*` of
+  an empty package is legal. Against it, 26.3 states no such error, while 26.6 does for exports.
+- `export p1::*` does not export what only a function of the package imported: an import is not to
+  be "visible outside that importing scope" (26.3), and 26.6 exports what was imported "within the
+  context of the exporting package". A wildcard import at package level that a function's reference
+  uses does import into the package. Against it, that "context" can be read to include nested
+  scopes.
+
+Ruled by the LRM judges (Inferred).
+
+## 152. `$unit::`, `p::` and items of the compilation unit (3.12.1, 23.7.1, 26.2)
+
+- `$unit::x` is illegal when `x` is only imported into `$unit`, though a bare `x` finds it. 3.12.1
+  gives the scope "all declarations that lie outside any other scope", and `x` is declared in its
+  package. Against it, the search of that scope includes "any identifiers made available through
+  package import declarations".
+- `p::x` is illegal where another visible name `p` hides the package: with `int p;`, 23.7.1 has "::"
+  denote the class scope operator once the prefix resolves, and a variable is not a class. Against
+  it, Table 26-1 makes a package item reached by `::` visible "in any scope".
+- A net declaration assignment is illegal in `$unit`: the scope takes items "that can be defined
+  within a package" (3.12.1), and 26.2 excludes this one from packages. Against it, 3.12.1 does not
+  say only those, and the grammar permits it.
+- `p::x` is legal inside `p` for an item already declared, and an error for one declared later.
+  Table 26-1 makes it visible "in any scope". Against it, 3.12 requires a package to be compiled
+  before references to it.
+
+Ruled by the LRM judges (Inferred).
