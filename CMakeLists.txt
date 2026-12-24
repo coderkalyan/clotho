@@ -420,6 +420,10 @@ FetchContent_Declare(
   # one is required, and Clotho refuses the rest (Lowerer::bits_of_expr). The data-type
   # form keeps its size. Not upstream.
   #
+  # slang-const-eval-if-violation: the two diagnostics for a `unique` or `priority` if
+  # violation in a constant function had a `{}` for the condition's value and were given
+  # none, so formatting them aborted the compiler. Not upstream.
+  #
   # slang-disable-upward-name: LRM 23.9 searches the modules above for a task or named
   # block that a module does not declare. slang did so for a `disable` of a hierarchical
   # name only, so a simple name was undeclared. Not upstream.
