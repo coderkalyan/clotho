@@ -1,0 +1,4 @@
+levels 1 of module: named 0, generate 0, nested 0, leaf 1
+levels 2 of module: named 0, generate 0, nested 0, leaf 0
+levels 1 of block: named 1, generate 0, nested 0, leaf 1
+levels 1 and assertion: named 1, generate 1, nested 1, leaf 0

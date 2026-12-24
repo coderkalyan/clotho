@@ -1,0 +1,7 @@
+direct
+  base pre
+  base post
+randomize
+  derived pre
+  derived post
+ok=1

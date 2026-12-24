@@ -1,0 +1,3 @@
+input: i1=100 i2=0
+ref: i1=0 i2=100
+property: i1=0 i2=100

@@ -1,0 +1,3 @@
+in pre: ok=1 h=30
+outer: ok=1 x=31
+in post: ok=1 v=32

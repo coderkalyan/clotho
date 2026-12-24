@@ -1,0 +1,4 @@
+B object: B.f A.g
+B object, no keyword: B.h
+C object: B.f C.g
+C object, no keyword: through A C.h through B C.h

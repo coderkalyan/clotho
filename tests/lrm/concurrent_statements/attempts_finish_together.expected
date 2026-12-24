@@ -1,0 +1,5 @@
+failures of an implication: 0003000
+cover, last antecedent match possible: 0001110
+cover, consequents end together: 0000003
+cover sequence: 0003000
+failures of always: 0004000

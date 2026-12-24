@@ -1,0 +1,3 @@
+input: x 2, same object 1
+output: x 4, same object 0
+inout: x 50, old object 5
