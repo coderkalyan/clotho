@@ -1,0 +1,7 @@
+read constant 0100 xxxx
+read above 0100 xxxx
+read below xxxx 0001
+write constant 4: 1 2 3 8
+write below 4: 9 2 3 8
+write above 4: 9 2 3 5
+grown xxxx

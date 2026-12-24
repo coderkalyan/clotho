@@ -151,55 +151,6 @@ TEST_CASE("assoc a new entry assigned from another entry of the same array") {
     )") == "100 100 0\n");
 }
 
-TEST_CASE("assoc exists/delete/delete-all") {
-    constexpr std::string_view src = R"(
-        module m;
-            int a[int];
-            initial begin
-                a[5] = 1; a[2] = 2; a[9] = 3;
-                $display("ex5=%0d ex7=%0d", a.exists(5), a.exists(7));
-                a.delete(2);
-                $display("num=%0d ex2=%0d", a.num(), a.exists(2));
-                a.delete();
-                $display("cleared=%0d", a.num());
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "ex5=1 ex7=0\nnum=2 ex2=0\ncleared=0\n");
-}
-
-// foreach binds the loop variable to each key in ASCENDING key order
-// (LRM 7.9.3), regardless of insertion order.
-TEST_CASE("assoc foreach ascending key order") {
-    constexpr std::string_view src = R"(
-        module m;
-            int a[int];
-            int k;
-            initial begin
-                a[9] = 90; a[2] = 20; a[5] = 50; a[7] = 70;
-                foreach (a[k]) $display("k=%0d v=%0d", k, a[k]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "k=2 v=20\nk=5 v=50\nk=7 v=70\nk=9 v=90\n");
-}
-
-// A signed key type orders negative keys below positive ones (the normalized
-// offset-binary form makes two's-complement sort numerically).
-TEST_CASE("assoc signed key ordering") {
-    constexpr std::string_view src = R"(
-        module m;
-            int a[int];
-            int k;
-            initial begin
-                a[3] = 1; a[-7] = 2; a[0] = 3; a[-1] = 4;
-                foreach (a[k]) $display("k=%0d", k);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "k=-7\nk=-1\nk=0\nk=3\n");
-}
-
 // first/last seed the min/max key; next/prev step; each returns 1 while a key
 // remains, 0 at the end (LRM 7.9.3/7.9.4). next/prev accept an absent probe key.
 TEST_CASE("assoc first/last/next/prev traversal") {
@@ -221,46 +172,6 @@ TEST_CASE("assoc first/last/next/prev traversal") {
     )";
     CHECK(run_capture(src) ==
           "first=10\nlast=30\nnext20=30\nprev20=10\nnext15=20\nnextend=0\npreven=0\n");
-}
-
-// String-keyed arrays iterate in lexicographic (byte) order (LRM 7.8.2/7.9.3),
-// and exists/index/foreach work as for integral keys.
-TEST_CASE("assoc string keys, lexicographic foreach") {
-    constexpr std::string_view src = R"(
-        module m;
-            int a[string];
-            string s;
-            initial begin
-                a["bob"] = 1; a["amy"] = 2; a["cat"] = 3; a["ab"] = 4;
-                $display("num=%0d ex=%0d exmiss=%0d amy=%0d", a.num(),
-                         a.exists("amy"), a.exists("zzz"), a["amy"]);
-                foreach (a[s]) $display("s=%s v=%0d", s, a[s]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "num=4 ex=1 exmiss=0 amy=2\n"
-                              "s=ab v=4\ns=amy v=2\ns=bob v=1\ns=cat v=3\n");
-}
-
-// A wildcard index (`[*]`, LRM 7.8.1) treats numerically-equal indices of any
-// width as the SAME entry, and supports index/num/exists/delete (no ordered
-// traversal — there is no key type).
-TEST_CASE("assoc wildcard cross-width equality") {
-    constexpr std::string_view src = R"(
-        module m;
-            int a[*];
-            initial begin
-                a[8'd5]  = 50;
-                a[32'd5] = 99;
-                a[300]   = 7;
-                $display("num=%0d w5=%0d w300=%0d ex5=%0d ex6=%0d",
-                         a.num(), a[5], a[300], a.exists(5), a.exists(6));
-                a.delete(5);
-                $display("afterdel num=%0d ex5=%0d", a.num(), a.exists(5));
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "num=2 w5=99 w300=7 ex5=1 ex6=0\nafterdel num=1 ex5=0\n");
 }
 
 // LRM 7.8.1 keeps two different values two entries. A wildcard key is normalized
@@ -378,78 +289,6 @@ TEST_CASE("assoc struct keys: nested struct, array member, traversal readout") {
                               "last  b=1 i=11 tag=2\n"
                               "w a0=1 a1=2 b=7 v=10\n"
                               "w a0=1 a1=3 b=7 v=20\n");
-}
-
-// A `'{...}` pattern is a legal key expression: it has no storage of its own, so
-// it is staged into a canonical temp before serialization.
-TEST_CASE("assoc struct key from an assignment pattern, and a struct value") {
-    constexpr std::string_view src = R"(
-        module m;
-            typedef struct { byte b; int i; } key_t;
-            typedef struct { int x; logic [7:0] y; } val_t;
-            val_t a [key_t];
-            key_t k;
-            val_t v;
-            initial begin
-                a['{8'd3, 30}] = '{7, 8'h55};
-                k = '{8'd3, 30};
-                v = a[k];
-                $display("num=%0d x=%0d y=%0h", a.num(), v.x, v.y);
-                a[k].x = 8;
-                $display("upd x=%0d", a[k].x);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "num=1 x=7 y=55\n"
-                              "upd x=8\n");
-}
-
-// A class-handle key is the handle's identity (LRM 7.8.3): distinct objects are
-// distinct keys, `null` is a valid key, and an index of a DERIVED class is legal.
-// The traversal order is "deterministic but arbitrary" per 7.8.3 -- it is handle
-// order here -- so this checks order-independent facts only.
-TEST_CASE("assoc class-handle keys: identity, null, derived index, traversal") {
-    constexpr std::string_view src = R"(
-        module m;
-            class B; int id; endclass
-            class D extends B; int extra; endclass
-            string a [B];
-            B      b1, b2, kb;
-            D      d1;
-            int    seen, sum;
-            initial begin
-                b1 = new; b1.id = 1;
-                b2 = new; b2.id = 2;
-                d1 = new; d1.id = 3;
-                a[b1] = "one"; a[b2] = "two"; a[d1] = "three"; a[null] = "nul";
-                $display("num=%0d one=%s two=%s three=%s nul=%s",
-                         a.num(), a[b1], a[b2], a[d1], a[null]);
-                $display("ex=%0d exnull=%0d", a.exists(b1), a.exists(null));
-                a[b1] = "uno";
-                $display("ovw=%s num=%0d", a[b1], a.num());
-                // Order-independent: every entry is visited exactly once. A `?:` is
-                // avoided on purpose -- both arms may be evaluated, and one of the
-                // keys is null.
-                seen = 0; sum = 0;
-                if (a.first(kb)) begin
-                    seen = seen + 1;
-                    if (kb == null) sum = sum + 100; else sum = sum + kb.id;
-                    while (a.next(kb)) begin
-                        seen = seen + 1;
-                        if (kb == null) sum = sum + 100; else sum = sum + kb.id;
-                    end
-                end
-                $display("seen=%0d sum=%0d", seen, sum);
-                a.delete(null);
-                $display("del num=%0d exnull=%0d b1=%s", a.num(), a.exists(null), a[b1]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "num=4 one=one two=two three=three nul=nul\n"
-                              "ex=1 exnull=1\n"
-                              "ovw=uno num=4\n"
-                              "seen=4 sum=106\n"
-                              "del num=3 exnull=0 b1=uno\n");
 }
 
 // LRM 7.8.4 / 7.8.5: an index that is or contains an x/z bit is INVALID, and
@@ -573,43 +412,6 @@ TEST_CASE("assoc invalid (x/z) index: the cast to a 2-state or narrower index ty
                               "ref 2 1 1, 7 5 7\n");
 }
 
-// A 4-state index that holds no x or z bit is an index like any other, through the cast to a
-// 2-state or narrower index type: a negative value keeps its sign when the expression is signed
-// and is narrower than the index, an unsigned one does not, a 64-bit one is cut to the width of
-// an `int` and a 16-bit one to that of a `byte`, and a wide one names the entry that a 2-state
-// index of the same value does.
-TEST_CASE("assoc 4-state index without an x or z bit names the entry of its value through the cast") {
-    constexpr std::string_view src = R"(
-        module m;
-            int          ai [int];
-            int          ab [byte];
-            int          ax [bit [99:0]];
-            integer      kv;
-            logic [3:0]  p9;
-            logic signed [7:0] s8;
-            logic [7:0]  u8;
-            logic [63:0] v64;
-            logic [15:0] w200;
-            logic [99:0] v100;
-            initial begin
-                ai[9] = 5; ai[-3] = 11; ai[253] = 12; ab[-56] = 6; ax[100'd5 << 70] = 3;
-                kv = -3; p9 = 4'b1001; s8 = -3; u8 = 8'd253; v64 = 64'd9; w200 = 16'd200; v100 = 100'd5 << 70;
-                $display("%0d %0d %0d %0d %0d %0d %0d", ai[kv], ai[p9], ai[s8], ai[u8], ai[v64], ab[w200], ax[v100]);
-                ai[kv] = 21; ai[u8] += 1; ab[w200]++; ax[v100] = 4;
-                $display("%0d %0d %0d %0d %0d %0d %0d", ai.num(), ab.num(), ax.num(), ai[-3], ai[253], ab[-56],
-                         ax[100'd5 << 70]);
-                $display("%0d %0d %0d", ai.exists(kv), ai.exists(u8), ab.exists(w200));
-                ai.delete(kv); ai.delete(u8); ab.delete(w200);
-                $display("%0d %0d", ai.num(), ab.num());
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "11 5 11 12 5 6 3\n"
-                              "3 1 1 21 13 7 4\n"
-                              "1 1 1\n"
-                              "1 0\n");
-}
-
 // The same rule for a literal with an x or z bit, which slang casts to the index type as it does
 // an expression, and for the places a key reaches that are not a plain element: the entry of an
 // array of queues or of structs, a nested array, an intra-assignment delay, a condition and a
@@ -684,68 +486,6 @@ TEST_CASE("assoc invalid (x/z) index into a 2-state index type warns under --san
     CHECK(count_substr(err, "warning: associative array key is invalid (x or z)") == 4);
     CHECK(count_substr(err, "note: read of ") == 2);
     CHECK(count_substr(err, "note: write to ") == 2);
-}
-
-// Keys are owned by the map, so a struct-keyed array deep-copies like any other.
-TEST_CASE("assoc struct-keyed deep copy independence") {
-    constexpr std::string_view src = R"(
-        module m;
-            typedef struct { byte b; int i; } key_t;
-            int   a [key_t];
-            int   c [key_t];
-            key_t k;
-            initial begin
-                k = '{8'd1, 10}; a[k] = 1;
-                k = '{8'd2, 20}; a[k] = 2;
-                c = a;
-                k = '{8'd1, 10}; c[k] = 111;
-                k = '{8'd3, 30}; c[k] = 3;
-                $display("a=%0d c=%0d", a.num(), c.num());
-                k = '{8'd1, 10}; $display("a1=%0d c1=%0d", a[k], c[k]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "a=2 c=3\n"
-                              "a1=1 c1=111\n");
-}
-
-// A handle beside a variable-length member in one key: two keys are the same entry
-// exactly when the handles are identical and the strings equal, a null handle is a
-// key like any other, and traversal hands the handle back usable.
-TEST_CASE("assoc: a struct key holding a class handle and a string") {
-    constexpr std::string_view src = R"(
-        module m;
-            class C; int x; endclass
-            typedef struct { C h; string s; } k_t;
-            int a [k_t];
-            initial begin
-                C   p, q;
-                k_t k;
-                int sum;
-                p = new; p.x = 10;
-                q = new; q.x = 20;
-                k.h = p; k.s = "one";   a[k] = 1;
-                k.h = p; k.s = "two";   a[k] = 2;
-                k.h = q; k.s = "one";   a[k] = 3;
-                k.h = p; k.s = "one";   a[k] = a[k] + 100;
-                k.h = null; k.s = "one"; a[k] = 4;
-                $display("num=%0d", a.num());
-                k.h = p; k.s = "one";
-                $display("p-one=%0d", a[k]);
-                k.h = q; k.s = "two";
-                $display("q-two exists=%0d", a.exists(k));
-                sum = 0;
-                if (a.first(k)) begin
-                    do sum = sum + (k.h == null ? 0 : k.h.x) * a[k]; while (a.next(k));
-                end
-                $display("sum=%0d", sum);
-                k.h = p; k.s = "two";
-                a.delete(k);
-                $display("num=%0d", a.num());
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "num=4\np-one=101\nq-two exists=0\nsum=1090\nnum=3\n");
 }
 
 // The order of handle keys. The LRM leaves it to the implementation, and here it
@@ -1415,50 +1155,6 @@ TEST_CASE("assoc absent-key element default by domain") {
     CHECK(run_capture(src) == "a1=ab amiss=xx\nb1=cd bmiss=00\n");
 }
 
-// Assignment is a deep copy (value semantics, LRM 7.9): mutating the copy does
-// not touch the source, and vice versa.
-TEST_CASE("assoc deep-copy independence") {
-    constexpr std::string_view src = R"(
-        module m;
-            int a[int];
-            int c[int];
-            initial begin
-                a[1] = 10; a[2] = 20;
-                c = a;
-                c[1] = 999;   // mutate copy
-                c[3] = 30;    // add to copy
-                a[2] = 888;   // mutate source
-                $display("a1=%0d a2=%0d a3ex=%0d anum=%0d", a[1], a[2], a.exists(3), a.num());
-                $display("c1=%0d c2=%0d c3=%0d cnum=%0d", c[1], c[2], c[3], c.num());
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "a1=10 a2=888 a3ex=0 anum=2\n"
-                              "c1=999 c2=20 c3=30 cnum=3\n");
-}
-
-// An input associative-array argument is a copy-in (LRM 13.5.1 value semantics):
-// the callee mutating its formal leaves the caller's array unchanged.
-TEST_CASE("assoc input argument is copy-in") {
-    constexpr std::string_view src = R"(
-        module m;
-            function automatic int clobber(input int x[int]);
-                x[1] = 777;
-                x[9] = 9;
-                return x.num();
-            endfunction
-            int a[int];
-            int rc;
-            initial begin
-                a[1] = 1; a[2] = 2;
-                rc = clobber(a);
-                $display("rc=%0d a1=%0d anum=%0d a9ex=%0d", rc, a[1], a.num(), a.exists(9));
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "rc=3 a1=1 anum=2 a9ex=0\n");
-}
-
 // String value element (LRM 7.8 + Table 7-1): a[k] write deep-copies the string
 // into the entry; a read of an absent key returns "" (the string default) and
 // does NOT create the entry (num unchanged).
@@ -1477,24 +1173,6 @@ TEST_CASE("assoc string value put/get, absent-read empty no create") {
     CHECK(run_capture(src) == "num=2 a5=hello a2=world\nmiss=[] numafter=2\n");
 }
 
-// Overwriting an existing key deep-copies the new string into the live entry
-// (no leak, count unchanged); delete removes it.
-TEST_CASE("assoc string value overwrite and delete") {
-    constexpr std::string_view src = R"(
-        module m;
-            string a[int];
-            initial begin
-                a[1] = "first";
-                a[1] = "second";
-                $display("num=%0d a1=%s", a.num(), a[1]);
-                a.delete(1);
-                $display("num=%0d ex1=%0d", a.num(), a.exists(1));
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "num=1 a1=second\nnum=0 ex1=0\n");
-}
-
 // Both key and value are strings (LRM 7.8.1 string index), ascending-key foreach.
 TEST_CASE("assoc string key and string value, ascending foreach") {
     constexpr std::string_view src = R"(
@@ -1510,28 +1188,6 @@ TEST_CASE("assoc string key and string value, ascending foreach") {
         endmodule
     )";
     CHECK(run_capture(src) == "k=amy v=cat\nk=bob v=dog\nk=cal v=fox\n");
-}
-
-// Whole-array deep-copy assignment (LRM 7.8): the copy is independent, and each
-// entry's string leaf is deep-copied — mutating the copy leaves the source
-// untouched.
-TEST_CASE("assoc string value deep-copy independence") {
-    constexpr std::string_view src = R"(
-        module m;
-            string a[int];
-            string b[int];
-            initial begin
-                a[1] = "x";
-                a[2] = "y";
-                b = a;
-                b[2] = "changed";
-                b[3] = "new";
-                $display("a2=%s anum=%0d", a[2], a.num());
-                $display("b2=%s b3=%s bnum=%0d", b[2], b[3], b.num());
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "a2=y anum=2\nb2=changed b3=new bnum=3\n");
 }
 
 // Unpacked-struct value element (LRM 7.8 + 7.2): member read/write per key, a
@@ -1570,27 +1226,6 @@ TEST_CASE("assoc unpacked-struct absent-key 4-state default") {
         endmodule
     )";
     CHECK(run_capture(src) == "x1=ab y1=5\nxmiss=xx ymiss=0 num=1\n");
-}
-
-// Whole-struct read (s = a[k]) and write (a[k] = s) copy by value: mutating the
-// copy leaves the map entry untouched.
-TEST_CASE("assoc unpacked-struct whole-value read and write") {
-    constexpr std::string_view src = R"(
-        module m;
-            typedef struct { int a; byte b; } pair;
-            pair t[int];
-            pair s;
-            initial begin
-                t[1] = '{a:7, b:8};
-                s = t[1];
-                $display("sa=%0d sb=%0d", s.a, s.b);
-                t[2] = s;
-                s.a = 99;
-                $display("t2a=%0d t2b=%0d sa=%0d", t[2].a, t[2].b, s.a);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "sa=7 sb=8\nt2a=7 t2b=8 sa=99\n");
 }
 
 // Whole-struct equality (LRM 11.4.5 per-member reduction) over an assoc element,
@@ -1636,50 +1271,7 @@ TEST_CASE("assoc fixed-array value element") {
     CHECK(run_capture(src) == "num=1 e0=10 e1=20 e2=30\nr0=10 r2=30\nmiss=0 num=1\n");
 }
 
-// Whole-array deep-copy of an aggregate-valued assoc: the copy is independent.
-TEST_CASE("assoc unpacked-struct deep-copy independence") {
-    constexpr std::string_view src = R"(
-        module m;
-            typedef struct { int a; byte b; } pair;
-            pair a[int];
-            pair b[int];
-            initial begin
-                a[1] = '{a:1, b:2};
-                a[2] = '{a:3, b:4};
-                b = a;
-                b[2].a = 88;
-                b[3] = '{a:5, b:6};
-                $display("a2a=%0d anum=%0d", a[2].a, a.num());
-                $display("b2a=%0d b3a=%0d bnum=%0d", b[2].a, b[3].a, b.num());
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "a2a=3 anum=2\nb2a=88 b3a=5 bnum=3\n");
-}
-
 // -- Associative array literals (LRM 7.9.11) --------------------------------
-
-// The LRM 7.9.11 examples verbatim, and the sv-tests chapter-7 literals case: a
-// `'{default: v}` initializer makes every absent key read back `v` (and no
-// warning), keyed entries are created, and the default does not count as one.
-TEST_CASE("assoc literal with a default (LRM 7.9.11)") {
-    constexpr std::string_view src = R"(
-        module m;
-            string  words [int]    = '{default: "hello"};
-            integer tab [string]   = '{"Peter":20, "Paul":22, "Mary":23, default:-1};
-            initial begin
-                $display("%s", words[1]);
-                words[1] = "world";
-                $display("%s %s num=%0d", words[0], words[1], words.num());
-                $display("%0d %0d %0d num=%0d", tab["Peter"], tab["Mary"], tab["Nobody"],
-                         tab.num());
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "hello\n"
-                              "hello world num=1\n"
-                              "20 23 -1 num=3\n");
-}
 
 // A keyed literal with no default leaves absent keys at the Table 7-1 element
 // default, and the entries it wrote are ordinary entries (num, foreach, first).
@@ -1700,22 +1292,6 @@ TEST_CASE("assoc literal without a default") {
                               "first=a\n"
                               "a=1\n"
                               "b=2\n");
-}
-
-// The default is per-array state, not an entry: a.delete() keeps it (LRM 7.9.11
-// makes it independent of the array's contents).
-TEST_CASE("assoc literal default survives delete") {
-    constexpr std::string_view src = R"(
-        module m;
-            int a[int] = '{default: 7};
-            initial begin
-                a[1] = 1;
-                a.delete();
-                $display("miss=%0d num=%0d", a[9], a.num());
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "miss=7 num=0\n");
 }
 
 // "The nonexistent element shall be allocated with its default or user-specified initial value
@@ -1811,61 +1387,6 @@ TEST_CASE("assoc literal as an assignment and in a subroutine") {
                               "fn=50 8\n");
 }
 
-// A wildcard-index array takes a default too (7.9.11 puts no restriction on the
-// index type; only the index LOCATOR methods exclude `[*]`), and a real value
-// element folds the same way.
-TEST_CASE("assoc literal over a wildcard index and a real element") {
-    constexpr std::string_view src = R"(
-        module m;
-            int  w[*]   = '{default: 5};
-            real r[int] = '{1:1.5, default:2.5};
-            initial begin
-                $display("w=%0d num=%0d", w[3], w.num());
-                $display("r1=%0.2f rmiss=%0.2f", r[1], r[9]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "w=5 num=0\n"
-                              "r1=1.50 rmiss=2.50\n");
-}
-
-// -- Selects THROUGH an associative entry (LRM 7.8 x 7.10 / 7.5) --
-//
-// LRM 7.8.6: a READ creates nothing. 7.8.7: a WRITE creates the entry, after which the fresh
-// empty container drops the element write (7.10).
-//
-// No oracle: iverilog compiles neither a nested associative array nor a `foreach`
-// over one.
-TEST_CASE("element select through an associative entry that is a queue") {
-    constexpr std::string_view src = R"(
-        module m;
-            int all[string][$];
-            initial begin
-                all["k"].push_back(5);
-                all["k"].push_back(6);
-                $display("read %0d %0d size=%0d", all["k"][0], all["k"][1], all["k"].size());
-                all["k"][1] = 9;
-                $display("wrote %0d num=%0d", all["k"][1], all.num());
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "read 5 6 size=2\nwrote 9 num=1\n");
-}
-
-TEST_CASE("element select through an associative entry that is a dynamic array") {
-    constexpr std::string_view src = R"(
-        module m;
-            int all[string][];
-            initial begin
-                all["k"] = new[3];
-                all["k"][2] = 8;
-                $display("%0d %0d num=%0d", all["k"][0], all["k"][2], all.num());
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "0 8 num=1\n");
-}
-
 // The 7.8.6 half, stated as an assertion rather than a comment: a read of an absent
 // key yields the element default and leaves num / exists alone. Checked at all three
 // nesting shapes, because each resolves the entry through a different path — the
@@ -1888,25 +1409,6 @@ TEST_CASE("a nested read never creates the entry") {
         endmodule
     )";
     CHECK(run_capture(src) == "0 0 0\nnum 1 1 1\nexists 0 0 0\n");
-}
-
-// The 7.8 half: writing through an absent key creates the entry, and the element
-// write then falls off the end of the fresh empty container (7.10) rather than
-// growing it.
-TEST_CASE("a nested write creates the entry and drops the out-of-range element") {
-    constexpr std::string_view src = R"(
-        module m;
-            int all[string][$];
-            initial begin
-                all["new"][0] = 7;
-                $display("num=%0d size=%0d", all.num(), all["new"].size());
-                all["new"].push_back(1);
-                all["new"][0] = 7;
-                $display("num=%0d size=%0d v=%0d", all.num(), all["new"].size(), all["new"][0]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "num=1 size=0\nnum=1 size=1 v=7\n");
 }
 
 // Three levels, and a mutating method on a nested receiver: `all[a][b].push_back(v)`
@@ -2221,51 +1723,6 @@ TEST_CASE("assoc whole-array equality (P4a)") {
         )");
         CHECK_FALSE(r.ok);
         CHECK(r.diagnostic_text().find("4-state-capable value element") != std::string::npos);
-    }
-}
-
-// P4c: a whole-array `'{key: value, ...}` literal
-// pattern used lower_expr for the key, bypassing lower_assoc_key -- wrong for
-// any key needing a PLACE rather than a plane value (an aggregate key, or a
-// bare queue / dynamic-array / associative-array key). Unreachable before
-// P1-P3 widened the admitted key kinds (only integral / string / class-handle
-// keys existed, all plane values); routed through lower_assoc_key now.
-TEST_CASE("assoc literal pattern with a non-scalar key (P4c)") {
-    SUBCASE("struct key, including default and overwrite via a second literal") {
-        constexpr std::string_view src = R"(
-            module m;
-                typedef struct { byte b; int i; } k_t;
-                int a [k_t];
-                k_t k;
-                initial begin
-                    a = '{ '{8'd1, 10} : 100, '{8'd2, 20} : 200, default: -1 };
-                    $display("num=%0d", a.num());
-                    k = '{8'd1, 10}; $display("v1=%0d", a[k]);
-                    k = '{8'd2, 20}; $display("v2=%0d", a[k]);
-                    k = '{8'd9, 90}; $display("vdef=%0d", a[k]);
-                end
-            endmodule
-        )";
-        CHECK(run_capture(src) == "num=2\n"
-                                  "v1=100\n"
-                                  "v2=200\n"
-                                  "vdef=-1\n");
-    }
-    SUBCASE("bare queue key") {
-        constexpr std::string_view src = R"(
-            module m;
-                typedef int q_t[$];
-                int a [q_t];
-                q_t q;
-                initial begin
-                    a = '{ '{1, 2, 3} : 10, '{4, 5} : 20 };
-                    $display("num=%0d", a.num());
-                    q = '{1, 2, 3}; $display("v1=%0d", a[q]);
-                    q = '{4, 5};    $display("v2=%0d", a[q]);
-                end
-            endmodule
-        )";
-        CHECK(run_capture(src) == "num=2\nv1=10\nv2=20\n");
     }
 }
 
@@ -2588,60 +2045,6 @@ concat2 o=3 i=1,1 v=3,c
     }
 }
 
-// The argument of first / last / next / prev is a `ref` (LRM 7.9.4-7.9.7), so it can be an
-// entry of another associative array.
-TEST_CASE("assoc traversal writes its key to an associative-array entry") {
-    constexpr std::string_view src = R"(
-        module m;
-            typedef struct { string s; int i; } key_t;
-            int    aa[int], by_str[string], by_key[key_t];
-            int    plain, bb[int], nn[int][int];
-            string ks[int];
-            key_t  kk[int];
-            initial begin
-                aa[10] = 0; aa[20] = 0; aa[30] = 0;
-                void'(aa.last(plain));    $display("plain %0d", plain);
-                bb[5] = 10;
-                void'(aa.next(bb[5]));    $display("next %0d num %0d", bb[5], bb.num());
-                void'(aa.prev(bb[5]));    $display("prev %0d num %0d", bb[5], bb.num());
-                void'(aa.first(bb[6]));   $display("first %0d num %0d", bb[6], bb.num());
-                void'(aa.last(nn[1][2])); $display("last %0d num %0d %0d", nn[1][2], nn.num(), nn[1].num());
-                by_str["a"] = 0;
-                void'(by_str.first(ks[1])); $display("string %s", ks[1]);
-                by_key['{"m", 4}] = 0;
-                void'(by_key.first(kk[1])); $display("struct %s %0d", kk[1].s, kk[1].i);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "plain 30\n"
-                              "next 20 num 1\n"
-                              "prev 10 num 1\n"
-                              "first 10 num 2\n"
-                              "last 30 num 1 1\n"
-                              "string a\n"
-                              "struct m 4\n");
-}
-
-// LRM 7.8.7: an entry is allocated when it is an "actual to an argument passed by
-// reference", before the call and whether or not the call finds a key. 7.9.6: with no key
-// to find "the index is unchanged".
-TEST_CASE("assoc traversal allocates the entry its key argument names") {
-    constexpr std::string_view src = R"(
-        module m;
-            int empty[int], bb[int], dd[int] = '{default: 7}, self[int];
-            int k = 3, r;
-            initial begin
-                r = empty.first(bb[5]); $display("%0d %0d %0d", r, bb.num(), bb[5]);
-                r = empty.next(dd[5]);  $display("%0d %0d %0d", r, dd.num(), dd[5]);
-                r = empty.last(k);      $display("%0d %0d", r, k);
-                self[9] = 1;
-                r = self.first(self[4]); $display("%0d %0d %0d", r, self.num(), self[4]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "0 1 0\n0 1 7\n0 3\n1 2 4\n");
-}
-
 // The argument is one variable, so what selects it is evaluated once.
 TEST_CASE("assoc traversal evaluates what selects its key argument once") {
     constexpr std::string_view src = R"(
@@ -2656,23 +2059,6 @@ TEST_CASE("assoc traversal evaluates what selects its key argument once") {
         endmodule
     )";
     CHECK(run_capture(src) == "1 1 20 10\n1 2 1 10\n");
-}
-
-// LRM 10.6.2: a forced variable keeps its value until it is released.
-TEST_CASE("assoc traversal does not write through a force") {
-    constexpr std::string_view src = R"(
-        module m;
-            int    aa[int], k, r;
-            initial begin
-                aa[10] = 0;
-                force k = 55;
-                r = aa.first(k); $display("%0d %0d", r, k);
-                release k;
-                r = aa.first(k); $display("%0d %0d", r, k);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "1 55\n1 10\n");
 }
 
 // first/last/next/prev answer from the array's current contents (LRM 7.9.4-7.9.7) after any inserts
@@ -2717,28 +2103,6 @@ TEST_CASE("assoc traversal reflects inserts and deletes made since an earlier tr
                               "5 20 30 35 60 n=0\n"
                               "| n=0\n"
                               "3 7 | 7 3 n=2\n");
-}
-
-// LRM 7.9.1, 7.9.2: the index names an entry of the inner array, whatever the outer index is.
-TEST_CASE("assoc nested variable-length keys: exists() and delete() name the inner entry") {
-    // `k_t`, then two keys of different encoded lengths.
-    constexpr std::pair<const char*, const char*> keys[] = {
-        { "typedef struct { string s; int i; } k_t;", "a = '{\"a\", 1}; b = '{\"bee\", 2};" },
-        { "typedef int k_t[$];", "a = '{1}; b = '{2, 3};" },
-    };
-    for (const auto& [type, init] : keys) {
-        CAPTURE(type);
-        const std::string src =
-          std::string("module m;\n") + type + "\nk_t a, b; int vv[k_t][k_t];\ninitial begin\n" + init + R"(
-                vv[a][a] = 5; vv[a][b] = 1; vv[b][a] = 7;
-                $display("exists %0d %0d %0d", vv[a].exists(b), vv[b].exists(a), vv[b].exists(b));
-                vv[a].delete(b);
-                $display("delete %0d %0d %0d num %0d", vv[a][a], vv[a].exists(b), vv[b][a], vv[a].num());
-            end
-        endmodule
-        )";
-        CHECK(run_capture(src) == "exists 1 1 0\ndelete 5 0 7 num 1\n");
-    }
 }
 
 // LRM 7.8.7 allocates a nonexistent element only for an assignment target or a ref
@@ -2801,213 +2165,6 @@ TEST_CASE("assoc nested: delete() on an absent queue, dynamic array or struct en
         endmodule
     )";
     CHECK(run_capture(src) == "absent 0 0 0 0\npresent 1 8, 1 0\n");
-}
-
-// LRM 9.4.3: a delete that changes an existing entry wakes what waits on the array.
-TEST_CASE("assoc nested: deleting from an existing entry wakes waiters") {
-    constexpr std::string_view src = R"(
-        module m;
-            class C; int m[int][int]; endclass
-            C   c = new;
-            int m[int][int];
-            int t[int][int][int];
-            int r[int][int];
-            task automatic drop(ref int x[int][int]);
-                x[1].delete(2);
-            endtask
-            initial begin
-                m[1][2] = 1; m[1][3] = 1; t[1][2][3] = 1; c.m[1][2] = 1; r[1][2] = 1;
-                #1 m[1].delete(2);
-                #1 m[1].delete();
-                #1 t[1][2].delete(3);
-                #1 c.m[1].delete(2);
-                #1 drop(r);
-                #1 $finish;
-            end
-            initial begin wait (m[1].num() == 1); $display("delete(key) %0t", $time); end
-            initial begin wait (m[1].num() == 0); $display("delete() %0t", $time); end
-            initial begin wait (t[1][2].num() == 0); $display("three %0t", $time); end
-            initial begin wait (c.m[1].num() == 0); $display("property %0t", $time); end
-            initial begin wait (r[1].num() == 0); $display("ref %0t", $time); end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "delete(key) 1\ndelete() 2\nthree 3\nproperty 4\nref 5\n");
-}
-
-// A call that has nothing to assign allocates no entry (LRM 7.8.7), and one that has allocates
-// every entry on the way (LRM 6.24.2, 8.16, 21.3.4, 21.6). The designs and the expected output are
-// an independent author's, derived from the LRM alone.
-TEST_CASE("assoc entry: a write that is not made allocates nothing") {
-    SUBCASE("$cast") {
-        constexpr std::string_view src = R"(
-module top;
-  class Base; endclass
-  class Der extends Base; int v = 3; endclass
-  typedef enum {red, green, blue} col_t;
-  Der   c1 [int];
-  Der   c2 [int][int];
-  col_t e1 [int];
-  col_t e2 [int][int];
-  Base  b;
-  Der   d, old;
-  int   k, ok;
-  initial begin
-    b = new; k = 5; k = k + 5;
-    ok = $cast(c1[1], b);
-    $display("cls-fail  ok=%0d o=%0d e=%0d", ok, c1.num(), c1.exists(1));
-    ok = $cast(c2[1][2], b);
-    $display("cls-fail2 ok=%0d o=%0d e=%0d", ok, c2.num(), c2.exists(1));
-    ok = $cast(e1[1], k);
-    $display("enm-fail  ok=%0d o=%0d e=%0d", ok, e1.num(), e1.exists(1));
-    ok = $cast(e2[1][2], k);
-    $display("enm-fail2 ok=%0d o=%0d e=%0d", ok, e2.num(), e2.exists(1));
-    old = new; old.v = 77;
-    c1[5] = old; c2[5][6] = old; e1[5] = green; e2[5][6] = green;
-    ok = $cast(c1[5], b);
-    $display("cls-keep  ok=%0d o=%0d same=%0d v=%0d", ok, c1.num(), c1[5] == old, c1[5].v);
-    ok = $cast(c2[5][6], b);
-    $display("cls-keep2 ok=%0d o=%0d same=%0d", ok, c2.num(), c2[5][6] == old);
-    ok = $cast(e1[5], k);
-    $display("enm-keep  ok=%0d o=%0d v=%s", ok, e1.num(), e1[5].name());
-    ok = $cast(e2[5][6], k);
-    $display("enm-keep2 ok=%0d o=%0d v=%s", ok, e2.num(), e2[5][6].name());
-    d = new; b = d; k = k - 8;
-    ok = $cast(c1[1], b);
-    $display("cls-ok    ok=%0d o=%0d e=%0d same=%0d v=%0d", ok, c1.num(), c1.exists(1), c1[1] == d, c1[1].v);
-    ok = $cast(c2[1][2], b);
-    $display("cls-ok2   ok=%0d o=%0d i=%0d same=%0d", ok, c2.num(), c2[1].num(), c2[1][2] == d);
-    ok = $cast(e1[1], k);
-    $display("enm-ok    ok=%0d o=%0d v=%s", ok, e1.num(), e1[1].name());
-    ok = $cast(e2[1][2], k);
-    $display("enm-ok2   ok=%0d o=%0d i=%0d v=%s", ok, e2.num(), e2[1].num(), e2[1][2].name());
-    ok = $cast(c1[9], null);
-    $display("null-ok   ok=%0d o=%0d e=%0d null=%0d", ok, c1.num(), c1.exists(9), c1[9] == null);
-  end
-endmodule
-)";
-        CHECK(run_capture(src) ==
-              R"(cls-fail  ok=0 o=0 e=0
-cls-fail2 ok=0 o=0 e=0
-enm-fail  ok=0 o=0 e=0
-enm-fail2 ok=0 o=0 e=0
-cls-keep  ok=0 o=1 same=1 v=77
-cls-keep2 ok=0 o=1 same=1
-enm-keep  ok=0 o=1 v=green
-enm-keep2 ok=0 o=1 v=green
-cls-ok    ok=1 o=2 e=1 same=1 v=3
-cls-ok2   ok=1 o=2 i=1 same=1
-enm-ok    ok=1 o=2 v=blue
-enm-ok2   ok=1 o=2 i=1 v=blue
-null-ok   ok=1 o=3 e=1 null=1
-)");
-    }
-    SUBCASE("$sscanf") {
-        constexpr std::string_view src = R"(
-module top;
-  int    s1 [int];
-  int    s2 [int][int];
-  string t1 [int];
-  string t2 [int][int];
-  int    n;
-  initial begin
-    n = $sscanf("abc", "%d", s1[1]);
-    $display("nomatch  n=%0d o=%0d e=%0d", n, s1.num(), s1.exists(1));
-    n = $sscanf("abc", "%d", s2[1][2]);
-    $display("nomatch2 n=%0d o=%0d e=%0d", n, s2.num(), s2.exists(1));
-    n = $sscanf("", "%d", s1[2]);
-    $display("eof      n=%0d o=%0d e=%0d", n, s1.num(), s1.exists(2));
-    n = $sscanf("", "%d", s2[2][3]);
-    $display("eof2     n=%0d o=%0d e=%0d", n, s2.num(), s2.exists(2));
-    n = $sscanf("5 abc", "%d %d", s1[3], s1[4]);
-    $display("first    n=%0d o=%0d e3=%0d e4=%0d v=%0d", n, s1.num(), s1.exists(3), s1.exists(4), s1[3]);
-    n = $sscanf("5 abc", "%d %d", s2[3][3], s2[4][4]);
-    $display("first2   n=%0d o=%0d e3=%0d e4=%0d v=%0d", n, s2.num(), s2.exists(3), s2.exists(4), s2[3][3]);
-    n = $sscanf("abc", "%d %s", s1[7], t1[7]);
-    $display("strfail  n=%0d o=%0d to=%0d", n, s1.num(), t1.num());
-    n = $sscanf("abc", "%d %s", s2[7][7], t2[7][7]);
-    $display("strfail2 n=%0d o=%0d to=%0d", n, s2.num(), t2.num());
-    n = $sscanf("", "%s", t1[8]);
-    $display("streof   n=%0d to=%0d", n, t1.num());
-    n = $sscanf("", "%s", t2[8][8]);
-    $display("streof2  n=%0d to=%0d", n, t2.num());
-    n = $sscanf("hello world", "%s", t1[1]);
-    $display("strok    n=%0d to=%0d v=%s", n, t1.num(), t1[1]);
-    n = $sscanf("hello world", "%s", t2[1][2]);
-    $display("strok2   n=%0d to=%0d ti=%0d v=%s", n, t2.num(), t2[1].num(), t2[1][2]);
-    n = $sscanf("42", "%d", s1[10]);
-    $display("ok       n=%0d o=%0d v=%0d", n, s1.num(), s1[10]);
-    n = $sscanf("42", "%d", s2[10][11]);
-    $display("ok2      n=%0d o=%0d i=%0d v=%0d", n, s2.num(), s2[10].num(), s2[10][11]);
-    s1[20] = 99; s2[20][21] = 99;
-    n = $sscanf("abc", "%d", s1[20]);
-    $display("keep     n=%0d o=%0d v=%0d", n, s1.num(), s1[20]);
-    n = $sscanf("abc", "%d", s2[20][21]);
-    $display("keep2    n=%0d o=%0d v=%0d", n, s2.num(), s2[20][21]);
-  end
-endmodule
-)";
-        CHECK(run_capture(src) ==
-              R"(nomatch  n=0 o=0 e=0
-nomatch2 n=0 o=0 e=0
-eof      n=-1 o=0 e=0
-eof2     n=-1 o=0 e=0
-first    n=1 o=1 e3=1 e4=0 v=5
-first2   n=1 o=1 e3=1 e4=0 v=5
-strfail  n=0 o=1 to=0
-strfail2 n=0 o=1 to=0
-streof   n=-1 to=0
-streof2  n=-1 to=0
-strok    n=1 to=1 v=hello
-strok2   n=1 to=1 ti=1 v=hello
-ok       n=1 o=2 v=42
-ok2      n=1 o=2 i=1 v=42
-keep     n=0 o=3 v=99
-keep2    n=0 o=3 v=99
-)");
-    }
-    SUBCASE("$value$plusargs and mailbox") {
-        constexpr std::string_view src = R"(
-module top;
-  int    a1 [int];
-  int    a2 [int][int];
-  mailbox #(int) mb;
-  int    n;
-  initial begin
-    n = $value$plusargs("ALLOC_ORACLE_NOSUCH=%d", a1[1]);
-    $display("pa      n=%0d o=%0d e=%0d", n, a1.num(), a1.exists(1));
-    n = $value$plusargs("ALLOC_ORACLE_NOSUCH=%d", a2[1][2]);
-    $display("pa2     n=%0d o=%0d e=%0d", n, a2.num(), a2.exists(1));
-    a1[5] = 88; a2[5][6] = 88;
-    n = $value$plusargs("ALLOC_ORACLE_NOSUCH=%d", a1[5]);
-    $display("pakeep  n=%0d o=%0d v=%0d", n, a1.num(), a1[5]);
-    n = $value$plusargs("ALLOC_ORACLE_NOSUCH=%d", a2[5][6]);
-    $display("pakeep2 n=%0d o=%0d v=%0d", n, a2.num(), a2[5][6]);
-    mb = new;
-    mb.put(42);
-    n = mb.try_get(a1[6]);
-    $display("tryget  ok=%0d o=%0d v=%0d mb=%0d", n > 0, a1.num(), a1[6], mb.num());
-    mb.put(7);
-    n = mb.try_peek(a2[6][7]);
-    $display("trypeek ok=%0d o=%0d i=%0d v=%0d mb=%0d", n > 0, a2.num(), a2[6].num(), a2[6][7], mb.num());
-    n = mb.try_get(a1[5]);
-    $display("tryget2 ok=%0d v=%0d mb=%0d", n > 0, a1[5], mb.num());
-    mb.put(9);
-    n = mb.try_get(a2[8][9]);
-    $display("tryget3 ok=%0d o=%0d i=%0d v=%0d mb=%0d", n > 0, a2.num(), a2[8].num(), a2[8][9], mb.num());
-  end
-endmodule
-)";
-        CHECK(run_capture(src) ==
-              R"(pa      n=0 o=0 e=0
-pa2     n=0 o=0 e=0
-pakeep  n=0 o=1 v=88
-pakeep2 n=0 o=1 v=88
-tryget  ok=1 o=2 v=42 mb=0
-trypeek ok=1 o=2 i=1 v=7 mb=1
-tryget2 ok=1 v=7 mb=0
-tryget3 ok=1 o=3 i=1 v=9 mb=0
-)");
-    }
 }
 
 TEST_CASE("assoc entry: a system call that writes its argument allocates every entry on the way") {
@@ -3195,21 +2352,6 @@ module top;
   end
 endmodule
 )") == "1 1 1 1 1\n11 11 11 11 11\n");
-}
-
-// LRM 6.16.2, 6.16.11 to 6.16.15.
-TEST_CASE("assoc string entry: the methods and the assignment that write it") {
-    CHECK(run_capture(R"(
-module top;
-  string s[int]; string m[int][int];
-  initial begin
-    s[1].itoa(42); s[2].hextoa(255); s[3].octtoa(8); s[4].bintoa(5); s[5].realtoa(1.5);
-    s[6] = "ab"; s[6].putc(0, "x"); s[6][1] = "y"; m[1][2].itoa(7);
-    $display("%s %s %s %s %s %0d", s[1], s[2], s[3], s[4], s[6], s.num());
-    $display("%0d %0d %s", m.num(), m[1].num(), m[1][2]);
-  end
-endmodule
-)") == "42 ff 10 101 xy 6\n1 1 7\n");
 }
 
 // A module variable of an unpacked array type is stored without what its elements cannot

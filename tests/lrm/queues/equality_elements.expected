@@ -1,0 +1,6 @@
+struct same 1 0
+struct open x x
+struct differs 0 1
+96 bits 1 0
+case strings same 1 0
+case strings differ 0 1

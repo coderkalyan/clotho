@@ -1,0 +1,6 @@
+dropped strings 2: b c
+dropped structs 2: (2 b) (3 c)
+dropped queues 2: ( 2 2 ) ( 3 3 3 )
+inserted strings 3: b new c
+inserted structs 3: (2 b) (9 new) (3 c)
+inserted queues 3: ( 2 2 ) ( 8 9 ) ( 3 3 3 )

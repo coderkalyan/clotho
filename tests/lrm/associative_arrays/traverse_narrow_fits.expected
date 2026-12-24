@@ -1,0 +1,5 @@
+first -1 index 5
+next -1 index 7
+next at the end 0 index 7
+prev -1 index 5
+empty first 0 index 5

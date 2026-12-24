@@ -643,6 +643,98 @@ bug "type_compatibility_and_casting/match_packed_shape" #759 `type(logic)` and `
 bug "type_compatibility_and_casting/bitstream_wide" #744 a bit-stream cast between two aggregate types is refused or crashes
 bug "type_compatibility_and_casting/type_dynamic_element" #504 illegal code accepted
 bug "type_compatibility_and_casting/dyncast_string" #760 `$cast` between a string and an integral type stops with an internal error
+bug "dynamic_arrays/illegal_new_continuous" #486 illegal code accepted
+bug "dynamic_arrays/illegal_new_nonblocking" #486 illegal code accepted
+bug "dynamic_arrays/illegal_new_in_expression" #504 illegal code accepted
+bug "dynamic_arrays/new_size_real" #383 legal code rejected
+bug "dynamic_arrays/new_size_unsigned" #731 `new[]` drops the carry of its size expression
+bug "dynamic_arrays/read_invalid_struct_init" #225 member initializers ignored in array elements
+bug "array_assignment_and_arguments/assign_cast_size" #726 $cast to a fixed-size array reports success and stores wrong values
+bug "array_assignment_and_arguments/assign_overlap_queue" #720 an assignment to a queue slice is silently dropped
+bug "array_assignment_and_arguments/illegal_ref_slice" #729 a slice passed by ref is reported at a line inside the subroutine
+bug "array_assignment_and_arguments/assign_nonblocking_converts" #733 `d <= f` from a fixed array crashes, and from a queue empties `d`, and TODO: Whole queue or dynamic array from a literal, a fixed array or another container kind
+bug "array_assignment_and_arguments/return_to_fixed" #725 a return between a fixed-size array and a queue or dynamic array fails
+bug "associative_arrays/alloc_struct_member" #225 member initializers ignored in array elements
+bug "associative_arrays/alloc_ref" #225 member initializers ignored in array elements
+bug "associative_arrays/alloc_struct_nested" #225 member initializers ignored in array elements
+bug "associative_arrays/enum_int_index" #383 legal code rejected
+bug "associative_arrays/event_member" #734 an event read from a nonexistent associative-array entry is not null, and #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/int_index_real" #504 illegal code accepted
+bug "associative_arrays/literal_drops_default" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/method_allocates" #225 member initializers ignored in array elements, and #164 `$+1` as an index
+bug "associative_arrays/nested_ref_args" #225 member initializers ignored in array elements
+bug "associative_arrays/nested_write_forms" #225 member initializers ignored in array elements
+bug "associative_arrays/read_missing_enum" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing_chandle" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing_array" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing_methods" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing_nested" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing_selects" #225 member initializers ignored in array elements, and #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing_queue_member" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing_struct_compare" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing_struct" #730 warnings the LRM requires for invalid container indices are off or missing, and #225 member initializers ignored in array elements
+bug "associative_arrays/read_missing" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing_types" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/ref_outdated" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "associative_arrays/ref_held" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "associative_arrays/ref_survives" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "associative_arrays/syscall_alloc" #225 member initializers ignored in array elements
+bug "associative_arrays/traverse_narrow_arg" #383 legal code rejected
+bug "associative_arrays/traverse_narrow_fits" #383 legal code rejected
+bug "associative_arrays/traverse_wide_arg" #383 legal code rejected
+bug "associative_arrays/wildcard_xz_write" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/xz_array_key" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/xz_member_write" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/xz_read_default" #722 an x index ignores an associative array's default
+bug "associative_arrays/xz_read" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/xz_ref" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/xz_write_forms" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/xz_two_state_index" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/xz_write" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "queues/method_delete_invalid" #401 `insert` and `delete` at an x or z index act on the first position of a queue
+bug "queues/method_insert_index_real" #383 legal code rejected
+bug "queues/method_insert_index_type" #383 legal code rejected, and #274 arguments of built-in calls do not follow the rules for subroutine arguments
+bug "queues/method_insert_invalid" #401 `insert` and `delete` at an x or z index act on the first position of a queue
+bug "queues/method_on_missing" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "queues/read_invalid_struct" #225 member initializers ignored in array elements
+bug "queues/ref_across_time" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_assigned_itself" #721 assigning a queue to itself does not outdate references, and #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_assigned" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_bounded_overflow" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_growth" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_element_kinds" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_moves_down" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_moves_up" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_nested" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_removed_across_time" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_removed" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_slice_assigned" #720 an assignment to a queue slice is silently dropped
+bug "queues/ref_struct_member" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/slice_write_outside" #720 an assignment to a queue slice is silently dropped
+bug "queues/slice_write_variable" #720 an assignment to a queue slice is silently dropped
+bug "queues/write_invalid_compound" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "queues/write_invalid_part" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "queues/write_invalid_negative" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "queues/write_invalid_high" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "queues/write_invalid_struct" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "queues/write_invalid_wide" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "queues/write_invalid_unknown" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "array_locator_methods/continuous_assignment" #383 legal code rejected, and #719 variables read only in an array method's `with` clause are not waited on
+bug "array_locator_methods/constant_function" #735 a constant function's index locators return positions, not indices
+bug "array_locator_methods/handle_unique_without_with" #736 `unique`, `min` and `max` without `with` are accepted on class handles
+bug "array_locator_methods/index_name_without_with" #383 legal code rejected
+bug "array_locator_methods/index_renamed_only" #383 legal code rejected
+bug "array_locator_methods/index_old_name" #504 illegal code accepted
+bug "array_locator_methods/index_second_dimension" #738 `item.index` of dimension 2 is reported as unsupported, not illegal
+bug "array_ordering_and_reduction/and_real_with" #383 legal code rejected
+bug "array_ordering_and_reduction/index_dimension_two" #738 `item.index` of dimension 2 is reported as unsupported, not illegal
+bug "array_ordering_and_reduction/ordering_reference" #739 sorting or reversing a queue outdates references to its elements
+bug "array_ordering_and_reduction/reduce_empty" #737 `product` and `and` of an empty array give 0
+bug "array_ordering_and_reduction/reduce_one_element" #740 a reduction of a one-element array does not return the element
+bug "array_ordering_and_reduction/sort_const" #447 methods can modify a `const ref` argument without an error
+bug "array_ordering_and_reduction/sort_key_index" #718 `item.index` on a string element stops with an internal error
+bug "array_ordering_and_reduction/sum_in_always_comb" #719 variables read only in an array method's `with` clause are not waited on
+bug "array_ordering_and_reduction/sum_real_with" #383 legal code rejected
 refused "selection_statements/case_inside_array" #425 array as an item
 refused "selection_statements/report_flush_deferred_same_process" TODO: Deferred immediate assertion reports: `$display` as the action
 refused "selection_statements/violation_reports_off" TODO: Assertion control state for every assertion kind: `$assertcontrol` of violation reports
@@ -1780,3 +1872,101 @@ refused "type_compatibility_and_casting/dyncast_aggregate" #726 $cast to a fixed
 refused "type_compatibility_and_casting/dyncast_struct" #726 $cast to a fixed-size array reports success and stores wrong values, and #744 a bit-stream cast between two aggregate types is refused or crashes
 refused "type_compatibility_and_casting/dyncast_task_unchecked" #726 $cast to a fixed-size array reports success and stores wrong values
 refused "type_compatibility_and_casting/equiv_conditional" TODO: ?: over a queue, dynamic array or associative array, or a fixed array of them
+refused "dynamic_arrays/elem_union" #728 an unpacked union cannot be a dynamic array, queue or associative element, and TODO: Table 7-1 default of an unpacked union
+refused "dynamic_arrays/new_declaration_block" #525 `new[n](q)` with a queue as the source is refused
+refused "dynamic_arrays/new_init_concatenation" #525 `new[n](q)` with a queue as the source is refused
+refused "dynamic_arrays/new_init_descending" #525 `new[n](q)` with a queue as the source is refused
+refused "dynamic_arrays/new_init_pad_x" #525 `new[n](q)` with a queue as the source is refused
+refused "dynamic_arrays/new_init_queue" #525 `new[n](q)` with a queue as the source is refused
+refused "dynamic_arrays/new_init_size" #525 `new[n](q)` with a queue as the source is refused
+refused "dynamic_arrays/new_init_slice" #525 `new[n](q)` with a queue as the source is refused
+refused "dynamic_arrays/new_self_alias" #525 `new[n](q)` with a queue as the source is refused
+refused "dynamic_arrays/read_invalid_union" #728 an unpacked union cannot be a dynamic array, queue or associative element, and TODO: Table 7-1 default of an unpacked union
+refused "array_assignment_and_arguments/arg_fixed_formal" TODO: Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to an output or inout container formal
+refused "array_assignment_and_arguments/arg_concat_queue" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/arg_input_mismatch" TODO: Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to an output or inout container formal
+refused "array_assignment_and_arguments/arg_output_fixed_actual" TODO: Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to an output or inout container formal
+refused "array_assignment_and_arguments/arg_output_mismatch" TODO: Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to an output or inout container formal
+refused "array_assignment_and_arguments/arg_ref_resize" #724 a concatenation is refused as a dynamic array value, argument or return value
+refused "array_assignment_and_arguments/assign_size_mismatch" TODO: Dynamic array or queue assigned to a fixed-size array
+refused "array_assignment_and_arguments/assign_to_fixed" TODO: Dynamic array or queue assigned to a fixed-size array
+refused "array_assignment_and_arguments/assign_wakes_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value
+refused "array_assignment_and_arguments/cast_packed_unpacked" #727 a cast between a packed value and an unpacked array is refused
+refused "array_assignment_and_arguments/concat_assoc_item" TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/concat_bounded_queue" TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/concat_cast" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_conditional" TODO: ?: over a queue, dynamic array or associative array, or a fixed array of them
+refused "array_assignment_and_arguments/concat_context" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_continuous" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_element_convert" TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/concat_empty_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value
+refused "array_assignment_and_arguments/concat_enum_items" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_fixed_target" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_item_order" TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/concat_item_width" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_null" TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/concat_pattern_expression" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_self_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/concat_self_fixed" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_size_mismatch" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_string_slices" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/concat_struct_items" TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/init_kinds" #732 a queue or dynamic array cannot be initialized by a function call
+refused "array_assignment_and_arguments/return_concat" #724 a concatenation is refused as a dynamic array value, argument or return value
+refused "array_assignment_and_arguments/return_converts" #725 a return between a fixed-size array and a queue or dynamic array fails
+refused "array_assignment_and_arguments/return_method" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "associative_arrays/default_queue" TODO: Associative-array literal with an aggregate value element
+refused "associative_arrays/eq_ambiguous" #109 `==` on associative arrays of 4-state elements
+refused "associative_arrays/literal_nested" TODO: Associative-array literal with an aggregate value element
+refused "associative_arrays/literal_typed" #723 a typed associative-array literal is refused as an operand
+refused "associative_arrays/wildcard_order" TODO: Associative-array operand or member
+refused "associative_arrays/wildcard_wide" #57 Associative-array wildcard `[*]` index wider than 64 bits is refused
+refused "associative_arrays/wildcard_wide_zeros" #57 Associative-array wildcard `[*]` index wider than 64 bits is refused
+refused "queues/append_compound" #164 `$+1` as an index
+refused "queues/append_inner" #164 `$+1` as an index
+refused "queues/append_empty" #164 `$+1` as an index
+refused "queues/append_index" #164 `$+1` as an index
+refused "queues/append_new" #164 `$+1` as an index
+refused "queues/bounded_append_overflow" #164 `$+1` as an index
+refused "queues/bounded_assign_sources" #724 a concatenation is refused as a dynamic array value, argument or return value
+refused "queues/dollar_arithmetic_member" #164 `$+1` as an index
+refused "queues/dollar_arithmetic_nested" #164 `$+1` as an index
+refused "queues/dollar_arithmetic" #164 `$+1` as an index
+refused "queues/method_on_next" #164 `$+1` as an index
+refused "queues/read_dollar_plus_one" #164 `$+1` as an index
+refused "queues/ref_nonexistent" #164 `$+1` as an index
+refused "array_locator_methods/concurrent_calls" #694 a queue pattern as a default argument value is refused
+refused "array_locator_methods/empty_assoc_source" #65 locator methods on an associative array are refused
+refused "array_locator_methods/find_index_narrow_key" #65 locator methods on an associative array are refused
+refused "array_locator_methods/find_index_string_key" #65 locator methods on an associative array are refused
+refused "array_locator_methods/first_last_assoc" #65 locator methods on an associative array are refused
+refused "array_locator_methods/function_operand" #694 a queue pattern as a default argument value is refused
+refused "array_locator_methods/index_narrow_key" #65 locator methods on an associative array are refused
+refused "array_locator_methods/index_string_key" #65 locator methods on an associative array are refused
+refused "array_locator_methods/min_max_assoc" #65 locator methods on an associative array are refused
+refused "array_locator_methods/slice_operand" TODO: By-value aggregate and container values
+refused "array_locator_methods/unique_index_assoc" #65 locator methods on an associative array are refused
+refused "array_locator_methods/wide_key" #65 locator methods on an associative array are refused
+refused "array_locator_methods/wildcard_elements" #65 locator methods on an associative array are refused
+refused "array_locator_methods/wildcard_find_index_legal" #65 locator methods on an associative array are refused
+refused "array_locator_methods/wildcard_index_method_legal" #717 reduction methods on an associative array are refused
+refused "array_locator_methods/wildcard_unique_index_legal" #65 locator methods on an associative array are refused
+refused "array_ordering_and_reduction/map_assoc" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_basic" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_default" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_concatenated" #63 array `map` method is not lowered, and #724 a concatenation is refused as a dynamic array value, argument or return value
+refused "array_ordering_and_reduction/map_compare" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_element_type" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_empty" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_four_state" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_index_other_array" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_multidim" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_range_kept" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_self_assign" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_self_determined" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_slice" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_string" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_wildcard" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/result_struct_member" #424 select of a call
+refused "array_ordering_and_reduction/select_after_with" #424 select of a call
+refused "array_ordering_and_reduction/sum_assoc" #717 reduction methods on an associative array are refused
