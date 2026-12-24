@@ -653,8 +653,11 @@ void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) 
             caller.home = b_.CreateLoad(b_.getInt8Ty(), design_.dpi_caller_home_gv(), "dpi.home");
         }
     }
-    // The record is that of the target, set at the call.
-    CallArgs call = begin_call(design_.signature(ex.func), nullptr, caller);
+    llvm::Value* resume = nullptr;
+    if (ex.is_task) {
+        resume = entry_alloca(ptr_ty, "dpi.task_record");
+    }
+    CallArgs call = begin_call(design_.signature(ex.func), caller, resume);
     for (size_t k = 0; k < ex.arg_ctypes.size(); ++k) {
         const DpiCType ct     = ex.arg_ctypes[k];
         const ArgDir   dir    = ex.arg_dirs[k];
@@ -702,8 +705,7 @@ void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) 
 
     const auto dispatch = [&]() -> llvm::Value* {
         const auto call_into = [&](size_t k) -> llvm::Value* {
-            call.argv[call.sig.record] = callee_record(targets[k]->func);
-            return emit_call(call, svfns[k]);
+            return emit_call(call, svfns[k], callee_record(targets[k]->func));
         };
         if (targets.size() == 1) {
             return call_into(0);
@@ -760,19 +762,11 @@ void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) 
             b_.CreateRetVoid();
             return;
         }
-        const ValueType t  = value_type_of(mod_.pool, f.return_type);
-        Plane           rp = t.four_state ? Plane{ b_.CreateExtractValue(r, { 0 }), b_.CreateExtractValue(r, { 1 }) }
-                                          : two_val(r);
-        if (t.is_real) {
-            rp = real_plane(planes_to_real(rp, t.width));
-        }
-        b_.CreateRet(dpi_arg_to_c(ex.ret_ctype, rp, t.four_state));
+        b_.CreateRet(dpi_arg_to_c(ex.ret_ctype, call_result(call.sig, r), abi_four_state(f.return_type)));
         return;
     }
 
-    llvm::Value* record = entry_alloca(ptr_ty, "dpi.task_record");
-    b_.CreateStore(llvm::ConstantPointerNull::get(ptr_ty), record);
-    call.argv[call.sig.caller] = record;
+    b_.CreateStore(llvm::ConstantPointerNull::get(ptr_ty), resume);
     llvm::Value* hdl  = dispatch();
     emit_trace_spawn(b_, hdl, RT_TRACE_ORG_EXPORT, "export \"DPI-C\" " + ex.extern_name, nullptr);
     emit_trace_dispatch(b_, hdl, RT_TRACE_INLINE);

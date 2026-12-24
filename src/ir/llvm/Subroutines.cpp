@@ -461,15 +461,17 @@ BodyEmitter::Caller BodyEmitter::this_caller() {
     return { .rng = rng_slot_, .wheel = wheel_, .process = proc_arg(), .home = callee_home() };
 }
 
-BodyEmitter::CallArgs BodyEmitter::begin_call(const Signature& sig, llvm::Value* record, const Caller& caller) {
+BodyEmitter::CallArgs BodyEmitter::begin_call(const Signature& sig, const Caller& caller, llvm::Value* resume) {
     CallArgs call{ .sig = sig, .argv = std::vector<llvm::Value*>(sig.params.size(), nullptr), .written = {} };
-    call.argv[sig.record] = record;
-    call.argv[sig.rng]    = caller.rng;
+    call.argv[sig.rng] = caller.rng;
     if (sig.wheel != Signature::none) {
         call.argv[sig.wheel] = caller.wheel;
     }
     call.argv[sig.process] = caller.process;
     call.argv[sig.home]    = caller.home;
+    if (sig.caller != Signature::none) {
+        call.argv[sig.caller] = resume;
+    }
     return call;
 }
 
@@ -496,7 +498,7 @@ void BodyEmitter::pass_actuals(CallArgs& call, const std::string& callee, std::s
     // A container is written through its address, so what waits on it is woken at the return
     // (LRM 9.4.3).
     const auto container_written = [&](const Guarded& lv) {
-        if (lv.chg != nullptr || lv.is_signal || lv.mut_sig_valid) {
+        if (lv.ref_wake_fn != nullptr || lv.chg != nullptr || lv.is_signal || lv.mut_sig_valid) {
             call.written.emplace_back(lv, ServiceSnapshot{ .container = true });
         }
     };
@@ -564,10 +566,20 @@ void BodyEmitter::pass_actuals(CallArgs& call, const std::string& callee, std::s
     }
 }
 
-llvm::CallInst* BodyEmitter::emit_call(const CallArgs& call, llvm::Value* callee) {
+llvm::CallInst* BodyEmitter::emit_call(CallArgs& call, llvm::Value* callee, llvm::Value* record) {
+    call.argv[call.sig.record] = record;
     assert(std::ranges::none_of(call.argv, [](const llvm::Value* v) { return v == nullptr; }) &&
            "a call passes every parameter");
     return b_.CreateCall(design_.function_ty(call.sig), callee, call.argv);
+}
+
+Plane BodyEmitter::call_result(const Signature& sig, llvm::Value* returned) {
+    const ValueType t      = value_type_of(mod_.pool, sig.return_type);
+    const Plane     planes = has_z_word(sig.return_type)
+                               ? Plane{ b_.CreateExtractValue(returned, { 0 }), b_.CreateExtractValue(returned, { 1 }) }
+                             : t.four_state ? Plane{ returned, zero(t.width) }
+                                            : two_val(returned);
+    return t.is_real ? real_plane(planes_to_real(planes, t.width)) : planes;
 }
 
 void BodyEmitter::service_call(const CallArgs& call) {
@@ -1523,7 +1535,7 @@ void BodyEmitter::lower_call_common(Index        i,
                                     llvm::Value* record,
                                     ExtraSlice   actuals) {
     const Signature& sig  = design_.signature(id);
-    CallArgs         call = begin_call(sig, record, this_caller());
+    CallArgs         call = begin_call(sig, this_caller());
     pass_actuals(call, mod_.function(id).name, ir_->region(actuals));
     if (sig.result != Signature::none) {
         llvm::Value*& out = call.argv[sig.result];
@@ -1548,18 +1560,10 @@ void BodyEmitter::lower_call_common(Index        i,
             set_lvalue(i, lv);
         }
     }
-    llvm::Value* const r = emit_call(call, callee);
+    llvm::Value* const returned = emit_call(call, callee, record);
     service_call(call);
     if (sig.returns == Passing::Value) {
-        const ValueType t  = value_type_of(mod_.pool, sig.return_type);
-        Plane           pl = has_z_word(sig.return_type)
-                               ? Plane{ b_.CreateExtractValue(r, { 0 }), b_.CreateExtractValue(r, { 1 }) }
-                             : t.four_state ? Plane{ r, zero(t.width) }
-                                            : two_val(r);
-        if (t.is_real) {
-            pl = real_plane(planes_to_real(pl, t.width));
-        }
-        set_value(i, pl);
+        set_value(i, call_result(sig, returned));
     }
 }
 
@@ -1604,15 +1608,14 @@ void BodyEmitter::lower_task_call_inst(Index i) {
 
     const std::span<const Index> args = ir_->region(argslice);
     // TODO: a task writing a ref signal across #delay wakes waiters only once at completion.
-    llvm::Value* const callee = virt ? design_.dispatch_record() : callee_record(fid);
-    CallArgs           call   = begin_call(design_.signature(fid), callee, this_caller());
+    llvm::Value* const owner = virt ? design_.dispatch_record() : callee_record(fid);
+    CallArgs           call  = begin_call(design_.signature(fid), this_caller(), record);
     pass_actuals(call, tf.name, args);
-    call.argv[call.sig.caller] = record;
 
     // The callee may store a handle into this frame while this coroutine is parked in the call.
     const bool opens_frame = coro().gc_frame_node != nullptr && task_call_opens_frame(tf, args);
 
-    llvm::Value* task_hdl = emit_call(call, cf);
+    llvm::Value* task_hdl = emit_call(call, cf, owner);
     emit_trace_spawn(b_, task_hdl, RT_TRACE_ORG_TASK, trace_here(), in_coroutine_body() ? coro().handle : nullptr);
     // Hold the scheduled flag set during the inline run so a disable or kill only marks
     // without double-pushing this frame onto the drain.

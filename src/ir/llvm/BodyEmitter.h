@@ -576,13 +576,16 @@ private:
         // The places the callee may write, whose waiters service_call wakes when it has returned.
         std::vector<std::pair<Guarded, ServiceSnapshot>> written;
     };
-    // `record` is that of the callee (Signature::record).
-    CallArgs begin_call(const Signature& sig, llvm::Value* record, const Caller& caller);
+    // `resume` is Signature::caller of a task.
+    CallArgs begin_call(const Signature& sig, const Caller& caller, llvm::Value* resume = nullptr);
     void     pass_value(CallArgs& call, const Formal& formal, Plane value);
     void     pass_actuals(CallArgs& call, const std::string& callee, std::span<const Index> actuals);
 
-    llvm::CallInst* emit_call(const CallArgs& call, llvm::Value* callee);
-    void            service_call(const CallArgs& call);
+    // `record` is Signature::record. The same arguments can go to several callees.
+    llvm::CallInst* emit_call(CallArgs& call, llvm::Value* callee, llvm::Value* record);
+    // The planes a function returned (Passing::Value).
+    Plane call_result(const Signature& sig, llvm::Value* returned);
+    void  service_call(const CallArgs& call);
 
     // Passes what wakes the waiters of the ref actual `lv`. True when the callee does so at
     // each write, so the call must not at its return.

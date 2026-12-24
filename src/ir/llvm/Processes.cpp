@@ -131,9 +131,8 @@ void BodyEmitter::lower_fork_inst(Index i) {
     std::optional<CallArgs> call;
     if (!kids.empty()) {
         const auto first = static_cast<FunctionId>(static_cast<uint32_t>(kids[0]));
-        call.emplace(begin_call(design_.signature(first), nullptr, this_caller()));
+        call.emplace(begin_call(design_.signature(first), this_caller(), rec));
         pass_actuals(*call, mod_.function(first).name, caps);
-        call->argv[call->sig.caller] = rec;
     }
 
     // Ramp all siblings before running any when a targeted block is involved (LRM 9.6.2).
@@ -142,8 +141,8 @@ void BodyEmitter::lower_fork_inst(Index i) {
     const std::string fork_where = trace_here();
     const auto        ramp       = [&](Index kid) {
         llvm::Function*           cf = design_.sym(design_.fn_decls_[static_cast<uint32_t>(kid)]);
-        call->argv[call->sig.record] = callee_record(static_cast<FunctionId>(static_cast<uint32_t>(kid)));
-        llvm::Value* child           = emit_call(*call, cf);
+        llvm::Value* const        record = callee_record(static_cast<FunctionId>(static_cast<uint32_t>(kid)));
+        llvm::Value*              child  = emit_call(*call, cf, record);
         emit_trace_spawn(b_, child, RT_TRACE_ORG_FORK, fork_where, in_coroutine_body() ? coro().handle : nullptr);
         if (trace_on() && design_.design_uses_disable_) {
             for (const uint32_t t : mod_.function(static_cast<FunctionId>(static_cast<uint32_t>(kid))).fork_targets) {

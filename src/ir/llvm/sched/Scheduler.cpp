@@ -1290,13 +1290,12 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
         const Signature sig    = plain_task_convention(mod_);
         llvm::Value*    active = b_.CreateCall(RUNTIME_FN(rt_monitor_active_record), {});
         CallArgs        call   = begin_call(sig,
-                                            active,
                                             { .rng     = design_.sym(design_.rng_global_),
                                               .wheel   = wheel,
                                               .process = llvm::ConstantPointerNull::get(ptr_ty),
-                                              .home    = b_.getInt8(0) });
-        call.argv[sig.caller]  = record;
-        llvm::Value* hdl       = emit_call(call, ramp);
+                                              .home    = b_.getInt8(0) },
+                                            record);
+        llvm::Value*    hdl    = emit_call(call, ramp, active);
         emit_trace_spawn(b_, hdl, RT_TRACE_ORG_MONITOR, "<$monitor>", nullptr);
         emit_trace_dispatch(b_, hdl, RT_TRACE_RUN_ONCE);
         b_.CreateCall(coro_intr(llvm::Intrinsic::coro_resume), { hdl });

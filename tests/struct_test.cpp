@@ -2181,7 +2181,7 @@ TEST_CASE("the copy-out of an output argument wakes its waiters for every kind o
             typedef int a2_t [0:1];
             typedef int q_t[$];
             int d[]; int q[$];
-            int i; string str, s; s_t r; a2_t ra; q_t rq;
+            int i; string str, s; s_t r1, r2, r3; a2_t ra; q_t rq;
             function automatic void   fv(output int o[]); o = new[1]; endfunction
             function automatic int    fi(output int o[]); o = new[2]; return 0; endfunction
             function automatic string ft(output int o[]); o = new[3]; return "x"; endfunction
@@ -2189,7 +2189,7 @@ TEST_CASE("the copy-out of an output argument wakes its waiters for every kind o
             function automatic a2_t   fa(output int o[]); o = new[5]; return '{3, 4}; endfunction
             function automatic q_t    fq(output int o[]); q_t x; o = new[6]; x.push_back(7); return x; endfunction
             function automatic s_t    gs(inout int io[$]); io.push_back(9); return '{5, 6}; endfunction
-            function automatic s_t    hs(output string o); o = "go"; return '{5, 6}; endfunction
+            function automatic s_t    hs(output string o); o = "go"; return '{8, 9}; endfunction
             always @(d.size()) $display("d %0d @%0t", d.size(), $time);
             always @(q.size()) $display("q %0d @%0t", q.size(), $time);
             always @(s) $display("s %s @%0t", s, $time);
@@ -2197,12 +2197,14 @@ TEST_CASE("the copy-out of an output argument wakes its waiters for every kind o
                 #1 fv(d);
                 #1 i = fi(d);
                 #1 str = ft(d);
-                #1 r = fs(d);
+                #1 r1 = fs(d);
                 #1 ra = fa(d);
                 #1 rq = fq(d);
-                #1 r = gs(q);
-                #1 r = hs(s);
-                #1 $display("end %0d %0d %0d", d.size(), q.size(), r.a);
+                #1 r2 = gs(q);
+                #1 r3 = hs(s);
+                #1 $display("%0d %s %0d %0d", i, str, r1.a, r1.b);
+                $display("%0d %0d %0d %0d", ra[0], ra[1], rq.size(), rq[0]);
+                $display("%0d %0d %0d %0d", r2.a, r2.b, r3.a, r3.b);
             end
         endmodule
     )") == "d 1 @1\n"
@@ -2213,7 +2215,73 @@ TEST_CASE("the copy-out of an output argument wakes its waiters for every kind o
            "d 6 @6\n"
            "q 1 @7\n"
            "s go @8\n"
-           "end 6 1 5\n");
+           "0 x 1 2\n"
+           "3 4 1 7\n"
+           "5 6 8 9\n");
+}
+
+TEST_CASE("the copy-out of a virtual method's output argument wakes its waiters") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef struct { int a; int b; } s_t;
+            class B;
+                virtual function s_t g(output int o[]); o = new[1]; return '{1, 2}; endfunction
+            endclass
+            class D extends B;
+                virtual function s_t g(output int o[]); o = new[2]; return '{3, 4}; endfunction
+            endclass
+            int d[]; s_t s; B b; D x;
+            always @(d.size()) $display("d %0d @%0t", d.size(), $time);
+            initial begin
+                b = new; x = new;
+                #1 void'(b.g(d));
+                b = x;
+                #1 s = b.g(d);
+                #1 $display("%0d %0d", s.a, s.b);
+            end
+        endmodule
+    )") == "d 1 @1\n"
+           "d 2 @2\n"
+           "3 4\n");
+}
+
+// LRM 13.5.2: a ref formal is its actual, so an assignment to it is one to the actual.
+TEST_CASE("an output argument whose actual is a ref formal wakes the waiters of what that refers to") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef struct { int a; int b; } s_t;
+            class H;
+                int q[$];
+            endclass
+            int q[$]; s_t s; H h;
+            function automatic void fo(output int o[$]); o = {1, 2, 3}; endfunction
+            function automatic s_t  fs(output int o[$]); o = {1, 2, 3, 4}; return '{5, 6}; endfunction
+            task automatic          to(output int o[$]); #1 o = {1, 2, 3, 4, 5}; endtask
+            function automatic void via_fo(ref int o[$]); fo(o); endfunction
+            function automatic s_t  via_fs(ref int o[$]); return fs(o); endfunction
+            task automatic          via_to(ref int o[$]); to(o); endtask
+            always @(q.size()) $display("q %0d @%0t", q.size(), $time);
+            initial begin
+                h = new;
+                forever @(h.q.size()) $display("h.q %0d @%0t", h.q.size(), $time);
+            end
+            initial begin
+                #1 via_fo(q);
+                #1 s = via_fs(q);
+                #1 via_to(q);
+                #1 $display("%0d %0d", s.a, s.b);
+                #1 via_fo(h.q);
+                #1 s = via_fs(h.q);
+                #1 via_to(h.q);
+            end
+        endmodule
+    )") == "q 3 @1\n"
+           "q 4 @2\n"
+           "q 5 @4\n"
+           "5 6\n"
+           "h.q 3 @6\n"
+           "h.q 4 @7\n"
+           "h.q 5 @9\n");
 }
 
 // A string-bearing aggregate now passes by value: the copy is per leaf, so the
