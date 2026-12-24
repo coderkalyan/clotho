@@ -4557,6 +4557,8 @@ private:
 
     void emit_cast_fatal_unless(ir::Index valid, const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
+    ir::Index lower_cast_value(const Expression& src, const slang::ast::Type& to, hir::Builder& b, ir::SourceLoc l);
+
     ir::Index lower_cast(const CallExpression& call, hir::Builder& b, bool task_form);
 
     ir::Operand lower_sysfunc(const CallExpression& call, hir::Builder& b);
@@ -4967,12 +4969,11 @@ private:
 
     ir::Index lower_compound_assign(const AssignmentExpression& a, hir::Builder& b);
 
-    // The target of an assignment that reads its target first or gets its value from a call:
-    // `op=`, `++`, an output of a subroutine or of a system task. bind_target evaluates the
-    // target expression, once, except for a Slice; what follows reads and writes what it bound
-    // (AssignTarget.cpp).
+    // What an assignment writes. bind_target evaluates the target expression, once, except for a
+    // Slice; what follows reads and writes what it bound (AssignTarget.cpp).
     struct AssignTarget {
-        // The operands of a concatenation, the most significant first (LRM 11.4.12).
+        // The operands of a concatenation or of an assignment pattern, in the order they are
+        // written (LRM 11.4.12, 10.9).
         struct Concat {
             std::vector<AssignTarget> operands;
         };
@@ -4992,6 +4993,8 @@ private:
         Storage           storage;
     };
 
+    AssignTarget bind_place(const Expression& target, hir::Builder& b);
+
     AssignTarget bind_target(const Expression& target, hir::Builder& b);
 
     ir::Index read_target(const AssignTarget& target, hir::Builder& b, ir::SourceLoc l);
@@ -5003,20 +5006,21 @@ private:
                       hir::Inst::Tag       tag = hir::Inst::Tag::Store,
                       const IntraNbTiming* nbt = nullptr);
 
-    void reject_string_operand(const Expression& op);
-
-    void scatter_bits(ir::Index                                      value,
-                      size_t                                         count,
-                      slang::function_ref<const Expression&(size_t)> operand,
-                      slang::function_ref<void(size_t, ir::Index)>   store,
-                      hir::Builder&                                  b,
-                      ir::SourceLoc                                  l);
-
     void write_target_from(const AssignTarget&     target,
                            ir::Place               from,
                            const slang::ast::Type& type,
                            hir::Builder&           b,
-                           ir::SourceLoc           l);
+                           ir::SourceLoc           l,
+                           hir::Inst::Tag          tag = hir::Inst::Tag::Store,
+                           const IntraNbTiming*    nbt = nullptr);
+
+    void write_pattern_from(const AssignTarget::Concat& pattern,
+                            ir::Place                   from,
+                            const slang::ast::Type&     type,
+                            hir::Builder&               b,
+                            ir::SourceLoc               l,
+                            hir::Inst::Tag              tag,
+                            const IntraNbTiming*        nbt);
 
     void write_task_result(const AssignTarget& target, ir::Index value, hir::Builder& b, ir::SourceLoc l);
 
@@ -5037,44 +5041,12 @@ private:
 
     ir::Index lower_compound_rhs(const AssignmentExpression& a, const AssignTarget& target, hir::Builder& b);
 
-    void store_concat(const ConcatenationExpression& cc,
-                      ir::Index                      rhs,
-                      hir::Inst::Tag                 tag,
-                      hir::Builder&                  b,
-                      ir::SourceLoc                  l,
-                      const IntraNbTiming*           nbt = nullptr);
-
-    void store_concat_ops(std::span<const Expression* const> ops,
-                          ir::Index                          rhs,
-                          hir::Inst::Tag                     tag,
-                          hir::Builder&                      b,
-                          ir::SourceLoc                      l,
-                          const IntraNbTiming*               nbt = nullptr);
-
-    [[noreturn]] void fail_keyed_pattern_lvalue();
-
-    ir::Index lower_pattern_assign(const slang::ast::AssignmentPatternExpressionBase& pat,
-                                   const Expression&                                  rhs_expr,
-                                   hir::Inst::Tag                                     tag,
-                                   hir::Builder&                                      b,
-                                   ir::SourceLoc                                      l,
-                                   const IntraNbTiming*                               nbt = nullptr);
-
-    void store_pattern(const slang::ast::AssignmentPatternExpressionBase& pat,
-                       ir::Place                                          rhs_addr,
-                       ir::Ref                                            rhs_ty,
-                       hir::Inst::Tag                                     tag,
-                       hir::Builder&                                      b,
-                       ir::SourceLoc                                      l,
-                       const IntraNbTiming*                               nbt = nullptr);
-
-    void store_pattern_elem(const Expression&    member,
-                            ir::Place            rhs_elem_addr,
-                            ir::Ref              elem_ty,
-                            hir::Inst::Tag       tag,
-                            hir::Builder&        b,
-                            ir::SourceLoc        l,
-                            const IntraNbTiming* nbt = nullptr);
+    ir::Index lower_pattern_assign(const Expression&    target,
+                                   const Expression&    rhs_expr,
+                                   hir::Inst::Tag       tag,
+                                   hir::Builder&        b,
+                                   ir::SourceLoc        l,
+                                   const IntraNbTiming* nbt = nullptr);
 
     // -- Expressions --
 
@@ -5323,7 +5295,11 @@ private:
 
     std::optional<uint32_t> first_dynamic_dest_granule(const StreamingConcatenationExpression& sc);
 
-    void unpack_stream_dest(const Expression&    dest,
+    void bind_stream_targets(const StreamingConcatenationExpression& sc,
+                             std::vector<AssignTarget>&              targets,
+                             hir::Builder&                           b);
+
+    void unpack_stream_dest(const AssignTarget&  target,
                             StreamUnpack&        u,
                             hir::Inst::Tag       tag,
                             hir::Builder&        b,
@@ -5338,11 +5314,11 @@ private:
                            ir::SourceLoc        l,
                            const IntraNbTiming* nbt = nullptr);
 
-    void unpack_stream_dynamic_dest(const Expression& dest,
-                                    uint32_t          bits,
-                                    StreamUnpack&     u,
-                                    hir::Builder&     b,
-                                    ir::SourceLoc     l);
+    void unpack_stream_dynamic_dest(const AssignTarget& target,
+                                    uint32_t            bits,
+                                    StreamUnpack&       u,
+                                    hir::Builder&       b,
+                                    ir::SourceLoc       l);
 
     void store_stream_target(const StreamingConcatenationExpression& sc,
                              const Expression&                       rhs_expr,
@@ -6150,6 +6126,11 @@ private:
                          ir::SourceLoc           l);
 
     void emit_rand_recurse(ir::Place lv, const slang::ast::ClassType& pointee, hir::Builder& b, ir::SourceLoc l);
+
+    std::optional<ir::Index> draw_rand_value(const slang::ast::Type& ty,
+                                             const RandDraw&         draw,
+                                             hir::Builder&           b,
+                                             ir::SourceLoc           l);
 
     ir::Index emit_rand_scalar(const slang::ast::Type& ty,
                                ir::Ref                 target,

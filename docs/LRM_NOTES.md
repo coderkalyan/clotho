@@ -130,7 +130,7 @@ of bits as its right-hand element. Deviation: Clotho does not enforce that, and 
 mismatched member truncates or extends exactly as the plain assignment the
 pattern stands for. Not gated.
 
-Code: `src/lower/Assign.cpp` (`store_pattern_elem`). Tests: `tests/assign_pattern_test.cpp` ("assignment-pattern lvalue: per-element width truncates like an ordinary assignment").
+Code: `src/lower/AssignTarget.cpp` (`write_pattern_from`). Tests: `tests/assign_pattern_test.cpp` ("assignment-pattern lvalue: per-element width truncates like an ordinary assignment").
 
 ## 13. Equality of unpacked aggregates with unknown members (11.2.2, 11.4.5)
 

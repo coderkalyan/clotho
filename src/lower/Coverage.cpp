@@ -1198,12 +1198,12 @@ ir::Index Lowerer::lower_cover_method(const slang::ast::CallExpression&   call,
     const bool has_outs =
       args.size() == 2 && args[0]->getSymbolReference() != nullptr && args[1]->getSymbolReference() != nullptr;
     if (has_outs) {
-        const ir::Place covered_lv = lower_lvalue(*args[0], b, Access::Write);
-        const ir::Index covered    = b.cover_query(covered_op, qargs, make_int_type(32, false), idx, point, l);
-        b.store(covered_lv, covered, l);
-        const ir::Place total_lv = lower_lvalue(*args[1], b, Access::Write);
-        const ir::Index total    = b.cover_query(total_op, qargs, make_int_type(32, false), idx, point, l);
-        b.store(total_lv, total, l);
+        const AssignTarget covered_out = bind_place(unwrap_lvalue_elem(*args[0]), b);
+        const ir::Index    covered     = b.cover_query(covered_op, qargs, make_int_type(32, false), idx, point, l);
+        write_target(covered_out, covered, b, l);
+        const AssignTarget total_out = bind_place(unwrap_lvalue_elem(*args[1]), b);
+        const ir::Index    total     = b.cover_query(total_op, qargs, make_int_type(32, false), idx, point, l);
+        write_target(total_out, total, b, l);
     }
     return b.cover_query(coverage_op, qargs, real, idx, point, l);
 }

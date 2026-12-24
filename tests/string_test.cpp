@@ -2531,9 +2531,10 @@ module t;
     {s[0], v} = "XY";      $display("%s %s", s, v);
     {v, {s[1], s[2]}} = "123"; $display("%s %s", s, v);
     {s[0], v} += 16'h0101; $display("%s %s", s, v);
+    {>>{s[2], v}} = "QR"; $display("%s %s", s, v);
   end
 endmodule
-)") == "Xbc Y\nX23 1\nY23 2\n");
+)") == "Xbc Y\nX23 1\nY23 2\nY2Q R\n");
     const LowerResult r = lower_text("module t; string s; logic [7:0] v; initial {s[0], v} <= 16'h4142; endmodule\n");
     CHECK_FALSE(r.ok);
     CHECK(r.diagnostic_text().find("nonblocking assignment to a string is not supported") != std::string::npos);
