@@ -1,0 +1,11 @@
+0000 fail
+xxxx fail
+zzzz fail
+00x0 fail
+1000 pass
+1x00 pass
+bit 100 is 1: pass
+bit 100 is x: fail
+0.25 pass
+0.0 fail
+15 + 1 fail

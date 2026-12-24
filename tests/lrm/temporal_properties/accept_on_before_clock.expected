@@ -1,0 +1,6 @@
+no abort, |=>: fail=1
+no abort, |->: fail=1
+between the ticks, |=>: fail=0
+between the ticks, |->: fail=0
+at the tick of c1 only, |=>: fail=1
+at the tick of c1 only, |->: fail=0

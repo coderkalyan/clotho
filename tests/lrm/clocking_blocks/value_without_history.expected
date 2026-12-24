@@ -1,0 +1,6 @@
+unsampled, initializer: 0101
+unsampled, no initializer: xxxx
+unsampled, net: xxxx
+skew before time 0: 0101
+skew to time 0: 0111
+no edge yet: 0101

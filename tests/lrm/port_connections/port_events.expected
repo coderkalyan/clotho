@@ -1,0 +1,5 @@
+input nets 2 2
+input variables 2 2
+posedges of a variable outside 2
+changes of a net outside 3
+net without a waiter 3

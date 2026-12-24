@@ -1,0 +1,4 @@
+written outside: ports 10 0f outside 10 0f
+written and clocked in one step: ports 21 42 outside 21 42
+bit written after the clock: ports a1 42 outside a1 42
+clocked: ports 33 44 outside 33 44

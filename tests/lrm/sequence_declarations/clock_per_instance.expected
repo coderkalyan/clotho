@@ -1,0 +1,2 @@
+posedge: match at time 5
+negedge: match at time 10

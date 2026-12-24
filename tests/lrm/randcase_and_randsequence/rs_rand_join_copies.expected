@@ -1,0 +1,4 @@
+inout right: 100
+inout copied out early: 0
+queue copy right: 100
+queue of the caller: 3 elements

@@ -1,0 +1,5 @@
+constant bit 1
+member 3c
+part of a member a
+element 32
+part of an element 3

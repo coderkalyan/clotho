@@ -1,0 +1,2 @@
+high only in the range: pass=1 fail=0
+low only at the starting tick: pass=0 fail=1

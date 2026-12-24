@@ -1,0 +1,6 @@
+Mid#() 2 7
+abs show
+Mid#(5) 5 7
+abs show
+Leaf 2 7
+leaf show
