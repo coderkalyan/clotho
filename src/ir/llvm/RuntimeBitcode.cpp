@@ -11,10 +11,12 @@
 #include <cassert>
 #include <compare>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/StringSet.h>
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/IR/Function.h>
@@ -114,27 +116,56 @@ constexpr std::array<ElementFunction, 2> kElementFunctions = {
     ElementFunction{ "rt_elem_destroy", backend::rt_types::field_index<&rt_elem_ops::destroy> },
 };
 
-// The descriptors of struct elements that a call which may run more than once is given. The
-// runtime does no better with a copy for an element of one part.
+// The most parts an element has for a copy of the element functions to be made for it. More
+// make a loop that reads the table of parts, which the function for any descriptor does too.
+constexpr uint64_t kPartsUnrolled = 16;
+
+uint64_t number_field(const llvm::GlobalVariable& ops, unsigned field) {
+    return llvm::cast<llvm::ConstantInt>(ops.getInitializer()->getAggregateElement(field))->getZExtValue();
+}
+
+bool gets_element_copies(const llvm::GlobalVariable& ops) {
+    return number_field(ops, backend::rt_types::field_index<&rt_elem_ops::nleaves>) <= kPartsUnrolled;
+}
+
+// The descriptors of the struct elements that the runtime may copy or destroy more than once:
+// those a repeated call is given, and those inside them. An element of one part is left out,
+// where the runtime does as well without a copy.
 std::vector<llvm::GlobalVariable*> repeated_struct_descriptors(llvm::Module& m) {
-    std::vector<llvm::GlobalVariable*> out;
+    std::vector<llvm::GlobalVariable*>           reached;
+    llvm::SmallPtrSet<llvm::GlobalVariable*, 16> seen;
+    const auto                                   reach = [&](llvm::Constant* c) {
+        auto* const ops = llvm::dyn_cast<llvm::GlobalVariable>(c);
+        if (ops != nullptr && seen.insert(ops).second) {
+            reached.push_back(ops);
+        }
+    };
     for (llvm::GlobalVariable& gv : m.globals()) {
         const auto* type = llvm::dyn_cast<llvm::StructType>(gv.getValueType());
-        if (type == nullptr || !type->hasName() || !type->getName().starts_with(kElemOpsTypeName) ||
-            !gv.hasInitializer() ||
-            llvm::cast<llvm::ConstantInt>(
-              gv.getInitializer()->getAggregateElement(backend::rt_types::field_index<&rt_elem_ops::kind>))
-                ->getZExtValue() != rt_elem_aggregate) {
-            continue;
-        }
-        if (std::ranges::any_of(gv.users(), [](const llvm::User* user) {
+        if (type != nullptr && type->hasName() && type->getName().starts_with(kElemOpsTypeName) &&
+            gv.hasInitializer() && std::ranges::any_of(gv.users(), [](const llvm::User* user) {
                 const auto* call = llvm::dyn_cast<llvm::CallBase>(user);
                 return call != nullptr && !call->hasFnAttr(llvm::Attribute::Cold);
             })) {
-            out.push_back(&gv);
+            reach(&gv);
         }
     }
-    return out;
+    for (size_t i = 0; i < reached.size(); ++i) {
+        const llvm::Constant* const init = reached[i]->getInitializer();
+        reach(init->getAggregateElement(backend::rt_types::field_index<&rt_elem_ops::inner>));
+        if (const auto* leaves = llvm::dyn_cast<llvm::GlobalVariable>(
+              init->getAggregateElement(backend::rt_types::field_index<&rt_elem_ops::leaves>))) {
+            for (const llvm::Use& leaf : leaves->getInitializer()->operands()) {
+                reach(llvm::cast<llvm::Constant>(leaf)->getAggregateElement(
+                  backend::rt_types::field_index<&rt_elem_leaf::ops>));
+            }
+        }
+    }
+    std::erase_if(reached, [](const llvm::GlobalVariable* ops) {
+        return number_field(*ops, backend::rt_types::field_index<&rt_elem_ops::kind>) != rt_elem_aggregate ||
+               !gets_element_copies(*ops);
+    });
+    return reached;
 }
 
 bool has_repeated_engine_call(llvm::Module& m) {
@@ -257,9 +288,11 @@ CopyKey copy_key(const llvm::GlobalVariable* ops) {
                ->getZExtValue() };
 }
 
-std::map<CopyKey, llvm::Function*> specialize_on_descriptor(llvm::Function&           generic,
-                                                            unsigned                  descriptor_param,
-                                                            llvm::Attribute::AttrKind inlining) {
+std::map<CopyKey, llvm::Function*> specialize_on_descriptor(
+  llvm::Function&           generic,
+  unsigned                  descriptor_param,
+  llvm::Attribute::AttrKind inlining,
+  bool (*wanted)(const llvm::GlobalVariable& ops) = [](const llvm::GlobalVariable& /*ops*/) { return true; }) {
     std::vector<llvm::CallBase*> sites;
     for (llvm::User* user : generic.users()) {
         if (auto* call = llvm::dyn_cast<llvm::CallBase>(user);
@@ -270,7 +303,7 @@ std::map<CopyKey, llvm::Function*> specialize_on_descriptor(llvm::Function&     
     std::map<CopyKey, llvm::Function*> clones;
     for (llvm::CallBase* call : sites) {
         auto* ops = llvm::dyn_cast<llvm::GlobalVariable>(call->getArgOperand(descriptor_param));
-        if (ops == nullptr) {
+        if (ops == nullptr || !wanted(*ops)) {
             continue;
         }
         llvm::Function*& clone = clones[copy_key(ops)];
@@ -301,20 +334,12 @@ void erase_unused(llvm::Function& f) {
 // needs. The baseline pipeline has no loop passes, so none of this waits for the design's own.
 class DescriptorFolder {
 public:
-    DescriptorFolder() {
-        pb_.registerModuleAnalyses(mam_);
-        pb_.registerCGSCCAnalyses(cgam_);
-        pb_.registerFunctionAnalyses(fam_);
-        pb_.registerLoopAnalyses(lam_);
-        pb_.crossRegisterProxies(lam_, fam_, cgam_, mam_);
-        llvm::cantFail(pb_.parsePassPipeline(unroll_, "loop(loop-unroll-full)"));
-        llvm::cantFail(pb_.parsePassPipeline(fold_,
-                                             "sroa,loop(loop-unroll-full),early-cse<memssa>,"
-                                             "instcombine<no-verify-fixpoint>,simplifycfg"));
-    }
-
     void run(llvm::Function& f) {
-        unroll_.run(f, fam_);
+        if (!passes_) {
+            passes_.emplace();
+        }
+        llvm::FunctionAnalysisManager& fam = passes_->fam;
+        passes_->unroll.run(f, fam);
         std::vector<llvm::CallBase*> rows;
         for (llvm::BasicBlock& block : f) {
             for (llvm::Instruction& inst : block) {
@@ -331,19 +356,35 @@ public:
             assert(result.isSuccess() && "what handles a row can be inlined");
             (void)result;
         }
-        fam_.invalidate(f, llvm::PreservedAnalyses::none());
-        fold_.run(f, fam_);
-        fam_.clear(f, f.getName());
+        fam.invalidate(f, llvm::PreservedAnalyses::none());
+        passes_->fold.run(f, fam);
+        fam.clear(f, f.getName());
     }
 
 private:
-    llvm::PassBuilder             pb_;
-    llvm::LoopAnalysisManager     lam_;
-    llvm::FunctionAnalysisManager fam_;
-    llvm::CGSCCAnalysisManager    cgam_;
-    llvm::ModuleAnalysisManager   mam_;
-    llvm::FunctionPassManager     unroll_;
-    llvm::FunctionPassManager     fold_;
+    // Set up on first use: most modules that link the bitcode have nothing to fold.
+    struct Passes {
+        Passes() {
+            pb.registerModuleAnalyses(mam);
+            pb.registerCGSCCAnalyses(cgam);
+            pb.registerFunctionAnalyses(fam);
+            pb.registerLoopAnalyses(lam);
+            pb.crossRegisterProxies(lam, fam, cgam, mam);
+            llvm::cantFail(pb.parsePassPipeline(unroll, "loop(loop-unroll-full)"));
+            llvm::cantFail(pb.parsePassPipeline(fold,
+                                                "sroa,loop(loop-unroll-full),early-cse<memssa>,"
+                                                "instcombine<no-verify-fixpoint>,simplifycfg"));
+        }
+
+        llvm::PassBuilder             pb;
+        llvm::LoopAnalysisManager     lam;
+        llvm::FunctionAnalysisManager fam;
+        llvm::CGSCCAnalysisManager    cgam;
+        llvm::ModuleAnalysisManager   mam;
+        llvm::FunctionPassManager     unroll;
+        llvm::FunctionPassManager     fold;
+    };
+    std::optional<Passes> passes_;
 };
 
 void specialize_key_encoders(llvm::Module&                             m,
@@ -386,7 +427,7 @@ void apply_inlining_policy(llvm::Module& m) {
     }
 }
 
-// Copy the element functions for each type that the engine's functions call them with, and for
+// Copy the element functions for the types that the engine's functions call them with, and for
 // each of `descriptors`, which then name their copies for the runtime to call.
 void specialize_element_functions(llvm::Module&                             m,
                                   const std::vector<llvm::GlobalVariable*>& descriptors,
@@ -397,7 +438,8 @@ void specialize_element_functions(llvm::Module&                             m,
         if (generic == nullptr || generic->isDeclaration()) {
             continue;
         }
-        std::map<CopyKey, llvm::Function*> clones = specialize_on_descriptor(*generic, 0, llvm::Attribute::None);
+        std::map<CopyKey, llvm::Function*> clones =
+          specialize_on_descriptor(*generic, 0, llvm::Attribute::None, gets_element_copies);
         for (llvm::GlobalVariable* ops : descriptors) {
             llvm::Function*& clone = clones[copy_key(ops)];
             if (clone == nullptr) {
@@ -431,14 +473,12 @@ std::span<const RuntimeSymbol> runtime_bitcode_callees() {
     RuntimeSymbol {                                 \
         #f, reinterpret_cast<const void*>(&f), true \
     }
-    static const std::array callees{ CALLEE(rt_assoc_assign),    CALLEE(rt_assoc_reset),
-                                     CALLEE(rt_dynarr_assign),   CALLEE(rt_dynarr_delete),
-                                     CALLEE(rt_event_new_elem),  CALLEE(rt_gc_identity),
-                                     CALLEE(rt_key_buf_grow),    CALLEE(rt_key_encode_nested),
-                                     CALLEE(rt_queue_assign),    CALLEE(rt_queue_delete_all),
-                                     CALLEE(rt_queue_drop_tail), CALLEE(rt_queue_grow),
-                                     CALLEE(rt_string_assign),   CALLEE(rt_string_data),
-                                     CALLEE(rt_string_deinit),   CALLEE(rt_string_len) };
+    static const std::array callees{
+        CALLEE(rt_assoc_assign),     CALLEE(rt_assoc_reset),     CALLEE(rt_dynarr_assign),     CALLEE(rt_dynarr_delete),
+        CALLEE(rt_gc_identity),      CALLEE(rt_key_buf_grow),    CALLEE(rt_key_encode_nested), CALLEE(rt_queue_assign),
+        CALLEE(rt_queue_delete_all), CALLEE(rt_queue_drop_tail), CALLEE(rt_queue_grow),        CALLEE(rt_string_assign),
+        CALLEE(rt_string_data),      CALLEE(rt_string_deinit),   CALLEE(rt_string_len)
+    };
 #undef CALLEE
     return callees;
 }

@@ -1254,9 +1254,9 @@ struct rt_elem_ops {
     uint32_t            nkeyshape;   // rt_elem_assoc only; words in `keyshape`
     const uint32_t*     handles;
     const uint32_t*     keyshape;    // rt_elem_assoc only
-    // rt_elem_copy and rt_elem_destroy (Element.h) with this descriptor folded in, or null. The
-    // backend makes them for a struct that containers of the design copy or destroy more than
-    // once, because the runtime would read the table of leaves again for every element.
+    // rt_elem_copy and rt_elem_destroy (Element.h) with this descriptor folded in, or null.
+    // The backend makes them for a struct of few leaves that a design may copy or destroy more
+    // than once, because the runtime reads the table of leaves again for every element.
     void (*copy)(void* dst, const void* src, const rt_alloc_site* site);
     void (*destroy)(void* slot);
     // rt_elem_queue only: the `[$:N]` max index N of the queue the element IS (0 is

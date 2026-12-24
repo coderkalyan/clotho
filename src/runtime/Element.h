@@ -9,14 +9,17 @@
 //
 // Also compiled into the runtime bitcode (BitcodeImage.cpp), so this includes only the
 // runtime's C interface and the C library. There the backend makes a copy of rt_elem_copy and
-// rt_elem_destroy for each element type (ir/llvm/RuntimeBitcode.cpp). It unrolls the loop over
+// rt_elem_destroy for an element type (ir/llvm/RuntimeBitcode.cpp). It unrolls the loop over
 // the parts and then inlines the call for each part with its kind known, so in the image these
 // stay calls.
+//
+// Containers call copy_element and destroy_element.
 
 #pragma once
 
 #include "Runtime.h"
 
+#include <cassert>
 #include <cstdint>
 #include <cstring>
 
@@ -72,9 +75,13 @@ RT_ELEM_CALL inline void copy_part(const rt_elem_ops* o, void* dst, const void* 
             std::memcpy(dst, o->proto, sizeof(rt_assoc));
             rt_assoc_assign(static_cast<rt_assoc*>(dst), static_cast<const rt_assoc*>(src), o->inner, site);
             return;
-        default:
+        case rt_elem_pod:
+        case rt_elem_event:
             // An event is a handle: copying it makes both elements name one event (LRM 15.5.5).
             std::memcpy(dst, src, static_cast<size_t>(o->stride));
+            return;
+        default:
+            assert(false && "a part has a kind, and is not an aggregate");
             return;
     }
 }
@@ -94,9 +101,13 @@ RT_ELEM_CALL inline void destroy_part(const rt_elem_ops* o, void* slot) {
         case rt_elem_assoc:
             rt_assoc_reset(static_cast<rt_assoc*>(slot), o->inner);
             return;
-        default:
+        case rt_elem_pod:
+        case rt_elem_event:
             // An event belongs to the collector, which reclaims it once no handle names it
             // (LRM 15.5.5.2).
+            return;
+        default:
+            assert(false && "a part has a kind, and is not an aggregate");
             return;
     }
 }
@@ -123,7 +134,7 @@ inline void elem_init(const rt_elem_ops* o, void* slot) {
 
 } // namespace rt_internal
 
-// Make the uninitialized slot `dst` an element that holds a copy of the one at `src`.
+// copy_element for any descriptor.
 extern "C" RT_ELEM_CALL inline void rt_elem_copy(const rt_elem_ops*   o,
                                                  void*                dst,
                                                  const void*          src,
@@ -137,6 +148,9 @@ extern "C" RT_ELEM_CALL inline void rt_elem_copy(const rt_elem_ops*   o,
     uint8_t* const       to   = static_cast<uint8_t*>(dst);
     const uint8_t* const from = static_cast<const uint8_t*>(src);
     uint64_t             pos  = 0;
+#if defined(CLOTHO_BITCODE_IMAGE)
+#pragma clang loop unroll(full)
+#endif
     for (uint32_t i = 0; i < o->nleaves; ++i) {
         const rt_elem_leaf leaf = o->leaves[i];
         rt_internal::copy_plain(to, from, pos, leaf.offset);
@@ -146,13 +160,42 @@ extern "C" RT_ELEM_CALL inline void rt_elem_copy(const rt_elem_ops*   o,
     rt_internal::copy_plain(to, from, pos, o->stride);
 }
 
-// Release what the element in `slot` owns.
+// destroy_element for any descriptor.
 extern "C" RT_ELEM_CALL inline void rt_elem_destroy(const rt_elem_ops* o, void* slot) {
     if (o->kind != rt_elem_aggregate) {
         rt_internal::destroy_part(o, slot);
         return;
     }
+#if defined(CLOTHO_BITCODE_IMAGE)
+#pragma clang loop unroll(full)
+#endif
     for (uint32_t i = 0; i < o->nleaves; ++i) {
         rt_internal::destroy_part(o->leaves[i].ops, static_cast<uint8_t*>(slot) + o->leaves[i].offset);
     }
 }
+
+namespace rt_internal {
+
+// Make the uninitialized slot `dst` an element that holds a copy of the one at `src`.
+inline void copy_element(const rt_elem_ops* o, void* dst, const void* src, const rt_alloc_site* site) {
+#if !defined(CLOTHO_BITCODE_IMAGE)
+    if (o->copy != nullptr) {
+        o->copy(dst, src, site);
+        return;
+    }
+#endif
+    rt_elem_copy(o, dst, src, site);
+}
+
+// Release what the element in `slot` owns.
+inline void destroy_element(const rt_elem_ops* o, void* slot) {
+#if !defined(CLOTHO_BITCODE_IMAGE)
+    if (o->destroy != nullptr) {
+        o->destroy(slot);
+        return;
+    }
+#endif
+    rt_elem_destroy(o, slot);
+}
+
+} // namespace rt_internal

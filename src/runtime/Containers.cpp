@@ -17,24 +17,6 @@ using namespace rt_internal;
 
 namespace {
 
-// rt_elem_copy and rt_elem_destroy (Element.h), or the copies of them that the design has for
-// this type.
-void copy_element(const rt_elem_ops* o, void* dst, const void* src, const rt_alloc_site* site) {
-    if (o->copy != nullptr) {
-        o->copy(dst, src, site);
-    } else {
-        rt_elem_copy(o, dst, src, site);
-    }
-}
-
-void destroy_element(const rt_elem_ops* o, void* slot) {
-    if (o->destroy != nullptr) {
-        o->destroy(slot);
-    } else {
-        rt_elem_destroy(o, slot);
-    }
-}
-
 // Whether an element's power-on image is all zero bytes. True of every 2-state
 // element; false of a 4-state one (its x image sets the may plane) and of a
 // string (an empty inline string records its remaining capacity). A zero image

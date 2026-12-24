@@ -89,6 +89,9 @@ struct ModuleEnv {
     // Identity mappings are not stored (sym returns the definition directly).
     ankerl::unordered_dense::map<llvm::GlobalValue*, llvm::GlobalValue*> decls;
     ankerl::unordered_dense::map<uint32_t, llvm::Constant*>              elem_ops;
+    // The global that holds each constant of an element descriptor. Types of one layout have
+    // equal constants, so they get one descriptor and one copy of the code made from it.
+    ankerl::unordered_dense::map<llvm::Constant*, llvm::GlobalVariable*> elem_constants;
     // By key type, the signedness of a bare integral one, and the slot of a flat array's elements.
     std::map<std::tuple<Ref, bool, llvm::StructType*>, llvm::Constant*> key_tables;
     ankerl::unordered_dense::map<llvm::Constant*, llvm::Constant*>      key_tables_by_rows;

@@ -219,7 +219,7 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
     };
     const auto site = [&] { return alloc_site_global(SourceText{ .where = "<unknown>" }, "associative array"); };
     const auto dflt = [&]() -> llvm::Value* {
-        return b_.CreateCall(RUNTIME_FN(rt_assoc_default_ptr), { handle, ops, b_.getInt32(key ? 0 : 1), site() });
+        return engine_call(RUNTIME_FN(rt_assoc_default_ptr), { handle, ops, b_.getInt32(key ? 0 : 1), site() });
     };
     const auto find = [&]() -> llvm::Value* {
         return key_call(
@@ -268,7 +268,7 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
         slot = pointer_if(
           k.valid,
           [&]() -> llvm::Value* {
-              return b_.CreateCall(RUNTIME_FN(rt_assoc_put_ptr), { handle, ops, k.ptr, k.desc, site() });
+              return engine_call(RUNTIME_FN(rt_assoc_put_ptr), { handle, ops, k.ptr, k.desc, site() });
           },
           null);
     } else {

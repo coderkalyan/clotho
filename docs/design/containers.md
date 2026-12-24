@@ -190,11 +190,12 @@ Growing the buffer and freeing it always stay runtime calls.
 
 Copying and destroying an element is also written once (`src/runtime/Element.h`), as
 a loop over the leaves its descriptor lists. The bitcode has these functions too, and
-each element type gets its own copy of them with the loop unrolled, so after inlining,
+an element type gets its own copy of them with the loop unrolled, so after inlining,
 copying a string element is a direct call. For a struct, the descriptor's `copy` and
 `destroy` pointers name the copies, and the runtime calls them when it copies a whole
 queue, dynamic array or associative array. An element type used only by calls that run
-once has no copies, and the runtime reads its descriptor.
+once has no copies, and neither has one with more than 16 leaves: the runtime reads
+their descriptors. Types of one layout have one descriptor, so they share copies.
 
 The encoder of struct, unpacked-array and container keys
 (`src/runtime/AssocKey.cpp`) is in the same bitcode. Each key table whose type is

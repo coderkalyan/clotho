@@ -1707,7 +1707,7 @@ TEST_CASE("%p of a container of class handles prints the class name per element"
     )") == "q='{Item, null} d='{null, Item} a='{Item, null}\nempty='{}\n");
 }
 
-TEST_CASE("an event element is a distinct event per slot") {
+TEST_CASE("pushing an event copies the reference to it") {
     // An event element is a 64-bit handle like a class handle, with one difference
     // the descriptor carries: rt_elem_event CONSTRUCTS a new object per slot
     // (LRM Table 6-7's "New event"), where every other kind copies a constant
@@ -2049,9 +2049,9 @@ TEST_CASE("nonblocking whole-queue assignment with aggregate elements") {
 // -- Aggregate elements with managed leaves (rt_elem_ops kind 4) ----------------
 //
 // A string (or, later, container) leaf inside an element is heap-owning, so the
-// element cannot be copied or freed as bytes. The backend emits an offset-sorted
-// leaf table beside the element descriptor and the runtime deep-copies each leaf
-// and raw-copies the gaps between them. Run under ASan/LSan, so a missed free or a
+// element cannot be copied or freed as bytes. The element descriptor lists the
+// leaves in order of offset, and the runtime deep-copies each leaf and raw-copies
+// the gaps between them. Run under ASan/LSan, so a missed free or a
 // double free fails the case rather than passing quietly.
 
 TEST_CASE("queue of structs with a string member") {
@@ -2086,6 +2086,39 @@ TEST_CASE("queue of structs with a string member") {
                               "w ALPHA\n"
                               "r local q1 beta\n"
                               "q0 local r changed\n");
+}
+
+// LRM 7.2.2, 7.6: every member of every element is copied. 15.5.5: a copied event is the same
+// event. 7.5.1, Table 6-7: a new element has the default of its type, and an event of its own.
+TEST_CASE("an array of structs in an element of a queue or dynamic array") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef struct { string s; int n; event e; } part_t;
+            typedef struct { byte b; part_t p[3]; string t; } rec_t;
+            rec_t x, q[$], c[$], d[];
+            initial begin
+                x.b = 1; x.t = "tail";
+                foreach (x.p[i]) begin
+                    x.p[i].s = $sformatf("part %0d, long enough to live on the heap", i);
+                    x.p[i].n = 10 + i;
+                end
+                q.push_back(x);
+                c = q;
+                c[0].p[1].s = "changed"; c[0].p[1].n = 99;
+                foreach (x.p[i])
+                    $display("%s %0d %0d", q[0].p[i].s, q[0].p[i].n, q[0].p[i].e == x.p[i].e);
+                $display("%s %0d %s", c[0].p[1].s, c[0].p[1].n, c[0].t);
+                d = new[2];
+                $display("[%s] %0d %0d %0d", d[1].p[2].s, d[1].p[2].n,
+                         d[0].p[0].e == d[0].p[1].e, d[0].p[0].e == d[1].p[0].e);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "part 0, long enough to live on the heap 10 1\n"
+                              "part 1, long enough to live on the heap 11 1\n"
+                              "part 2, long enough to live on the heap 12 1\n"
+                              "changed 99 tail\n"
+                              "[] 0 0 0\n");
 }
 
 TEST_CASE("popping a managed element repeatedly frees what it replaces") {
@@ -2278,7 +2311,7 @@ TEST_CASE("queue of queues: a queue-typed concatenation operand is one element, 
     // target's ELEMENT type, so it is one element (slang binds it as one; LRM
     // 11.4.12 / 10.10). append_queue_pieces used to splice every queue-typed
     // operand, reading `mk(2)`'s int buffer through the outer queue-handle
-    // stride; the copy kernel took heap bytes for an inner queue's length and
+    // stride; the copy took heap bytes for an inner queue's length and
     // aborted asking for ~510 TiB. Expectations worked from LRM 10.10 and 11.4.12
     // by hand; Verilator agrees (iverilog has no queue-of-queue support).
     constexpr std::string_view src = R"(
@@ -2696,10 +2729,9 @@ TEST_CASE("a signed narrow or very wide index into a queue is compared at its ow
 // The rt_queue_* functions are linked into a design as bitcode when this build has it
 // (ir::runtime_bitcode_available): push and pop are inlined with the element
 // descriptor folded to constants, insert / delete / append_range are copied once per
-// descriptor and left out of line, and an element that owns heap is copied and
-// destroyed by kernels the backend generates, called directly. Without the bitcode a
-// design calls the runtime's own functions, which are the same code over the same
-// kernels, so these cases look at the IR both ways; what the queue computes is held
+// descriptor and left out of line, and so are the functions that copy and destroy an
+// element that owns heap. Without the bitcode a design calls the runtime's own
+// functions, which are the same code, so these cases look at the IR both ways; what the queue computes is held
 // to the output main printed before the engine moved, on every element shape the
 // descriptor has.
 
@@ -2715,9 +2747,9 @@ size_t count_of(const std::string& text, std::string_view needle) {
 }
 
 // Every element shape the descriptor has (plain bytes, 4-state, real, string, struct
-// with a string, a struct past the unrolled-kernel cap, nested container, event), on
+// with a string, a struct with too many parts to unroll, nested container, event), on
 // a ring that wraps and a bound that truncates, and the whole-queue operations that
-// copy through the kernels (assign, to and from a dynamic array).
+// copy each element (assign, to and from a dynamic array).
 constexpr std::string_view kShapesSource = R"(
     typedef struct { int id; string name; } rec_t;
     typedef struct { int id; string tags[20]; event ev[3]; int n; } big_t;
@@ -2771,8 +2803,8 @@ constexpr std::string_view kShapesSource = R"(
             x.id = 9; x.name = "inserted"; r.insert(1, x); r.delete(0);
             x = r.pop_back();
             $display("r %0d %0d %s %s", r.size(), x.id, x.name, r[0].name);
-            // A struct with more heap leaves than a kernel unrolls: its leaf table is walked
-            // in a loop, string leaves and event leaves alike.
+            // A struct with too many parts to unroll: its leaf table is walked in a loop,
+            // string leaves and event leaves alike.
             for (int i = 0; i < 3; i++) begin
                 bx.id = i; bx.n = 10 + i;
                 bx.tags[0]  = $sformatf("first-%0d-heap-heap-heap-heap-heap-heap", i);
@@ -2976,7 +3008,7 @@ TEST_CASE("a string element is copied by a direct call to the string runtime") {
     const std::string ir = emit_ir(src);
     CHECK(count_of(ir, "call void @rt_string_assign") >= 1);
     if (ir::runtime_bitcode_available()) {
-        // The kernel came through the descriptor, a constant pointer, and was inlined
+        // What copies the element was made for its descriptor and inlined
         // where the push was: nothing is called through a pointer loaded from it. The
         // scheduler's drain loop resumes and destroys processes through their coroutine
         // frames, the only indirect calls a design has without the descriptor.
@@ -2994,19 +3026,44 @@ TEST_CASE("a string element is copied by a direct call to the string runtime") {
 // `string tags[200]` is 200 strings to copy and to destroy. A statement for each would make the
 // code as long as the element is wide.
 TEST_CASE("the code that copies and destroys an element does not grow with a large array in it") {
-    const auto copies = [](uint32_t tags) {
-        return count_of(
-          emit_ir("module m; typedef struct { int id; string tags[" + std::to_string(tags) + R"(]; int n; } rec_t;
+    const auto ir_for = [](uint32_t tags) {
+        return emit_ir("module m; typedef struct { int id; string tags[" + std::to_string(tags) + R"(]; int n; } rec_t;
             rec_t q[$], x;
             initial begin
                 for (int i = 0; i < 3; i++) begin q.push_back(x); q.delete(0); end
                 $display("%0d", q.size());
             end
-        endmodule)"),
-          "call void @rt_string_assign(");
+        endmodule)");
     };
-    CHECK(copies(200) == copies(400));
-    CHECK(copies(200) < 10);
+    const std::string some = ir_for(200);
+    const std::string more = ir_for(400);
+    for (const char* call : { "call void @rt_string_assign(", "call void @rt_string_deinit(" }) {
+        CAPTURE(call);
+        CHECK(count_of(some, call) == count_of(more, call));
+        CHECK(count_of(some, call) < 10);
+        if (ir::runtime_bitcode_available()) {
+            CHECK(count_of(some, call) >= 1);
+        }
+    }
+}
+
+// A parameterized class or package repeated over a design has many types of one layout.
+TEST_CASE("element types of one layout share the code made for them") {
+    const std::string ir = emit_ir(R"(
+        module m;
+            typedef struct { int a; string b; } first_t;
+            typedef struct { int c; string d; } second_t;
+            typedef struct { string e; int f; } other_t;
+            first_t  q1[$], x1;
+            second_t q2[$], x2;
+            other_t  q3[$], x3;
+            initial
+                for (int i = 0; i < 3; i++) begin
+                    q1.insert(0, x1); q2.insert(0, x2); q3.insert(0, x3);
+                end
+        endmodule
+    )");
+    CHECK(count_of(ir, "define internal void @rt_queue_insert.") == (ir::runtime_bitcode_available() ? 2 : 0));
 }
 
 TEST_CASE("a design with no queue links no runtime bitcode") {

@@ -35,6 +35,8 @@
 #include "GcBuffers.h"
 #endif
 
+using rt_internal::copy_element;
+using rt_internal::destroy_element;
 using rt_internal::Sequence;
 using rt_internal::sequence_of;
 
@@ -74,7 +76,7 @@ void q_push_back_raw(rt_queue* h, const rt_elem_ops* ops, const void* elem, cons
     if (h->len == h->cap) [[unlikely]] {
         rt_queue_grow(h, ops, h->len, elem, site);
     } else {
-        rt_elem_copy(ops, sequence_of(h, ops->stride).at(h->len), elem, site);
+        copy_element(ops, sequence_of(h, ops->stride).at(h->len), elem, site);
     }
     h->len += 1;
 }
@@ -102,7 +104,7 @@ extern "C" void rt_queue_push_front(rt_queue*            h,
         rt_queue_grow(h, ops, 0, elem, site);
     } else {
         h->head = h->head == 0 ? h->cap - 1 : h->head - 1;
-        rt_elem_copy(ops, sequence_of(h, ops->stride).at(0), elem, site);
+        copy_element(ops, sequence_of(h, ops->stride).at(0), elem, site);
     }
     h->len += 1;
     q_apply_bound_ops(h, ops, bound, site);
@@ -146,7 +148,7 @@ extern "C" void rt_queue_insert(rt_queue*            h,
     } else {
         // Into the free slot past the tail first: `elem` may be one of those that move.
         const Sequence s = sequence_of(h, ops->stride);
-        rt_elem_copy(ops, s.at(s.len), elem, site);
+        copy_element(ops, s.at(s.len), elem, site);
         q_rotate_tail_to(s, i, s.len);
     }
     h->len += 1;
@@ -159,7 +161,7 @@ extern "C" void rt_queue_delete_idx(rt_queue* h, const rt_elem_ops* ops, uint64_
         return;
     }
     const Sequence s = sequence_of(h, ops->stride);
-    rt_elem_destroy(ops, s.at(i));
+    destroy_element(ops, s.at(i));
     // Shift (i, len) down by one over the removed slot (relocation).
     for (uint64_t j = i; j + 1 < s.len; ++j) {
         std::memcpy(s.at(j), s.at(j + 1), static_cast<size_t>(s.stride));
@@ -213,7 +215,7 @@ extern "C" void rt_queue_grow(rt_queue*            h,
     const uint64_t newcap = h->cap < 4 ? 4 : h->cap * 2;
     auto*          buf    = static_cast<uint8_t*>(rt_alloc_elems_checked(newcap, stride, site, rt_diag_now()));
     // `elem` may lie in the old buffer, so it is copied before anything there moves.
-    rt_elem_copy(ops, buf + at * stride, elem, site);
+    copy_element(ops, buf + at * stride, elem, site);
     const Sequence s   = sequence_of(h, stride);
     uint8_t* const gap = s.copy_bytes(buf, 0, at);
     s.copy_bytes(gap + stride, at, s.len);
@@ -236,7 +238,7 @@ extern "C" void rt_queue_drop_tail(rt_queue* h, const rt_elem_ops* ops, uint64_t
     assert(h->len > bound + 1 && "only a queue past its bound drops its tail");
     rt_queue_overflow_report(site, bound, h->len, rt_diag_now());
     for (uint64_t i = bound + 1; i < h->len; ++i) {
-        rt_elem_destroy(ops, sequence_of(h, ops->stride).at(i));
+        destroy_element(ops, sequence_of(h, ops->stride).at(i));
     }
     h->len = bound + 1;
 }
