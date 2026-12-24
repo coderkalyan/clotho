@@ -1,0 +1,8 @@
+compound s=cdz
+postfix y=100 s=cez
+prefix y=121 s=cey
+past the end s=cey len=3
+before the start s=cey len=3
+outside y=0 s=cey len=3
+signed y=-1 code=255
+wrapped y=0 code=255

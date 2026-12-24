@@ -1,0 +1,8 @@
+x:  0xxxx1xxxxxxxxxx
+z:  0xxxx1xxxxxxxxxx
+0x: 0xxxx1xxxxxxxxxx
+same arms: 01xx
+2-state arms: xx1
+unsigned arms of 4 and 8 bits: xxxx1000
+signed arms of 4 and 8 bits: 11111000
+known condition: 01xz

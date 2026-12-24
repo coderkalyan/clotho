@@ -1,0 +1,7 @@
+read above 13 xx
+read above, int 13 0
+read below xx 10
+read unknown xx xx
+write above 10 11 12 aa
+write below bb 11 12 aa
+write unknown bb 11 12 aa

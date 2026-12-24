@@ -1,0 +1,10 @@
+&: 010x
+|: 01x1
+^: 00xx
+==: x
+===: 0
+<: x
+==? pattern 4-state: 1
+==? pattern 2-state: x
+<< x: xxxx
+x ? 2-state : 4-state: 01xx

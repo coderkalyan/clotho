@@ -198,7 +198,7 @@ milestones its shapes fall in:
   — a suspended callee cannot be unwound from outside, and a function has no abort exit.
   - [ ] **`disable` of a target that can suspend in a callee** (9.6.2) — a target parked in a
     time-consuming task call or an `expect` cannot be aborted. A block or task whose body calls
-    a subroutine that forks is refused too: those children are not in it.
+    a subroutine that forks is refused too: nothing records that the children belong to it.
   - [ ] **`$exit` in a subroutine no single program instance owns** (24.7) — the exiting
     program must come from the calling thread.
   - [ ] **`$exit` inside a function** (24.7) — a function has no abort exit for its caller to
