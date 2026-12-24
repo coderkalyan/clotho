@@ -1303,6 +1303,7 @@ set(CLOTHO_TEST_SOURCES
   tests/plusargs_test.cpp
   tests/vcd_test.cpp
   tests/package_test.cpp
+  tests/inside_test.cpp
   tests/wait_test.cpp
   tests/xhier_test.cpp
   tests/fork_test.cpp

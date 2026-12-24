@@ -335,6 +335,54 @@ TEST_CASE("a write through a ref to a container element wakes its waiter at the 
     CHECK(out.find("n 5\n") != std::string::npos);
 }
 
+// `wait` on a container member reached through a virtual interface (LRM 9.4.3, 25.9): the
+// condition is level-sensitive, so each waiter resumes in the time step whose write makes it
+// true. Expected times are the write times below, per LRM 9.4.3; a write that leaves the
+// condition false (a `pop_front` plus `push_back` keeps the size) must not wake a waiter.
+TEST_CASE("wait on a container member through a virtual interface resumes at the write") {
+    constexpr std::string_view src = R"(
+        interface ifc;
+            int q[$];
+            int aa[int];
+            string s;
+            task put(int x); q.push_back(x); endtask
+            modport mp(input q, import put);
+        endinterface
+        class D;
+            virtual ifc v;
+            task run();
+                wait (v.aa.size() == 1); $display("class aa %0t", $time);
+                wait (v.s.len() == 3);   $display("class s %0t", $time);
+            endtask
+        endclass
+        module m;
+            ifc i[2]();
+            virtual ifc v = i[0];
+            virtual ifc va[2] = '{i[0], i[1]};
+            virtual ifc.mp vm = i[0];
+            D d = new;
+            initial begin wait (v.q.size() > 1); $display("module q %0t", $time); end
+            initial begin wait (va[1].q.size()); $display("array q %0t", $time); end
+            initial begin wait (vm.q.size() == 3); $display("modport q %0t", $time); end
+            initial begin wait (va[1].q.size() == 2); $display("neg %0t", $time); end
+            initial begin
+                d.v = i[0];
+                fork d.run(); join_none
+                #1 v.q.push_back(1);
+                #1 v.q.push_back(2);
+                #1 d.v.aa[4] = 1;
+                #1 i[0].s = "abc";
+                #1 i[1].q.push_back(9);
+                #1 vm.put(3);
+                #1 va[1].q.pop_front(); va[1].q.push_back(7);
+                #1 va[1].q.push_back(8);
+                #1 $finish;
+            end
+        endmodule
+    )";
+    CHECK(run_capture_finish(src) == "module q 2\nclass aa 3\nclass s 4\narray q 5\nmodport q 6\nneg 8\n");
+}
+
 // A scalar handle re-pointed at run time: each write wakes the instance the handle names
 // when it is made (LRM 25.9, 9.4.3), never the one it named before.
 TEST_CASE("a container write through a re-pointed virtual interface wakes its current instance") {

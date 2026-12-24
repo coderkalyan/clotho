@@ -127,6 +127,35 @@ TEST_CASE("wait and @ on a function depend on the variables the function reads")
     CHECK(run_capture(src) == "total 3 wait 1 event 1\n");
 }
 
+// Threads forked at one statement wait on one list, each on the objects its own captured
+// variable names and each against its own samples: a store that changes one thread's term
+// leaves the others' alone.
+TEST_CASE("@ over a list in threads forked at one statement") {
+    constexpr std::string_view src = R"(
+        module m;
+          class C;
+            int v;
+            int w;
+          endclass
+          C objs[3];
+          initial begin
+            foreach (objs[i]) objs[i] = new;
+            for (int i = 0; i < 3; i++) begin
+              fork
+                automatic int j = i;
+                begin @(objs[j].v == 1 or objs[j].w); $display("obj %0d at %0t", j, $time); end
+              join_none
+            end
+            #1 objs[2].v = 1;
+            #1 objs[0].w = 5;
+            #1 objs[1].v = 1;
+            #1 $display("done");
+          end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "obj 2 at 1\nobj 0 at 2\nobj 1 at 3\ndone\n");
+}
+
 // What a change of a `real` is (docs/LRM_NOTES.md, note 75, provisional): its bit
 // pattern, for a plain `@(r)` and for a sampled wait alike. 0.0 to -0.0 is a change,
 // a NaN stored again over the same NaN is not, and -0.0 to a NaN and back are. No
