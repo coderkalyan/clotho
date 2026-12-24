@@ -411,15 +411,16 @@ public:
         return ok_;
     }
 
-    // try_write, with `comment` in place of what could not be written and `what`
-    // recorded as left out, at the declined construct or at `fallback`.
-    template<class Body>
-    bool attempt(std::string& os, Omission what, ir::SourceSpan fallback, std::string_view comment, Body body) {
+    // try_write, and on failure record as left out what `left_out` returns, at the
+    // declined construct or at `fallback`. `left_out` also appends to `os` what
+    // stands in its place.
+    template<class Body, class LeftOut>
+    bool attempt(std::string& os, ir::SourceSpan fallback, LeftOut left_out, Body body) {
         if (try_write(os, body)) {
             return true;
         }
-        os += comment;
-        what.span = { blocker_, ir::SourceLoc{ 0 } };
+        Omission what = left_out();
+        what.span     = { blocker_, ir::SourceLoc{ 0 } };
         record(std::move(what), fallback);
         return false;
     }
@@ -1288,9 +1289,12 @@ void write_fn(std::string&      os,
         render.try_write(os, body);
         return;
     }
-    const ir::Function& fn      = m.function(f);
-    const std::string   comment = "  // " + std::string(name) + ": not synthesizable\n";
-    render.attempt(os, { .kind = Omission::Kind::Subroutine, .symbol = fn.name }, fn.span, comment, body);
+    const ir::Function& fn       = m.function(f);
+    const auto          left_out = [&] {
+        os += "  // " + std::string(name) + ": not synthesizable\n";
+        return Omission{ .kind = Omission::Kind::Subroutine, .symbol = fn.name };
+    };
+    render.attempt(os, fn.span, left_out, body);
 }
 
 } // namespace
@@ -1486,11 +1490,11 @@ void emit_module_body(std::string&                    os,
                 os += names.sig[static_cast<uint32_t>(pc.port)];
                 os += '(';
                 const ir::SignalInfo& port = m.signal(pc.port);
-                render.attempt(os,
-                               { .kind = Omission::Kind::Connection, .symbol = render.source_name(pc.port) },
-                               { port.loc, ir::SourceLoc{ 0 } },
-                               "",
-                               [&] { render.emit(os, *pc.ir, pc.actual, kLowest); });
+                render.attempt(
+                  os,
+                  { port.loc, ir::SourceLoc{ 0 } },
+                  [&] { return Omission{ .kind = Omission::Kind::Connection, .symbol = render.source_name(pc.port) }; },
+                  [&] { render.emit(os, *pc.ir, pc.actual, kLowest); });
                 os += ')';
             }
         }
@@ -1550,7 +1554,10 @@ void emit_process(std::string&                    os,
                   std::vector<Atom>&              pool) {
     const ProcessResult* pr   = result != nullptr ? &result->processes[k] : nullptr;
     const ir::Process&   proc = module.processes()[k];
-    const std::string_view unwritten = "  // process not written\n";
+    const auto           unwritten = [&] {
+        os += "  // process not written\n";
+        return Omission{ .kind = Omission::Kind::Process };
+    };
     if (pr != nullptr && pr->rejection) {
         os += "  // process ";
         put_uint(os, k);
@@ -1599,7 +1606,7 @@ void emit_process(std::string&                    os,
     // No Result: print the region tree and stop. Nothing is inferred, no arm is
     // filled in, and the output means exactly what the input meant.
     if (pr == nullptr) {
-        render.attempt(os, { .kind = Omission::Kind::Process }, proc.span, unwritten, [&] {
+        render.attempt(os, proc.span, unwritten, [&] {
             header();
             if (emit_stmts(os, render, proc.ir, proc.ir.root(), 2)) {
                 os += "  end\n";
@@ -1607,7 +1614,7 @@ void emit_process(std::string&                    os,
         });
         return;
     }
-    if (!render.attempt(os, { .kind = Omission::Kind::Process }, proc.span, unwritten, header)) {
+    if (!render.attempt(os, proc.span, unwritten, header)) {
         return;
     }
 
@@ -1645,16 +1652,18 @@ void emit_process(std::string&                    os,
             items.push_back(
               { off, static_cast<uint32_t>(pool.size() - off), st.value, as_assignment(proc.ir, st.store)->place });
         }
-        const std::string comment = "    // " + std::string(sig) + ": unrenderable operand\n";
-        render.attempt(
-          os, { .kind = Omission::Kind::Assignment, .symbol = render.source_name(e.signal) }, proc.span, comment, [&] {
-              emit_tree(os, render, proc.ir, pool, items, 0, 2, { sig, nb ? "<=" : "=", edge });
-              for (const GuardedStore& st : e.stores) {
-                  if (!can_write(render.target(), proc.ir, st.store)) {
-                      render.decline(proc.ir, st.store);
-                  }
-              }
-          });
+        const auto left_out = [&] {
+            os += "    // " + std::string(sig) + ": unrenderable operand\n";
+            return Omission{ .kind = Omission::Kind::Assignment, .symbol = render.source_name(e.signal) };
+        };
+        render.attempt(os, proc.span, left_out, [&] {
+            emit_tree(os, render, proc.ir, pool, items, 0, 2, { sig, nb ? "<=" : "=", edge });
+            for (const GuardedStore& st : e.stores) {
+                if (!can_write(render.target(), proc.ir, st.store)) {
+                    render.decline(proc.ir, st.store);
+                }
+            }
+        });
     }
     os += "  end\n";
 }
