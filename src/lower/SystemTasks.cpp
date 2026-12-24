@@ -521,9 +521,12 @@ ir::Index Lowerer::scaled_delay(const Expression& amount, ir::Builder& b) {
 // value is packed. A genuine dynamic-string value is lowered to its rt_string
 // handle — the backend (spill_ascii_arg / $readmem / $dumpfile) reads its
 // bytes in natural order via rt_string_data/len, so both forms are accepted.
+// A cast the design writes stays: its value is a string, which has no x, z or
+// NUL (LRM 6.16).
 ir::Index Lowerer::lower_string_arg(const Expression& expr, ir::Builder& b) {
     const Expression* e = &expr;
-    while (e->kind == ExpressionKind::Conversion && e->type->getCanonicalType().isString()) {
+    while (e->kind == ExpressionKind::Conversion && e->type->getCanonicalType().isString() &&
+           e->as<ConversionExpression>().isImplicit()) {
         e = &e->as<ConversionExpression>().operand();
     }
     return lower_expr(*e, b);

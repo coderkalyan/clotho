@@ -852,10 +852,15 @@ extern "C" int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t fmt_len, uint
 extern "C" int32_t rt_sscanf(const char*        buf,
                              uint32_t           len,
                              int32_t            fwd,
+                             uint32_t           unknown,
                              const char*        fmt,
                              uint32_t           fmt_len,
                              uint32_t           argc,
                              const rt_scan_arg* args) {
+    // LRM 21.3.4.3: a str argument with an x or z bit is EOF, and nothing is read from it.
+    if (unknown != 0) {
+        return -1;
+    }
     // The source is a packed-ASCII vector (reversed) or a dynamic string (fwd,
     // natural order); reconstruct the string, then scan it.
     const std::string s = read_ascii_arg(buf, len, fwd);

@@ -874,7 +874,11 @@ void BodyEmitter::lower_scanf(Index i) {
     llvm::Value* r       = nullptr;
     if (ir_->tag(i) == Inst::Tag::Sscanf) {
         const AsciiArg s = spill_ascii_arg(info.source, "sscanf.buf");
-        r = b_.CreateCall(RUNTIME_FN(rt_sscanf), { s.ptr, s.len, s.fwd, fmt_ptr, fmt_len, b_.getInt32(n), arr });
+        // A string has no unknown bits.
+        llvm::Value* unknown = type_of(info.source).is_string ? b_.getFalse() : any_unknown(info.source);
+        r                    = b_.CreateCall(
+          RUNTIME_FN(rt_sscanf),
+          { s.ptr, s.len, s.fwd, b_.CreateZExt(unknown, b_.getInt32Ty()), fmt_ptr, fmt_len, b_.getInt32(n), arr });
     } else {
         llvm::Value* fd = cast(must_of(info.source), 32, true);
         r               = b_.CreateCall(RUNTIME_FN(rt_fscanf), { fd, fmt_ptr, fmt_len, b_.getInt32(n), arr });

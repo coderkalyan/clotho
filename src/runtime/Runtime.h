@@ -884,9 +884,12 @@ int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t fmt_len, uint32_t argc, 
 
 // $sscanf(str, fmt, args): as rt_fscanf, but the source is at `buf` (`len` bytes):
 // `fwd` != 0 for a dynamic string (natural order), 0 for a packed-ASCII vector.
+// `unknown` != 0 says `str` holds x or z bits: nothing is scanned or written and
+// the result is -1 (LRM 21.3.4.3).
 int32_t rt_sscanf(const char*        buf,
                   uint32_t           len,
                   int32_t            fwd,
+                  uint32_t           unknown,
                   const char*        fmt,
                   uint32_t           fmt_len,
                   uint32_t           argc,
