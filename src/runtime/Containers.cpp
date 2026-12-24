@@ -401,19 +401,26 @@ void shuffle_elements(const Sequence& s, uint64_t* rng) {
     }
 }
 
-// Move the elements so that the one at position `order[i]` ends up at position `i`.
-void permute_elements(const Sequence& s, const std::vector<uint64_t>& order) {
-    std::vector<uint8_t> tmp(static_cast<size_t>(s.len * s.stride));
-    uint8_t*             at = tmp.data();
-    for (const uint64_t from : order) {
-        std::memcpy(at, s.at(from), static_cast<size_t>(s.stride));
-        at += s.stride;
-    }
-    at = tmp.data();
-    s.runs(0, s.len, [&](uint8_t* first, uint64_t count) {
-        std::memcpy(first, at, static_cast<size_t>(count * s.stride));
-        at += count * s.stride;
+// Put the elements in the order that `less(a, b, i, j)` gives, where `a` and `b` are the
+// elements at positions `i` and `j`. They are compared in a copy without the wrap.
+template<typename Less>
+void sort_by(const Sequence& s, Less less) {
+    std::vector<uint8_t> copy(static_cast<size_t>(s.len * s.stride));
+    uint8_t*             out = copy.data();
+    s.runs(0, s.len, [&](const uint8_t* first, uint64_t count) {
+        std::memcpy(out, first, static_cast<size_t>(count * s.stride));
+        out += count * s.stride;
     });
+    const uint8_t* const  elems  = copy.data();
+    const uint64_t        stride = s.stride;
+    std::vector<uint64_t> order(static_cast<size_t>(s.len));
+    std::iota(order.begin(), order.end(), uint64_t{ 0 });
+    std::sort(order.begin(), order.end(), [&](uint64_t i, uint64_t j) {
+        return less(elems + i * stride, elems + j * stride, i, j);
+    });
+    for (uint64_t i = 0; i < s.len; ++i) {
+        std::memcpy(s.at(i), elems + order[i] * stride, static_cast<size_t>(stride));
+    }
 }
 
 // The low min(stride, 8) bytes of a slot as a raw 64-bit word (little-endian).
@@ -530,12 +537,9 @@ int slot_cmp4(const uint8_t* a, const uint8_t* b, uint32_t kind, uint32_t width)
 // driver below; this function and its comparator are reached only by the two
 // kinds above, and pay nothing for the existence of the other path.
 void sort_flat(const Sequence& s, uint32_t kind, uint32_t width, uint32_t rev) {
-    std::vector<uint64_t> order(static_cast<size_t>(s.len));
-    std::iota(order.begin(), order.end(), uint64_t{ 0 });
-    std::sort(order.begin(), order.end(), [&](uint64_t x, uint64_t y) {
-        return slot_less(s.at(x), s.at(y), s.stride, kind, width);
+    sort_by(s, [&](const uint8_t* a, const uint8_t* b, uint64_t /*i*/, uint64_t /*j*/) {
+        return slot_less(a, b, s.stride, kind, width);
     });
-    permute_elements(s, order);
     if (rev != 0) {
         reverse_elements(s);
     }
@@ -553,17 +557,14 @@ void sort_flat(const Sequence& s, uint32_t kind, uint32_t width, uint32_t rev) {
 //     one tie group and a reverse would flip it. So `rev` inverts the comparator
 //     instead, which keeps the tie-break ascending in both directions.
 void sort_flat4(const Sequence& s, uint32_t kind, uint32_t width, uint32_t rev) {
-    std::vector<uint64_t> order(static_cast<size_t>(s.len));
-    std::iota(order.begin(), order.end(), uint64_t{ 0 });
     const bool desc = rev != 0;
-    std::sort(order.begin(), order.end(), [&](uint64_t x, uint64_t y) {
-        const int c = slot_cmp4(s.at(x), s.at(y), kind, width);
+    sort_by(s, [&](const uint8_t* a, const uint8_t* b, uint64_t i, uint64_t j) {
+        const int c = slot_cmp4(a, b, kind, width);
         if (c != 0) {
             return desc ? c > 0 : c < 0;
         }
-        return x < y;
+        return i < j;
     });
-    permute_elements(s, order);
 }
 
 void sort_elements(const Sequence& s, uint32_t kind, uint32_t width, uint32_t rev) {
