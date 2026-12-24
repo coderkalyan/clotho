@@ -42,6 +42,10 @@ Lowerer::AssignTarget Lowerer::bind_target(const Expression& target, hir::Builde
         concat.operands.reserve(pattern->elements().size());
         for (const Expression* e : pattern->elements()) {
             const Expression& op  = unwrap_lvalue_elem(*e);
+            if (op.type->isFloating()) {
+                illegal("a real operand of an assignment pattern is not legal as an lvalue: \"each member "
+                        "expression shall have a bit-stream data type\" (LRM 10.9)");
+            }
             const ValueCat    cat = value_cat(lower_type(*op.type));
             if (cat == ValueCat::string || cat == ValueCat::handle) {
                 // TODO: string / queue / dynamic-array / associative-array element in

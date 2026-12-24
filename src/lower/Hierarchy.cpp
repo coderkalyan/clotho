@@ -1477,6 +1477,10 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
             } else {
                 if (a.left().kind == ExpressionKind::Concatenation) {
                     reject_concat_resolved_driver(a.left());
+                } else if (as_assignment_pattern(a.left()) != nullptr) {
+                    // TODO: an output onto an assignment pattern. with_force_wake and the records of a
+                    // net's drivers look for parts in a concatenation only.
+                    unsupported("an output port connected to an assignment pattern is not supported");
                 }
                 // The copy is an implicit continuous assignment (LRM 4.9.6), so a `force`
                 // on the variable it drives overrides it and a `release` re-evaluates it
