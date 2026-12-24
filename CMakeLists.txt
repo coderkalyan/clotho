@@ -415,6 +415,11 @@ FetchContent_Declare(
   # one is required, and Clotho refuses the rest (Lowerer::bits_of_expr). The data-type
   # form keeps its size. Not upstream.
   #
+  # slang-bits-dynamic-call: IEEE 1800-2023 20.6.2 says "It shall be an error to enclose a
+  # function that returns a dynamically sized data type". slang accepted such a call as the
+  # operand of `$bits`, folding one that returns a queue to the element's width and running
+  # one that returns a string. Not upstream.
+  #
   PATCH_COMMAND  ${CMAKE_COMMAND} "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches"
                  "-DPATCH_SET_HASH=${clotho_slang_patch_hash}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplySlangPatch.cmake"
