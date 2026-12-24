@@ -4723,7 +4723,9 @@ private:
 
     IntraNbTiming lower_intra_nb_delay(const Expression& delay_expr, hir::Builder& b);
 
-    void check_subroutine_nba_target(const Expression& lhs, bool through_handle = false);
+    void check_nba_target_legal(const Expression& lhs);
+
+    void check_subroutine_nba_target(const Expression& lhs);
 
     ir::Operand lower_assign(const AssignmentExpression& a, hir::Builder& b);
 

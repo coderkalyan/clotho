@@ -1652,6 +1652,76 @@ bool Lowerer::intra_nb_delay_is_const_zero(const Expression& delay_expr) {
     return v && *v == 0;
 }
 
+// LRM 6.21 and 10.4.2: "Automatic variables and elements of dynamically sized array
+// variables shall not be written with nonblocking ... assignments". Every shape of
+// target is walked down to the variables it writes.
+void Lowerer::check_nba_target_legal(const Expression& lhs) {
+    const auto element_of = [&](const Expression& array) {
+        const slang::ast::Type& t = array.type->getCanonicalType();
+        if (t.kind == SymbolKind::DynamicArrayType || t.kind == SymbolKind::QueueType ||
+            t.kind == SymbolKind::AssociativeArrayType) {
+            illegal("a nonblocking assignment to an element of a dynamically sized array variable is "
+                    "illegal (LRM 6.21, 10.4.2)");
+        }
+        check_nba_target_legal(array);
+    };
+    if (const auto* pat = as_assignment_pattern(lhs)) {
+        for (const Expression* e : pat->elements()) {
+            check_nba_target_legal(unwrap_lvalue_elem(*e));
+        }
+        return;
+    }
+    switch (lhs.kind) {
+        case ExpressionKind::Concatenation:
+            for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
+                check_nba_target_legal(*op);
+            }
+            return;
+        case ExpressionKind::Streaming:
+            for (const auto& stream : lhs.as<StreamingConcatenationExpression>().streams()) {
+                // `with [...]` selects elements of the operand.
+                if (stream.withExpr != nullptr) {
+                    element_of(*stream.operand);
+                } else {
+                    check_nba_target_legal(*stream.operand);
+                }
+            }
+            return;
+        case ExpressionKind::Conversion:
+            check_nba_target_legal(lhs.as<ConversionExpression>().operand());
+            return;
+        case ExpressionKind::ElementSelect:
+            element_of(lhs.as<ElementSelectExpression>().value());
+            return;
+        case ExpressionKind::RangeSelect:
+            element_of(lhs.as<RangeSelectExpression>().value());
+            return;
+        case ExpressionKind::MemberAccess: {
+            const MemberAccessExpression& ma   = lhs.as<MemberAccessExpression>();
+            const slang::ast::Type&       base = ma.value().type->getCanonicalType();
+            // Through a handle the target is the interface's signal (LRM 25.9) or the
+            // object's property: the variable holding the handle, or the array whose
+            // element it is, is only read.
+            if (!base.isVirtualInterface() && !base.isClass()) {
+                check_nba_target_legal(ma.value());
+            }
+            return;
+        }
+        case ExpressionKind::NamedValue: {
+            const ValueSymbol& vs  = lhs.as<NamedValueExpression>().symbol;
+            const auto*        var = vs.as_if<slang::ast::VariableSymbol>();
+            if (var != nullptr && var->kind != SymbolKind::ClassProperty &&
+                var->lifetime == slang::ast::VariableLifetime::Automatic &&
+                !var->flags.has(slang::ast::VariableFlags::RefStatic)) {
+                illegal("a nonblocking assignment to an automatic variable is illegal (LRM 6.21, 10.4.2)");
+            }
+            return;
+        }
+        default:
+            return;
+    }
+}
+
 // Reject the one nonblocking-assignment target a subroutine (task or function)
 // cannot stage: a frame local or formal argument (both live in localmap). These
 // have no module-signal storage, and nba_target in the backend only walks to a
@@ -1659,21 +1729,21 @@ bool Lowerer::intra_nb_delay_is_const_zero(const Expression& delay_expr) {
 // static local, or unpacked-array element is fine: nba_classify walks subroutine
 // bodies, so a signal gets shadow storage and an array element defers through the
 // global runtime queue exactly as it does from a process.
-void Lowerer::check_subroutine_nba_target(const Expression& lhs, bool through_handle) {
+void Lowerer::check_subroutine_nba_target(const Expression& lhs) {
     switch (lhs.kind) {
         case ExpressionKind::Concatenation:
             for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
-                check_subroutine_nba_target(*op, through_handle);
+                check_subroutine_nba_target(*op);
             }
             return;
         case ExpressionKind::Conversion:
-            check_subroutine_nba_target(lhs.as<ConversionExpression>().operand(), through_handle);
+            check_subroutine_nba_target(lhs.as<ConversionExpression>().operand());
             return;
         case ExpressionKind::ElementSelect:
-            check_subroutine_nba_target(lhs.as<ElementSelectExpression>().value(), through_handle);
+            check_subroutine_nba_target(lhs.as<ElementSelectExpression>().value());
             return;
         case ExpressionKind::RangeSelect:
-            check_subroutine_nba_target(lhs.as<RangeSelectExpression>().value(), through_handle);
+            check_subroutine_nba_target(lhs.as<RangeSelectExpression>().value());
             return;
         case ExpressionKind::MemberAccess: {
             const MemberAccessExpression& ma = lhs.as<MemberAccessExpression>();
@@ -1690,22 +1760,12 @@ void Lowerer::check_subroutine_nba_target(const Expression& lhs, bool through_ha
                 // or a frame local) and named a construct the statement never wrote.
                 return;
             }
-            check_subroutine_nba_target(ma.value(), through_handle || ma.value().type->getCanonicalType().isClass());
+            check_subroutine_nba_target(ma.value());
             return;
         }
         case ExpressionKind::NamedValue: {
             const ValueSymbol& vs = lhs.as<NamedValueExpression>().symbol;
             if (fn_ctx_->localmap.contains(&vs)) {
-                // Through a handle the target is in the object, which is neither automatic
-                // nor dynamically sized; only the handle is in the variable.
-                if (const auto* var = vs.as_if<slang::ast::VariableSymbol>();
-                    !through_handle && var != nullptr && var->lifetime == slang::ast::VariableLifetime::Automatic &&
-                    !var->flags.has(slang::ast::VariableFlags::RefStatic)) {
-                    illegal("a nonblocking assignment to an automatic variable is illegal: \"Automatic "
-                            "variables and elements of dynamically sized array variables shall not be "
-                            "written with nonblocking, continuous, or procedural continuous assignments\" "
-                            "(LRM 6.21)");
-                }
                 // TODO: nonblocking assignment to a static subroutine local / formal argument.
                 unsupported("nonblocking assignment to a subroutine-local variable is not supported");
             }
@@ -1755,6 +1815,9 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             lower_clocking_drive(root->as<ClockVarSymbol>(), a, b);
             return ir::Index{};
         }
+    }
+    if (a.isNonBlocking()) {
+        check_nba_target_legal(a.left());
     }
     // A compound assignment gates its own write-back (write_target).
     if (ForceInfo* fi = a.isCompound() ? nullptr : pca_info_of_lvalue(a.left())) {
@@ -2084,19 +2147,6 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         // itself (LRM 6.21 forbids a nonblocking assignment to an element of a
         // dynamically sized array variable).
         unsupported("nonblocking assignment to a string is not supported");
-    }
-    if (a.isNonBlocking() && a.left().kind == ExpressionKind::ElementSelect &&
-        is_queue(a.left().as<ElementSelectExpression>().value())) {
-        // Not a gap: LRM 6.21 forbids a nonblocking assignment to an element of a
-        // dynamically sized array variable, and 7.10 makes a queue one. slang
-        // raises NonblockingDynamicAssign first for every shape tried (bare
-        // `q[0] <= v`, a struct field's queue, an array-of-structs field's queue,
-        // and a `ref int r[$]` formal), so this is defence in depth rather than a
-        // reachable path: slang's test is keyed on the value's
-        // getSymbolReference(), and a shape whose reference is null would skip it.
-        illegal("a nonblocking assignment to a queue element is not legal: \"elements of dynamically "
-                "sized array variables shall not be written with nonblocking ... assignments\" "
-                "(LRM 6.21), and a queue is a variable-size array (LRM 7.10)");
     }
     // StoreNb gets correct two-phase NBA semantics in the backend: the RHS is
     // sampled here in the active region and committed in the NBA update region.

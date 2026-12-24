@@ -152,7 +152,6 @@ bug "nonblocking_assignments/blocking_pattern_swap" #489 the new values are read
 bug "nonblocking_assignments/nba_class_new" #486 illegal code accepted
 bug "nonblocking_assignments/nba_dynamic_array_new" #486 illegal code accepted
 bug "nonblocking_assignments/nba_every_update_performed" #344 only the last update of a time step is seen
-bug "nonblocking_assignments/nba_dynamic_subarray_element" #491 internal error
 bug "procedural_continuous_assignments/assign_struct_member" #494 legal code rejected
 bug "procedural_continuous_assignments/force_array_element" #337 legal target rejected
 bug "procedural_continuous_assignments/force_mixed_members" #494 legal code rejected
