@@ -1502,6 +1502,8 @@ private:
 
     llvm::Value* defer_gen_ptr();
 
+    // Null when the process never has a deferred report.
+    llvm::Value* defer_gen_ptr_of(uint32_t process);
     llvm::Value* defer_gen_ptr_for(uint32_t g);
 
     void emit_defer_gen_bump();

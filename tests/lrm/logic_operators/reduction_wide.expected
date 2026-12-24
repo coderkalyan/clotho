@@ -1,0 +1,2 @@
+all ones: & 1
+bits 90 and 3 set: ^ 0

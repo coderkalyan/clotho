@@ -1,0 +1,6 @@
+001: task1
+011: task1
+010: task2
+0x0: task2
+0z0: task2
+111: task2

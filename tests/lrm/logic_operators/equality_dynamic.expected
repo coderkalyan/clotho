@@ -1,0 +1,6 @@
+dynamic arrays equal: == 1 != 0
+dynamic arrays differ: == 0 != 1
+queues equal: == 1 != 0
+queues differ: == 0 != 1
+associative arrays equal: == 1 != 0
+associative arrays differ: == 0 != 1

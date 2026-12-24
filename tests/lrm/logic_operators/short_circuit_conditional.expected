@@ -1,0 +1,4 @@
+1: 0011 first 1 second 0
+0: 0101 first 0 second 1
+x: 0xx1 first 1 second 1
+1x00: 0011 first 1 second 0

@@ -1,0 +1,10 @@
+0 && f(1): 0 calls 0
+1 && f(1): 1 calls 1
+x && f(0): 0 calls 1
+1 || f(0): 1 calls 0
+0 || f(1): 1 calls 1
+x || f(1): 1 calls 1
+0 -> f(0): 1 calls 0
+1 -> f(0): 0 calls 1
+x -> f(1): 1 calls 1
+0 && f(1) || f(1): 1 calls 1

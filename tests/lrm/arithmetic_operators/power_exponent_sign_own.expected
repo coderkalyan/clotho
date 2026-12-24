@@ -1,0 +1,3 @@
+unsigned base, exponent -1: 0
+signed base, exponent 7: 128
+signed base, exponent -3'd1: 128

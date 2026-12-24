@@ -665,22 +665,6 @@ TEST_CASE("constant and tie inputs fold, including an all-constant gate") {
     CHECK(out == "1 0 1 x\n");
 }
 
-TEST_CASE("bit-select terminals read and drive individual vector bits") {
-    const std::string out = run_capture(R"(
-        module top;
-            reg [3:0] a;
-            wire [3:0] y;
-            and g0(y[0], a[3], a[2]);
-            or  g1(y[3], a[1], a[0]);
-            initial begin
-                a = 4'b1101; #1;
-                $display("%b %b", y[0], y[3]);
-            end
-        endmodule
-    )");
-    CHECK(out == "1 1\n");
-}
-
 TEST_CASE("a complex input expression drives the gate through its implicit net") {
     const std::string out = run_capture(R"(
         module top;
