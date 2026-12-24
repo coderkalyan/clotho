@@ -606,12 +606,14 @@ ir::Index Lowerer::select_arms(const slang::ast::Type& type,
     if (!type.isHandleType() || !b.type_of(pred).four_state) {
         return b.select(pred, a, bb, l);
     }
-    const ir::Ref   handle    = make_int_type(b.type_of(a).width, b.type_of(a).four_state);
-    const ir::Index null      = b.constant(module_.pool.put_int(handle, 0), l);
-    const ir::Index ambiguous = b.select(b.binary(T::CaseEq, a, bb, l), a, null, l);
-    const ir::Index is_false  = b.binary(T::CaseEq, pred, bit_like(pred, 0, b, l), l);
-    const ir::Index otherwise = b.select(is_false, bb, ambiguous, l);
-    return b.select(b.binary(T::CaseEq, pred, bit_like(pred, 1, b, l), l), a, otherwise, l);
+    const ir::Ref   handle   = make_int_type(b.type_of(a).width, b.type_of(a).four_state);
+    const ir::Index null     = b.constant(module_.pool.put_int(handle, 0), l);
+    const ir::Index is_true  = b.binary(T::CaseEq, pred, bit_like(pred, 1, b, l), l);
+    const ir::Index is_false = b.binary(T::CaseEq, pred, bit_like(pred, 0, b, l), l);
+    // Unless the condition is true, `bb` is the answer both when it is false and
+    // when the two handles are equal.
+    const ir::Index keep = b.binary(T::Lor, is_false, b.binary(T::CaseEq, a, bb, l), l);
+    return b.select(is_true, a, b.select(keep, bb, null, l), l);
 }
 
 // A 0.0 constant of the operand's float type, for predicates.

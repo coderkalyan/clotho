@@ -60,7 +60,7 @@ diff --git a/source/ast/expressions/ConversionExpression.cpp b/source/ast/expres
      }
  
      return ConversionExpression::makeImplicit(context, type, ConversionKind::Implicit, *result,
-@@ -387,10 +397,13 @@
+@@ -387,17 +397,23 @@
      if (isNumericCast || type->isAssignmentCompatible(*operand->type)) {
          // The type we propagate should use the sign of the operand, just like it
          // would if we were doing an implicit conversion via an assignment expression.
@@ -76,3 +76,14 @@ diff --git a/source/ast/expressions/ConversionExpression.cpp b/source/ast/expres
          }
  
          contextDetermined(context, operand, nullptr, *propagatedType, syntax.apostrophe.range(),
+                           ConversionKind::Explicit);
+ 
++        // A floating conversion rounds (6.12), so it stays as the operand of a
++        // cast to another type.
+         if (operand->kind == ExpressionKind::Conversion &&
+-            !operand->as<ConversionExpression>().isImplicit()) {
++            !operand->as<ConversionExpression>().isImplicit() &&
++            (!operand->type->isFloating() || operand->type->isEquivalent(*type))) {
+             operand->sourceRange = syntax.sourceRange();
+             operand->type = type;
+             return *operand;
