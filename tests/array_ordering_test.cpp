@@ -1,5 +1,9 @@
 #include <doctest/doctest.h>
 
+#include <format>
+
+#include <algorithm>
+
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -1213,4 +1217,66 @@ TEST_CASE("sort, rsort and reverse move elements that are arrays (LRM 7.12.2)") 
             CHECK(run_capture(src) == "1:10 2:20 3:30 \n3:30 2:20 1:10 \n1:10 2:20 3:30 \n");
         }
     }
+}
+
+// A method that changes its object needs one that may be changed, as an assignment does (6.20,
+// 10.4, 11.4.11), and so does the seed $random writes back (20.14.1).
+TEST_CASE("a method cannot change a constant, a net or the value of an operator") {
+    for (const char* const stmt : {
+           "K.sort()",
+           "cq.reverse()",
+           "cq.push_back(1)",
+           "void'(cq.pop_front())",
+           "cq.insert(0, 1)",
+           "cq.delete()",
+           "cd.delete()",
+           "cd.shuffle()",
+           "ca.delete()",
+           "cs.putc(0, \"z\")",
+           "cs.itoa(1)",
+           "cs.realtoa(1.0)",
+           "w.reverse()",
+           "(c ? x : y).sort()",
+           "void'($random(k))",
+           "void'($random(5))",
+         }) {
+        const LowerResult r = lower_text(std::format(
+          "module m; localparam int K[2] = '{{2, 1}}; const int cq[$] = {{2, 1}}; const int cd[] = new[2]; "
+          "const int ca[int] = '{{1: 2}}; const string cs = \"ab\"; const int k = 3; wire [3:0] w [2]; bit c; "
+          "int x[2], y[2]; initial {}; endmodule",
+          stmt));
+        INFO(stmt);
+        CHECK_FALSE(r.ok);
+        CHECK(std::ranges::any_of(r.diagnostics, [](const Diagnostic& d) {
+            return d.severity == Severity::Error && d.reason == ErrorReason::Illegal;
+        }));
+    }
+}
+
+// A function's result is a variable of its own (13.4.1), and a const handle keeps its object
+// changeable (8.26).
+TEST_CASE("a method may change a call's result and what a const handle refers to") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            typedef int q_t[$];
+            class C;
+                int q[$];
+                const int fixed[$];
+                function new();
+                    fixed.push_back(1);
+                endfunction
+            endclass
+            function q_t f();
+                f = {2, 1};
+            endfunction
+            const C c = new;
+            integer seed = 1;
+            initial begin
+                f().sort();
+                c.q.sort();
+                $display($random(seed));
+            end
+        endmodule
+    )");
+    CHECK_MESSAGE(r.ok, r.diagnostic_text());
 }

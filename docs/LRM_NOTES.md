@@ -3216,3 +3216,12 @@ bounds are computed (11.4.13).
 Inferred, except the `?:` and concatenation assignments, which the text settles. Code:
 `patches/slang-literal-operator-result.patch`. Tests: `tests/string_test.cpp` ("a number does
 not convert to a string without a cast").
+
+## 193. What a method that changes its object may be called on (11.4.11, 13.4.1, 13.5)
+
+Only what an assignment could write, and also the result of a function call, which 13.4.1 lets
+be used as a variable. `(c ? x : y).sort()` is illegal: the operator yields a value.
+
+Inferred. Code: `patches/slang-modifiable-method-objects.patch`. Tests:
+`tests/array_ordering_test.cpp` ("a method cannot change a constant, a net or the value of an
+operator").

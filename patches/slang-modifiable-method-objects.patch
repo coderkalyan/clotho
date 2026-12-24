@@ -1,0 +1,212 @@
+diff --git a/include/slang/ast/SystemSubroutine.h b/include/slang/ast/SystemSubroutine.h
+--- a/include/slang/ast/SystemSubroutine.h
++++ b/include/slang/ast/SystemSubroutine.h
+@@ -136,6 +136,11 @@
+ 
+     /// Helper method to register the given expression as an lvalue.
+     static void registerLValue(const Expression& expr, const ASTContext& context);
++
++    /// Reports an error unless a method may change @a object, which registers it as an lvalue.
++    /// A function's result is a variable of its own (IEEE 1800-2023 13.4.1); a constant and
++    /// the value of an operator are not.
++    static bool requireModifiable(const Expression& object, const ASTContext& context);
+ };
+ 
+ /// An implementation of the SystemSubroutine interface that has
+@@ -184,9 +189,9 @@
+ 
+     NonConstantFunction(KnownSystemName knownNameId, const Type& returnType,
+                         size_t requiredArgs = 0, const std::vector<const Type*>& argTypes = {},
+-                        bool isMethod = false) :
++                        bool isMethod = false, bool isFirstArgLValue = false) :
+         SimpleSystemSubroutine(knownNameId, SubroutineKind::Function, requiredArgs, argTypes,
+-                               returnType, isMethod) {}
++                               returnType, isMethod, isFirstArgLValue) {}
+ 
+     ConstantValue eval(EvalContext& context, const Args&, SourceRange range,
+                        const CallExpression::SystemCallInfo&) const final {
+diff --git a/source/ast/SystemSubroutine.cpp b/source/ast/SystemSubroutine.cpp
+--- a/source/ast/SystemSubroutine.cpp
++++ b/source/ast/SystemSubroutine.cpp
+@@ -107,10 +107,22 @@
+     if (!checkArgCount(context, isMethod, args, range, requiredArgs, argTypes.size()))
+         return comp.getErrorType();
+ 
+-    if (isFirstArgLValue && !args.empty())
+-        registerLValue(*args[0], context);
++    if (isFirstArgLValue && !args.empty()) {
++        if (!isMethod)
++            registerLValue(*args[0], context);
++        else if (!requireModifiable(*args[0], context))
++            return comp.getErrorType();
++    }
+ 
+     return *returnType;
+ }
+ 
++bool SystemSubroutine::requireModifiable(const Expression& object, const ASTContext& context) {
++    if (object.kind == ExpressionKind::Call) {
++        registerLValue(object, context);
++        return true;
++    }
++    return object.requireLValue(context);
++}
++
+ } // namespace slang::ast
+diff --git a/source/ast/builtins/ArrayMethods.cpp b/source/ast/builtins/ArrayMethods.cpp
+--- a/source/ast/builtins/ArrayMethods.cpp
++++ b/source/ast/builtins/ArrayMethods.cpp
+@@ -142,6 +142,9 @@
+             }
+         }
+ 
++        if (!requireModifiable(*args[0], context))
++            return comp.getErrorType();
++
+         return comp.getVoidType();
+     }
+ 
+@@ -217,7 +220,8 @@
+     const Type& checkArguments(const ASTContext& context, const Args& args, SourceRange range,
+                                const Expression*) const final {
+         auto& comp = context.getCompilation();
+-        if (!checkArgCount(context, true, args, range, 0, 0))
++        if (!checkArgCount(context, true, args, range, 0, 0) ||
++            !requireModifiable(*args[0], context))
+             return comp.getErrorType();
+ 
+         return comp.getVoidType();
+@@ -548,7 +552,7 @@
+ public:
+     explicit DynArrayDeleteMethod(const Builtins& builtins) :
+         SimpleSystemSubroutine(KnownSystemName::Delete, SubroutineKind::Function, 0, {},
+-                               builtins.voidType, true) {}
++                               builtins.voidType, true, /* isFirstArgLValue */ true) {}
+ 
+     ConstantValue eval(EvalContext& context, const Args& args, SourceRange,
+                        const CallExpression::SystemCallInfo&) const final {
+@@ -593,6 +597,9 @@
+                 return badArg(context, *args[1]);
+         }
+ 
++        if (!requireModifiable(*args[0], context))
++            return comp.getErrorType();
++
+         return comp.getVoidType();
+     }
+ 
+@@ -729,7 +736,8 @@
+     const Type& checkArguments(const ASTContext& context, const Args& args, SourceRange range,
+                                const Expression*) const final {
+         auto& comp = context.getCompilation();
+-        if (!checkArgCount(context, true, args, range, 0, 0))
++        if (!checkArgCount(context, true, args, range, 0, 0) ||
++            !requireModifiable(*args[0], context))
+             return comp.getErrorType();
+ 
+         return *args[0]->type->getArrayElementType();
+@@ -785,11 +793,10 @@
+     const Type& checkArguments(const ASTContext& context, const Args& args, SourceRange range,
+                                const Expression*) const final {
+         auto& comp = context.getCompilation();
+-        if (!checkArgCount(context, true, args, range, 1, 1))
++        if (!checkArgCount(context, true, args, range, 1, 1) ||
++            !requireModifiable(*args[0], context))
+             return comp.getErrorType();
+ 
+-        registerLValue(*args[0], context);
+-
+         return comp.getVoidType();
+     }
+ 
+@@ -842,11 +849,10 @@
+     const Type& checkArguments(const ASTContext& context, const Args& args, SourceRange range,
+                                const Expression*) const final {
+         auto& comp = context.getCompilation();
+-        if (!checkArgCount(context, true, args, range, 2, 2))
++        if (!checkArgCount(context, true, args, range, 2, 2) ||
++            !requireModifiable(*args[0], context))
+             return comp.getErrorType();
+ 
+-        registerLValue(*args[0], context);
+-
+         if (!args[1]->type->isIntegral())
+             return badArg(context, *args[1]);
+ 
+@@ -889,7 +895,8 @@
+     const Type& checkArguments(const ASTContext& context, const Args& args, SourceRange range,
+                                const Expression*) const final {
+         auto& comp = context.getCompilation();
+-        if (!checkArgCount(context, true, args, range, 0, 1))
++        if (!checkArgCount(context, true, args, range, 0, 1) ||
++            !requireModifiable(*args[0], context))
+             return comp.getErrorType();
+ 
+         if (args.size() > 1) {
+@@ -1100,8 +1107,9 @@
+         REGISTER(kind, ArrayReverse, );
+ 
+         addSystemMethod(kind,
+-                        std::make_shared<NonConstantFunction>(KnownSystemName::Shuffle, voidType, 0,
+-                                                              std::vector<const Type*>{}, true));
++                        std::make_shared<NonConstantFunction>(
++                            KnownSystemName::Shuffle, voidType, 0, std::vector<const Type*>{},
++                            true, /* isFirstArgLValue */ true));
+     }
+ 
+     // Associative arrays also alias "size" to "num" for some reason.
+diff --git a/source/ast/builtins/NonConstFuncs.cpp b/source/ast/builtins/NonConstFuncs.cpp
+--- a/source/ast/builtins/NonConstFuncs.cpp
++++ b/source/ast/builtins/NonConstFuncs.cpp
+@@ -235,8 +235,9 @@
+ 
+ class DistributionFunc : public SystemSubroutine {
+ public:
+-    DistributionFunc(KnownSystemName knownNameId, size_t numArgs) :
+-        SystemSubroutine(knownNameId, SubroutineKind::Function), numArgs(numArgs) {
++    DistributionFunc(KnownSystemName knownNameId, size_t numArgs, size_t optional = 0) :
++        SystemSubroutine(knownNameId, SubroutineKind::Function), numArgs(numArgs),
++        optional(optional) {
+         hasOutputArgs = true;
+     }
+ 
+@@ -250,10 +251,10 @@
+     const Type& checkArguments(const ASTContext& context, const Args& args, SourceRange range,
+                                const Expression*) const final {
+         auto& comp = context.getCompilation();
+-        if (!checkArgCount(context, false, args, range, numArgs, numArgs))
++        if (!checkArgCount(context, false, args, range, numArgs - optional, numArgs))
+             return comp.getErrorType();
+ 
+-        for (size_t i = 0; i < numArgs; i++) {
++        for (size_t i = 0; i < args.size(); i++) {
+             if (!args[i]->type->isIntegral())
+                 return badArg(context, *args[i]);
+         }
+@@ -269,6 +270,8 @@
+ 
+ private:
+     size_t numArgs;
++    // How many of the trailing arguments may be left out.
++    size_t optional;
+ };
+ 
+ class SampledFunc : public SystemSubroutine {
+@@ -590,7 +593,6 @@
+     REGISTER(KnownSystemName::Time, timeType);
+     REGISTER(KnownSystemName::STime, uintType);
+     REGISTER(KnownSystemName::RealTime, realTimeType);
+-    REGISTER(KnownSystemName::Random, intType, 0, intArg);
+     REGISTER(KnownSystemName::URandom, uintType, 0, intArg);
+     REGISTER(KnownSystemName::URandomRange, uintType, 1,
+              std::vector<const Type*>{&uintType, &uintType});
+@@ -612,6 +614,9 @@
+ 
+ #undef REGISTER
+ 
++    // $random's seed, like that of a distribution, is one it writes back (IEEE 1800-2023 20.14.1).
++    addSystemSubroutine(std::make_shared<DistributionFunc>(KnownSystemName::Random, 1, 1));
++
+ #define FUNC(name, numArgs) addSystemSubroutine(std::make_shared<DistributionFunc>(name, numArgs))
+     FUNC(KnownSystemName::DistUniform, 3);
+     FUNC(KnownSystemName::DistNormal, 3);
