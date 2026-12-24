@@ -168,7 +168,7 @@ llvm::Constant* DesignEmitter::trace_shape(llvm::Module& m, Signal sig) {
     const uint64_t          stride = planes.extent().bytes;
     const uint64_t          count  = s.is_array ? s.elem_count : 1;
     // The park copies these bytes and the slot poll reads them: a storage past this size is not
-    // read (a large memory), which R6b says it skips.
+    // read (a large memory), which R6.3 then skips.
     constexpr uint64_t max_bytes = 2048;
     llvm::Constant*    result    = none;
     if (stride * count <= max_bytes) {

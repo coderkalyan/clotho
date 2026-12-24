@@ -4,10 +4,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The checker of the scheduler trace (docs/design/scheduler-trace.md): the events of
-// Trace.h as they arrive, and rule R5 of docs/design/scheduler-rules.md as predicates
-// over them. Online: each call updates the state of one activation and tests the event
-// against it, and the first violation ends the run before its consequences.
+// The checker of the scheduler trace: it takes the events of Trace.h as they arrive and
+// tests the rules of `kRules` below over them. Each call updates the state of one
+// activation and tests the event against it, and the first violation ends the run before
+// its consequences.
+//
+// A violation is a bug in Clotho or in the wording of a rule, never in the design. The
+// report names the rule, and `clotho run` on the design reproduces it with source
+// locations. A bug that is not fixed at once gets a GitHub issue and an entry in
+// tests/trace-check-known.txt.
 //
 // Built only with CLOTHO_EXTRA_ASSERTS. It includes Trace.h and the standard library and
 // nothing of the code it checks: lists come from the IR facts the backend reports at each
@@ -75,7 +80,7 @@ struct Entry {
     const void*           x;
     const char*           name;
     uint64_t              edge;
-    // How to read the value at `x`, and the bytes it held at the park (R6b); null and empty for
+    // How to read the value at `x`, and the bytes it held at the park (R6.3); null and empty for
     // an event or a storage the checker does not read.
     const rt_trace_shape* shape = nullptr;
     std::vector<uint8_t>  snap;
@@ -125,7 +130,7 @@ struct Act {
     bool                    home_reactive = false;
     // The thread's home, as the trace knows it (R25).
     Home                    home          = Home::Unknown;
-    // What the last park waits on, for the parks that name a record or a queue (B43).
+    // What the last park waits on, for the parks that name a record or a queue.
     uintptr_t               rec           = 0;
     bool                    dispatched    = false;
     // Owed until the first dispatch: a continuously active process evaluates at time zero (R15), a
@@ -691,7 +696,98 @@ const char* chg_path_name(uint32_t p) {
     return "?";
 }
 
-// What a rule's id names, for the first line of a report.
+// The rules the checks belong to, printed in the report of a violation: the LRM's, with the
+// choice Clotho makes where the LRM leaves one. A check need not test all of its rule, so a
+// run that breaks no check may still break a rule. A check's id is its rule's number and a
+// number of its own ("R5.1"). The known lists name checks by id, so an id is never reused,
+// and the numbers have gaps.
+constexpr struct {
+    const char* number;
+    const char* text;
+} kRules[] = {
+    // No check asks that the reactive regions are empty when Active runs again (#1450).
+    { "R1",
+      "A time slot runs Preponed, then Active, Inactive, NBA and Observed in this order until all are empty, "
+      "then Reactive, Re-Inactive and Re-NBA. If that gave the first group work, it runs again. Postponed runs "
+      "last, and time advances only when every region is empty (LRM 4.4, 4.5)." },
+    { "R2",
+      "A process that waits for #d resumes exactly d later. The processes that wait for #0 become active "
+      "together, once the Active region is empty. A delay with an x or z bit is zero (LRM 4.4.2.3, 4.5, "
+      "9.4.1)." },
+    { "R4",
+      "A body that runs once per call or time step runs in its own region: $strobe and $monitor print in the "
+      "Postponed region (LRM 4.4.2.9)." },
+    { "R5",
+      "A process waits only from the moment it reaches a control, only for what the control lists, and resumes "
+      "once for it (LRM 9.4.2, 15.5.2)." },
+    // The checks see the changes a commit reports, so a nonblocking update that a later one of its
+    // pass overwrites is not missed (#344).
+    { "R6",
+      "Every change of a variable or net, and every trigger of an event, wakes the processes that wait for it, and "
+      "a write that changes nothing wakes none (LRM 4.5, 9.4.2, 15.5.1)." },
+    { "R7",
+      "Only bit 0 makes an edge. From 0 to 1, x or z and from x or z to 1 is a posedge, from 1 to 0, x or z and "
+      "from x or z to 0 a negedge, and edge is either. Between x and z the value changes with no edge (LRM 9.4.2, "
+      "Table 9-2)." },
+    { "R11",
+      "The update of `a <= #d b` is created when d has elapsed, that of `a <= @(e) b` when e occurs, or occurs "
+      "for the n-th time with `repeat (n)`. A control that lists one event object under two names counts one "
+      "occurrence of it (LRM 4.9.4, 9.4.5, 15.5.5.1)." },
+    // R12.2 requires the update of a program's `t.q <= #d v` to be applied before the Reactive region, where
+    // LRM 24.3.1 has it in Re-NBA (#484).
+    { "R12",
+      "Nonblocking updates are applied in the NBA or Re-NBA region, in the order they were created. Clotho "
+      "creates one when the statement executes, or when its delay or event control ends, and applies those "
+      "created at one moment in the order their statements executed. `a <= #0 b` is a plain nonblocking "
+      "assignment (LRM 4.6, 10.4.2; docs/LRM_NOTES.md 51)." },
+    { "R14",
+      "An active force overrides a procedural assign, and both override every other write. A force, and the "
+      "release of a net, take effect at once (LRM 10.6; docs/LRM_NOTES.md 49)." },
+    { "R15", "Continuous assignments and port connections are evaluated at time zero (LRM 4.9.1)." },
+    // A net delay has a pending update for each bit (docs/lrm/983.md). Clotho keeps one for a whole vector
+    // net (#498), and that is what the checks test.
+    { "R16",
+      "A delayed continuous assignment or net delay drops its pending update when another value is to be "
+      "propagated before it arrives, and schedules none for the value the left side already has (LRM 10.3.3, "
+      "28.16). The update is an active event (LRM 4.9.1), and Clotho applies it before the Active region of its "
+      "time slot runs. With a zero delay it applies it in the NBA region instead, and the check follows Clotho "
+      "(#856)." },
+    { "R17",
+      "always_comb and always_latch start at time zero, after every initial and always procedure has started "
+      "(LRM 9.2.2.2, 9.2.2.3)." },
+    { "R20",
+      "`->> e` triggers e in the NBA or Re-NBA region, and several trigger in the order they became due. Clotho "
+      "triggers those due at one moment in the order their statements executed (LRM 4.6, 15.5.1; "
+      "docs/LRM_NOTES.md 51)." },
+    { "R22",
+      "join waits for every child, join_any for one and join_none for none. The children start when the parent "
+      "waits or ends (LRM 9.3.2)." },
+    { "R23",
+      "disable and kill() end every thread inside their target, the ones forked there included, and an ended "
+      "thread does not run again (LRM 9.6.2, 9.6.3, 9.7)." },
+    { "R24", "After $finish only final procedures run (LRM 9.2.3, 20.2; docs/LRM_NOTES.md 149)." },
+    // R25.1 also requires two things that are open bugs: a thread of the design stays in the Reactive region
+    // after an `expect`, where docs/LRM_NOTES.md 169 has it continue in Active (#950), and the resolver of a
+    // net a program drives runs in Reactive whichever driver changed, where LRM 24.3.2 has a design driver's
+    // change resolve in Active (#584).
+    { "R25",
+      "The threads of a program, its continuous assignments and port copies included, run in the reactive "
+      "regions (LRM 24.3.1, 24.3.2). The LRM leaves their order open (4.7), and Clotho runs the assignments and "
+      "copies before the procedures (docs/LRM_NOTES.md 50)." },
+};
+
+// The text of the rule that check `id` belongs to.
+const char* rule_text(const char* id) {
+    const size_t len = std::strcspn(id, ".");
+    for (const auto& r : kRules) {
+        if (std::strlen(r.number) == len && std::strncmp(id, r.number, len) == 0) {
+            return r.text;
+        }
+    }
+    return "?";
+}
+
+// What a check's id names, for the first line of a report.
 const char* rule_title(const char* rule) {
     static const struct {
         const char* id;
@@ -712,6 +808,7 @@ const char* rule_title(const char* rule) {
         { "R20.1", "->> region" },
         { "R20.2", "->> order" },
         { "R20.3", "->> left untriggered" },
+        { "R24.1", "activity after $finish" },
         { "R24.2", "run after $finish" },
         { "R1.1", "region order" },
         { "R1.2", "region left with work" },
@@ -917,6 +1014,7 @@ void fail(const char* rule, const std::string& what, uintptr_t a, const std::str
     const char* title = rule_title(rule);
     appendf(g.report, "rule %s (%s): ", rule, title);
     g.report += what + "\n";
+    g.report += std::string("  the rule:   ") + rule_text(rule) + "\n";
     appendf(g.report, "  time:       tick %llu\n", static_cast<unsigned long long>(g.now));
     if (a != 0) {
         g.report += "  activation: " + act_text(a) + "\n";
@@ -983,7 +1081,7 @@ bool listed(const std::vector<Entry>& v, const void* x, uint32_t fact) {
     return false;
 }
 
-// Whether a wake names another record or queue than the park it reaches waits on (B43). Either
+// Whether a wake names another record or queue than the park it reaches waits on. Either
 // side naming none says nothing.
 bool other_record(const Act& act, const void* x) {
     return act.rec != 0 && x != nullptr && reinterpret_cast<uintptr_t>(x) != act.rec;
@@ -1342,7 +1440,7 @@ void fail_order(const Key&                   k,
 }
 
 // The pass ends: each plane an update writes must hold what the updates that were created before
-// the pass began give, applied in creation order. The ones released during it wait for the next (B42).
+// the pass began give, applied in creation order. The ones released during it wait for the next.
 void settle_pass() {
     std::vector<Upd>& pend = g.pending;
     std::vector<Ent>  ents;
@@ -1891,7 +1989,7 @@ void settle_owed() {
     g.owed.clear();
 }
 
-// R6b: at the end of a slot, an activation still parked whose entry the change from its bytes at the
+// R6.3: at the end of a slot, an activation still parked whose entry the change from its bytes at the
 // park to its bytes now satisfies was never woken, by a store no bracket reported or one it skipped.
 // R2.3: an activation still parked at a `#d` whose deadline is now or past was never woken by its
 // timer.
@@ -2920,7 +3018,7 @@ extern "C" void rt_trace_inertial_applied(const void* rec_) {
     if (r == nullptr || r->state != IState::Fired) {
         return;
     }
-    // The wheel's records are applied by the commit at the top of their slot, before the Active region (S26); a
+    // The wheel's records are applied by the commit at the top of their slot, before the Active region; a
     // zero delay cannot arm the wheel, and its update lands in the NBA region of the slot.
     const bool wheel = r->deadline > r->armed_at;
     if (wheel ? g.region != RT_TRACE_REG_PREPONED : !g.in_pass) {
@@ -3015,7 +3113,7 @@ extern "C" void rt_trace_finish(void) {
     }
     g.finished  = true;
     g.finish_at = g.seq;
-    // What the finishing slot left staged is never applied: the run ends here (decision 5).
+    // What the finishing slot left staged is never applied: the run ends here.
     for (Upd& u : g.pending) {
         retire(u);
     }
@@ -3047,7 +3145,7 @@ extern "C" void rt_trace_region(uint32_t region) {
             return;
         }
         // The commit at the top of the slot has applied every inertial update the wheel fired, before the Active
-        // region reads the nets (S26).
+        // region reads the nets.
         if (region == RT_TRACE_REG_ACTIVE && from == RT_TRACE_REG_PREPONED && g.inert_wheel_waiting > 0) {
             fail("R16.5",
                  "an inertial update that the wheel fired was not applied before the Active region began: its readers would see the old value",

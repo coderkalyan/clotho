@@ -3800,7 +3800,7 @@ private:
         // A sampled term that reads a class property or a virtual-interface member, beside
         // a signal or an event: refused for now. A wake does not say which registration
         // woke it, so the loop would lose what the plain term's own wait catches (a pulse
-        // that reverts in its step, R8).
+        // that reverts in its step, which is still an event, LRM 9.4.2).
         Mixed,
     };
 

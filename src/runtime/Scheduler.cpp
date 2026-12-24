@@ -639,7 +639,7 @@ uint64_t inertial_decide(uint32_t idx, uint32_t same_as_pending, uint32_t same_a
 extern "C" uint64_t rt_inertial_decide(uint32_t idx, uint32_t same_as_pending, uint32_t same_as_cur) {
     const uint64_t epoch = inertial_decide(idx, same_as_pending, same_as_cur);
 #ifdef CLOTHO_EXTRA_ASSERTS
-    // Whether this is LRM 10.3.3 is the trace's to say (docs/design/scheduler-trace.md, R16).
+    // Whether this is LRM 10.3.3 is the trace's to say (TraceCheck.cpp, R16).
     rt_trace_inertial_decide(idx, same_as_pending, same_as_cur, epoch);
 #endif
     return epoch;
@@ -667,6 +667,8 @@ extern "C" void rt_inertial_after(rt_wheel* wheel, void* rec, uint64_t ticks, ui
     w->inertial         = { .epoch = epoch, .site = idx };
     assert(w->update()->kind->roots == RT_NBA_NO_ROOTS && "a net holds no handle");
     if (ticks == 0) {
+        // LRM 10.3.3 names no region for the update of a zero delay. It is performed in the NBA region of
+        // the time step (#856).
         w->delayed = 1;
         nba_release(w, 0);
         return;
@@ -840,7 +842,7 @@ extern "C" int rt_wheel_advance(rt_wheel* wheel, void* ctx) {
         }
     }
 #ifdef CLOTHO_EXTRA_ASSERTS
-    // The scheduler trace's checker found a violation (docs/design/scheduler-trace.md): the
+    // The scheduler trace's checker found a violation (TraceCheck.cpp): the
     // run ends here, before any consequence of it, without the finals.
     if (rt_trace_halted() != 0) [[unlikely]] {
         g_halt = Halt::Trace;
@@ -1232,7 +1234,7 @@ int32_t g_run_status = 0;
 constexpr int32_t kInterruptedStatus = 130;
 
 #ifdef CLOTHO_EXTRA_ASSERTS
-// The exit status of a run the scheduler trace's checker ended (docs/design/scheduler-trace.md):
+// The exit status of a run the scheduler trace's checker ended (TraceCheck.cpp):
 // its own, so that a script tells it from a design's `$fatal` (1) and from an interrupt.
 constexpr int32_t kTraceViolationStatus = 99;
 

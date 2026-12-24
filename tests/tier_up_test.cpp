@@ -85,7 +85,7 @@ endmodule
 
 // Two instances of one unit's clocked block on one clock net, which their ports
 // merge with (LRM 23.3.3.7): one schedule group of two rows, which a dispatcher
-// in root runs (scheduler-rules.md S10). The only other thunk is the continuous
+// in root runs. The only other thunk is the continuous
 // assignment driving the net. Each clock edge is a time step of its own, so under
 // stress the edges alternate between the two compilations.
 constexpr std::string_view kRows = R"(
