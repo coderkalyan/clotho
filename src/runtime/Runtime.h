@@ -812,12 +812,12 @@ struct rt_string;
 void rt_sformat_str(struct rt_string* dst, const char* fmt, uint32_t argc, const rt_arg* argv,
                     const rt_alloc_site* site, const rt_fmt_dyn* dyn);
 
-// $fgets(str, fd) into a `string` destination: no fixed width, so the whole
-// line is read (stopping after a newline or at EOF) and assigned to `dst`.
+// $fgets(str, fd) into a `string` destination: a line is read (stopping after a
+// newline, at EOF, or after `limit` characters unless that is 0) and assigned to `dst`.
 // -> the character count, or 0 on EOF / error, in which case `dst` is left
 // unchanged (matches rt_fgets's packed-vector behavior on a 0-byte read).
 // `site` locates the read for an allocation-failure report.
-int32_t rt_fgets_str(struct rt_string* dst, int32_t fd, const rt_alloc_site* site);
+int32_t rt_fgets_str(struct rt_string* dst, int32_t fd, uint32_t limit, const rt_alloc_site* site);
 
 // $ferror(fd, str) (LRM §21.3.6): write the descriptor's most recent error message
 // into the string variable at `mm` / `z` (`width` bits) and return its error code
@@ -1145,7 +1145,8 @@ int32_t rt_test_plusargs(const char* s, uint32_t len);
 
 // $value$plusargs(user_string, var) (LRM §21.6): `prefix`/`prefix_len` are
 // the plusarg_string portion of user_string (a compile-time literal); `conv`
-// is the format character ('d'/'o'/'b'/'h'/'s'). Searches the plusargs in
+// is the format character ('d'/'o'/'b'/'h'/'x'/'s'), whose digits are those of
+// rt_sscanf. Searches the plusargs in
 // order for one whose prefix matches `prefix`; on a match, converts its
 // remainder per `conv` into `arg` (zero-padded / truncated to `arg->width`,
 // a negative value always truncates, an illegal character writes 'bx) and
@@ -1984,10 +1985,9 @@ int32_t rt_string_atohex(const rt_string* s);
 int32_t rt_string_atooct(const rt_string* s);
 int32_t rt_string_atobin(const rt_string* s);
 
-// s.atoreal() (LRM §6.16.10): parses a real-literal-like prefix, stopping at
-// the first non-conforming character; 0.0 if no digits matched. Unlike the
-// atoi family, leading whitespace and an optional '+' are skipped first
-// (verified against iverilog).
+// s.atoreal() (LRM §6.16.10): the value of the real number `s` begins with, 0.0 if
+// there is none. Unlike the atoi family it accepts leading white space and a sign
+// (docs/LRM_NOTES.md, note 89).
 double rt_string_atoreal(const rt_string* s);
 
 // dst = sign + magnitude of `i` in the given base, lowercase digits (LRM

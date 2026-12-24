@@ -1,12 +1,12 @@
-name: Publish design docs
+name: Publish docs
 
-# The website builds /dev/ from docs/design/ on main (the fetch script in
+# The website builds pages from these directories on main (the fetch script in
 # coderkalyan/clotho.ksriram.dev), so a change there asks Netlify to rebuild.
 # Its own workflow because ci.yml ignores documentation-only pushes.
 on:
   push:
     branches: [main]
-    paths: ["docs/design/**"]
+    paths: ["docs/design/**", "docs/errors/**", "docs/lrm/**"]
 
 jobs:
   rebuild-website:
