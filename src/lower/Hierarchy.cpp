@@ -1474,26 +1474,19 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 const ir::Place dst = lower_lvalue(a.left(), b, Access::Write);
                 const ir::Place src = port_lvalue(Access::Read);
                 emit_agg_copy(dst, src, lower_type(*a.left().type), hir::Inst::Tag::Store, b, l);
-            } else if (a.left().kind == ExpressionKind::Concatenation) {
-                // Output connected to a concatenation target `.o({a,b})`:
-                // sample the child net once and scatter it MSB-first into the
-                // operands, the same destructure as `{a,b} = x` (store_concat).
-                reject_concat_resolved_driver(a.left());
-                const ir::Index val = lower_port_output(a, port_rvalue(), b);
-                store_concat(a.left().as<ConcatenationExpression>(), val, hir::Inst::Tag::Store, b, l);
             } else {
-                const ir::Index val = port_rvalue();
-                const ir::Place dst = lower_lvalue(a.left(), b, Access::Write);
-                const ir::Index src = lower_port_output(a, val, b);
+                if (a.left().kind == ExpressionKind::Concatenation) {
+                    reject_concat_resolved_driver(a.left());
+                } else if (as_assignment_pattern(a.left()) != nullptr) {
+                    // TODO: an output onto an assignment pattern (#873). with_force_wake and the
+                    // records of a net's drivers look for parts in a concatenation only.
+                    unsupported("an output port connected to an assignment pattern is not supported");
+                }
                 // The copy is an implicit continuous assignment (LRM 4.9.6), so a `force`
                 // on the variable it drives overrides it and a `release` re-evaluates it
-                // (LRM 10.6.2), like `assign v = child_net;`. The gate is only where the
-                // root is a force target; every other copy is the plain store.
-                if (ForceInfo* fi = pca_info_of_lvalue(a.left())) {
-                    store_or_gate(fi, hir::Inst::Tag::Store, dst, src, b, l);
-                } else {
-                    b.store(dst, src, l);
-                }
+                // (LRM 10.6.2), like `assign v = child_net;`.
+                const ir::Index val = lower_port_output(a, port_rvalue(), b);
+                write_target(bind_target(a.left(), b), val, b, l);
             }
             sens.push_back(ir::WaitEvent{ .signal = child_sig, .edge = ir::Edge::Any });
             sens = with_force_wake(std::move(sens), a.left());

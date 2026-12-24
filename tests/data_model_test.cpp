@@ -848,6 +848,32 @@ TEST_CASE("ref to a queue element survives a task delay with no mutation") {
     CHECK(out == "42\n");
 }
 
+// The reference has the address of an element of an inner queue, which an ordering method moves
+// to another position. Clotho cannot follow it and says so, instead of writing to a queue that
+// the reference does not name any more. The LRM has no such stop (13.5.2).
+TEST_CASE("a ref into a container that an ordering method moved is reported") {
+    for (const char* method : { "q.reverse()", "q.sort() with (-item[0])" }) {
+        CAPTURE(method);
+        const std::string     src = std::string("module m;\n"
+                                                "    int q[$][$];\n"
+                                                "    task automatic hold(ref int r);\n"
+                                                "        ") +
+                                    method +
+                                    ";\n"
+                                    "        r = 9;\n"
+                                    "    endtask\n"
+                                    "    initial begin\n"
+                                    "        q = '{'{1}, '{2}};\n"
+                                    "        hold(q[0][0]);\n"
+                                    "    end\n"
+                                    "endmodule\n";
+        const test::DesignRun run = test::run_design_captured(src);
+        CHECK(test::design_exit_code(run) != 0);
+        CHECK(run.err.find("fatal: ref 'hold argument 1' is stale: ") != std::string::npos);
+        CHECK(run.err.find("5 |         r = 9;\n") != std::string::npos);
+    }
+}
+
 // A stable root points `epoch` at the immutable zero global and passes
 // expect == 0, so a fixed unpacked array element and a module signal are never
 // reported stale, however much any container is restructured while the ref is

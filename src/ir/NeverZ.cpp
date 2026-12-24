@@ -199,22 +199,19 @@ private:
             case Inst::Tag::AssocNum:
             case Inst::Tag::ContainerFmtP:
             case Inst::Tag::ContainerReset:
+            case Inst::Tag::ContainerSort:
             case Inst::Tag::DynArrayDelete:
             case Inst::Tag::DynArrayNew:
             case Inst::Tag::DynArrayReverse:
-            case Inst::Tag::DynArrayRsort:
             case Inst::Tag::DynArrayShuffle:
             case Inst::Tag::DynArraySize:
-            case Inst::Tag::DynArraySort:
             case Inst::Tag::QueueDeleteAll:
             case Inst::Tag::QueueDeleteIdx:
             case Inst::Tag::QueuePopBack:
             case Inst::Tag::QueuePopFront:
             case Inst::Tag::QueueReverse:
-            case Inst::Tag::QueueRsort:
             case Inst::Tag::QueueShuffle:
             case Inst::Tag::QueueSize:
-            case Inst::Tag::QueueSort:
             case Inst::Tag::Load:
             case Inst::Tag::Store:
             case Inst::Tag::AggEq:

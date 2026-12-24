@@ -382,6 +382,18 @@ TEST_CASE("operations on a whole queue built from both ends") {
     CHECK(run_capture(std::string(of_string) + std::string(body)) == "9 keys\n");
 }
 
+// LRM 21.2.1.6 prints an element as it would print unformatted, which for a shortreal is its
+// value (LRM 6.12: a shortreal is a 32-bit real).
+TEST_CASE("%p of a queue and a dynamic array of shortreals") {
+    CHECK(run_capture(R"(
+        module m;
+            shortreal q[$] = '{1.5, -2.25, 0.5};
+            shortreal d[] = '{4.0, 8.5};
+            initial $display("%p %p", q, d);
+        endmodule
+    )") == "'{1.5, -2.25, 0.5} '{4, 8.5}\n");
+}
+
 // The physical slot of a queue element is head + i less cap when it reaches it,
 // not a 64-bit remainder on every element access (and no clamp of a zero
 // capacity, since an empty queue has no in-range index). The remainder was a
