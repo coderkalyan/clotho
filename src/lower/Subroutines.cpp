@@ -2333,18 +2333,6 @@ const slang::ast::ClassType* Lowerer::class_of_ref(ir::Ref ref) {
     internal_error("internal: class ref without a symbol");
 }
 
-namespace {
-
-// TODO: a dynamic array or queue bound to a fixed-size array formal (input or inout), and a
-// fixed-size array bound to an output or inout container formal (LRM 13.5 over 7.6). The
-// copy into the fixed-size side is an assignment whose sizes are compared at run time,
-// which is not lowered as a statement either ("whole unpacked array assignment").
-constexpr std::string_view kMixedArrayArgument =
-  "binding a dynamic array or queue to a fixed-size array formal, or a fixed-size array to an output "
-  "or inout dynamic array or queue formal, is not supported";
-
-} // namespace
-
 // Build the call-argument operands for a user function / task (LRM 13.5): an
 // input passes a value resized to the formal; a ref passes the actual's lvalue;
 // an output / inout uses a fresh caller temp (copied in from the actual for
@@ -2438,12 +2426,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 }
                 const ir::Place temp = make_canonical_agg_temp(pty, b, l);
                 args.push_back(temp);
-                outs.push_back(CopyOutArg{ temp,
-                                           &src,
-                                           lower_type(*src.type),
-                                           &formals[i]->getType(),
-                                           /*is_agg=*/true,
-                                           pty });
+                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), default_arg_this_ });
                 continue;
             }
             // A slice is a legal whole-array actual (LRM 7.4.5): same element
@@ -2486,7 +2469,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 }
             }
             if (dir != slang::ast::ArgumentDirection::In) {
-                outs.push_back(CopyOutArg{ temp, &src, pty, actual->type, /*is_agg=*/true, pty });
+                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), default_arg_this_ });
             }
             args.push_back(temp);
             continue;
@@ -2545,9 +2528,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                     emit_container_place_copy(temp, pty, lower_lvalue(src, b, Access::Read), src_ty, b, l);
                 }
                 args.push_back(temp);
-                CopyOutArg oc{ temp, &src, src_ty, &formals[i]->getType() };
-                oc.is_container = true;
-                outs.push_back(oc);
+                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), default_arg_this_ });
                 continue;
             }
             args.push_back(lower_lvalue(src, b, Access::Write));
@@ -2586,7 +2567,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             b.store(temp, in, l);
         }
         args.push_back(temp);
-        outs.push_back(CopyOutArg{ temp, actual, lower_type(*actual->type), &formals[i]->getType() });
+        outs.push_back(CopyOutArg{ temp, actual, &formals[i]->getType(), default_arg_this_ });
     }
     return args;
 }
@@ -2624,53 +2605,11 @@ ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, hir::Bui
     return temp;
 }
 
-// Copy each output / inout temp back to its actual after the call: actual =
-// (actual type) temp. Reuses the normal store path so width conversion and
-// complex actual lvalues (bit / part selects) work.
+// Assign each output / inout temp to its actual after the call (LRM 13.5).
 void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, hir::Builder& b, ir::SourceLoc l) {
     for (const CopyOutArg& oc : outs) {
-        if (oc.is_agg && is_handle_expr(*oc.actual)) {
-            // A fixed-size output formal bound to a dynamic array or queue: the actual
-            // is assigned from the formal and takes its size (LRM 7.5.1, 7.10.2).
-            emit_fixed_place_into_container(
-              lower_lvalue(*oc.actual, b, Access::Write), oc.actual_ty, oc.temp, oc.agg_ty, b, l);
-            continue;
-        }
-        if (oc.is_agg && is_positional_array_slice(*oc.actual)) {
-            // An indexed-slice output / inout actual: write the callee-written
-            // temp back position-wise, since the actual has no anchored lvalue.
-            // An out-of-range position drops its write (LRM 7.4.5).
-            emit_indexed_slice_copy(oc.actual->as<RangeSelectExpression>(),
-                                    oc.temp,
-                                    /*into_slice=*/true,
-                                    hir::Inst::Tag::Store,
-                                    b,
-                                    l);
-            continue;
-        }
-        const ir::Place dst = lower_lvalue(*oc.actual, b, Access::Write);
-        if (oc.is_container) {
-            emit_container_place_copy(dst, oc.actual_ty, oc.temp, lower_type(*oc.formal_ty), b, l);
-            continue;
-        }
-        if (oc.is_agg) {
-            // A whole-array output / inout: copy the callee-written temp back
-            // into the actual, the reverse of the copy-in above.
-            emit_agg_copy(dst, oc.temp, oc.agg_ty, hir::Inst::Tag::Store, b, l);
-            continue;
-        }
-        const ir::Index tv = b.load(oc.temp, l);
-        // A string temp's Load is its handle, and formal type == actual type (a
-        // mixed string / packed argument is refused in build_call_args), so there
-        // is nothing to coerce: the Store below deep-copies the handle into the
-        // actual, releasing whatever it held.
-        const bool      str = is_string_ref(oc.actual_ty);
-        const ir::Index val = str ? tv : coerce(tv, *oc.formal_ty, oc.actual_ty, b, l);
-        // The copy-back is an ordinary procedural write to the actual, so a
-        // forced / `assign`-driven actual drops it and keeps the override's
-        // value (LRM 10.6.2, matching iverilog 13); the call itself and the
-        // callee's write to its own temp are unaffected.
-        store_or_gate(pca_info_of_lvalue(*oc.actual), hir::Inst::Tag::Store, dst, val, b, l);
+        const Restore<std::optional<CtorThis>> scope(default_arg_this_, oc.default_this);
+        write_target_from(bind_target(*oc.actual, b), oc.temp, *oc.formal_ty, b, l);
     }
 }
 
