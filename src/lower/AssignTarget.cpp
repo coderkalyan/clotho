@@ -41,12 +41,12 @@ Lowerer::AssignTarget Lowerer::bind_target(const Expression& target, hir::Builde
         AssignTarget::Concat concat;
         concat.operands.reserve(pattern->elements().size());
         for (const Expression* e : pattern->elements()) {
-            const Expression& op  = unwrap_lvalue_elem(*e);
+            const Expression& op = unwrap_lvalue_elem(*e);
             if (op.type->isFloating()) {
                 illegal("a real operand of an assignment pattern is not legal as an lvalue: \"each member "
                         "expression shall have a bit-stream data type\" (LRM 10.9)");
             }
-            const ValueCat    cat = value_cat(lower_type(*op.type));
+            const ValueCat cat = value_cat(lower_type(*op.type));
             if (cat == ValueCat::string || cat == ValueCat::handle) {
                 // TODO: string / queue / dynamic-array / associative-array element in
                 // an assignment-pattern lvalue.
@@ -89,19 +89,20 @@ ir::Index Lowerer::read_target(const AssignTarget& target, hir::Builder& b, ir::
 }
 
 // Assigns `value`, which is of the target's type, except where a force holds (LRM 10.6.2).
-// `tag` and `nbt` say when, as for store_leaf.
-void Lowerer::write_target(const AssignTarget&  target,
-                           ir::Index            value,
-                           hir::Builder&        b,
-                           ir::SourceLoc        l,
-                           hir::Inst::Tag       tag,
-                           const IntraNbTiming* nbt) {
+void Lowerer::write_target(const AssignTarget& target,
+                           ir::Index           value,
+                           hir::Builder&       b,
+                           ir::SourceLoc       l,
+                           WriteWhen           when) {
     if (const auto* place = std::get_if<ir::Place>(&target.storage)) {
-        store_or_gate(pca_info_of_lvalue(*target.expr), tag, *place, value, b, l, nbt);
+        if (when.timing != nullptr) {
+            reject_timed_force_write(*target.expr);
+        }
+        assign_place(*place, value, b, l, when);
         return;
     }
     if (const auto* c = std::get_if<AssignTarget::StringChar>(&target.storage)) {
-        if (tag != hir::Inst::Tag::Store) {
+        if (when.at != hir::When::Now) {
             // TODO: nonblocking assignment to strings (needs a string-aware NBA staging path).
             throw LowerError{ ErrorReason::Unsupported,
                               "nonblocking assignment to a string is not supported",
@@ -120,52 +121,51 @@ void Lowerer::write_target(const AssignTarget&  target,
         const slang::ast::Type& type = *ops[k].expr->type;
         const ir::Index         bits =
           offset == 0 ? value : b.binary(hir::Inst::Tag::Srl, value, int_const(offset, 32, b, l), l);
-        write_target(ops[k], b.convert(bits, lower_type(type), type.isSigned(), l), b, l, tag, nbt);
+        write_target(ops[k], b.convert(bits, lower_type(type), type.isSigned(), l), b, l, when);
         offset += type.getBitWidth();
     }
 }
 
-// Assigns the variable `from` of type `type`, as a subroutine's output is (LRM 13.5). `tag` and
-// `nbt` say when, as for store_leaf; a container is assigned at once.
+// Assigns the variable `from` of type `type`, as a subroutine's output is (LRM 13.5). A
+// container is assigned at once.
 void Lowerer::write_target_from(const AssignTarget&     target,
                                 ir::Place               from,
                                 const slang::ast::Type& type,
                                 hir::Builder&           b,
                                 ir::SourceLoc           l,
-                                hir::Inst::Tag          tag,
-                                const IntraNbTiming*    nbt) {
+                                WriteWhen               when) {
     const ir::Ref from_ty = lower_type(type);
     const ir::Ref to_ty   = lower_type(*target.expr->type);
     if (is_handle_ref(from_ty)) {
         if (!is_handle_ref(to_ty)) {
             unsupported(std::string(kMixedArrayArgument));
         }
-        assert(tag == hir::Inst::Tag::Store);
+        assert(when.at == hir::When::Now);
         b.container_copy(std::get<ir::Place>(target.storage), from, l);
         return;
     }
     if (!is_agg_abi_ref(from_ty)) {
         const ir::Index value = b.load(from, l);
-        write_target(target, is_string_ref(to_ty) ? value : coerce(value, type, to_ty, b, l), b, l, tag, nbt);
+        write_target(target, is_string_ref(to_ty) ? value : coerce(value, type, to_ty, b, l), b, l, when);
         return;
     }
     if (const auto* slice = std::get_if<AssignTarget::Slice>(&target.storage)) {
-        assert(tag == hir::Inst::Tag::Store);
+        assert(when.at == hir::When::Now);
         // A position out of range takes no write (LRM 7.4.5).
         emit_indexed_slice_copy(*slice->expr, from, /*into_slice=*/true, hir::Inst::Tag::Store, b, l);
         return;
     }
     if (const auto* concat = std::get_if<AssignTarget::Concat>(&target.storage)) {
-        write_pattern_from(*concat, from, type, b, l, tag, nbt);
+        write_pattern_from(*concat, from, type, b, l, when);
         return;
     }
     const ir::Place to = std::get<ir::Place>(target.storage);
     if (is_handle_ref(to_ty)) {
-        assert(tag == hir::Inst::Tag::Store);
+        assert(when.at == hir::When::Now);
         // A dynamic array or queue takes the size of the array it is assigned (LRM 7.5.1, 7.10.2).
         emit_fixed_place_into_container(to, to_ty, from, from_ty, b, l);
     } else {
-        emit_agg_copy(to, from, from_ty, tag, b, l, nbt);
+        emit_agg_copy(to, from, from_ty, when.store_tag(), b, l, when.timing);
     }
 }
 
@@ -176,8 +176,7 @@ void Lowerer::write_pattern_from(const AssignTarget::Concat& pattern,
                                  const slang::ast::Type&     type,
                                  hir::Builder&               b,
                                  ir::SourceLoc               l,
-                                 hir::Inst::Tag              tag,
-                                 const IntraNbTiming*        nbt) {
+                                 WriteWhen                   when) {
     const auto&             ops     = pattern.operands;
     const ir::Ref           from_ty = lower_type(type);
     const slang::ast::Type& ct      = type.getCanonicalType();
@@ -187,7 +186,7 @@ void Lowerer::write_pattern_from(const AssignTarget::Concat& pattern,
                     "member count: \"Every member shall be covered\" (LRM 10.9.2)");
         }
         for (uint32_t i = 0; i < ops.size(); ++i) {
-            write_target_from(ops[i], b.member_select(from, i, from_ty, l), st->fields[i]->getType(), b, l, tag, nbt);
+            write_target_from(ops[i], b.member_select(from, i, from_ty, l), st->fields[i]->getType(), b, l, when);
         }
         return;
     }
@@ -199,7 +198,7 @@ void Lowerer::write_pattern_from(const AssignTarget::Concat& pattern,
     const ir::Type t = std::get<ir::Type>(module_.pool.get(from_ty));
     for (uint32_t i = 0; i < ops.size(); ++i) {
         write_target_from(
-          ops[i], b.elem_select(from, elem_coord_const(t, i, b, l), from_ty, l), array.elementType, b, l, tag, nbt);
+          ops[i], b.elem_select(from, elem_coord_const(t, i, b, l), from_ty, l), array.elementType, b, l, when);
     }
 }
 

@@ -59,15 +59,18 @@ struct NumberPlanes {
     uint32_t  words;
 };
 
-// Reads one number, a character at a time. The digits and `_`, which has no value and may
-// come first (LRM Table 21-7, 6.16.9), are always part of it; the caller says what else is.
-// Bits above the planes are dropped.
+// Reads one number, a character at a time. The digits, and `_` after the first of them,
+// which has no value, are always part of it; the caller says what else is. Bits above the
+// planes are dropped, and overflowed() tells that some of a based number's were set.
 class NumberReader {
 public:
     enum Accepts : uint8_t {
         kDigits  = 0,
         kSign    = 1, // a leading + or -
         kUnknown = 2, // x, z and ? digits; in decimal, one of them in place of the digits
+        // A `_` before the first digit, as in text that is converted (LRM Table 21-7,
+        // 6.16.9) and not in source text (5.7.1).
+        kLeadingUnderscore = 4,
     };
 
     NumberReader(int base, uint8_t accepts, NumberPlanes planes)
@@ -83,7 +86,7 @@ public:
     // Table 21-7).
     static NumberReader conversion(char conv, NumberPlanes planes) {
         const int base = conv == 'd' ? 10 : conv == 'o' ? 8 : conv == 'b' ? 2 : 16;
-        return { base, static_cast<uint8_t>(base == 10 ? kSign | kUnknown : kUnknown), planes };
+        return { base, static_cast<uint8_t>((base == 10 ? kSign | kUnknown : kUnknown) | kLeadingUnderscore), planes };
     }
 
     // Read the number that the text [first, last) begins with, and return its end.
@@ -106,6 +109,9 @@ public:
             return true;
         }
         if (c == '_') {
+            if (at_ != At::Digits && (accepts_ & kLeadingUnderscore) == 0) {
+                return false;
+            }
             at_ = At::Digits;
             return true;
         }
@@ -141,6 +147,11 @@ public:
 
     // The bits the digits of a based number stand for.
     uint32_t digit_bits() const { return digits_ * bits_; }
+
+    // Whether the planes lost a set bit of a based number's value.
+    bool overflowed() const {
+        return overflowed_;
+    }
 
     // Whether one more digit could need a bit the planes do not have, or the top bit, which
     // holds the sign of a decimal number. A leading zero counts: it adds to digit_bits().
@@ -179,6 +190,7 @@ private:
             }
             return;
         }
+        overflowed_ |= planes_.must[planes_.words - 1] >> (64 - bits_) != 0;
         shift_in(planes_.must, must);
         if ((accepts_ & kUnknown) != 0) {
             shift_in(planes_.may, may);
@@ -198,8 +210,9 @@ private:
     uint32_t     bits_; // per digit; 0 for decimal
     uint32_t     digits_ = 0;
     uint8_t      accepts_;
-    At           at_       = At::Start;
-    bool         negative_ = false;
+    At           at_         = At::Start;
+    bool         negative_   = false;
+    bool         overflowed_ = false;
 };
 
 } // namespace rt_internal

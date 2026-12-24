@@ -4,9 +4,6 @@
 
 namespace clotho::lower {
 
-// Emit one leaf store of an assignment. `t` null -- every caller but the
-// nonblocking intra-assignment one -- is the ordinary immediate / NBA store;
-// non-null defers this leaf through its own record (LRM 9.4.5).
 // The 1-bit constant `value` in the domain of the 1-bit value `like`, for a
 // case-equality against it: the IR compares operands of one domain.
 ir::Index Lowerer::bit_like(ir::Index like, uint64_t value, hir::Builder& b, ir::SourceLoc l) {
@@ -30,15 +27,14 @@ ir::Index Lowerer::in_lvalue_domain(ir::Place lv, ir::Index v, hir::Builder& b, 
     return to.four_state ? b.to_four(v, t, l) : b.to_two(v, t, l);
 }
 
-void Lowerer::store_leaf(hir::Inst::Tag       tag,
-                         const IntraNbTiming* t,
-                         ir::Place            lv,
-                         ir::Index            value,
-                         hir::Builder&        b,
-                         ir::SourceLoc        l) {
-    const ir::Index v = in_lvalue_domain(lv, value, b, l);
+// `when.timing` null -- every write but a nonblocking intra-assignment one -- is an
+// ordinary immediate / NBA assignment; non-null defers this write through its own
+// record (LRM 9.4.5).
+void Lowerer::assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::SourceLoc l, WriteWhen when) {
+    const ir::Index      v = in_lvalue_domain(lv, value, b, l);
+    const IntraNbTiming* t = when.timing;
     if (t == nullptr) {
-        b.store(tag, lv, v, l);
+        b.assign(lv, v, when.at, l);
         return;
     }
     if (!t->is_event) {
@@ -222,7 +218,7 @@ void Lowerer::emit_string_literal_array_store(ir::Place            lhs,
         const ir::Index idx      = b.constant(
           module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
         const ir::Index val = b.constant(module_.pool.put_int(t.element, byte_val), l);
-        store_leaf(tag, nbt, b.elem_select(lhs, idx, type, l), val, b, l);
+        assign_place(b.elem_select(lhs, idx, type, l), val, b, l, WriteWhen::of(tag, nbt));
     }
 }
 
@@ -259,7 +255,7 @@ void Lowerer::emit_agg_store(ir::Place            lhs,
     // bits. Only ValueCat::scalar: a handle (queue / dynamic array) or string
     // leaf keeps its own copy path below.
     if (value_cat(type) == ValueCat::scalar) {
-        store_leaf(tag, nbt, lhs, lower_expr(rhs, b), b, l);
+        assign_place(lhs, lower_expr(rhs, b), b, l, WriteWhen::of(tag, nbt));
         return;
     }
     // LRM 11.4.11 over an aggregate operand, intercepted ahead of every RHS
@@ -1112,7 +1108,7 @@ void Lowerer::emit_agg_copy(ir::Place            lhs,
         // record's owned-handle tail class.
         unsupported("intra-assignment timing on a string target is not supported");
     }
-    store_leaf(tag, nbt, lhs, b.load(rhs, l), b, l);
+    assign_place(lhs, b.load(rhs, l), b, l, WriteWhen::of(tag, nbt));
 }
 
 // Deep-copy into a queue / dynamic-array member of an aggregate from an
@@ -1621,7 +1617,7 @@ std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_timing(const Assig
 // Lower an intra-assignment `#d` that is not a compile-time zero into its
 // timing. `zero` is set unless `d` is an integer constant known to be nonzero:
 // anything else (a variable, a real that may round to zero ticks) can be zero at
-// run time, and then the store is a plain `<=` (store_leaf). A known nonzero
+// run time, and then the store is a plain `<=` (assign_place). A known nonzero
 // constant, the usual `<= #5`, adds nothing to the IR.
 Lowerer::IntraNbTiming Lowerer::lower_intra_nb_delay(const Expression& delay_expr, hir::Builder& b) {
     IntraNbTiming t;
@@ -1743,12 +1739,6 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
     if (const auto opt = cover_option_ref(a.left())) {
         return lower_cover_option_write(a, *opt, b);
     }
-    // Gate ordinary writes to a forced/assigned variable (LRM 10.6.2). The write
-    // predicate is "is this lvalue's root a force target?" — the root, not the
-    // written shape, carries the site state, so a whole-variable write, a
-    // bit/part/element-select of it, a packed struct/union member of it, and a
-    // compound update all take the same gate. A member written through a virtual
-    // interface handle is gated by the state of the instance the handle names.
     if (const ValueSymbol* root = lvalue_root(a.left())) {
         if (root->kind == SymbolKind::ClockVar) {
             // A synchronous drive (LRM 14.16), which is neither an ordinary store
@@ -1760,19 +1750,8 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             return ir::Index{};
         }
     }
-    // A compound assignment gates its own write-back (write_target).
-    if (ForceInfo* fi = a.isCompound() ? nullptr : pca_info_of_lvalue(a.left())) {
-        if (a.timingControl != nullptr) {
-            // TODO: intra-assignment timing (`x = #5 e` / `x <= @e2 e`) on a
-            // write to a force target. LRM 10.6.2 suppresses the update, which
-            // for a delayed assignment is decided when it commits, not when the
-            // RHS is sampled; the gate here would have to ride the deferred
-            // record (store_nb_delay / store_nb_event have no predicate hook)
-            // and gated_store would otherwise silently drop the timing control.
-            unsupported("intra-assignment timing on a write to a force-target variable "
-                        "is not supported");
-        }
-        return gated_store(a, *fi, b);
+    if (a.timingControl != nullptr) {
+        reject_timed_force_write(a.left());
     }
     if (a.left().kind == ExpressionKind::MemberAccess &&
         a.left().as<MemberAccessExpression>().value().type->getCanonicalType().isVirtualInterface() &&
@@ -1919,7 +1898,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
                     // block-commit path rather than the deferred record's.
                     const ir::Index val0 = lower_expr(a.right(), b);
                     const ir::Place lv0  = lower_lvalue(a.left(), b, Access::Write);
-                    b.store_nb(lv0, in_lvalue_domain(lv0, val0, b, loc(a)), loc(a));
+                    assign_place(lv0, val0, b, loc(a), { hir::When::Nonblocking, nullptr });
                     return val0;
                 }
                 // RHS before delay, the order this form has always used. The event
@@ -1930,7 +1909,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
                 // ("instead of after the delay"), not about the delay expression.
                 const ir::Index     val = lower_expr(a.right(), b);
                 const IntraNbTiming t   = lower_intra_nb_delay(delay_expr, b);
-                store_leaf(hir::Inst::Tag::StoreNb, &t, lower_lvalue(a.left(), b, Access::Write), val, b, loc(a));
+                assign_place(lower_lvalue(a.left(), b, Access::Write), val, b, loc(a), { hir::When::Nonblocking, &t });
                 return val;
             }
             // Event / repeat-event form: `x <= @e y` / `x <= repeat(N) @e y`.
@@ -1941,8 +1920,8 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             // non-positive constant and this is just a plain `<=`.
             const std::optional<IntraNbTiming> t   = lower_intra_nb_event(a, b);
             const ir::Index                    val = lower_expr(a.right(), b);
-            store_leaf(
-              hir::Inst::Tag::StoreNb, t ? &*t : nullptr, lower_lvalue(a.left(), b, Access::Write), val, b, loc(a));
+            assign_place(
+              lower_lvalue(a.left(), b, Access::Write), val, b, loc(a), { hir::When::Nonblocking, t ? &*t : nullptr });
             return val;
         }
         const bool string_lhs =
@@ -1960,11 +1939,11 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             write_target(bind_target(a.left(), b), rhs, b, loc(a));
             return rhs;
         }
-        const ir::Place lvt = lower_lvalue(a.left(), b, Access::Write);
-        b.store(lvt, in_lvalue_domain(lvt, rhs, b, loc(a)), loc(a));
+        assign_place(lower_lvalue(a.left(), b, Access::Write), rhs, b, loc(a));
         return rhs;
     }
-    if (a.isNonBlocking() && fn_ctx_ != nullptr) {
+    // A force target takes a nonblocking assignment wherever it is written.
+    if (a.isNonBlocking() && fn_ctx_ != nullptr && force_state_of_lvalue(a.left()) == nullptr) {
         // A subroutine (task or function) runs in its caller's time step; an NBA
         // stages into the target signal's shadow and commits in that instant's
         // NBA region (the backend's nba_classify scans subroutine bodies). A
@@ -2071,7 +2050,8 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         is_string_expr(a.left().as<ElementSelectExpression>().value())) {
         const AssignTarget target = bind_target(a.left(), b);
         const ir::Index    chr    = lower_expr(a.right(), b);
-        write_target(target, chr, b, loc(a), a.isNonBlocking() ? hir::Inst::Tag::StoreNb : hir::Inst::Tag::Store);
+        write_target(
+          target, chr, b, loc(a), WriteWhen::of(a.isNonBlocking() ? hir::Inst::Tag::StoreNb : hir::Inst::Tag::Store));
         return chr;
     }
     if (is_string_expr(a.left()) && a.isNonBlocking() && !is_string_nba_place(a.left())) {
@@ -2111,7 +2091,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         return rhs;
     }
     if (a.left().kind == ExpressionKind::Concatenation) {
-        write_target(bind_target(a.left(), b), rhs, b, loc(a), tag, nbt);
+        write_target(bind_target(a.left(), b), rhs, b, loc(a), WriteWhen::of(tag, nbt));
         return rhs;
     }
     // A tagged-union member write needs no special case: LRM 11.9 forbids it
@@ -2120,10 +2100,10 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
     // against the current tag inside lower_member_lvalue.
     //
     // `nbt` is always null here -- every decomposing target returned above, and a
-    // whole scalar took the timing block -- but the store still routes through
-    // store_leaf so that widening intra_nb_target_decomposes can never silently
-    // drop a statement's timing.
-    store_leaf(tag, nbt, lower_lvalue(a.left(), b, Access::Write), rhs, b, loc(a));
+    // whole scalar took the timing block -- but the write still carries it so that
+    // widening intra_nb_target_decomposes can never silently drop a statement's
+    // timing.
+    assign_place(lower_lvalue(a.left(), b, Access::Write), rhs, b, loc(a), WriteWhen::of(tag, nbt));
     return rhs;
 }
 
@@ -2178,7 +2158,7 @@ ir::Index Lowerer::lower_pattern_assign(const Expression&    target,
         // Packed struct or plain bit vector: field/element order already
         // equals concatenation order.
         const ir::Index value = lower_expr(rhs_expr, b);
-        write_target(bind_target(target, b), value, b, l, tag, nbt);
+        write_target(bind_target(target, b), value, b, l, WriteWhen::of(tag, nbt));
         return true_const(b, l);
     }
     const Expression& src = unwrap_conversion(rhs_expr);
@@ -2190,7 +2170,7 @@ ir::Index Lowerer::lower_pattern_assign(const Expression&    target,
                     "not supported");
     }
     const ir::Place from = lower_lvalue(src, b, Access::Read);
-    write_target_from(bind_target(target, b), from, *rhs_expr.type, b, l, tag, nbt);
+    write_target_from(bind_target(target, b), from, *rhs_expr.type, b, l, WriteWhen::of(tag, nbt));
     return true_const(b, l);
 }
 
