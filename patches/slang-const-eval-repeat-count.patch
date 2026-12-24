@@ -1,0 +1,33 @@
+--- a/source/ast/statements/LoopStatements.cpp
++++ b/source/ast/statements/LoopStatements.cpp
+@@ -261,15 +261,21 @@
+     if (cv.bad())
+         return ER::Fail;
+ 
+-    std::optional<int64_t> oc = cv.integer().as<int64_t>();
+-    if (!oc || oc < 0) {
+-        if (cv.integer().hasUnknown())
+-            oc = 0;
+-        else {
+-            auto& diag = context.addDiag(diag::ValueOutOfRange, count.sourceRange);
+-            diag << cv << 0 << INT64_MAX;
+-            return ER::Fail;
+-        }
++    // A real count is rounded to an integer (LRM 6.12.1), in a type wide enough for
++    // any finite double so that a large one cannot wrap to a small one.
++    if (cv.isReal() || cv.isShortReal())
++        cv = cv.convertToInt(1025, true, false);
++
++    // A negative, unknown or high-impedance count is zero (LRM 12.7.2).
++    const SVInt& value = cv.integer();
++    if (value.hasUnknown() || (value.isSigned() && value.isNegative()))
++        return ER::Success;
++
++    std::optional<int64_t> oc = value.as<int64_t>();
++    if (!oc) {
++        auto& diag = context.addDiag(diag::ValueOutOfRange, count.sourceRange);
++        diag << cv << 0 << INT64_MAX;
++        return ER::Fail;
+     }
+ 
+     int64_t c = *oc;

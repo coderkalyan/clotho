@@ -424,6 +424,10 @@ FetchContent_Declare(
   # violation in a constant function had a `{}` for the condition's value and were given
   # none, so formatting them aborted the compiler. Not upstream.
   #
+  # slang-const-eval-repeat-count: a `repeat` in a constant function read its count as an
+  # integer, which aborted on a real one (LRM 6.12.1 rounds it), and refused a negative
+  # one, which LRM 12.7.2 treats as zero. Not upstream.
+  #
   # slang-disable-upward-name: LRM 23.9 searches the modules above for a task or named
   # block that a module does not declare. slang did so for a `disable` of a hierarchical
   # name only, so a simple name was undeclared. Not upstream.
