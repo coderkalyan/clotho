@@ -223,30 +223,31 @@ void BodyEmitter::emit_ref_wake_call(llvm::Value* fn, llvm::Value* ctx, llvm::Va
     b_.SetInsertPoint(cont);
 }
 
-bool BodyEmitter::push_ref_wake(std::vector<llvm::Value*>& argv, const Guarded& lv, Ref) {
-    if (!design_.design_ref_wake_) {
+bool BodyEmitter::pass_wake(CallArgs& call, const Formal& formal, const Guarded& lv) {
+    if (formal.wake == Formal::none) {
         return false;
     }
-    auto* null = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
+    const auto pass = [&](llvm::Value* fn, llvm::Value* ctx) {
+        call.argv[formal.wake]     = fn;
+        call.argv[formal.wake + 1] = ctx;
+    };
     if (lv.ref_wake_fn != nullptr) {
-        argv.push_back(lv.ref_wake_fn);
-        argv.push_back(lv.ref_wake_ctx);
+        pass(lv.ref_wake_fn, lv.ref_wake_ctx);
         return true;
     }
-    const auto wakes     = [&](Signal s) { return design_.signal_has_waiters(s) || design_.signal_dumped(s); };
-    const bool by_signal = (lv.is_signal && wakes(lv.sig)) || (!lv.is_signal && lv.mut_sig_valid && wakes(lv.mut_sig));
+    auto* const null      = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
+    const auto  wakes     = [&](Signal s) { return design_.signal_has_waiters(s) || design_.signal_dumped(s); };
+    const bool  by_signal = (lv.is_signal && wakes(lv.sig)) || (!lv.is_signal && lv.mut_sig_valid && wakes(lv.mut_sig));
     if (silent_stores_ || lv.in_entry || (lv.chg == nullptr && !by_signal)) {
-        argv.push_back(null);
-        argv.push_back(null);
+        pass(null, null);
         return false;
     }
-    llvm::Function* th  = emit_ref_wake_thunk(lv);
-    llvm::Value*    ctx = lv.chg != nullptr       ? lv.chg_body
-                          : lv.vif_ctx != nullptr ? lv.vif_ctx
-                          : own_ctx_ != nullptr   ? own_ctx_
-                                                  : static_cast<llvm::Value*>(null);
-    argv.push_back(th);
-    argv.push_back(ctx);
+    llvm::Function* const thunk = emit_ref_wake_thunk(lv);
+    pass(thunk,
+         lv.chg != nullptr       ? lv.chg_body
+         : lv.vif_ctx != nullptr ? lv.vif_ctx
+         : own_ctx_ != nullptr   ? own_ctx_
+                                 : static_cast<llvm::Value*>(null));
     return true;
 }
 

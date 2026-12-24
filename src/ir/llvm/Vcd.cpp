@@ -136,6 +136,7 @@ bool Emitter::design_uses_vcd() const {
 // Must stay in lockstep with vcd_plan_var and vcd_plan_scope_tree.
 void DesignEmitter::build_vcd_index() {
     design_uses_vcd_ = design_uses_vcd();
+    first_vcd_.assign(tree_.size(), -1);
     if (!design_uses_vcd_) {
         return;
     }
@@ -170,8 +171,8 @@ void DesignEmitter::vcd_index_scope(const InstanceScope& sc, uint32_t& next) {
     const auto index = [&](Signal sig) {
         const uint32_t before = next;
         vcd_index_signal(sig, next);
-        if (next != before && aid != SignalSlot::no_anchor && anchors_[aid].first_vcd < 0) {
-            anchors_[aid].first_vcd = static_cast<int32_t>(before);
+        if (next != before && aid != SignalSlot::no_anchor && first_vcd_[aid] < 0) {
+            first_vcd_[aid] = static_cast<int32_t>(before);
         }
     };
     const DumpNode      tree = dump_tree(mod_, sc);
@@ -235,11 +236,10 @@ void DesignEmitter::vcd_index_signal(Signal sig, uint32_t& next) {
 
 llvm::Value* BodyEmitter::vcd_index_value(Signal sig, int32_t base) {
     const SignalSlot& s = design_.slot_of(sig);
-    if (s.anchor != SignalSlot::no_anchor && design_.anchors_[s.anchor].first_vcd >= 0) {
-        Anchor& a = design_.anchors_[s.anchor];
+    if (s.anchor != SignalSlot::no_anchor && design_.first_vcd_[s.anchor] >= 0) {
         if (def_relative_for(s)) {
-            return b_.CreateAdd(ctx_field(a, RecordPart::FirstDump),
-                                b_.getInt32(static_cast<uint32_t>(base - a.first_vcd)));
+            return b_.CreateAdd(ctx_field(s.anchor, RecordPart::FirstDump),
+                                b_.getInt32(static_cast<uint32_t>(base - design_.first_vcd_[s.anchor])));
         }
         if (llvm::Value* port = bound_port(s); port != nullptr && design_.port_of(s)->vcd != no_port_elem) {
             llvm::Value* index = port_cell(*design_.port_of(s), port, design_.port_of(s)->vcd);
