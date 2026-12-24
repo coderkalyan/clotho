@@ -1,0 +1,4 @@
+t.i integer 32: 0:110
+t.m time 64: 0:111
+t.r reg 4: 0:101
+t.w real: 0:2.5

@@ -1,0 +1,4 @@
+t.blk begin
+t.blk.inner begin
+t.blk.inner.q reg 4: 0:101 5:110
+t.blk.p reg 4: 0:11

@@ -1,0 +1,6 @@
+typedef: size 16
+unpacked typedef: 2 1, left 5
+unpacked typedef, 2: size 32
+keyword: high 31
+vector: left 2 right 7
+packed array: 2

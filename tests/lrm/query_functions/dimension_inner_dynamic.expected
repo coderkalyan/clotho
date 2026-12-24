@@ -1,0 +1,7 @@
+unpacked 3
+a, 1: 3
+a[2], 1: 4
+a[1], 1: 0
+a, 3: 5
+a, 4: 32
+empty queue, 2: 5

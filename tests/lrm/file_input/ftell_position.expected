@@ -1,0 +1,4 @@
+after write 7
+at start 0
+after fgetc 1
+after fgets 4
