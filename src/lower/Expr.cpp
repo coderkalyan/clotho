@@ -5,7 +5,7 @@
 namespace clotho::lower {
 
 // Lower an expression as an rvalue, returning the SSA value index.
-ir::Index Lowerer::lower_expr(const Expression& expr, ir::Builder& b) {
+ir::Index Lowerer::lower_expr(const Expression& expr, hir::Builder& b) {
     const ir::Index v = lower_expr_value(expr, b);
     if (expr.type == nullptr || !expr.type->isIntegral()) {
         return v;
@@ -20,7 +20,7 @@ ir::Index Lowerer::lower_expr(const Expression& expr, ir::Builder& b) {
     return expr.type->isFourState() ? b.to_four(v, t, l) : b.to_two(v, t, l);
 }
 
-ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
+ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
     cur_range_            = expr.sourceRange;
     const ir::SourceLoc l = loc(expr);
     // A packed value is one LLVM integer, so no expression may be wider than one holds.
@@ -183,7 +183,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
             if (is_string_expr(expr)) {
                 const ir::Index text  = lower_expr(r.concat(), b);
                 const ir::Index times = as_signed_number(lower_expr(r.count(), b), *r.count().type, b, l);
-                return b.binary(ir::Inst::Tag::StrRepl, text, times, l);
+                return b.binary(hir::Inst::Tag::StrRepl, text, times, l);
             }
             const uint64_t count = const_uint(
               r.count(), "a replication multiplier with a packed result (LRM 11.4.12.1: the "
@@ -198,7 +198,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
                 // s[i] reads the byte at i, 0 when out of range — identical to
                 // getc (LRM 6.16.3).
                 const ir::Index str = b.load(lower_lvalue(es.value(), b, Access::Read), l);
-                return b.binary(ir::Inst::Tag::StrGetc, str, lower_index(es.selector(), b), l);
+                return b.binary(hir::Inst::Tag::StrGetc, str, lower_index(es.selector(), b), l);
             }
             if (auto c = try_lower_constant_select(expr, b, l)) {
                 return *c;
@@ -310,7 +310,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
                 if (!cv.operand().type->isIntegral()) {
                     unsupported("unsupported conversion to string");
                 }
-                return b.unary(ir::Inst::Tag::StrFromPacked, lower_expr(cv.operand(), b), l);
+                return b.unary(hir::Inst::Tag::StrFromPacked, lower_expr(cv.operand(), b), l);
             }
             if (from_str) {
                 // string -> packed integral: characters pack MSB-first,
@@ -380,7 +380,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
             }
             const ir::Ref   i32  = make_int_type(32, false);
             const ir::Index size = b.queue_size(queue_dollar_->src, queue_dollar_->qty, l);
-            return b.binary(ir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
+            return b.binary(hir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
         }
         case ExpressionKind::MinTypMax:
             // LRM 11.11: slang picked the member `-T min|typ|max` names (typ by
@@ -391,10 +391,10 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
     }
 }
 
-ir::Index Lowerer::lower_unary(const UnaryExpression& u, ir::Builder& b) {
+ir::Index Lowerer::lower_unary(const UnaryExpression& u, hir::Builder& b) {
     const ir::SourceLoc l = loc(u);
     using U               = slang::ast::UnaryOperator;
-    using T               = ir::Inst::Tag;
+    using T               = hir::Inst::Tag;
     // Increment/decrement (LRM 11.4.2): `i = i +/- 1`, LHS evaluated once.
     // Handled before lowering the operand as an rvalue so the lvalue's
     // selectors are not evaluated twice. Pre returns the new value, post the
@@ -502,8 +502,8 @@ ir::Index Lowerer::lower_unary(const UnaryExpression& u, ir::Builder& b) {
 // `!a || b`, so a false `a` makes it true without needing `b`); an x/z
 // left is ambiguous, so the right operand is still evaluated and the full
 // 3-valued Land/Lor/Limplies computes the merged result.
-ir::Index Lowerer::lower_short_circuit(const BinaryExpression& bin, ir::Builder& b) {
-    using T                 = ir::Inst::Tag;
+ir::Index Lowerer::lower_short_circuit(const BinaryExpression& bin, hir::Builder& b) {
+    using T                 = hir::Inst::Tag;
     using B                 = slang::ast::BinaryOperator;
     const ir::SourceLoc l   = loc(bin);
     // A real operand reduces to a 2-state truth bit (FNe) below.
@@ -584,8 +584,8 @@ ir::Index Lowerer::lower_short_circuit(const BinaryExpression& bin, ir::Builder&
 // predicate yields the definite branch bits.
 // `pred` is the already-lowered 1-bit condition (computed once by the caller,
 // pattern-aware) — LRM 11.4.11 requires the condition to be evaluated once.
-ir::Index Lowerer::lower_lazy_conditional(const ConditionalExpression& c, ir::Index pred, ir::Builder& b) {
-    using T                 = ir::Inst::Tag;
+ir::Index Lowerer::lower_lazy_conditional(const ConditionalExpression& c, ir::Index pred, hir::Builder& b) {
+    using T                 = hir::Inst::Tag;
     const ir::SourceLoc l   = loc(c);
     // The condition's own domain: a 2-state one compares against 2-state constants.
     const ir::Ref bit = make_int_type(1, b.type_of(pred).four_state);
@@ -618,17 +618,17 @@ ir::Index Lowerer::lower_lazy_conditional(const ConditionalExpression& c, ir::In
 }
 
 // A 0.0 constant of the operand's float type, for predicates.
-ir::Index Lowerer::real_zero(const Expression& operand, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::real_zero(const Expression& operand, hir::Builder& b, ir::SourceLoc l) {
     return b.constant(module_.pool.put_real(lower_type(*operand.type), 0.0), l);
 }
 
 // Binary operator with real operands. slang has inserted all LRM 11.3.1 /
 // 11.8.2 conversions, so both operands share one float type here (except a
 // logical operand, which converts to its own truth value first).
-ir::Index Lowerer::lower_real_binary(const BinaryExpression& bin, ir::Index lhs, ir::Index rhs, ir::Builder& b) {
+ir::Index Lowerer::lower_real_binary(const BinaryExpression& bin, ir::Index lhs, ir::Index rhs, hir::Builder& b) {
     const ir::SourceLoc l = loc(bin);
     using B               = slang::ast::BinaryOperator;
-    using T               = ir::Inst::Tag;
+    using T               = hir::Inst::Tag;
     switch (bin.op) {
         case B::Add:
             return b.binary(T::FAdd, lhs, rhs, l);
@@ -685,9 +685,9 @@ ir::Index Lowerer::lower_real_binary(const BinaryExpression& bin, ir::Index lhs,
     }
 }
 
-ir::Index Lowerer::lower_binary(const BinaryExpression& bin, ir::Builder& b) {
+ir::Index Lowerer::lower_binary(const BinaryExpression& bin, hir::Builder& b) {
     using B = slang::ast::BinaryOperator;
-    using T = ir::Inst::Tag;
+    using T = hir::Inst::Tag;
 
     // Short-circuit logical operators: the right operand must not be
     // evaluated when the left already decides the result, so its side
@@ -727,9 +727,7 @@ ir::Index Lowerer::lower_binary(const BinaryExpression& bin, ir::Builder& b) {
             } else {
                 acc = lower_struct_eq(ule, unwrap_conversion(bin.right()), mode, b, l);
             }
-            return (bin.op == B::Equality || bin.op == B::CaseEquality)
-                   ? acc
-                   : b.unary(ir::Inst::Tag::Lnot, acc, l);
+            return (bin.op == B::Equality || bin.op == B::CaseEquality) ? acc : b.unary(hir::Inst::Tag::Lnot, acc, l);
         }
     }
 
@@ -873,15 +871,15 @@ ir::Index Lowerer::inside_leaf_eq(ir::Index               sel,
                                   const slang::ast::Type& vt,
                                   ir::Ref                 ty,
                                   bool                    real,
-                                  ir::Builder&            b,
+                                  hir::Builder&           b,
                                   ir::SourceLoc           l) {
     if (vt.isString()) {
-        return b.binary(ir::Inst::Tag::Eq, sel, val, l);
+        return b.binary(hir::Inst::Tag::Eq, sel, val, l);
     }
     if (real) {
-        return b.binary(ir::Inst::Tag::FEq, sel, coerce(val, vt, ty, b, l), l);
+        return b.binary(hir::Inst::Tag::FEq, sel, coerce(val, vt, ty, b, l), l);
     }
-    return b.binary(ir::Inst::Tag::WildEq, sel, b.convert(val, ty, false, l), l);
+    return b.binary(hir::Inst::Tag::WildEq, sel, b.convert(val, ty, false, l), l);
 }
 
 // A FIXED-SIZE unpacked-array member of an `inside` set, as an OR over its
@@ -894,9 +892,9 @@ ir::Index Lowerer::inside_fixed_array_pred(ir::Place               base,
                                            ir::Index               sel,
                                            ir::Ref                 ty,
                                            bool                    real,
-                                           ir::Builder&            b,
+                                           hir::Builder&           b,
                                            ir::SourceLoc           l) {
-    using T                      = ir::Inst::Tag;
+    using T                      = hir::Inst::Tag;
     const ir::Ref           aty  = lower_type(arr);
     const ir::Type          at   = std::get<ir::Type>(module_.pool.get(aty));
     const slang::ast::Type& et   = *arr.getArrayElementType();
@@ -927,9 +925,9 @@ ir::Index Lowerer::inside_container_pred(const Expression& m,
                                          ir::Index         sel,
                                          ir::Ref           ty,
                                          bool              real,
-                                         ir::Builder&      b,
+                                         hir::Builder&     b,
                                          ir::SourceLoc     l) {
-    using T                    = ir::Inst::Tag;
+    using T                    = hir::Inst::Tag;
     const slang::ast::Type& et = *m.type->getArrayElementType();
     if (et.getCanonicalType().isUnpackedArray() || is_agg_abi_type(et.getCanonicalType())) {
         // TODO: descend into a non-singular element of a variable-size member
@@ -1001,10 +999,10 @@ ir::Index Lowerer::inside_assoc_pred(const Expression& m,
                                      ir::Index         sel,
                                      ir::Ref           ty,
                                      bool              real,
-                                     ir::Builder&      b,
+                                     hir::Builder&     b,
                                      ir::SourceLoc     l) {
-    using T    = ir::Inst::Tag;
-    using Step = ir::Builder::AssocStep;
+    using T                    = hir::Inst::Tag;
+    using Step                 = hir::Builder::AssocStep;
     const slang::ast::Type& et = *m.type->getArrayElementType();
     if (et.getCanonicalType().isUnpackedArray() || is_agg_abi_type(et.getCanonicalType())) {
         // TODO: descend into a non-singular element, as for a queue or dynamic
@@ -1058,7 +1056,7 @@ ir::Index Lowerer::inside_assoc_pred(const Expression& m,
 // to the common type every compare here runs in (bindMembershipExpressions
 // propagates it), so the extreme is that type's own, and comparing with it holds
 // for every definite selector -- which is how slang folds a `$` side as well.
-ir::Index Lowerer::type_extreme(ir::Ref ty, bool is_signed, bool high, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::type_extreme(ir::Ref ty, bool is_signed, bool high, hir::Builder& b, ir::SourceLoc l) {
     const uint32_t width = module_.pool.layout(ty).width;
     slang::SVInt   v(width, 0, false);
     if (high) {
@@ -1089,8 +1087,8 @@ ir::Index Lowerer::type_extreme(ir::Ref ty, bool is_signed, bool high, ir::Build
 Lowerer::InsideBounds Lowerer::inside_range_bounds(const ValueRangeExpression& vr,
                                                    ir::Ref                     ty,
                                                    bool                        is_signed,
-                                                   ir::Builder&                b) {
-    using T               = ir::Inst::Tag;
+                                                   hir::Builder&               b) {
+    using T               = hir::Inst::Tag;
     const ir::SourceLoc l = loc(vr);
     const Expression&   a = vr.left();
     if (vr.rangeKind == ValueRangeKind::Simple) {
@@ -1143,8 +1141,8 @@ Lowerer::InsideBounds Lowerer::inside_range_bounds(const ValueRangeExpression& v
 // range's bounds are A -/+ the tolerance in either order, the "swapping" of
 // 11.4.13 being the choice of which one the selector is compared against first;
 // done as two conjunctions so a real needs no select.
-ir::Index Lowerer::inside_real_range_pred(const ValueRangeExpression& vr, ir::Index sel, ir::Ref rty, ir::Builder& b) {
-    using T               = ir::Inst::Tag;
+ir::Index Lowerer::inside_real_range_pred(const ValueRangeExpression& vr, ir::Index sel, ir::Ref rty, hir::Builder& b) {
+    using T               = hir::Inst::Tag;
     const ir::SourceLoc l = loc(vr);
     const Expression&   a = vr.left();
     if (vr.rangeKind == ValueRangeKind::Simple) {
@@ -1196,8 +1194,8 @@ ir::Index Lowerer::inside_real_range_pred(const ValueRangeExpression& vr, ir::In
 // fold in with Lor. That reorders those members ahead of the instruction's,
 // which 11.4.13 allows outright ("the order of evaluation of the expressions
 // and ranges is nondeterministic").
-ir::Index Lowerer::lower_inside(const InsideExpression& e, ir::Builder& b) {
-    using T               = ir::Inst::Tag;
+ir::Index Lowerer::lower_inside(const InsideExpression& e, hir::Builder& b) {
+    using T               = hir::Inst::Tag;
     const ir::SourceLoc l = loc(e);
     // An unpacked-array member: traversed down to its singular elements
     // (11.4.13). `ty` and `real` only matter to a non-string element.
@@ -1306,7 +1304,7 @@ ir::Index Lowerer::lower_inside(const InsideExpression& e, ir::Builder& b) {
     return acc;
 }
 
-ir::Operand Lowerer::lower_call_result(const CallExpression& call, ir::Builder& b) {
+ir::Operand Lowerer::lower_call_result(const CallExpression& call, hir::Builder& b) {
     if (call.isSystemCall()) {
         return lower_sysfunc(call, b);
     }
@@ -1321,11 +1319,11 @@ ir::Operand Lowerer::lower_call_result(const CallExpression& call, ir::Builder& 
     return *v;
 }
 
-ir::Place Lowerer::lower_call_place(const CallExpression& call, ir::Builder& b) {
+ir::Place Lowerer::lower_call_place(const CallExpression& call, hir::Builder& b) {
     return std::get<ir::Place>(lower_call_result(call, b));
 }
 
-ir::Operand Lowerer::read(ir::Place place, ir::Ref type, ir::Builder& b, ir::SourceLoc l) {
+ir::Operand Lowerer::read(ir::Place place, ir::Ref type, hir::Builder& b, ir::SourceLoc l) {
     if (ir::types::is_by_address(module_.pool, type)) {
         return place;
     }
@@ -1338,7 +1336,7 @@ ir::Operand Lowerer::read(ir::Place place, ir::Ref type, ir::Builder& b, ir::Sou
 // lvalue paths so a read and a write of the same shape lower identically.
 ir::Place Lowerer::lower_range_select(const RangeSelectExpression& rs,
                                       ir::Place                    base,
-                                      ir::Builder&                 b,
+                                      hir::Builder&                b,
                                       ir::SourceLoc                l) {
     if (is_queue(rs.value())) {
         // A queue slice `q[a:b]` (LRM 7.10.4) yields a new queue: materialize
@@ -1490,7 +1488,7 @@ void Lowerer::guard_indexed_array_slice(const RangeSelectExpression& rs) {
 // The declared-range coordinate of 0-based position `pos` of an unpacked array
 // type, as a constant index: position 0 is the array's own left bound, walking
 // toward its right bound for either endianness.
-ir::Index Lowerer::elem_coord_const(const ir::Type& t, uint32_t pos, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::elem_coord_const(const ir::Type& t, uint32_t pos, hir::Builder& b, ir::SourceLoc l) {
     const int32_t coord = t.left <= t.right ? static_cast<int32_t>(t.left) + static_cast<int32_t>(pos)
                                             : static_cast<int32_t>(t.left) - static_cast<int32_t>(pos);
     return b.constant(
@@ -1533,8 +1531,8 @@ ir::Index Lowerer::elem_coord_const(const ir::Type& t, uint32_t pos, ir::Builder
 void Lowerer::emit_indexed_slice_copy(const RangeSelectExpression& rs,
                                       ir::Place                    other,
                                       bool                         into_slice,
-                                      ir::Inst::Tag                tag,
-                                      ir::Builder&                 b,
+                                      hir::Inst::Tag               tag,
+                                      hir::Builder&                b,
                                       ir::SourceLoc                l) {
     guard_indexed_array_slice(rs);
     const bool     simple   = rs.getSelectionKind() == RangeSelectionKind::Simple;
@@ -1591,8 +1589,10 @@ void Lowerer::emit_indexed_slice_copy(const RangeSelectExpression& rs,
         if (delta != 0) {
             // put_int zero-extends past 64 bits, so a negative delta is subtracted.
             const auto step = static_cast<uint64_t>(delta > 0 ? int64_t{ delta } : -int64_t{ delta });
-            idx             = b.binary(delta > 0 ? ir::Inst::Tag::Add : ir::Inst::Tag::Sub, base,
-                                       b.constant(module_.pool.put_int(idx_ty, step), il), il);
+            idx             = b.binary(delta > 0 ? hir::Inst::Tag::Add : hir::Inst::Tag::Sub,
+                                       base,
+                                       b.constant(module_.pool.put_int(idx_ty, step), il),
+                                       il);
         }
         b.set_end(idx, to_source_loc(rs.left().sourceRange.end()));
         const ir::Place sel = b.elem_select(arr_lv, idx, arr_ty, l);
@@ -1613,9 +1613,9 @@ void Lowerer::emit_indexed_slice_copy(const RangeSelectExpression& rs,
 // temp is a per-call frame Local inside a subroutine and a module signal in
 // a process (make_canonical_agg_temp), which also makes it memcpy-compatible
 // with a canonical aggregate formal.
-ir::Place Lowerer::materialize_indexed_slice(const RangeSelectExpression& rs, ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::materialize_indexed_slice(const RangeSelectExpression& rs, hir::Builder& b, ir::SourceLoc l) {
     const ir::Place temp = make_canonical_agg_temp(lower_type(*rs.type), b, l);
-    emit_indexed_slice_copy(rs, temp, /*into_slice=*/false, ir::Inst::Tag::Store, b, l);
+    emit_indexed_slice_copy(rs, temp, /*into_slice=*/false, hir::Inst::Tag::Store, b, l);
     return temp;
 }
 
@@ -1624,7 +1624,7 @@ ir::Place Lowerer::materialize_indexed_slice(const RangeSelectExpression& rs, ir
 // slice (a fixed array's indexed part-select, or any slice of a dynamic
 // array) is materialized into a temp first. Read contexts only — a write
 // target must go through emit_indexed_slice_copy, or it would land in the temp.
-ir::Place Lowerer::lower_array_operand(const Expression& e, ir::Builder& b) {
+ir::Place Lowerer::lower_array_operand(const Expression& e, hir::Builder& b) {
     if (is_positional_array_slice(e)) {
         return materialize_indexed_slice(e.as<RangeSelectExpression>(), b, loc(e));
     }
@@ -1641,7 +1641,7 @@ ir::Place Lowerer::lower_array_operand(const Expression& e, ir::Builder& b) {
 ir::Place Lowerer::array_rvalue_lvalue(const Expression&       src,
                                        const slang::ast::Type& dst,
                                        ir::Ref                 ty,
-                                       ir::Builder&            b,
+                                       hir::Builder&           b,
                                        ir::SourceLoc           l) {
     if (is_positional_array_slice(src)) {
         return materialize_indexed_slice(src.as<RangeSelectExpression>(), b, l);
@@ -1651,7 +1651,7 @@ ir::Place Lowerer::array_rvalue_lvalue(const Expression&       src,
     }
     if (as_assignment_pattern(src) != nullptr || src.kind == ExpressionKind::StringLiteral) {
         const ir::Place temp = make_canonical_agg_temp(ty, b, l);
-        emit_agg_store(temp, ty, src, ir::Inst::Tag::Store, b, l);
+        emit_agg_store(temp, ty, src, hir::Inst::Tag::Store, b, l);
         return temp;
     }
     if (is_array_call(src, dst)) {
@@ -1696,14 +1696,14 @@ bool Lowerer::array_copy_may_overlap(const Expression& dst, const Expression& sr
 ir::Place Lowerer::array_copy_source(const Expression& dst,
                                      const Expression& src,
                                      ir::Ref           ty,
-                                     ir::Builder&      b,
+                                     hir::Builder&     b,
                                      ir::SourceLoc     l) {
     const ir::Place lv = array_rvalue_lvalue(src, *dst.type, ty, b, l);
     if (is_positional_array_slice(src) || !is_array_lvalue_shape(src) || !array_copy_may_overlap(dst, src)) {
         return lv;
     }
     const ir::Place temp = make_canonical_agg_temp(ty, b, l);
-    emit_agg_copy(temp, lv, ty, ir::Inst::Tag::Store, b, l);
+    emit_agg_copy(temp, lv, ty, hir::Inst::Tag::Store, b, l);
     return temp;
 }
 
@@ -1716,7 +1716,7 @@ ir::Place Lowerer::array_copy_source(const Expression& dst,
 // which a further select indexes the same way (part-select-of-part-select).
 ir::Place Lowerer::lower_packed_element_lvalue(const ElementSelectExpression& es,
                                                ir::Place                      base,
-                                               ir::Builder&                   b,
+                                               hir::Builder&                  b,
                                                ir::SourceLoc                  l) {
     const auto w = static_cast<uint32_t>(es.type->getBitWidth());
     if (w == 1) {
@@ -1761,7 +1761,7 @@ uint32_t Lowerer::union_tag_bits(const slang::ast::Type& ct) {
 // (`type->getDefaultValue()` then overlay tag/payload), so a runtime setter
 // and a folded parameter of the same expression produce identical bits
 // (docs/design/data-model.md).
-ir::Index Lowerer::lower_tagged_union_set(const slang::ast::TaggedUnionExpression& tu, ir::Builder& b) {
+ir::Index Lowerer::lower_tagged_union_set(const slang::ast::TaggedUnionExpression& tu, hir::Builder& b) {
     const ir::SourceLoc     l        = loc(tu);
     const slang::ast::Type& ct       = tu.type->getCanonicalType();
     const auto              lay      = module_.pool.layout(lower_type(*tu.type));
@@ -1806,7 +1806,7 @@ void Lowerer::check_union_tag(const MemberAccessExpression& ma,
                               const FieldSymbol&            field,
                               ir::Place                     base,
                               Access                        access,
-                              ir::Builder&                  b,
+                              hir::Builder&                 b,
                               ir::SourceLoc                 l) {
     const slang::ast::Type& ct = ma.value().type->getCanonicalType();
     if (!ct.isTaggedUnion()) {
@@ -1852,8 +1852,8 @@ void Lowerer::check_union_tag(const MemberAccessExpression& ma,
 ir::Index Lowerer::lower_pattern(const slang::ast::Pattern& pat,
                                  ir::Index                  subject,
                                  const slang::ast::Type&    sty,
-                                 ir::Inst::Tag              cmp,
-                                 ir::Builder&               b,
+                                 hir::Inst::Tag             cmp,
+                                 hir::Builder&              b,
                                  ir::SourceLoc              l) {
     using PK = slang::ast::PatternKind;
     switch (pat.kind) {
@@ -1889,7 +1889,7 @@ ir::Index Lowerer::lower_pattern(const slang::ast::Pattern& pat,
                 const ir::Ref   tt   = make_int_type(tag_bits, four);
                 const ir::Index sh =
                   b.constant(module_.pool.put_int(make_int_type(32, false), lay.width - tag_bits), l);
-                const ir::Index tagv = b.convert(b.binary(ir::Inst::Tag::Srl, subject, sh, l), tt, false, l);
+                const ir::Index tagv = b.convert(b.binary(hir::Inst::Tag::Srl, subject, sh, l), tt, false, l);
                 const ir::Index idx  = b.constant(module_.pool.put_int(tt, tp.member.fieldIndex), l);
                 tag_pred             = b.binary(cmp, tagv, idx, l);
             }
@@ -1899,7 +1899,7 @@ ir::Index Lowerer::lower_pattern(const slang::ast::Pattern& pat,
             const slang::ast::Type& mt      = tp.member.getType();
             const ir::Index         payload  = b.convert(subject, lower_type(mt), mt.isSigned(), l);
             const ir::Index sub_pred = lower_pattern(*tp.valuePattern, payload, mt.getCanonicalType(), cmp, b, l);
-            return b.binary(ir::Inst::Tag::Land, tag_pred, sub_pred, l);
+            return b.binary(hir::Inst::Tag::Land, tag_pred, sub_pred, l);
         }
         case PK::Structure: {
             // `'{field: pat, ...}` — every field's nested pattern must match.
@@ -1915,9 +1915,9 @@ ir::Index Lowerer::lower_pattern(const slang::ast::Pattern& pat,
                 const ir::Index         sh = b.constant(
                   module_.pool.put_int(make_int_type(32, false), static_cast<uint32_t>(fp.field->bitOffset)), l);
                 const ir::Index fv =
-                  b.convert(b.binary(ir::Inst::Tag::Srl, subject, sh, l), lower_type(ft), ft.isSigned(), l);
-                acc                = b.binary(
-                  ir::Inst::Tag::Land, acc, lower_pattern(*fp.pattern, fv, ft.getCanonicalType(), cmp, b, l), l);
+                  b.convert(b.binary(hir::Inst::Tag::Srl, subject, sh, l), lower_type(ft), ft.isSigned(), l);
+                acc = b.binary(
+                  hir::Inst::Tag::Land, acc, lower_pattern(*fp.pattern, fv, ft.getCanonicalType(), cmp, b, l), l);
             }
             return acc;
         }
@@ -1929,14 +1929,14 @@ ir::Index Lowerer::lower_pattern(const slang::ast::Pattern& pat,
 
 // The bit-comparison op for a pattern-case keyword (LRM 12.6.1). `if` / `?:`
 // matching is always exact (CaseEq) — no casez/casex form exists there.
-ir::Inst::Tag Lowerer::pattern_cmp(CaseStatementCondition cond) {
+hir::Inst::Tag Lowerer::pattern_cmp(CaseStatementCondition cond) {
     switch (cond) {
         case CaseStatementCondition::WildcardJustZ:
-            return ir::Inst::Tag::CasezEq;
+            return hir::Inst::Tag::CasezEq;
         case CaseStatementCondition::WildcardXOrZ:
-            return ir::Inst::Tag::CasexEq;
+            return hir::Inst::Tag::CasexEq;
         default:
-            return ir::Inst::Tag::CaseEq;
+            return hir::Inst::Tag::CaseEq;
     }
 }
 
@@ -1945,7 +1945,7 @@ ir::Inst::Tag Lowerer::pattern_cmp(CaseStatementCondition cond) {
 // over the shared subject value (evaluated once), mirroring the plain-case
 // priority chain. unique/priority overlap/no-match reporting for pattern
 // case is a follow-up (guarded in the dispatcher).
-void Lowerer::lower_pattern_case(const slang::ast::PatternCaseStatement& c, ir::Builder& b) {
+void Lowerer::lower_pattern_case(const slang::ast::PatternCaseStatement& c, hir::Builder& b) {
     using Check = slang::ast::UniquePriorityCheck;
     if (c.condition == CaseStatementCondition::Inside) {
         // `case (x) matches inside` has no derivation from the grammar (A.6.7: matches
@@ -1975,7 +1975,7 @@ void Lowerer::lower_pattern_case(const slang::ast::PatternCaseStatement& c, ir::
 ir::Index Lowerer::lower_pattern_item_pred(const slang::ast::PatternCaseStatement&            c,
                                            const slang::ast::PatternCaseStatement::ItemGroup& item,
                                            ir::Index                                          subject,
-                                           ir::Builder&                                       b,
+                                           hir::Builder&                                      b,
                                            ir::SourceLoc                                      l) {
     ir::Index pred =
       lower_pattern(*item.pattern, subject, c.expr.type->getCanonicalType(), pattern_cmp(c.condition), b, l);
@@ -1989,7 +1989,7 @@ ir::Index Lowerer::lower_pattern_item_pred(const slang::ast::PatternCaseStatemen
 void Lowerer::lower_pattern_case_item(const slang::ast::PatternCaseStatement& c,
                                       size_t                                  k,
                                       ir::Index                               subject,
-                                      ir::Builder&                            b) {
+                                      hir::Builder&                           b) {
     const ir::SourceLoc l = loc(c);
     if (k == c.items.size()) {
         if (c.defaultCase != nullptr) {
@@ -2017,7 +2017,9 @@ void Lowerer::lower_pattern_case_item(const slang::ast::PatternCaseStatement& c,
 // mirroring lower_case_unique over pattern items. Binding all items' pattern
 // vars up front is harmless (pure sub-value extraction, each read only in its
 // own arm).
-void Lowerer::lower_pattern_case_checked(const slang::ast::PatternCaseStatement& c, ir::Index subject, ir::Builder& b) {
+void Lowerer::lower_pattern_case_checked(const slang::ast::PatternCaseStatement& c,
+                                         ir::Index                               subject,
+                                         hir::Builder&                           b) {
     using Check                = slang::ast::UniquePriorityCheck;
     const ir::SourceLoc l      = loc(c);
     const std::string   banner = banner_at(c.sourceRange.start());
@@ -2046,7 +2048,7 @@ void Lowerer::dispatch_pattern_preds(const slang::ast::PatternCaseStatement& c,
                                      bool                                    no_match_report,
                                      const std::string&                      banner,
                                      ir::SourceLoc                           rloc,
-                                     ir::Builder&                            b) {
+                                     hir::Builder&                           b) {
     if (k == c.items.size()) {
         if (c.defaultCase != nullptr) {
             lower_stmt(*c.defaultCase, b);
@@ -2078,7 +2080,7 @@ void Lowerer::dispatch_pattern_preds(const slang::ast::PatternCaseStatement& c,
 // `access` continues down to the base and selects the wording of the LRM 11.9
 // diagnostic (see check_union_tag); the guard itself is identical for both.
 ir::Place Lowerer::lower_member_lvalue(const MemberAccessExpression& ma,
-                                       ir::Builder&                  b,
+                                       hir::Builder&                 b,
                                        ir::SourceLoc                 l,
                                        Access                        access) {
     if (ma.value().type->getCanonicalType().isVirtualInterface()) {
@@ -2145,7 +2147,7 @@ ir::Place Lowerer::lower_member_lvalue(const MemberAccessExpression& ma,
 }
 
 // Lower an expression as an lvalue: the place it names (no load).
-ir::Place Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, Access access) {
+ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access access) {
     const ir::SourceLoc l = loc(expr);
     switch (expr.kind) {
         case ExpressionKind::Assignment:
@@ -2226,7 +2228,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, Access a
             }
             const ir::Ref   cty  = lower_type(*expr.type);
             const ir::Place temp = make_canonical_agg_temp(cty, b, l);
-            emit_agg_store(temp, cty, expr, ir::Inst::Tag::Store, b, l);
+            emit_agg_store(temp, cty, expr, hir::Inst::Tag::Store, b, l);
             return temp;
         }
         default:
@@ -2306,7 +2308,7 @@ static bool packed_offset_fits_i64(uint32_t width, uint32_t stride) {
 ir::Index Lowerer::lower_packed_offset(const Expression&    idx,
                                        slang::ConstantRange range,
                                        int32_t              bias,
-                                       ir::Builder&         b,
+                                       hir::Builder&        b,
                                        ir::SourceLoc        l,
                                        uint32_t             stride) {
     if (const std::optional<int32_t> c = try_const_int(idx)) {
@@ -2332,14 +2334,14 @@ ir::Index Lowerer::lower_packed_offset(const Expression&    idx,
     ir::Index off;
     if (descending) {
         // off = idx - right - bias
-        off = adj == 0 ? v : b.binary(ir::Inst::Tag::Sub, v, constant(adj), il);
+        off = adj == 0 ? v : b.binary(hir::Inst::Tag::Sub, v, constant(adj), il);
     } else {
         // Big-endian: off = (right - bias) - idx.
-        off = b.binary(ir::Inst::Tag::Sub, constant(adj), v, il);
+        off = b.binary(hir::Inst::Tag::Sub, constant(adj), v, il);
     }
     // The extent goes on whatever instruction the backend will report, which
     // is the offset's final value.
-    const ir::Index result = stride == 1 ? off : b.binary(ir::Inst::Tag::Mul, off, constant(stride), il);
+    const ir::Index result = stride == 1 ? off : b.binary(hir::Inst::Tag::Mul, off, constant(stride), il);
     b.set_end(result, to_source_loc(idx.sourceRange.end()));
     return result;
 }
@@ -2351,9 +2353,9 @@ ir::Index Lowerer::lower_packed_offset(const Expression&    idx,
 ir::Index Lowerer::lower_wide_packed_offset(const Expression& idx,
                                             bool              descending,
                                             int64_t           adj,
-                                            ir::Builder&      b,
+                                            hir::Builder&     b,
                                             uint32_t          stride) {
-    using T = ir::Inst::Tag;
+    using T                  = hir::Inst::Tag;
     const ir::SourceLoc il   = loc(idx);
     const auto          w    = static_cast<uint32_t>(idx.type->getBitWidth());
     const bool          four = idx.type->isFourState();
@@ -2386,14 +2388,14 @@ ir::Index Lowerer::lower_wide_packed_offset(const Expression& idx,
 // Wide (multi-dim packed array) elements go through
 // lower_packed_element_lvalue, which part-selects instead of bit-selecting;
 // this is only ever reached for a 1-bit result.
-ir::Index Lowerer::packed_bit_index(const ElementSelectExpression& es, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::packed_bit_index(const ElementSelectExpression& es, hir::Builder& b, ir::SourceLoc l) {
     return lower_packed_offset(es.selector(), packed_range_of(es.value()), 0, b, l);
 }
 
 // The lvalue leaf for a value-symbol reference: a function-frame Local if the
 // symbol is one of the current function's locals, else a module Signal (which
 // a function may also reference directly). signal_of fails loudly if unknown.
-ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::SourceLoc l) {
     if (sva_sampled_) {
         // Inside a sampled assertion atom (LRM 16.5): an assertion expression
         // reads the value each variable held before this time step's updates,
@@ -2492,7 +2494,7 @@ ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, ir::Builder& b, ir::Sourc
 // the bare-`return;` path. That costs no temp and no extra copy, and it leaves
 // emit_agg_store owning the diagnostic for any form assignment cannot lower
 // either (an aggregate ternary, LRM 11.4.11).
-ir::Place Lowerer::agg_return_operand(const Expression& src, ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::agg_return_operand(const Expression& src, hir::Builder& b, ir::SourceLoc l) {
     if (is_struct_lvalue_shape(src)) {
         return lower_lvalue(src, b, Access::Read);
     }
@@ -2512,7 +2514,7 @@ ir::Place Lowerer::agg_return_operand(const Expression& src, ir::Builder& b, ir:
         unsupported("return of an unpacked-array slice is not supported");
     }
     const ir::Place rv = ret_var_ref(*fn_ctx_, l, b);
-    emit_agg_store(rv, fn_ctx_->ret_type, src, ir::Inst::Tag::Store, b, l);
+    emit_agg_store(rv, fn_ctx_->ret_type, src, hir::Inst::Tag::Store, b, l);
     return rv;
 }
 

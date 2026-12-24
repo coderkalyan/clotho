@@ -247,6 +247,14 @@ T decode_extra(std::span<const uint32_t> extra, ExtraIndex at) {
     return std::bit_cast<T>(words);
 }
 
+// Overwrite the record at `at` of an extra side-table that already holds one there.
+template<ExtraPayload T>
+void encode_extra(std::span<uint32_t> extra, ExtraIndex at, const T& value) {
+    constexpr size_t n     = sizeof(T) / sizeof(uint32_t);
+    const auto       words = std::bit_cast<std::array<uint32_t, n>>(value);
+    std::copy(words.begin(), words.end(), extra.begin() + static_cast<uint32_t>(at));
+}
+
 // A slice of the extra table reinterpreted as a run of instruction indices.
 //
 // NOTE: viewing u32 extra words as enum-class handles (here and in
@@ -1726,141 +1734,127 @@ enum class DumpCtl : uint32_t {
     Flush,
 };
 
-struct Inst {
-    // The opcodes, one row each in Opcodes.def.
-    enum class Tag : uint8_t {
-#define OPCODE(tag, ...) tag,
-#include "Opcodes.def"
-#undef OPCODE
-    };
-
-    // Which union member a tag activates. Drives payload_kind() / for_each_operand().
-    enum class PayloadKind : uint8_t {
-        None,
-        // The label member: a lexical branch target, not an SSA operand.
-        Label,
-        // The u64 scale member (sim_time). No SSA operands.
-        Scale,
-        // The u32 imm member: a tag-defined immediate. No SSA operands.
-        Imm,
-        Ref,
-        Signal,
-        Unary,
-        Binary,
-        OpType,
-        Arg,
-        Local,
-        Repl,
-        // The op_imm member: one operand plus a 32-bit immediate.
-        OpImm,
-        // The op_monitor member: one operand plus a monitor.
-        OpMonitor,
-        OpExtra,
-        Extra,
-        Call,
-        CallVirtual,
-        TaskCall,
-        Display,
-        // The op_extra member with a DisplayInfo record: op is the descriptor.
-        FDisplay,
-        TimeFormat,
-        Wait,
-        Sformat,
-        Sformatf,
-        Scanf,
-        Severity,
-    };
-
-    union Payload {
-        // Inactive / nullary placeholder.
-        uint32_t none;
-        // Label of the enclosing NamedBlock a `disable` leaves (disable). Not an
-        // operand: the target is a lexical region, resolved by the backend
-        // against the stack of blocks it is currently inside.
-        DisableTarget label;
-        // Time-unit multiplier for sim_time: $time returns the wheel tick count
-        // rounded down by this to the calling module's time unit. 1 == unitless.
-        uint64_t scale;
-        // Tag-defined immediate with no operand (dump_control's DumpCtl).
-        uint32_t imm;
-        // Interned constant value (constant).
-        Ref ref;
-        // Module signal handle (signal).
-        Signal signal;
-        // Single operand (load, bnot, lnot, red_*, ret).
-        Index unary;
-        // Two operands (arithmetic, bitwise, shift, compare, store, bit_select).
-        struct {
-            // Left operand.
-            Index l;
-            // Right operand.
-            Index r;
-        } binary;
-        // Operand plus a target type (resize).
-        struct {
-            // Value being converted.
-            Index op;
-            // Target type.
-            Ref type;
-        } op_type;
-        // Parameter position plus its type (arg).
-        struct {
-            // Zero-based argument position.
-            uint32_t position;
-            // Parameter type.
-            Ref type;
-        } arg;
-        // Function-frame local slot index plus its type (local).
-        struct {
-            // Index into the function's local table / frame layout.
-            uint32_t index;
-            // Storage type of the local.
-            Ref type;
-        } local;
-        // Replicated value plus a constant count (repl).
-        struct {
-            // Value being replicated.
-            Index value;
-            // Replication count.
-            uint32_t count;
-        } repl;
-        // One operand plus a 32-bit immediate (real_math_unary's RealMathOp,
-        // stream_reverse's slice size).
-        struct {
-            // The operand value.
-            Index op;
-            // Tag-defined immediate.
-            uint32_t imm;
-        } op_imm;
-        // One operand plus the monitor it serves (expect_wake).
-        struct {
-            // The operand value.
-            Index op;
-            // Index into Module::monitors.
-            MonitorId monitor;
-        } op_monitor;
-        // Primary operand plus a handle to an extra struct (select, part_select, cond).
-        struct {
-            // Condition / base operand.
-            Index op;
-            // Handle to the op's extra payload.
-            ExtraIndex extra;
-        } op_extra;
-        // Handle to a variable-length operand slice (concat) or to a tag's
-        // extra record with no primary operand (loop, call, display, wait,
-        // timeformat, ...). The record type is selected by the tag's
-        // PayloadKind.
-        ExtraIndex extra;
-    };
-
-    // Discriminant selecting the active payload member.
-    Tag tag;
-    // Per-tag operand data.
-    Payload payload;
+// Which union member a tag activates. Drives payload_kind() / for_each_operand().
+enum class PayloadKind : uint8_t {
+    None,
+    // The label member: a lexical branch target, not an SSA operand.
+    Label,
+    // The u64 scale member (sim_time). No SSA operands.
+    Scale,
+    // The u32 imm member: a tag-defined immediate. No SSA operands.
+    Imm,
+    Ref,
+    Signal,
+    Unary,
+    Binary,
+    OpType,
+    Arg,
+    Local,
+    Repl,
+    // The op_imm member: one operand plus a 32-bit immediate.
+    OpImm,
+    // The op_monitor member: one operand plus a monitor.
+    OpMonitor,
+    OpExtra,
+    Extra,
+    Call,
+    CallVirtual,
+    TaskCall,
+    Display,
+    // The op_extra member with a DisplayInfo record: op is the descriptor.
+    FDisplay,
+    TimeFormat,
+    Wait,
+    Sformat,
+    Sformatf,
+    Scanf,
+    Severity,
 };
 
-static_assert(sizeof(Inst::Payload) <= 8, "payload must stay compact");
-static_assert(std::is_trivially_copyable_v<Inst::Payload>);
+union InstPayload {
+    // Inactive / nullary placeholder.
+    uint32_t none;
+    // Label of the enclosing NamedBlock a `disable` leaves (disable). Not an
+    // operand: the target is a lexical region, resolved by the backend
+    // against the stack of blocks it is currently inside.
+    DisableTarget label;
+    // Time-unit multiplier for sim_time: $time returns the wheel tick count
+    // rounded down by this to the calling module's time unit. 1 == unitless.
+    uint64_t scale;
+    // Tag-defined immediate with no operand (dump_control's DumpCtl).
+    uint32_t imm;
+    // Interned constant value (constant).
+    Ref ref;
+    // Module signal handle (signal).
+    Signal signal;
+    // Single operand (load, bnot, lnot, red_*, ret).
+    Index unary;
+    // Two operands (arithmetic, bitwise, shift, compare, store, bit_select).
+    struct {
+        // Left operand.
+        Index l;
+        // Right operand.
+        Index r;
+    } binary;
+    // Operand plus a target type (resize).
+    struct {
+        // Value being converted.
+        Index op;
+        // Target type.
+        Ref type;
+    } op_type;
+    // Parameter position plus its type (arg).
+    struct {
+        // Zero-based argument position.
+        uint32_t position;
+        // Parameter type.
+        Ref type;
+    } arg;
+    // Function-frame local slot index plus its type (local).
+    struct {
+        // Index into the function's local table / frame layout.
+        uint32_t index;
+        // Storage type of the local.
+        Ref type;
+    } local;
+    // Replicated value plus a constant count (repl).
+    struct {
+        // Value being replicated.
+        Index value;
+        // Replication count.
+        uint32_t count;
+    } repl;
+    // One operand plus a 32-bit immediate (real_math_unary's RealMathOp,
+    // stream_reverse's slice size).
+    struct {
+        // The operand value.
+        Index op;
+        // Tag-defined immediate.
+        uint32_t imm;
+    } op_imm;
+    // One operand plus the monitor it serves (expect_wake).
+    struct {
+        // The operand value.
+        Index op;
+        // Index into Module::monitors.
+        MonitorId monitor;
+    } op_monitor;
+    // Primary operand plus a handle to an extra struct (select, part_select, cond).
+    struct {
+        // Condition / base operand.
+        Index op;
+        // Handle to the op's extra payload.
+        ExtraIndex extra;
+    } op_extra;
+    // Handle to a variable-length operand slice (concat) or to a tag's
+    // extra record with no primary operand (loop, call, display, wait,
+    // timeformat, ...). The record type is selected by the tag's
+    // PayloadKind.
+    ExtraIndex extra;
+};
+
+static_assert(sizeof(InstPayload) <= 8, "payload must stay compact");
+static_assert(std::is_trivially_copyable_v<InstPayload>);
 
 // Static, unconditional per-opcode classification. Consolidates classifications
 // that were previously separate lists which could -- and did -- drift.
@@ -1968,64 +1962,45 @@ enum Rule : uint8_t {
 };
 } // namespace ty
 
-// What Opcodes.def states about one opcode.
+// What an opcode list states about one opcode.
 struct OpcodeInfo {
     // Mnemonic in printed IR.
-    const char*       name;
-    Inst::PayloadKind payload;
-    TagInfo           effects;
-    ty::Rule          result;
+    const char* name;
+    PayloadKind payload;
+    TagInfo     effects;
+    ty::Rule    result;
 };
 
-// Indexed by Inst::Tag.
-inline constexpr OpcodeInfo opcode_table[] = {
-#define OPCODE(tag, name, payload, effects, result, ...) { name, Inst::PayloadKind::payload, effects, result },
-#include "Opcodes.def"
-#undef OPCODE
-};
-
-// A thunk body has no frame to park.
-static_assert(std::ranges::all_of(opcode_table, [](const OpcodeInfo& op) {
-    return op.effects.blocks_thunk || (!op.effects.suspends && !op.effects.arms_wake);
-}));
-
-// The payloads that hold the operands, and the type, a rule reads (Typing.cpp).
-static_assert(std::ranges::all_of(opcode_table, [](const OpcodeInfo& op) {
-    using K = Inst::PayloadKind;
-    switch (op.result) {
-        case ty::first:
-            return op.payload == K::Unary || op.payload == K::Binary || op.payload == K::OpExtra ||
-                   op.payload == K::OpImm;
-        case ty::either4:
-            return op.payload == K::Unary || op.payload == K::Binary;
-        case ty::declared:
-            return op.payload == K::Ref || op.payload == K::Arg || op.payload == K::Local || op.payload == K::OpType;
-        default:
-            return true;
-    }
-}));
+// The opcode type of one of the IRs: the Tag of an Inst that ir/OpcodeSet.inc defines,
+// which puts the type's `opcode_info` beside it.
+template<class Tag>
+concept Opcode = requires(Tag tag) { opcode_info(tag); };
 
 // Maps an instruction tag to the active payload union member.
-constexpr Inst::PayloadKind payload_kind(Inst::Tag tag) {
-    return opcode_table[static_cast<size_t>(tag)].payload;
+template<Opcode Tag>
+constexpr PayloadKind payload_kind(Tag tag) {
+    return opcode_info(tag).payload;
 }
 
 // Short mnemonic for an instruction tag (snake_case).
-constexpr const char* tag_name(Inst::Tag tag) {
-    return opcode_table[static_cast<size_t>(tag)].name;
+template<Opcode Tag>
+constexpr const char* tag_name(Tag tag) {
+    return opcode_info(tag).name;
 }
 
-constexpr TagInfo tag_info(Inst::Tag tag) {
-    return opcode_table[static_cast<size_t>(tag)].effects;
+template<Opcode Tag>
+constexpr TagInfo tag_info(Tag tag) {
+    return opcode_info(tag).effects;
 }
 
-constexpr ty::Rule result_rule(Inst::Tag tag) {
-    return opcode_table[static_cast<size_t>(tag)].result;
+template<Opcode Tag>
+constexpr ty::Rule result_rule(Tag tag) {
+    return opcode_info(tag).result;
 }
 
 // Whether a payload of this kind points at a record in the extra buffer.
-constexpr bool has_record(Inst::PayloadKind kind) {
-    using K = Inst::PayloadKind;
+constexpr bool has_record(PayloadKind kind) {
+    using K = PayloadKind;
     switch (kind) {
         case K::OpExtra:
         case K::Extra:
@@ -2061,8 +2036,8 @@ constexpr bool has_record(Inst::PayloadKind kind) {
 }
 
 // Where that record is.
-constexpr ExtraIndex record_at(Inst::PayloadKind kind, const Inst::Payload& p) {
-    return kind == Inst::PayloadKind::OpExtra || kind == Inst::PayloadKind::FDisplay ? p.op_extra.extra : p.extra;
+constexpr ExtraIndex record_at(PayloadKind kind, const InstPayload& p) {
+    return kind == PayloadKind::OpExtra || kind == PayloadKind::FDisplay ? p.op_extra.extra : p.extra;
 }
 
 // Whether no member of `T` is left out. A record decodes from the extra buffer and its
@@ -2087,29 +2062,14 @@ constexpr bool fields_complete() {
     }
 }
 
-// What a row of Opcodes.def can name: a record, or a bare run.
+// What a row of an opcode list can name: a record, or a bare run.
 template<class R>
 concept ExtraRecord = (requires { R::fields; } || requires { typename R::element; }) && fields_complete<R>();
 
-#define OPCODE(tag, name, payload, effects, result, ...)                                                    \
-    static_assert(has_record(Inst::PayloadKind::payload) == (false __VA_OPT__(|| true)),                    \
-                  name ": a row names a record exactly when its payload points at one");                    \
-    __VA_OPT__(static_assert(ExtraRecord<__VA_ARGS__>, name ": the record's `fields` lists every member");)
-#include "Opcodes.def"
-#undef OPCODE
-
-// fn(std::type_identity<R>{}) for the record R that the payload of `tag` points at.
-template<class Fn>
-constexpr void with_record(Inst::Tag tag, Fn&& fn) {
-    switch (tag) {
-#define OPCODE(op, name, payload, effects, result, ...)                             \
-    __VA_OPT__(case Inst::Tag::op : fn(std::type_identity<__VA_ARGS__>{}); return;)
-#include "Opcodes.def"
-#undef OPCODE
-        default:
-            return;
-    }
-}
+// MIR's Inst: the shared opcodes and those only MIR has.
+#define CLOTHO_OWN_OPCODES "ir/MirOpcodes.def"
+#include "OpcodeSet.inc"
+#undef CLOTHO_OWN_OPCODES
 
 // fn(member) for each member of `record`, in the order its `fields` lists them. A bare
 // run that is itself the record (concat's parts) is its one member.
@@ -2119,6 +2079,66 @@ constexpr void for_each_field(R& record, Fn&& fn) {
         std::apply([&](auto... member) { (fn(record.*member), ...); }, record.fields);
     } else {
         fn(record);
+    }
+}
+
+// fn(slot) for each Index the payload holds itself, and record() where the operands of the
+// record it points at come, so that the two together are in operand order. `P` is
+// InstPayload, const for a walk that reads and not for one that renumbers.
+template<class P, class Fn, class Record>
+constexpr void for_each_payload_operand(PayloadKind kind, P& p, Fn&& fn, Record&& record) {
+    using K = PayloadKind;
+    switch (kind) {
+        case K::Unary:
+            fn(p.unary);
+            return;
+        case K::Binary:
+            fn(p.binary.l);
+            fn(p.binary.r);
+            return;
+        case K::OpType:
+            fn(p.op_type.op);
+            return;
+        case K::Repl:
+            fn(p.repl.value);
+            return;
+        case K::OpImm:
+            fn(p.op_imm.op);
+            return;
+        case K::OpMonitor:
+            fn(p.op_monitor.op);
+            return;
+        case K::OpExtra:
+            fn(p.op_extra.op);
+            record();
+            return;
+        // The descriptor follows the value arguments.
+        case K::FDisplay:
+            record();
+            fn(p.op_extra.op);
+            return;
+        case K::Extra:
+        case K::Call:
+        case K::CallVirtual:
+        case K::TaskCall:
+        case K::Display:
+        case K::TimeFormat:
+        case K::Wait:
+        case K::Sformat:
+        case K::Sformatf:
+        case K::Scanf:
+        case K::Severity:
+            record();
+            return;
+        case K::None:
+        case K::Label:
+        case K::Scale:
+        case K::Imm:
+        case K::Ref:
+        case K::Signal:
+        case K::Arg:
+        case K::Local:
+            return;
     }
 }
 
@@ -2150,20 +2170,21 @@ constexpr bool is_conversion(Inst::Tag tag) {
            tag == Inst::Tag::ToTwo;
 }
 
-// A read-only window onto the columns of a body, finished or still growing:
-// what value typing (Typing.h) reads, so an `Ir` and a `Builder` are typed by
-// the same function. Views do not own; they are valid until the body they
-// look at changes.
-struct IrView {
-    std::span<const Inst::Tag>     tags;
-    std::span<const Inst::Payload> payloads;
-    std::span<const uint32_t>      extra;
+// A read-only window onto the columns of a body of either IR (`I` is its Inst), finished
+// or still growing: what value typing (Typing.h) reads, so an `Ir` and a Builder are typed
+// by the same function. Views do not own; they are valid until the body they look at
+// changes.
+template<class I>
+struct BasicIrView {
+    std::span<const typename I::Tag> tags;
+    std::span<const InstPayload>     payloads;
+    std::span<const uint32_t>        extra;
 
-    Inst::Tag tag(Index i) const {
+    typename I::Tag tag(Index i) const {
         return tags[static_cast<uint32_t>(i)];
     }
 
-    const Inst::Payload& payload(Index i) const {
+    const InstPayload& payload(Index i) const {
         return payloads[static_cast<uint32_t>(i)];
     }
 
@@ -2176,6 +2197,8 @@ struct IrView {
         return decode_slice(extra, r);
     }
 };
+
+using IrView = BasicIrView<Inst>;
 
 // A family of cross-table handles an IR body carries (Ir::rebased).
 enum class HandleFamily : uint8_t {
@@ -2395,67 +2418,14 @@ public:
     // in place: the walk allocates nothing.
     template<typename Fn>
     void for_each_operand(Index inst, Fn&& fn) const {
-        const Inst::Tag         t      = tag(inst);
-        const Inst::PayloadKind kind   = payload_kind(t);
-        const Inst::Payload&    p      = payload(inst);
-        const auto              record = [&] {
+        const Inst::Tag         t    = tag(inst);
+        const Inst::PayloadKind kind = payload_kind(t);
+        const Inst::Payload&    p    = payload(inst);
+        for_each_payload_operand(kind, p, fn, [&] {
             with_record(t, [&]<class R>(std::type_identity<R>) {
                 for_each_record_operand(decode_extra<R>(extra_raw(), record_at(kind, p)), extra_raw(), fn);
             });
-        };
-        using K = Inst::PayloadKind;
-        switch (kind) {
-            case K::Unary:
-                fn(p.unary);
-                return;
-            case K::Binary:
-                fn(p.binary.l);
-                fn(p.binary.r);
-                return;
-            case K::OpType:
-                fn(p.op_type.op);
-                return;
-            case K::Repl:
-                fn(p.repl.value);
-                return;
-            case K::OpImm:
-                fn(p.op_imm.op);
-                return;
-            case K::OpMonitor:
-                fn(p.op_monitor.op);
-                return;
-            case K::OpExtra:
-                fn(p.op_extra.op);
-                record();
-                return;
-            // The descriptor follows the value arguments.
-            case K::FDisplay:
-                record();
-                fn(p.op_extra.op);
-                return;
-            case K::Extra:
-            case K::Call:
-            case K::CallVirtual:
-            case K::TaskCall:
-            case K::Display:
-            case K::TimeFormat:
-            case K::Wait:
-            case K::Sformat:
-            case K::Sformatf:
-            case K::Scanf:
-            case K::Severity:
-                record();
-                return;
-            case K::None:
-            case K::Label:
-            case K::Scale:
-            case K::Imm:
-            case K::Ref:
-            case K::Signal:
-            case K::Arg:
-            case K::Local:
-                return;
-        }
+        });
     }
 
 private:
@@ -2520,14 +2490,15 @@ struct LvalueRoot {
 // instruction. `Body` is an Ir, or the Builder of one.
 template<class Body>
 Index select_base(const Body& ir, Index i) {
+    using Tag = std::remove_cvref_t<decltype(ir.tag(i))>;
     switch (ir.tag(i)) {
-        case Inst::Tag::BitSelect:
+        case Tag::BitSelect:
             return ir.payload(i).binary.l;
-        case Inst::Tag::PartSelect:
-        case Inst::Tag::DynPartSelect:
-        case Inst::Tag::ElemSelect:
-        case Inst::Tag::ArrSlice:
-        case Inst::Tag::MemberSelect:
+        case Tag::PartSelect:
+        case Tag::DynPartSelect:
+        case Tag::ElemSelect:
+        case Tag::ArrSlice:
+        case Tag::MemberSelect:
             return ir.payload(i).op_extra.op;
         default:
             return kNoIndex;
