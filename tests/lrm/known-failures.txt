@@ -550,7 +550,6 @@ bug "literal_constants/string_illegal_hex_z_digit" #504 illegal code accepted
 bug "literal_constants/string_illegal_octal_x_digit" #504 illegal code accepted
 bug "literal_constants/string_to_byte_array" #383 legal code rejected
 bug "integer_and_real_types/real_without_integer_value" #754 infinity and NaN convert to numbers, not x
-bug "integer_and_real_types/shortreal_arithmetic_type" #476 the operands are widened to real
 bug "strings/atohex_unknown_digits" #755 `atohex`, `atooct` and `atobin` stop at x, z and `?` digits
 bug "strings/conditional_literal" #756 `?:` of two string literals merges their bits on an x condition
 bug "strings/hextoa" #741 `hextoa`, `octtoa` and `bintoa` write a sign and magnitude, not the bits
