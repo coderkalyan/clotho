@@ -27,6 +27,7 @@
 // consumer of the result, the way Printer is a consumer of Ir -- nothing in the
 // analysis depends on it.
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -47,10 +48,35 @@ struct EmittedNames {
     std::vector<std::string> scope; // by scope id: the full instance path
 };
 
-// Something of the design that the written SystemVerilog leaves out.
+// Something of the design that the written SystemVerilog leaves out. Wording it is
+// the caller's.
 struct Omission {
-    ir::SourceSpan span;
-    std::string    message;
+    enum class Kind : uint8_t {
+        // A process legalization rejected; `finding` says why.
+        RejectedProcess,
+        // A process holding something with no written form.
+        Process,
+        // The assignments one process makes to `symbol`.
+        Assignment,
+        // All but one iteration of a loop that assigns `symbol`.
+        LoopIteration,
+        // The declaration of `symbol`, whose type `detail` names.
+        Declaration,
+        // The connection of port `symbol`.
+        Connection,
+        // The declaration of the called function or task `symbol`.
+        Subroutine,
+        // A process of no module instance, which assigns `symbol`.
+        OutsideInstance,
+    };
+
+    Kind           kind{};
+    ir::SourceSpan span{};
+    // The leaf of the name the design's source gives what is left out, or empty
+    // for something the source does not name.
+    std::string symbol;
+    Finding     finding{};
+    const char* detail = "";
 };
 
 // Render `module` as SystemVerilog.
@@ -65,8 +91,8 @@ struct Omission {
 // Whatever of the design the output cannot say -- a process the analysis
 // rejected, an expression this renderer does not cover, a subroutine, a
 // declaration or a connection with no written form -- is left out, marked by a
-// comment where there is a place for one, and appended to `omissions`. An output
-// with no omissions says the whole design.
+// comment where there is a place for one, and appended to `omissions`, once for
+// each construct of the source however many instances it has.
 // The JSON sidecar: everything the emitted SystemVerilog cannot carry.
 //
 // Two things downstream needs and the text cannot hold. The NAME MAP, because

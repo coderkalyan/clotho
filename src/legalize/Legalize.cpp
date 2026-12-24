@@ -355,8 +355,11 @@ private:
     }
 
     void reject(Finding f, const ir::Ir& ir, ir::Index at) {
-        result_.synthesizable = false;
-        notes_.push_back({ f, proc_, ir::Signal{}, { ir.loc(at), ir::SourceLoc{ 0 } }, ir.tag(at) });
+        const ir::SourceSpan span{ ir.loc(at), ir::SourceLoc{ 0 } };
+        if (!result_.rejection) {
+            result_.rejection = Rejection{ f, span };
+        }
+        notes_.push_back({ f, proc_, ir::Signal{}, span, ir.tag(at) });
     }
 
     using SigSet = ankerl::unordered_dense::set<uint32_t>;
@@ -876,7 +879,7 @@ Result run(const ir::Module& module, const ir::DesignFacts* /*facts*/, Options o
         residues.reserve(triggers.size());
         ankerl::unordered_dense::map<uint32_t, ProcessResult> sync_by_clock;
 
-        if (pr.synthesizable) {
+        if (!pr.rejection) {
             std::vector<Note> ignored;
             for (const ir::WaitEvent& t : triggers) {
                 const uint64_t asserted = t.edge == ir::Edge::Negative ? 0u : 1u;
@@ -894,7 +897,7 @@ Result run(const ir::Module& module, const ir::DesignFacts* /*facts*/, Options o
         }
 
         for (SignalStores& e : pr.signals) {
-            if (!pr.synthesizable) {
+            if (pr.rejection) {
                 e.kind = StorageKind::Unclassified;
                 continue;
             }
