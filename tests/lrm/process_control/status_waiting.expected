@@ -1,0 +1,7 @@
+delay: WAITING
+event: WAITING
+wait: WAITING
+join: WAITING
+wait fork: WAITING
+await: WAITING
+semaphore get: WAITING

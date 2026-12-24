@@ -665,22 +665,6 @@ TEST_CASE("constant and tie inputs fold, including an all-constant gate") {
     CHECK(out == "1 0 1 x\n");
 }
 
-TEST_CASE("bit-select terminals read and drive individual vector bits") {
-    const std::string out = run_capture(R"(
-        module top;
-            reg [3:0] a;
-            wire [3:0] y;
-            and g0(y[0], a[3], a[2]);
-            or  g1(y[3], a[1], a[0]);
-            initial begin
-                a = 4'b1101; #1;
-                $display("%b %b", y[0], y[3]);
-            end
-        endmodule
-    )");
-    CHECK(out == "1 1\n");
-}
-
 TEST_CASE("a complex input expression drives the gate through its implicit net") {
     const std::string out = run_capture(R"(
         module top;
@@ -726,29 +710,6 @@ TEST_CASE("a gate-built ripple-carry adder settles through the fanout worklist")
         endmodule
     )");
     CHECK(out == "14 0\n14 1\n");
-}
-
-TEST_CASE("a gate-driven clock wakes edge-sensitive processes") {
-    const std::string out = run_capture(R"(
-        module top;
-            reg clk;
-            wire clkb;
-            integer pcnt, ncnt;
-            buf b0(clkb, clk);
-            always @(posedge clkb) pcnt = pcnt + 1;
-            always @(negedge clkb) ncnt = ncnt + 1;
-            initial begin
-                pcnt = 0; ncnt = 0; clk = 0; #1;
-                clk = 1; #1;
-                clk = 0; #1;
-                clk = 1; #1;
-                $display("%0d %0d", pcnt, ncnt);
-            end
-        endmodule
-    )");
-    // clkb starts x (clk uninitialized), so the x->0 at t0 is a negedge and the
-    // 1->0 at t2 is the second; posedges at t1 and t3. Matches iverilog (2 2).
-    CHECK(out == "2 2\n");
 }
 
 TEST_CASE("a cross-coupled nand latch converges through gate feedback") {

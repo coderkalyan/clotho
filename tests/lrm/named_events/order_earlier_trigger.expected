@@ -1,0 +1,2 @@
+after b: ok at 3
+after a, b: ok at 6

@@ -127,6 +127,13 @@ whatever their elements hold: `num` and `exists` can see a missing entry, and a
 key is never unknown (7.8.4). A default value is not an entry. Not implemented
 for associative arrays with 4-state elements, whose comparison is refused (#109).
 
+Elements of two arrays pair by position from the left, not by index: with `int a[0:2]` and
+`int b[2:0]`, `a == b` is 1 after `b = a`, and the element-by-element merge of 11.4.11 pairs the
+same way. 6.22.2 makes arrays with other bounds equivalent, and 7.6 determines correspondence "by
+the left-to-right order of elements". Against it, 7.6 says so of assignment, not of `==`.
+
+Ruled by the LRM judges (Inferred).
+
 Code: `src/ir/Ir.h` (`AggEq`), `src/ir/llvm/Ops.cpp` (`lower_agg_eq`). Tests: `tests/struct_test.cpp` ("unpacked struct equality is field-wise; X makes it ambiguous (LRM 11.4.5)"), `tests/assign_pattern_test.cpp` ("whole unpacked-array equality is per-element, X-propagating"), `tests/queue_test.cpp` ("queue equality with x-propagation").
 
 ## 14. Short-circuit of `->` (11.3.5)
@@ -145,20 +152,12 @@ x.
 
 Code: `src/ir/llvm/Ops.cpp` (`lower_pow`). Tests: `tests/llvm_backend_test.cpp` ("0 ** negative coerces X to 0 in a 2-state result").
 
-## 16. Nested streaming example (11.4.14.2)
-
-The clause lists `{<<2{ {<<4{4'b1101}} }}` as generating `'b1110`, but its own
-streaming rules give `'b0111`. Clotho follows the rules and treats the example
-as a typo.
-
-Tests: `tests/streaming_test.cpp` ("stream << nested").
-
 ## 17. Strings in conditions and logical operators (12.4, Table 11-1)
 
 The LRM does not define the truth of a string. The condition of an `if`,
 `while`, `for` or `?:` is true when the string is non-empty. `!` on a string is
-rejected, because Table 11-1 allows logical operators only on integral and real
-operands.
+rejected, because 6.16 and Table 6-9 give a string no Boolean test. Table 11-1 alone does not
+settle it: strings have relational operators that it does not give them.
 
 Code: `src/lower/Statements.cpp` (`lower_predicate`), `src/lower/Expr.cpp` (`lower_unary`). Tests: `tests/string_test.cpp` ("if on a string tests emptiness", "ternary with a string condition selects by emptiness", "logical negation of a string is rejected").
 
@@ -180,7 +179,9 @@ zero-delay glitch of the condition reports nothing, as a deferred assertion's do
 A fork child is a thread of its own and flushes its own reports. Not gated. The
 resumes from `wait fork` and `wait_order` are not flush points, as note 54 says for
 deferred assertions, but a process that holds only unique/priority reports is not
-refused them: its reports there are kept.
+refused them: its reports there are kept. A `unique` or `priority` case that takes its
+`default` matches, and has no no-match violation: 12.5.3 says of these checks that "it is
+not necessary to code a default case to trap unexpected case values".
 
 Code: `src/ir/llvm/SystemTasks.cpp` (`lower_case_viol`, `gen_global`), `src/runtime/Reports.cpp` (`rt_observed_case_violation`, `rt_observed_flush`, `rt_gen_cell_alloc`), `src/lower/Statements.cpp` (`DeferredAssertionScan`), `src/lower/Timing.cpp` (`flush_deferred_on_resume`). Tests: `tests/case_test.cpp` ("priority case: Observed-region report is stamped with the settled instant", "unique / priority report: ..."). Oracle: LRM-derived; iverilog ignores `unique` and cannot parse `unique if`.
 
@@ -192,7 +193,7 @@ matches a real selector with each label by IEEE-754 equality: `-0.0` matches
 `0.0` and a NaN matches no label. slang rejects `casez` and `casex` over a real
 selector, and Clotho keeps that rejection.
 
-Code: `src/lower/Statements.cpp` (`real_case_label_pred`). Tests: `tests/case_test.cpp` ("case with a real selector compares by value", "a real case stops the search at the first match"), `tests/real_test.cpp` ("casez / casex over a real is rejected").
+Code: `src/lower/Statements.cpp` (`real_case_label_pred`). Tests: `tests/case_test.cpp` ("case with a real selector compares by value"), `tests/real_test.cpp` ("casez / casex over a real is rejected").
 
 ## 20. Dynamic arrays, queues and associative arrays as inputs (13.5)
 
@@ -221,7 +222,7 @@ assertion reports, and they are never reported. The `disable` bumps the
 procedure's report generation exactly as an activation start does, which makes
 every queued report stale.
 
-Code: `src/ir/Ir.h` (`DeferFlush`). Tests: `tests/loop_test.cpp` ("disable of a procedure's outermost block drops its deferred reports").
+Code: `src/ir/Ir.h` (`DeferFlush`). Tests: `tests/loop_test.cpp` ("a fork child's disable of the outermost block drops its deferred reports"), `tests/lrm/disable/deferred_outermost`.
 
 ## 23. One verdict per assertion attempt (16.12.1)
 
@@ -420,7 +421,7 @@ and the continuous-assignment, gate and net delays (10.3.3, 28.16) take the same
 `delay_value` without restating it. A compile-time unknown nonblocking
 intra-assignment delay is a plain `<=`, as a compile-time `#0` is.
 
-Code: `src/lower/SystemTasks.cpp` (`scaled_delay`), `src/lower/Assign.cpp` (`intra_nb_delay_is_const_zero`). Tests: `tests/llvm_backend_test.cpp` ("a delay with an x or z bit is a zero delay", "an unknown delay is zero before the time unit multiplier"), `tests/event_test.cpp` ("->> #(x) e: a delay with an x or z bit is a zero delay"), `tests/continuous_assign_delay_test.cpp`, `tests/gate_test.cpp` and `tests/net_delay_test.cpp` (one case each). Oracle: iverilog 13 for the procedural, intra-assignment, `assign` and gate forms; it implements no net delay and no `->>`.
+Code: `src/lower/SystemTasks.cpp` (`scaled_delay`), `src/lower/Assign.cpp` (`intra_nb_delay_is_const_zero`). Tests: `tests/llvm_backend_test.cpp` ("a delay with an x or z bit is a zero delay", "an unknown delay is zero before the time unit multiplier"), `tests/lrm/delays_and_wait/delay_unknown_value`, `tests/continuous_assign_delay_test.cpp`, `tests/gate_test.cpp` and `tests/net_delay_test.cpp` (one case each). Oracle: iverilog 13 for the procedural, intra-assignment, `assign` and gate forms; it implements no net delay and no `->>`.
 
 ## 40. Sign and range of a `%t` operand (21.2.1.1, 20.4.3)
 
@@ -499,7 +500,7 @@ Any other function behaves identically with a fresh cell per call and keeps it.
 iverilog 13 and Verilator 5.050 reset the variable on every call (iverilog keeps a
 queue return value and resets an `int`), so neither is followed.
 
-Code: `src/lower/Subroutines.cpp` (`declare_static_return`, `implicit_return_ref`, `build_function`), `src/lower/Scans.cpp` (`static_return_needs_storage`). Tests: `tests/function_test.cpp` ("the implicit return variable of a static function keeps its value between calls" and the tests after it).
+Code: `src/lower/Subroutines.cpp` (`declare_static_return`, `implicit_return_ref`, `build_function`), `src/lower/Scans.cpp` (`static_return_needs_storage`). Tests: `tests/lrm/functions` (`static_return_retained`, `automatic_return_fresh`, `return_keeps_variable`, `constant_no_carryover`).
 
 ## 43. Port coercion to inout (23.3.3.1)
 
@@ -551,9 +552,8 @@ Code: slang's parameter elaboration (no Clotho code). Tests: `tests/unbased_test
 ## 46. `disable` of a block a process has already left (9.6.2, 12.8)
 
 A process that leaves a named block by `break`, `continue` or `return` is no
-longer in it. A later `disable` of that block terminates nothing: 9.6.2 ends "the
-activity of a task or a named block", and the block has none. The process keeps
-running where it is. iverilog 13 still counts the process as inside the block,
+longer in it. A later `disable` of that block does not affect it: the process keeps
+running where it is. Processes forked in the block that still run are ended (note 93). iverilog 13 still counts the process as inside the block,
 aborts whatever it is waiting on, and resumes it after the block, so a loop left by
 `break` runs again. Clotho follows the LRM.
 
@@ -670,7 +670,7 @@ occurrence or a `#d` update is involved. Verilator 5.050 orders by source positi
 the `initial` blocks of the first case and its answer changes) and does not support
 `repeat (n) @e`. Neither decides, so the choice is Clotho's, made once.
 
-Code: `src/runtime/Scheduler.cpp` (`intra_ready_push`, `rt_intra_now`, `rt_intra_moment`), `src/ir/llvm/Events.cpp` (`emit_release_moment`, `emit_event_fire`, `emit_event_pend_drain`), `src/ir/llvm/Stores.cpp` (`emit_intra_nba_ordered`, `emit_nba_service`), `src/lower/Timing.cpp` (`event_signal`, `synth_event_net`). Tests: `tests/intra_assign_test.cpp` ("a plain NBA executed before the event commits before the update", "event-controlled updates commit in the order their events occurred", "a delayed update precedes an event-controlled one released in its instant", "updates released by one change keep the order of their statements", "an edge control on a select shares the moment of the signal's own", "nonblocking event triggers occur in the order they executed"). Oracle: none that decides; iverilog 13 and Verilator 5.050 differ as above, and iverilog 13 does not implement `->>`.
+Code: `src/runtime/Scheduler.cpp` (`intra_ready_push`, `rt_intra_now`, `rt_intra_moment`), `src/ir/llvm/Events.cpp` (`emit_release_moment`, `emit_event_fire`, `emit_event_pend_drain`), `src/ir/llvm/Stores.cpp` (`emit_intra_nba_ordered`, `emit_nba_service`), `src/lower/Timing.cpp` (`event_signal`, `synth_event_net`). Tests: `tests/intra_assign_test.cpp` ("a plain NBA executed before the event commits before the update", "event-controlled updates commit in the order their events occurred", "updates released by one change keep the order of their statements", "an edge control on a select shares the moment of the signal's own", "nonblocking event triggers occur in the order they executed"), `tests/lrm/intra_assignment_timing/nba_order_mixed`. Oracle: none that decides; iverilog 13 and Verilator 5.050 differ as above, and iverilog 13 does not implement `->>`.
 
 ## 52. An ambiguous strength against an unambiguous one at an equal level (28.12.3, 28.12.2)
 
@@ -767,8 +767,8 @@ Code: `src/runtime/Io.cpp` (`rt_fread`), `src/runtime/Reports.cpp` (`rt_fread_ra
 delay to the time precision before use but does not say how a tie rounds, so Clotho
 takes 6.12.1's rule for a real converted to an integer, away from zero. It rounds
 first and then applies 9.4.1, so `#(-1.5)` under a 1ns precision rounds to -2 and
-waits 2**64 - 2 ticks, which never fires, and `#(-0.4)` rounds to 0 and fires at
-once. The LRM says nothing of NaN or infinity. Clotho reads NaN as 0, as LLVM's
+waits 2**64 - 2 ticks, which never fires, and `#(-0.4)` rounds to 0, a zero delay, which
+resumes from the Inactive region. The LRM says nothing of NaN or infinity. Clotho reads NaN as 0, as LLVM's
 saturating float-to-integer conversion gives, and saturates an infinity, like any
 tick count beyond 63 bits, at the largest count of its sign, so `#(1.0/0.0)` and
 `#(-1.0/0.0)` never fire. The rule covers the delay control, intra-assignment
@@ -799,7 +799,7 @@ so its time-zero run is note 44's. iverilog 13 runs an always_comb that calls a 
 again when the handle or a variable the method reads changes, against the clause; the
 decision follows the clause.
 
-Code: `src/lower/Scans.cpp` (`SensitivityCollector::handle(MemberAccessExpression)`, `handle(CallExpression)`), `src/lower/Timing.cpp` (`emit_inferred_park`, `lower_inferred_loop`). Tests: `tests/event_test.cpp` ("always @* wakes on a class property and on its handle" and the five after it), `tests/class_test.cpp` (the two on a method call and an always_comb). No oracle parses the property and virtual-interface designs; iverilog 13 parses the method-call ones and disagrees, as said.
+Code: `src/lower/Scans.cpp` (`SensitivityCollector::handle(MemberAccessExpression)`, `handle(CallExpression)`), `src/lower/Timing.cpp` (`emit_inferred_park`, `lower_inferred_loop`). Tests: `tests/lrm/event_control` (`star_*`), `tests/class_test.cpp` (the two on a method call and an always_comb). No oracle parses the property and virtual-interface designs; iverilog 13 parses the method-call ones and disagrees, as said.
 
 ## 58. Event control over a handle's members, in a list (9.4.2, 9.4.2.1, 9.4.2.3, 8.4, 25.9)
 
@@ -816,8 +816,9 @@ everything the terms read (a member's waiter list in the instance a handle names
 property's any-change notifier in the object, a signal's bucket) and, on each wake, compares
 every term with its sample: a change of value, or for `posedge`, `negedge` and `edge` the
 Table 9-2 edge of bit 0, with the term's own `iff` evaluated at that point. The list resumes
-when any term fires. A wake does not say which source woke it, so a change that reverts
-before the waiter runs is missed (docs/design/scheduler-rules.md R9). That is why a list
+when any term fires. Deviation: a wake does not say which source woke it, so a change that
+reverts before the waiter runs is missed (docs/design/scheduler-rules.md R9), though 9.4.2 detects
+"any change in the value of the expression". That is why a list
 mixing such a term, one that reads a property or a member inside a larger expression, with
 a signal or an event is refused for now: the signal's and the event's
 own waits catch what the comparison loses (a pulse that reverts, a second trigger in the step
@@ -833,7 +834,7 @@ expression where the wait begins, so a null handle in any term of a list, or in 
 compound term, is a located fatal at the wait, as for `@(obj.x)`. An inferred `@*` is
 different (note 57): it reads nothing until its body runs, so it waits on the handle.
 
-Code: `src/lower/Timing.cpp` (`classify_event_control`, `lower_sampled_event_wait`), `src/lower/Scans.cpp` (`event_expr_reads_heap`, `WaitPropScan::handle(EventListControl)`). Tests: `tests/event_test.cpp` ("an event list with a class property term wakes on each of its terms" and the three after it), `tests/interface_test.cpp` ("virtual interface: an event list over member expressions" and the four after it), `tests/heap_wait_test.cpp` (the four on a list of heap terms). No oracle parses these designs; the plain-signal analogs of the edge and list traces agree with iverilog 13.
+Code: `src/lower/Timing.cpp` (`classify_event_control`, `lower_sampled_event_wait`), `src/lower/Scans.cpp` (`event_expr_reads_heap`, `WaitPropScan::handle(EventListControl)`). Tests: `tests/lrm/event_control` (`list_*`, `own_member_list`), `tests/interface_test.cpp` ("virtual interface: an event list over member expressions" and the four after it). No oracle parses these designs; the plain-signal analogs of the edge and list traces agree with iverilog 13.
 
 ## 59. `$bits` of a class data type (20.6.2, 6.24.3)
 
@@ -1349,15 +1350,442 @@ other rules (#387).
 
 Decided by the project owner. Code: `src/runtime/Strings.cpp` (`parse_double`, `rt_string_atoreal`). Tests: `tests/string_test.cpp` ("atoreal reads the real number a string begins with", "atoreal ignores underscores after a digit").
 
-## 90. A coverage bin range with one signed and one unsigned end (19.5.7, 11.8.1)
+## 90. A condition with a 1 bit and x or z bits (12.4, 11.4.5)
+
+A condition is true when any bit is 1, whatever the others are: `if (4'b1x00)` is true, `if (4'b0x00)`
+is false. 12.4 says that `if (e)` and `if (e != 0)` "express the same logic", and by 11.4.5 a
+comparison is x only when "the relation is ambiguous". The same holds for `while`, `do`...`while`, `for`,
+`wait` and `iff`. Against it, 12.4 asks for "a nonzero known value".
+
+Decided by the project owner. Tests: `tests/lrm/selection_statements/if_unknown`,
+`tests/lrm/loops/while_condition_value`.
+
+## 91. What a `case` evaluates after a match (12.5, 12.5.3, 12.5.4)
+
+A plain case, a `priority` case and a `case ... inside` evaluate and compare one item expression at
+a time and stop at the first match, so later expressions of the same comma list are not evaluated
+either. 12.5 ends "the linear search" there, and 12.5.3 makes continuing a rule of `unique` and
+`unique0` alone. Against it, "evaluated and then compared" can mean that everything is evaluated
+first; and for `inside`, 11.3.5 does not list the operator among those that skip an operand.
+
+Decided by the project owner. Clotho does not follow it yet (#412). Tests:
+`tests/lrm/selection_statements/case_stop_after_match`, `case_inside_stop_after_match`,
+`case_stop_after_match_types`.
+
+## 92. Real and partly unknown `repeat` counts (12.7.2, 6.12.1)
+
+A real count is legal and is rounded to the nearest integer, halves away from zero, as 6.12.1
+converts reals: `repeat (2.5)` runs three times. A count with any x or z bit is unknown and runs the
+body zero times.
+
+Decided by the project owner. Tests: `tests/lrm/loops/repeat_real_count`,
+`repeat_no_iterations`.
+
+## 93. What `disable` ends besides the process in the block (9.6.2, 9.6.3, 9.3.3, 6.21)
+
+An activity belongs to every named block and task activation it was started in until it ends, and
+`disable` ends all activity that belongs to what it names. So `fork : f ... join_any disable f;` ends
+the branches that still run, and disabling a task that has returned ends the children it left. It
+also ends a child forked by a task the block called, whether or not that task has returned. A
+process that has left the block is not affected. Against it, 9.6.2 gives a `disable` no effect when
+"the block is not currently executing", and 9.6.3 says it "uses the static, syntactical information
+of the disabled block".
+
+Clotho refuses to disable a block or task that calls a subroutine that forks (docs/TODO.md).
+
+Decided by the project owner. Tests: `tests/lrm/disable` (`finished_fork_children`,
+`finished_block_children`, `finished_task_children`, `block_returned_task_children`).
+
+## 94. What a continuous assignment waits on (10.3, 10.3.2, 4.9.1, 11.5)
+
+A continuous assignment is evaluated again when anything its right-hand side reads changes,
+including a variable read only inside a function it calls, and in functions that one calls; a
+function's own local variables do not count. 10.3 has the assignment occur "whenever the value of
+the right-hand side changes", and by 10.3.2 and 11.5 a function call is an operand. Against it, 4.9.1
+makes the process sensitive to "the source elements in the expression", and 9.2.2.2.2 gives
+sensitivity to a function's body to `always_comb` alone. A procedural `assign` and a `force` do the
+same, as 10.6 treats them "just as a continuous assignment". `always @*` waits only on the arguments
+(9.2.2.2.2). iverilog 13 waits only on the names in the expression.
+
+Decided by the project owner. Clotho does not follow it yet (#449). Tests:
+`tests/lrm/functions/continuous_assign_reads`, `force_reads_function`.
+
+## 95. Unknown bits under `**` and unary `+` (11.4.3)
+
+- `x ** 0` is x: a power with an integral result and an x or z bit in either operand is all x, so
+  `logic [3:0] a = 'x;` gives `a ** 0` = `xxxx`. 11.4.3 says of the arithmetic operators that for
+  such an operand "the entire result value shall be x". Against it, Table 11-5 says "Anything to the
+  zero exponent is 1".
+- `+m` is all x when any bit of `m` is x or z: `+4'b1x0z` is `xxxx`, as `0 + m` is. 11.4.3 and
+  Table 11-1 count unary `+` among the arithmetic operators, which have that rule. Against it,
+  Table 11-6 gives `+m` as "Unary plus m (same as m)".
+
+Ruled by the LRM judges (Inferred).
+
+## 96. Real division by zero, and sign casts of a real (11.3.1, 11.4.3, 11.7)
+
+- A real divided by zero gives the IEEE 754 result: `1.0 / 0.0` and `-1.0 / 0.0` are the two
+  infinities and `0.0 / 0.0` is a NaN. The result has type real, which holds no x, and 6.12 makes a
+  real an IEEE 754 value. Against it, 11.4.3 says of the division operators that "if the second
+  operand is a zero, then the entire result value shall be x", in a paragraph that opens with
+  integer division.
+- `$signed(2.5)` and `$unsigned(2.5)` are errors. 11.7 returns a packed array "with the same number
+  of bits and value of the input expression", and a real has no number of bits. Against it, no
+  sentence forbids the call.
+
+Ruled by the LRM judges (Inferred).
+
+## 97. Width of a sum next to a real or in a condition (11.6.1, 11.8.2, 12.4)
+
+With `logic [3:0] a4, b4;` a sum is as wide as its own operands in both places, so its carry is
+lost.
+
+- `real r = a4 + b4;` with 9 and 8 stores 1.0. A real has no bit length to give the sum; where a
+  real operator has an integral operand, 11.8.2 has it "treated as if it were self-determined and
+  then converted to real". Against it, 11.6.1 says "the bit size of the right-hand expression of an
+  assignment depends on itself and the size of the left-hand side".
+- `if (a4 + b4)` with 8 and 8 is false, and so for `while`, `for`, `do` and `wait`. 11.6.1 makes an
+  expression context-determined when "it is part of another expression", which a condition is not.
+  Against it, 12.4 says that `if (e)` and `if (e != 0)` "express the same logic", and the literal 0
+  is 32 bits wide.
+
+Ruled by the LRM judges (Inferred).
+
+## 98. x and z bits in signed operands and against reals (11.4.4, 11.4.5, 11.8.4)
+
+- An x bit in a signed operand spoils only what the operator's own clause says it does. With
+  `logic signed [3:0] s = 4'sb1x00;`, `s & 4'sb1010` is `1000`, `|s` is 1, `s >>> 1` is `11x0`,
+  `s == 4'sb0000` is 0 and `s + 4'sb0` is `xxxx`. 7.2.1 names "arithmetic and logical operators" as
+  two families, so the "nonlogical operation" of 11.8.4 is an arithmetic one. The rule of 11.8.4
+  that an x or z sign bit fills an extension stands. Against it, 11.8.4 says "any nonlogical
+  operation", and `>>>` is called an arithmetic shift.
+- A real compared with a value that has x bits: `<`, `<=`, `>` and `>=` give x, `==` and `!=` give
+  x only if the x bits could change the answer, and arithmetic reads them as 0. So
+  `1.5 < 4'bxxxx` is x, `1.0 == 4'b000x` is x, `1.5 == 4'b000x` is 0 and `1.5 + 4'bxxxx` is 1.5.
+  11.4.4 gives x when "either operand" has an x, and 11.4.5 only when the relation is ambiguous
+  "due to unknown or high-impedance bits in the operands". Against it, 11.4.4 also calls this "a
+  comparison between real values", and a real has no x bits.
+
+Ruled by the LRM judges (Inferred).
+
+## 99. Enum values as the arms of `?:` (10.8, 6.19.3, 6.19.4)
+
+`e = c ? RED : GREEN;` needs no cast, nested `?:` included. 10.8 makes the second and third operands
+of `?:` in an assignment assignment-like contexts, so each arm is checked as if assigned to `e`. An
+arm that is a number or a value of another enum type still needs a cast, and an x condition stores
+the merged value even if it names no member. Against it, 6.19.4 has an enum variable used "as part
+of an expression" cast to its base type.
+
+Ruled by the LRM judges (Inferred).
+
+## 100. One-bit and 2-state part-selects, and unsized operands in braces (11.4.12, 11.5.1)
+
+- `v[3:3]` is a legal one-bit part-select. 11.4.12.1 uses `a[P-1:0]` and calls it "legal for all P
+  from 1 to 32". Against it, 11.5.1 says the first index "shall address a more significant bit than
+  the second expression".
+- The out-of-range bits of a 2-state part-select read 0: for `bit [7:0] v = 8'hFF;`, `v[8 +: 4]` is
+  0. 11.5.1 has an invalid bit-select return "0 for 2-state", and `v[8 +: 1]` must agree with
+  `v[8]`. Against it, 11.5.1 says a part-select wholly out of range "shall yield the value x".
+- Only an operand that is itself an unsized number is forbidden in braces: `{1}` is an error,
+  `{a + 1}` and `{'1}` are legal. 11.4.12 gives the reason as "the size of each operand in the
+  concatenation". Against it, the clause says "Unsized constant numbers shall not be allowed in
+  concatenations", and an unsized number inside a sum leaves its size "At least 32 bits".
+
+Ruled by the LRM judges (Inferred).
+
+## 101. A zero replication of strings (11.4.12.1, 6.16)
+
+`r = {0{"Hi"}};` with a string `r` is legal and stores the empty string. Table 6-9: "If the value
+of multiplier is zero, then the result shall be of string type and shall be the empty string."
+Against it, 11.4.12.1 allows a zero replication "only within a concatenation in which at least one
+of the operands of the concatenation has a positive size", which is a rule about bits.
+
+Ruled by the LRM judges (Inferred).
+
+## 102. What `inside` evaluates and compares (11.4.13)
+
+- `inside` evaluates every member, even after a match (`case ... inside` stops, note 91). 11.3.5
+  says of the operators that do not short-circuit that "all of their operand expressions are always
+  evaluated". Against it, 11.4.13 says the members "are scanned until a match is found".
+- The left operand is sized for each comparison separately, so `x inside {A, B}` equals
+  `x inside {A} || x inside {B}`; a function call in `x` runs once. With `logic [3:0] a4 = 8,
+  b4 = 8;`, `(a4 + b4) inside {8'd16, 4'd1}` and `(a4 + b4) inside {8'd1, 4'd0}` are both 1. 11.4.13
+  calls the result "the OR reduction of all the comparisons", each with `==` or `==?`, and
+  `case ... inside` sizes the same way. Against it, the left operand is one expression that takes
+  two values.
+- A range is `(e >= lo) && (e <= hi) && !(lo > hi)`, each comparison sized and signed on its own,
+  and a `$` bound drops its comparison. With `logic signed [7:0] s = -1;`, `s inside {[0:8'd255]}`
+  is 0; `5 inside {[-5:8'd10]}` is 0 because `-5 > 8'd10` unsigned, so the range is empty. 11.4.13
+  defines a range through `>=` and `<=`, which take two operands each. Against it, 11.4.13 says
+  "inclusively within the range", which suggests one ordering for all three values.
+- One false comparison makes a range false even if the other is x: `7 inside {[4'bxxxx:5]}` is 0,
+  `3 inside {[4'bxxxx:5]}` is x. A value is in a range when both comparisons hold, and `x && 0` is
+  0. Against it, 11.4.13 returns x if "some of the comparisons result in x".
+
+Ruled by the LRM judges (Inferred).
+
+## 103. Streaming: unpack order, where a stream may stand, casts and handles (11.4.14, 6.24.1)
+
+- `<<` unpack undoes `<<` pack: take the bits needed from the left of the source, cut blocks from
+  the left so that the short block is last, then reverse the block order. `{<<4{a6}} = 6'b010111;`
+  leaves `a6` 110101, and `{<<4{a6}}` reads 010111. 11.4.14 calls unpack "the reverse operation".
+  Against it, the only slicing rule, "starting with the right-most bit", applied to the source gives
+  011101.
+- A stream may be used wherever a value is assigned to an object of known type: ports, by-value
+  arguments, `return`, assignment-pattern members and typed parameters. It is an error as an arm of
+  `?:`, as a `ref` or `inout` connection and where no type is stated, as in `$display`. 11.4.14
+  makes it "an error to use a streaming_concatenation as an operand in an expression without first
+  casting it". Against it, 11.4.14 speaks of an "assignment", not of the wider assignment-like
+  context.
+- A cast of a stream aligns left like an assignment: `int'({>>{8'hA5}})` is `a5000000`. A narrower
+  fixed-size type is an error, and so is a size cast such as `32'(...)`. 6.24.1 says a cast returns
+  what a variable of the type "would hold after being assigned the expression". Against it, 11.4.14
+  calls this a "bit-stream cast", and 6.24.3 makes unequal fixed sizes an error when a type is
+  unpacked.
+- Streaming a base-class handle streams the whole object, derived members included, and unpack
+  writes them. 11.4.14.1 streams "each data member of the referenced object", and 8.12 uses that
+  term for the whole derived object. Against it, the first branch of 11.4.14.1 casts anything "of
+  any bit-stream type", which a class of such members is, sized by its declared type.
+
+Ruled by the LRM judges (Inferred).
+
+## 104. Assignments inside expressions, and `C::n` as a target (11.3.6, 8.23)
+
+- `(h = new)` inside an expression is an error, as are `(d = new[3])` and `(h = D::new)`; `(h = g)`
+  is legal. A.8.3 allows `( operator_assignment )`, whose right side is an expression, which `new`
+  is not. Against it, 11.3.6 says an expression "can include a blocking assignment". (Inferred)
+- An initializer at module level cannot assign: `int x = (y = 3);` is an error there, as in a
+  package or a class property. 11.3.6 forbids it "in an expression that is not within a procedural
+  statement". Against it, 10.5 calls a variable initializer "a special case of procedural
+  assignment". (Text)
+- In a block or subroutine the same initializer is legal, for a static variable too, and `++` and
+  `--` likewise: the declaration stands inside a statement. 13.4 runs a function body "as if they
+  were enclosed in a begin-end group". Against it, 9.3.5 counts only a "non-declaration statement"
+  as a procedural statement. (Inferred)
+- `C::n = 1`, `C::n += 1`, `C::n <= 1`, `C::n++` and `C::n` as an output argument are legal. 8.23
+  says such expressions can be "written (in assignments or subroutines calls)". Against it, the
+  `variable_lvalue` of A.8.5 lists no `class_scope`. (Inferred)
+
+Ruled by the LRM judges (Inferred; the module-level initializer is Text).
+
+## 105. What the restrictions on `always_comb` and `always_ff` cover (9.2.2.2, 9.2.2.4)
+
+The limits apply to the procedure's own statements and stop at a task call.
+
+- All three kinds of `fork` are errors written in an `always_comb`, `join_none` included; a called
+  function may contain one. 9.2.2.2.2 bans "fork-join statements", and 9.3 delimits one parallel
+  block by "fork and join, join_any, or join_none". Against it, 13.4 lists "fork-join,
+  fork-join_any" apart from "fork-join_none constructs", so "fork-join" can mean one form.
+- `y <= @(e) a;` is legal in `always_comb`, with `e` not in the sensitivity list, and an error in
+  `always_ff`, where it is a second event control; `y <= #1 a;` is legal in both. 9.2.2.4 requires
+  "one and only one event control". Against it, that sentence goes on "and no blocking timing
+  controls", so it may mean only controls at which the procedure waits.
+- A task call is legal in `always_comb` even if the task blocks, so `mbx.get(y)` is legal and the
+  procedure waits there; `wait`, `#` and `@` written in the procedure are errors. 9.2.2.2.1 says
+  "Task calls are allowed in an always_comb". Against it, 15.4.5 says of `get()` that "the current
+  process blocks".
+- An `always_ff` may call a task that has timing controls, and may contain a `fork` with no timing
+  control of its own. 9.2.2.4 limits the procedure's own "event control" and "blocking timing
+  controls" and does not repeat the `fork` ban. Against it, 13.4 counts fork-join among the
+  "time-controlling statements".
+- Two `always_comb` procedures may call the same static function: the one-writer rule covers
+  variables declared outside the function. 12.4.2.2 and 16.4.5 show such calls with defined
+  results. Against it, 9.2.2.2 says variables assigned there "shall not be assigned by any other
+  process", with no exception for a function's static locals.
+
+Ruled by the LRM judges (Inferred).
+
+## 106. `always_comb` sensitivity to partly written variables and indexes (9.2.2.2.1)
+
+- A variable both read and partly written leaves the list by the written elements only. With
+  `logic [7:0] v, y;`, `always_comb begin v[0] <= a; y = v; end` wakes on `v[7:1]` and not on
+  `v[0]`; a write to `v[i]` removes all of `v`. 9.2.2.2.1 works on "the expansions of the longest
+  static prefix", and 6.5 calls each bit "an independent element". Against it, exception b) covers a
+  whole "expression" that is also written, and `v` is not written as a whole.
+- In `y = obj.arr[i];` the index `i` is in the list and `obj` and `arr` are not: `i` is a variable
+  read in its own right. Against it, 9.2.2.2.1 says references to class objects "do not add anything
+  to the sensitivity list" except "for any contributions from argument expressions", which an index
+  is not.
+
+Ruled by the LRM judges (Inferred).
+
+## 107. What `@*` includes for unpacked arrays and compound assignments (9.4.2.2)
+
+- `@*` over `y = m[i];` wakes when any element of `m` changes. 9.4.2.2 adds "All net and variable
+  identifiers", and its example 6 lists `state` for `state[IDLE]`. Against it, no written event
+  expression can say the same, since 9.4.2 allows an aggregate only if the expression "reduces to a
+  singular value".
+- `y += a;` and `y++;` read `y`, so `@*` includes it. 11.4.1 makes a compound assignment
+  "semantically equivalent" to the plain one with `y` on the right. Against it, `y` appears in the
+  statement only as its target.
+
+Ruled by the LRM judges (Inferred).
+
+## 108. Changes an event control must see, and edges of handles (9.4.2)
+
+- A result that changes and changes back in one time step is still an event, whether it comes from a
+  method, an operator, a select or a property: after `q.push_back(1); void'(q.pop_back());` a
+  process at `@(q.size())` wakes. It may read either size, as it may run between the two calls.
+  9.4.2 detects "any change in the value of the expression". A `wait` differs: 9.4 has it act as
+  an event control in a `while` loop, so it tests again when it runs, and `wait (q.size() > 0)` may
+  stay blocked. Against it, 4.5 only schedules an evaluation, which 4.7 lets run after the second
+  change.
+- `@(posedge s)` is an error for a string, class handle, chandle, event or virtual interface. 9.4.2
+  detects an edge "only on the LSB of the expression", and these have none. Against it, only real
+  operands are named as prohibited, by 6.12.
+
+Ruled by the LRM judges (Inferred).
+
+## 109. A delay whose value is zero (9.4.1, 4.4.2.3, 4.9.3)
+
+The value decides, after rounding: with `int d = 0;`, `#d` suspends the process to the Inactive
+region, or Re-Inactive in the reactive set, as `#0` does. So an `initial` that starts with `#d` runs
+on after another `initial` that does not wait. 4.9.3 says "If the delay is 0, the process is
+scheduled as an Inactive event". Against it, 4.4.2.3 speaks of "an explicit #0 delay control",
+which may mean the literal.
+
+Ruled by the LRM judges (Inferred).
+
+## 110. Fork blocks and the order of initializers (9.3, 6.21, 10.5)
+
+- A static variable declared in a `fork` is initialized once, before simulation starts:
+  `repeat (2) fork static int s = 0; begin s++; $display(s); end join` prints 1, then 2. 6.21 says
+  `static` shows the "intent of executing that initialization only once at the beginning of
+  simulation". Against it, 9.3.2 initializes the variables declared in a fork "whenever execution
+  enters their scope".
+- `fork join_any` with no statement does not block. A join waits for processes the fork spawned, and
+  9.3.2 is written for "One or more statements". Against it, Table 9-1 has the parent block "until
+  any one of the processes" completes, which never happens.
+- A `#0` after `join_none` lets the children run, up to their first blocking statement, before the
+  parent goes on. 4.4.2.3 has the Inactive events wait until "all the Active events are processed".
+  Against it, 9.3.2 says they do not start until the parent "is blocked or terminates", and names no
+  region.
+- The initializers of one block run in declaration order, so `automatic int a = 3;` followed by
+  `automatic int b = a + 1;` gives 4. 10.5 calls an initializer "a special case of procedural
+  assignment". Against it, 4.6 guarantees order for statements "within a begin-end block", not for
+  declarations.
+
+Ruled by the LRM judges (Inferred).
+
+## 111. Suspended and self-disabled processes (9.7, 9.6.2, 9.6.3, 15.3.3)
+
+- A suspended process in a semaphore or mailbox queue is passed over and keeps its place: the next
+  waiter is served, and the suspended one is served at `resume()` if its request can be met. 9.7 has
+  `suspend()` "desensitize" a blocked process until it is resumed, and 15.3.3 says "arrival order
+  shall be preserved". Against it, strict "first-in first-out" would let nobody pass.
+- A process that disables the block that is its whole statement ends KILLED, whoever executes the
+  `disable`; if the block is nested inside, the process goes on and can end FINISHED, and an
+  `always` procedure restarts. 9.7 defines KILLED as forcibly killed "via kill() or disable".
+  Against it, 9.6.2 describes a jump to "the statement following the block", after which the process
+  would reach its end.
+
+Ruled by the LRM judges (Inferred).
+
+## 112. Scheduled updates outlive their process and block (4.9.4, 9.6.2, 9.7)
+
+An executed nonblocking assignment's update belongs to the scheduler, not to the process.
+
+- `kill()` and `disable fork` do not cancel it: after `a <= #5 1;` and a kill at time 1, `a` is
+  still 1 at time 5. 4.9.4 says the statement "schedules the update as an NBA update event". Against
+  it, 9.6.2 leaves open whether a `disable` of a task stops the assignments it scheduled.
+- Disabling a named block does not cancel the updates its statements scheduled:
+  `begin : blk a <= 1; disable blk; end` still sets `a`. 9.6.2 leaves such results unspecified only
+  "if the task is disabled". Against it, 9.6.2 says that "All activities enabled within the named
+  block or task shall be terminated".
+
+Ruled by the LRM judges (Inferred).
+
+## 113. Who is served first at a semaphore or mailbox (15.3, 15.4)
+
+- A small request is served even while a larger, earlier one waits, and among the waiters that can
+  be served the earliest goes first: after `s.get(2)` and then `s.get(1)` wait, `s.put(1)` serves
+  the `get(1)`. 15.3.3 returns keys whenever enough are available, and 15.3.2 says a waiting process
+  "shall execute if enough keys have been returned". Against it, "The semaphore waiting queue is
+  first-in first-out (FIFO)".
+- `put()` gives the key or message to the waiter during the call: `try_get()` right after it fails,
+  and `num()` does not count the message. A waiting `put()` places its message during the `get()`
+  that makes room. 15.3.2 says the waiter "shall execute". Against it, 15.3.3 can be read as the
+  waiter taking the keys itself when it runs.
+- A mailbox has one waiting queue: processes blocked in `get` and `peek` are served in the order
+  they arrived. A `peek` copies the message and leaves it for the next in line; a `get` removes it,
+  and everyone behind waits for the next message. 15.4.5 says the queue preserves their "arrival
+  order". Against it, 15.4.7 says that while a message remains, "any process blocked in either a
+  peek() or get() operation shall become unblocked".
+
+Ruled by the LRM judges (Inferred).
+
+## 114. Message types of mailboxes (15.4.9, G.4)
+
+- `put` and `try_put` of a `mailbox #(T)` take anything assignment compatible with `T` and convert
+  it; `get`, `try_get`, `peek` and `try_peek` need an equivalent type. So a `mailbox #(byte)` takes
+  `m.put(5)`, and `m.get(i)` with an `int i` is an error. G.4 declares `put(T message)` against
+  `get(ref T message)`. Against it, 15.4.9 names `put` among the calls that "use argument types
+  equivalent to the mailbox type".
+- An unpacked structure or array is illegal as a message of a plain `mailbox` and legal in a
+  `mailbox #(T)` of its type. 15.4.3 takes "any singular expression", which G.4's
+  `dynamic_singular_type` matches, and a type parameter replaces that limit. Against it, 15.4.9
+  calls the compile-time check "The only difference" between the two kinds.
+
+Ruled by the LRM judges (Inferred).
+
+## 115. Which event object an operation uses (15.5)
+
+An operation on an event uses the object the variable named when it began.
+
+- A process blocked at `@e1` wakes when its object is triggered through another variable, after
+  `old = e1; e1 = e2; -> old;`. 15.5.1 unblocks "all processes currently waiting on that event".
+  Against it, 15.5.5.1 says such a process "shall never unblock", in an example where nothing else
+  names the old object.
+- Assigning `e` does not release or redirect a process blocked in `wait (e.triggered)`. 15.5.5.1
+  says the assignment "only affects the execution of subsequent event control or wait operations".
+  Against it, 15.5.3 reevaluates on a change to "the event prefix", which an assignment is.
+- `->> #5 ev[i];` triggers the object `ev[i]` named when the statement ran, even if `i` changes
+  before time 5. 10.4.2 evaluates an index in a nonblocking target together with the right-hand
+  side. Against it, 15.5.1 creates the update event only "in the time in which the delay control
+  expires".
+
+Ruled by the LRM judges (Inferred).
+
+## 116. `wait_order`, `@(e.triggered)` and events as Booleans (15.5.3, 15.5.4, 15.5.5.3)
+
+- `wait_order` ignores triggers of its later events from before it started, for success and for
+  failure: after `-> b;`, a new `wait_order (a, b)` succeeds on `-> a; -> b;`. 15.5.4 says "Only the
+  first event in the list can wait for the persistent triggered event". Against it, the same clause
+  says preceding events "shall all be untriggered at this point", which can mean the triggered
+  state.
+- `@(e.triggered)` that starts while the state is already true wakes at the next trigger in a later
+  time step, not at a second trigger in the same one. 15.5.3 has the method return false just before
+  that trigger. Against it, 15.5.3 says the state becoming false at the end of a step "will not
+  affect an event control".
+- `!e`, `a && b`, `||`, `->`, `<->` and conditions are legal on events and test for non-null; `~e`
+  and `e & 1` are errors. 15.5.5.3 allows a "Test for a Boolean value" that is 0 for `null`. Against
+  it, 15.5.5.3 begins "Only the following operators are allowed" and Table 11-1 gives events no
+  logical operator.
+
+Ruled by the LRM judges (Inferred).
+
+## 117. A batch of nonblocking updates, and repeated events at one time (10.4.2, 9.4.5)
+
+- All updates of one NBA batch land before any process they wake runs, one that only reads
+  included: with `always @(a) $display(b);`, `a <= 1; b <= 1;` prints 1. 10.4.2 has the blocking
+  events "processed after the scheduled nonblocking events". Against it, 10.4.2 names only blocking
+  assignments, and the reference algorithm of 4.5 takes "any event from region".
+- `a = repeat (2) @(posedge p or negedge q) 7;` counts two events that happen with no suspension
+  between them, as with `p = 1; q = 0;` in one process. 9.4.5 has each of two such events "detected
+  and counted separately". Against it, Table 9-3 writes the blocking form as two successive `@`
+  statements, which would miss the second.
+
+Ruled by the LRM judges (Inferred).
+
+## 118. A coverage bin range with one signed and one unsigned end (19.5.7, 11.8.1)
 
 19.5.7 casts each expression of a range to the coverpoint's type and takes the intersection of
 the range with the values that type expresses. It does not say in which type a range whose ends
 differ in signedness is ordered. Clotho's reading, for a signed coverpoint, one signed and one
 unsigned integer end and no `$`: the ends are compared as bit patterns of the type, as 11.8.1
-compares operands of which one is unsigned. An end the type can hold stands for its pattern, a
-non-negative end above the largest pattern is clipped to it, and a negative end the type cannot
-hold, or reversed patterns, leave the range empty. On a signed byte, `[-3:8'hFE]` is -3 to -2,
+compares operands of which one is unsigned. An end the type can hold stands for its pattern, and an
+upper end above the largest pattern is clipped to it. A lower end above the largest pattern, a
+negative end the type cannot hold, or reversed patterns leave the range empty. On a signed byte, `[-3:8'hFE]` is -3 to -2,
 `[0:8'hFF]` is every value and `[-2:8'h03]` is empty. `$` is the type's own extreme in the
 type's order, so `[8'hFE:$]` is -2 to 127.
 

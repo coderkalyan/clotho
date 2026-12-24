@@ -1,0 +1,5 @@
+signed x: xxxxx001
+signed z: zzzzz001
+unsigned x: 0000x001
+unsigned z: 0000z001
+$signed z: zzzzz001

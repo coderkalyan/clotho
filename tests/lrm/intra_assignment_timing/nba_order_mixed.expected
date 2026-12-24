@@ -1,0 +1,4 @@
+after plain y=1
+after delayed z=2
+event statement before plain w=1
+event statement before delayed d=2

@@ -1,0 +1,9 @@
+string ab
+string abcd
+struct first 3 3
+struct second 7 4
+queue first size 1 [0]=1
+queue second size 2 [1]=2
+struct with string first 1 zz
+struct with string second 2 xy
+struct with string third 3 xyw

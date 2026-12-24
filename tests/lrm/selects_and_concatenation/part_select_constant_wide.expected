@@ -1,0 +1,10 @@
+logic read 64 001011
+logic read 128 xxxzzz
+logic write 64 01x0z100
+logic write 128 01z0x100
+bit read 64 001011
+bit read 128 101101
+bit write 64 01000100
+bit write 128 01100100
+logic nonblocking 01x0z100
+bit nonblocking 01011100
