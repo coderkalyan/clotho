@@ -2228,39 +2228,6 @@ void join_twin_bodies(const Module& m, DesignFacts& facts) {
     }
 }
 
-// Joins the marks of every instance of each definition into all of them: a virtual interface
-// handle picks its instance at run time, and instances of a definition share one state layout.
-template<class Mark, class Join>
-void spread_by_definition(const Module& m, std::vector<Mark>& marks, Join join) {
-    ankerl::unordered_dense::map<std::string, std::vector<Mark>> want;
-    const auto note = [&](auto&& self, const InstanceScope& sc) -> void {
-        auto& w = want[sc.def_name];
-        w.resize(std::max(w.size(), sc.signals.size()), Mark{});
-        for (uint32_t k = 0; k < sc.signals.size(); ++k) {
-            w[k] = join(w[k], marks[static_cast<uint32_t>(sc.signals[k])]);
-        }
-        for (const InstanceScope& c : sc.children) {
-            self(self, c);
-        }
-    };
-    const auto apply = [&](auto&& self, const InstanceScope& sc) -> void {
-        const auto& w = want[sc.def_name];
-        for (uint32_t k = 0; k < sc.signals.size() && k < w.size(); ++k) {
-            const auto si = static_cast<uint32_t>(sc.signals[k]);
-            marks[si]     = join(marks[si], w[k]);
-        }
-        for (const InstanceScope& c : sc.children) {
-            self(self, c);
-        }
-    };
-    for (const InstanceScope& top : m.tops()) {
-        note(note, top);
-    }
-    for (const InstanceScope& top : m.tops()) {
-        apply(apply, top);
-    }
-}
-
 // Signals some handle nonblocking-writes (DesignFacts::vif_nba).
 std::vector<bool> collect_vif_nba(const Module& m) {
     std::vector<bool> vif_nba(m.signals().size(), false);

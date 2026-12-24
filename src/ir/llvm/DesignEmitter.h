@@ -11,13 +11,21 @@ class DesignEmitter : private EmitShared, private Emitter {
 public:
     // `facts` are what analyze() found of `mod`, whose types say which storage has a z word
     // (mark_never_z).
-    DesignEmitter(const Module& mod, DesignFacts facts, llvm::LLVMContext& ctx, llvm::Module& llmod,
-                  const SimulationConfig& config, const LocResolver& resolve)
-      : EmitShared{ .mod = mod, .ctx = ctx, .root_env = { .llmod = llmod, .is_root = true }, .config = config,
-                    .resolve = resolve }
+    DesignEmitter(const Module&           mod,
+                  DesignFacts             facts,
+                  llvm::LLVMContext&      ctx,
+                  llvm::Module&           llmod,
+                  const SimulationConfig& config,
+                  const LocResolver&      resolve)
+      : EmitShared{ .mod      = mod,
+                    .ctx      = ctx,
+                    .root_env = { .llmod = llmod, .is_root = true },
+                    .config   = config,
+                    .resolve  = resolve }
       , Emitter(static_cast<EmitShared&>(*this))
       , facts_(std::move(facts))
-      , tree_(mod) {}
+      , tree_(mod)
+      , nba_(mod, facts_) {}
 
     void run();
 
@@ -127,7 +135,11 @@ private:
                                std::vector<GcContainer>& out);
     void fill_agg_leaf(LValueInfo& lv);
 
-    void collect_static_leaves(Ref type, std::vector<uint32_t>& path, std::vector<AggLeaf>& out);
+    void collect_shadow(Ref                      type,
+                        std::span<const NbaLeaf> plan,
+                        uint32_t&                next,
+                        std::vector<uint32_t>&   path,
+                        std::vector<ShadowLeaf>& out);
 
     Guarded agg_member(Guarded lv, uint32_t field_index);
 
@@ -590,6 +602,7 @@ private:
     // Whole-design analysis results, computed once at the top of run() and read by every stage.
     DesignFacts        facts_;
     const InstanceTree tree_;
+    const NbaPlan      nba_;
     // Known once the schedule groups are.
     std::optional<StateLayout> layout_;
     // The per-instruction claims of each body the x/z audit checks, keyed by the
@@ -659,7 +672,6 @@ private:
     bool design_uses_event_triggers_ = false;
     bool design_uses_intra_event_objs_ = false;
 
-    uint32_t                n_nba_  = 0; // distinct NBA-target signals
     std::vector<Signal>     array_nba_sigs_;
     std::vector<Signal>     agg_nba_sigs_;
     std::vector<Signal>     handle_nba_sigs_;
