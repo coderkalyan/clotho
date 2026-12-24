@@ -98,7 +98,7 @@ const slang::ast::Symbol* Lowerer::first_constraint_block(const slang::ast::Clas
 // the first branch whose cumulative weight passes it, so a zero-weight branch
 // is never taken and an all-zero sum takes no branch at all (18.16 leaves the
 // warning for that case optional; Clotho does not emit one).
-void Lowerer::lower_randcase(const slang::ast::RandCaseStatement& rc, ir::Builder& b) {
+void Lowerer::lower_randcase(const slang::ast::RandCaseStatement& rc, hir::Builder& b) {
     const ir::SourceLoc l = loc(rc);
     if (rc.items.empty()) {
         return;
@@ -121,7 +121,7 @@ void Lowerer::lower_randcase(const slang::ast::RandCaseStatement& rc, ir::Builde
 
     ir::Index sum = weights[0];
     for (size_t k = 1; k < weights.size(); k++) {
-        sum = b.binary(ir::Inst::Tag::Add, sum, weights[k], l);
+        sum = b.binary(hir::Inst::Tag::Add, sum, weights[k], l);
     }
 
     // The draw is guarded, not clamped: with a zero sum there is no branch to
@@ -134,7 +134,7 @@ void Lowerer::lower_randcase(const slang::ast::RandCaseStatement& rc, ir::Builde
     const ir::ExtraSlice pick_region = b.close_region();
     b.open_region();
     const ir::ExtraSlice none_region = b.close_region();
-    b.cond(b.binary(ir::Inst::Tag::Ne, sum, zero, l), pick_region, none_region, l);
+    b.cond(b.binary(hir::Inst::Tag::Ne, sum, zero, l), pick_region, none_region, l);
 }
 
 // One draw uniform over [0, sum-1], for a randcase or a randsequence rule pick
@@ -146,20 +146,20 @@ void Lowerer::lower_randcase(const slang::ast::RandCaseStatement& rc, ir::Builde
 // while it is not below the sum. Rejection keeps the wide draw exactly uniform
 // at fewer than two attempts on average; scaling one stitched number onto the
 // sum, as the 32-bit Lemire step does, would need a multiply wider than the sum.
-Lowerer::WeightDraw Lowerer::emit_weight_draw(ir::Index sum, uint32_t width, ir::Builder& b, ir::SourceLoc l) {
+Lowerer::WeightDraw Lowerer::emit_weight_draw(ir::Index sum, uint32_t width, hir::Builder& b, ir::SourceLoc l) {
     const ir::Ref u32 = make_int_type(32, false);
     if (width <= 32) {
         const ir::Index wide = b.convert(sum, u32, false, l);
         const ir::Index one  = b.constant(module_.pool.put_int(u32, 1), l);
-        const ir::Index top  = b.binary(ir::Inst::Tag::Sub, wide, one, l);
+        const ir::Index top  = b.binary(hir::Inst::Tag::Sub, wide, one, l);
         const ir::Index low  = b.constant(module_.pool.put_int(u32, 0), l);
         return WeightDraw{ .value = b.urandom_range(top, low, l), .type = u32 };
     }
     const ir::Ref wty  = make_int_type(width, false);
-    ir::Index     mask = b.binary(ir::Inst::Tag::Sub, sum, b.constant(module_.pool.put_int(wty, 1), l), l);
+    ir::Index     mask = b.binary(hir::Inst::Tag::Sub, sum, b.constant(module_.pool.put_int(wty, 1), l), l);
     for (uint32_t s = 1; s < width; s <<= 1) {
-        const ir::Index shifted = b.binary(ir::Inst::Tag::Srl, mask, b.constant(module_.pool.put_int(u32, s), l), l);
-        mask                    = b.binary(ir::Inst::Tag::Bor, mask, shifted, l);
+        const ir::Index shifted = b.binary(hir::Inst::Tag::Srl, mask, b.constant(module_.pool.put_int(u32, s), l), l);
+        mask                    = b.binary(hir::Inst::Tag::Bor, mask, shifted, l);
     }
     const TempCell cell = make_temp_cell(wty, "weight_draw");
 
@@ -172,11 +172,11 @@ Lowerer::WeightDraw Lowerer::emit_weight_draw(ir::Index sum, uint32_t width, ir:
         words.push_back(b.urandom(l));
     }
     const ir::Index stitched = b.convert(b.concat(words, l), wty, false, l);
-    const ir::Index masked   = b.binary(ir::Inst::Tag::Band, stitched, mask, l);
+    const ir::Index masked   = b.binary(hir::Inst::Tag::Band, stitched, mask, l);
     b.store(cell.lv(b, l), masked, l);
     const ir::ExtraSlice body = b.close_region();
     b.open_region();
-    const ir::Index      again = b.binary(ir::Inst::Tag::UGe, b.load(cell.lv(b, l), l), sum, l);
+    const ir::Index      again = b.binary(hir::Inst::Tag::UGe, b.load(cell.lv(b, l), l), sum, l);
     const ir::ExtraSlice cond  = b.close_region();
     b.loop(cond, again, body, no_step, /*bottom_test=*/true, l);
     return WeightDraw{ .value = b.load(cell.lv(b, l), l), .type = wty };
@@ -192,13 +192,13 @@ void Lowerer::lower_randcase_arm(const slang::ast::RandCaseStatement& rc,
                                  ir::Index                            acc,
                                  const WeightDraw&                    draw,
                                  const std::vector<ir::Index>&        weights,
-                                 ir::Builder&                         b) {
+                                 hir::Builder&                        b) {
     if (k == weights.size()) {
         return;
     }
     const ir::SourceLoc l    = loc(*rc.items[k].stmt);
-    const ir::Index     next = b.binary(ir::Inst::Tag::Add, acc, weights[k], l);
-    const ir::Index     pred = b.binary(ir::Inst::Tag::ULt, draw.value, b.convert(next, draw.type, false, l), l);
+    const ir::Index     next = b.binary(hir::Inst::Tag::Add, acc, weights[k], l);
+    const ir::Index     pred = b.binary(hir::Inst::Tag::ULt, draw.value, b.convert(next, draw.type, false, l), l);
 
     b.open_region();
     lower_stmt(*rc.items[k].stmt, b);
@@ -211,7 +211,7 @@ void Lowerer::lower_randcase_arm(const slang::ast::RandCaseStatement& rc,
     b.cond(pred, then_region, else_region, l);
 }
 
-void Lowerer::lower_randsequence(const RandSequenceStatement& rs, ir::Builder& b) {
+void Lowerer::lower_randsequence(const RandSequenceStatement& rs, hir::Builder& b) {
     if (rs.firstProduction == nullptr) {
         // An empty randsequence, or a top-production lookup slang already
         // diagnosed. Nothing to generate either way.
@@ -298,7 +298,10 @@ void Lowerer::declare_rand_join_formals(const RsProd&            p,
 // frame when one production calls another. value_lvalue and capture_handle both
 // route through the callee-side registrations above, so a nested call re-passes
 // exactly what it was given.
-void Lowerer::push_capture_args(const RandSeqCtx& rs, std::vector<ir::Operand>& args, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::push_capture_args(const RandSeqCtx&         rs,
+                                std::vector<ir::Operand>& args,
+                                hir::Builder&             b,
+                                ir::SourceLoc             l) {
     for (const RandSeqCtx::Capture& cap : rs.captures) {
         args.push_back(cap.boxed ? ir::Operand{ capture_handle(*cap.sym, b, l) }
                                  : ir::Operand{ value_lvalue(*cap.sym, b, l) });
@@ -462,7 +465,7 @@ void Lowerer::build_production(const RsProd& p, const RandSeqCtx& rs, ir::Functi
     const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
     const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
     const FnScope                          fn_scope(*this, &ctx);
-    ir::Builder                            b(module_);
+    hir::Builder                           b(module_);
     std::vector<ir::Ref>                   param_types;
     std::vector<ir::ArgDir>                arg_dirs;
 
@@ -495,7 +498,7 @@ void Lowerer::build_production(const RsProd& p, const RandSeqCtx& rs, ir::Functi
     }
     declare_capture_formals(rs, ctx, param_types, arg_dirs);
 
-    const ir::Builder::Mark   body_mark = b.mark();
+    const hir::Builder::Mark  body_mark = b.mark();
     std::optional<LowerError> failure;
     try {
         // An output formal is not seeded from the caller, so the flag starts at
@@ -553,7 +556,7 @@ void Lowerer::build_production_plan(const RsProd& p, const RandSeqCtx& rs, ir::F
     const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
     const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
     const FnScope                          fn_scope(*this, &ctx);
-    ir::Builder                            b(module_);
+    hir::Builder                           b(module_);
     std::vector<ir::Ref>                   param_types;
     std::vector<ir::ArgDir>                arg_dirs;
 
@@ -580,7 +583,7 @@ void Lowerer::build_production_plan(const RsProd& p, const RandSeqCtx& rs, ir::F
     declare_rand_join_formals(p, rs, ctx, param_types, arg_dirs);
     declare_capture_formals(rs, ctx, param_types, arg_dirs);
 
-    const ir::Builder::Mark   body_mark = b.mark();
+    const hir::Builder::Mark  body_mark = b.mark();
     std::optional<LowerError> failure;
     try {
         const auto store_plan = [&](int64_t rule_idx, uint32_t units) {
@@ -596,7 +599,7 @@ void Lowerer::build_production_plan(const RsProd& p, const RandSeqCtx& rs, ir::F
         if (rules.size() == 1) {
             store_plan(0, rand_join_units(rules[0]));
         } else if (rules.size() > 1) {
-            gen_weighted_rules(p, rules, b, [&](size_t k, ir::Builder& bb) {
+            gen_weighted_rules(p, rules, b, [&](size_t k, hir::Builder& bb) {
                 (void)bb;
                 store_plan(static_cast<int64_t>(k), rand_join_units(rules[k]));
             });
@@ -640,7 +643,7 @@ void Lowerer::build_production_step(const RsProd& p, const RandSeqCtx& rs, ir::F
     const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
     const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
     const FnScope                          fn_scope(*this, &ctx);
-    ir::Builder                            b(module_);
+    hir::Builder                           b(module_);
     std::vector<ir::Ref>                   param_types;
     std::vector<ir::ArgDir>                arg_dirs;
 
@@ -694,7 +697,7 @@ void Lowerer::build_production_step(const RsProd& p, const RandSeqCtx& rs, ir::F
     }
     declare_capture_formals(rs, ctx, param_types, arg_dirs);
 
-    const ir::Builder::Mark   body_mark = b.mark();
+    const hir::Builder::Mark  body_mark = b.mark();
     std::optional<LowerError> failure;
     try {
         const ir::Index zero = b.constant(module_.pool.put_int(bit1, 0), l);
@@ -729,13 +732,13 @@ void Lowerer::gen_step_rules(const RandSeqCtx&             rs,
                              ir::Index                     rule_val,
                              ir::Place                     pos_lv,
                              ir::Ref                       i32,
-                             ir::Builder&                  b) {
+                             hir::Builder&                 b) {
     if (r == rules.size()) {
         return;
     }
     const ir::SourceLoc l = to_source_loc(rules[r].ruleBlock->location);
     const ir::Index     pred =
-      b.binary(ir::Inst::Tag::Eq, rule_val, b.constant(module_.pool.put_int(i32, static_cast<int64_t>(r)), l), l);
+      b.binary(hir::Inst::Tag::Eq, rule_val, b.constant(module_.pool.put_int(i32, static_cast<int64_t>(r)), l), l);
     b.open_region();
     gen_step_units(rs, rules[r], 0, pos_lv, i32, b);
     const ir::ExtraSlice then_region = b.close_region();
@@ -750,14 +753,14 @@ void Lowerer::gen_step_units(const RandSeqCtx&   rs,
                              uint32_t            u,
                              ir::Place           pos_lv,
                              ir::Ref             i32,
-                             ir::Builder&        b) {
+                             hir::Builder&       b) {
     if (u == rand_join_units(rule)) {
         return;
     }
     const ir::SourceLoc l    = to_source_loc(rule.ruleBlock->location);
     const ir::Index     pos  = b.load(pos_lv, l);
     const ir::Index     unit = b.constant(module_.pool.put_int(i32, static_cast<int64_t>(u)), l);
-    const ir::Index     pred = b.binary(ir::Inst::Tag::Eq, pos, unit, l);
+    const ir::Index     pred = b.binary(hir::Inst::Tag::Eq, pos, unit, l);
     b.open_region();
     // The rule's result variables are ref formals over the driver's cells, so
     // they are already declared and already initialized: map the names without
@@ -776,7 +779,7 @@ void Lowerer::gen_step_units(const RandSeqCtx&   rs,
 }
 
 // One activation of a production: pick a rule, then generate it.
-void Lowerer::gen_production(const RsProd& p, const RandSeqCtx& rs, ir::Builder& b) {
+void Lowerer::gen_production(const RsProd& p, const RandSeqCtx& rs, hir::Builder& b) {
     const std::span<const RsProd::Rule> rules = p.getRules();
     if (rules.empty()) {
         return;
@@ -789,14 +792,14 @@ void Lowerer::gen_production(const RsProd& p, const RandSeqCtx& rs, ir::Builder&
         gen_rule(rules[0], rs, b);
         return;
     }
-    gen_weighted_rules(p, rules, b, [&](size_t k, ir::Builder& bb) { gen_rule(rules[k], rs, bb); });
+    gen_weighted_rules(p, rules, b, [&](size_t k, hir::Builder& bb) { gen_rule(rules[k], rs, bb); });
 }
 
 // Everything one rule generates, in order: its prods left to right, then the
 // weight clause's trailing code block. That order is forced by LRM 18.17.7's
 // GenQueue example, whose weight-clause block reads the result of a production
 // in the same rule's list.
-void Lowerer::gen_rule(const RsProd::Rule& rule, const RandSeqCtx& rs, ir::Builder& b) {
+void Lowerer::gen_rule(const RsProd::Rule& rule, const RandSeqCtx& rs, hir::Builder& b) {
     const RandSeqRuleVars vars = rule_vars(rule, /*declare=*/true, b);
     if (rule.isRandJoin) {
         gen_rand_join(rule, rs, vars, b);
@@ -824,7 +827,7 @@ void Lowerer::gen_rule(const RsProd::Rule& rule, const RandSeqCtx& rs, ir::Build
 // `declare` is false inside a `rand join` operand's `step` body, where the
 // variables are ref formals over the driver's cells and were initialized once,
 // before the first unit.
-Lowerer::RandSeqRuleVars Lowerer::rule_vars(const RsProd::Rule& rule, bool declare, ir::Builder& b) {
+Lowerer::RandSeqRuleVars Lowerer::rule_vars(const RsProd::Rule& rule, bool declare, hir::Builder& b) {
     RandSeqRuleVars vars;
     for (const Symbol& m : rule.ruleBlock->members()) {
         const auto* vs = m.as_if<VariableSymbol>();
@@ -867,7 +870,7 @@ Lowerer::RandSeqRuleVars Lowerer::rule_vars(const RsProd::Rule& rule, bool decla
 void Lowerer::gen_rand_join(const RsProd::Rule&    rule,
                             const RandSeqCtx&      rs,
                             const RandSeqRuleVars& vars,
-                            ir::Builder&           b) {
+                            hir::Builder&          b) {
     const ir::SourceLoc l      = to_source_loc(rule.ruleBlock->location);
     const ir::Ref       i32    = make_int_type(32, false);
     const ir::Ref       u32    = make_int_type(32, false);
@@ -969,12 +972,12 @@ void Lowerer::gen_rand_join(const RsProd::Rule&    rule,
     b.open_region();
     const ir::Index first_left = b.load(ops[0].nleft.lv(b, l), l);
     const ir::Index first_zero = kconst(0);
-    ir::Index       any        = b.binary(ir::Inst::Tag::SGt, first_left, first_zero, l);
+    ir::Index       any        = b.binary(hir::Inst::Tag::SGt, first_left, first_zero, l);
     for (size_t i = 1; i < ops.size(); i++) {
         const ir::Index left = b.load(ops[i].nleft.lv(b, l), l);
         const ir::Index zero = kconst(0);
-        const ir::Index busy = b.binary(ir::Inst::Tag::SGt, left, zero, l);
-        any                  = b.binary(ir::Inst::Tag::Bor, any, busy, l);
+        const ir::Index busy = b.binary(hir::Inst::Tag::SGt, left, zero, l);
+        any                  = b.binary(hir::Inst::Tag::Bor, any, busy, l);
     }
     const ir::ExtraSlice cond_region = b.close_region();
 
@@ -983,29 +986,29 @@ void Lowerer::gen_rand_join(const RsProd::Rule&    rule,
     ir::Index lmax = b.load(ops[0].nleft.lv(b, l), l);
     for (size_t i = 1; i < ops.size(); i++) {
         const ir::Index cur = b.load(ops[i].nleft.lv(b, l), l);
-        lmax                = b.select(b.binary(ir::Inst::Tag::SGt, cur, lmax, l), cur, lmax, l);
+        lmax                = b.select(b.binary(hir::Inst::Tag::SGt, cur, lmax, l), cur, lmax, l);
     }
-    const ir::Index        span = b.binary(ir::Inst::Tag::Add, lmax, kconst(1), l);
+    const ir::Index        span = b.binary(hir::Inst::Tag::Add, lmax, kconst(1), l);
     const ir::Index        kmx  = kconst(kRandJoinScale);
     std::vector<ir::Index> weights;
     weights.reserve(ops.size());
     for (const Operand& op : ops) {
         const ir::Index left     = b.load(op.nleft.lv(b, l), l);
-        const ir::Index inv_bias = b.binary(ir::Inst::Tag::Sub, kmx, bias, l);
-        const ir::Index gap      = b.binary(ir::Inst::Tag::Sub, span, left, l);
-        const ir::Index shortw   = b.binary(ir::Inst::Tag::Mul, inv_bias, gap, l);
-        const ir::Index longw    = b.binary(ir::Inst::Tag::Mul, bias, left, l);
-        const ir::Index w        = b.binary(ir::Inst::Tag::Add, shortw, longw, l);
-        const ir::Index has_left = b.binary(ir::Inst::Tag::SGt, left, kconst(0), l);
+        const ir::Index inv_bias = b.binary(hir::Inst::Tag::Sub, kmx, bias, l);
+        const ir::Index gap      = b.binary(hir::Inst::Tag::Sub, span, left, l);
+        const ir::Index shortw   = b.binary(hir::Inst::Tag::Mul, inv_bias, gap, l);
+        const ir::Index longw    = b.binary(hir::Inst::Tag::Mul, bias, left, l);
+        const ir::Index w        = b.binary(hir::Inst::Tag::Add, shortw, longw, l);
+        const ir::Index has_left = b.binary(hir::Inst::Tag::SGt, left, kconst(0), l);
         const ir::Index none     = kconst(0);
         const ir::Index weight   = b.select(has_left, w, none, l);
         weights.push_back(b.convert(weight, u32, false, l));
     }
     ir::Index sum = weights[0];
     for (size_t i = 1; i < weights.size(); i++) {
-        sum = b.binary(ir::Inst::Tag::Add, sum, weights[i], l);
+        sum = b.binary(hir::Inst::Tag::Add, sum, weights[i], l);
     }
-    const ir::Index top  = b.binary(ir::Inst::Tag::Sub, sum, b.constant(module_.pool.put_int(u32, 1), l), l);
+    const ir::Index top  = b.binary(hir::Inst::Tag::Sub, sum, b.constant(module_.pool.put_int(u32, 1), l), l);
     const ir::Index low  = b.constant(module_.pool.put_int(u32, 0), l);
     const ir::Index draw = b.urandom_range(top, low, l);
     gen_rand_join_arm(ops, 0, b.constant(module_.pool.put_int(u32, 0), l), draw, weights, u32, rs, vars, b, l);
@@ -1049,7 +1052,7 @@ ir::Place Lowerer::bind_rand_join_formal(const FormalArgumentSymbol& fa,
                                          bool                        boxed,
                                          std::vector<CopyOutArg>&    outs,
                                          std::vector<RandJoinBox>&   unbox,
-                                         ir::Builder&                b,
+                                         hir::Builder&               b,
                                          ir::SourceLoc               l) {
     const auto dir = fa.direction;
     if (dir == slang::ast::ArgumentDirection::Ref) {
@@ -1071,9 +1074,9 @@ ir::Place Lowerer::bind_rand_join_formal(const FormalArgumentSymbol& fa,
     } else if (agg) {
         const Expression& src = unwrap_conversion(*actual);
         if (is_struct_lvalue_shape(src)) {
-            emit_agg_copy(cell, lower_lvalue(src, b, Access::Read), pty, ir::Inst::Tag::Store, b, l);
+            emit_agg_copy(cell, lower_lvalue(src, b, Access::Read), pty, hir::Inst::Tag::Store, b, l);
         } else {
-            emit_agg_store(cell, pty, src, ir::Inst::Tag::Store, b, l);
+            emit_agg_store(cell, pty, src, hir::Inst::Tag::Store, b, l);
         }
     } else if (is_handle_ref(pty)) {
         emit_container_store(cell, pty, *actual, b, l);
@@ -1114,7 +1117,7 @@ void Lowerer::rand_join_rule_vars(const RsProd& p, std::vector<const VariableSym
     }
 }
 
-ir::Index Lowerer::rand_join_bias(const RsProd::Rule& rule, ir::Ref i32, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::rand_join_bias(const RsProd::Rule& rule, ir::Ref i32, hir::Builder& b, ir::SourceLoc l) {
     if (rule.randJoinExpr == nullptr) {
         return b.constant(module_.pool.put_int(i32, kRandJoinScale / 2), l);
     }
@@ -1122,18 +1125,18 @@ ir::Index Lowerer::rand_join_bias(const RsProd::Rule& rule, ir::Ref i32, ir::Bui
     const ir::Index     rv =
       coerce(lower_expr(*rule.randJoinExpr, b), *rule.randJoinExpr->type, module_.pool.real_type, b, el);
     const ir::Index scaled =
-      b.binary(ir::Inst::Tag::FMul,
+      b.binary(hir::Inst::Tag::FMul,
                rv,
                b.constant(module_.pool.put_real(module_.pool.real_type, static_cast<double>(kRandJoinScale)), el),
                el);
-    const ir::Index q  = b.float_cvt(ir::Inst::Tag::FtoITrunc, scaled, i32, el);
+    const ir::Index q  = b.float_cvt(hir::Inst::Tag::FtoITrunc, scaled, i32, el);
     const ir::Index lo = b.constant(module_.pool.put_int(i32, 0), el);
     const ir::Index hi = b.constant(module_.pool.put_int(i32, kRandJoinScale), el);
     // An out-of-range expression is not diagnosed by slang (it only requires a
     // numeric type), and 18.17.5 gives no behaviour for one; clamping keeps the
     // weights non-negative, which the ladder needs.
-    const ir::Index c1 = b.select(b.binary(ir::Inst::Tag::SLt, q, lo, el), lo, q, el);
-    return b.select(b.binary(ir::Inst::Tag::SGt, c1, hi, el), hi, c1, el);
+    const ir::Index c1 = b.select(b.binary(hir::Inst::Tag::SLt, q, lo, el), lo, q, el);
+    return b.select(b.binary(hir::Inst::Tag::SGt, c1, hi, el), hi, c1, el);
 }
 
 // Replays createRuleVariables' counting walk (slang's MemberSymbols.cpp) to
@@ -1212,7 +1215,7 @@ void Lowerer::count_rule_items(const RsProd::Rule& rule, RandSeqRuleVars& vars) 
     }
 }
 
-void Lowerer::gen_prod(const RsProdBase& prod, const RandSeqCtx& rs, const RandSeqRuleVars& vars, ir::Builder& b) {
+void Lowerer::gen_prod(const RsProdBase& prod, const RandSeqCtx& rs, const RandSeqRuleVars& vars, hir::Builder& b) {
     switch (prod.kind) {
         case RsProdKind::Item:
             gen_prod_item(prod.as<RsProdItem>(), rs, vars, b);
@@ -1259,7 +1262,7 @@ void Lowerer::gen_prod(const RsProdBase& prod, const RandSeqCtx& rs, const RandS
             const ir::Index      cur = b.load(counter.lv(b, el), el);
             const ir::Index      lim = b.load(bound.lv(b, el), el);
             const ir::Index      pred =
-              b.binary(rp.expr->type->isSigned() ? ir::Inst::Tag::SLt : ir::Inst::Tag::ULt, cur, lim, el);
+              b.binary(rp.expr->type->isSigned() ? hir::Inst::Tag::SLt : hir::Inst::Tag::ULt, cur, lim, el);
             const ir::ExtraSlice cond = b.close_region();
 
             b.open_region();
@@ -1270,7 +1273,7 @@ void Lowerer::gen_prod(const RsProdBase& prod, const RandSeqCtx& rs, const RandS
             const ir::Place slot = counter.lv(b, el);
             const ir::Index sc   = b.load(counter.lv(b, el), el);
             const ir::Index one  = b.constant(module_.pool.put_int(ty, 1), el);
-            const ir::Index next = b.binary(ir::Inst::Tag::Add, sc, one, el);
+            const ir::Index next = b.binary(hir::Inst::Tag::Add, sc, one, el);
             b.store(slot, next, el);
             const ir::ExtraSlice step = b.close_region();
 
@@ -1287,7 +1290,7 @@ void Lowerer::gen_prod(const RsProdBase& prod, const RandSeqCtx& rs, const RandS
 // scope", which is what its statements' ordinary declare_storage path already
 // gives them inside the production's frame. slang bound the body during
 // createRule, so tryGetStatement is enough.
-void Lowerer::gen_code_block(const RsProd::CodeBlockProd& cb, ir::Builder& b) {
+void Lowerer::gen_code_block(const RsProd::CodeBlockProd& cb, hir::Builder& b) {
     if (const Statement* s = cb.block->tryGetStatement()) {
         lower_stmt(*s, b);
     }
@@ -1301,7 +1304,7 @@ void Lowerer::gen_code_block(const RsProd::CodeBlockProd& cb, ir::Builder& b) {
 void Lowerer::gen_case_prod(const RsProd::CaseProd& cp,
                             const RandSeqCtx&       rs,
                             const RandSeqRuleVars&  vars,
-                            ir::Builder&            b) {
+                            hir::Builder&           b) {
     const ir::SourceLoc l = loc(*cp.expr);
     // One common compare type for the selector and every label, as
     // common_case_type computes for a procedural case (LRM 12.5).
@@ -1327,7 +1330,7 @@ void Lowerer::gen_case_arm(const RsProd::CaseProd& cp,
                            bool                    signd,
                            const RandSeqCtx&       rs,
                            const RandSeqRuleVars&  vars,
-                           ir::Builder&            b) {
+                           hir::Builder&           b) {
     if (k == cp.items.size()) {
         if (cp.defaultItem) {
             gen_prod_item(*cp.defaultItem, rs, vars, b);
@@ -1337,14 +1340,14 @@ void Lowerer::gen_case_arm(const RsProd::CaseProd& cp,
     const RsProd::CaseItem& ci = cp.items[k];
     const ir::SourceLoc     l  = loc(*ci.expressions[0]);
     ir::Index               pred =
-      b.binary(ir::Inst::Tag::CaseEq, sel, b.convert(lower_expr(*ci.expressions[0], b), ty, signd, l), l);
+      b.binary(hir::Inst::Tag::CaseEq, sel, b.convert(lower_expr(*ci.expressions[0], b), ty, signd, l), l);
     for (size_t j = 1; j < ci.expressions.size(); j++) {
         // Labels sharing one production (`1, 2 : DISK`) match as a set.
         const ir::SourceLoc el = loc(*ci.expressions[j]);
         pred                   = b.binary(
-          ir::Inst::Tag::Bor,
+          hir::Inst::Tag::Bor,
           pred,
-          b.binary(ir::Inst::Tag::CaseEq, sel, b.convert(lower_expr(*ci.expressions[j], b), ty, signd, el), el),
+          b.binary(hir::Inst::Tag::CaseEq, sel, b.convert(lower_expr(*ci.expressions[j], b), ty, signd, el), el),
           el);
     }
 
@@ -1361,7 +1364,10 @@ void Lowerer::gen_case_arm(const RsProd::CaseProd& cp,
 
 // Generate one production reference: evaluate its arguments, call it, then test
 // the abort flag it may have raised.
-void Lowerer::gen_prod_item(const RsProdItem& item, const RandSeqCtx& rs, const RandSeqRuleVars& vars, ir::Builder& b) {
+void Lowerer::gen_prod_item(const RsProdItem&      item,
+                            const RandSeqCtx&      rs,
+                            const RandSeqRuleVars& vars,
+                            hir::Builder&          b) {
     if (item.target == nullptr) {
         return; // an unresolved production name; slang already diagnosed it
     }
@@ -1416,9 +1422,9 @@ void Lowerer::gen_prod_item(const RsProdItem& item, const RandSeqCtx& rs, const 
 // wrote and into the rule variable that names it (LRM 18.17.7). Place-to-place,
 // so there is no expression to dispatch on: an aggregate copies whole, a
 // container deep-copies its handle, everything else is a load and a store.
-void Lowerer::emit_result_copy(ir::Place place, ir::Place temp, ir::Ref ty, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::emit_result_copy(ir::Place place, ir::Place temp, ir::Ref ty, hir::Builder& b, ir::SourceLoc l) {
     if (is_agg_abi_ref(ty)) {
-        emit_agg_copy(place, temp, ty, ir::Inst::Tag::Store, b, l);
+        emit_agg_copy(place, temp, ty, hir::Inst::Tag::Store, b, l);
         return;
     }
     switch (std::get<ir::Type>(module_.pool.get(ty)).kind) {
@@ -1440,7 +1446,7 @@ void Lowerer::emit_result_copy(ir::Place place, ir::Place temp, ir::Ref ty, ir::
 // production it is that production's own flag, which its own caller receives at
 // return; at the randsequence statement there is nothing above to unwind, so it
 // is a write-only temp.
-ir::Place Lowerer::abort_lvalue(ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::abort_lvalue(hir::Builder& b, ir::SourceLoc l) {
     const ir::Ref bit1 = make_int_type(1, false);
     if (fn_ctx_ != nullptr && fn_ctx_->in_randseq) {
         return b.local(fn_ctx_->randseq_abort, bit1, l);
@@ -1452,7 +1458,7 @@ ir::Place Lowerer::abort_lvalue(ir::Builder& b, ir::SourceLoc l) {
 // flag, and LRM 18.17.6 ends the whole randsequence, so unwind one frame. At
 // the randsequence statement itself there is nothing left to unwind and
 // execution simply continues after the block.
-void Lowerer::emit_abort_check(ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::emit_abort_check(hir::Builder& b, ir::SourceLoc l) {
     if (fn_ctx_ == nullptr || !fn_ctx_->in_randseq) {
         return;
     }
@@ -1476,7 +1482,7 @@ void Lowerer::emit_abort_check(ir::Builder& b, ir::SourceLoc l) {
 ir::Place Lowerer::result_slot(const RsProdItem&      item,
                                const RsProd&          target,
                                const RandSeqRuleVars& vars,
-                               ir::Builder&           b,
+                               hir::Builder&          b,
                                ir::SourceLoc          l) {
     const auto vit = vars.byname.find(target.name);
     const auto oit = vars.occ.find(&item);
@@ -1552,7 +1558,7 @@ const SubroutineSymbol* Lowerer::find_rand_hook(const slang::ast::ClassType& clt
 void Lowerer::emit_rand_hook(const slang::ast::ClassType& clt,
                              std::string_view             name,
                              ir::Index                    self,
-                             ir::Builder&                 b,
+                             hir::Builder&                b,
                              ir::SourceLoc                l) {
     if (const SubroutineSymbol* hook = find_rand_hook(clt, name)) {
         b.call(function_id(*hook), std::array<ir::Operand, 1>{ self }, l);
@@ -1577,7 +1583,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     const ir::SourceLoc l   = to_source_loc(clt.location);
     const ir::Ref       u64 = make_int_type(64, false);
     const ir::Ref       i32 = make_int_type(32, false);
-    ir::Builder         b(module_);
+    hir::Builder                b(module_);
     const ClassRand&    rd   = class_rand_.at(&clt);
     const ir::Index             self = b.load(b.local(0, class_ref, l), l);
     emit_rand_hook(clt, "pre_randomize", self, b, l);
@@ -1586,7 +1592,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         const ir::Index arg_mask  = b.load(b.local(1, u64, l), l);
         const ir::Place mode_slot = b.member_select(body, rd.mode_field, class_ref, l);
         const ir::Index mode_mask = b.load(mode_slot, l);
-        const ir::Index eff       = b.binary(ir::Inst::Tag::Band, arg_mask, mode_mask, l);
+        const ir::Index eff       = b.binary(hir::Inst::Tag::Band, arg_mask, mode_mask, l);
         for (const RandProp& p : rd.props) {
             b.open_region();
             emit_rand_assign(p, rd, body, class_ref, b, l);
@@ -1594,10 +1600,10 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
             b.open_region();
             const ir::ExtraSlice else_region = b.close_region();
             const ir::Index      ord         = b.constant(module_.pool.put_int(u64, p.ordinal), l);
-            const ir::Index      shifted     = b.binary(ir::Inst::Tag::Srl, eff, ord, l);
+            const ir::Index      shifted     = b.binary(hir::Inst::Tag::Srl, eff, ord, l);
             const ir::Index      one         = b.constant(module_.pool.put_int(u64, 1), l);
-            const ir::Index      bit         = b.binary(ir::Inst::Tag::Band, shifted, one, l);
-            b.cond(b.binary(ir::Inst::Tag::Ne, bit, b.constant(module_.pool.put_int(u64, 0), l), l),
+            const ir::Index      bit         = b.binary(hir::Inst::Tag::Band, shifted, one, l);
+            b.cond(b.binary(hir::Inst::Tag::Ne, bit, b.constant(module_.pool.put_int(u64, 0), l), l),
                    then_region,
                    else_region,
                    l);
@@ -1620,7 +1626,7 @@ void Lowerer::emit_rand_assign(const RandProp&  p,
                                const ClassRand& rd,
                                ir::Place        body,
                                ir::Ref          class_ref,
-                               ir::Builder&     b,
+                               hir::Builder&    b,
                                ir::SourceLoc    l) {
     const ir::Place         lv = b.member_select(body, p.field, class_ref, l);
     const slang::ast::Type& ty = p.sym->getType().getCanonicalType();
@@ -1641,7 +1647,7 @@ void Lowerer::emit_rand_assign(const RandProp&  p,
 void Lowerer::emit_rand_value(ir::Place               lv,
                               const slang::ast::Type& ty,
                               const RandDraw&         draw,
-                              ir::Builder&            b,
+                              hir::Builder&           b,
                               ir::SourceLoc           l) {
     if (ty.isClass()) {
         // A `rand` class handle is not assigned: the object it refers to is
@@ -1667,7 +1673,7 @@ void Lowerer::emit_rand_value(ir::Place               lv,
 }
 
 // `if (h != null) h.$randomize(all)`.
-void Lowerer::emit_rand_recurse(ir::Place lv, const slang::ast::ClassType& pointee, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::emit_rand_recurse(ir::Place lv, const slang::ast::ClassType& pointee, hir::Builder& b, ir::SourceLoc l) {
     const ir::Ref   u64    = make_int_type(64, false);
     const ir::Ref   ref    = lower_class_type(pointee);
     const ir::Index handle = b.load(lv, l);
@@ -1677,7 +1683,7 @@ void Lowerer::emit_rand_recurse(ir::Place lv, const slang::ast::ClassType& point
     const ir::ExtraSlice then_region = b.close_region();
     b.open_region();
     const ir::ExtraSlice else_region = b.close_region();
-    b.cond(b.binary(ir::Inst::Tag::Ne, handle, b.constant(module_.pool.put_int(u64, 0), l), l),
+    b.cond(b.binary(hir::Inst::Tag::Ne, handle, b.constant(module_.pool.put_int(u64, 0), l), l),
            then_region,
            else_region,
            l);
@@ -1690,7 +1696,7 @@ void Lowerer::emit_rand_recurse(ir::Place lv, const slang::ast::ClassType& point
 ir::Index Lowerer::emit_rand_scalar(const slang::ast::Type& ty,
                                     ir::Ref                 target,
                                     const RandDraw&         draw,
-                                    ir::Builder&            b,
+                                    hir::Builder&           b,
                                     ir::SourceLoc           l) {
     if (const auto* et = ty.as_if<slang::ast::EnumType>()) {
         return emit_rand_enum(*et, target, draw(), b, l);
@@ -1720,7 +1726,7 @@ ir::Index Lowerer::emit_rand_scalar(const slang::ast::Type& ty,
 ir::Index Lowerer::emit_rand_enum(const slang::ast::EnumType& et,
                                   ir::Ref                     target,
                                   ir::Index                   draw,
-                                  ir::Builder&                b,
+                                  hir::Builder&               b,
                                   ir::SourceLoc               l) {
     std::vector<slang::SVInt> values;
     for (const EnumMember& m : enum_members(et)) {
@@ -1734,13 +1740,12 @@ ir::Index Lowerer::emit_rand_enum(const slang::ast::EnumType& et,
     const ir::Ref   u64   = make_int_type(64, false);
     const ir::Index wide  = b.convert(draw, u64, false, l);
     const ir::Index count = b.constant(module_.pool.put_int(u64, values.size()), l);
-    const ir::Index prod  = b.binary(ir::Inst::Tag::Mul, wide, count, l);
+    const ir::Index prod  = b.binary(hir::Inst::Tag::Mul, wide, count, l);
     const ir::Index shift = b.constant(module_.pool.put_int(u64, 32), l);
-    const ir::Index idx   = b.binary(ir::Inst::Tag::Srl, prod, shift, l);
+    const ir::Index idx   = b.binary(hir::Inst::Tag::Srl, prod, shift, l);
     ir::Index       acc   = b.constant(svint_to_ref(values.back(), target), l);
     for (size_t k = values.size() - 1; k-- > 0;) {
-        const ir::Index eq =
-          b.binary(ir::Inst::Tag::Eq, idx, b.constant(module_.pool.put_int(u64, k), l), l);
+        const ir::Index eq = b.binary(hir::Inst::Tag::Eq, idx, b.constant(module_.pool.put_int(u64, k), l), l);
         acc = b.select(eq, b.constant(svint_to_ref(values[k], target), l), acc, l);
     }
     return acc;
@@ -1757,7 +1762,7 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
     const Restore<const Scope*> decl_scope(scope_, clt.getParentScope());
     const ir::SourceLoc l   = to_source_loc(clt.location);
     const ir::Ref       u64 = make_int_type(64, false);
-    ir::Builder         b(module_);
+    hir::Builder                b(module_);
     const ClassRand&    rd = class_rand_.at(&clt);
     if (rd.present) {
         const ir::Index self    = b.load(b.local(0, class_ref, l), l);
@@ -1768,7 +1773,7 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
         const ir::Index one  = b.constant(module_.pool.put_int(u64, 1), l);
         const auto      mode_lv = [&] { return b.member_select(body, rd.mode_field, class_ref, l); };
         const auto      is_op   = [&](uint64_t which) {
-            return b.binary(ir::Inst::Tag::Eq, op, b.constant(module_.pool.put_int(u64, which), l), l);
+            return b.binary(hir::Inst::Tag::Eq, op, b.constant(module_.pool.put_int(u64, which), l), l);
         };
         const auto arm = [&](uint64_t which, auto&& emit) {
             b.open_region();
@@ -1781,25 +1786,25 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
         arm(kRandOpSrandom, [&] { b.obj_rand_seed(b.member_select(body, rd.rng_field, class_ref, l), arg, l); });
         arm(kRandOpModeAll, [&] {
             const ir::Index all = b.constant(module_.pool.put_int(u64, ~0ull), l);
-            const ir::Index on  = b.binary(ir::Inst::Tag::Ne, arg, zero, l);
+            const ir::Index on  = b.binary(hir::Inst::Tag::Ne, arg, zero, l);
             const ir::Place dst = mode_lv();
             const ir::Index val = b.select(on, all, zero, l);
             b.store(dst, val, l);
         });
         arm(kRandOpModeOne, [&] {
-            const ir::Index ord = b.binary(ir::Inst::Tag::Srl, arg, one, l);
-            const ir::Index bit = b.binary(ir::Inst::Tag::Sll, one, ord, l);
+            const ir::Index ord = b.binary(hir::Inst::Tag::Srl, arg, one, l);
+            const ir::Index bit = b.binary(hir::Inst::Tag::Sll, one, ord, l);
             const ir::Index cur = b.load(mode_lv(), l);
-            const ir::Index on  = b.binary(ir::Inst::Tag::Ne, b.binary(ir::Inst::Tag::Band, arg, one, l), zero, l);
-            const ir::Index set = b.binary(ir::Inst::Tag::Bor, cur, bit, l);
-            const ir::Index clr = b.binary(ir::Inst::Tag::Band, cur, b.unary(ir::Inst::Tag::Bnot, bit, l), l);
+            const ir::Index on  = b.binary(hir::Inst::Tag::Ne, b.binary(hir::Inst::Tag::Band, arg, one, l), zero, l);
+            const ir::Index set = b.binary(hir::Inst::Tag::Bor, cur, bit, l);
+            const ir::Index clr = b.binary(hir::Inst::Tag::Band, cur, b.unary(hir::Inst::Tag::Bnot, bit, l), l);
             const ir::Place dst = mode_lv();
             const ir::Index val = b.select(on, set, clr, l);
             b.store(dst, val, l);
         });
         arm(kRandOpModeQuery, [&] {
             const ir::Index cur = b.load(mode_lv(), l);
-            b.ret(b.binary(ir::Inst::Tag::Band, b.binary(ir::Inst::Tag::Srl, cur, arg, l), one, l), l);
+            b.ret(b.binary(hir::Inst::Tag::Band, b.binary(hir::Inst::Tag::Srl, cur, arg, l), one, l), l);
         });
         for (uint32_t k = 0; k < 4; ++k) {
             // Declared-range index k of the state array, the coordinate the call
@@ -1833,7 +1838,7 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
 // system call named "randomize" (CallExpression::fromLookup), so they are
 // separated here: a scope randomize's arguments are lvalue-bound, which slang
 // wraps in an AssignmentExpression.
-ir::Index Lowerer::lower_randomize_call(const CallExpression& call, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
     const auto& sci = std::get<1>(call.subroutine);
     if (const auto* rc = std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&sci.extraInfo);
         rc != nullptr && rc->inlineConstraints != nullptr) {
@@ -1881,7 +1886,7 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, ir::Builder&
 // there is no object and the draws come from the CALLING THREAD's RNG — which is
 // also why this needs no new machinery: `$urandom`'s existing analysis already
 // gives the process its own stream.
-ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
     const auto  draw = [&] { return b.urandom(l); };
     std::function<ir::Index()> drawer = draw;
     for (const Expression* arg : call.arguments()) {
@@ -1906,7 +1911,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, ir::Builder
 // models this as a system method whose receiver is arguments()[0]; the property's
 // ordinal is static, only the address of the mask it lives in is not, so the work
 // is done by the object's own `$randops`.
-ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
     const auto args = call.arguments();
     if (args.empty()) {
         internal_error("internal: a rand_mode call without its random variable");
@@ -1939,11 +1944,11 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, ir::Builder&
         // The task form: `ordinal << 1 | (on != 0)`.
         const ir::Index raw  = b.convert(lower_expr(*args[1], b), u64, false, l);
         const ir::Index zero = b.constant(module_.pool.put_int(u64, 0), l);
-        const ir::Index on   = b.binary(ir::Inst::Tag::Ne, raw, zero, l);
+        const ir::Index on   = b.binary(hir::Inst::Tag::Ne, raw, zero, l);
         op                   = b.constant(module_.pool.put_int(u64, kRandOpModeOne), l);
         const ir::Index tag  = b.constant(module_.pool.put_int(u64, uint64_t{ ordinal } << 1), l);
         const ir::Index flag = b.convert(on, u64, false, l);
-        arg                  = b.binary(ir::Inst::Tag::Bor, tag, flag, l);
+        arg                  = b.binary(hir::Inst::Tag::Bor, tag, flag, l);
     }
     return b.convert(
       emit_randops_dispatch(*clt, self, op, arg, b, l), lower_type(*call.type), call.type->isSigned(), l);
@@ -1993,7 +1998,7 @@ ir::FunctionId Lowerer::iface_rand_sig(ir::Ref iface_ref, bool ops) {
       ops ? std::vector<ir::Ref>{ iface_ref, u64, u64 } : std::vector<ir::Ref>{ iface_ref, u64 };
     std::vector<ir::ArgDir> dirs(params.size(), ir::ArgDir::In);
     std::vector<ir::Ref>    locals = params;
-    ir::Builder             b(module_);
+    hir::Builder            b(module_);
     b.ret(b.constant(module_.pool.put_int(ret, 0), ir::SourceLoc{}), ir::SourceLoc{});
     const ir::FunctionId id = module_.reserve_function(ret);
     module_.set_function(id,
@@ -2020,7 +2025,7 @@ ir::Index Lowerer::emit_randops_dispatch(const slang::ast::ClassType& clt,
                                          ir::Index                    self,
                                          ir::Index                    op,
                                          ir::Index                    arg,
-                                         ir::Builder&                 b,
+                                         hir::Builder&                b,
                                          ir::SourceLoc                l) {
     const ir::Ref                  ref = lower_class_type(clt);
     const std::array<ir::Operand, 3> args{ self, op, arg };
@@ -2037,7 +2042,7 @@ ir::Index Lowerer::emit_randops_dispatch(const slang::ast::ClassType& clt,
 ir::Index Lowerer::emit_randomize_dispatch(const slang::ast::ClassType& clt,
                                            ir::Index                    self,
                                            uint64_t                     mask,
-                                           ir::Builder&                 b,
+                                           hir::Builder&                b,
                                            ir::SourceLoc                l) {
     const ir::Ref                  ref = lower_class_type(clt);
     const ir::Ref                  u64 = make_int_type(64, false);

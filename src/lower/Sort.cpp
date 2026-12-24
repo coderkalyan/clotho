@@ -68,8 +68,8 @@ Lowerer::DeclIndexMap Lowerer::decl_index_map(const Expression& recv) {
 // The declared index of iteration position `pos`, as a 32-bit value. Emits
 // nothing at all for a 0-based ascending receiver, so the queue and
 // dynamic-array paths keep the code they had.
-ir::Index Lowerer::decl_index_at(const DeclIndexMap& m, ir::Index pos, ir::Ref i32, ir::Builder& b, ir::SourceLoc l) {
-    using T = ir::Inst::Tag;
+ir::Index Lowerer::decl_index_at(const DeclIndexMap& m, ir::Index pos, ir::Ref i32, hir::Builder& b, ir::SourceLoc l) {
+    using T = hir::Inst::Tag;
     if (m.first == 0 && m.step == 1) {
         return pos;
     }
@@ -81,8 +81,8 @@ ir::Index Lowerer::decl_index_at(const DeclIndexMap& m, ir::Index pos, ir::Ref i
 // `item.index` (LRM 7.12.4) at that same cell, so a clause reading it sees the
 // element's ORIGINAL position -- the permutation moves, the array does not,
 // until the whole sort is applied.
-void Lowerer::sort_bind(const SortIter& s, const TempCell& pos, ir::Builder& b, ir::SourceLoc l) {
-    using T                  = ir::Inst::Tag;
+void Lowerer::sort_bind(const SortIter& s, const TempCell& pos, hir::Builder& b, ir::SourceLoc l) {
+    using T                  = hir::Inst::Tag;
     iter_stack_.back().index = pos;
     if (s.iter_var == nullptr) {
         return;
@@ -97,7 +97,7 @@ void Lowerer::sort_bind(const SortIter& s, const TempCell& pos, ir::Builder& b, 
 // against it, or the element itself when there is no clause -- 7.12.2's bare
 // form is `with (item)`, which is also what lets a string or wide element
 // reuse this path with no runtime comparator.
-ir::Index Lowerer::sort_key(const SortIter& s, const TempCell& pos, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::sort_key(const SortIter& s, const TempCell& pos, hir::Builder& b, ir::SourceLoc l) {
     sort_bind(s, pos, b, l);
     if (s.iter_expr != nullptr) {
         return lower_expr(*s.iter_expr, b);
@@ -122,8 +122,8 @@ ir::Index Lowerer::sort_key(const SortIter& s, const TempCell& pos, ir::Builder&
 // alternative -- precompute n keys, sort those -- was rejected to stay
 // consistent with the locator family, whose unique() dedup scan likewise
 // re-evaluates rather than caching.
-ir::Index Lowerer::sort_right_wins(const SortIter& s, ir::Builder& b, ir::SourceLoc l) {
-    using T = ir::Inst::Tag;
+ir::Index Lowerer::sort_right_wins(const SortIter& s, hir::Builder& b, ir::SourceLoc l) {
+    using T = hir::Inst::Tag;
     // The right key is STORED before the left one is evaluated, and that store
     // is load-bearing rather than a convenience. Binding the iterator writes
     // one variable, so a key that lowers to a place inside it -- a string
@@ -186,8 +186,8 @@ ir::Index Lowerer::sort_right_wins(const SortIter& s, ir::Builder& b, ir::Source
 // One merge step: choose the next index from the left or the right run and
 // append it to `buf`. Both exhaustion tests come BEFORE the compare, so the
 // clause is never evaluated against a run with nothing left in it.
-void Lowerer::emit_merge_step(const SortIter& s, ir::Builder& b, ir::SourceLoc l) {
-    using T                 = ir::Inst::Tag;
+void Lowerer::emit_merge_step(const SortIter& s, hir::Builder& b, ir::SourceLoc l) {
+    using T                 = hir::Inst::Tag;
     const auto load         = [&](const TempCell& c) { return b.load(c.lv(b, l), l); };
     const auto ord_at       = [&](ir::Index i) {
         return b.load(b.elem_select(*s.ord, b.convert(i, s.i32, true, l), s.oty, l), l);
@@ -254,8 +254,8 @@ void Lowerer::emit_merge_step(const SortIter& s, ir::Builder& b, ir::SourceLoc l
 // pair from `ord` into `buf`, then copy `buf` back. A trailing run shorter than
 // `w` (or a missing right run) falls out of the min() clamps, so no pass needs
 // a special case for a length that is not a power of two.
-void Lowerer::emit_merge_pass(const SortIter& s, ir::Builder& b, ir::SourceLoc l) {
-    using T            = ir::Inst::Tag;
+void Lowerer::emit_merge_pass(const SortIter& s, hir::Builder& b, ir::SourceLoc l) {
+    using T            = hir::Inst::Tag;
     const auto load    = [&](const TempCell& c) { return b.load(c.lv(b, l), l); };
     const auto clamped = [&](ir::Index v) {
         const ir::Index limit = load(s.n);
@@ -324,8 +324,8 @@ void Lowerer::emit_merge_pass(const SortIter& s, ir::Builder& b, ir::SourceLoc l
 // Apply the finished permutation to the receiver: copy it aside, then write
 // element ord[k] back at position k. One container copy plus n element stores;
 // the O(n log n) work above moved 32-bit indices, not elements.
-void Lowerer::emit_sort_permute(const SortIter& s, bool queue, ir::Builder& b, ir::SourceLoc l) {
-    using T           = ir::Inst::Tag;
+void Lowerer::emit_sort_permute(const SortIter& s, bool queue, hir::Builder& b, ir::SourceLoc l) {
+    using T            = hir::Inst::Tag;
     const auto    load = [&](const TempCell& c) { return b.load(c.lv(b, l), l); };
     const ir::Ref er  = std::get<ir::Type>(module_.pool.get(s.aty)).element;
 
@@ -399,7 +399,7 @@ ir::Place Lowerer::lower_array_sort_iter(std::string_view      name,
                                          ir::Ref               cty,
                                          bool                  queue,
                                          const DeclIndexMap&   map,
-                                         ir::Builder&          b,
+                                         hir::Builder&         b,
                                          ir::SourceLoc         l) {
     const Expression& recv           = *call.arguments()[0];
     const auto&       sci            = std::get<CallExpression::SystemCallInfo>(call.subroutine);
@@ -456,8 +456,8 @@ ir::Place Lowerer::lower_array_sort_iter(std::string_view      name,
 // The emitted sort itself, split off for length (TigerStyle). Guarded
 // by n >= 2: an empty or single-element array is already sorted, and 7.12.2
 // gives a clause no reason to run when nothing can be compared.
-void Lowerer::emit_sort_body(const SortIter& s, bool queue, ir::Builder& b, ir::SourceLoc l) {
-    using T         = ir::Inst::Tag;
+void Lowerer::emit_sort_body(const SortIter& s, bool queue, hir::Builder& b, ir::SourceLoc l) {
+    using T         = hir::Inst::Tag;
     const auto load = [&](const TempCell& c) { return b.load(c.lv(b, l), l); };
 
     b.open_region();
