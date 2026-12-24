@@ -1,0 +1,21 @@
+6 real: 1.25
+6 string: first
+6 enum: GREEN
+6 struct: 1 one
+6 array: 10 11
+6 wide: 1x01 cafef00d 011z
+6 rounded: 3
+16 real: 1.25
+16 string: first
+16 enum: GREEN
+16 struct: 1 one
+16 array: 10 11
+16 wide: 1x01 cafef00d 011z
+16 rounded: 3
+26 real: -7.50
+26 string: second
+26 enum: BLUE
+26 struct: 2 two
+26 array: 20 21
+26 wide: 0z10 12345678 x100
+26 rounded: -3

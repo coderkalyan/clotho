@@ -1,0 +1,4 @@
+forced outside: outside 1 inside 1
+forced inside: outside 1 inside 1
+released outside: outside 0 inside 0
+released inside: outside 0 inside 0

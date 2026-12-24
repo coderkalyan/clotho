@@ -1,0 +1,2 @@
+rises at the tick, failures: accept_on=1 sync_accept_on=1 reject_on=0 sync_reject_on=0
+falls at the tick, failures: accept_on=0 sync_accept_on=0 reject_on=1 sync_reject_on=1

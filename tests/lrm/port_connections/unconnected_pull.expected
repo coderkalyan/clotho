@@ -1,0 +1,4 @@
+pull1: net 11 variable 1
+pull1: port with a default 0
+pull0: net 00 variable 0
+defined outside: net zz variable x

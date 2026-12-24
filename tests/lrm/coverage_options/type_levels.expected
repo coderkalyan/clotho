@@ -1,0 +1,14 @@
+group weight=2
+group goal=90
+group comment=group
+group strobe=1
+group merge_instances=1
+group distribute_first=1
+group real_interval=0.50
+point weight=3
+point goal=80
+point comment=point
+instance weights 12 13
+unset point weight=1
+unset point goal=100
+unset point comment=[]

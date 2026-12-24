@@ -1,0 +1,3 @@
+posedge clk fail 0100
+negedge clk fail 1001
+clk         fail 0100

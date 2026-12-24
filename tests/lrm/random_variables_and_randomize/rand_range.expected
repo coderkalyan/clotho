@@ -1,0 +1,4 @@
+low ok=1 u=0 s=-128 w=0000000000000000000000000
+high ok=1 u=255 s=127 w=fffffffffffffffffffffffff
+u above ok=0
+s below ok=0
