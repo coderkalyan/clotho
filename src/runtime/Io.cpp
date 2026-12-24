@@ -8,6 +8,7 @@
 
 #include "NumberText.h"
 #include "RuntimeInternal.h"
+#include "Sequence.h"
 
 using namespace rt_internal;
 
@@ -973,17 +974,14 @@ struct MemDest {
 };
 
 // Byte offset from the plane bases of leaf `idx`, counted from the first leaf that
-// exists. One subtraction wraps the ring, as in rt_queue_slot: a word that exists is
-// one of the queue's `len` <= `cap` elements and `head` < `cap`.
+// exists. A word that exists is one of the queue's `len` <= `cap` elements, and
+// `head` < `cap`.
 size_t leaf_offset(const MemDest& d, int64_t idx) {
     const auto i = static_cast<uint64_t>(idx);
     if (d.cap == 0) {
         return i * d.stride;
     }
-    uint64_t slot = d.head + i / d.leaves;
-    if (slot >= d.cap) {
-        slot -= d.cap;
-    }
+    const uint64_t slot = ring_slot(d.head, d.cap, i / d.leaves);
     return (slot * d.leaves + i % d.leaves) * d.stride;
 }
 
@@ -1590,7 +1588,7 @@ int32_t read_words(Sink&         sink,
 // The words of a queue sit in its ring rather than one after another: a nonzero
 // `ring_cap` makes `mm_base` / `z_base` point at the ring's slot 0 and the first word
 // that exists lie at slot `ring_head`, the next at the slot after it, and so on
-// around the ring (rt_queue_slot).
+// around the ring.
 extern "C" uint32_t rt_readmem(const char*    path_buf,
                                uint32_t       path_len,
                                uint8_t*       mm_base,

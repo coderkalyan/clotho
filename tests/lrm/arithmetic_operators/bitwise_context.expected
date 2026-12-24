@@ -1,0 +1,5 @@
+(15 + 1) | 8'd0 = 10
+signed & signed = ff
+signed | unsigned = 0f
+~ unsigned 0 = ff
+~ signed -8 = 07

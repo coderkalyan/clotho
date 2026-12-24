@@ -1,0 +1,12 @@
+1 + x = xxxx
+1 + z = xxxx
+x - 1 = xxxx
+1 * x = xxxx
+x / 1 = xxxx
+1 % x = xxxx
+x ** 1 = xxxx
+2 ** x = xxxx
+-x = xxxx
+-z = xxxx
++x = xxxx
++z = xxxx

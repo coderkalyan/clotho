@@ -1,0 +1,15 @@
+above logic read x xx
+above bit read 0 00
+above blocking unchanged 1 1
+above nonblocking unchanged 1 1
+below logic read x xx
+below bit read 0 00
+below blocking unchanged 1 1
+below nonblocking unchanged 1 1
+unknown logic read x xx
+unknown bit read 0 00
+unknown blocking unchanged 1 1
+unknown nonblocking unchanged 1 1
+inner read xx10
+inner write 01 ones=1
+last bit 1 ones=1
