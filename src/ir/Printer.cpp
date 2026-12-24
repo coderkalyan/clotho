@@ -1,5 +1,6 @@
 #include "Printer.h"
 
+#include <algorithm>
 #include <sstream>
 
 namespace clotho::ir {
@@ -125,9 +126,49 @@ void render_type(const InternPool& pool, Ref type, std::ostream& os) {
     }
 }
 
-} // namespace
+// Little-endian bytes as one hexadecimal number.
+void render_plane(std::span<const uint8_t> bytes, std::ostream& os) {
+    static constexpr char digits[] = "0123456789abcdef";
+    os << "0x";
+    if (bytes.empty()) {
+        os << "0";
+    }
+    for (size_t k = bytes.size(); k-- > 0;) {
+        os << digits[bytes[k] >> 4] << digits[bytes[k] & 0xf];
+    }
+}
 
-namespace {
+// Render an interned constant as `<type> 0x<value plane>`, followed by
+// `+xz 0x<unknown plane>` when any bit is unknown.
+void render_constant(const InternPool& pool, Ref value, std::ostream& os) {
+    const Value& v   = std::get<Value>(pool.get(value));
+    const auto   all = pool.bytes(value);
+    render_type(pool, v.type, os);
+
+    // A string constant's bytes are its characters, not plane data.
+    if (std::get<Type>(pool.get(v.type)).kind == Type::Kind::String) {
+        os << " \"";
+        for (const uint8_t c : all) {
+            os << static_cast<char>(c);
+        }
+        os << '"';
+        return;
+    }
+
+    const auto planes      = static_cast<size_t>(pool.layout(v.type).domain);
+    const auto plane_bytes = planes ? all.size() / planes : all.size();
+    os << " ";
+    render_plane({ all.data(), plane_bytes }, os);
+
+    bool unknown = false;
+    for (size_t k = plane_bytes; k < all.size(); ++k) {
+        unknown |= all[k] != 0;
+    }
+    if (unknown) {
+        os << "+xz ";
+        render_plane({ all.data() + plane_bytes, all.size() - plane_bytes }, os);
+    }
+}
 
 // Stateful walker: holds the IR and output stream and tracks indentation as it
 // descends through region bodies.
@@ -161,43 +202,13 @@ private:
         clotho::ir::render_type(ir_.pool(), type, os_);
     }
 
-    // Render an interned constant as `<type> 0x<val-plane>`. Only the value
-    // plane is shown; a trailing `+xz` flags any unknown bits.
+    // Render a `fn<id>` reference. The prefix keeps it apart from `%index`.
+    void func(FunctionId f) {
+        os_ << "fn" << static_cast<uint32_t>(f);
+    }
+
     void render_constant(Ref value) {
-        const Value& v   = std::get<Value>(ir_.pool().get(value));
-        const auto   all = ir_.pool().bytes(value);
-        render_type(v.type);
-
-        // A string constant's bytes are its characters, not plane data.
-        if (std::get<Type>(ir_.pool().get(v.type)).kind == Type::Kind::String) {
-            os_ << " \"";
-            for (const uint8_t c : all) {
-                os_ << static_cast<char>(c);
-            }
-            os_ << '"';
-            return;
-        }
-
-        const auto planes      = static_cast<size_t>(ir_.pool().layout(v.type).domain);
-        const auto plane_bytes = planes ? all.size() / planes : all.size();
-        os_ << " 0x" << std::hex;
-        if (plane_bytes == 0) {
-            os_ << "0";
-        }
-        for (size_t k = plane_bytes; k-- > 0;) {
-            os_.width(2);
-            os_.fill('0');
-            os_ << static_cast<unsigned>(all[k]);
-        }
-        os_ << std::dec;
-
-        bool unknown = false;
-        for (size_t k = plane_bytes; k < all.size(); ++k) {
-            unknown |= all[k] != 0;
-        }
-        if (unknown) {
-            os_ << "+xz";
-        }
+        clotho::ir::render_constant(ir_.pool(), value, os_);
     }
 
     // The name of an override mark's kind, as the dump shows it.
@@ -261,7 +272,7 @@ private:
         if (tag == Inst::Tag::Loop) {
             const LoopInfo lp = ir_.extra_data<LoopInfo>(p.extra);
             ref(lp.pred);
-            os_ << ") {\n";
+            os_ << (lp.bottom_test != 0 ? ", bottom test) {\n" : ") {\n");
             render_region("cond", lp.cond, depth);
             render_region("body", lp.body, depth);
             render_region("step", lp.step, depth);
@@ -302,6 +313,14 @@ private:
                                        : events[k].edge == static_cast<uint32_t>(Edge::Negative) ? "negedge "
                                                                                                  : "";
                     os_ << "@" << edge << "s" << static_cast<uint32_t>(events[k].signal);
+                    if (events[k].handle != kNoWaitHandle) {
+                        os_ << " handle=";
+                        ref(events[k].handle);
+                    }
+                    if (events[k].inst != kNoWaitHandle) {
+                        os_ << " iface=";
+                        ref(events[k].inst);
+                    }
                 }
                 break;
             }
@@ -328,7 +347,7 @@ private:
                 break;
             case Inst::PayloadKind::Call: {
                 const auto ci = ir_.extra_data<CallInfo>(p.extra);
-                os_ << "fn" << static_cast<uint32_t>(ci.func);
+                func(ci.func);
                 for (Index a : ir_.region(ci.args)) {
                     os_ << ", ";
                     ref(a);
@@ -343,6 +362,8 @@ private:
                 } else {
                     os_ << "@slot" << vci.slot;
                 }
+                os_ << " of ";
+                render_type(vci.class_ref);
                 for (Index a : ir_.region(vci.args)) {
                     os_ << ", ";
                     ref(a);
@@ -384,7 +405,7 @@ private:
                 }
                 if (tag == Inst::Tag::StrobePend || tag == Inst::Tag::ReactivePend || tag == Inst::Tag::MonitorSet) {
                     const auto info = ir_.extra_data<StrobePendInfo>(p.extra);
-                    os_ << "fn" << static_cast<uint32_t>(info.func);
+                    func(info.func);
                     break;
                 }
                 if (tag == Inst::Tag::ExpectWait) {
@@ -396,14 +417,11 @@ private:
                     os_ << "scope" << ir_.extra_data<IfaceInst>(p.extra).scope;
                     break;
                 }
-                // concat: variadic operands.
-                const auto parts = ir_.region(ir_.extra_data<ExtraSlice>(p.extra));
-                for (size_t k = 0; k < parts.size(); ++k) {
-                    if (k != 0) {
-                        os_ << ", ";
-                    }
-                    ref(parts[k]);
+                if (tag == Inst::Tag::Fork) {
+                    render_fork(ir_.extra_data<ForkInfo>(p.extra));
+                    break;
                 }
+                render_record(tag, p.extra, "");
                 break;
             }
             case Inst::PayloadKind::Display: {
@@ -412,6 +430,10 @@ private:
                 for (Index a : ir_.region(info.args)) {
                     os_ << ", ";
                     ref(a);
+                }
+                render_signs(info.signs);
+                if (info.newline == 0) {
+                    os_ << ", no newline";
                 }
                 break;
             }
@@ -422,6 +444,10 @@ private:
                 for (Index a : ir_.region(info.args)) {
                     os_ << ", ";
                     ref(a);
+                }
+                render_signs(info.signs);
+                if (info.newline == 0) {
+                    os_ << ", no newline";
                 }
                 break;
             }
@@ -438,6 +464,10 @@ private:
                     os_ << ", ";
                     ref(a);
                 }
+                render_signs(info.signs);
+                if (info.defer != 0) {
+                    os_ << ", defer=" << info.defer;
+                }
                 break;
             }
             case Inst::PayloadKind::Sformat: {
@@ -453,6 +483,10 @@ private:
                     os_ << ", ";
                     ref(a);
                 }
+                render_signs(info.signs);
+                if (info.tick_scale.value() != 1) {
+                    os_ << ", tick_scale=" << info.tick_scale.value();
+                }
                 break;
             }
             case Inst::PayloadKind::Sformatf: {
@@ -465,6 +499,10 @@ private:
                 for (Index a : ir_.region(info.args)) {
                     os_ << ", ";
                     ref(a);
+                }
+                render_signs(info.signs);
+                if (info.tick_scale.value() != 1) {
+                    os_ << ", tick_scale=" << info.tick_scale.value();
                 }
                 break;
             }
@@ -601,7 +639,7 @@ private:
             case Inst::Tag::Cond: {
                 const Regions regions = ir_.extra_data<Regions>(p.op_extra.extra);
                 ref(p.op_extra.op);
-                os_ << ") {\n";
+                os_ << (regions.unlikely != 0 ? ", unlikely) {\n" : ") {\n");
                 render_region("then", regions.then_, depth);
                 render_region("else", regions.else_, depth);
                 indent(depth);
@@ -611,6 +649,9 @@ private:
             case Inst::Tag::Switch: {
                 const SwitchInfo info = ir_.extra_data<SwitchInfo>(p.op_extra.extra);
                 ref(p.op_extra.op);
+                if (info.pragmas != 0) {
+                    os_ << ", pragmas=" << info.pragmas;
+                }
                 os_ << ") {\n";
                 const std::span<const Index> arm_words = ir_.region(info.arms);
                 constexpr uint32_t           arm_len   = sizeof(SwitchArm) / sizeof(uint32_t);
@@ -697,8 +738,160 @@ private:
                 break;
             }
             default:
+                ref(p.op_extra.op);
+                render_record(tag, p.op_extra.extra, ", ");
                 os_ << ")\n";
                 break;
+        }
+    }
+
+    // `fork(fn3, fn4, captures [%1], join_none)`: the child bodies, then the handles
+    // of the variables they capture, in the order of the children's formals.
+    void render_fork(const ForkInfo& info) {
+        const char* sep = "";
+        for (const FunctionId child : decode_run(ir_.view().extra, info.children)) {
+            os_ << sep;
+            func(child);
+            sep = ", ";
+        }
+        const auto captures = ir_.region(info.args);
+        if (!captures.empty()) {
+            os_ << sep << "captures ";
+            render_field(info.args);
+            sep = ", ";
+        }
+        os_ << sep
+            << (info.kind == ForkKind::Join      ? "join"
+                : info.kind == ForkKind::JoinAny ? "join_any"
+                                                 : "join_none");
+    }
+
+    // The signedness of a format's arguments, when any is signed or a time.
+    void render_signs(ExtraRun<uint32_t> signs) {
+        const auto words = decode_run(ir_.view().extra, signs);
+        if (std::ranges::any_of(words, [](uint32_t w) { return w != 0; })) {
+            os_ << ", signs ";
+            render_field(signs);
+        }
+    }
+
+    // Every member of the record `tag`'s payload points at, in the order its `fields`
+    // lists them, `lead` first. A run that is itself the record prints its elements.
+    void render_record(Inst::Tag tag, ExtraIndex at, const char* lead) {
+        with_record(tag, [&]<class R>(std::type_identity<R>) {
+            if constexpr (requires { R::fields; }) {
+                os_ << lead;
+                render_members(ir_.extra_data<R>(at));
+            }
+        });
+        // A bare run's payload is the slice of the run itself.
+        if (is_bare_run(tag)) {
+            os_ << lead;
+            render_elements(decode_run(ir_.view().extra, ir_.extra_data<ExtraRun<Index>>(at)));
+        }
+    }
+
+    static bool is_bare_run(Inst::Tag tag) {
+        bool bare = false;
+        with_record(tag, [&]<class R>(std::type_identity<R>) { bare = !requires { R::fields; }; });
+        return bare;
+    }
+
+    // An ExtraIndex member and the length that follows it are one quoted byte string.
+    template<class R>
+    void render_members(const R& record) {
+        const char* sep  = "";
+        bool        text = false;
+        ExtraIndex  start{};
+        for_each_field(record, [&]<class T>(const T& field) {
+            if constexpr (std::is_same_v<T, ExtraIndex>) {
+                text  = true;
+                start = field;
+            } else {
+                os_ << sep;
+                sep = ", ";
+                if constexpr (std::is_same_v<T, uint32_t>) {
+                    if (text) {
+                        text = false;
+                        render_bytes(ir_.extra_bytes(start, field));
+                        return;
+                    }
+                }
+                render_field(field);
+            }
+        });
+    }
+
+    void render_bytes(std::string_view bytes) {
+        static constexpr char digits[] = "0123456789abcdef";
+        os_ << '"';
+        for (const char c : bytes) {
+            const auto b = static_cast<uint8_t>(c);
+            if (b >= 0x20 && b < 0x7f && c != '"' && c != '\\') {
+                os_ << c;
+            } else {
+                os_ << "\\x" << digits[b >> 4] << digits[b & 0xf];
+            }
+        }
+        os_ << '"';
+    }
+
+    template<class T>
+    void render_elements(std::span<const T> elements) {
+        const char* sep = "";
+        for (const T& e : elements) {
+            os_ << sep;
+            sep = ", ";
+            if constexpr (requires { T::fields; }) {
+                os_ << "{";
+                render_members(e);
+                os_ << "}";
+            } else {
+                render_field(e);
+            }
+        }
+    }
+
+    // One record member, spelled by its type.
+    template<class T>
+    void render_field(const T& field) {
+        if constexpr (std::is_same_v<T, Index> || std::is_same_v<T, RegionValue> || std::is_same_v<T, VifValue>) {
+            const Index i = field;
+            if (i == kNoIndex) {
+                os_ << "-";
+            } else {
+                ref(i);
+            }
+        } else if constexpr (std::is_same_v<T, FunctionId>) {
+            func(field);
+        } else if constexpr (std::is_same_v<T, Signal> || std::is_same_v<T, LayoutSignal>) {
+            os_ << "s" << static_cast<uint32_t>(static_cast<Signal>(field));
+        } else if constexpr (std::is_same_v<T, Ref>) {
+            if (field == Ref::Invalid) {
+                os_ << "-";
+            } else if (std::holds_alternative<Type>(ir_.pool().get(field))) {
+                render_type(field);
+            } else {
+                render_constant(field);
+            }
+        } else if constexpr (std::is_same_v<T, TickScale>) {
+            os_ << field.value();
+        } else if constexpr (std::is_enum_v<T> || std::is_integral_v<T>) {
+            os_ << static_cast<uint64_t>(field);
+        } else if constexpr (requires { typename T::element; }) {
+            os_ << "[";
+            render_elements(decode_run(ir_.view().extra, field));
+            os_ << "]";
+        } else {
+            static_assert(std::is_same_v<T, ExtraSlice>, "a record member type the dump cannot spell");
+            os_ << "{";
+            const char* sep = "";
+            for (const Index i : ir_.region(field)) {
+                os_ << sep;
+                sep = ", ";
+                ref(i);
+            }
+            os_ << "}";
         }
     }
 
@@ -807,6 +1000,57 @@ void render_class_table(const InternPool& pool, std::ostream& os) {
 
 } // namespace
 
+namespace {
+
+const char* dir_name(ArgDir dir) {
+    switch (dir) {
+        case ArgDir::In:
+            return "input";
+        case ArgDir::Out:
+            return "output";
+        case ArgDir::Inout:
+            return "inout";
+        case ArgDir::Ref:
+            return "ref";
+    }
+
+    return "?";
+}
+
+// `(input bit[31:0], output logic) -> bit, locals [l0: bit]`, then what else the
+// declaration says about how the body is called.
+void render_signature(const InternPool& pool, const Function& f, std::ostream& os) {
+    os << "(";
+    for (size_t a = 0; a < f.param_types.size(); ++a) {
+        os << (a != 0 ? ", " : "") << (a < f.arg_dirs.size() ? dir_name(f.arg_dirs[a]) : "input") << " ";
+        render_type(pool, f.param_types[a], os);
+    }
+    os << ")";
+    if (!f.is_task && f.return_type != Ref::Invalid) {
+        os << " -> ";
+        render_type(pool, f.return_type, os);
+    }
+    if (!f.local_types.empty()) {
+        os << ", locals [";
+        for (size_t l = 0; l < f.local_types.size(); ++l) {
+            os << (l != 0 ? ", " : "") << "l" << l << ": ";
+            render_type(pool, f.local_types[l], os);
+        }
+        os << "]";
+    }
+    if (f.takes_iface_ctx) {
+        os << ", iface context s" << static_cast<uint32_t>(f.ctx_member);
+    }
+    if (f.disable_target != kNoDisableTarget) {
+        os << ", disable target " << f.disable_target;
+    }
+    if (f.is_dpi) {
+        os << ", dpi " << f.extern_name << (f.is_pure ? " pure" : "") << (f.dpi_context ? " context" : "");
+    }
+}
+
+} // namespace
+
 void print_module(const Module& m, std::ostream& os, const LocResolver& resolve) {
     // Appends " at <file:line:col>" when a resolver is set and the location is
     // real. Compiler-synthesized entities carry SourceLoc{0} and print nothing.
@@ -825,6 +1069,10 @@ void print_module(const Module& m, std::ostream& os, const LocResolver& resolve)
         os << "  s" << i << ": ";
         render_type(m.pool, s.type, os);
         os << " " << s.name << " (" << direction_name(s.dir) << ")";
+        if (s.const_data != Ref::Invalid) {
+            os << " = ";
+            render_constant(m.pool, s.const_data, os);
+        }
         at(s.loc);
         os << "\n";
     }
@@ -850,6 +1098,39 @@ void print_module(const Module& m, std::ostream& os, const LocResolver& resolve)
         at(p.span.start);
         os << "\n";
         print(p.ir, os);
+    }
+
+    // Every function, task, method and fork child, in FunctionId order: the order
+    // the `fn<id>` references count in.
+    for (size_t i = 0; i < m.function_count(); ++i) {
+        const Function& f = m.function(static_cast<FunctionId>(i));
+        os << "fn" << i << " " << (f.is_fork_child ? "fork child" : f.is_task ? "task" : "function") << " " << f.name;
+        render_signature(m.pool, f, os);
+        at(f.span.start);
+        os << "\n";
+        // A DPI import, or a slot a failed lowering left empty, has no body.
+        if (f.ir.inst_count() != 0) {
+            print(f.ir, os);
+        }
+    }
+
+    // What a virtual call dispatches to.
+    for (const ClassDesc& cd : m.class_descs()) {
+        if (cd.slots.empty() && cd.iface_slots.empty()) {
+            continue;
+        }
+        os << "vtable ";
+        render_class_label(m.pool, cd.class_ref, os);
+        for (const FunctionId f : cd.slots) {
+            os << " fn" << static_cast<uint32_t>(f);
+        }
+        if (!cd.iface_slots.empty()) {
+            os << ", iface";
+            for (const FunctionId f : cd.iface_slots) {
+                os << " fn" << static_cast<uint32_t>(f);
+            }
+        }
+        os << "\n";
     }
 }
 
