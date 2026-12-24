@@ -1,0 +1,4 @@
+0 * f() = 0, calls 1
+0 / f() = 0, calls 2
+f() % 1 = 0, calls 3
+f() ** 0 = 1, calls 4

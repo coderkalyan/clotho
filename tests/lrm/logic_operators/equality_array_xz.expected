@@ -1,0 +1,5 @@
+ambiguous: == x != x
+mismatch before x: == 0 != 1
+mismatch after x: == 0 != 1
+x against x: === 1 !== 0
+x against 0: === 0 !== 1

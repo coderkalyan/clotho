@@ -6,7 +6,8 @@
 //   <category> "<doctest test case name>" <reason, to end of line>
 //
 // This is the format of .github/scripts/sv-tests-known.txt, but for the quotes a doctest
-// name needs because it contains spaces. A line that is empty or starts with # is a
+// name needs because it contains spaces. An LRM design (lrm_test.cpp) is named
+// `lrm/<feature>/<name>` instead. A line that is empty or starts with # is a
 // comment. A list names its own categories.
 
 #include <algorithm>

@@ -1,0 +1,7 @@
+read 10
+read 20
+written once -1
+written in loop 99 99 99
+not written 70
+countones 3
+countones 1
