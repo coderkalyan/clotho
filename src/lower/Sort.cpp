@@ -91,7 +91,7 @@ ir::Place Lowerer::lower_array_sort(std::string_view      name,
       b,
       l);
     b.container_sort(sorted, keys, descending, l);
-    b.container_delete(keys, type, l);
+    b.container_delete(keys, l);
     return arr;
 }
 

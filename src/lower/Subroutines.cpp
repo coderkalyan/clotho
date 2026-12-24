@@ -2511,7 +2511,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                         // 7.5.1, 7.10.2): the callee copies in from a handle of its
                         // formal's kind, so the actual is assigned to one first.
                         const ir::Place temp = make_arg_temp(pty, b, l);
-                        b.container_copy(temp, lower_lvalue(src, b, Access::Read), pty, l);
+                        b.container_copy(temp, lower_lvalue(src, b, Access::Read), l);
                         args.push_back(temp);
                         continue;
                     }
@@ -2525,7 +2525,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 // the actual after the call (LRM 13.5: copy-out is an assignment).
                 const ir::Place temp = make_arg_temp(pty, b, l);
                 if (dir == slang::ast::ArgumentDirection::InOut) {
-                    b.container_copy(temp, lower_lvalue(src, b, Access::Read), pty, l);
+                    b.container_copy(temp, lower_lvalue(src, b, Access::Read), l);
                 }
                 args.push_back(temp);
                 outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), default_arg_this_ });
@@ -2661,7 +2661,7 @@ bool Lowerer::container_actual_needs_temp(const Expression& actual, ir::Ref actu
 // Store.
 void Lowerer::emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, hir::Builder& b, ir::SourceLoc l) {
     if (is_handle_ref(type)) {
-        b.container_copy(dst, src, type, l);
+        b.container_copy(dst, src, l);
     } else if (is_agg_abi_ref(type)) {
         emit_agg_copy(dst, src, type, hir::Inst::Tag::Store, b, l);
     } else {

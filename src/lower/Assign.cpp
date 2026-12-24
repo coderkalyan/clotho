@@ -822,7 +822,7 @@ void Lowerer::emit_table7_1_default(ir::Place               lv,
                             "over a queue, dynamic array or associative array is not "
                             "supported");
             }
-            b.container_reset(lv, ty, l);
+            b.container_reset(lv, l);
             return;
         case ir::Type::Kind::Event:
             // Divergence 1 above: `null`, not a fresh event.
@@ -954,12 +954,12 @@ void Lowerer::emit_handle_literal_init(ir::Place                          lhs,
         build_ty           = module_.pool.put(ir::Item{ unbounded });
         build              = make_arg_temp(build_ty, b, l);
     }
-    b.container_delete(build, build_ty, l);
+    b.container_delete(build, l);
     for (uint32_t k = 0; k < count; ++k) {
         b.queue_push(build, lower_container_element_value(*elems[k % n], build_ty, b, l), /*front*/ false, build_ty, l);
     }
     if (overflows) {
-        b.container_copy(lhs, build, type, l);
+        b.container_copy(lhs, build, l);
     }
 }
 
@@ -1008,7 +1008,7 @@ void Lowerer::emit_assoc_literal_init(ir::Place         lhs,
         // path for each entry, not one scalar Store.
         unsupported("associative array literal with an aggregate value element is not supported");
     }
-    b.container_reset(lhs, type, l);
+    b.container_reset(lhs, l);
     if (sap.defaultSetter != nullptr) {
         const ir::Index dv = lower_assoc_value(*sap.defaultSetter, elem, b, l);
         b.store(b.assoc_default(lhs, type, l), dv, l);
@@ -1095,7 +1095,7 @@ void Lowerer::emit_agg_copy(ir::Place            lhs,
             unsupported("nonblocking assignment to an aggregate with a queue / "
                         "dynamic array member is not supported");
         }
-        b.container_copy(lhs, rhs, type, l);
+        b.container_copy(lhs, rhs, l);
         return;
     }
     // A string leaf's nonblocking store needs no guard: StoreNb on a string place
@@ -1171,7 +1171,7 @@ void Lowerer::emit_handle_member_copy(ir::Place         lhs,
                     "value is not supported");
     }
     if (!is_unpacked_array(src)) {
-        b.container_copy(lhs, lower_lvalue(src, b, Access::Read), type, l);
+        b.container_copy(lhs, lower_lvalue(src, b, Access::Read), l);
         return;
     }
     // LRM 7.5.1, 7.10.2: a dynamic array or a queue can be assigned from an array of fixed size,

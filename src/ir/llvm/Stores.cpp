@@ -122,12 +122,12 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
             continue;
         }
         if (ir.tag(idx) == Inst::Tag::HandleCopyNb) {
-            const NbaTarget t = nba_target(ir, ir.payload(idx).op_extra.op);
+            const NbaTarget t = nba_target(ir, ir.payload(idx).binary.l);
             if (std::find(handle_nba_sigs_.begin(), handle_nba_sigs_.end(), t.sig) ==
                 handle_nba_sigs_.end()) {
                 handle_nba_sigs_.push_back(t.sig);
                 // The type of the container written, not the signal's: the signal may be an array of containers.
-                handle_nba_types_.push_back(place_type(mod_, nullptr, ir, ir.payload(idx).op_extra.op));
+                handle_nba_types_.push_back(place_type(mod_, nullptr, ir, ir.payload(idx).binary.l));
             }
             continue;
         }
@@ -924,9 +924,8 @@ void BodyEmitter::emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type)
 }
 
 void BodyEmitter::emit_handle_whole_nba(Index i) {
-    const auto&       p    = ir_->payload(i).op_extra;
-    const auto        info = ir_->extra_data<ContainerCopyInfo>(p.extra);
-    const Guarded     dlv  = place(p.op, Access::Create);
+    const auto&   p   = ir_->payload(i).binary;
+    const Guarded dlv = place(p.l, Access::Create);
     assert(dlv.gc_owner == nullptr && "a whole-container NBA targets a signal");
     emit_gc_container_barrier(dlv);
     auto*             rt   = design_.handle_rec_ty(dlv.sig);
@@ -938,7 +937,7 @@ void BodyEmitter::emit_handle_whole_nba(Index i) {
     const auto   hsz    = storage_.extent(dlv.type).bytes;
     b_.CreateMemSet(staged, b_.getInt8(0), b_.getInt64(hsz), llvm::MaybeAlign{ 1 });
     emit_handle_assign(staged,
-                       container_ptr(place(info.src, Access::Read), dlv.type, HandleUse::Read),
+                       container_ptr(place(p.r, Access::Read), dlv.type, HandleUse::Read),
                        dlv.type,
                        loc_text(i),
                        queue_site_name(dlv));

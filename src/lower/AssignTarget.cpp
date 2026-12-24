@@ -141,7 +141,7 @@ void Lowerer::write_target_from(const AssignTarget&     target,
             unsupported(std::string(kMixedArrayArgument));
         }
         assert(tag == hir::Inst::Tag::Store);
-        b.container_copy(std::get<ir::Place>(target.storage), from, to_ty, l);
+        b.container_copy(std::get<ir::Place>(target.storage), from, l);
         return;
     }
     if (!is_agg_abi_ref(from_ty)) {

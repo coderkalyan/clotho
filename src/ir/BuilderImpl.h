@@ -477,10 +477,8 @@ Index BasicBuilder<I>::queue_delete(Place q, Index idx, Ref queue_type, SourceLo
 }
 
 template<class I>
-Index BasicBuilder<I>::handle_copy_nb(Place dst, Place src, Ref type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(ContainerCopyInfo{ src.i_, type });
-
-    return emit({ Tag::HandleCopyNb, InstPayload{ .op_extra = { dst.i_, extra } } }, loc);
+Index BasicBuilder<I>::handle_copy_nb(Place dst, Place src, SourceLoc loc) {
+    return emit({ Tag::HandleCopyNb, InstPayload{ .binary = { dst.i_, src.i_ } } }, loc);
 }
 
 template<class I>
@@ -491,30 +489,28 @@ Index BasicBuilder<I>::queue_append_range(Place dst, Place src, Index lo, Index 
 }
 
 template<class I>
-Index BasicBuilder<I>::container_size(Place box, Ref type, SourceLoc loc) {
-    return emit({ Tag::ContainerSize, InstPayload{ .op_type = { box.i_, type } } }, loc);
+Index BasicBuilder<I>::container_size(Place box, SourceLoc loc) {
+    return emit({ Tag::ContainerSize, builder_detail::pay(&InstPayload::unary, box.i_) }, loc);
 }
 
 template<class I>
-Index BasicBuilder<I>::container_delete(Place box, Ref type, SourceLoc loc) {
-    return emit({ Tag::ContainerDelete, InstPayload{ .op_type = { box.i_, type } } }, loc);
+Index BasicBuilder<I>::container_delete(Place box, SourceLoc loc) {
+    return emit({ Tag::ContainerDelete, builder_detail::pay(&InstPayload::unary, box.i_) }, loc);
 }
 
 template<class I>
-Index BasicBuilder<I>::container_copy(Place dst, Place src, Ref type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(ContainerCopyInfo{ src.i_, type });
-
-    return emit({ Tag::ContainerCopy, InstPayload{ .op_extra = { dst.i_, extra } } }, loc);
+Index BasicBuilder<I>::container_copy(Place dst, Place src, SourceLoc loc) {
+    return emit({ Tag::ContainerCopy, InstPayload{ .binary = { dst.i_, src.i_ } } }, loc);
 }
 
 template<class I>
-Index BasicBuilder<I>::container_reverse(Place box, Ref type, SourceLoc loc) {
-    return emit({ Tag::ContainerReverse, InstPayload{ .op_type = { box.i_, type } } }, loc);
+Index BasicBuilder<I>::container_reverse(Place box, SourceLoc loc) {
+    return emit({ Tag::ContainerReverse, builder_detail::pay(&InstPayload::unary, box.i_) }, loc);
 }
 
 template<class I>
-Index BasicBuilder<I>::container_shuffle(Place box, Ref type, SourceLoc loc) {
-    return emit({ Tag::ContainerShuffle, InstPayload{ .op_type = { box.i_, type } } }, loc);
+Index BasicBuilder<I>::container_shuffle(Place box, SourceLoc loc) {
+    return emit({ Tag::ContainerShuffle, builder_detail::pay(&InstPayload::unary, box.i_) }, loc);
 }
 
 template<class I>
@@ -550,8 +546,8 @@ Place BasicBuilder<I>::assoc_default(Place a, Ref assoc_type, SourceLoc loc) {
 }
 
 template<class I>
-Index BasicBuilder<I>::container_reset(Place box, Ref type, SourceLoc loc) {
-    return emit({ Tag::ContainerReset, InstPayload{ .op_type = { box.i_, type } } }, loc);
+Index BasicBuilder<I>::container_reset(Place box, SourceLoc loc) {
+    return emit({ Tag::ContainerReset, builder_detail::pay(&InstPayload::unary, box.i_) }, loc);
 }
 
 template<class I>

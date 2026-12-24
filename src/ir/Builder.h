@@ -307,25 +307,25 @@ public:
     Index queue_delete(Place q, Index idx, Ref queue_type, SourceLoc loc);
     // dst <= src: nonblocking deep copy (staged in Active, moved into dst in the
     // NBA region).
-    Index handle_copy_nb(Place dst, Place src, Ref type, SourceLoc loc);
+    Index handle_copy_nb(Place dst, Place src, SourceLoc loc);
     // Append src[lo:hi] (inclusive, i64 values; full-queue append passes lo = 0,
     // hi = INT64_MAX) onto the dst handle — a queue slice / concatenation operand.
     Index queue_append_range(Place dst, Place src, Index lo, Index hi, Ref queue_type, SourceLoc loc);
-    // The operations that every kind of container has. `type` is that of `box` or `dst`.
+    // The operations that every kind of container has. The type of the place says which it is.
     // The number of elements (32-bit int).
-    Index container_size(Place box, Ref type, SourceLoc loc);
-    // box.delete(): remove every element.
-    Index container_delete(Place box, Ref type, SourceLoc loc);
+    Index container_size(Place box, SourceLoc loc);
+    // The method `delete()`: remove every element.
+    Index container_delete(Place box, SourceLoc loc);
     // Empty `box` as the target of an assignment, which unlike `delete` allocates it where it
     // is a missing entry of an associative array, and drops its own pattern default.
-    Index container_reset(Place box, Ref type, SourceLoc loc);
+    Index container_reset(Place box, SourceLoc loc);
     // dst = src: deep copy (value semantics). A queue and a dynamic array can be copied to
     // each other (LRM 7.5.1, 7.10.2).
-    Index container_copy(Place dst, Place src, Ref type, SourceLoc loc);
+    Index container_copy(Place dst, Place src, SourceLoc loc);
     // Reverse the elements of a queue or dynamic array (LRM 7.12.2).
-    Index container_reverse(Place box, Ref type, SourceLoc loc);
+    Index container_reverse(Place box, SourceLoc loc);
     // Shuffle them with the thread's RNG.
-    Index container_shuffle(Place box, Ref type, SourceLoc loc);
+    Index container_shuffle(Place box, SourceLoc loc);
     // Sort a queue or dynamic array (LRM 7.12.2) by the dynamic array `keys`, or by its
     // elements if there is none.
     Index container_sort(Place handle, std::optional<Place> keys, bool descending, SourceLoc loc);

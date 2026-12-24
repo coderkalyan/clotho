@@ -278,7 +278,7 @@ void BodyEmitter::emit_handle_delete(llvm::Value* handle, Ref type) {
 }
 
 void BodyEmitter::lower_container_reset(Index i) {
-    const Guarded dst = place(ir_->payload(i).op_type.op, Access::Create);
+    const Guarded dst = place(ir_->payload(i).unary, Access::Create);
     emit_handle_delete(lv_handle_ptr(dst, HandleUse::Mutate), dst.type);
 }
 
@@ -728,7 +728,7 @@ void BodyEmitter::lower_queue_append_range(Index i) {
 }
 
 void BodyEmitter::lower_container_size(Index i) {
-    const Guarded box    = place(ir_->payload(i).op_type.op, Access::Read);
+    const Guarded box    = place(ir_->payload(i).unary, Access::Read);
     llvm::Value*  handle = lv_handle_ptr(box, HandleUse::Read);
     llvm::Value*  n =
       is_assoc_type(box.type) ? b_.CreateCall(RUNTIME_FN(rt_assoc_num), { handle }) : container_len(handle, box.type);
@@ -736,7 +736,7 @@ void BodyEmitter::lower_container_size(Index i) {
 }
 
 void BodyEmitter::lower_container_delete(Index i) {
-    const Guarded box    = place(ir_->payload(i).op_type.op, Access::Existing);
+    const Guarded box    = place(ir_->payload(i).unary, Access::Existing);
     llvm::Value*  handle = lv_handle_ptr(box, HandleUse::Mutate);
     if (is_assoc_type(box.type)) {
         // Unlike emit_handle_delete, this keeps the pattern default (LRM 7.9.11).
@@ -747,11 +747,10 @@ void BodyEmitter::lower_container_delete(Index i) {
 }
 
 void BodyEmitter::lower_container_copy(Index i) {
-    const auto&   p    = ir_->payload(i).op_extra;
-    const auto    info = ir_->extra_data<ContainerCopyInfo>(p.extra);
-    const Guarded dst  = place(p.op, Access::Create);
-    llvm::Value*  to   = lv_handle_ptr(dst, HandleUse::Mutate);
-    const Guarded src  = place(info.src, Access::Read);
+    const auto&   p   = ir_->payload(i).binary;
+    const Guarded dst = place(p.l, Access::Create);
+    llvm::Value*  to  = lv_handle_ptr(dst, HandleUse::Mutate);
+    const Guarded src = place(p.r, Access::Read);
     emit_container_assign(to,
                           container_ptr(src, dst.type, HandleUse::Read),
                           dst.type,
@@ -764,7 +763,7 @@ void BodyEmitter::lower_container_copy(Index i) {
 
 // LRM 7.12.2.
 void BodyEmitter::lower_container_reverse(Index i) {
-    const Guarded dst = place(ir_->payload(i).op_type.op, Access::Create);
+    const Guarded dst = place(ir_->payload(i).unary, Access::Create);
     engine_call(is_queue_type(dst.type) ? RUNTIME_FN(rt_queue_reverse) : RUNTIME_FN(rt_dynarr_reverse),
                 { lv_handle_ptr(dst, HandleUse::Mutate), design_.elem_ops_global(dst.type) });
 }
@@ -772,7 +771,7 @@ void BodyEmitter::lower_container_reverse(Index i) {
 void BodyEmitter::lower_container_shuffle(Index i) {
     // rng_slot_ is non-null in every body.
     assert(rng_slot_ != nullptr && "shuffle needs an RNG");
-    const Guarded dst = place(ir_->payload(i).op_type.op, Access::Create);
+    const Guarded dst = place(ir_->payload(i).unary, Access::Create);
     engine_call(is_queue_type(dst.type) ? RUNTIME_FN(rt_queue_shuffle) : RUNTIME_FN(rt_dynarr_shuffle),
                 { lv_handle_ptr(dst, HandleUse::Mutate), design_.elem_ops_global(dst.type), rng_slot_ });
 }

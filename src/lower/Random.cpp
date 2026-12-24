@@ -1550,7 +1550,7 @@ void Lowerer::emit_result_copy(ir::Place place, ir::Place temp, ir::Ref ty, hir:
         case ir::Type::Kind::DynArray:
         case ir::Type::Kind::Queue:
         case ir::Type::Kind::Assoc:
-            b.container_copy(place, temp, ty, l);
+            b.container_copy(place, temp, l);
             return;
         default:
             b.store(place, b.load(temp, l), l);

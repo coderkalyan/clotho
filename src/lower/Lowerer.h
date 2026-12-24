@@ -5086,7 +5086,7 @@ private:
         const ir::Ref   i32       = make_int_type(32, false);
         const TempCell  idx       = make_temp_cell(i32, "stream_i");
         const TempCell  bound     = make_temp_cell(i32, "stream_n");
-        const ir::Index size      = b.container_size(*c.elems, c.ty, l);
+        const ir::Index size      = b.container_size(*c.elems, l);
         const ir::Place bound_lv  = bound.lv(b, l);
         const ir::Index bound_val = b.convert(size, i32, true, l);
         b.store(bound_lv, bound_val, l);

@@ -1124,7 +1124,7 @@ void Lowerer::emit_default_init(ir::Place lv, ir::Ref ty, hir::Builder& b, ir::S
         case ir::Type::Kind::Queue:
         case ir::Type::Kind::DynArray:
         case ir::Type::Kind::Assoc:
-            b.container_delete(lv, ty, l);
+            b.container_delete(lv, l);
             return;
         case ir::Type::Kind::Event:
             // LRM Table 6-7: "New event". Every entry to the declaration binds a
@@ -1569,7 +1569,7 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::
             return;
         }
         if (ir::types::is_queue(module_.pool, cref) || ir::types::is_dynarr(module_.pool, cref)) {
-            const ir::Index len = b.container_size(foreach_base_lv(f, dim, b, l), cref, l);
+            const ir::Index len = b.container_size(foreach_base_lv(f, dim, b, l), l);
             lower_foreach_runtime_dim(f, dim, ty, iter_lv, len, b, l);
             return;
         }

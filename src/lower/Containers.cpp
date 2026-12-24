@@ -92,7 +92,7 @@ void Lowerer::emit_fixed_place_into_container(ir::Place     dst,
         const ir::Place tmp  = make_arg_temp(daty, b, l);
         b.dyn_array_new(tmp, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, daty, l);
         emit_fixed_place_into_dynarr(tmp, src_lv, src_ty, daty, n, b, l);
-        b.container_copy(dst, tmp, dst_ty, l);
+        b.container_copy(dst, tmp, l);
         return;
     }
     b.dyn_array_new(dst, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, dst_ty, l);
@@ -128,7 +128,7 @@ void Lowerer::emit_fixed_array_into_queue(ir::Place         dst,
     const ir::Ref   i32  = make_int_type(32, false);
     b.dyn_array_new(tmp, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, daty, l);
     emit_fixed_array_into_dynarr(tmp, src, daty, n, b, l);
-    b.container_copy(dst, tmp, queue_ty, l);
+    b.container_copy(dst, tmp, l);
 }
 
 // Whole dynamic-array assignment (LRM 7.5): `arr = new[n]` / `arr = new[n](src)`
@@ -146,7 +146,7 @@ ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, hir::Bu
         // that into the live one -- HandleCopyNb, shared with queues and
         // associative arrays.
         if (is_dyn_array(a.right()) && is_struct_lvalue_shape(unwrap_conversion(a.right()))) {
-            b.handle_copy_nb(dst, lower_lvalue(unwrap_conversion(a.right()), b, Access::Read), aty, l);
+            b.handle_copy_nb(dst, lower_lvalue(unwrap_conversion(a.right()), b, Access::Read), l);
             return dst;
         }
         if (as_assignment_pattern(a.right()) != nullptr || a.right().kind == ExpressionKind::NewArray) {
@@ -172,7 +172,7 @@ ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, hir::Bu
             } else {
                 emit_dyn_array_new_expr(tmp, a.right().as<slang::ast::NewArrayExpression>(), aty, b, l);
             }
-            b.handle_copy_nb(dst, tmp, aty, l);
+            b.handle_copy_nb(dst, tmp, l);
             return dst;
         }
         unsupported("nonblocking assignment to a dynamic array is only supported from another "
@@ -242,7 +242,7 @@ void Lowerer::emit_dyn_array_store(ir::Place         dst,
         // resolves ANY queue rvalue shape (a variable, a slice, a
         // concatenation) to a handle lvalue, matching the plain-dynarr
         // fallback below.
-        b.container_copy(dst, materialize_queue_rvalue(rhs, b), aty, l);
+        b.container_copy(dst, materialize_queue_rvalue(rhs, b), l);
         return;
     }
     if (is_unpacked_array(rhs)) {
@@ -259,7 +259,7 @@ void Lowerer::emit_dyn_array_store(ir::Place         dst,
         return;
     }
     // arr = other: deep copy the source handle (value semantics).
-    b.container_copy(dst, lower_lvalue(rhs_expr, b, Access::Read), aty, l);
+    b.container_copy(dst, lower_lvalue(rhs_expr, b, Access::Read), l);
 }
 
 // Store each element of an assignment-pattern literal into an already-allocated
@@ -292,21 +292,20 @@ ir::Operand Lowerer::lower_dyn_array_method(std::string_view      name,
                                             hir::Builder&         b,
                                             ir::SourceLoc         l) {
     const ir::Place arr = lower_lvalue(*call.arguments()[0], b, method_access(name));
-    const ir::Ref   aty = lower_type(*call.arguments()[0]->type);
     if (name == "size") {
-        return b.convert(b.container_size(arr, aty, l), lower_type(*call.type), call.type->isSigned(), l);
+        return b.convert(b.container_size(arr, l), lower_type(*call.type), call.type->isSigned(), l);
     }
     if (name == "delete") {
-        return b.container_delete(arr, aty, l);
+        return b.container_delete(arr, l);
     }
     if (name == "reverse") {
-        return b.container_reverse(arr, aty, l);
+        return b.container_reverse(arr, l);
     }
     if (name == "sort" || name == "rsort") {
         return lower_array_sort(name, call, arr, arr, b, l);
     }
     if (name == "shuffle") {
-        return b.container_shuffle(arr, aty, l);
+        return b.container_shuffle(arr, l);
     }
     if (is_locator_method(name) || is_reduction_method(name)) {
         return lower_array_iter_method(name, call, arr, b, l);
@@ -423,15 +422,15 @@ ir::Operand Lowerer::lower_fixed_array_order(std::string_view      name,
     emit_fixed_mirror_copy(arr, aty, mirror, mty, map, /*to_mirror=*/true, b, l);
 
     if (name == "reverse") {
-        b.container_reverse(mirror, mty, l);
+        b.container_reverse(mirror, l);
     } else if (name == "shuffle") {
-        b.container_shuffle(mirror, mty, l);
+        b.container_shuffle(mirror, l);
     } else {
         lower_array_sort(name, call, arr, mirror, b, l);
     }
 
     emit_fixed_mirror_copy(arr, aty, mirror, mty, map, /*to_mirror=*/false, b, l);
-    b.container_delete(mirror, mty, l);
+    b.container_delete(mirror, l);
     return arr;
 }
 
@@ -563,7 +562,7 @@ Lowerer::ElementWalk Lowerer::open_element_walk(const CallExpression& call,
                          .idx       = make_temp_cell(i32, "arrm_idx"),
                          .bound     = make_temp_cell(i32, "arrm_bound") };
     const ir::Index   size =
-      w.map.fixed ? iconst(i32, w.map.fixed_count, b, l) : b.convert(b.container_size(arr, aty, l), i32, true, l);
+      w.map.fixed ? iconst(i32, w.map.fixed_count, b, l) : b.convert(b.container_size(arr, l), i32, true, l);
     b.store(w.bound.lv(b, l), size, l);
     if (iter_var != nullptr) {
         declare_storage(iter_var->as<slang::ast::VariableSymbol>(), /*force_frame*/ true);
@@ -701,7 +700,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
         b.store(acc_lv, acc_init, l);
     } else {
         res = make_arg_temp(rty, b, l);
-        b.container_delete(*res, rty, l);
+        b.container_delete(*res, l);
     }
 
     TempCell best, have, key_cell, dup, scan;
@@ -742,7 +741,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
             b.open_region();
             b.store(have.lv(b, l), one1, l);
             b.store(best.lv(b, l), key, l);
-            b.container_delete(*res, rty, l);
+            b.container_delete(*res, l);
             b.queue_push(*res, push_val(k), /*front=*/false, rty, l);
             const ir::ExtraSlice take_r = b.close_region();
             b.open_region();
@@ -807,7 +806,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
             const ir::Index p = lower_predicate(*iter_expr, b);
             b.open_region();
             if (name.starts_with("find_last")) {
-                b.container_delete(*res, rty, l);
+                b.container_delete(*res, l);
             }
             b.queue_push(*res, indexed ? walk_decl_index(w, k, b, l) : push_val(k), /*front=*/false, rty, l);
             if (name.starts_with("find_first")) {
@@ -845,7 +844,7 @@ ir::Place Lowerer::var_elem_select(const ElementSelectExpression& es,
     const ir::Ref arr_ty = lower_type(*es.value().type);
     if (is_queue(es.value()) && es.selector().type->isUnbounded()) {
         const ir::Ref   i32  = make_int_type(32, false);
-        const ir::Index size = b.container_size(base, arr_ty, l);
+        const ir::Index size = b.container_size(base, l);
         const ir::Index idx  = b.binary(hir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
         return b.elem_select(base, idx, arr_ty, l);
     }
@@ -1019,7 +1018,7 @@ ir::Place Lowerer::materialize_queue_rvalue(const Expression& expr, hir::Builder
     temp_ty.left     = 0;
     const ir::Ref   qty = module_.pool.put(ir::Item{ temp_ty });
     const ir::Place tmp = make_arg_temp(qty, b, l);
-    b.container_delete(tmp, qty, l);
+    b.container_delete(tmp, l);
     append_queue_pieces(tmp, e, qty, b, l);
     return tmp;
 }
@@ -1150,7 +1149,7 @@ ir::Place Lowerer::lower_queue_assign(const AssignmentExpression& a, hir::Builde
         // Whole-queue NBA: stage a deep copy now, move it into dst in the NBA
         // region (LRM 10.4.2). The target is a module signal (task/process
         // NBA is module-signal-only; function NBA is rejected above).
-        b.handle_copy_nb(dst, materialize_queue_rvalue(a.right(), b), qty, l);
+        b.handle_copy_nb(dst, materialize_queue_rvalue(a.right(), b), l);
         return dst;
     }
     emit_queue_store(dst, qty, a.right(), b, l);
@@ -1180,7 +1179,7 @@ void Lowerer::emit_queue_store(ir::Place         dst,
             // materialized into a temp dynarray handle first.
             unsupported("queue assignment from this dynamic-array expression is not supported");
         }
-        b.container_copy(dst, lower_lvalue(rhs, b, Access::Read), qty, l);
+        b.container_copy(dst, lower_lvalue(rhs, b, Access::Read), l);
         return;
     }
     if (is_unpacked_array(rhs)) {
@@ -1190,7 +1189,7 @@ void Lowerer::emit_queue_store(ir::Place         dst,
         emit_fixed_array_into_queue(dst, rhs, qty, b, l);
         return;
     }
-    b.container_copy(dst, materialize_queue_rvalue(rhs_expr, b), qty, l);
+    b.container_copy(dst, materialize_queue_rvalue(rhs_expr, b), l);
 }
 
 // Whole-associative-array assignment (LRM 7.9): `a = other` deep-copies the
@@ -1217,7 +1216,7 @@ ir::Place Lowerer::lower_assoc_assign(const AssignmentExpression& a, hir::Builde
         // `a <= other` (LRM 7.9, 10.4.2): staged deep copy in the Active region,
         // moved into the live map in the NBA region -- the same HandleCopyNb a
         // queue and a dynamic array take.
-        b.handle_copy_nb(dst, lower_lvalue(a.right(), b, Access::Read), aty, l);
+        b.handle_copy_nb(dst, lower_lvalue(a.right(), b, Access::Read), l);
         return dst;
     }
     emit_assoc_store(dst, aty, a.right(), b, l);
@@ -1248,7 +1247,7 @@ void Lowerer::emit_assoc_store(ir::Place         dst,
         // guard rather than a known gap.
         unsupported("associative array assignment from a non-variable value is not supported");
     }
-    b.container_copy(dst, lower_lvalue(rhs_expr, b, Access::Read), aty, l);
+    b.container_copy(dst, lower_lvalue(rhs_expr, b, Access::Read), l);
 }
 
 // One element value on its way into a container, in the form the backend wants:
@@ -1274,7 +1273,7 @@ ir::Operand Lowerer::lower_container_element_value(const Expression& val,
             const Expression& arr = unwrap_conversion(val);
             if (is_dyn_array(arr) || is_unpacked_array(arr)) {
                 const ir::Place tmp = make_arg_temp(er, b, l);
-                b.container_delete(tmp, er, l);
+                b.container_delete(tmp, l);
                 emit_queue_store(tmp, er, val, b, l);
                 return tmp;
             }
@@ -1331,7 +1330,7 @@ ir::Operand Lowerer::lower_queue_method(std::string_view      name,
     const ir::Place q    = lower_lvalue(*args[0], b, method_access(name));
     const ir::Ref   qty  = lower_type(*args[0]->type);
     if (name == "size") {
-        return b.convert(b.container_size(q, qty, l), lower_type(*call.type), call.type->isSigned(), l);
+        return b.convert(b.container_size(q, l), lower_type(*call.type), call.type->isSigned(), l);
     }
     if (name == "push_back" || name == "push_front") {
         return b.queue_push(q, lower_container_element_value(*args[1], qty, b, l), name == "push_front", qty, l);
@@ -1349,16 +1348,16 @@ ir::Operand Lowerer::lower_queue_method(std::string_view      name,
         if (args.size() > 1) {
             return b.queue_delete(q, lower_index(*args[1], b), qty, l);
         }
-        return b.container_delete(q, qty, l);
+        return b.container_delete(q, l);
     }
     if (name == "reverse") {
-        return b.container_reverse(q, qty, l);
+        return b.container_reverse(q, l);
     }
     if (name == "sort" || name == "rsort") {
         return lower_array_sort(name, call, q, q, b, l);
     }
     if (name == "shuffle") {
-        return b.container_shuffle(q, qty, l);
+        return b.container_shuffle(q, l);
     }
     if (is_locator_method(name) || is_reduction_method(name)) {
         return lower_array_iter_method(name, call, q, b, l);
@@ -1378,7 +1377,7 @@ ir::Index Lowerer::lower_assoc_method(std::string_view      name,
     const ir::Place a    = lower_lvalue(*args[0], b, method_access(name));
     const ir::Ref   aty  = lower_type(*args[0]->type);
     if (name == "num" || name == "size") {
-        return b.convert(b.container_size(a, aty, l), lower_type(*call.type), call.type->isSigned(), l);
+        return b.convert(b.container_size(a, l), lower_type(*call.type), call.type->isSigned(), l);
     }
     if (name == "exists") {
         return b.convert(b.assoc_exists(a, lower_assoc_key(*args[1], aty, b, l), aty, l),
@@ -1391,7 +1390,7 @@ ir::Index Lowerer::lower_assoc_method(std::string_view      name,
         if (args.size() > 1) {
             return b.assoc_delete(a, lower_assoc_key(*args[1], aty, b, l), aty, l);
         }
-        return b.container_delete(a, aty, l);
+        return b.container_delete(a, l);
     }
     if (name == "first" || name == "last" || name == "next" || name == "prev") {
         using Step            = hir::Builder::AssocStep;
@@ -1804,7 +1803,7 @@ ir::Index Lowerer::stream_granule_count(std::span<const StreamChunk> chunks,
             });
             add = b.load(acc.lv(b, l), l);
         } else {
-            const ir::Index size  = b.container_size(*c.elems, c.ty, l);
+            const ir::Index size  = b.container_size(*c.elems, l);
             const ir::Index count = b.convert(size, i32, true, l);
             const ir::Index per   = b.constant(module_.pool.put_int(i32, c.width / g), l);
             add                   = b.binary(T::Mul, count, per, l);
@@ -2141,7 +2140,7 @@ void Lowerer::unpack_stream_dynamic_dest(const AssignTarget& target,
     const uint32_t  g   = stream_granule_width(ct);
     const uint32_t  n   = bits / g;
     if (ct.kind == ir::Type::Kind::Queue) {
-        b.container_reset(dst, cty, l);
+        b.container_reset(dst, l);
         for (uint32_t k = 0; k < n; ++k) {
             b.queue_push(dst, take_stream_bits(u, g, ct.element, b, l), /*front=*/false, cty, l);
         }

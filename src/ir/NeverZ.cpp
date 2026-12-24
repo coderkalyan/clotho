@@ -153,16 +153,16 @@ private:
                 storage_.join(of(p.op_extra.op), of(body_.extra_data<DynArrayNewInitInfo>(p.op_extra.extra).src));
                 break;
             case Inst::Tag::ContainerCopy:
-                storage_.join(of(p.op_extra.op), of(body_.extra_data<ContainerCopyInfo>(p.op_extra.extra).src));
+                storage_.join(of(p.binary.l), of(p.binary.r));
                 break;
             case Inst::Tag::HandleCopyNb: {
                 // The nonblocking writes of one signal are committed with one element layout, so
                 // containers in different members of a struct cannot differ in z.
-                const Index root = lvalue_root(body_, p.op_extra.op).root;
+                const Index root = lvalue_root(body_, p.binary.l).root;
                 if (types::contains_struct(m_.pool, type_of(root))) {
-                    storage_.open(of(p.op_extra.op));
+                    storage_.open(of(p.binary.l));
                 }
-                storage_.join(of(p.op_extra.op), of(body_.extra_data<ContainerCopyInfo>(p.op_extra.extra).src));
+                storage_.join(of(p.binary.l), of(p.binary.r));
                 break;
             }
             case Inst::Tag::QueueAppendRange:

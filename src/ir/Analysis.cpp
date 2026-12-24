@@ -1234,7 +1234,7 @@ struct ValueSweep {
                     break;
                 case Inst::Tag::ContainerCopy:
                 case Inst::Tag::HandleCopyNb:
-                    copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<ContainerCopyInfo>(p.op_extra.extra).src);
+                    copy_elements_z(ir, fn, p.binary.l, p.binary.r);
                     val_z[raw] = 0;
                     val_x[raw] = 0;
                     break;
@@ -2221,7 +2221,7 @@ std::vector<bool> collect_vif_nba(const Module& m) {
                 continue;
             }
             const LvalueRoot r =
-              lvalue_root(ir, deferred || gated || handle ? ir.payload(idx).op_extra.op : ir.payload(idx).binary.l);
+              lvalue_root(ir, deferred || gated ? ir.payload(idx).op_extra.op : ir.payload(idx).binary.l);
             if (ir.tag(r.root) == Inst::Tag::IfaceSignal) {
                 vif_nba[static_cast<uint32_t>(
                   ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal.rep)] = true;

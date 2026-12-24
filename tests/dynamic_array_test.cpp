@@ -418,20 +418,8 @@ TEST_CASE("dynamic array decl initializer copied from another dynamic array is a
     CHECK(run_capture(src) == "3 7 8 9 7\n");
 }
 
-// LRM 7.5.1's "resizeable assignment": a dynamic array can be assigned from
-// another dynamic array (above), a fixed-size unpacked array, or a queue --
-// each of the latter two needs its own runtime path (a fixed array has no
-// handle at all, just flat storage; a queue's is ring-indexed, not linear),
-// previously missing: `lower_dyn_array_assign`'s fallback fed the mismatched
-// source straight to `lower_lvalue`/`container_copy`, which either hit an
-// unrelated "unsupported assignment target" refusal (a fixed-array source,
-// wrapped in slang's implicit Conversion node) or silently misread another
-// container's handle bytes as an rt_dynarr (a queue source -- no Conversion
-// node to catch it, so nothing refused it at all). No working oracle: iverilog
-// 13 crashes an internal assertion on this file entirely; verilator 5.050's
-// lint accepts it but its generated C++ fails to build in this environment
-// (an unrelated local toolchain issue, not a rejection). Hand-checked against
-// the LRM.
+// LRM 7.5.1, 7.6: a dynamic array can be assigned from an array of fixed size or a queue, and
+// takes its size and its elements in order.
 TEST_CASE("dynamic array assignment from a fixed-size array or a queue (LRM 7.5.1)") {
     constexpr std::string_view src = R"(
         module m;

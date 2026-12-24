@@ -561,17 +561,6 @@ struct QueueArg {
     static constexpr auto fields = std::tuple{ &QueueArg::arg, &QueueArg::queue_type };
 };
 
-// Extra payload for `container_copy` and `handle_copy_nb`. The handle place of the
-// destination is the op.
-struct ContainerCopyInfo {
-    // Handle place of the source.
-    Index src;
-    // The type of the destination.
-    Ref type;
-
-    static constexpr auto fields = std::tuple{ &ContainerCopyInfo::src, &ContainerCopyInfo::type };
-};
-
 // Extra payload for `container_sort` (LRM 7.12.2). The handle place is the op.
 struct SortInfo {
     // Place of the dynamic array with the key of each element, which its type tells how to
