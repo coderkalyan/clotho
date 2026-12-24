@@ -1,0 +1,18 @@
+diff --git a/source/ast/symbols/VariableSymbols.cpp b/source/ast/symbols/VariableSymbols.cpp
+index beb6f6dbf..b9250e122 100644
+--- a/source/ast/symbols/VariableSymbols.cpp
++++ b/source/ast/symbols/VariableSymbols.cpp
+@@ -383,7 +383,12 @@ const Expression* FormalArgumentSymbol::getDefaultValue() const {
+         return defaultVal;
+     }
+ 
+-    ASTContext context(*scope, LookupLocation::after(*this));
++    // IEEE 1800-2023 13.5.3: a default "is evaluated in the scope containing the
++    // subroutine declaration", so it sees no formal and no local: nothing of the
++    // subroutine's own scope is visible at index 0, and the lookup goes on in the
++    // containing one. The context's scope stays the subroutine, for the checks on
++    // what a static method may name.
++    ASTContext context(*scope, LookupLocation(scope, 0));
+     defaultVal = EvaluatingPlaceholder;
+     defaultVal = &Expression::bindArgument(getType(), direction, flags, *defaultValSyntax, context);
+     return defaultVal;

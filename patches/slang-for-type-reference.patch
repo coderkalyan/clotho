@@ -1,0 +1,15 @@
+diff --git a/source/parsing/Parser_statements.cpp b/source/parsing/Parser_statements.cpp
+index 82b1776e3..3315b2e5d 100644
+--- a/source/parsing/Parser_statements.cpp
++++ b/source/parsing/Parser_statements.cpp
+@@ -365,6 +365,10 @@ SyntaxNode& Parser::parseForInitializer() {
+     if (isVariableDeclaration()) {
+         auto varKeyword = consumeIf(TokenKind::VarKeyword);
+         auto& type = parseDataType();
++        // IEEE 1800-2023 Annex A, footnote 18: a type_reference in a variable
++        // declaration "shall be preceded by the var keyword".
++        if (type.kind == SyntaxKind::TypeReference && !varKeyword)
++            addDiag(diag::TypeRefDeclVar, type.getFirstToken().location());
+         auto& decl = parseDeclarator(/* allowMinTypMax */ false,
+                                      /* requireInitializers */ true);
+         auto& result = factory.forVariableDeclaration(varKeyword, &type, decl);

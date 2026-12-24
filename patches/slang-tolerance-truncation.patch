@@ -1,0 +1,18 @@
+diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
+index e78e7618c..180723f36 100644
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -2626,6 +2626,13 @@ ConstantValue ValueRangeExpression::checkInside(EvalContext& context,
+                 cvr = convert(comp.getRealType(), lt, right().sourceRange, std::move(cvr));
+             }
+         }
++        else if (left().type->isIntegral() && right().type->isFloating()) {
++            // IEEE 1800-2023 11.4.13: "For real to integral conversions of the
++            // tolerance, truncation occurs instead of rounding."
++            auto& lt = *left().type;
++            cvr = SVInt::fromDouble(lt.getBitWidth(), cvr.convertToReal().real(), lt.isSigned(),
++                                    /* round */ false);
++        }
+         else {
+             // Convert the rhs to the lhs type.
+             cvr = convert(*right().type, *left().type, right().sourceRange, std::move(cvr));

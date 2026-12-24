@@ -420,6 +420,33 @@ FetchContent_Declare(
   # one is required, and Clotho refuses the rest (Lowerer::bits_of_expr). The data-type
   # form keeps its size. Not upstream.
   #
+  # slang-array-query-non-array: IEEE 1800-2023 20.7 makes `$dimensions` 0 "for any
+  # other type" (a real, a class handle, ...) and the other query functions 'x on such
+  # an argument, and on a scalar. slang rejected the argument. Not upstream.
+  #
+  # slang-conditional-implication: Table 11-2 ranks `?:` above `->` and `<->`, so
+  # `a ? b : c -> d` is `(a ? b : c) -> d`. slang parsed `c -> d` as the third operand.
+  # Not upstream.
+  #
+  # slang-default-argument-scope: 13.5.3, a default argument "is evaluated in the scope
+  # containing the subroutine declaration", so a formal or local never hides a name in
+  # it and it cannot name one. slang looked in the subroutine first. Not upstream.
+  #
+  # slang-for-type-reference: Annex A footnote 18, a type reference in a variable
+  # declaration needs `var`; slang did not ask for it in a `for` initializer. Not
+  # upstream.
+  #
+  # slang-packed-array-signedness: 7.4.1, a packed array of a named signed type is
+  # unsigned, and only its elements are signed. slang copied the element's signedness.
+  # The elements of a signed array named by a typedef are unsigned too. Not upstream.
+  #
+  # slang-tolerance-truncation: 11.4.13 truncates a real tolerance converted to an
+  # integral type. slang rounded it in a constant `+/-` range. Not upstream.
+  #
+  # slang-void-function-name: 13.4.1 forbids an object with the function's name inside
+  # its scope. A nonvoid function's return variable catches that; a void one has none.
+  # Not upstream.
+  #
   PATCH_COMMAND  ${CMAKE_COMMAND} "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches"
                  "-DPATCH_SET_HASH=${clotho_slang_patch_hash}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplySlangPatch.cmake"

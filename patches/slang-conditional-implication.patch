@@ -1,0 +1,59 @@
+diff --git a/include/slang/parsing/Parser.h b/include/slang/parsing/Parser.h
+index e2f1ed2c4..df2eefc48 100644
+--- a/include/slang/parsing/Parser.h
++++ b/include/slang/parsing/Parser.h
+@@ -60,9 +60,12 @@ enum class ExpressionOptions {
+     DisallowAttrs = 1 << 8,
+ 
+     /// Assignment patterns are disallowed in this context.
+-    DisallowPatterns = 1 << 9
++    DisallowPatterns = 1 << 9,
++
++    /// In the third operand of a conditional operator, which -> and <-> end.
++    ConditionalElse = 1 << 10
+ };
+-SLANG_BITMASK(ExpressionOptions, DisallowPatterns)
++SLANG_BITMASK(ExpressionOptions, ConditionalElse)
+ 
+ /// Various options for parsing names.
+ enum class NameOptions {
+diff --git a/source/parsing/Parser_expressions.cpp b/source/parsing/Parser_expressions.cpp
+index 75f447a60..82b340acb 100644
+--- a/source/parsing/Parser_expressions.cpp
++++ b/source/parsing/Parser_expressions.cpp
+@@ -115,6 +115,11 @@ ExpressionSyntax& Parser::parseBinaryExpression(ExpressionSyntax* left,
+         if (opKind == SyntaxKind::Unknown) {
+             break;
+         }
++        else if ((opKind == SyntaxKind::LogicalImplicationExpression ||
++                  opKind == SyntaxKind::LogicalEquivalenceExpression) &&
++                 options.has(ExpressionOptions::ConditionalElse)) {
++            break;
++        }
+         else if (opKind == SyntaxKind::LogicalImplicationExpression &&
+                  options.has(ExpressionOptions::ConstraintContext)) {
+             // the implication operator in constraint blocks is special, we don't handle it here
+@@ -193,10 +198,21 @@ ExpressionSyntax& Parser::parseBinaryExpression(ExpressionSyntax* left,
+             if (options.has(ExpressionOptions::DisallowAttrs))
+                 errorIfAttributes(attributes);
+ 
+-            auto& lhs = parseSubExpression(options, logicalOrPrecedence - 1);
++            // IEEE 1800-2023 Table 11-2: `?:` binds more tightly than `->` and `<->`,
++            // so the third operand stops before either, and they take the whole
++            // conditional as their left operand. The second is delimited by `?` and `:`.
++            auto& lhs = parseSubExpression(options & ~ExpressionOptions::ConditionalElse,
++                                           logicalOrPrecedence - 1);
+             auto colon = expect(TokenKind::Colon);
+-            auto& rhs = parseSubExpression(options, logicalOrPrecedence - 1);
++            auto& rhs = parseSubExpression(options | ExpressionOptions::ConditionalElse,
++                                           logicalOrPrecedence - 1);
+             left = &factory.conditionalExpression(predicate, question, attributes, lhs, colon, rhs);
++
++            auto next = getBinaryExpression(peek().kind);
++            if (next == SyntaxKind::LogicalImplicationExpression ||
++                next == SyntaxKind::LogicalEquivalenceExpression) {
++                return parseBinaryExpression(left, options, precedence);
++            }
+         }
+     }
+ 

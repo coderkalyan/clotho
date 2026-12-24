@@ -1,0 +1,43 @@
+diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs.cpp
+index f53935ffc..c4c56f858 100644
+--- a/source/ast/builtins/QueryFuncs.cpp
++++ b/source/ast/builtins/QueryFuncs.cpp
+@@ -211,10 +211,19 @@ public:
+         if (!checkArgCount(context, false, args, range, 1, 2))
+             return comp.getErrorType();
+ 
++        // IEEE 1800-2023 20.7: an argument for which $dimensions returns 0 (a scalar, a
++        // real, a class handle, ...) is legal and the query returns 'x (eval finds no
++        // dimension to select), whatever the dimension index.
+         auto& type = *args[0]->type;
+-        if ((!type.isIntegral() && !type.isUnpackedArray() && !type.isString()) || type.isScalar())
++        if (type.isVoid())
+             return badArg(context, *args[0]);
+ 
++        if ((!type.isIntegral() && !type.isUnpackedArray() && !type.isString()) || type.isScalar()) {
++            if (args.size() > 1 && !args[1]->type->isIntegral())
++                return badArg(context, *args[1]);
++            return comp.getIntegerType();
++        }
++
+         // Spec says we have to disallow this case.
+         if (!type.hasFixedRange() && args[0]->kind == ExpressionKind::DataType) {
+             context.addDiag(diag::QueryOnDynamicType, args[0]->sourceRange) << name;
+@@ -541,12 +550,15 @@ public:
+         if (!checkArgCount(context, false, args, range, 1, 1))
+             return comp.getErrorType();
+ 
++        // IEEE 1800-2023 20.7: "$dimensions shall return ... 0 for any other type", so
++        // every data type is an argument.
+         auto& type = *args[0]->type;
+-        if (!type.isIntegral() && !type.isUnpackedArray() && !type.isString())
++        if (type.isVoid())
+             return badArg(context, *args[0]);
+ 
+         // Spec says we have to disallow this case.
+-        if (!type.hasFixedRange() && args[0]->kind == ExpressionKind::DataType) {
++        if ((type.isUnpackedArray() || type.isString()) && !type.hasFixedRange() &&
++            args[0]->kind == ExpressionKind::DataType) {
+             context.addDiag(diag::QueryOnDynamicType, args[0]->sourceRange) << name;
+             return comp.getErrorType();
+         }
