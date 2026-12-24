@@ -2078,7 +2078,7 @@ void Lowerer::unpack_stream_dest(const AssignTarget&  target,
     }
     const ir::Ref   ty  = lower_type(*d.type);
     const ir::Index val = take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l);
-    write_target(target, val, b, l, tag, nbt);
+    write_target(target, val, b, l, WriteWhen::of(tag, nbt));
 }
 
 // A fixed unpacked array / struct destination: the exact inverse of
@@ -2114,7 +2114,7 @@ void Lowerer::unpack_stream_agg(ir::Place            lv,
         // the mirror of serialize_agg_lvalue's own guard.
         unsupported("unpacking a stream into a non-integral aggregate leaf is not supported");
     }
-    store_leaf(tag, nbt, lv, take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l), b, l);
+    assign_place(lv, take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l), b, l, WriteWhen::of(tag, nbt));
 }
 
 // The greedy destination: it takes every bit the fixed-size destinations left

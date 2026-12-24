@@ -1352,33 +1352,28 @@ struct VifDefs {
     std::vector<const slang::ast::InstanceBodySymbol*> wanted;
 };
 
-// The state of one variable a `force` or procedural `assign` can own (LRM 10.6).
-// `site` is a hidden 2-state i32 (0 = not forced, else the id of the active
-// textual force site) and `assign_site` the same for the `assign` layer. Ordinary
-// writes are gated on both; a `force` sets its site and writes unconditionally,
-// plus arms a re-eval process that re-applies its RHS while its site stays active
-// (last-force-wins); `release` clears the site and the value holds.
-//
-// The state lives beside the variable, in its own instance, and every instance of
-// the variable's type under every top carries it (join_pca_targets): code shared
-// between the instances then gates alike, and a virtual interface handle reaches
-// the state of whichever instance it names at the same def-local position as the
-// member.
-struct ForceInfo {
-    ir::Signal site{ 0 };     // force_site, always allocated
-    uint32_t   next_site = 0; // ids handed to textual force sites, 1-based
-    // Second override layer: the procedural continuous `assign` statement (LRM
-    // 10.6.1), priority below force and above ordinary procedural writes.
-    // Present only when the member is an `assign` target in some instance.
-    bool       has_assign = false;
-    ir::Signal assign_site{ 0 };
-    uint32_t   next_assign = 0;
+// The ids handed to the textual `force` and procedural `assign` statements of one
+// variable, 1-based: what its state signals hold while a statement owns it.
+struct PcaSiteIds {
+    uint32_t force  = 0;
+    uint32_t assign = 0;
 };
 
-// Design-wide force / assign targets and state, shared by every Lowerer. The
-// targets are found before anything lowers (scan_pca_targets), so every instance
-// has its state before any write of it lowers, whichever top or Lowerer that
-// write belongs to: a write through a handle may lower on the globals Lowerer.
+// Design-wide force / assign targets, shared by every Lowerer. The targets are found
+// before anything lowers (scan_pca_targets), so every instance has its state
+// (ir::Module::force_states) before any body that writes it is finished, whichever top
+// or Lowerer that body belongs to: a write through a handle may lower on the globals
+// Lowerer.
+//
+// A variable's state lives beside it, in its own instance, and every instance of the
+// variable's type under every top carries it (join_pca_targets): code shared between
+// the instances then gates alike, and a virtual interface handle reaches the state of
+// whichever instance it names at the same def-local position as the member.
+//
+// A `force` sets its site and writes unconditionally, plus arms a re-eval process that
+// re-applies its RHS while its site stays active (last-force-wins); `release` clears the
+// site and the value holds. A procedural `assign` (LRM 10.6.1) does the same one layer
+// below: its writes are dropped while a `force` holds.
 struct PcaTargets {
     // A member of an instance body some procedural block forces or assigns: every
     // instance of the body's type (hasSameType) gets state for the member at
@@ -1393,8 +1388,8 @@ struct PcaTargets {
     // A package, `$unit` or class-static variable some procedural block forces
     // or assigns: one instance, state allocated by the globals Lowerer.
     std::vector<std::pair<const slang::ast::ValueSymbol*, bool>> unscoped;
-    // Flat signal -> its state.
-    ankerl::unordered_dense::map<uint32_t, ForceInfo> vars;
+    // Flat signal -> the site ids handed out so far.
+    ankerl::unordered_dense::map<uint32_t, PcaSiteIds> ids;
 };
 
 // Walks the elaborated AST of one top module into an ir::Module.
@@ -1980,14 +1975,32 @@ private:
         bool                           is_event = false;
     };
 
+    // When the update of a write happens: at once or in the NBA region (LRM 10.4), or in
+    // the NBA region of a later time that an intra-assignment delay or event gives
+    // (`timing`, LRM 9.4.5; nonblocking only, else null). `{}` is now.
+    struct WriteWhen {
+        hir::When            at;
+        const IntraNbTiming* timing;
+
+        // That of a store named by its opcode, Store or StoreNb.
+        static WriteWhen of(hir::Inst::Tag tag, const IntraNbTiming* timing = nullptr) {
+            return { tag == hir::Inst::Tag::StoreNb ? hir::When::Nonblocking : hir::When::Now, timing };
+        }
+        // The opcode of an untimed store at this time, for a write that is no `assign`.
+        hir::Inst::Tag store_tag() const {
+            return at == hir::When::Nonblocking ? hir::Inst::Tag::StoreNb : hir::Inst::Tag::Store;
+        }
+    };
+
     ir::Index bit_like(ir::Index like, uint64_t value, hir::Builder& b, ir::SourceLoc l);
     ir::Index in_lvalue_domain(ir::Place lv, ir::Index v, hir::Builder& b, ir::SourceLoc l);
-    void      store_leaf(hir::Inst::Tag       tag,
-                         const IntraNbTiming* t,
-                         ir::Place            lv,
-                         ir::Index            v,
-                         hir::Builder&        b,
-                         ir::SourceLoc        l);
+    // Writes `value` to the single place `lv`, converted to the domain of its storage
+    // (in_lvalue_domain). A timed write is not dropped under a `force`: lower_assign and
+    // write_target refuse one where the target's expression names a force target
+    // (reject_timed_force_write).
+    void assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::SourceLoc l, WriteWhen when = {});
+    // Stops the compilation when `lhs` is rooted at a force / procedural `assign` target.
+    void reject_timed_force_write(const Expression& lhs);
 
     void emit_struct_store(ir::Place            lhs_base,
                            ir::Ref              sty,
@@ -2566,7 +2579,7 @@ private:
     // -- Procedural continuous assignment: force / release (LRM 10.6.2) --
     //
     // Whole-scalar variables (integral or real) and nets. Variables carry their
-    // state in a design-wide table (PcaTargets, ForceInfo); nets carry theirs below.
+    // state in the module (ir::Module::force_states); nets carry theirs below.
     // Nets, bit/part/element-selects and aggregates are guarded loud below.
     PcaTargets  own_pca_;
     PcaTargets* pca_ = &own_pca_;
@@ -2615,7 +2628,9 @@ private:
 
     const ValueSymbol* force_target_var(const Expression& lhs);
 
-    ForceInfo* force_info_of(const ValueSymbol& sym);
+    // The force / procedural `assign` state of `sym`'s signal, or null when no statement
+    // targets it.
+    const ir::ForceState* force_state_of(const ValueSymbol& sym);
 
     void scan_force_targets(const Statement& body);
 
@@ -2631,12 +2646,6 @@ private:
 
     static const MemberAccessExpression* vif_member_access(const Expression& lhs);
 
-    ir::Index vif_handle_of(ir::Place lv, const hir::Builder& b);
-
-    ir::Place pca_state_lv(ir::Signal state, ir::Index handle, hir::Builder& b, ir::SourceLoc l);
-
-    std::vector<ir::WaitEvent> with_force_wake(std::vector<ir::WaitEvent> ev, const Expression& lhs);
-
     ir::Index site_const(uint32_t id, hir::Builder& b, ir::SourceLoc l);
 
     // `state_lv`, when given, receives the lvalue of the state signal the predicate reads, for
@@ -2645,26 +2654,11 @@ private:
                       uint32_t                  id,
                       hir::Builder&             b,
                       ir::SourceLoc             l,
-                      ir::Index                 handle   = ir::kNoIndex,
                       std::optional<ir::Place>* state_lv = nullptr);
 
-    ir::Index not_forced(const ForceInfo& fi,
-                         bool             also_assign,
-                         hir::Builder&    b,
-                         ir::SourceLoc    l,
-                         ir::Index        handle = ir::kNoIndex);
-
-    ir::Index gated_store(const AssignmentExpression& a, const ForceInfo& fi, hir::Builder& b);
-
-    ForceInfo* pca_info_of_lvalue(const Expression& lhs);
-
-    void store_or_gate(const ForceInfo*     fi,
-                       hir::Inst::Tag       tag,
-                       ir::Place            lv,
-                       ir::Index            v,
-                       hir::Builder&        b,
-                       ir::SourceLoc        l,
-                       const IntraNbTiming* nbt = nullptr);
+    // The force / procedural `assign` state of the variable the lvalue `lhs` is rooted at,
+    // directly or through a virtual interface handle, or null.
+    const ir::ForceState* force_state_of_lvalue(const Expression& lhs);
 
     bool is_externally_driven_port(const ValueSymbol& sym);
 
@@ -5012,28 +5006,25 @@ private:
 
     ir::Index read_target(const AssignTarget& target, hir::Builder& b, ir::SourceLoc l);
 
-    void write_target(const AssignTarget&  target,
-                      ir::Index            value,
-                      hir::Builder&        b,
-                      ir::SourceLoc        l,
-                      hir::Inst::Tag       tag = hir::Inst::Tag::Store,
-                      const IntraNbTiming* nbt = nullptr);
+    void write_target(const AssignTarget& target,
+                      ir::Index           value,
+                      hir::Builder&       b,
+                      ir::SourceLoc       l,
+                      WriteWhen           when = {});
 
     void write_target_from(const AssignTarget&     target,
                            ir::Place               from,
                            const slang::ast::Type& type,
                            hir::Builder&           b,
                            ir::SourceLoc           l,
-                           hir::Inst::Tag          tag = hir::Inst::Tag::Store,
-                           const IntraNbTiming*    nbt = nullptr);
+                           WriteWhen               when = {});
 
     void write_pattern_from(const AssignTarget::Concat& pattern,
                             ir::Place                   from,
                             const slang::ast::Type&     type,
                             hir::Builder&               b,
                             ir::SourceLoc               l,
-                            hir::Inst::Tag              tag,
-                            const IntraNbTiming*        nbt);
+                            WriteWhen                   when);
 
     void write_task_result(const AssignTarget& target, ir::Index value, hir::Builder& b, ir::SourceLoc l);
 

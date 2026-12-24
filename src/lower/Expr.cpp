@@ -909,7 +909,7 @@ ir::Index Lowerer::inside_fixed_array_pred(ir::Place               base,
     ir::Index               acc{};
     for (uint32_t k = 0; k < n; ++k) {
         // Element k in DECLARED index coordinates, as every other fixed-array
-        // element walk builds them (store_pattern).
+        // element walk builds them (write_pattern_from).
         const int32_t coord =
           at.left <= at.right ? static_cast<int32_t>(at.left + k) : static_cast<int32_t>(at.left - k);
         const ir::Index idx =
