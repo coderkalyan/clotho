@@ -1095,6 +1095,21 @@ the load. "Terminated" is not a rollback: the words loaded before the address st
 array's waiters, and the rest of the file is not read. iverilog 13 does the same, for a
 descending range, a descending declaration and an array that starts above 0 too.
 
+21.4 also says what the file "shall contain only": white space, comments and numbers, and, as
+described after it, `@` addresses. Anything else ends the load the same way, as an error:
+other text, a `/*` comment that does not end, and an address wider than 64 bits. The readings
+behind that:
+
+- The whole run of text is rejected, so nothing is loaded from `1g2`, not even the `1`.
+- A number or an address does not start with `_`: the digits are written "as in a
+  SystemVerilog source description", where 5.7.1 forbids it.
+- "White space and/or comments shall be used to separate the numbers" is not taken to cover
+  an address, so `12@4` is a number followed by an address, as iverilog reads it.
+- A carriage return is part of a newline; a vertical tab and a byte order mark are not in the
+  clause's list of white space.
+
+An error that ends a load is printed every time; only warnings are limited per call.
+
 "When slice syntax is used in the memory_name argument, any start_addr and finish_addr arguments
 shall fall within the bounds of the slice's range". A `start` or `finish` outside the range of
 a slice (`a[2:5]`, `a[i +: 3]`, a slice of a dynamic array) is an error, and nothing is loaded:
@@ -3864,7 +3879,7 @@ total order exists, so the whole result could be called undefined.
 - A reference to an element stays with its position across `sort`, `rsort`, `reverse` and
 `shuffle`: the lists of what outdates a reference in 13.5.2 and 7.10.3 do not name them. Against
 it, 7.12.2 says the methods "reorder the elements", and a queue reference follows its element
-through `push_front`. Deviation: the run stops on a stale reference (#739).
+through `push_front`.
 
 Ruled by the LRM judges (Inferred).
 
@@ -4336,7 +4351,6 @@ warn: the mean that "shall be greater than 0" is the user's duty. Against it, th
 warn and return 0.
 - Seeds and arguments convert as if assigned to a 2-state signed 32-bit integer, both ways for the
 seed: they are "integer values". Against it, the C code takes a pointer to a 32-bit variable.
-Deviation: a seed of another width crashes (#823).
 
 Ruled by the LRM judges (Inferred).
 

@@ -521,9 +521,12 @@ ir::Index Lowerer::scaled_delay(const Expression& amount, hir::Builder& b) {
 // value is packed. A genuine dynamic-string value is lowered to its rt_string
 // handle — the backend (spill_ascii_arg / $readmem / $dumpfile) reads its
 // bytes in natural order via rt_string_data/len, so both forms are accepted.
+// A cast the design writes stays: its value is a string, which has no x, z or
+// NUL (LRM 6.16).
 ir::Index Lowerer::lower_string_arg(const Expression& expr, hir::Builder& b) {
     const Expression* e = &expr;
-    while (e->kind == ExpressionKind::Conversion && e->type->getCanonicalType().isString()) {
+    while (e->kind == ExpressionKind::Conversion && e->type->getCanonicalType().isString() &&
+           e->as<ConversionExpression>().isImplicit()) {
         e = &e->as<ConversionExpression>().operand();
     }
     return lower_expr(*e, b);
@@ -3653,18 +3656,19 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, hir::Bu
     const ir::SourceLoc l      = loc(call);
     const Expression&   actual = unwrap_lvalue_elem(*args[0]);
     const ir::Ref       type   = text_temp_type(actual);
-    // Text for an integral target is written to a vector, other text is a string value.
+    // A string variable takes a string value, which holds no NUL (LRM 6.16). The text for
+    // an integral target or an array of byte is written to a temporary as rendered.
     const AssignTarget       target = bind_target(actual, b);
-    std::optional<ir::Place> vector;
-    if (actual.type->isIntegral()) {
-        vector = make_arg_temp(type, b, loc(actual));
+    std::optional<ir::Place> text_temp;
+    if (!actual.type->isString()) {
+        text_temp = make_arg_temp(type, b, loc(actual));
     }
     std::string             fmt;
     std::vector<ir::FmtArg> values;
     const auto              format = [&] {
-        if (vector) {
-            b.sformat(*vector, fmt, values, l);
-            write_task_result(target, b.load(*vector, l), b, l);
+        if (text_temp) {
+            b.sformat(*text_temp, fmt, values, l);
+            write_task_result(target, b.load(*text_temp, l), b, l);
         } else {
             write_task_result(target, b.sformatf(fmt, values, l), b, l);
         }
@@ -3692,9 +3696,9 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, hir::Bu
         return;
     }
     const ir::Index fv = lower_dynamic_format(*args[1], args.subspan(2), 3, values, b, "$sformat");
-    if (vector) {
-        b.sformat_dyn(*vector, fv, values, time_mul_, l);
-        write_task_result(target, b.load(*vector, l), b, l);
+    if (text_temp) {
+        b.sformat_dyn(*text_temp, fv, values, time_mul_, l);
+        write_task_result(target, b.load(*text_temp, l), b, l);
     } else {
         write_task_result(target, b.sformatf_dyn(fv, values, time_mul_, l), b, l);
     }

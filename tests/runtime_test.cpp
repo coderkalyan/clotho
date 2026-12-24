@@ -590,6 +590,8 @@ struct Arg {
 // Capture what rt_fwrite writes to the standard-output MCD.
 std::string capture_fwrite(const char* fmt, std::initializer_list<Arg> args) {
     return clotho::test::capture_stdout([&] {
+        // `store` holds each plane triple; a deque keeps element addresses stable as
+        // it grows, so the rt_arg plane pointers stay valid through rt_fwrite.
         std::deque<std::array<uint64_t, 3>> store;
         std::vector<rt_arg>                 argv;
         for (const Arg& a : args) {
@@ -601,7 +603,7 @@ std::string capture_fwrite(const char* fmt, std::initializer_list<Arg> args) {
             const auto& w = store.back();
             argv.push_back(rt_arg{ a.width, a.flags, &w[0], &w[1], &w[2] });
         }
-        rt_fwrite(1, fmt, static_cast<uint32_t>(argv.size()), argv.data());
+        rt_fwrite(1, fmt, static_cast<uint32_t>(std::strlen(fmt)), static_cast<uint32_t>(argv.size()), argv.data());
     });
 }
 
