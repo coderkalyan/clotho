@@ -82,7 +82,6 @@ bug "set_membership_and_streaming/stream_local_members_inside" #475 the handle i
 bug "set_membership_and_streaming/stream_net_target" #504 illegal code accepted
 bug "set_membership_and_streaming/stream_unpack_class" #383 legal code rejected
 bug "set_membership_and_streaming/stream_unpack_excess" #383 legal code rejected
-bug "assignment_operators/illegal_compound_delay" #504 illegal code accepted
 bug "assignment_operators/illegal_enum_increment" #504 illegal code accepted
 bug "assignment_operators/illegal_module_initializer" #504 illegal code accepted
 bug "assignment_operators/illegal_new_array" #486 illegal code accepted
@@ -138,7 +137,6 @@ bug "named_events/order_same_step" #456 an event is missed
 bug "named_events/order_same_step_fail" #456 an event is missed
 bug "named_events/triggered_end_of_step" #462 only the first trigger wakes
 bug "intra_assignment_timing/illegal_class_new" #486 illegal code accepted
-bug "intra_assignment_timing/illegal_compound_assignment" #504 illegal code accepted
 bug "intra_assignment_timing/nba_automatic_count" #383 legal code rejected
 bug "intra_assignment_timing/nba_program_region" #484 the update comes in the NBA region
 bug "intra_assignment_timing/repeat_or_events_block" #492 two events at one time count once
@@ -581,7 +579,6 @@ refused "functions/static_procedural_assign" TODO: Force and procedural continuo
 refused "tasks_and_arguments/assign_from_automatic_task" TODO: Force and procedural continuous assignment beyond a whole variable or net: `force` or `assign` in a task
 refused "tasks_and_arguments/default_ignores_formals" #421 the default argument is refused
 refused "tasks_and_arguments/force_outlives_task" TODO: Force and procedural continuous assignment beyond a whole variable or net: `force` or `assign` in a task
-refused "tasks_and_arguments/output_to_concatenation" #422 concatenation as an output actual
 refused "tasks_and_arguments/ref_event_control" TODO: Event control that knows which term woke it: event control on a formal
 refused "tasks_and_arguments/ref_in_fork_join" #143 `ref` argument used in a `fork ... join`
 refused "tasks_and_arguments/ref_static_carries_over" #423 nonblocking assignment to a `ref static` argument
@@ -592,7 +589,6 @@ refused "tasks_and_arguments/static_item_hierarchical" #73 hierarchical name of 
 refused "logic_operators/conditional_x_assoc" TODO: By-value aggregate and container values: `?:` over a queue, dynamic array or associative array, or a fixed array of them
 refused "logic_operators/conditional_x_queue" TODO: By-value aggregate and container values: `?:` over a queue, dynamic array or associative array, or a fixed array of them
 refused "logic_operators/equality_size_and_keys" #109 `==` on associative arrays of 4-state elements
-refused "selects_and_concatenation/concat_task_output" #422 concatenation as an output argument
 refused "selects_and_concatenation/function_select" #424 select of a call
 refused "selects_and_concatenation/legal_concat_inout_port" TODO: Net merging and aliasing below a whole net: `inout` / `ref` port that is a select, or connection that is a select or concatenation
 refused "set_membership_and_streaming/inside_dollar_parameter" #474 a `$` parameter as a bound
