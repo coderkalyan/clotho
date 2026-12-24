@@ -1,0 +1,8 @@
+wor 0: 0 1 x 0
+trior 0: 0 1 x 0
+wor 1: 1 1 1 1
+trior 1: 1 1 1 1
+wor x: x 1 x x
+trior x: x 1 x x
+wor z: 0 1 x z
+trior z: 0 1 x z

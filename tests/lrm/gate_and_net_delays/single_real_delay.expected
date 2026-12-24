@@ -1,0 +1,4 @@
+101.4 buf=00 cmos=00 assign=00 variable=00
+101.4 net=00 declaration=00 shared_cmos=0 shared_assign=0
+101.6 buf=11 cmos=11 assign=11 variable=11
+101.6 net=11 declaration=11 shared_cmos=1 shared_assign=1

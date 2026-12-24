@@ -1,0 +1,6 @@
+semaphore: B served at 3
+semaphore: A served at 4
+semaphore: C served at 5
+mailbox: B got message 1 at 13
+mailbox: A got message 2 at 14
+mailbox: C got message 3 at 15

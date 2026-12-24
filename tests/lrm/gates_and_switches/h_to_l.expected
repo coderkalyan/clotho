@@ -1,0 +1,4 @@
+d=1 bufif1 alone=StH pulled=1
+d=1 nmos   alone=StH pulled=1
+d=0 bufif1 alone=StL pulled=x
+d=0 nmos   alone=StL pulled=x

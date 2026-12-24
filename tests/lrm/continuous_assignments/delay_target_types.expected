@@ -1,0 +1,20 @@
+29 wide     0000000000000000000000000
+29 real     0.00
+29 string   a
+29 struct   0 0
+29 element  0
+31 wide     8000000000000000000000000
+31 real     0.25
+31 string   ab
+31 struct   0 1
+31 element  5
+51 wide     8000000000000000000000000
+51 real     0.25
+51 string   ab
+51 struct   0 1
+51 element  5
+55 wide     8000000000000000000000000
+55 real     0.25
+55 string   ab
+55 struct   0 1
+55 element  5
