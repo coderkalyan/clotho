@@ -1206,7 +1206,7 @@ TEST_CASE("sort and rsort keep the order of equal reals") {
     CHECK(run_capture(src) == " b 0 8 8 3\n 3 0 8 8 b\n 3 0 8 8 b\n");
 }
 
-// Every way a key is stored: each width class, signed and unsigned, with 2 and 4 states, as
+// Every way a key without x and z is stored: each width class, signed and unsigned, with 2 and 4 states, as
 // the element and as the value of a clause. The keys differ in the top bits, only below them,
 // or not at all, and the queue wraps around the end of its buffer. The design checks the order against the language's
 // own `<`, and that equal keys keep their order.
@@ -1231,15 +1231,16 @@ TEST_CASE("sort agrees with the relational operators for every kind of key (LRM 
                 d.sort();
                 for (int i = 1; i < q.size(); i++) begin
                     if (q[i].k < q[i-1].k || d[i] < d[i-1]) bad++;
-                    if (q[i].k == q[i-1].k && q[i].id < q[i-1].id) bad++;
+                    if (q[i].k == q[i-1].k && q[i].id <= q[i-1].id) bad++;
                     if (q[i].k != d[i]) bad++;
                 end
                 q.sort() with (item.id);
+                foreach (q[i]) if (q[i].id != i) bad++;
                 q.rsort() with (item.k);
                 d.rsort();
                 for (int i = 1; i < q.size(); i++) begin
                     if (q[i].k > q[i-1].k || d[i] > d[i-1]) bad++;
-                    if (q[i].k == q[i-1].k && q[i].id < q[i-1].id) bad++;
+                    if (q[i].k == q[i-1].k && q[i].id <= q[i-1].id) bad++;
                     if (q[i].k != d[i]) bad++;
                 end
                 $display("%0d bad of %0d, %0d", bad, q.size(), d.size());
@@ -1360,4 +1361,59 @@ TEST_CASE("sort with a `with` clause wakes a reader of an element") {
         endmodule
     )";
     CHECK(run_capture(src) == "1 '{1, 2, 3}\n");
+}
+
+// An x or z in any word of a key makes it unknown, which Clotho sorts first ascending
+// (docs/design/containers.md).
+TEST_CASE("an unknown bit in the top word of a wide key makes the key unknown") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef struct { logic [95:0] k; int id; } rec;
+            rec          q[$];
+            logic [95:0] d[$];
+            initial begin
+                q = '{'{96'd5, 0}, '{{1'bx, 95'h0}, 1}, '{96'd3, 2}, '{{32'h0, 1'bz, 63'h0}, 3}};
+                foreach (q[i]) d.push_back(q[i].k);
+                q.sort() with (item.k);  foreach (q[i]) $write(" %0d", q[i].id); $display;
+                q.rsort() with (item.k); foreach (q[i]) $write(" %0d", q[i].id); $display;
+                d.sort();                foreach (d[i]) $write(" %b", $isunknown(d[i])); $display;
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == " 1 3 2 0\n 0 2 1 3\n 1 1 0 0\n");
+}
+
+TEST_CASE("reals that differ only in their low bits are ordered") {
+    constexpr std::string_view src = R"(
+        module m;
+            real q[$];
+            initial begin
+                q = '{1.0 + 2.0**-40, 1.0, 1.0 - 2.0**-40};
+                q.sort();
+                $display("%b %b", q[0] < q[1], q[1] < q[2]);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 1\n");
+}
+
+// The keys made so far are kept while the clause runs, also when it sorts.
+TEST_CASE("a `with` clause that sorts an array of its own") {
+    constexpr std::string_view src = R"(
+        module m;
+            int q[$];
+            function automatic int key(int v);
+                int t[$];
+                t = '{v, 0, 9};
+                t.sort() with (-item);
+                return t[1];
+            endfunction
+            initial begin
+                q = '{3, 1, 2};
+                q.sort() with (key(item));
+                $display("%p", q);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "'{1, 2, 3}\n");
 }
