@@ -407,6 +407,12 @@ Index BasicBuilder<I>::class_new(Ref class_type, SourceLoc loc) {
 }
 
 template<class I>
+void BasicBuilder<I>::class_reset(Place body, uint32_t first, uint32_t count, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(ClassResetInfo{ first, count });
+    emit({ Tag::ClassReset, InstPayload{ .op_extra = { body.i_, extra } } }, loc);
+}
+
+template<class I>
 Place BasicBuilder<I>::handle_deref(Index handle, Ref class_type, SourceLoc loc) {
     return Place(emit({ Tag::HandleDeref, InstPayload{ .op_type = { handle, class_type } } }, loc));
 }

@@ -869,8 +869,7 @@ ir::FunctionId Lowerer::build_cover_sample(const slang::ast::CovergroupType&    
     // coverpoint over a class property reads the object that built the group
     // rather than whatever object happens to be calling sample().
     ctx.local_types.push_back(word);
-    const bool embedded =
-      cgt.getParentScope() != nullptr && cgt.getParentScope()->asSymbol().kind == SymbolKind::ClassType;
+    const bool embedded = is_embedded(cgt);
     if (embedded) {
         const auto& owner = cgt.getParentScope()->asSymbol().as<slang::ast::ClassType>();
         ctx.this_class    = lower_class_type(owner);
@@ -938,7 +937,7 @@ void Lowerer::cover_event_process(const slang::ast::CovergroupType& cgt, uint32_
         // No coverage event: sampling is procedural, through sample().
         return;
     }
-    if (cgt.getParentScope() != nullptr && cgt.getParentScope()->asSymbol().kind == SymbolKind::ClassType) {
+    if (is_embedded(cgt)) {
         // TODO: a coverage event on a class-embedded covergroup (LRM 19.4's
         // `covergroup cov1 @m_z;`). The event is a property of an object that
         // does not exist at elaboration, so it cannot become a static
@@ -1051,8 +1050,7 @@ ir::Index Lowerer::lower_new_covergroup(const slang::ast::NewCovergroupExpressio
     // coverpoints keep reading that object's properties however sample() is
     // later reached (LRM 19.4 requires the `new` to sit in the enclosing
     // class's constructor, which is what makes `this` available here).
-    const bool embedded =
-      cgt.getParentScope() != nullptr && cgt.getParentScope()->asSymbol().kind == SymbolKind::ClassType;
+    const bool embedded = is_embedded(cgt);
     ir::Index ctx = int_const(0, 64, b, l);
     if (embedded) {
         if (fn_ctx_ == nullptr || !fn_ctx_->has_this) {
@@ -1143,6 +1141,9 @@ ir::Index Lowerer::lower_cover_method(const slang::ast::CallExpression&   call,
     const ir::Ref   real = module_.pool.real_type;
     const ir::Index h    = handle != nullptr ? lower_expr(*handle, b) : ir::Index{};
     const auto      args = call.arguments();
+    if (handle != nullptr && !type_level) {
+        b.cover_ctl(ir::CoverOp::Check, { { h } }, idx, 0, l);
+    }
     if (sub.name == "sample") {
         if (!args.empty()) {
             // cover_type_of refused a custom sample method, and slang checks the argument count.
@@ -1363,6 +1364,7 @@ ir::Index Lowerer::lower_cover_option_read(const slang::ast::MemberAccessExpress
     }
     const ir::Index h  = lower_expr(*r.handle, b);
     uint32_t        id = 0;
+    b.cover_ctl(ir::CoverOp::Check, { { h } }, idx, 0, l);
     if (f == "weight") {
         id = RT_COVER_OPT_WEIGHT;
     } else if (f == "goal") {
@@ -1459,6 +1461,7 @@ ir::Index Lowerer::lower_cover_option_write(const AssignmentExpression& a, const
     }
     const ir::Index h = lower_expr(*r.handle, b);
     const ir::Index v = lower_expr(a.right(), b);
+    b.cover_ctl(ir::CoverOp::Check, { { h } }, idx, 0, l);
     b.cover_ctl(text ? ir::CoverOp::OptSetStr : ir::CoverOp::OptSet, { { h, which(id), v } }, idx, r.point, l);
     return v;
 }

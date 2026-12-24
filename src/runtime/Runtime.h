@@ -403,8 +403,9 @@ uint32_t rt_pow(uint64_t* out, const uint64_t* base, const uint64_t* exp, uint32
 // constructed with `new`, a virtual interface is bound to an elaborated instance,
 // so the same report would misdirect for the other.
 typedef enum rt_null_kind {
-    RT_NULL_CLASS = 0,
-    RT_NULL_IFACE = 1,
+    RT_NULL_CLASS      = 0,
+    RT_NULL_IFACE      = 1,
+    RT_NULL_COVERGROUP = 2,
 } rt_null_kind;
 
 // Nothing about a null handle is dynamic except the simulation time, so the whole

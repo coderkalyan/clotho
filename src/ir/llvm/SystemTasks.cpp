@@ -629,6 +629,9 @@ void BodyEmitter::lower_cover_ctl(Index i) {
     }
     llvm::Value* h = cast(must_of(args[0]), 64, false);
     switch (info.op) {
+        case CoverOp::Check:
+            emit_null_handle_check(h, i, NullKind::Covergroup);
+            return;
         case CoverOp::Hit: {
             if (args.size() != 3) {
                 throw BackendError{ ErrorReason::Internal, "internal: cover_ctl hit takes a value and an x mask" };

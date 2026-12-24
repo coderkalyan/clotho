@@ -333,14 +333,9 @@ ir::Index Lowerer::prop_notifier_handle(const Expression&                      e
         handle         = lower_expr(ma.value(), b);
         cls            = lower_type(*ma.value().type);
         span           = to_source_span(ma.value().sourceRange);
-    } else if (ctor_this_) {
-        // A property default initializer: `this` is the object being built. Same
-        // precedence as value_lvalue's, and for the same reason.
-        handle = ctor_this_->handle;
-        cls    = ctor_this_->cls;
-    } else if (fn_ctx_ != nullptr && fn_ctx_->has_this) {
-        handle = this_handle(b, l);
-        cls    = fn_ctx_->this_class;
+    } else if (const std::optional<ThisObject> object = current_object(b, l)) {
+        handle = object->handle;
+        cls    = object->cls;
     } else {
         unsupported("a bare class property in an event control needs an enclosing method");
     }

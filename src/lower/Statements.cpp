@@ -398,14 +398,12 @@ void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
                 // A bare `i++;` / `--i;` statement: bump and discard the value.
                 lower_unary(e.as<UnaryExpression>(), b);
             } else if (e.kind == ExpressionKind::NewClass) {
-                // A bare `super.new(...)` statement (LRM 8.15). Its arguments come
-                // from getBaseConstructorCall() (base_construction).
+                // A bare `super.new(...)` statement (LRM 8.15). The constructor's
+                // entry has made the call (build_function).
                 if (!e.as<slang::ast::NewClassExpression>().isSuperClass) {
                     illegal("a constructor call is a statement only as super.new(...); no statement_item derives a "
                             "bare `new` (LRM 12.3, Syntax 12-1)");
                 }
-                const ir::SourceLoc l = loc(e);
-                emit_construction_start(*class_of_ref(fn_ctx_->this_class), this_handle(b, l), b, l);
             } else {
                 illegal("an expression is a statement only as an assignment, an increment or decrement, or a "
                         "subroutine call (LRM 12.3, Syntax 12-1: no statement_item derives any other expression)");

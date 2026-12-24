@@ -657,6 +657,12 @@ private:
                     << static_cast<char>(info.conv) << "\")\n";
                 break;
             }
+            case Inst::Tag::ClassReset: {
+                const auto info = ir_.extra_data<ClassResetInfo>(p.op_extra.extra);
+                ref(p.op_extra.op);
+                os_ << ", " << info.first << ", " << info.count << ")\n";
+                break;
+            }
             case Inst::Tag::RandcNext: {
                 const auto info = ir_.extra_data<RandcInfo>(p.op_extra.extra);
                 ref(p.op_extra.op);

@@ -1510,13 +1510,11 @@ void Lowerer::build_task(const SubroutineSymbol& sub, ir::FunctionId id) {
         ctx.disable_target = tgt->second;
     }
     // A body may be lowered lazily from inside a property initializer or a
-    // default-argument expression, where `ctor_this_` / `default_arg_this_`
-    // name an object as an ir::Index of the CALLER's builder. Inside this body
-    // those Indexes belong to another builder entirely, and the body's own
-    // `this` formal is the correct handle, so both scopes stop at the call
-    // boundary.
-    const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
-    const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
+    // default-argument expression, where `this_object_` names an object as an
+    // ir::Index of the CALLER's builder. Inside this body that Index belongs to
+    // another builder entirely, and the body's own `this` formal is the correct
+    // handle, so the scope stops at the call boundary.
+    const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
     const FnScope fn_scope(*this, &ctx);
     hir::Builder                           b(module_);
     std::vector<ir::Ref>    param_types;
@@ -1917,8 +1915,7 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
     // Stops the enclosing construction's / default-argument's `this` at the
     // call boundary, as build_task does and for the same reason (each handle is
     // another builder's Index; this body's own `this` formal is the right one).
-    const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
-    const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
+    const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
     hir::Builder                           b(module_);
     std::vector<ir::Ref>    param_types;
     std::vector<ir::ArgDir> arg_dirs;
@@ -1971,17 +1968,15 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
         install_capture_boxes(sub, sub.getBody(), b);
         sync_formal_mirrors(b, to_source_loc(sub.location));
 
-        // A constructor starts the construction of its class (LRM 8.7). A written
-        // `super.new` does it where it stands, the first statement executed (8.15),
-        // where the variables its arguments name are declared; otherwise the base
-        // constructor is implicit or `extends B(args)`, and the start is here.
+        // A constructor starts the construction of its class before the rest of its
+        // body (LRM 8.7): the base constructor (8.15), then the properties. That
+        // covers `extends B(args)`, a written `super.new` and the implicit call, all
+        // of which getBaseConstructorCall() answers; slang accepts `super.new` only
+        // as the first statement, so the body's is a no-op.
         if (sub.flags.has(slang::ast::MethodFlags::Constructor) && sub.thisVar != nullptr) {
-            const auto&       clt  = sub.thisVar->getType().getCanonicalType().as<slang::ast::ClassType>();
-            const Expression* call = clt.getBaseConstructorCall();
-            if (call == nullptr || call->kind != ExpressionKind::NewClass) {
-                const ir::SourceLoc bl = to_source_loc(sub.location);
-                emit_construction_start(clt, this_handle(b, bl), b, bl);
-            }
+            const auto&         clt = sub.thisVar->getType().getCanonicalType().as<slang::ast::ClassType>();
+            const ir::SourceLoc bl  = to_source_loc(sub.location);
+            emit_construction_start(clt, this_handle(b, bl), b, bl);
         }
 
         lower_stmt(sub.getBody(), b);
@@ -2192,13 +2187,7 @@ ir::Ref Lowerer::virtual_recv_class(const CallExpression& call) {
     if (call.thisClass() != nullptr) {
         return lower_type(*call.thisClass()->type);
     }
-    if (default_arg_this_) {
-        return default_arg_this_->cls;
-    }
-    if (ctor_this_) {
-        return ctor_this_->cls;
-    }
-    return fn_ctx_->this_class;
+    return this_object_ ? this_object_->cls : fn_ctx_->this_class;
 }
 
 // The design-wide interface-method index a dispatch bound through an
@@ -2257,29 +2246,23 @@ std::optional<ir::Index> Lowerer::resolve_method_this(const CallExpression&   ca
     if (sub.thisVar == nullptr && !is_user_virtual(sub)) {
         return std::nullopt;
     }
-    if (default_arg_this_) {
-        // A bare method call inside a DEFAULT argument expression (LRM 13.5.3):
-        // the default was bound in the callee's declaration scope, so its
-        // implicit `this` is the receiver of the call being made — not the
-        // object under construction and not the enclosing method's `this`,
-        // both of which are different objects whenever the receiver was
-        // spelled out (`obj.f()` with a defaulted argument).
-        return default_arg_this_->handle;
-    }
-    if (ctor_this_) {
-        // A bare method call in a property declaration initializer (`int a =
-        // f();`). The initializer runs as part of construction (LRM 8.7), so the
-        // object being constructed IS `this` — but it is lowered at the `new`
-        // site, so the handle comes from there rather than from a frame Local.
-        // Checked BEFORE the frame: when the `new` sits inside some other
-        // method, that method's `this` is a different object entirely.
-        return ctor_this_->handle;
-    }
-    if (fn_ctx_ == nullptr || !fn_ctx_->has_this) {
+    const std::optional<ThisObject> object = current_object(b, loc(call));
+    if (!object) {
         unsupported("class method call without an object handle is not supported");
     }
-    const ir::SourceLoc l = loc(call);
-    return this_handle(b, l);
+    return object->handle;
+}
+
+std::optional<Lowerer::ThisObject> Lowerer::current_object(hir::Builder& b, ir::SourceLoc l) {
+    // Ahead of the frame: a default argument value or a property initializer is
+    // lowered inside the caller's body, whose own `this` is another object.
+    if (this_object_) {
+        return this_object_;
+    }
+    if (fn_ctx_ == nullptr || !fn_ctx_->has_this) {
+        return std::nullopt;
+    }
+    return ThisObject{ .handle = this_handle(b, l), .cls = fn_ctx_->this_class };
 }
 
 // The receiver context a default-argument expression of a call to `sub`
@@ -2289,8 +2272,8 @@ std::optional<ir::Index> Lowerer::resolve_method_this(const CallExpression&   ca
 // the default — the static type `this` has in the callee's own body. Nullopt
 // for a free subroutine and for a virtual-interface receiver (an interface
 // subroutine has no ClassType scope), whose defaults reference no class state.
-std::optional<Lowerer::CtorThis> Lowerer::default_arg_recv(const SubroutineSymbol&  sub,
-                                                           std::optional<ir::Index> this_val) {
+std::optional<Lowerer::ThisObject> Lowerer::default_arg_recv(const SubroutineSymbol&  sub,
+                                                             std::optional<ir::Index> this_val) {
     if (!this_val.has_value()) {
         return std::nullopt;
     }
@@ -2301,24 +2284,19 @@ std::optional<Lowerer::CtorThis> Lowerer::default_arg_recv(const SubroutineSymbo
     if (sc == nullptr) {
         return std::nullopt;
     }
-    return CtorThis{ .handle = *this_val,
-                     .cls    = lower_type(sc->asSymbol().as<slang::ast::ClassType>()) };
+    return ThisObject{ .handle     = *this_val,
+                       .cls        = lower_type(sc->asSymbol().as<slang::ast::ClassType>()),
+                       .names_this = true };
 }
 
 // The enclosing `this` handle and its class, for a built-in randomization call
 // written without a receiver (`randomize()`, `x.rand_mode(0)` inside a method).
 std::pair<ir::Index, const slang::ast::ClassType*> Lowerer::implicit_this(hir::Builder& b, ir::SourceLoc l) {
-    if (default_arg_this_) {
-        // Same precedence, and the same reason, as resolve_method_this.
-        return { default_arg_this_->handle, class_of_ref(default_arg_this_->cls) };
-    }
-    if (ctor_this_) {
-        return { ctor_this_->handle, class_of_ref(ctor_this_->cls) };
-    }
-    if (fn_ctx_ == nullptr || !fn_ctx_->has_this) {
+    const std::optional<ThisObject> object = current_object(b, l);
+    if (!object) {
         unsupported("a randomization method call outside a class method needs an object handle");
     }
-    return { this_handle(b, l), class_of_ref(fn_ctx_->this_class) };
+    return { object->handle, class_of_ref(object->cls) };
 }
 
 // The ClassType a lowered Kind::Class Ref came from (class_type_cache_ inverted).
@@ -2341,7 +2319,7 @@ const slang::ast::ClassType* Lowerer::class_of_ref(ir::Ref ref) {
 // `recv` is the receiver context of a class-method call, or nullopt for a free
 // subroutine. An actual that IS the formal's default expression (pointer
 // identity: slang binds an omitted argument as the formal's cached default,
-// CallExpression.cpp bindArgs) lowers under that context (default_arg_this_),
+// CallExpression.cpp bindArgs) lowers under that context (this_object_),
 // because LRM 13.5.3 evaluates the default in the callee's declaration scope —
 // its implicit `this` is the receiver, not whatever object encloses the call.
 // A written actual keeps the enclosing context, even when this call is itself
@@ -2351,14 +2329,13 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                                                   std::vector<CopyOutArg>&                     outs,
                                                   hir::Builder&                                b,
                                                   ir::SourceLoc                                l,
-                                                  const std::optional<CtorThis>&               recv) {
+                                                  const std::optional<ThisObject>&             recv) {
     std::vector<ir::Operand> args;
     args.reserve(formals.size());
     for (size_t i = 0; i < formals.size(); ++i) {
         const bool is_default =
           recv.has_value() && actuals[i] == formals[i]->getDefaultValue();
-        const Restore<std::optional<CtorThis>> dflt(default_arg_this_,
-                                                    is_default ? recv : default_arg_this_);
+        const Restore<std::optional<ThisObject>> dflt(this_object_, is_default ? recv : this_object_);
         const auto dir = formals[i]->direction;
         // A DPI open-array formal (LRM 35.5.6.2): pass the actual array's lvalue
         // leaf. The backend builds the svOpenArray descriptor from the actual's
@@ -2424,7 +2401,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 }
                 const ir::Place temp = make_canonical_agg_temp(pty, b, l);
                 args.push_back(temp);
-                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), default_arg_this_ });
+                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), this_object_ });
                 continue;
             }
             // A slice is a legal whole-array actual (LRM 7.4.5): same element
@@ -2467,7 +2444,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 }
             }
             if (dir != slang::ast::ArgumentDirection::In) {
-                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), default_arg_this_ });
+                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), this_object_ });
             }
             args.push_back(temp);
             continue;
@@ -2526,7 +2503,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                     emit_container_place_copy(temp, pty, lower_lvalue(src, b, Access::Read), src_ty, b, l);
                 }
                 args.push_back(temp);
-                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), default_arg_this_ });
+                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), this_object_ });
                 continue;
             }
             args.push_back(lower_lvalue(src, b, Access::Write));
@@ -2565,7 +2542,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             b.store(temp, in, l);
         }
         args.push_back(temp);
-        outs.push_back(CopyOutArg{ temp, actual, &formals[i]->getType(), default_arg_this_ });
+        outs.push_back(CopyOutArg{ temp, actual, &formals[i]->getType(), this_object_ });
     }
     return args;
 }
@@ -2606,7 +2583,7 @@ ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, hir::Bui
 // Assign each output / inout temp to its actual after the call (LRM 13.5).
 void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, hir::Builder& b, ir::SourceLoc l) {
     for (const CopyOutArg& oc : outs) {
-        const Restore<std::optional<CtorThis>> scope(default_arg_this_, oc.default_this);
+        const Restore<std::optional<ThisObject>> scope(this_object_, oc.this_object);
         write_target_from(bind_target(*oc.actual, b), oc.temp, *oc.formal_ty, b, l);
     }
 }

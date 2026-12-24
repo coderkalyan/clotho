@@ -128,6 +128,10 @@ private:
 
     void emit_class_body_init(Ref class_ref, llvm::Value* body_ptr);
 
+    // Members [first, first + count) of the object at `body_ptr` back to their power-on
+    // values, releasing what they own (LRM 8.7).
+    void emit_class_reset(Ref class_ref, llvm::Value* body_ptr, uint32_t first, uint32_t count);
+
     void emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref type);
 
     Guarded agg_elem(Guarded lv, llvm::Value* pos);
@@ -1363,7 +1367,7 @@ private:
     void emit_bounds_reports(const LValueInfo& lv, bool is_write);
 
     // Mirrors `rt_null_site` and `rt_null_kind` in Runtime.h (LRM 8.4, 25.9).
-    enum class NullKind : int32_t { Class = 0, Iface = 1 };
+    enum class NullKind : int32_t { Class = 0, Iface = 1, Covergroup = 2 };
 
     llvm::Constant* null_site_global(const SourceText& at, NullKind kind);
 

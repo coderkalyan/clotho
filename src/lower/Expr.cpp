@@ -110,13 +110,11 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             }
             // `this` in a default argument value is the handle of the object the
             // subroutine is called on (LRM 8.11, 13.5.3), which the caller's frame
-            // does not hold.
-            if (default_arg_this_) {
-                const slang::ast::Scope* scope = sym.getParentScope();
-                if (scope != nullptr && scope->asSymbol().kind == SymbolKind::Subroutine &&
-                    scope->asSymbol().as<SubroutineSymbol>().thisVar == &sym) {
-                    return default_arg_this_->handle;
-                }
+            // does not hold. slang binds it to a `this` it declares itself: the
+            // subroutine's, or the class's for a default on an `extern` prototype.
+            if (this_object_ && this_object_->names_this && sym.kind == SymbolKind::Variable && sym.name == "this" &&
+                sym.as<VariableSymbol>().flags.has(slang::ast::VariableFlags::CompilerGenerated)) {
+                return this_object_->handle;
             }
             return b.load(value_lvalue(sym, b, l), l);
         }
@@ -2403,27 +2401,12 @@ ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::Sour
             return b.signal(declare_static_prop(*prop), l);
         }
     }
-    if (default_arg_this_) {
+    if (this_object_) {
         if (const auto* prop = vs.as_if<slang::ast::ClassPropertySymbol>()) {
-            // A bare property reference inside a DEFAULT argument expression
-            // (LRM 13.5.3): the default was bound in the callee's declaration
-            // scope, so the property belongs to the CALL's receiver. Ahead of
-            // both the ctor and the frame paths, which name different objects
-            // whenever the receiver was spelled out. Same precedence, and the
-            // same reason, as resolve_method_this.
-            return class_member_lvalue(default_arg_this_->handle, *prop, default_arg_this_->cls, b, l);
-        }
-    }
-    if (ctor_this_) {
-        if (const auto* prop = vs.as_if<slang::ast::ClassPropertySymbol>()) {
-            // A property initializer runs as part of construction (LRM 8.7), so a
-            // bare property reference in it is `this`-relative to the object being
-            // BUILT. Resolved ahead of the frame path below, which would hand back
-            // the enclosing method's `this` when the `new` sits inside another
-            // class's method -- silently reading a different object's property of
-            // the same name (and, outside a method, failing as an unknown signal).
-            // Same precedence, and the same reason, as resolve_method_this.
-            return class_member_lvalue(ctor_this_->handle, *prop, ctor_this_->cls, b, l);
+            // A bare property reference in a default argument value or a property
+            // initializer belongs to that context's object (current_object), ahead of
+            // the frame path below, whose `this` is the enclosing method's.
+            return class_member_lvalue(this_object_->handle, *prop, this_object_->cls, b, l);
         }
     }
     if (fn_ctx_ != nullptr) {
@@ -2438,11 +2421,10 @@ ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::Sour
         if (it != fn_ctx_->localmap.end()) {
             return b.local(it->second, fn_ctx_->local_types[it->second], l);
         }
-        if (fn_ctx_->has_this) {
-            if (const auto* prop = vs.as_if<slang::ast::ClassPropertySymbol>()) {
-                // A bare property reference inside a method (implicit `this`):
-                // load the `this` handle and select the property.
-                return class_member_lvalue(this_handle(b, l), *prop, fn_ctx_->this_class, b, l);
+        if (const auto* prop = vs.as_if<slang::ast::ClassPropertySymbol>()) {
+            // A bare property reference inside a method (implicit `this`).
+            if (const std::optional<ThisObject> object = current_object(b, l)) {
+                return class_member_lvalue(object->handle, *prop, object->cls, b, l);
             }
         }
     }

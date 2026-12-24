@@ -261,6 +261,12 @@ void BodyEmitter::lower_inst(Index i) {
             set_value(i, two_val(b_.CreatePtrToInt(body, b_.getInt64Ty())));
             return;
         }
+        case Inst::Tag::ClassReset: {
+            const auto  info = ir_->extra_data<ClassResetInfo>(p.op_extra.extra);
+            const auto& body = place(p.op_extra.op, Access::Create).unguarded();
+            emit_class_reset(body.type, body.base, info.first, info.count);
+            return;
+        }
         case Inst::Tag::HandleDeref: {
             llvm::Value* handle = must_of(p.op_type.op);
             emit_null_handle_check(handle, i);

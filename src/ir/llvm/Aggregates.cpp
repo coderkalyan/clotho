@@ -80,6 +80,53 @@ void BodyEmitter::emit_class_body_init(Ref class_ref, llvm::Value* body_ptr) {
     });
 }
 
+void BodyEmitter::emit_class_reset(Ref class_ref, llvm::Value* body_ptr, uint32_t first, uint32_t count) {
+    std::vector<bool> notifier(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        if (const ChangeNotify* cn = mod_.change_notify(class_ref, first + i)) {
+            for (const uint32_t at : cn->field) {
+                // A property's notifiers follow it, so only the last one's can lie outside.
+                if (at != kNoNotify && at - first < count) {
+                    notifier[at - first] = true;
+                }
+            }
+        }
+    }
+    llvm::StructType* root_ty = design_.members_ty(class_ref);
+    const uint32_t    fid     = std::get<Type>(mod_.pool.get(class_ref)).fields_id;
+    // Read by value: initializing a leaf can grow the pool under a held span.
+    std::vector<std::pair<uint32_t, Ref>> members;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!notifier[i]) {
+            members.emplace_back(design_.member_element(class_ref, first + i),
+                                 mod_.pool.struct_fields(fid)[first + i].type);
+        }
+    }
+    std::ranges::sort(members, {}, [](const auto& member) { return member.first; });
+    std::vector<llvm::Value*> path;
+    for (const auto& [element, type] : members) {
+        path.assign(1, b_.getInt32(element));
+        emit_agg_deinit(type, body_ptr, path, root_ty);
+    }
+    // One memset over each run of neighbouring elements.
+    const llvm::DataLayout&   dl     = env_->llmod.getDataLayout();
+    const llvm::StructLayout* layout = dl.getStructLayout(root_ty);
+    for (size_t i = 0, end = 0; i < members.size(); i = end) {
+        for (end = i + 1; end < members.size() && members[end].first == members[end - 1].first + 1; ++end) {
+        }
+        const uint32_t from = members[i].first;
+        const uint32_t last = members[end - 1].first;
+        const uint64_t size = layout->getElementOffset(last).getFixedValue() +
+                              dl.getTypeAllocSize(root_ty->getElementType(last)).getFixedValue() -
+                              layout->getElementOffset(from).getFixedValue();
+        b_.CreateMemSet(b_.CreateStructGEP(root_ty, body_ptr, from), b_.getInt8(0), size, llvm::MaybeAlign());
+    }
+    for (const auto& [element, type] : members) {
+        path.assign(1, b_.getInt32(element));
+        emit_agg_init(type, body_ptr, path, root_ty, /*object_body=*/true);
+    }
+}
+
 // One memcpy when no leaf owns heap; otherwise a per-leaf deep copy to avoid
 // duplicating ownership of a string or container leaf's allocation.
 void BodyEmitter::emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref type) {

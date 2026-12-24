@@ -958,6 +958,7 @@ refused "programs/port_string_in_reactive" TODO: Port copies of strings, contain
 refused "programs/top_level_references" TODO: One signal map across top-level modules
 refused "class_objects/object_kept_by_nonblocking" TODO: Deferred record with an owned payload or a target that is not a signal
 refused "class_objects/object_kept_pending_value" #557 a timed nonblocking assignment to a class handle
+refused "class_inheritance/super_new_initialized_local" #668 a local before `super.new` is refused
 refused "interface_classes/randomize_classes_and_instances" TODO: Constraint blocks
 refused "interface_classes/randomize_inline_scope" TODO: Constraint blocks, and TODO: Inline constraints
 refused "interface_classes/randomize_inline_state" TODO: Constraint blocks, and TODO: Inline constraints

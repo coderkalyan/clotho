@@ -1693,6 +1693,7 @@ struct ValueSweep {
                 case Inst::Tag::UrandomRange:
                 case Inst::Tag::ObjRandom:
                 case Inst::Tag::ObjRandSeed:
+                case Inst::Tag::ClassReset:
                 case Inst::Tag::RandcNext:
                 case Inst::Tag::EventTrigger:
                 case Inst::Tag::EventTriggerNb:
