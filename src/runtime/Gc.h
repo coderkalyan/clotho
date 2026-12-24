@@ -427,17 +427,13 @@ void rt_gc_frame_ran(rt_gc_frame* node);
 void rt_gc_range_add(const void* base, uint64_t bytes);
 void rt_gc_range_remove(const void* base);
 
-// A buffer of elements that no container names yet, and into which the caller allocates
-// collected objects. Between the two calls it is a conservative range, so those
-// allocations may collect; all `bytes` of it must be initialized at the first call.
-//
-// Call rt_gc_build_end, with what rt_gc_build_begin returned, BEFORE the buffer is
-// published to its container. A collection during the build clears the barrier's record
-// of the container, which would leave the objects made after it young and unrecorded, so
-// after such a collection rt_gc_build_end collects once more: every object the buffer
-// names is then old.
-uint64_t rt_gc_build_begin(const void* base, uint64_t bytes);
-void     rt_gc_build_end(const void* base, uint64_t since);
+// A buffer of elements that no walk of a container is sure to reach, and into which the
+// caller allocates collected objects. Between the two calls it is a conservative range, so
+// those allocations may collect; all `bytes` of it must be initialized at the first call.
+// Builds do not nest. The container's write barrier follows the runtime call that builds,
+// with no allocation from the collector between the store and the barrier.
+void rt_gc_build_begin(const void* base, uint64_t bytes);
+void rt_gc_build_end(const void* base);
 
 // An NBA staging queue (rt_nba_arr_*, Runtime.h) whose records may hold a class handle
 // between staging and the NBA commit. The queue is a growable byte buffer of fixed-stride

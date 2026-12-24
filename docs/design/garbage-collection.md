@@ -234,13 +234,15 @@ configuration does not.
   allocation (no half-built object), by the ordinary young/full policy.
   Failing loudly was rejected: the loop is legal SV. No stack base recorded
   (static init, tests) means allocation never collects.
-- Event elements (`new[n]`, a new associative entry or default) are made while
-  their buffer is named by no container, so the buffer is a conservative range
-  for the length of the build (`rt_gc_build_begin`). The barrier ran before the
-  operation and a collection in it clears the log, so `rt_gc_build_end` then
-  collects once more, before the buffer is published: every element is old and
-  no record is owed. Copying elements makes no event, so queue operations and
-  whole-container assignments allocate no collected object.
+- Event elements (`new[n]`, a new associative entry or default) are made where
+  no walk of their container is sure to reach them, so the buffer is a
+  conservative range for the length of the build (`rt_gc_build_begin`). Copying
+  elements makes no event.
+- A container operation records its write barrier after the runtime call: a
+  collection while the operands are evaluated or elements are built clears an
+  earlier record. Nothing allocates from the collector between the store and the
+  barrier. A read that makes an associative array's default records the array
+  too.
 - `--gc-heap-max`: growth past the ceiling (whole 4 MiB chunks) runs a full
   emergency collection, retries, then a located fatal at the `new` site.
   Counts the object heap only, not owned buffers. The fatal does

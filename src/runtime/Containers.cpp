@@ -167,19 +167,22 @@ bool elem_makes_events(const rt_elem_ops* o) {
     return false;
 }
 
-// Default-constructs the elements [first, count) of `buf`, which no container names yet.
-// The slots before `first` hold elements already; where constructing allocates, the rest
-// must be zeroed, and the buffer is a root until the last element is made.
+// Default-constructs the elements [first, count) of `buf`, whose elements before `first`
+// are already constructed. Where constructing allocates from the collector, the rest is
+// zeroed and the buffer is a root until the last element is made.
 void elem_init_unpublished(const rt_elem_ops* o, uint8_t* buf, uint64_t first, uint64_t count) {
-    const bool     rooted = first < count && elem_makes_events(o);
-    const uint64_t since  = rooted ? rt_gc_build_begin(buf, count * o->stride) : 0;
+    const bool rooted = first < count && elem_makes_events(o);
+    if (rooted) {
+        std::memset(buf + first * o->stride, 0, static_cast<size_t>((count - first) * o->stride));
+        rt_gc_build_begin(buf, count * o->stride);
+    }
     for (uint64_t i = first; i < count; ++i) {
         // rt_elem_init, not a memcpy of the prototype: a managed element may need
         // per-slot construction (an event element binds its own object).
         rt_elem_init(o, buf + i * o->stride);
     }
     if (rooted) {
-        rt_gc_build_end(buf, since);
+        rt_gc_build_end(buf);
     }
 }
 
@@ -214,9 +217,7 @@ extern "C" void rt_dynarr_new(rt_dynarr* h, const rt_elem_ops* ops, int64_t n,
         h->len  = count;
         return;
     }
-    auto* buf =
-      static_cast<uint8_t*>(elem_makes_events(ops) ? rt_zalloc_elems_checked(count, stride, site, rt_diag_now())
-                                                   : rt_alloc_elems_checked(count, stride, site, rt_diag_now()));
+    auto* buf = static_cast<uint8_t*>(rt_alloc_elems_checked(count, stride, site, rt_diag_now()));
     elem_init_unpublished(ops, buf, 0, count);
     h->data = buf;
     h->len  = count;
@@ -236,7 +237,7 @@ extern "C" void rt_dynarr_new_copy(rt_dynarr* h, const rt_elem_ops* ops, int64_t
     // A grow-resize of plain elements fills the tail with the prototype; when
     // that image is zero the allocator can supply it, which for a large grow is
     // the difference between touching every new page and touching none.
-    const bool zeroed = elem_makes_events(ops) || (!elem_managed(ops) && count > copy + 1 && proto_is_zero(ops));
+    const bool zeroed = !elem_managed(ops) && count > copy + 1 && proto_is_zero(ops);
     uint8_t* buf = static_cast<uint8_t*>(
         zeroed ? rt_zalloc_elems_checked(count, stride, site, rt_diag_now())
                : rt_alloc_elems_checked(count, stride, site, rt_diag_now()));
@@ -1176,20 +1177,6 @@ void slot_copy_construct(SlotVec& slot, const rt_elem_ops* ops, const uint8_t* f
     elem_copy_construct(ops, slot.data(), from, site);
 }
 
-// Makes `slot`, an entry of a map, an element of the default value.
-void slot_default_construct(SlotVec& slot, const rt_elem_ops* ops) {
-    slot.resize(static_cast<size_t>(ops->stride));
-    if (!elem_makes_events(ops)) {
-        rt_elem_init(ops, slot.data());
-        return;
-    }
-    // Built aside, with the slot zeroed and naming nothing: a container may not name an
-    // object made after the collection that cleared the barrier's record of it.
-    SlotVec made(static_cast<size_t>(ops->stride));
-    elem_init_unpublished(ops, made.data(), 0, 1);
-    slot = std::move(made);
-}
-
 // Deinit every element value through the descriptor, then drop the map.
 void assoc_free(AssocMap* m, const rt_elem_ops* ops) {
     if (m == nullptr) {
@@ -1264,7 +1251,8 @@ extern "C" void* rt_assoc_put_ptr(rt_assoc* h, const rt_elem_ops* ops, const uin
     if (m->default_given) {
         slot_copy_construct(slot, ops, m->default_slot.data(), site);
     } else {
-        slot_default_construct(slot, ops);
+        slot.resize(static_cast<size_t>(ops->stride));
+        elem_init_unpublished(ops, slot.data(), 0, 1);
     }
     m->order_insert(static_cast<uint32_t>(m->entries.size() - 1));
     // Creating an entry changes num(), the first/next traversal order and which
@@ -1283,7 +1271,6 @@ extern "C" void* rt_assoc_default_ptr(rt_assoc* h, const rt_elem_ops* ops, int g
         h->impl = m;
     }
     if (!m->has_default) {
-        // Unnamed until `has_default` is set, so it is built in place.
         m->default_slot.resize(static_cast<size_t>(ops->stride));
         elem_init_unpublished(ops, m->default_slot.data(), 0, 1);
         m->has_default = true;

@@ -480,6 +480,8 @@ struct GcState {
     bool                    state_all        = true;
     size_t                  logged_cards_max = kLoggedCardsMax;
     std::vector<Range>      ranges;
+    // The element buffer being built (rt_gc_build_begin), empty outside a build.
+    Range building{ nullptr, 0 };
 
     // The block the mutator's free run is in, and where that run began. The accounting
     // the inlined fast path cannot do: it bumps `cursor` and writes metadata bytes,
@@ -2451,6 +2453,7 @@ void push_range_roots() {
         assert(r.bytes > 0 && "a registered range is non-empty");
         scan_conservative(r.base, r.bytes);
     }
+    scan_conservative(g.building.base, g.building.bytes);
 }
 
 // The records staged and not yet committed. Only the first `count` records are live: the
@@ -3133,6 +3136,7 @@ void release_heap() {
     g.logged_containers.clear();
     g.state_all = true;
     g.ranges.clear();
+    g.building = Range{ nullptr, 0 };
     g.nba_queues.clear();
     g.containers.clear();
     g.container_work.clear();
@@ -4144,18 +4148,15 @@ extern "C" void rt_gc_range_add(const void* base, uint64_t bytes) {
     g.ranges.push_back(Range{ p, bytes });
 }
 
-extern "C" uint64_t rt_gc_build_begin(const void* base, uint64_t bytes) {
-    rt_gc_range_add(base, bytes);
-    return g.stats.collections;
+extern "C" void rt_gc_build_begin(const void* base, uint64_t bytes) {
+    assert(base != nullptr && bytes > 0 && "a buffer being built has elements");
+    assert(g.building.base == nullptr && "builds do not nest");
+    g.building = Range{ static_cast<const uint8_t*>(base), bytes };
 }
 
-extern "C" void rt_gc_build_end(const void* base, uint64_t since) {
-    // Only an allocation collects while a buffer is being built, so a count that has moved
-    // means a stack was recorded to scan.
-    if (g.stats.collections != since) {
-        emergency_collect(choose_kind());
-    }
-    rt_gc_range_remove(base);
+extern "C" void rt_gc_build_end([[maybe_unused]] const void* base) {
+    assert(g.building.base == base && "the build that ends is the one that began");
+    g.building = Range{ nullptr, 0 };
 }
 
 extern "C" void rt_gc_range_remove(const void* base) {
