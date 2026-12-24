@@ -1361,7 +1361,7 @@ void Lowerer::gen_prod(const RsProdBase& prod, const RandSeqCtx& rs, const RandS
         case RsProdKind::Repeat: {
             // LRM 18.17.4: the count is evaluated once, then the production is
             // generated that many times. The loop is synthesized here, so
-            // loop_depth_ is deliberately NOT raised -- "the repeat production
+            // the loop depth is deliberately NOT raised -- "the repeat production
             // statement itself cannot be terminated prematurely. A break statement
             // will terminate the entire randsequence block." A negative count runs
             // zero times; 18.17.4 requires a non-negative one.
@@ -1458,13 +1458,15 @@ void Lowerer::gen_case_arm(const RsProd::CaseProd& cp,
     }
     const RsProd::CaseItem& ci = cp.items[k];
     const ir::SourceLoc     l  = loc(*ci.expressions[0]);
-    const ir::Index         pred = match_any(
+    // 18.17.3 evaluates all the item expressions, unlike a procedural `case`
+    // (docs/LRM_NOTES.md, note 165).
+    const ir::Index pred = match_any(
       ci.expressions,
       [&](const slang::ast::Expression& e) {
           const ir::SourceLoc el = loc(e);
           return b.binary(hir::Inst::Tag::CaseEq, sel, b.convert(lower_expr(e, b), ty, signd, el), el);
       },
-      /*stop_at_match=*/true,
+      /*stop_at_match=*/false,
       b);
 
     b.open_region();

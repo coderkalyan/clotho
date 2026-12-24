@@ -3867,12 +3867,12 @@ private:
     struct LoopState {
         uint32_t depth = 0;
         // Set by a `break` out of a `foreach` over several dimensions, which leaves
-        // the loops of the outer ones too (LRM 12.8). Null for every other innermost
+        // the loops of the outer ones too (LRM 12.8). None for every other innermost
         // loop.
-        const TempCell* exit_flag = nullptr;
+        std::optional<TempCell> exit_flag;
 
         LoopState enter() const {
-            return { depth + 1, nullptr };
+            return { depth + 1, std::nullopt };
         }
     };
 

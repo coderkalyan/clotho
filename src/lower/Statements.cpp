@@ -1520,7 +1520,7 @@ void Lowerer::lower_foreach(const ForeachLoopStatement& f, hir::Builder& b) {
         exit_flag                = make_temp_cell(bit1, "foreach_break");
         b.store(exit_flag->lv(b, l), b.constant(module_.pool.put_int(bit1, 0), l), l);
     }
-    const Restore<LoopState> loop(loop_, { loop_.depth + 1, exit_flag ? &*exit_flag : nullptr });
+    const Restore<LoopState> loop(loop_, { loop_.depth + 1, exit_flag });
     // The loop variables are one set for this execution of the statement, whichever
     // dimension's loop declares each one's storage.
     for (const ForeachLoopStatement::LoopDim& d : f.loopDims) {
@@ -1535,7 +1535,7 @@ void Lowerer::lower_foreach(const ForeachLoopStatement& f, hir::Builder& b) {
 // statement. A `break` in the statement left only the innermost of those loops.
 void Lowerer::lower_foreach_body(const ForeachLoopStatement& f, size_t dim, hir::Builder& b, ir::SourceLoc l) {
     lower_foreach_dim(f, dim + 1, b);
-    if (loop_.exit_flag == nullptr ||
+    if (!loop_.exit_flag.has_value() ||
         std::ranges::none_of(std::span(f.loopDims).subspan(dim + 1),
                              [](const ForeachLoopStatement::LoopDim& d) { return d.loopVar != nullptr; })) {
         return;
@@ -3212,7 +3212,7 @@ void Lowerer::lower_break(const Statement& stmt, hir::Builder& b) {
         b.ret_void(l);
         return;
     }
-    if (loop_.exit_flag != nullptr) {
+    if (loop_.exit_flag.has_value()) {
         const ir::Ref bit1 = make_int_type(1, false);
         b.store(loop_.exit_flag->lv(b, l), b.constant(module_.pool.put_int(bit1, 1), l), l);
     }
