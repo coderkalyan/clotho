@@ -10,20 +10,17 @@ llvm::Function* BodyEmitter::run_once_fn() {
     auto* const ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* const i32  = b_.getInt32Ty();
     auto* const ramp = llvm::FunctionType::get(ptr, { ptr, ptr }, false);
-    decls_.run_once_fn =
-      llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), { ptr, i32, ptr, b_.getInt1Ty() }, false),
-                             llvm::Function::InternalLinkage,
-                             "clotho.run_once",
-                             env_->llmod);
+    decls_.run_once_fn = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), { ptr, i32, ptr }, false),
+                                                llvm::Function::InternalLinkage,
+                                                "clotho.run_once",
+                                                env_->llmod);
     decls_.run_once_fn->addFnAttr(llvm::Attribute::NoInline);
     llvm::Value* const table = decls_.run_once_fn->getArg(0);
     llvm::Value* const count = decls_.run_once_fn->getArg(1);
     llvm::Value* const wheel = decls_.run_once_fn->getArg(2);
-    llvm::Value* const stops = decls_.run_once_fn->getArg(3);
     table->setName("table");
     count->setName("count");
     wheel->setName("wheel");
-    stops->setName("stops");
 
     LlvmBuilder       tb(ctx_);
     auto* const       entry = llvm::BasicBlock::Create(ctx_, "entry", decls_.run_once_fn);
@@ -41,7 +38,7 @@ llvm::Function* BodyEmitter::run_once_fn() {
     if (live != body) {
         tb.SetInsertPoint(live);
         llvm::Value* const finishing = tb.CreateICmpNE(tb.CreateLoad(tb.getInt8Ty(), finishing_gv()), tb.getInt8(0));
-        tb.CreateCondBr(tb.CreateAnd(stops, finishing), done, body);
+        tb.CreateCondBr(finishing, done, body);
     }
     tb.SetInsertPoint(body);
     auto* const  row = wait_elem_ty();
@@ -96,7 +93,7 @@ void BodyEmitter::emit_run_once(Activation which, llvm::Value* wheel, const std:
         case Activation::Always: break;
     }
     emit_trace_once(once);
-    b_.CreateCall(run_once_fn(), { table, b_.getInt32(count), wheel, b_.getInt1(which != Activation::Final) });
+    b_.CreateCall(run_once_fn(), { table, b_.getInt32(count), wheel });
     emit_trace_once(0);
 }
 

@@ -9,7 +9,6 @@
 # It is tracked by an issue, "#<number>", or by an entry of docs/TODO.md, "TODO: <entry>".
 
 bug "loops/for_type_reference_without_var" #418 illegal code accepted
-bug "loops/foreach_int_max_bound" #410 the loop never ends
 bug "loops/foreach_selected_array" #418 illegal code accepted
 bug "loops/foreach_too_many_variables" #411 internal error instead of an error in the design
 bug "disable/concurrent_outermost" #414 a pending assertion instance is not cleared
@@ -44,7 +43,6 @@ bug "tasks_and_arguments/const_ref_delete" #447 illegal code accepted
 bug "tasks_and_arguments/const_ref_push_back" #447 illegal code accepted
 bug "tasks_and_arguments/const_ref_putc" #447 illegal code accepted
 bug "tasks_and_arguments/const_ref_sort" #447 illegal code accepted
-bug "final_procedures/finish_in_final" #413 the other final procedures still run
 
 bug "arithmetic_operators/element_and_member_keep_sign" #480 treated as signed
 bug "arithmetic_operators/x_operand_makes_whole_result_x" #481 the known bits are kept
