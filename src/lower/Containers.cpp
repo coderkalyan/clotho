@@ -1303,11 +1303,12 @@ ir::Operand Lowerer::lower_container_element_value(const Expression& val,
     return temp;
 }
 
-// What a container built-in method does to its receiver (LRM 7.9 / 7.10 / 7.12).
+// What a container or string built-in method does to its receiver (LRM 6.16, 7.9, 7.10, 7.12).
 Access Lowerer::method_access(std::string_view name) {
     const bool writes = name == "push_back" || name == "push_front" || name == "pop_back" || name == "pop_front" ||
                         name == "insert" || name == "delete" || name == "reverse" || name == "sort" ||
-                        name == "rsort" || name == "shuffle" || name == "new";
+                        name == "rsort" || name == "shuffle" || name == "new" || name == "putc" || name == "itoa" ||
+                        name == "hextoa" || name == "octtoa" || name == "bintoa" || name == "realtoa";
     return writes ? Access::Write : Access::Read;
 }
 
@@ -1316,46 +1317,20 @@ Access Lowerer::method_access(std::string_view name) {
 // `const` variable takes no write either (LRM 6.20.6). A method that writes its receiver
 // is such an attempt. slang checks assignments and arguments, not receivers.
 void Lowerer::check_method_receiver_modifiable(std::string_view name, const Expression& recv) {
-    const ValueSymbol* sym  = nullptr;
-    const Expression*  base = nullptr;
-    switch (recv.kind) {
-        case ExpressionKind::NamedValue:
-        case ExpressionKind::HierarchicalValue:
-            sym = &recv.as<ValueExpressionBase>().symbol;
-            break;
-        case ExpressionKind::ElementSelect:
-            base = &recv.as<ElementSelectExpression>().value();
-            break;
-        case ExpressionKind::MemberAccess: {
-            const MemberAccessExpression& ma = recv.as<MemberAccessExpression>();
-            const slang::ast::Type&       t  = ma.value().type->getCanonicalType();
-            // A member reached through a handle is not part of the handle's variable.
-            if (t.isClass() || t.isVirtualInterface()) {
-                sym = ma.member.as_if<ValueSymbol>();
-            } else {
-                base = &ma.value();
-            }
-            break;
-        }
-        default:
+    for_each_written_place(recv, [&](const WrittenPlace& p) {
+        const auto* var = p.symbol.as_if<slang::ast::VariableSymbol>();
+        if (var == nullptr || !var->flags.has(slang::ast::VariableFlags::Const)) {
             return;
-    }
-    if (base != nullptr) {
-        check_method_receiver_modifiable(name, *base);
-        return;
-    }
-    const auto* var = sym != nullptr ? sym->as_if<slang::ast::VariableSymbol>() : nullptr;
-    if (var == nullptr || !var->flags.has(slang::ast::VariableFlags::Const)) {
-        return;
-    }
-    // An instance constant, one with no initializer, is assigned in its class's
-    // constructor (LRM 8.19).
-    if (var->kind == SymbolKind::ClassProperty && var->getInitializer() == nullptr && fn_ctx_ != nullptr &&
-        fn_ctx_->sym != nullptr && fn_ctx_->sym->flags.has(slang::ast::MethodFlags::Constructor)) {
-        return;
-    }
-    illegal("method '" + std::string(name) + "' modifies '" + std::string(var->name) +
-            "', which is const (LRM 13.5.2, 6.20.6)");
+        }
+        // An instance constant, one with no initializer, is assigned in its class's
+        // constructor (LRM 8.19).
+        if (var->kind == SymbolKind::ClassProperty && var->getInitializer() == nullptr && fn_ctx_ != nullptr &&
+            fn_ctx_->sym != nullptr && fn_ctx_->sym->flags.has(slang::ast::MethodFlags::Constructor)) {
+            return;
+        }
+        illegal("method '" + std::string(name) + "' modifies '" + std::string(var->name) +
+                "', which is const (LRM 13.5.2, 6.20.6)");
+    });
 }
 
 // A queue built-in method used as an rvalue or statement (LRM 7.10.2). The

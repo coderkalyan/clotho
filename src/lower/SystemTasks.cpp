@@ -2239,8 +2239,7 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
 // take the receiver as an rvalue; putc mutates it in place through its
 // lvalue.
 ir::Index Lowerer::lower_string_method(std::string_view name, const CallExpression& call, hir::Builder& b) {
-    if (name == "putc" || name == "itoa" || name == "hextoa" || name == "octtoa" || name == "bintoa" ||
-        name == "realtoa") {
+    if (method_access(name) == Access::Write) {
         check_method_receiver_modifiable(name, *call.arguments()[0]);
     }
     const ir::SourceLoc l    = loc(call);
@@ -2279,7 +2278,7 @@ ir::Index Lowerer::lower_string_method(std::string_view name, const CallExpressi
         return b.str_substr(s, i, j, l);
     }
     if (name == "putc" && args.size() == 3) {
-        const ir::Place str = lower_lvalue(*args[0], b, Access::Write);
+        const ir::Place str = lower_lvalue(*args[0], b, method_access(name));
         const ir::Index idx = lower_index(*args[1], b);
         return b.str_putc(str, idx, lower_expr(*args[2], b), l);
     }
@@ -2299,23 +2298,23 @@ ir::Index Lowerer::lower_string_method(std::string_view name, const CallExpressi
         return b.unary(T::StrAtoreal, recv(), l);
     }
     if (name == "itoa" && args.size() == 2) {
-        const ir::Place str = lower_lvalue(*args[0], b, Access::Write);
+        const ir::Place str = lower_lvalue(*args[0], b, method_access(name));
         return b.str_write(T::StrItoa, str, lower_expr(*args[1], b), l);
     }
     if (name == "hextoa" && args.size() == 2) {
-        const ir::Place str = lower_lvalue(*args[0], b, Access::Write);
+        const ir::Place str = lower_lvalue(*args[0], b, method_access(name));
         return b.str_write(T::StrHextoa, str, lower_expr(*args[1], b), l);
     }
     if (name == "octtoa" && args.size() == 2) {
-        const ir::Place str = lower_lvalue(*args[0], b, Access::Write);
+        const ir::Place str = lower_lvalue(*args[0], b, method_access(name));
         return b.str_write(T::StrOctoa, str, lower_expr(*args[1], b), l);
     }
     if (name == "bintoa" && args.size() == 2) {
-        const ir::Place str = lower_lvalue(*args[0], b, Access::Write);
+        const ir::Place str = lower_lvalue(*args[0], b, method_access(name));
         return b.str_write(T::StrBintoa, str, lower_expr(*args[1], b), l);
     }
     if (name == "realtoa" && args.size() == 2) {
-        const ir::Place str = lower_lvalue(*args[0], b, Access::Write);
+        const ir::Place str = lower_lvalue(*args[0], b, method_access(name));
         return b.str_write(T::StrRealtoa, str, lower_expr(*args[1], b), l);
     }
     // LRM 6.16 defines eighteen string methods and all eighteen are handled
