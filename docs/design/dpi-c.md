@@ -13,7 +13,8 @@ changes first.
 - `--dpi-lib` dispatches by **file format**, not by import-vs-export: `.so`
   (`dlopen`) or `.o`/`.a` (JIT-linked via ORC's own linker, both
   directions).
-- 1-D open arrays (LRM 35.5.6.2) work in every direction for import; a
+- 1-D open arrays (LRM 35.5.6.2) work in every direction for import, except
+  that a dynamic-array actual for an `output` formal is illegal (LRM 7.7); a
   named-scalar element is zero-copy, a packed element marshals through
   constant-trip inline LLVM IR at any width.
 - DPI tasks: T1 (zero-time case) landed both directions, byte-identical to
