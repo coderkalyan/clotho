@@ -38,14 +38,6 @@ Index written_place(const Ir& ir, Index i) {
 
 namespace {
 
-// Overwrite the record at `at` in a copied extra table.
-template<ExtraPayload T>
-void put_extra(std::vector<uint32_t>& extra, ExtraIndex at, const T& value) {
-    constexpr size_t n     = sizeof(T) / sizeof(uint32_t);
-    const auto       words = std::bit_cast<std::array<uint32_t, n>>(value);
-    std::copy(words.begin(), words.end(), extra.begin() + static_cast<uint32_t>(at));
-}
-
 // The family of a handle, by its type.
 constexpr HandleFamily family_of(Signal) {
     return HandleFamily::Signal;
@@ -122,7 +114,7 @@ void rebase_record(HandleMapper& m, std::span<const uint32_t> from, std::vector<
         }
     });
     if (rewrite) {
-        put_extra(to, at, record);
+        encode_extra(to, at, record);
     }
 }
 
