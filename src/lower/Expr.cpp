@@ -155,7 +155,10 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // ambiguous one evaluates both and blends). A speculation-safe arm
             // keeps the branchless packed select — evaluating the unchosen arm
             // is then unobservable, and bit-identical to the ambiguous blend.
-            if (!is_speculation_safe(c.left()) || !is_speculation_safe(c.right())) {
+            // Handle arms under an ambiguous condition do not blend as a select
+            // does (lower_lazy_conditional).
+            if (!is_speculation_safe(c.left()) || !is_speculation_safe(c.right()) ||
+                (c.type->isHandleType() && conditions_may_be_ambiguous(c.conditions))) {
                 return lower_lazy_conditional(c, pred, b);
             }
             const ir::Index a  = lower_expr(c.left(), b);
@@ -351,13 +354,13 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             return lower_copy_class(expr.as<slang::ast::CopyClassExpression>(), b);
         case ExpressionKind::Assignment: {
             // Assignment used as an rvalue (`y = (x += 1)`, `y = (x = 5)`). Its
-            // value is the LHS after the store, truncated to the LHS type (LRM
-            // 11.3.1) — not the raw RHS. A string target yields the assigned
-            // handle unchanged.
+            // value has the type of the left-hand side (LRM 11.3.6). A string or
+            // real right-hand side is already of that type.
             const AssignmentExpression& a = expr.as<AssignmentExpression>();
             const ir::Index             v = ir::place_as_value(lower_assign(a, b));
-            return is_string_expr(a.left()) ? v
-                                            : b.convert(v, lower_type(*a.left().type), a.left().type->isSigned(), l);
+            return is_string_expr(a.left()) || a.left().type->isFloating()
+                     ? v
+                     : b.convert(v, lower_type(*a.left().type), a.left().type->isSigned(), l);
         }
         case ExpressionKind::SimpleAssignmentPattern:
         case ExpressionKind::StructuredAssignmentPattern:
@@ -587,7 +590,16 @@ ir::Index Lowerer::lower_lazy_conditional(const ConditionalExpression& c, ir::In
     b.open_region();
     const ir::Index      xa       = lower_expr(c.left(), b);
     const ir::Index      xb       = lower_expr(c.right(), b);
-    const ir::Index      blend    = b.select(pred, xa, xb, l);
+    ir::Index            blend{};
+    if (c.type->isHandleType()) {
+        // LRM 11.4.11: handles have no bits to combine. Two that are equal give
+        // that handle, and two that differ the Table 7-1 value, null.
+        const ir::Ref   handle = make_int_type(b.type_of(xa).width, b.type_of(xa).four_state);
+        const ir::Index null   = b.constant(module_.pool.put_int(handle, 0), l);
+        blend                  = b.select(b.binary(T::CaseEq, xa, xb, l), xa, null, l);
+    } else {
+        blend = b.select(pred, xa, xb, l);
+    }
     const ir::ExtraSlice x_region = b.close_region();
 
     const ir::Index      inner       = b.select_lazy(is_false, f_region, fv, x_region, blend, l);

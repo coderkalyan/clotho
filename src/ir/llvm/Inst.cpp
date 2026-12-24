@@ -1844,8 +1844,10 @@ Plane BodyEmitter::lower_load(const LValue& lv) {
         llvm::Value* v = b_.CreateLoad(int_ty(w), lv_mm_ptr(lv));
         // LRM 11.5.1.
         if (lv.masked()) {
-            llvm::Value* shifted = align_shl(v, b_.CreateNeg(lv.bit_off), w);
-            llvm::Value* valid   = align_shl(window_mask(lv, w), b_.CreateNeg(lv.bit_off), w);
+            // A select wider than its vector reads past it on either side.
+            const uint32_t W       = std::max(w, lv.width);
+            llvm::Value*   shifted = align_shl(cast(v, W, false), b_.CreateNeg(lv.bit_off), W);
+            llvm::Value*   valid   = align_shl(cast(window_mask(lv, w), W, false), b_.CreateNeg(lv.bit_off), W);
             return two_val(cast(b_.CreateAnd(shifted, valid), lv.width, false));
         }
         llvm::Value* off = cast(lv.bit_off, w, false);
@@ -1857,12 +1859,15 @@ Plane BodyEmitter::lower_load(const LValue& lv) {
     const Plane full = { mm, z };
     // LRM 11.5.1.
     if (lv.masked()) {
-        llvm::Value* down  = b_.CreateNeg(lv.bit_off);
-        llvm::Value* must  = align_shl(must_of(full, true), down, w);
-        llvm::Value* may   = align_shl(may_of(full, true), down, w);
-        llvm::Value* zp    = align_shl(z, down, w);
-        llvm::Value* valid = align_shl(window_mask(lv, w), down, w);
-        llvm::Value* oob   = b_.CreateNot(valid);
+        // As above: the bits of a wider select that lie past the vector are out of range.
+        const uint32_t W       = std::max(w, lv.width);
+        llvm::Value*   down    = b_.CreateNeg(lv.bit_off);
+        const auto     aligned = [&](llvm::Value* v) { return align_shl(cast(v, W, false), down, W); };
+        llvm::Value*   must    = aligned(must_of(full, true));
+        llvm::Value*   may     = aligned(may_of(full, true));
+        llvm::Value*   zp      = aligned(z);
+        llvm::Value*   valid   = aligned(window_mask(lv, w));
+        llvm::Value*   oob     = b_.CreateNot(valid);
         return packed(cast(b_.CreateAnd(must, valid), lv.width, false),
                       cast(b_.CreateOr(may, oob), lv.width, false),
                       cast(b_.CreateAnd(zp, valid), lv.width, false));

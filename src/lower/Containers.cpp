@@ -1955,15 +1955,9 @@ ir::Index Lowerer::stream_to_fixed(std::span<const StreamChunk>            chunk
         leftover          = b.binary(T::SMod, w, s, l);
     }
 
-    // Accumulate in an explicitly UNSIGNED width-`tw` type: `target_ty`
-    // itself may be signed (e.g. `int`), and resizing a lone 1 bit
-    // straight into a signed destination sign-extends it to all-ones
-    // instead of zero-extending it (LRM 11.8.3 extension is by the
-    // source's own signedness, and every intermediate value here is
-    // conceptually unsigned bits, not a signed number). Match the
-    // fixed-size lower_streaming_concat above, which builds its padded
-    // `raw` the same way and converts to `target_ty` only in its own
-    // final `resize`.
+    // Accumulate in an unsigned width-`tw` type, as the fixed-size
+    // lower_streaming_concat does: the bits are not a signed number until the
+    // final conversion to `target_ty`.
     const ir::Ref   acc_ty   = make_int_type(tw, four);
     const TempCell  acc      = make_temp_cell(acc_ty, "stream_acc");
     const ir::Place acc_lv   = acc.lv(b, l);
@@ -1978,17 +1972,9 @@ ir::Index Lowerer::stream_to_fixed(std::span<const StreamChunk>            chunk
     walk_stream_granules(chunks, /*g=*/1, bit_ty, b, l, [&](ir::Index bit_v) {
         const ir::Index p       = b.load(pos.lv(b, l), l);
         const ir::Index new_pos = stream_reorder_pos(p, w, nfull, leftover, slice, b, l);
-        const ir::Index shift =
-          b.convert(b.binary(T::Sub, b.constant(module_.pool.put_int(i32, tw - 1), l), new_pos, l),
-                    make_int_type(32, false),
-                    false,
-                    l);
-        const ir::Index widened = b.convert(bit_v, acc_ty, false, l);
-        const ir::Place acc_dst = acc.lv(b, l);
-        const ir::Index acc_cur = b.load(acc.lv(b, l), l);
-        const ir::Index placed  = b.binary(T::Sll, widened, shift, l);
-        const ir::Index merged  = b.binary(T::Bor, acc_cur, placed, l);
-        b.store(acc_dst, merged, l);
+        const ir::Index at      = b.binary(T::Sub, b.constant(module_.pool.put_int(i32, tw - 1), l), new_pos, l);
+        // Written as a bit, which keeps a z (LRM 11.4.14 only moves bits).
+        b.store(b.bit_select(acc.lv(b, l), at, l), bit_v, l);
         const ir::Place pos_dst  = pos.lv(b, l);
         const ir::Index one      = b.constant(module_.pool.put_int(i32, 1), l);
         const ir::Index pos_next = b.binary(T::Add, p, one, l);
