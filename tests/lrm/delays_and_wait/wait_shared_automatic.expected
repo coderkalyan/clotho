@@ -1,0 +1,14 @@
+first parent waits 2
+second parent waits 3
+first child waits 4
+second child waits 5
+first sibling waits 6
+second sibling waits 7
+first string 8
+second string 9
+first queue 10
+second queue 11
+first struct 12
+second struct 13
+first two variables 16
+second two variables 17

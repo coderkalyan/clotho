@@ -1,0 +1,8 @@
+empty try_peek: 0
+argument: 9
+peek: 1
+peek again: 1
+try_peek: 1, 1
+num: 2
+get: 1
+get: 2

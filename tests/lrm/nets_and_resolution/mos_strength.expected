@@ -1,0 +1,4 @@
+nmos St1 St0 Pu0
+pmos St1 St0 Pu0
+cmos St1 St0 Pu0
+supply 1 through nmos against strong 0: StX

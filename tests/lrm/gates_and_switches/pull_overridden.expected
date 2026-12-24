@@ -1,0 +1,3 @@
+off pullup=Pu1 pulldown=Pu0
+on  pullup=St0 pulldown=St1
+off pullup=Pu1 pulldown=Pu0

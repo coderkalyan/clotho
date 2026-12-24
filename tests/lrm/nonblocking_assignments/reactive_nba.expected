@@ -1,0 +1,3 @@
+after #0 b=0
+design t=1 b=1
+later b=1 seen=1
