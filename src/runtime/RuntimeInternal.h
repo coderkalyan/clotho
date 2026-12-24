@@ -182,8 +182,7 @@ const rt_arg& coerce_dyn_arg(const rt_arg& a, char conv, CoercedArg& scratch, co
 
 void render_p_scalar(std::string& out, const rt_arg& a);
 
-void render(std::string& out, const char* fmt, uint32_t argc, const rt_arg* argv,
-            const rt_fmt_dyn* dyn = nullptr);
+void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg* argv, const rt_fmt_dyn* dyn = nullptr);
 
 // One channel or FD: its stream, null when not open, and the errno its most recent
 // operation left, 0 for none (LRM 21.3.7).
@@ -234,8 +233,10 @@ std::string unpack_ascii(const char* buf, uint32_t len);
 //
 // The length is explicit (O(1) str_len) and authoritative; a NUL terminator is
 // ALSO maintained at byte[len] so str_data() is a valid C string (C interop /
-// DPI). Embedded NULs are legal — only a C-string *view* truncates at the first;
-// every clotho op uses the length. A heap buffer never shrinks back to inline —
+// DPI). A string variable holds no NUL (LRM 6.16, store_string_value), but the
+// temporary that carries text to an array of byte may — only a C-string *view*
+// truncates at the first; every clotho op uses the length. A heap buffer never
+// shrinks back to inline —
 // the capacity is kept for reuse so reassignment in a loop stops allocating.
 //
 // A heap-form handle may be BORROWED (Runtime.h, rt_string_heap_flag): the backend
@@ -317,6 +318,12 @@ inline void str_assign(rt_string* s, const char* p, uint64_t n, const rt_alloc_s
     buf[n] = 0;
     buffer_free(h.ptr, h.cap + 1);
     str_set_heap(s, StrHeap{ buf, n, cap });
+}
+
+// Store the `n` bytes of text at `p` into a string variable, which holds no NUL (LRM
+// 6.16). The bytes at `p` are compacted in place.
+inline void store_string_value(rt_string* s, char* p, uint64_t n, const rt_alloc_site* site) {
+    str_assign(s, p, static_cast<uint64_t>(std::remove(p, p + n, '\0') - p), site);
 }
 
 // One xoshiro256++ step against a thread's RNG state. Byte-for-byte the
@@ -403,7 +410,7 @@ struct CoverRef {
     std::string name;
 };
 
-CoverRef cover_ref(const char* banner, const rt_string* path, const char* tail, const char* fmt);
+CoverRef cover_ref(const char* banner, const rt_string* path, const char* tail, std::string_view fmt);
 void     cover_file(const CoverRef& ref, uint32_t argc, const rt_arg* argv);
 // Write the sites filed so far to `f` (the `--coverage` report; null writes nothing), then
 // forget them: a report is one run's.
@@ -417,7 +424,7 @@ std::string severity_line(int32_t          level,
                           const char*      banner,
                           const rt_string* path,
                           const char*      tail,
-                          const char*      fmt,
+                          std::string_view fmt,
                           uint32_t         argc,
                           const rt_arg*    argv);
 

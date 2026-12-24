@@ -384,6 +384,13 @@ FetchContent_Declare(
   # functions, case labels). This is upstream slang commit 0f89ca18 verbatim
   # (IntegerLiteral::propagateType); drop it on the first bump past that commit.
   #
+  # slang-floating-assignment-type: LRM 11.8.1 says an expression's type depends only on its
+  # operands, and 11.4.11 that an integral arm beside a shortreal one is cast to shortreal.
+  # slang pushed a real target's type, of an assignment or a cast, down into a shortreal
+  # expression, so `r = i + sr` converted `i` straight to real. An explicit floating cast
+  # inside another cast was also retyped to the outer type, which skipped its rounding:
+  # `int'(shortreal'(h))` is now two conversions. Not upstream.
+  #
   # slang-clog2-unknown: LRM 20.8.1 does not say what `$clog2` of an argument with an
   # x or z bit is. Clotho gives all x, at run time and in constants, as Icarus Verilog
   # does (docs/LRM_NOTES.md, note 53). slang's Clog2Function::eval flattened the
@@ -396,6 +403,15 @@ FetchContent_Declare(
   # Table 6-9). slang took an operator applied to a string literal, a tolerance range, and a
   # `?:`, concatenation or range with a literal in only one part, for a string literal, so
   # `s = -"a"` was accepted and some of these forms crashed. Not upstream.
+  #
+  # slang-foreach-extra-variables: LRM 12.7.3, "The number of loop variables shall not be
+  # greater than the number of dimensions". slang stopped only at a scalar, so a variable past
+  # the last dimension of an array of reals, structs, handles or 1-bit enums was accepted. Not
+  # upstream.
+  #
+  # slang-implicit-event-no-statement: `@*` waits for what the statement it controls reads
+  # (LRM 9.4.2.2). slang also accepted it inside an assignment or a `->>`, where there is no
+  # such statement. Not upstream.
   #
   # slang-type-param-override: `-G T=<type>` on a top-level type parameter was dropped
   # silently: slang's cli overrides skipped `isTypeParam` and parsed every value as an
@@ -611,6 +627,7 @@ add_library(clotho_runtime STATIC
   src/runtime/Random.cpp
   src/runtime/Reports.cpp
   src/runtime/Scheduler.cpp
+  src/runtime/Sort.cpp
   src/runtime/Strings.cpp
   src/runtime/Values.cpp
   src/runtime/Vcd.cpp
@@ -1035,6 +1052,7 @@ add_library(clotho_runtime_exe STATIC
   src/runtime/Random.cpp
   src/runtime/Reports.cpp
   src/runtime/Scheduler.cpp
+  src/runtime/Sort.cpp
   src/runtime/Strings.cpp
   src/runtime/Values.cpp
   src/runtime/Vcd.cpp
@@ -1155,6 +1173,7 @@ if(clotho_rt_bitcode_built)
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/BitcodeImage.cpp" -o "${clotho_rt_bitcode}"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/BitcodeImage.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Queue.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/AssocKey.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Runtime.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Scalar.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Sequence.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Element.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Gc.h"
