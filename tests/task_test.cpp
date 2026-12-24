@@ -578,8 +578,7 @@ TEST_CASE("a real delay inside a task rounds to the declaring scope's precision"
     CHECK(out == "2 2000\n");
 }
 
-// LRM 13.5, 4.9.7: the copy-out is a blocking assignment, made at the return. Note 127 in
-// docs/LRM_NOTES.md.
+// LRM 13.5, 4.9.7: the copy-out is a blocking assignment, made at the return.
 TEST_CASE("copy-out: an output goes to the object its actual names at the return, whatever its type") {
     CHECK(run_capture(R"(
         module m;

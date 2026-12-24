@@ -1,0 +1,4 @@
+weight from 2.0: 2
+goal from 2.5: 3
+at_least from 2.5: 3
+weight assigned from a real variable, 3.0: 3

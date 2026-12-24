@@ -1,0 +1,5 @@
+locked while on: assert pass 1, assert fail 1, cover pass 1
+unlocked: assert pass 1, assert fail 1, cover pass 1
+off: assert pass 0, assert fail 0, cover pass 0
+locked while off: assert pass 0, assert fail 0, cover pass 0
+on: assert pass 1, assert fail 1, cover pass 1

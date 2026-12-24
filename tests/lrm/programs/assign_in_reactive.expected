@@ -1,0 +1,4 @@
+after inactive: dw2=0
+after nba: dw2=0
+program after #0
+dw2 is 1 at 10

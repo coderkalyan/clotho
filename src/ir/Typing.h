@@ -7,7 +7,8 @@
 //
 // This is the one derivation of those types. The backend (ir/llvm) lowers with
 // it and the IR verifier (Verify.h) checks against it, so a rule the verifier
-// holds is exactly the rule the backend relies on.
+// holds is exactly the rule the backend relies on. A body still in HIR is typed by
+// the same definition (TypingImpl.h).
 
 #include <cstdint>
 #include <span>
@@ -46,7 +47,8 @@ ValueType value_type_of(const InternPool& pool, Ref type);
 // (a statement, or a place producer with no value of its own) has no type:
 // it gets ValueType{}, which nothing asks for. An operand that does not precede
 // `i` is malformed IR and types as ValueType{} too, which the verifier reports.
-ValueType compute_type(const Module& m, const IrView& ir, Index i, std::span<const ValueType> done);
+template<class I>
+ValueType compute_type(const Module& m, const BasicIrView<I>& ir, Index i, std::span<const ValueType> done);
 
 // The value type of every instruction of `ir`, indexed by Index. `ir` must be a
 // body of `m` (its constants and types live in `m.pool`).

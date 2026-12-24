@@ -1,0 +1,3 @@
+// The opcodes only HIR has, which hir::Builder::finish() therefore has to express in MIR's.
+// They follow the rows of ir/Opcodes.def, which states the columns, in the numeric order of
+// hir::Inst::Tag.

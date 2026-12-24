@@ -1,0 +1,4 @@
+seeded by the base constructor: 1
+srandom through a base handle: 1
+get_randstate through a base handle: 1
+set_randstate through a base handle: 1

@@ -1,0 +1,4 @@
+low driven: zzzz0101
+high driven: 10100101
+low driven twice: 101001xx
+read back: low 01xx high 1010

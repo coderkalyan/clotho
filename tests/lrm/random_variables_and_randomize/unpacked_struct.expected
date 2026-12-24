@@ -1,0 +1,4 @@
+ok=16 addr=ffff crc=77 size=3
+rand member: ok=1 data[1]=9
+plain member: ok=0 crc=77
+plain structure: ok=0 addr=3

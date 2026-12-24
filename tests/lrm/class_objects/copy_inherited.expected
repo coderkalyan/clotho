@@ -1,0 +1,10 @@
+copy string: middle
+copy queue: 1
+copy structure: one 2
+copy array of queues: 3
+copy vector: 0 x 1
+original string: middle
+original queue: 1
+original structure: one 2
+original array of queues: 3
+original vector: 0 x 1

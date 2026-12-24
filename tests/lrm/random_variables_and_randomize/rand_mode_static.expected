@@ -1,0 +1,4 @@
+off: a=0 b=0 late=0
+value kept: ok=1 s=42
+on: a=1 b=1 late=1
+a off: b.s=0 b.x=1

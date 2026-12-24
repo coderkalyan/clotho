@@ -1,0 +1,3 @@
+posedge 9
+negedge 19
+posedge, skew 5: 5

@@ -1,0 +1,7 @@
+defined, 1 hit: inherited 0.00, own 100.00
+assigned, 1 hit, at_least 1: 100.00
+assigned, 1 hit, at_least 2: 0.00
+defined, 2 hits: inherited 100.00, own 100.00
+assigned, 2 hits, at_least 2: 100.00
+assigned, 2 hits, at_least 3: 0.00
+assigned, 2 hits, at_least 2 again: 100.00

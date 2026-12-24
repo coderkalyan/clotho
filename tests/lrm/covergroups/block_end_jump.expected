@@ -1,0 +1,7 @@
+return: once=100 twice=0 others=0
+continue: once=100 twice=0
+break: once=100 twice=0
+loop others=0
+nested, inner: once=100 twice=0
+nested, function: once=100 twice=0
+nested, inner first=1

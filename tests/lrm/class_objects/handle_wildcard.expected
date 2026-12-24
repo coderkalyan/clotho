@@ -1,0 +1,4 @@
+==? same 1, other 0, null 0
+!=? same 0, other 1, null 1
+inside, found 1, not found 0
+null inside, found 1, not found 0
