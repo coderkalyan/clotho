@@ -697,27 +697,32 @@ std::vector<Lowerer::EnumMember> Lowerer::enum_members(const slang::ast::EnumTyp
 }
 
 Lowerer::EnumNameTable Lowerer::enum_name_table(const slang::ast::EnumType& et) {
-    // Each member value becomes its must-plane bytes ((width+7)/8), so a base
-    // wider than 64 bits round-trips; the runtime byte-compares.
+    // Each member value becomes three planes of (width+7)/8 bytes each, little
+    // endian: its 1 bits, its x or z bits and its z bits. The runtime
+    // byte-compares, so a value matches a member only when every x and z bit
+    // does (LRM 6.19.5.6), at any width.
     const std::vector<EnumMember> members = enum_members(et);
     const uint32_t                width   = et.bitWidth;
-    const uint32_t                vbytes  = (width + 7) / 8;
-    const uint32_t                words   = (width + 63) / 64;
+    const uint32_t                pbytes  = (width + 7) / 8;
     EnumNameTable                 tbl;
     tbl.valbufs.reserve(members.size());
     tbl.rows.reserve(members.size());
+    const ir::Ref        four = make_int_type(width, true);
+    const uint32_t       pb   = ir::plane_bytes(width);
+    std::vector<uint8_t> image;
     for (const EnumMember& m : members) {
-        const slang::SVInt&   v      = m.value;
-        const uint64_t*       raw    = v.getRawPtr();
-        const bool            unk    = v.hasUnknown();
-        const uint32_t        vwords = (static_cast<uint32_t>(v.getBitWidth()) + 63) / 64;
-        std::vector<uint64_t> vplane(std::max(words, vwords), 0);
-        for (uint32_t i = 0; i < vwords; ++i) {
-            // VPI aval (must plane): value bits, with unknown bits cleared.
-            vplane[i] = unk ? (raw[i] ^ raw[vwords + i]) : raw[i];
+        // The constant's image holds two planes of `pb` bytes, `a` and `b`: x is
+        // a 1 under b and z is a 0 under b.
+        image.clear();
+        append_svint_bytes(m.value, four, image);
+        std::vector<uint8_t> vb(size_t{ 3 } * pbytes, 0);
+        for (uint32_t i = 0; i < pbytes; ++i) {
+            const uint8_t a    = image[i];
+            const uint8_t x    = image[pb + i];
+            vb[i]              = a & ~x;
+            vb[pbytes + i]     = x;
+            vb[2 * pbytes + i] = x & ~a;
         }
-        std::vector<uint8_t> vb(vbytes, 0);
-        std::memcpy(vb.data(), vplane.data(), vbytes);
         tbl.valbufs.push_back(std::move(vb));
         tbl.rows.push_back({ std::span<const uint8_t>(tbl.valbufs.back()), m.name });
     }

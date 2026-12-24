@@ -320,11 +320,7 @@ bug "random_variables_and_randomize/hooks_shared_object" #568 hooks run in the w
 bug "random_variables_and_randomize/illegal_rand_mode_query_array" #566 a query of a whole array is accepted
 bug "random_variables_and_randomize/object_handle_inactive" #564 `rand_mode` acts on the object, not the handle, and TODO: Constraint blocks, and TODO: Inline constraints
 bug "random_variables_and_randomize/rand_mode_handle_element" #564 `rand_mode` acts on the object, not the handle, and TODO: rand_mode() on a subelement, and TODO: Constraint blocks
-bug "random_variables_and_randomize/rand_static" #157 a `static rand` property is not randomized
-bug "random_variables_and_randomize/randc_enum_narrow" #191 `randc` on an enumeration leaves its names
-bug "random_variables_and_randomize/randc_static" #157 a `static rand` property is not randomized
 bug "random_variables_and_randomize/rand_mode_handle_variable" #564 `rand_mode` acts on the object, not the handle
-bug "random_variables_and_randomize/mode_argument_is_bit" #565 the argument of `rand_mode` is not converted to `bit`
 bug "random_generation_and_stability/object_contained" #682 a contained object uses its own RNG
 bug "random_generation_and_stability/range_named_arguments" #383 legal code rejected
 bug "random_generation_and_stability/scope_local_qualifier" #383 legal code rejected, and TODO: Inline constraints
@@ -1043,7 +1039,6 @@ refused "random_variables_and_randomize/rand_four_state_constrained" TODO: Const
 refused "random_variables_and_randomize/rand_mode_array" TODO: Inline constraints, and TODO: rand_mode() on a subelement
 refused "random_variables_and_randomize/rand_mode_element_in_constraint" TODO: rand_mode() on a subelement, and TODO: Inline constraints
 refused "random_variables_and_randomize/rand_mode_in_constraint" TODO: Constraint solver and the random-variable model
-refused "random_variables_and_randomize/rand_mode_static" #157 a `static rand` property is not randomized, and TODO: Inline constraints
 refused "random_variables_and_randomize/rand_mode_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints, and TODO: rand_mode() on a subelement
 refused "random_variables_and_randomize/rand_mode_struct_in_constraint" TODO: Constraint solver and the random-variable model
 refused "random_variables_and_randomize/rand_range" TODO: Inline constraints
@@ -1054,7 +1049,6 @@ refused "random_variables_and_randomize/rand_uniform_real" TODO: Constraint solv
 refused "random_variables_and_randomize/randc_array" #139 `randc` on an array property
 refused "random_variables_and_randomize/randc_constrained_cycle" TODO: Constraint blocks
 refused "random_variables_and_randomize/randc_constraint_change" TODO: Inline constraints
-refused "random_variables_and_randomize/randc_enum" #52 `randc` wider than 8 bits, and #191 `randc` on an enumeration leaves its names
 refused "random_variables_and_randomize/randc_failure" TODO: Constraint solver and the random-variable model
 refused "random_variables_and_randomize/randc_solved_first" TODO: Constraint blocks
 refused "random_variables_and_randomize/randomize_virtual" TODO: Constraint blocks

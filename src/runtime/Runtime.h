@@ -1118,8 +1118,8 @@ void rt_urandom_seed(uint64_t* state, uint64_t seed);
 //
 // One cyclic draw for a `randc` property. `seen` is that property's 256-bit
 // "already used this cycle" bitmap (4 words, word 0 holding values 0-63) and
-// `nvals` is its value count 1 << width, a power of two in [2, 256] (the
-// frontend refuses a randc wider than 8 bits). Picks uniformly among the values
+// `nvals` is its value count, in [1, 256]: 1 << width for an integral property,
+// the number of named constants for an enum. Picks uniformly among the values
 // in [0, nvals) whose bit is still clear, sets that bit and returns the value;
 // when no bit is clear the permutation has been exhausted, so the bitmap is
 // cleared first and a fresh cycle begins -- LRM §18.6's guarantee that no value
@@ -1924,10 +1924,11 @@ void rt_string_toupper(rt_string* dst, const rt_string* src, const rt_alloc_site
 void rt_string_tolower(rt_string* dst, const rt_string* src, const rt_alloc_site* site);
 
 // dst = the source name of the enum member whose value equals `val`, or "" if
-// none matches (LRM §6.19.2 e.name()). `val` is the operand's must-plane bytes
-// (`vbytes` = (width+7)/8) and `values` is the `count` member values packed
-// contiguously (`vbytes` each); `names` / `lens` are the parallel name table.
-// Byte-compared, so a base wider than 64 bits works. With `fmt_fallback` set, a
+// none matches (LRM §6.19.5.6 e.name()). `val` is the operand's three planes, its
+// 1 bits, x or z bits and z bits, `vbytes` = 3 * ((width+7)/8) bytes in all, and
+// `values` is the `count` member values in that layout packed contiguously
+// (`vbytes` each); `names` / `lens` are the parallel name table. Byte-compared,
+// so x and z bits match only themselves at any width. With `fmt_fallback` set, a
 // value matching no member instead renders as a decimal leaf of `width` bits,
 // signed when `is_signed` — LRM §21.2.1.6's rule for `%p` of an enum ("according
 // to the base type"), against §6.19.2's "" for `.name()`.
