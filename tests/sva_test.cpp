@@ -6389,3 +6389,24 @@ TEST_CASE("an action block's virtual call does not reach an unrelated class") {
     )")
             .starts_with("action\nq=5\n"));
 }
+
+// LRM 16.14.6.4: an instance that has matured is not affected by any disable. The design has
+// no deferred report for the disable to flush.
+TEST_CASE("disabling a procedure leaves its matured concurrent assertion alone") {
+    CHECK(sva_run_capture(R"(
+        module t;
+          bit clk;
+          initial begin : p
+            #5;
+            a1: assert property (@(posedge clk) 1'b0) else $display("a1 failed at %0t", $time);
+            #100;
+          end
+          initial begin
+            #7 disable p;
+            #2 clk = 1;
+            #1 $finish;
+          end
+        endmodule
+    )")
+            .starts_with("a1 failed at 9\n"));
+}

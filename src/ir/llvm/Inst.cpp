@@ -1192,6 +1192,7 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::DeferFlush:
             // LRM 16.4.4. Bump the counter's high half so pending deferred reports never mature.
             // Unique and priority checks compare only the low half (LRM 12.4.2.1).
+            // A process that can report nothing deferred has no counter.
             if (p.label == kNoDisableTarget && in_subroutine()) {
                 // A task resume is a flush point of the calling thread (LRM 16.4.2).
                 if (gen_slot_ != nullptr) {
@@ -1209,9 +1210,9 @@ void BodyEmitter::lower_inst(Index i) {
                 emit_defer_gen_bump();
             } else if (p.label == kDisableOwnTarget) {
                 emit_defer_gen_bump_at(defer_gen_ptr(), kGenDisableBump);
-            } else {
-                emit_defer_gen_bump_at(defer_gen_ptr_for(design_.sched_state_.group_of[mod_.disable_flush_proc[p.label]]),
-                                       kGenDisableBump);
+            } else if (const uint32_t target = mod_.disable_flush_proc[p.label];
+                       design_.facts_.processes[target].gen_counter) {
+                emit_defer_gen_bump_at(defer_gen_ptr_for(design_.sched_state_.group_of[target]), kGenDisableBump);
             }
             return;
         case Inst::Tag::DisableAbort:
