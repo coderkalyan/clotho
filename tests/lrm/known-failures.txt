@@ -177,6 +177,7 @@ bug "gate_and_net_delays/unpacked_net_delay" #383 legal code rejected, and TODO:
 bug "gate_and_net_delays/vector_net_delay_staggered" #498 one pending change for all bits
 bug "gates_and_switches/cmos_values" #506 x instead of the driven value
 bug "procedural_continuous_assignments/force_static_property" #494 legal code rejected
+bug "gate_and_net_delays/net_delay_inertial" #498 one pending change for all bits
 refused "selection_statements/case_inside_array" #425 array as an item
 refused "selection_statements/report_flush_deferred_same_process" TODO: Deferred immediate assertion reports: `$display` as the action
 refused "selection_statements/violation_reports_off" TODO: Assertion control state for every assertion kind: `$assertcontrol` of violation reports
@@ -422,7 +423,6 @@ refused "gate_and_net_delays/net_delay_inertial_rise_fall" TODO: Rise, fall and 
 refused "gate_and_net_delays/net_delay_resolved_value" TODO: Rise, fall and turn-off delays
 refused "gate_and_net_delays/nettype_net_delay" TODO: User-defined nettypes
 refused "gate_and_net_delays/net_three_delays" TODO: Rise, fall and turn-off delays
-refused "gate_and_net_delays/net_delay_inertial" TODO: Rise, fall and turn-off delays, and #498
 refused "gate_and_net_delays/nettype_resolved_delay" TODO: User-defined nettypes
 refused "gate_and_net_delays/real_delay" TODO: Rise, fall and turn-off delays
 refused "gate_and_net_delays/three_delays" TODO: Rise, fall and turn-off delays
