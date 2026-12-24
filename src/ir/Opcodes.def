@@ -516,8 +516,5 @@ OPCODE(ProgramExit,           "program_exit",             None,        fx::none,
 // Testbench code by construction, so both block thunk elision.
 OPCODE(CoverQuery,            "cover_query",              Extra,       fx::blocks,  ty::custom,    CoverInfo)
 OPCODE(CoverCtl,              "cover_ctl",                Extra,       fx::blocks,  ty::none,      CoverInfo)
-// A nonblocking store that a `force` or procedural `assign` can override: the NBA region drops it
-// while either is set, because LRM 10.6.2 decides at the update. Simulation only.
-OPCODE(StoreNbGated,          "store_nb_gated",           OpExtra,     fx::none,    ty::none,      StoreNbGatedInfo)
 // The object's identity number, 0 for null: what a handle formats as, the same in every run.
 OPCODE(HandleIdentity,        "handle_identity",          Unary,       fx::none,    ty::word)

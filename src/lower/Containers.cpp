@@ -1414,7 +1414,6 @@ ir::Index Lowerer::lower_assoc_traverse(ir::Place               a,
     const ir::Type at = std::get<ir::Type>(module_.pool.get(aty));
     assert(at.right == 0 && "slang rejects a traversal of a wildcard index");
     const auto       kr        = static_cast<ir::Ref>(at.fields_id);
-    const ForceInfo* force     = pca_info_of_lvalue(arg);
     const ir::Place  dst       = lower_lvalue(arg, b, Access::Write);
     const TempCell   key       = make_temp_cell(kr, "assoc_key");
     const bool       allocates = names_assoc_entry(arg);
@@ -1423,7 +1422,7 @@ ir::Index Lowerer::lower_assoc_traverse(ir::Place               a,
         if (is_agg_abi_ref(kr) || is_handle_ref(kr)) {
             emit_agg_copy(dst, from, kr, T::Store, b, l);
         } else {
-            store_or_gate(force, T::Store, dst, b.load(from, l), b, l);
+            assign_place(dst, b.load(from, l), b, l);
         }
     };
 
@@ -2073,9 +2072,12 @@ void Lowerer::unpack_stream_dest(const Expression&    dest,
     }
     const ir::Ref   ty  = lower_type(*d.type);
     const ir::Index val = take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l);
-    // Same per-operand force gating as an lvalue concatenation: a forced
-    // destination keeps its value while its siblings still take their slice.
-    store_or_gate(pca_info_of_lvalue(d), tag, lower_lvalue(d, b, Access::Write), val, b, l, nbt);
+    // As an operand of an lvalue concatenation: a forced destination keeps its value
+    // while its siblings still take their slice.
+    if (nbt != nullptr) {
+        reject_timed_force_write(d);
+    }
+    assign_place(lower_lvalue(d, b, Access::Write), val, b, l, WriteWhen::of(tag, nbt));
 }
 
 // A fixed unpacked array / struct destination: the exact inverse of
@@ -2111,7 +2113,7 @@ void Lowerer::unpack_stream_agg(ir::Place            lv,
         // the mirror of serialize_agg_lvalue's own guard.
         unsupported("unpacking a stream into a non-integral aggregate leaf is not supported");
     }
-    store_leaf(tag, nbt, lv, take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l), b, l);
+    assign_place(lv, take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l), b, l, WriteWhen::of(tag, nbt));
 }
 
 // The greedy destination: it takes every bit the fixed-size destinations left

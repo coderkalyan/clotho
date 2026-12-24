@@ -78,19 +78,20 @@ void Lowerer::scatter_bits(ir::Index                                      value,
 }
 
 // Assigns `value`, which is of the target's type, except where a force holds (LRM 10.6.2).
-// `tag` and `nbt` say when, as for store_leaf.
-void Lowerer::write_target(const AssignTarget&  target,
-                           ir::Index            value,
-                           hir::Builder&        b,
-                           ir::SourceLoc        l,
-                           hir::Inst::Tag       tag,
-                           const IntraNbTiming* nbt) {
+void Lowerer::write_target(const AssignTarget& target,
+                           ir::Index           value,
+                           hir::Builder&       b,
+                           ir::SourceLoc       l,
+                           WriteWhen           when) {
     if (const auto* place = std::get_if<ir::Place>(&target.storage)) {
-        store_or_gate(pca_info_of_lvalue(*target.expr), tag, *place, value, b, l, nbt);
+        if (when.timing != nullptr) {
+            reject_timed_force_write(*target.expr);
+        }
+        assign_place(*place, value, b, l, when);
         return;
     }
     if (const auto* c = std::get_if<AssignTarget::StringChar>(&target.storage)) {
-        if (tag != hir::Inst::Tag::Store) {
+        if (when.at != hir::When::Now) {
             // TODO: nonblocking assignment to strings (needs a string-aware NBA staging path).
             throw LowerError{ ErrorReason::Unsupported,
                               "nonblocking assignment to a string is not supported",
@@ -107,7 +108,7 @@ void Lowerer::write_target(const AssignTarget&  target,
       value,
       ops.size(),
       [&](size_t k) -> const Expression& { return *ops[k].expr; },
-      [&](size_t k, ir::Index bits) { write_target(ops[k], bits, b, l, tag, nbt); },
+      [&](size_t k, ir::Index bits) { write_target(ops[k], bits, b, l, when); },
       b,
       l);
 }

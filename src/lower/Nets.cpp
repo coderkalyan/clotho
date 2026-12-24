@@ -1434,7 +1434,7 @@ void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
             unsupported("continuous assignment delay is only supported for a whole integral "
                         "scalar target");
         }
-        if (const ValueSymbol* root = lvalue_root(left); root != nullptr && force_info_of(*root) != nullptr) {
+        if (const ValueSymbol* root = lvalue_root(left); root != nullptr && force_state_of(*root) != nullptr) {
             // TODO: a delayed continuous assignment onto a force-target variable. The
             // delayed store commits from the timing wheel with no force gate, so it
             // lands over an active force (LRM 10.6.2: the force overrides a continuous
@@ -1543,14 +1543,9 @@ const ValueSymbol* Lowerer::force_target_var(const Expression& lhs) {
     return (sym != nullptr && !is_net) ? sym : nullptr;
 }
 
-// The ForceInfo for a signal already registered forceable, or null.
-ForceInfo* Lowerer::force_info_of(const ValueSymbol& sym) {
+const ir::ForceState* Lowerer::force_state_of(const ValueSymbol& sym) {
     const auto sit = sigmap_.find(&canonical_value_symbol(sym));
-    if (sit == sigmap_.end()) {
-        return nullptr;
-    }
-    const auto fit = pca_->vars.find(static_cast<uint32_t>(sit->second));
-    return fit == pca_->vars.end() ? nullptr : &fit->second;
+    return sit == sigmap_.end() ? nullptr : module_.force_state(sit->second);
 }
 
 // Classify-pass scan: register a net `force` site for every `force` of a net in a
@@ -1643,8 +1638,8 @@ void Lowerer::scan_pca_targets(const RootSymbol& root, PcaTargets& out) {
 void Lowerer::alloc_unscoped_pca_states() {
     for (const auto& [sym, assign] : pca_->unscoped) {
         const ir::Signal v          = signal_of(*sym);
-        const auto [it, inserted]   = pca_->vars.try_emplace(static_cast<uint32_t>(v));
-        ForceInfo&       fi         = it->second;
+        const auto [it, inserted]   = module_.force_states.try_emplace(static_cast<uint32_t>(v));
+        ir::ForceState&  fs         = it->second;
         const auto       state      = [&](const char* tag) {
             ir::SignalInfo info;
             info.name = module_.signal(v).name + tag;
@@ -1654,11 +1649,10 @@ void Lowerer::alloc_unscoped_pca_states() {
             return s;
         };
         if (inserted) {
-            fi.site = state("$force_site");
+            fs.force_site = state("$force_site");
         }
-        if (assign && !fi.has_assign) {
-            fi.has_assign  = true;
-            fi.assign_site = state("$assign_site");
+        if (assign && !fs.assign_site) {
+            fs.assign_site = state("$assign_site");
         }
     }
 }
@@ -1814,14 +1808,13 @@ void Lowerer::join_pca_targets() {
                     scope_id = scope->second.index;
                 }
                 ir::InstanceScope* node = scope_node(scope_id);
-                const auto [it, inserted] = pca_->vars.try_emplace(static_cast<uint32_t>(tsig));
-                ForceInfo&         fi     = it->second;
+                const auto [it, inserted] = module_.force_states.try_emplace(static_cast<uint32_t>(tsig));
+                ir::ForceState& fs        = it->second;
                 if (inserted) {
-                    fi.site = new_pca_state("$force_site", tsig, node);
+                    fs.force_site = new_pca_state("$force_site", tsig, node);
                 }
-                if (m.assign && !fi.has_assign) {
-                    fi.has_assign  = true;
-                    fi.assign_site = new_pca_state("$assign_site", tsig, node);
+                if (m.assign && !fs.assign_site) {
+                    fs.assign_site = new_pca_state("$assign_site", tsig, node);
                 }
             }
         }
@@ -1834,18 +1827,37 @@ void Lowerer::join_pca_targets() {
 // reestablish). Appends that wait event for every forceable root `lhs` writes, each
 // operand of a concatenation (whose own root is none) included; a no-op otherwise.
 std::vector<ir::WaitEvent> Lowerer::with_force_wake(std::vector<ir::WaitEvent> ev, const Expression& lhs) {
-    if (lhs.kind == ExpressionKind::Concatenation) {
-        for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
-            ev = with_force_wake(std::move(ev), *op);
+    const ValueSymbol* r = nullptr;
+    switch (lhs.kind) {
+        case ExpressionKind::Concatenation:
+            for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
+                ev = with_force_wake(std::move(ev), *op);
+            }
+            return ev;
+        case ExpressionKind::Conversion:
+            return with_force_wake(std::move(ev), lhs.as<ConversionExpression>().operand());
+        case ExpressionKind::ElementSelect:
+            return with_force_wake(std::move(ev), lhs.as<ElementSelectExpression>().value());
+        case ExpressionKind::RangeSelect:
+            return with_force_wake(std::move(ev), lhs.as<RangeSelectExpression>().value());
+        case ExpressionKind::MemberAccess: {
+            // A static property named through an object handle is the class's one
+            // variable (LRM 8.9), not a part of the handle.
+            const auto& ma   = lhs.as<MemberAccessExpression>();
+            const auto* prop = ma.member.as_if<slang::ast::ClassPropertySymbol>();
+            if (prop == nullptr || prop->lifetime != slang::ast::VariableLifetime::Static) {
+                return with_force_wake(std::move(ev), ma.value());
+            }
+            r = prop;
+            break;
         }
-        return ev;
+        default:
+            r = lvalue_root(lhs);
+            break;
     }
-    if (lhs.kind == ExpressionKind::Conversion) {
-        return with_force_wake(std::move(ev), lhs.as<ConversionExpression>().operand());
-    }
-    if (const ValueSymbol* r = lvalue_root(lhs)) {
-        if (ForceInfo* fi = force_info_of(*r)) {
-            ev.push_back(ir::WaitEvent{ .signal = fi->site, .edge = ir::Edge::Any });
+    if (r != nullptr) {
+        if (const ir::ForceState* fs = force_state_of(*r)) {
+            ev.push_back(ir::WaitEvent{ .signal = fs->force_site, .edge = ir::Edge::Any });
         }
     }
     return ev;
@@ -1856,22 +1868,14 @@ ir::Index Lowerer::site_const(uint32_t id, hir::Builder& b, ir::SourceLoc l) {
     return b.constant(module_.pool.put_int(make_int_type(32, false), id), l);
 }
 
-// The lvalue of a force / assign state signal: the signal itself, or, for a write
-// through a virtual interface handle, the same def-local signal of the instance
-// `handle` names (the state is the representative's, see join_pca_targets).
-ir::Place Lowerer::pca_state_lv(ir::Signal state, ir::Index handle, hir::Builder& b, ir::SourceLoc l) {
-    return handle == ir::kNoIndex ? b.signal(state, l) : b.iface_signal(handle, state, l);
-}
-
 // `force_site === id` (CaseEq never yields x; the site is 2-state anyway). `state_lv`, when
 // given, gets the lvalue of the state signal it reads.
 ir::Index Lowerer::site_is(ir::Signal                site,
                            uint32_t                  id,
                            hir::Builder&             b,
                            ir::SourceLoc             l,
-                           ir::Index                 handle,
                            std::optional<ir::Place>* state_lv) {
-    const ir::Place lv = pca_state_lv(site, handle, b, l);
+    const ir::Place lv = b.signal(site, l);
     if (state_lv != nullptr) {
         *state_lv = lv;
     }
@@ -1880,44 +1884,20 @@ ir::Index Lowerer::site_is(ir::Signal                site,
     return b.binary(hir::Inst::Tag::CaseEq, cur, want, l);
 }
 
-// `not forced` and, if an assign layer exists, `not assigned` — the predicate
-// that lets an ordinary write / the assign-layer driver through. force > assign
-// > ordinary (LRM 10.6): ordinary is gated on both, the assign driver on force.
-ir::Index Lowerer::not_forced(const ForceInfo& fi,
-                              bool             also_assign,
-                              hir::Builder&    b,
-                              ir::SourceLoc    l,
-                              ir::Index        handle) {
-    ir::Index pred = site_is(fi.site, 0, b, l, handle);
-    if (also_assign && fi.has_assign) {
-        pred = b.binary(hir::Inst::Tag::Land, pred, site_is(fi.assign_site, 0, b, l, handle), l);
+void Lowerer::reject_timed_force_write(const Expression& lhs) {
+    if (force_state_of_lvalue(lhs) != nullptr) {
+        // TODO: intra-assignment timing (`x = #5 e` / `x <= @e2 e`) on a write to a
+        // force target. LRM 10.6.2 suppresses the update, which for a delayed
+        // assignment is decided when it commits, not when the RHS is sampled; the
+        // deferred records (store_nb_delay / store_nb_event) carry no predicate.
+        unsupported("intra-assignment timing on a write to a force-target variable "
+                    "is not supported");
     }
-    return pred;
 }
 
-// An ordinary blocking/nonblocking write to a forced/assigned variable, of any
-// lvalue shape rooted at it: the whole variable, a bit/part/element-select of
-// it, or a packed struct/union member. LRM 10.6.2 suppresses the *update*, not
-// the statement, so the lvalue and the RHS are evaluated (their side effects
-// run) and only the store is gated on "neither a force nor an assign active".
-// A select's store is narrowing over live storage that already holds the forced
-// value, so dropping it leaves exactly the forced value in place — the same
-// shape-agnostic gate the whole-variable write uses.
-ir::Index Lowerer::gated_store(const AssignmentExpression& a, const ForceInfo& fi, hir::Builder& b) {
-    const ir::SourceLoc l   = loc(a);
-    const hir::Inst::Tag tag = a.isNonBlocking() ? hir::Inst::Tag::StoreNb : hir::Inst::Tag::Store;
-    const ir::Index     rhs = lower_expr(a.right(), b);
-    const ir::Place     lv  = lower_lvalue(a.left(), b, Access::Write);
-    store_or_gate(&fi, tag, lv, rhs, b, l);
-    return rhs;
-}
-
-// The force / `assign` site state governing writes to an lvalue, keyed on its
-// root: null when that root is not a procedural-continuous-assignment target
-// anywhere in the design, i.e. when the write needs no gate at all. A member
-// written through a virtual interface handle answers with its representative's
-// state, which store_or_gate reads through the handle.
-ForceInfo* Lowerer::pca_info_of_lvalue(const Expression& lhs) {
+// A member written through a virtual interface handle answers with its representative's
+// state.
+const ir::ForceState* Lowerer::force_state_of_lvalue(const Expression& lhs) {
     if (const MemberAccessExpression* ma = vif_member_access(lhs)) {
         const std::optional<ir::Signal> rep = vif_member_rep_quiet(*ma);
         if (!rep) {
@@ -1926,11 +1906,10 @@ ForceInfo* Lowerer::pca_info_of_lvalue(const Expression& lhs) {
         // Every instance of a type with a forced member has its state before any
         // write of it lowers (scan_pca_targets), so the representative answers
         // for all of them.
-        const auto fit = pca_->vars.find(static_cast<uint32_t>(*rep));
-        return fit == pca_->vars.end() ? nullptr : &fit->second;
+        return module_.force_state(*rep);
     }
     const ValueSymbol* root = lvalue_root(lhs);
-    return root == nullptr ? nullptr : force_info_of(*root);
+    return root == nullptr ? nullptr : force_state_of(*root);
 }
 
 // The member access a `vif.m` lvalue (or a select of one) writes through, or null
@@ -1960,61 +1939,6 @@ const MemberAccessExpression* Lowerer::vif_member_access(const Expression& lhs) 
                 return nullptr;
         }
     }
-}
-
-// The handle a lowered lvalue reaches its root through (the op of its IfaceSignal
-// root), or kNoIndex for an lvalue rooted at a signal of its own.
-ir::Index Lowerer::vif_handle_of(ir::Place lv, const hir::Builder& b) {
-    const ir::Index root = b.root(lv);
-    return b.tag(root) == hir::Inst::Tag::IfaceSignal ? b.payload(root).op_extra.op : ir::kNoIndex;
-}
-
-// The update half of an ordinary procedural write: a plain store when the
-// target is no force/assign target (`fi` null), else a store dropped while an
-// override owns the target. LRM 10.6.2 suppresses the update alone — whatever
-// the statement already evaluated (RHS, lvalue selectors, the read of a
-// read-modify-write) stands, and the override's value survives untouched. A
-// blocking update happens here, so it is gated here; a nonblocking one happens
-// in the NBA region, so StoreNbGated hands the state to the commit.
-void Lowerer::store_or_gate(const ForceInfo*     fi,
-                            hir::Inst::Tag       tag,
-                            ir::Place            lv,
-                            ir::Index            v,
-                            hir::Builder&        b,
-                            ir::SourceLoc        l,
-                            const IntraNbTiming* nbt) {
-    if (fi == nullptr) {
-        store_leaf(tag, nbt, lv, v, b, l);
-        return;
-    }
-    if (nbt != nullptr) {
-        // TODO: the same gap lower_assign's force-target guard names, reached
-        // through a DECOMPOSING target instead of a whole one -- a concatenation
-        // or streaming operand whose own root is a force target, which
-        // lvalue_root of the statement's lvalue cannot see. LRM 10.6.2 decides
-        // the suppression when the deferred update commits, not when it is
-        // armed, and store_nb_delay / store_nb_event carry no predicate.
-        unsupported("intra-assignment timing on a write to a force-target variable "
-                    "is not supported");
-    }
-    v = in_lvalue_domain(lv, v, b, l);
-    // Through a virtual interface handle, the state of the instance it names.
-    const ir::Index handle = vif_handle_of(lv, b);
-    if (tag == hir::Inst::Tag::StoreNb) {
-        std::optional<ir::Place> assign_site;
-        if (fi->has_assign) {
-            assign_site = pca_state_lv(fi->assign_site, handle, b, l);
-        }
-        b.store_nb_gated(lv, v, pca_state_lv(fi->site, handle, b, l), assign_site, l);
-        return;
-    }
-    const ir::Index pred = not_forced(*fi, /*also_assign=*/true, b, l, handle);
-    b.open_region();
-    b.store(tag, lv, v, l);
-    const ir::ExtraSlice then_r = b.close_region();
-    b.open_region();
-    const ir::ExtraSlice else_r = b.close_region();
-    b.cond(pred, then_r, else_r, l);
 }
 
 // Common target resolution for force / assign / release / deassign: the whole
@@ -2132,8 +2056,8 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
             });
             return;
         }
-        ForceInfo* fip = force_info_of(*sym);
-        if (fip == nullptr) {
+        const ir::ForceState* fs = force_state_of(*sym);
+        if (fs == nullptr) {
             // The Classify scan registers every target of a force statement in this
             // top's procedural blocks. What is left is a target that scan never met.
             unsupported(kUnregisteredForce);
@@ -2143,10 +2067,10 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
         }
         // Variable force: highest priority. Apply now unconditionally, then track
         // the RHS while this site stays the active force (last-force-wins).
-        ForceInfo&       fi      = *fip;
-        const uint32_t   id      = ++fi.next_site;
         const ir::Signal v       = signal_of(*sym);
-        const ir::Place  site_lv = b.signal(fi.site, l);
+        const uint32_t   id      = ++pca_->ids[static_cast<uint32_t>(v)].force;
+        const ir::Signal site    = fs->force_site;
+        const ir::Place  site_lv = b.signal(site, l);
         const ir::Index  id_val  = site_const(id, b, l);
         b.mark_override(b.store(site_lv, id_val, l), ir::OverrideKind::ForceState);
         const ir::Place dst = b.signal(v, l);
@@ -2154,31 +2078,32 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
         b.mark_override(b.store(dst, rhs, l), ir::OverrideKind::ForceApply, site_lv);
         std::optional<ir::Place> reeval_state;
         add_pca_reeval(a, v, l, {}, ir::OverrideKind::ForceApply, reeval_state, [&](hir::Builder& rb) {
-            return site_is(fi.site, id, rb, l, ir::kNoIndex, &reeval_state);
+            return site_is(site, id, rb, l, &reeval_state);
         });
         return;
     }
 
     // Procedural continuous `assign` (LRM 10.6.1) — variables only.
-    const ValueSymbol* sym = pca_target_var(a.left(), "procedural continuous assign");
-    ForceInfo*         fip = force_info_of(*sym);
-    if (fip == nullptr) {
+    const ValueSymbol*    sym = pca_target_var(a.left(), "procedural continuous assign");
+    const ir::ForceState* fs  = force_state_of(*sym);
+    if (fs == nullptr) {
         unsupported("procedural continuous assign on a hierarchical or cross-scope target "
                     "is not supported");
     }
-    ForceInfo&       fi = *fip;
-    const ir::Signal v  = signal_of(*sym);
+    const ir::Signal v           = signal_of(*sym);
+    const ir::Signal force_site  = fs->force_site;
+    const ir::Signal assign_site = fs->assign_site.value();
 
     // Procedural continuous `assign` (LRM 10.6.1): overrides ordinary procedural
     // writes, is itself overridden by force. assign_site was allocated by the
     // scan. Apply now while not force-overridden, then track the RHS; the
     // re-eval also wakes on force_site so `release` reestablishes this assign.
-    const uint32_t  id      = ++fi.next_assign;
-    const ir::Place site_lv = b.signal(fi.assign_site, l);
+    const uint32_t  id      = ++pca_->ids[static_cast<uint32_t>(v)].assign;
+    const ir::Place site_lv = b.signal(assign_site, l);
     const ir::Index id_val  = site_const(id, b, l);
     b.mark_override(b.store(site_lv, id_val, l), ir::OverrideKind::AssignState);
     {
-        const ir::Index pred = not_forced(fi, /*also_assign=*/false, b, l);
+        const ir::Index pred = site_is(force_site, 0, b, l);
         b.open_region();
         const ir::Place dst = b.signal(v, l);
         const ir::Index rhs = lower_expr(a.right(), b);
@@ -2192,12 +2117,12 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
     add_pca_reeval(a,
                    v,
                    l,
-                   { ir::WaitEvent{ .signal = fi.site, .edge = ir::Edge::Any } },
+                   { ir::WaitEvent{ .signal = force_site, .edge = ir::Edge::Any } },
                    ir::OverrideKind::AssignApply,
                    reeval_state,
                    [&](hir::Builder& rb) {
-                       const ir::Index assigned = site_is(fi.assign_site, id, rb, l, ir::kNoIndex, &reeval_state);
-                       const ir::Index unforced = not_forced(fi, /*also_assign=*/false, rb, l);
+                       const ir::Index assigned = site_is(assign_site, id, rb, l, &reeval_state);
+                       const ir::Index unforced = site_is(force_site, 0, rb, l);
                        return rb.binary(hir::Inst::Tag::Land, assigned, unforced, l);
                    });
 }
@@ -2228,8 +2153,8 @@ void Lowerer::lower_proc_deassign(const ProceduralDeassignStatement& s, hir::Bui
                     " is only supported on a whole variable/net or a constant bit/part-"
                     "select of a net (LRM 10.6)");
     }
-    ForceInfo* fi = force_info_of(*sym);
-    if (fi == nullptr) {
+    const ir::ForceState* fs = force_state_of(*sym);
+    if (fs == nullptr) {
         // release/deassign of a variable never forced/assigned is a legal no-op
         // (LRM 10.6): no site state to clear, and the value already holds.
         return;
@@ -2238,13 +2163,13 @@ void Lowerer::lower_proc_deassign(const ProceduralDeassignStatement& s, hir::Bui
         // Clear the force. Storing force_site services its wait queue and wakes
         // everything gated on it: a variable's active assign / continuous driver
         // reestablishes, otherwise the value holds (LRM 10.6.2).
-        const ir::Place site_lv = b.signal(fi->site, l);
+        const ir::Place site_lv = b.signal(fs->force_site, l);
         const ir::Index none    = site_const(0, b, l);
         b.mark_override(b.store(site_lv, none, l), ir::OverrideKind::ForceState);
-    } else if (fi->has_assign) {
+    } else if (fs->assign_site) {
         // deassign (LRM 10.6.1): end the procedural continuous assign; the value
         // holds. A never-assigned variable is a no-op (no assign_site).
-        const ir::Place site_lv = b.signal(fi->assign_site, l);
+        const ir::Place site_lv = b.signal(*fs->assign_site, l);
         const ir::Index none    = site_const(0, b, l);
         b.mark_override(b.store(site_lv, none, l), ir::OverrideKind::AssignState);
     }
@@ -3155,7 +3080,7 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
                 continue;
             }
             const ValueSymbol* root = lvalue_root(conns[i]->as<AssignmentExpression>().left());
-            if (root != nullptr && force_info_of(*root) != nullptr) {
+            if (root != nullptr && force_state_of(*root) != nullptr) {
                 unsupported("a gate or switch output on a force-target variable is not supported");
             }
         }
@@ -3457,7 +3382,7 @@ void Lowerer::emit_gate_as_process(GateTerm                   output,
     if (delay_expr != nullptr) {
         b.store_inertial_delay(lv, val, scaled_delay(*delay_expr, b), l);
     } else {
-        b.store(lv, val, l);
+        assign_place(lv, val, b, l);
     }
     add_continuous_process(std::move(wait_events), l, b);
 }

@@ -1184,3 +1184,24 @@ TEST_CASE("ref class handle: the callee's reassignment is the caller's handle") 
     )");
     CHECK(out == "7\n");
 }
+
+// A port connection is a continuous assignment (LRM 23.3.3), which converts to its
+// target's type (10.8), here a 2-state member of a 4-state packed struct (7.2.1).
+TEST_CASE("data model: an output port copies into a 2-state member of a 4-state packed struct") {
+    CHECK(run_capture(R"(
+        module sub(input int i, output int o);
+            assign o = i;
+        endmodule
+        module m;
+            struct packed { logic [3:0] hi; int f; logic [3:0] lo; } s;
+            int v;
+            sub u(.i(v), .o(s.f));
+            initial begin
+                s.hi = 4'h9;
+                s.lo = 4'h6;
+                v = 42;
+                #1 $display("%h %0d %h", s.hi, s.f, s.lo);
+            end
+        endmodule
+    )") == "9 42 6\n");
+}

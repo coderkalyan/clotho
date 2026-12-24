@@ -59,10 +59,11 @@ scoped to the statically known forceable set.
   process is sensitive to RHS reads **and `force_site`**, which is what makes
   `release` reestablish it. `release` clears `force_site`; `deassign` clears
   `assign_site`.
-- Ordinary writers are gated on `force_site == 0 && assign_site == 0`; the gate
-  keys off the write's **root** signal, so whole writes, selects, packed-struct
-  members, RMW, concat-lvalue operands and call copy-out all use
-  `store_or_gate`. Release-hold falls out: while forced the write drops, after
+- Ordinary writers are gated on `force_site == 0 && assign_site == 0`. Lowering
+  emits an HIR `assign`, and `hir::Builder::finish` gates it where the **root**
+  signal of its place has state (`ir::Module::force_states`), so whole writes,
+  selects, packed-struct members, RMW, concat-lvalue operands and call copy-out
+  take one path. Release-hold falls out: while forced the write drops, after
   release the next write lands.
 - A module-level continuous `assign` and a child's output-port copy
   (`wire_ports`, an implicit continuous assignment, LRM 4.9.6) are gated and

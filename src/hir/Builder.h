@@ -46,8 +46,13 @@ public:
         return ir::lvalue_root(*this, ir::place_as_value(p)).root;
     }
 
+    // `place = value`, or `place <= value`; `value` has the type of `place`. While a `force` or a
+    // procedural `assign` owns the variable, the update is dropped (LRM 10.6).
+    ir::Index assign(ir::Place place, ir::Index value, When when, ir::SourceLoc loc);
+
     using BasicBuilder::finish; // $finish
-    // Convert the body to MIR. The builder is spent afterwards, and the HIR goes with it.
+    // Convert the body to MIR. The builder is spent afterwards, and the HIR goes with it. The
+    // module's force_states must hold every variable the body assigns that has one.
     ir::Ir finish();
 };
 

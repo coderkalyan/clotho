@@ -105,26 +105,128 @@ TEST_CASE("force: an interface member forced under one top, written under anothe
 }
 
 // A class static property is a variable (LRM 8.9), so a force overrides its writes
-// until the release (LRM 10.6.2). No oracle: iverilog 13 does not parse `C::s` as a
-// force target; the expected values follow from 10.6.2.
-TEST_CASE("force: a class static property") {
+// until the release (LRM 10.6.2), and a procedural `assign` overrides them until the
+// deassign (10.6.1), however a write names it: by the class or through an object
+// handle. No oracle: iverilog 13 does not parse `C::s` as a force target; the expected
+// values follow from 10.6.1 and 10.6.2.
+TEST_CASE("force: a class static property, written by name and through a handle") {
     constexpr std::string_view src = R"(
         class C;
             static logic [7:0] s = 0;
+            function void put(input logic [7:0] v);
+                this.s = v;
+            endfunction
         endclass
         module top;
+            C c = new;
             initial begin
                 C::s = 8'd3;
                 force C::s = 8'hAA;
                 C::s = 8'd4;
+                c.s = 8'd5;
+                c.put(8'd6);
+                c.s += 8'd1;
                 #1 $display("s=%0d", C::s);
                 release C::s;
-                C::s = 8'd5;
+                c.s = 8'd7;
+                $display("s=%0d", C::s);
+                assign C::s = 8'h55;
+                c.s = 8'd8;
                 #1 $display("s=%0d", C::s);
+                deassign C::s;
+                c.s += 8'd1;
+                $display("s=%0d", C::s);
                 $finish;
             end
         endmodule)";
-    CHECK(run_capture_finish(src) == "s=170\ns=5\n");
+    CHECK(run_capture_finish(src) == "s=170\ns=7\ns=85\ns=86\n");
+}
+
+// A continuous assignment naming a static property through a handle drives the class's
+// variable (LRM 8.9): a force overrides it, and the release reestablishes it (10.6.2).
+TEST_CASE("force: a static property a continuous assignment drives through a handle") {
+    CHECK(run_capture_finish(R"(
+class C;
+  static logic [7:0] s;
+endclass
+module t;
+  C c = new;
+  logic [7:0] y = 1;
+  assign c.s = y;
+  initial begin
+    #1 force C::s = 8'd9;
+    y = 8'd2;
+    #1 $display("%0d", C::s);
+    release C::s;
+    #1 $display("%0d", C::s);
+    $finish;
+  end
+endmodule
+)") == "9\n2\n");
+}
+
+// Each member of an assignment-pattern lvalue is assigned (LRM 10.9), so a forced one
+// keeps its value while the others take theirs (10.6.2), blocking or nonblocking, also
+// beside a nonblocking assignment naming the variable itself.
+TEST_CASE("force: a forced member of an assignment-pattern lvalue keeps its value") {
+    CHECK(run_capture_finish(R"(
+module t;
+  typedef struct { int a; int b; } pair_t;
+  pair_t p = '{1, 2};
+  int x = 0, y = 0;
+  initial begin
+    force x = 7;
+    '{x, y} = p;            $display("%0d %0d", x, y);
+    p = '{3, 4};
+    x <= 5;
+    '{x, y} <= p;
+    #1                      $display("%0d %0d", x, y);
+    release x;
+    '{x, y} = p;            $display("%0d %0d", x, y);
+    $finish;
+  end
+endmodule
+)") == "7 2\n7 4\n3 4\n");
+}
+
+// A force suppresses an update wherever the statement stands (LRM 10.6.2): in a branch
+// inside a loop, as all a procedure does after its event, and through a virtual
+// interface handle (25.9).
+TEST_CASE("force: a forced variable written in a branch in a loop, last in a body and through a handle") {
+    CHECK(run_capture_finish(R"(
+interface bus;
+  logic [7:0] q = 0;
+endinterface
+module t;
+  bus b();
+  virtual bus vb = b;
+  logic [7:0] x = 0;
+  event go;
+  always @go x = 8'd9;
+  task automatic write_odd();
+    for (int i = 3; i < 6; i++) begin
+      if (i[0]) begin
+        x = 8'(i);
+        vb.q = 8'(i);
+      end
+    end
+  endtask
+  initial begin
+    #1 force x = 8'd1;
+    force b.q = 8'd2;
+    write_odd();
+    -> go;
+    #1 $display("%0d %0d", x, b.q);
+    release x;
+    release b.q;
+    write_odd();
+    $display("%0d %0d", x, b.q);
+    -> go;
+    #1 $display("%0d", x);
+    $finish;
+  end
+endmodule
+)") == "1 2\n5 5\n9\n");
 }
 
 // release of a variable never forced is a legal no-op (LRM 10.6.2).

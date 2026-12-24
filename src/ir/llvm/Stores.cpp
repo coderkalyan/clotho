@@ -261,7 +261,8 @@ void BodyEmitter::block_register(Signal sig, const BlockLeaf& leaf, const NbaHol
         sigs.push_back({ sig, { leaf }, hold });
         return;
     }
-    // Writes to one signal in a block agree on the hold (store_or_gate gates them in the frontend).
+    // Writes to one signal in a block agree on the hold (hir::Builder::finish gates every
+    // `assign` of a force target).
     if (it->hold != hold) {
         throw BackendError{ ErrorReason::Internal,
                             "internal: gated and ungated nonblocking writes to one signal in one block" };
