@@ -857,7 +857,7 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
         const uint64_t  which = sub.name == "srandom" ? kRandOpSrandom : kRandOpModeAll;
         const ir::Index op    = b.constant(module_.pool.put_int(u64, which), l);
         const ir::Index arg =
-          sub.name == "srandom" ? b.convert(lower_expr(*args[0], b), u64, false, l) : rand_mode_off(*args[0], b, l);
+          sub.name == "srandom" ? b.convert(lower_expr(*args[0], b), u64, false, l) : rand_mode_on(*args[0], b, l);
         emit_randops_dispatch(*clt, self, op, arg, b, l);
         return std::nullopt;
     }

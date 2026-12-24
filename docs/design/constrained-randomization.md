@@ -31,20 +31,20 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   such call and a class owns one when any class in its chain is marked;
   unmarked classes keep no RNG and draw nothing at `new`; LRM_NOTES 63).
 - The block is three **ordinary class fields** appended after the declared
-  properties: the xoshiro256++ state (`bit[63:0][4]`), a `rand_mode` bitmask of the variables that are off,
+  properties: the xoshiro256++ state (`bit[63:0][4]`), a `rand_mode` word for the object's variables,
   and one 256-bit already-used bitmap per `randc` property. Carrying them as
   fields rather than a backend layout extension keeps the whole backend out of
   the feature: member selects reach them, `new src` copies them, and GC tracing is
   unchanged (no pointers).
 - A `static rand` property is one variable for all instances (18.6.3), and so
-  are its `rand_mode` (18.8) and `randc` cycle (18.4.2): the value, a disabled
-  flag and the bitmap are static storage beside each other, not fields. It has
-  an ordinal like any other, so `randomize(x)` can name it; its bit in the
-  object's mask is unused, and object-wide `rand_mode` sets the flag as well.
-  A `static rand` class handle gets no ordinal and is not followed (#568).
-- Rand ordinals are the rand-flagged subsequence of the property index,
-  deepest-base-first, so a derived class extends the base's ordinals and one
-  flat `i64` mask covers the chain.
+  are its `rand_mode` (18.8) and `randc` cycle (18.4.2): the value, a mode flag
+  and the bitmap are static storage beside each other, not fields. A static
+  property that cannot be randomized (a class handle, #568; a type or `randc`
+  width no rule handles; a 65th static one) is left an ordinary variable.
+- Ordinals number the object variables and the static ones separately, each in
+  declaration order deepest-base-first, so a derived class extends the base's
+  ordinals and an `i64` mask of each kind covers the chain. Only `get_mode` and
+  `set_mode` know how a mode bit is stored.
 - **The block's offset differs between a base and a derived class**, so it must
   never be addressed from a statically unknown type: every access happens
   inside a function synthesized for that exact class and selected by the
@@ -60,7 +60,7 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 - Two reserved vtable slots, filled for every class (rand-less ones get trivial
   bodies: `$randomize` returns 1, `$randops` returns 0), exactly like the
   existing copy slot, so slot numbers are design-wide constants: `"$randomize"`
-  `(this, mask)` and `"$randops"` `(this, op, arg)`. One opcode-dispatched
+  `(this, mask, static_mask)` and `"$randops"` `(this, op, arg)`. One opcode-dispatched
   `$randops` serves `srandom`, `rand_mode` set/query and the randstate codec:
   these are rare operations, not worth four slots. Every class currently pays 16
   descriptor bytes plus two small functions; measured +1 KB `--emit llvm` on a
@@ -68,15 +68,15 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 - `randomize` stays a genuine virtual (LRM requires it). The per-property form
   `obj.x.rand_mode(0)` resolves the ordinal statically; only the block's
   address is dynamic.
-- The generated body: `pre_randomize` (18.6.2) → `active = mask & ~off` (18.8),
-  `off` being the object's mode mask plus the static properties' flags, taken
-  once → solve region → `post_randomize` → return 1. **`mask` is a filter, not
-  the active set**: the body removes the variables that are off, so a caller
-  that does not know the callee's dynamic type (recursion into a `rand` handle,
-  plain `obj.randomize()`) passes all-ones and still honours modes only the
-  callee can address. `randomize(x, y)` passes the subset, `randomize(null)`
-  passes zero: one body serves all three forms.
-- Step 1's solve region is straight-line `if (active>>k)&1: <field rule k>` in
+- The generated body: `pre_randomize` (18.6.2) → the active set, each named
+  variable whose `rand_mode` is on (18.8), taken once → solve region →
+  `post_randomize` → return 1. **The masks are filters, not the active set**: the
+  body reads each variable's own mode, so a caller that does not know the
+  callee's dynamic type (recursion into a `rand` handle, plain
+  `obj.randomize()`) passes all-ones and still honours modes only the callee can
+  address. `randomize(x, y)` passes the subset, `randomize(null)` passes zero:
+  one body serves all three forms.
+- Step 1's solve region is straight-line `if active[k]: <field rule k>` in
   ordinal order, never folded away (the argument form varies the mask per call
   site).
 - Hooks are not chained by the caller: `find_rand_hook` walks the class chain

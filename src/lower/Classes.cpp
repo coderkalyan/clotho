@@ -232,6 +232,8 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     const bool                   sync_root = is_sync_class(root);
     uint32_t idx = weak_root ? weak_body_fields(root) : sync_root ? sync_body_fields(root) : 0;
     ClassRand               rand;
+    uint32_t                     object_rands = 0;
+    uint32_t                     static_rands = 0;
     for (const slang::ast::ClassType* k : chain) {
         if (const slang::ast::Symbol* block = first_constraint_block(*k)) {
             // TODO: constraint blocks (LRM 18.5) -- step 2, the solver.
@@ -247,7 +249,14 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
             // time zero (init_static_class_props) and on first access. A `rand`
             // one is still a random variable of every instance (LRM 18.6.3).
             const bool shared = prop.lifetime == slang::ast::VariableLifetime::Static;
-            if (prop.randMode != slang::ast::RandMode::None && (!shared || is_static_rand_variable(prop))) {
+            // Object and static variables are numbered apart, so a static one never
+            // takes one of the 64 bits an object's own variables need. A static one
+            // that cannot be randomized is left an ordinary variable.
+            if (prop.randMode != slang::ast::RandMode::None && shared) {
+                if (static_rand_unsupported(prop) == nullptr && static_rands < 64) {
+                    rand.props.push_back(admit_rand_prop(prop, std::nullopt, static_rands++));
+                }
+            } else if (prop.randMode != slang::ast::RandMode::None) {
                 // TODO(#182): rand real, dynamic array, queue, associative array, unpacked struct (LRM 18.4).
                 if (rand_type_unsupported(prop.getType()) != nullptr) {
                     throw LowerError{ ErrorReason::Unsupported,
@@ -256,8 +265,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
                                       to_source_span(
                                         slang::SourceRange{ prop.location, prop.location + prop.name.size() }) };
                 }
-                rand.props.push_back(admit_rand_prop(
-                  prop, shared ? std::nullopt : std::optional(idx), static_cast<uint32_t>(rand.props.size())));
+                rand.props.push_back(admit_rand_prop(prop, idx, object_rands++));
             }
             if (shared) {
                 continue;

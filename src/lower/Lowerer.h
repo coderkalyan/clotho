@@ -1162,6 +1162,9 @@ struct UnitOwners {
     // Import names already given, keyed "<owner kind>:<owner index>:<name>",
     // with how many times (own_function).
     ankerl::unordered_dense::map<std::string, uint32_t> names;
+    // The companion signals made so far (companion_signal), keyed
+    // "<signal><suffix>".
+    ankerl::unordered_dense::map<std::string, ir::Signal> companions;
     // Specializations (note_specialization). Dense ids, minted per canonical
     // body; an instance scope records its id and whether its body is a
     // duplicate slang did not visit; a (parent specialization, child ordinal)
@@ -1634,7 +1637,8 @@ private:
     // One `rand` / `randc` property of a class, as the generated body sees it.
     struct RandProp {
         const slang::ast::ClassPropertySymbol* sym = nullptr;
-        // Its bit in the object's rand_mode mask (LRM 18.8).
+        // Its bit in the argument mask of its kind, object or static (LRM 18.11);
+        // for an object variable also its bit in the rand_mode word.
         uint32_t ordinal = 0;
         // The body fields holding the variable's value and, for `randc`, its
         // 256-bit already-used bitmap. None for a `static` property: one variable
@@ -1659,6 +1663,18 @@ private:
         uint32_t              mode_field = 0;
         std::vector<RandProp> props;
     };
+    // The bit rand_mode keeps for one variable (get_mode, set_mode).
+    struct ModeBit {
+        ir::Place word;
+        ir::Ref   type;
+        ir::Index bit;
+    };
+    // The places of one random variable (rand_places).
+    struct RandPlaces {
+        ir::Place                value;
+        std::optional<ir::Place> history;
+        ModeBit                  mode;
+    };
 
     void bind_class_type(const slang::ast::ClassType& clt, ir::Ref ref);
 
@@ -1679,7 +1695,25 @@ private:
 
     static const char* rand_type_unsupported(const slang::ast::Type& ty);
 
-    static bool is_static_rand_variable(const slang::ast::ClassPropertySymbol& prop);
+    const char* randc_unsupported(const slang::ast::Type& ty);
+
+    const char* static_rand_unsupported(const slang::ast::ClassPropertySymbol& prop);
+
+    ModeBit    object_mode(const ClassRand& rd,
+                           ir::Place        body,
+                           ir::Ref          class_ref,
+                           ir::Index        ordinal,
+                           ir::Builder&     b,
+                           ir::SourceLoc    l);
+    ModeBit    static_mode(const slang::ast::ClassPropertySymbol& prop, ir::Builder& b, ir::SourceLoc l);
+    ir::Index  get_mode(const ModeBit& m, ir::Builder& b, ir::SourceLoc l);
+    void       set_mode(const ModeBit& m, ir::Index on, ir::Builder& b, ir::SourceLoc l);
+    RandPlaces rand_places(const RandProp&  p,
+                           const ClassRand& rd,
+                           ir::Place        body,
+                           ir::Ref          class_ref,
+                           ir::Builder&     b,
+                           ir::SourceLoc    l);
 
     std::vector<slang::SVInt> rand_enum_values(const slang::ast::EnumType& et);
 
@@ -2145,6 +2179,7 @@ private:
     ir::Signal register_signal(ir::SignalInfo info);
     ir::Signal register_hidden_signal(ir::SignalInfo info);
     ir::Signal register_hidden_signal_in(ir::InstanceScope& node, ir::SignalInfo info);
+    ir::Signal companion_signal(ir::Signal of, std::string_view suffix, ir::Ref type);
 
     ir::Signal signal_of(const ValueSymbol& sym);
 
@@ -6062,12 +6097,7 @@ private:
                              ir::Builder&                  b,
                              ir::SourceLoc                 l);
 
-    ir::Index rand_mode_off(const Expression& on_off, ir::Builder& b, ir::SourceLoc l);
-
-    void emit_static_rand_off(const slang::ast::ClassPropertySymbol& prop,
-                              ir::Index                              off,
-                              ir::Builder&                           b,
-                              ir::SourceLoc                          l);
+    ir::Index rand_mode_on(const Expression& on_off, ir::Builder& b, ir::SourceLoc l);
 
     ir::Index emit_enum_pick(std::span<const slang::SVInt> values,
                              ir::Ref                       target,
@@ -6205,7 +6235,8 @@ private:
 
     ir::Index emit_randomize_dispatch(const slang::ast::ClassType& clt,
                                       ir::Index                    self,
-                                      uint64_t                     mask,
+                                      uint64_t                     object_mask,
+                                      uint64_t                     static_mask,
                                       ir::Builder&                 b,
                                       ir::SourceLoc                l);
 
@@ -6786,8 +6817,8 @@ private:
     // per hierarchy exactly as kCopySlot's is.
     static constexpr std::string_view kRandomizeSlot = "$randomize";
     static constexpr std::string_view kRandOpsSlot   = "$randops";
-    // `$randops` opcodes. `arg` is the seed for Srandom, the `off` bit for ModeAll,
-    // `ordinal << 1 | off` for ModeOne and the ordinal for ModeQuery.
+    // `$randops` opcodes. `arg` is the seed for Srandom, the on/off bit for ModeAll,
+    // `ordinal << 1 | on` for ModeOne and the ordinal for ModeQuery.
     static constexpr uint64_t kRandOpSrandom   = 0;
     static constexpr uint64_t kRandOpModeAll   = 1;
     static constexpr uint64_t kRandOpModeOne   = 2;
@@ -6802,9 +6833,6 @@ private:
     // stable for the same reason: prefix layout gives an inherited property the same
     // ordinal in the base and in every class derived from it.
     ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> rand_ordinal_;
-    // A `static rand` property -> the signals of static_rand_state.
-    ankerl::unordered_dense::map<const slang::ast::Symbol*, ir::Signal> static_rand_off_;
-    ankerl::unordered_dense::map<const slang::ast::Symbol*, ir::Signal> static_rand_history_;
     // Class -> the FunctionIds of its two synthesized bodies. The ids are reserved by
     // compute_vtable and the bodies are built later, by drain_rand_bodies: a body
     // dispatches into the classes its `rand` handles point at, and with a cycle
