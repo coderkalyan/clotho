@@ -657,6 +657,7 @@ add_library(clotho_ir_core STATIC
   src/ir/SelfWaits.cpp
   src/ir/Partition.cpp
   src/ir/plan/InstanceTree.cpp
+  src/ir/plan/RecordLayout.cpp
   src/ir/plan/StateLayout.cpp
   src/ir/plan/StorageLayout.cpp
   src/ir/Builder.cpp
