@@ -1634,19 +1634,20 @@ private:
     // One `rand` / `randc` property of a class, as the generated body sees it.
     struct RandProp {
         const slang::ast::ClassPropertySymbol* sym = nullptr;
-        // The property's own field index in the object body.
-        uint32_t field = 0;
         // Its bit in the object's rand_mode mask (LRM 18.8).
         uint32_t ordinal = 0;
-        // `static`: one variable shared by all instances (LRM 18.6.3), with its
-        // value, rand_mode and cycle history in signals instead of the body; the
-        // field indices are unused.
-        bool shared = false;
-        // `randc` (LRM 18.4.2): cyclic over `randc_vals` values, and `randc_field`
-        // is the body field index of its 256-bit already-used bitmap.
-        bool     cyclic      = false;
-        uint32_t randc_field = 0;
-        uint32_t randc_vals  = 0;
+        // The body fields holding the variable's value and, for `randc`, its
+        // 256-bit already-used bitmap. None for a `static` property: one variable
+        // for all instances (LRM 18.6.3), whose value, rand_mode flag and history
+        // are signals (declare_static_prop, static_rand_state).
+        struct Fields {
+            uint32_t value   = 0;
+            uint32_t history = 0;
+        };
+        std::optional<Fields> fields;
+        // `randc` (LRM 18.4.2): cyclic over `randc_vals` values.
+        bool     cyclic     = false;
+        uint32_t randc_vals = 0;
     };
     // A class's rand block: the appended body fields plus the flattened rand-property
     // table of its whole inheritance chain. `present` is false for a class that
@@ -1672,9 +1673,13 @@ private:
                                      std::vector<ir::FieldRow>&             fields,
                                      std::deque<std::string>&               names);
 
-    RandProp admit_rand_prop(const slang::ast::ClassPropertySymbol& prop, uint32_t field, uint32_t ordinal);
+    RandProp admit_rand_prop(const slang::ast::ClassPropertySymbol& prop,
+                             std::optional<uint32_t>                field,
+                             uint32_t                               ordinal);
 
     static const char* rand_type_unsupported(const slang::ast::Type& ty);
+
+    static bool is_static_rand_variable(const slang::ast::ClassPropertySymbol& prop);
 
     std::vector<slang::SVInt> rand_enum_values(const slang::ast::EnumType& et);
 
@@ -6051,11 +6056,18 @@ private:
                                ir::Builder&            b,
                                ir::SourceLoc           l);
 
-    ir::Index emit_rand_enum(const slang::ast::EnumType& et,
-                             ir::Ref                     target,
-                             ir::Index                   draw,
-                             ir::Builder&                b,
-                             ir::SourceLoc               l);
+    ir::Index emit_rand_enum(std::span<const slang::SVInt> values,
+                             ir::Ref                       target,
+                             ir::Index                     draw,
+                             ir::Builder&                  b,
+                             ir::SourceLoc                 l);
+
+    ir::Index rand_mode_off(const Expression& on_off, ir::Builder& b, ir::SourceLoc l);
+
+    void emit_static_rand_off(const slang::ast::ClassPropertySymbol& prop,
+                              ir::Index                              off,
+                              ir::Builder&                           b,
+                              ir::SourceLoc                          l);
 
     ir::Index emit_enum_pick(std::span<const slang::SVInt> values,
                              ir::Ref                       target,
@@ -6774,8 +6786,8 @@ private:
     // per hierarchy exactly as kCopySlot's is.
     static constexpr std::string_view kRandomizeSlot = "$randomize";
     static constexpr std::string_view kRandOpsSlot   = "$randops";
-    // `$randops` opcodes. `arg` is the seed for Srandom, the on/off bit for ModeAll,
-    // `ordinal << 1 | on` for ModeOne and the ordinal for ModeQuery.
+    // `$randops` opcodes. `arg` is the seed for Srandom, the `off` bit for ModeAll,
+    // `ordinal << 1 | off` for ModeOne and the ordinal for ModeQuery.
     static constexpr uint64_t kRandOpSrandom   = 0;
     static constexpr uint64_t kRandOpModeAll   = 1;
     static constexpr uint64_t kRandOpModeOne   = 2;

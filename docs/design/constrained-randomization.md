@@ -31,7 +31,7 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   such call and a class owns one when any class in its chain is marked;
   unmarked classes keep no RNG and draw nothing at `new`; LRM_NOTES 63).
 - The block is three **ordinary class fields** appended after the declared
-  properties: the xoshiro256++ state (`bit[63:0][4]`), a `rand_mode` bitmask,
+  properties: the xoshiro256++ state (`bit[63:0][4]`), a `rand_mode` bitmask of the variables that are off,
   and one 256-bit already-used bitmap per `randc` property. Carrying them as
   fields rather than a backend layout extension keeps the whole backend out of
   the feature: member selects reach them, `new src` copies them, and GC tracing is
@@ -41,6 +41,7 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   flag and the bitmap are static storage beside each other, not fields. It has
   an ordinal like any other, so `randomize(x)` can name it; its bit in the
   object's mask is unused, and object-wide `rand_mode` sets the flag as well.
+  A `static rand` class handle gets no ordinal and is not followed (#568).
 - Rand ordinals are the rand-flagged subsequence of the property index,
   deepest-base-first, so a derived class extends the base's ordinals and one
   flat `i64` mask covers the chain.
@@ -67,14 +68,15 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 - `randomize` stays a genuine virtual (LRM requires it). The per-property form
   `obj.x.rand_mode(0)` resolves the ordinal statically; only the block's
   address is dynamic.
-- The generated body: `eff = mask & this.mode` (18.8) → `pre_randomize` (18.6.2)
-  → solve region → `post_randomize` → return 1. **`mask` is a filter, not the
-  active set**: the body intersects it with the object's own mode, so a caller
+- The generated body: `pre_randomize` (18.6.2) → `active = mask & ~off` (18.8),
+  `off` being the object's mode mask plus the static properties' flags, taken
+  once → solve region → `post_randomize` → return 1. **`mask` is a filter, not
+  the active set**: the body removes the variables that are off, so a caller
   that does not know the callee's dynamic type (recursion into a `rand` handle,
   plain `obj.randomize()`) passes all-ones and still honours modes only the
   callee can address. `randomize(x, y)` passes the subset, `randomize(null)`
   passes zero: one body serves all three forms.
-- Step 1's solve region is straight-line `if (eff>>k)&1: <field rule k>` in
+- Step 1's solve region is straight-line `if (active>>k)&1: <field rule k>` in
   ordinal order, never folded away (the argument form varies the mask per call
   site).
 - Hooks are not chained by the caller: `find_rand_hook` walks the class chain

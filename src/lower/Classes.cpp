@@ -247,7 +247,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
             // time zero (init_static_class_props) and on first access. A `rand`
             // one is still a random variable of every instance (LRM 18.6.3).
             const bool shared = prop.lifetime == slang::ast::VariableLifetime::Static;
-            if (prop.randMode != slang::ast::RandMode::None) {
+            if (prop.randMode != slang::ast::RandMode::None && (!shared || is_static_rand_variable(prop))) {
                 // TODO(#182): rand real, dynamic array, queue, associative array, unpacked struct (LRM 18.4).
                 if (rand_type_unsupported(prop.getType()) != nullptr) {
                     throw LowerError{ ErrorReason::Unsupported,
@@ -256,7 +256,8 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
                                       to_source_span(
                                         slang::SourceRange{ prop.location, prop.location + prop.name.size() }) };
                 }
-                rand.props.push_back(admit_rand_prop(prop, shared ? 0 : idx, static_cast<uint32_t>(rand.props.size())));
+                rand.props.push_back(admit_rand_prop(
+                  prop, shared ? std::nullopt : std::optional(idx), static_cast<uint32_t>(rand.props.size())));
             }
             if (shared) {
                 continue;
@@ -308,8 +309,8 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         rand.rng_field  = block++;
         rand.mode_field = block++;
         for (RandProp& p : rand.props) {
-            if (p.cyclic && !p.shared) {
-                p.randc_field = block++;
+            if (p.cyclic && p.fields) {
+                p.fields->history = block++;
             }
         }
     }
@@ -335,8 +336,8 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         fields.push_back({ "$rand.rng", state_ty, rand.rng_field });
         fields.push_back({ "$rand.mode", make_int_type(64, false), rand.mode_field });
         for (const RandProp& p : rand.props) {
-            if (p.cyclic && !p.shared) {
-                fields.push_back({ "$rand.randc", state_ty, p.randc_field });
+            if (p.cyclic && p.fields) {
+                fields.push_back({ "$rand.randc", state_ty, p.fields->history });
             }
         }
     }
@@ -1058,10 +1059,11 @@ void Lowerer::emit_object_rng_seed(const slang::ast::ClassType& clt,
     const ir::Place rng  = b.member_select(body, rd.rng_field, class_ref, l);
     const ir::Index seed = b.convert(b.urandom(l), u64, false, l);
     b.obj_rand_seed(rng, seed, l);
-    // Every rand property starts enabled (LRM 18.8).
+    // The mask of the variables rand_mode has turned off; every one starts active
+    // (LRM 18.8).
     const ir::Place mode = b.member_select(body, rd.mode_field, class_ref, l);
-    const ir::Index all  = b.constant(module_.pool.put_int(u64, ~0ull), l);
-    b.store(mode, all, l);
+    const ir::Index none = b.constant(module_.pool.put_int(u64, 0), l);
+    b.store(mode, none, l);
 }
 
 // Lower a class shallow copy (LRM 8.12): `dst = new src`. Allocates a second

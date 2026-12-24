@@ -821,21 +821,21 @@ Lowerer::EnumNameTable Lowerer::enum_name_table(const slang::ast::EnumType& et) 
     EnumNameTable                 tbl;
     tbl.valbufs.reserve(members.size());
     tbl.rows.reserve(members.size());
+    const ir::Ref        four = make_int_type(width, true);
+    const uint32_t       pb   = ir::plane_bytes(width);
+    std::vector<uint8_t> image;
     for (const EnumMember& m : members) {
-        const slang::SVInt&  v      = m.value;
-        const uint64_t*      raw    = v.getRawPtr();
-        const bool           unk    = v.hasUnknown();
-        const uint32_t       vwords = (static_cast<uint32_t>(v.getBitWidth()) + 63) / 64;
+        // The constant's image holds two planes of `pb` bytes, `a` and `b`: x is
+        // a 1 under b and z is a 0 under b.
+        image.clear();
+        append_svint_bytes(m.value, four, image);
         std::vector<uint8_t> vb(size_t{ 3 } * pbytes, 0);
         for (uint32_t i = 0; i < pbytes; ++i) {
-            // slang marks an unknown bit in a second run of words, where the value
-            // bit then tells z (1) from x (0).
-            const uint32_t shift = 8 * (i % 8);
-            const auto     value = static_cast<uint8_t>(raw[i / 8] >> shift);
-            const auto     xz    = static_cast<uint8_t>(unk ? raw[vwords + i / 8] >> shift : 0);
-            vb[i]                = value & ~xz;
-            vb[pbytes + i]       = xz;
-            vb[2 * pbytes + i]   = value & xz;
+            const uint8_t a    = image[i];
+            const uint8_t x    = image[pb + i];
+            vb[i]              = a & ~x;
+            vb[pbytes + i]     = x;
+            vb[2 * pbytes + i] = x & ~a;
         }
         tbl.valbufs.push_back(std::move(vb));
         tbl.rows.push_back({ std::span<const uint8_t>(tbl.valbufs.back()), m.name });
