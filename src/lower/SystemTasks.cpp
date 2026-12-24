@@ -3748,9 +3748,9 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, hir::Bu
     if (args.empty()) {
         internal_error("internal: $sformat / $swrite requires a destination string argument");
     }
-    const ir::SourceLoc     l      = loc(call);
-    const Expression&       actual = output_actual(*args[0]);
-    const ir::Ref           type   = text_temp_type(actual);
+    const ir::SourceLoc l      = loc(call);
+    const Expression&   actual = output_actual(*args[0]);
+    const ir::Ref       type   = text_temp_type(actual);
     // Text for an integral target is written to a vector, other text is a string value.
     const bool              vector = actual.type->isIntegral();
     const TaskOutput        out    = vector ? bind_output(actual, type, b) : bind_output(actual, b);
