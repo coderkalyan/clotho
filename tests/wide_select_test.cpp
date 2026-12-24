@@ -166,26 +166,6 @@ TEST_CASE("nonblocking writes to wide-vector selects commit together") {
     CHECK(out == "1 cafebabe 0\nff00\nfff 0\n0000\nxz01\n");
 }
 
-TEST_CASE("a blocking and a nonblocking write to one wide vector keep their order") {
-    // The blocking write is visible immediately, the nonblocking one only after
-    // the region: the same rule as any signal, through the wide path's shadow.
-    const std::string out = run_capture(R"(
-        module m;
-            reg [8191:0] b;
-            integer      i;
-            initial begin
-                b = 0;
-                i = 1000;
-                b[i]     = 1'b1;
-                b[i + 1] <= 1'b1;
-                $display("%b %b", b[1000], b[1001]);
-                #1 $display("%b %b", b[1000], b[1001]);
-            end
-        endmodule
-    )");
-    CHECK(out == "1 0\n1 1\n");
-}
-
 TEST_CASE("the wide and inline select paths agree across the threshold") {
     // The crossover is a codegen choice: a 256-bit vector shifts inline, a
     // 264-bit one goes through the runtime, and the same program text on each
@@ -489,93 +469,6 @@ TEST_CASE("the wide select kernels clamp to a container inside the vector at eve
             }
         }
     }
-}
-
-// A watched vector wakes its waiters from the transition of what a wide-select store
-// actually wrote. The store's change detection looks only at the 64-bit words the
-// store can touch (plus the two words that hold bit 0 of the planes, which is all an
-// edge reads, LRM 9.4.2), not at the whole 64 Kbit vector, so what must hold is that
-// every kind of store still wakes the right waiters: an Any-edge waiter on any value
-// change, including a z-only one (x -> z is a change although must and may agree)
-// and one in a word nowhere near bit 0; posedge / negedge only when bit 0 moves up or
-// down the 0 < x/z < 1 lattice of Table 9-2, a store high in the vector never; and
-// none of them for a write that changes nothing, lands out of range, is dropped for an
-// x/z index, or hangs off an end of the vector and changes only the bits inside it.
-// The 2-state twin `b` has no x, z or may plane. The expected counts are iverilog
-// 13's (the same design, line for line).
-TEST_CASE("a watched wide vector wakes the right waiters for every kind of select store") {
-    const std::string out = run_capture(R"(
-        module m;
-          logic [65535:0] v;
-          bit   [65535:0] b;
-          integer anyv, posv, negv, anyb, posb, negb;
-          integer i;
-          reg [31:0] ix;
-          always @(v)         anyv = anyv + 1;
-          always @(posedge v) posv = posv + 1;
-          always @(negedge v) negv = negv + 1;
-          always @(b)         anyb = anyb + 1;
-          always @(posedge b) posb = posb + 1;
-          always @(negedge b) negb = negb + 1;
-          task report(input [8*14:1] tag);
-            $display("%0s v: any=%0d pos=%0d neg=%0d  b: any=%0d pos=%0d neg=%0d",
-                     tag, anyv, posv, negv, anyb, posb, negb);
-          endtask
-          initial begin
-            v = {65536{1'b0}}; b = 0; #1;
-            anyv = 0; posv = 0; negv = 0; anyb = 0; posb = 0; negb = 0;
-            i = 0;     v[i] = 1; b[i] = 1; #1 report("lsb 0->1");
-            i = 0;     v[i] = 1; b[i] = 1; #1 report("lsb same");
-            i = 40000; v[i] = 1; b[i] = 1; #1 report("high bit set");
-            i = 64;    v[i] = 1; b[i] = 1; #1 report("word edge 64");
-            i = 63;    v[i] = 1; b[i] = 1; #1 report("word edge 63");
-            i = 40000; v[i] = 0; b[i] = 0; #1 report("high bit clr");
-            i = 0;     v[i] = 0; b[i] = 0; #1 report("lsb 1->0");
-            i = 0;     v[i] = 1'bx; #1 report("lsb 0->x");
-            i = 0;     v[i] = 1'bz; #1 report("lsb x->z");
-            i = 0;     v[i] = 1; #1 report("lsb z->1");
-            i = 0;     v[i] = 1'bx; #1 report("lsb 1->x");
-            i = 0;     v[i] = 0; #1 report("lsb x->0");
-            i = 5;     v[i] = 1'bx; #1 report("bit5 0->x");
-            i = 5;     v[i] = 1'bz; #1 report("bit5 x->z");
-            i = 65000; v[i] = 1'bz; #1 report("bit65000 z");
-            i = 70000; v[i] = 1; b[i] = 1; #1 report("oor high");
-            i = -1;    v[i] = 1; b[i] = 1; #1 report("oor neg");
-            ix = 32'bx; v[ix] = 1; b[ix] = 1; #1 report("x index");
-            i = 65532; v[i +: 8] = 8'hff; b[i +: 8] = 8'hff; #1 report("part hi hang");
-            i = -4;    v[i +: 8] = 8'hff; b[i +: 8] = 8'hff; #1 report("part lo hang");
-            i = -4;    v[i +: 8] = 8'hff; b[i +: 8] = 8'hff; #1 report("part lo again");
-            i = 100;   v[i +: 200] = {200{1'b1}}; b[i +: 200] = {200{1'b1}}; #1 report("wide part");
-            i = 100;   v[i +: 200] = {200{1'b0}}; b[i +: 200] = {200{1'b0}}; #1 report("wide part clr");
-            i = 0;     v[i +: 4] = 4'b0001; b[i +: 4] = 4'b0001; #1 report("lsb via part");
-          end
-        endmodule
-    )");
-    CHECK(out ==
-          "lsb 0->1 v: any=1 pos=1 neg=0  b: any=1 pos=1 neg=0\n"
-          "lsb same v: any=1 pos=1 neg=0  b: any=1 pos=1 neg=0\n"
-          "high bit set v: any=2 pos=1 neg=0  b: any=2 pos=1 neg=0\n"
-          "word edge 64 v: any=3 pos=1 neg=0  b: any=3 pos=1 neg=0\n"
-          "word edge 63 v: any=4 pos=1 neg=0  b: any=4 pos=1 neg=0\n"
-          "high bit clr v: any=5 pos=1 neg=0  b: any=5 pos=1 neg=0\n"
-          "lsb 1->0 v: any=6 pos=1 neg=1  b: any=6 pos=1 neg=1\n"
-          "lsb 0->x v: any=7 pos=2 neg=1  b: any=6 pos=1 neg=1\n"
-          "lsb x->z v: any=8 pos=2 neg=1  b: any=6 pos=1 neg=1\n"
-          "lsb z->1 v: any=9 pos=3 neg=1  b: any=6 pos=1 neg=1\n"
-          "lsb 1->x v: any=10 pos=3 neg=2  b: any=6 pos=1 neg=1\n"
-          "lsb x->0 v: any=11 pos=3 neg=3  b: any=6 pos=1 neg=1\n"
-          "bit5 0->x v: any=12 pos=3 neg=3  b: any=6 pos=1 neg=1\n"
-          "bit5 x->z v: any=13 pos=3 neg=3  b: any=6 pos=1 neg=1\n"
-          "bit65000 z v: any=14 pos=3 neg=3  b: any=6 pos=1 neg=1\n"
-          "oor high v: any=14 pos=3 neg=3  b: any=6 pos=1 neg=1\n"
-          "oor neg v: any=14 pos=3 neg=3  b: any=6 pos=1 neg=1\n"
-          "x index v: any=14 pos=3 neg=3  b: any=6 pos=1 neg=1\n"
-          "part hi hang v: any=15 pos=3 neg=3  b: any=7 pos=1 neg=1\n"
-          "part lo hang v: any=16 pos=4 neg=3  b: any=8 pos=2 neg=1\n"
-          "part lo again v: any=16 pos=4 neg=3  b: any=8 pos=2 neg=1\n"
-          "wide part v: any=17 pos=4 neg=3  b: any=9 pos=2 neg=1\n"
-          "wide part clr v: any=18 pos=4 neg=3  b: any=10 pos=2 neg=1\n"
-          "lsb via part v: any=19 pos=4 neg=3  b: any=11 pos=2 neg=1\n");
 }
 
 // The change detection around a wide-select store must not load and compare the

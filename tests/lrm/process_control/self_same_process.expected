@@ -1,0 +1,5 @@
+first is null: 0
+same after a delay: 1
+same in a task: 1
+same in a function: 1
+same in the next pass of always: 1

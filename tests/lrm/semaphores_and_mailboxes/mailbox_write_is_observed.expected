@@ -1,0 +1,8 @@
+v changed to 7 at 5
+copy after get: 7
+v changed to 8 at 10
+copy after peek: 8
+v changed to 9 at 15
+copy after try_peek: 9
+v changed to 10 at 20
+copy after try_get: 10

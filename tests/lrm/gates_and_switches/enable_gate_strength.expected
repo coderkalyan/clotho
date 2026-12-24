@@ -1,0 +1,5 @@
+d=0 c=1 : bufif1=We0 notif1=Pu1
+d=1 c=1 : bufif1=Pu1 notif1=We0
+d=0 c=x : bufif1=WeL notif1=PuH
+d=1 c=x : bufif1=PuH notif1=WeL
+d=x c=1 : bufif1=35X notif1=35X

@@ -1,0 +1,6 @@
+driven: x=5 p=5 y=6
+output forced: x=5 p=5 y=40
+output released: x=5 p=5 y=6
+input forced: x=5 p=9 y=10
+x changed: x=7 p=9 y=10
+input released: x=7 p=7 y=8

@@ -1,0 +1,9 @@
+second put blocked, placed: 1
+full: 1
+try_put: 0
+base get: one, placed 2, taken 0
+base get: two
+base put, placed 2, num 1
+message waiting: one, taken 1
+get waiting: two, taken 2
+full: 0

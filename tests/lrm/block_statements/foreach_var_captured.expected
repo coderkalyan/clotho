@@ -1,0 +1,9 @@
+1 task x: i=0
+3 task y: i=0
+5 task x: i=1
+7 task y: i=1
+9 task x: i=2
+11 task y: i=2
+15 initial: i=0
+19 initial: i=1
+23 initial: i=2

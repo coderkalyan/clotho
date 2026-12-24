@@ -1,0 +1,10 @@
+kill: wait fork returned at 5
+  waiting: KILLED
+  suspended in its delay: KILLED
+  suspended past its delay: KILLED
+  suspended by itself: KILLED
+disable fork: wait fork returned at 45
+  waiting: KILLED
+  suspended in its delay: KILLED
+  suspended past its delay: KILLED
+  suspended by itself: KILLED

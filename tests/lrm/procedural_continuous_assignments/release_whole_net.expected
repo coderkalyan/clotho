@@ -1,0 +1,5 @@
+selects forced: 1101
+net released: 0000
+net forced, bit 0 released: 1110
+source changed: 0100
+net released again: 0000

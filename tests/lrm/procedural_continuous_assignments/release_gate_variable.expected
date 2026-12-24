@@ -1,0 +1,7 @@
+forced: 1
+released, input unchanged: 0
+input changed while forced: z
+released: 1
+released before the gate's delay ends: 0
+after the delay: 1
+released, delayed gate settled: 1

@@ -1,0 +1,4 @@
+time zero: y=1
+member changed: y=0
+vif changed: y=1
+member of the new instance changed: y=0

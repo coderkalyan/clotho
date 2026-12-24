@@ -1,0 +1,5 @@
+one key, try_get(0): 1
+one key, then try_get(1): 1
+no key, try_get(0): 1
+no key, get(0) returned: 1
+minus two keys, try_get(0): 0

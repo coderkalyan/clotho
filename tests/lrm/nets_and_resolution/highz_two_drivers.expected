@@ -1,0 +1,6 @@
+highz1 1, weak 1: 1
+highz0 1, highz0 0: 1
+highz1 1, highz0 0: z
+highz1 0, weak 1: 0
+highz0 0, highz0 0: z
+highz1 0, highz0 0: 0

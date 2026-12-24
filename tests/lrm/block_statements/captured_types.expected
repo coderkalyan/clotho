@@ -1,0 +1,24 @@
+1 captured string: late
+1 captured real: 10.5
+1 captured struct: 1 late
+1 captured queue: 11
+1 captured vector: 2
+1 captured handle: 9
+1 declared string: one
+1 declared real: 0.5
+1 declared struct: 1 one
+1 declared queue: 1
+1 declared vector: 1
+1 declared handle: 1
+2 captured string: late
+2 captured real: 11.5
+2 captured struct: 2 late
+2 captured queue: 12
+2 captured vector: 3
+2 captured handle: 9
+2 declared string: two
+2 declared real: 1.5
+2 declared struct: 2 two
+2 declared queue: 2
+2 declared vector: 2
+2 declared handle: 2
