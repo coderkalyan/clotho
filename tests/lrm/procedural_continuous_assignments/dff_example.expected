@@ -1,0 +1,7 @@
+clocked 1: 1
+clocked 0 in preset: 1
+clear and preset: 0
+clocked 1 in clear: 0
+preset only: 1
+both inactive: 1
+clocked 0: 0

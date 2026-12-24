@@ -1,0 +1,7 @@
+semaphore in a queue, two keys: 1
+the original, a key: 0
+mailbox in a queue, try_put: 1
+the original, num: 1
+element 0, a key: 1
+element 0, another: 0
+element 1, a key: 1

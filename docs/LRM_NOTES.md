@@ -81,14 +81,29 @@ identity, so `product` and `and` give 0 as well.
 
 Code: `src/lower/Containers.cpp` (`lower_array_iter_method`). Tests: `tests/array_locator_test.cpp` ("array reduction of an empty array is zero").
 
-## 9. Inertial continuous-assignment delay (10.3.3)
+## 9. Inertial delays of assignments, gates and nets (10.3.2, 10.3.3, 28.4, 28.16)
 
 A delayed continuous assignment updates its net in the Active region, not in the
 NBA region where a procedural `<= #d` commits. Clotho commits the delayed value
 when the timing wheel reaches that time step, before any Active-region process
 runs, so every process in that time step reads the new value.
 
-Code: `src/ir/llvm/DesignEmitter.h` (`inertial_sigs_`), `src/ir/llvm/Scheduler.cpp` (`emit_active_run`). Tests: `tests/continuous_assign_delay_test.cpp` ("inertial CA delay: pulse rejection and no-restart on same-value change").
+- The "current left-hand side value" of 10.3.3 is what this assignment last drove, not the resolved
+  net: with `assign #5 w = a;` beside a stronger driver, a change of `a` that the other driver hides
+  still reaches this assignment's output and shows when that driver lets go. 10.3.2 says a new value
+  "shall be assigned". Against it, "left-hand side value" names the net.
+- Gates drop pulses shorter than their delay, as assignments do, comparing with the gate's own
+  output. 30.7 makes "the inertial delay model" the default for module paths. Against it, the steps
+  of 10.3.3 stand under continuous assignments, and 28.4 to 28.9 do not mention pulses.
+- Net delays drop them too, bit by bit: with `wire #(10,2) w;`, a 5-unit pulse from its driver
+  leaves `w` 0. Keeping every change would leave `w` at 1 while its driver is 0, against 6.6, and
+  6.6.7 has each element of a logic vector net "resolved and updated independently"; 10.3.3 denies
+  per-bit delays only to an assignment "included in the declaration". Against it, 10.3.3 has "any
+  value change" on the net delayed.
+
+Ruled by the LRM judges (Inferred).
+
+Code: `src/ir/llvm/DesignEmitter.h` (`inertial_sigs_`), `src/ir/llvm/Scheduler.cpp` (`emit_active_run`). Tests: `tests/lrm/continuous_assignments` (`delay_after_cancel`, `delay_same_value`).
 
 ## 10. Re-forcing a forced variable (10.6.2)
 
@@ -96,7 +111,7 @@ A second `force` on a variable supersedes the first, so a later change to the
 first force's right-hand side does not reach the variable. Each textual force
 site has its own id, and only the site whose id is current drives the variable.
 
-Code: `src/lower/Lowerer.h` (`ForceInfo`). Tests: `tests/force_release_test.cpp` ("force: re-force is last-wins, old RHS link broken"). Design: `docs/design/force-release.md` (Model).
+Code: `src/lower/Lowerer.h` (`ForceInfo`). Tests: `tests/lrm/procedural_continuous_assignments/release_after_two_forces`. Design: `docs/design/force-release.md` (Model).
 
 ## 11. Keyed assignment pattern over a descending packed array (10.9)
 
@@ -127,6 +142,13 @@ whatever their elements hold: `num` and `exists` can see a missing entry, and a
 key is never unknown (7.8.4). A default value is not an entry. Not implemented
 for associative arrays with 4-state elements, whose comparison is refused (#109).
 
+Elements of two arrays pair by position from the left, not by index: with `int a[0:2]` and
+`int b[2:0]`, `a == b` is 1 after `b = a`, and the element-by-element merge of 11.4.11 pairs the
+same way. 6.22.2 makes arrays with other bounds equivalent, and 7.6 determines correspondence "by
+the left-to-right order of elements". Against it, 7.6 says so of assignment, not of `==`.
+
+Ruled by the LRM judges (Inferred).
+
 Code: `src/ir/Ir.h` (`AggEq`), `src/ir/llvm/Ops.cpp` (`lower_agg_eq`). Tests: `tests/struct_test.cpp` ("unpacked struct equality is field-wise; X makes it ambiguous (LRM 11.4.5)"), `tests/assign_pattern_test.cpp` ("whole unpacked-array equality is per-element, X-propagating"), `tests/queue_test.cpp` ("queue equality with x-propagation").
 
 ## 14. Short-circuit of `->` (11.3.5)
@@ -145,20 +167,12 @@ x.
 
 Code: `src/ir/llvm/Ops.cpp` (`lower_pow`). Tests: `tests/llvm_backend_test.cpp` ("0 ** negative coerces X to 0 in a 2-state result").
 
-## 16. Nested streaming example (11.4.14.2)
-
-The clause lists `{<<2{ {<<4{4'b1101}} }}` as generating `'b1110`, but its own
-streaming rules give `'b0111`. Clotho follows the rules and treats the example
-as a typo.
-
-Tests: `tests/streaming_test.cpp` ("stream << nested").
-
 ## 17. Strings in conditions and logical operators (12.4, Table 11-1)
 
 The LRM does not define the truth of a string. The condition of an `if`,
 `while`, `for` or `?:` is true when the string is non-empty. `!` on a string is
-rejected, because Table 11-1 allows logical operators only on integral and real
-operands.
+rejected, because 6.16 and Table 6-9 give a string no Boolean test. Table 11-1 alone does not
+settle it: strings have relational operators that it does not give them.
 
 Code: `src/lower/Statements.cpp` (`lower_predicate`), `src/lower/Expr.cpp` (`lower_unary`). Tests: `tests/string_test.cpp` ("if on a string tests emptiness", "ternary with a string condition selects by emptiness", "logical negation of a string is rejected").
 
@@ -180,7 +194,9 @@ zero-delay glitch of the condition reports nothing, as a deferred assertion's do
 A fork child is a thread of its own and flushes its own reports. Not gated. The
 resumes from `wait fork` and `wait_order` are not flush points, as note 54 says for
 deferred assertions, but a process that holds only unique/priority reports is not
-refused them: its reports there are kept.
+refused them: its reports there are kept. A `unique` or `priority` case that takes its
+`default` matches, and has no no-match violation: 12.5.3 says of these checks that "it is
+not necessary to code a default case to trap unexpected case values".
 
 Code: `src/ir/llvm/SystemTasks.cpp` (`lower_case_viol`, `gen_global`), `src/runtime/Reports.cpp` (`rt_observed_case_violation`, `rt_observed_flush`, `rt_gen_cell_alloc`), `src/lower/Statements.cpp` (`DeferredAssertionScan`), `src/lower/Timing.cpp` (`flush_deferred_on_resume`). Tests: `tests/case_test.cpp` ("priority case: Observed-region report is stamped with the settled instant", "unique / priority report: ..."). Oracle: LRM-derived; iverilog ignores `unique` and cannot parse `unique if`.
 
@@ -192,7 +208,7 @@ matches a real selector with each label by IEEE-754 equality: `-0.0` matches
 `0.0` and a NaN matches no label. slang rejects `casez` and `casex` over a real
 selector, and Clotho keeps that rejection.
 
-Code: `src/lower/Statements.cpp` (`real_case_label_pred`). Tests: `tests/case_test.cpp` ("case with a real selector compares by value", "a real case stops the search at the first match"), `tests/real_test.cpp` ("casez / casex over a real is rejected").
+Code: `src/lower/Statements.cpp` (`real_case_label_pred`). Tests: `tests/case_test.cpp` ("case with a real selector compares by value"), `tests/real_test.cpp` ("casez / casex over a real is rejected").
 
 ## 20. Dynamic arrays, queues and associative arrays as inputs (13.5)
 
@@ -221,7 +237,7 @@ assertion reports, and they are never reported. The `disable` bumps the
 procedure's report generation exactly as an activation start does, which makes
 every queued report stale.
 
-Code: `src/ir/Ir.h` (`DeferFlush`). Tests: `tests/loop_test.cpp` ("disable of a procedure's outermost block drops its deferred reports").
+Code: `src/ir/Ir.h` (`DeferFlush`). Tests: `tests/loop_test.cpp` ("a fork child's disable of the outermost block drops its deferred reports"), `tests/lrm/disable/deferred_outermost`.
 
 ## 23. One verdict per assertion attempt (16.12.1)
 
@@ -385,7 +401,7 @@ Tables 28-5 and 28-6 give L (0 or z) or H (1 or z) for an x or z control.
 Deviation: Clotho has no strength model, so these results are x. Not gated. A MOS
 switch still passes a z data bit through as z.
 
-Code: `src/lower/Nets.cpp` (`gate_tristate_value`). Tests: `tests/gate_test.cpp` ("three-state gate truth tables match LRM table 28-5, including X/Z", "MOS switch truth tables match LRM table 28-6, including the z pass-through").
+Code: `src/lower/Nets.cpp` (`gate_tristate_value`). Tests: `tests/lrm/gates_and_switches` (`enable_gate_values`, `mos_values`).
 
 ## 38. MOS switch strength (28.13, 28.14)
 
@@ -405,7 +421,7 @@ connections as continuous assignments (4.9.6, 23.3.3), which reset the strength;
 a simulator that collapses the nets (23.3.3.7) keeps it, and so can differ. An
 inout port aliases the net, so its strength is kept.
 
-Code: `src/lower/Nets.cpp` (`mos_switch_of`, `lower_cmos_switch`). Tests: `tests/gate_test.cpp` ("MOS switch truth tables match LRM table 28-6, including the z pass-through", "a cmos switch drives its output from both halves independently").
+Code: `src/lower/Nets.cpp` (`mos_switch_of`, `lower_cmos_switch`). Tests: `tests/lrm/gates_and_switches` (`mos_values`, `cmos_known_controls`).
 
 ## 39. Delay with an unknown bit (9.4.1)
 
@@ -420,7 +436,7 @@ and the continuous-assignment, gate and net delays (10.3.3, 28.16) take the same
 `delay_value` without restating it. A compile-time unknown nonblocking
 intra-assignment delay is a plain `<=`, as a compile-time `#0` is.
 
-Code: `src/lower/SystemTasks.cpp` (`scaled_delay`), `src/lower/Assign.cpp` (`intra_nb_delay_is_const_zero`). Tests: `tests/llvm_backend_test.cpp` ("a delay with an x or z bit is a zero delay", "an unknown delay is zero before the time unit multiplier"), `tests/event_test.cpp` ("->> #(x) e: a delay with an x or z bit is a zero delay"), `tests/continuous_assign_delay_test.cpp`, `tests/gate_test.cpp` and `tests/net_delay_test.cpp` (one case each). Oracle: iverilog 13 for the procedural, intra-assignment, `assign` and gate forms; it implements no net delay and no `->>`.
+Code: `src/lower/SystemTasks.cpp` (`scaled_delay`), `src/lower/Assign.cpp` (`intra_nb_delay_is_const_zero`). Tests: `tests/llvm_backend_test.cpp` ("a delay with an x or z bit is a zero delay", "an unknown delay is zero before the time unit multiplier"), `tests/lrm/delays_and_wait/delay_unknown_value`, `tests/continuous_assign_delay_test.cpp`, `tests/gate_test.cpp` and `tests/net_delay_test.cpp` (one case each). Oracle: iverilog 13 for the procedural, intra-assignment, `assign` and gate forms; it implements no net delay and no `->>`.
 
 ## 40. Sign and range of a `%t` operand (21.2.1.1, 20.4.3)
 
@@ -499,7 +515,7 @@ Any other function behaves identically with a fresh cell per call and keeps it.
 iverilog 13 and Verilator 5.050 reset the variable on every call (iverilog keeps a
 queue return value and resets an `int`), so neither is followed.
 
-Code: `src/lower/Subroutines.cpp` (`declare_static_return`, `implicit_return_ref`, `build_function`), `src/lower/Scans.cpp` (`static_return_needs_storage`). Tests: `tests/function_test.cpp` ("the implicit return variable of a static function keeps its value between calls" and the tests after it).
+Code: `src/lower/Subroutines.cpp` (`declare_static_return`, `implicit_return_ref`, `build_function`), `src/lower/Scans.cpp` (`static_return_needs_storage`). Tests: `tests/lrm/functions` (`static_return_retained`, `automatic_return_fresh`, `return_keeps_variable`, `constant_no_carryover`).
 
 ## 43. Port coercion to inout (23.3.3.1)
 
@@ -551,9 +567,8 @@ Code: slang's parameter elaboration (no Clotho code). Tests: `tests/unbased_test
 ## 46. `disable` of a block a process has already left (9.6.2, 12.8)
 
 A process that leaves a named block by `break`, `continue` or `return` is no
-longer in it. A later `disable` of that block terminates nothing: 9.6.2 ends "the
-activity of a task or a named block", and the block has none. The process keeps
-running where it is. iverilog 13 still counts the process as inside the block,
+longer in it. A later `disable` of that block does not affect it: the process keeps
+running where it is. Processes forked in the block that still run are ended (note 93). iverilog 13 still counts the process as inside the block,
 aborts whatever it is waiting on, and resumes it after the block, so a loop left by
 `break` runs again. Clotho follows the LRM.
 
@@ -613,7 +628,14 @@ the net delay as usual. Only the bits of a force that is active move. iverilog 1
 implements no net delay; for a driver's own delay (`assign #5 w = a`) it takes the
 driver's delayed output at the release, which is a different thing.
 
-Code: `src/lower/Nets.cpp` (`emit_wire_resolvers`, `release_net`). Tests: `tests/net_delay_test.cpp` ("net delay: a driver change on its way lands under an active force", "net delay: a release takes the drivers' value at once, past a change in flight", "net delay: a forced bit and part release to the drivers' value, each at once"). Oracle: none for a net delay; iverilog 13 agrees on the driver-delay form of the first.
+A `force` or procedural `assign` gives its target the value when the statement executes: after
+`v = 0; force v = 1;` the next statement reads 1, and only later changes of the expression arrive
+as updates. 38.34 says a procedural force has "no delay". Against it, 10.6 treats the right-hand
+side "just as a continuous assignment", whose update may come after the next statement (4.8).
+
+Ruled by the LRM judges (Inferred).
+
+Code: `src/lower/Nets.cpp` (`emit_wire_resolvers`, `release_net`). Tests: `tests/lrm/procedural_continuous_assignments/force_delayed_net_selects`, `tests/lrm/gate_and_net_delays/force_net_delay_delayed_driver`. Oracle: none for a net delay; iverilog 13 agrees on the driver-delay form of the first.
 
 ## 50. Program input ports are settled before program code reads them (24.3.1, 24.3.2, 4.7)
 
@@ -670,13 +692,13 @@ occurrence or a `#d` update is involved. Verilator 5.050 orders by source positi
 the `initial` blocks of the first case and its answer changes) and does not support
 `repeat (n) @e`. Neither decides, so the choice is Clotho's, made once.
 
-Code: `src/runtime/Scheduler.cpp` (`intra_ready_push`, `rt_intra_now`, `rt_intra_moment`), `src/ir/llvm/Events.cpp` (`emit_release_moment`, `emit_event_fire`, `emit_event_pend_drain`), `src/ir/llvm/Stores.cpp` (`emit_intra_nba_ordered`, `emit_nba_service`), `src/lower/Timing.cpp` (`event_signal`, `synth_event_net`). Tests: `tests/intra_assign_test.cpp` ("a plain NBA executed before the event commits before the update", "event-controlled updates commit in the order their events occurred", "a delayed update precedes an event-controlled one released in its instant", "updates released by one change keep the order of their statements", "an edge control on a select shares the moment of the signal's own", "nonblocking event triggers occur in the order they executed"). Oracle: none that decides; iverilog 13 and Verilator 5.050 differ as above, and iverilog 13 does not implement `->>`.
+Code: `src/runtime/Scheduler.cpp` (`intra_ready_push`, `rt_intra_now`, `rt_intra_moment`), `src/ir/llvm/Events.cpp` (`emit_release_moment`, `emit_event_fire`, `emit_event_pend_drain`), `src/ir/llvm/Stores.cpp` (`emit_intra_nba_ordered`, `emit_nba_service`), `src/lower/Timing.cpp` (`event_signal`, `synth_event_net`). Tests: `tests/intra_assign_test.cpp` ("event-controlled updates commit in the order their events occurred", "an edge control on a select shares the moment of the signal's own", "nonblocking event triggers occur in the order they executed"), `tests/lrm/intra_assignment_timing` (`nba_order_*`). Oracle: none that decides; iverilog 13 and Verilator 5.050 differ as above, and iverilog 13 does not implement `->>`.
 
 ## 52. An ambiguous strength against an unambiguous one at an equal level (28.12.3, 28.12.2)
 
 28.12.3 rule b drops the levels of an ambiguous signal that are "smaller than or equal to" the strength of the unambiguous signal it combines with. Read literally, a definite 1 at strong would beat an x driver whose strength0 is strong (the x range loses its strong0 level), though 28.12.2 makes two signals of equal strength and opposite value x. Clotho reads the rule as 28.12.3 introduces it, the unambiguous signal combining "with a component" of the ambiguous one: that component, a strong0, meets the strong 1 at equal strength and opposite value, so 28.12.2 applies and the result is x. iverilog 13 gives the same value for every pair of drivers (value 0, 1, x or z, each with any legal strength pair, 9216 cases). The pairwise rules are not associative: with three drivers some combinations (about 0.5%) give different values in different orders, and the LRM fixes no order. The N drivers of a net therefore resolve in one step, independent of order: 0 when the strongest definite 0 is stronger than every strength a 1 can have (a definite 1 or any x driver's strength1), 1 symmetrically, z when nothing drives, x otherwise. In every order-dependent triple checked that is one of the pairwise-order results. iverilog folds pairwise and differs from it on 10 of 6000 random triples: 5 are order-dependent triples, and in the other 5 every order of the rules as read here gives x where iverilog gives a definite value (one order of the literal rule b gives that value). A range that holds one value and high-Z (the L and H of 28.12.2) is x, as in note 37.
 
-Code: `src/ir/llvm/Ops.cpp` (`lower_strength_res`). Tests: `tests/net_resolution_test.cpp` ("an x driver with asymmetric strengths contributes a strength range", "two drivers of every value and strength pair resolve by LRM 28.12"). Oracle: iverilog 13.
+Code: `src/ir/llvm/Ops.cpp` (`lower_strength_res`). Tests: `tests/lrm/nets_and_resolution` (`two_driver_sweep`, `ambiguous_*`). Oracle: iverilog 13.
 
 ## 53. `$clog2` of an argument with an x or z bit (20.8.1)
 
@@ -767,12 +789,12 @@ Code: `src/runtime/Io.cpp` (`rt_fread`), `src/runtime/Reports.cpp` (`rt_fread_ra
 delay to the time precision before use but does not say how a tie rounds, so Clotho
 takes 6.12.1's rule for a real converted to an integer, away from zero. It rounds
 first and then applies 9.4.1, so `#(-1.5)` under a 1ns precision rounds to -2 and
-waits 2**64 - 2 ticks, which never fires, and `#(-0.4)` rounds to 0 and fires at
-once. The LRM says nothing of NaN or infinity. Clotho reads NaN as 0, as LLVM's
+waits 2**64 - 2 ticks, which never fires, and `#(-0.4)` rounds to 0, a zero delay, which
+resumes from the Inactive region. The LRM says nothing of NaN or infinity. Clotho reads NaN as 0, as LLVM's
 saturating float-to-integer conversion gives, and saturates an infinity, like any
 tick count beyond 63 bits, at the largest count of its sign, so `#(1.0/0.0)` and
 `#(-1.0/0.0)` never fire. The rule covers the delay control, intra-assignment
-delays and continuous-assignment delays alike.
+delays and continuous-assignment, gate and net delays alike.
 
 Code: `src/lower/SystemTasks.cpp` (`scaled_delay`, `saturating_ticks`), `src/ir/llvm/Ops.cpp` (`lower_ftoi`). Tests: `tests/real_test.cpp` ("a negative or NaN real delay reads as an unsigned time after rounding", "a real delay beyond 2**63 ticks saturates instead of wrapping into an early event"). Oracle: iverilog 13 for the negative and runtime NaN cases; its runtime and constant answers disagree for NaN and infinity.
 
@@ -799,7 +821,7 @@ so its time-zero run is note 44's. iverilog 13 runs an always_comb that calls a 
 again when the handle or a variable the method reads changes, against the clause; the
 decision follows the clause.
 
-Code: `src/lower/Scans.cpp` (`SensitivityCollector::handle(MemberAccessExpression)`, `handle(CallExpression)`), `src/lower/Timing.cpp` (`emit_inferred_park`, `lower_inferred_loop`). Tests: `tests/event_test.cpp` ("always @* wakes on a class property and on its handle" and the five after it), `tests/class_test.cpp` (the two on a method call and an always_comb). No oracle parses the property and virtual-interface designs; iverilog 13 parses the method-call ones and disagrees, as said.
+Code: `src/lower/Scans.cpp` (`SensitivityCollector::handle(MemberAccessExpression)`, `handle(CallExpression)`), `src/lower/Timing.cpp` (`emit_inferred_park`, `lower_inferred_loop`). Tests: `tests/lrm/event_control` (`star_*`), `tests/class_test.cpp` (the two on a method call and an always_comb). No oracle parses the property and virtual-interface designs; iverilog 13 parses the method-call ones and disagrees, as said.
 
 ## 58. Event control over a handle's members, in a list (9.4.2, 9.4.2.1, 9.4.2.3, 8.4, 25.9)
 
@@ -816,8 +838,9 @@ everything the terms read (a member's waiter list in the instance a handle names
 property's any-change notifier in the object, a signal's bucket) and, on each wake, compares
 every term with its sample: a change of value, or for `posedge`, `negedge` and `edge` the
 Table 9-2 edge of bit 0, with the term's own `iff` evaluated at that point. The list resumes
-when any term fires. A wake does not say which source woke it, so a change that reverts
-before the waiter runs is missed (docs/design/scheduler-rules.md R9). That is why a list
+when any term fires. Deviation: a wake does not say which source woke it, so a change that
+reverts before the waiter runs is missed (docs/design/scheduler-rules.md R9), though 9.4.2 detects
+"any change in the value of the expression". That is why a list
 mixing such a term, one that reads a property or a member inside a larger expression, with
 a signal or an event is refused for now: the signal's and the event's
 own waits catch what the comparison loses (a pulse that reverts, a second trigger in the step
@@ -833,7 +856,7 @@ expression where the wait begins, so a null handle in any term of a list, or in 
 compound term, is a located fatal at the wait, as for `@(obj.x)`. An inferred `@*` is
 different (note 57): it reads nothing until its body runs, so it waits on the handle.
 
-Code: `src/lower/Timing.cpp` (`classify_event_control`, `lower_sampled_event_wait`), `src/lower/Scans.cpp` (`event_expr_reads_heap`, `WaitPropScan::handle(EventListControl)`). Tests: `tests/event_test.cpp` ("an event list with a class property term wakes on each of its terms" and the three after it), `tests/interface_test.cpp` ("virtual interface: an event list over member expressions" and the four after it), `tests/heap_wait_test.cpp` (the four on a list of heap terms). No oracle parses these designs; the plain-signal analogs of the edge and list traces agree with iverilog 13.
+Code: `src/lower/Timing.cpp` (`classify_event_control`, `lower_sampled_event_wait`), `src/lower/Scans.cpp` (`event_expr_reads_heap`, `WaitPropScan::handle(EventListControl)`). Tests: `tests/lrm/event_control` (`list_*`, `own_member_list`), `tests/interface_test.cpp` ("virtual interface: an event list over member expressions" and the four after it). No oracle parses these designs; the plain-signal analogs of the edge and list traces agree with iverilog 13.
 
 ## 59. `$bits` of a class data type (20.6.2, 6.24.3)
 
@@ -1343,3 +1366,579 @@ Not implemented for a constant expression, such as a `localparam`, which slang e
 other rules (#387).
 
 Decided by the project owner. Code: `src/runtime/Strings.cpp` (`parse_double`, `rt_string_atoreal`). Tests: `tests/string_test.cpp` ("atoreal reads the real number a string begins with", "atoreal ignores underscores after a digit").
+
+## 90. A condition with a 1 bit and x or z bits (12.4, 11.4.5)
+
+A condition is true when any bit is 1, whatever the others are: `if (4'b1x00)` is true, `if (4'b0x00)`
+is false. 12.4 says that `if (e)` and `if (e != 0)` "express the same logic", and by 11.4.5 a
+comparison is x only when "the relation is ambiguous". The same holds for `while`, `do`...`while`, `for`,
+`wait` and `iff`. Against it, 12.4 asks for "a nonzero known value".
+
+Decided by the project owner. Tests: `tests/lrm/selection_statements/if_unknown`,
+`tests/lrm/loops/while_condition_value`.
+
+## 91. What a `case` evaluates after a match (12.5, 12.5.3, 12.5.4)
+
+A plain case, a `priority` case and a `case ... inside` evaluate and compare one item expression at
+a time and stop at the first match, so later expressions of the same comma list are not evaluated
+either. 12.5 ends "the linear search" there, and 12.5.3 makes continuing a rule of `unique` and
+`unique0` alone. Against it, "evaluated and then compared" can mean that everything is evaluated
+first; and for `inside`, 11.3.5 does not list the operator among those that skip an operand.
+
+Decided by the project owner. Clotho does not follow it yet (#412). Tests:
+`tests/lrm/selection_statements/case_stop_after_match`, `case_inside_stop_after_match`,
+`case_stop_after_match_types`.
+
+## 92. Real and partly unknown `repeat` counts (12.7.2, 6.12.1)
+
+A real count is legal and is rounded to the nearest integer, halves away from zero, as 6.12.1
+converts reals: `repeat (2.5)` runs three times. A count with any x or z bit is unknown and runs the
+body zero times.
+
+Decided by the project owner. Tests: `tests/lrm/loops/repeat_real_count`,
+`repeat_no_iterations`.
+
+## 93. What `disable` ends besides the process in the block (9.6.2, 9.6.3, 9.3.3, 6.21)
+
+An activity belongs to every named block and task activation it was started in until it ends, and
+`disable` ends all activity that belongs to what it names. So `fork : f ... join_any disable f;` ends
+the branches that still run, and disabling a task that has returned ends the children it left. It
+also ends a child forked by a task the block called, whether or not that task has returned. A
+process that has left the block is not affected. Against it, 9.6.2 gives a `disable` no effect when
+"the block is not currently executing", and 9.6.3 says it "uses the static, syntactical information
+of the disabled block".
+
+Clotho refuses to disable a block or task that calls a subroutine that forks (docs/TODO.md).
+
+Decided by the project owner. Tests: `tests/lrm/disable` (`finished_fork_children`,
+`finished_block_children`, `finished_task_children`, `block_returned_task_children`).
+
+## 94. What a continuous assignment waits on (10.3, 10.3.2, 4.9.1, 11.5)
+
+A continuous assignment is evaluated again when anything its right-hand side reads changes,
+including a variable read only inside a function it calls, and in functions that one calls; a
+function's own local variables do not count. 10.3 has the assignment occur "whenever the value of
+the right-hand side changes", and by 10.3.2 and 11.5 a function call is an operand. Against it, 4.9.1
+makes the process sensitive to "the source elements in the expression", and 9.2.2.2.2 gives
+sensitivity to a function's body to `always_comb` alone. A procedural `assign` and a `force` do the
+same, as 10.6 treats them "just as a continuous assignment". `always @*` waits only on the arguments
+(9.2.2.2.2). iverilog 13 waits only on the names in the expression.
+
+Decided by the project owner. Clotho does not follow it yet (#449). Tests:
+`tests/lrm/functions/continuous_assign_reads`, `force_reads_function`.
+
+## 95. Unknown bits under `**` and unary `+` (11.4.3)
+
+- `x ** 0` is x: a power with an integral result and an x or z bit in either operand is all x, so
+  `logic [3:0] a = 'x;` gives `a ** 0` = `xxxx`. 11.4.3 says of the arithmetic operators that for
+  such an operand "the entire result value shall be x". Against it, Table 11-5 says "Anything to the
+  zero exponent is 1".
+- `+m` is all x when any bit of `m` is x or z: `+4'b1x0z` is `xxxx`, as `0 + m` is. 11.4.3 and
+  Table 11-1 count unary `+` among the arithmetic operators, which have that rule. Against it,
+  Table 11-6 gives `+m` as "Unary plus m (same as m)".
+
+Ruled by the LRM judges (Inferred).
+
+## 96. Real division by zero, and sign casts of a real (11.3.1, 11.4.3, 11.7)
+
+- A real divided by zero gives the IEEE 754 result: `1.0 / 0.0` and `-1.0 / 0.0` are the two
+  infinities and `0.0 / 0.0` is a NaN. The result has type real, which holds no x, and 6.12 makes a
+  real an IEEE 754 value. Against it, 11.4.3 says of the division operators that "if the second
+  operand is a zero, then the entire result value shall be x", in a paragraph that opens with
+  integer division.
+- `$signed(2.5)` and `$unsigned(2.5)` are errors. 11.7 returns a packed array "with the same number
+  of bits and value of the input expression", and a real has no number of bits. Against it, no
+  sentence forbids the call.
+
+Ruled by the LRM judges (Inferred).
+
+## 97. Width of a sum next to a real or in a condition (11.6.1, 11.8.2, 12.4)
+
+With `logic [3:0] a4, b4;` a sum is as wide as its own operands in both places, so its carry is
+lost.
+
+- `real r = a4 + b4;` with 9 and 8 stores 1.0. A real has no bit length to give the sum; where a
+  real operator has an integral operand, 11.8.2 has it "treated as if it were self-determined and
+  then converted to real". Against it, 11.6.1 says "the bit size of the right-hand expression of an
+  assignment depends on itself and the size of the left-hand side".
+- `if (a4 + b4)` with 8 and 8 is false, and so for `while`, `for`, `do` and `wait`. 11.6.1 makes an
+  expression context-determined when "it is part of another expression", which a condition is not.
+  Against it, 12.4 says that `if (e)` and `if (e != 0)` "express the same logic", and the literal 0
+  is 32 bits wide.
+
+Ruled by the LRM judges (Inferred).
+
+## 98. x and z bits in signed operands and against reals (11.4.4, 11.4.5, 11.8.4)
+
+- An x bit in a signed operand spoils only what the operator's own clause says it does. With
+  `logic signed [3:0] s = 4'sb1x00;`, `s & 4'sb1010` is `1000`, `|s` is 1, `s >>> 1` is `11x0`,
+  `s == 4'sb0000` is 0 and `s + 4'sb0` is `xxxx`. 7.2.1 names "arithmetic and logical operators" as
+  two families, so the "nonlogical operation" of 11.8.4 is an arithmetic one. The rule of 11.8.4
+  that an x or z sign bit fills an extension stands. Against it, 11.8.4 says "any nonlogical
+  operation", and `>>>` is called an arithmetic shift.
+- A real compared with a value that has x bits: `<`, `<=`, `>` and `>=` give x, `==` and `!=` give
+  x only if the x bits could change the answer, and arithmetic reads them as 0. So
+  `1.5 < 4'bxxxx` is x, `1.0 == 4'b000x` is x, `1.5 == 4'b000x` is 0 and `1.5 + 4'bxxxx` is 1.5.
+  11.4.4 gives x when "either operand" has an x, and 11.4.5 only when the relation is ambiguous
+  "due to unknown or high-impedance bits in the operands". Against it, 11.4.4 also calls this "a
+  comparison between real values", and a real has no x bits.
+
+Ruled by the LRM judges (Inferred).
+
+## 99. Enum values as the arms of `?:` (10.8, 6.19.3, 6.19.4)
+
+`e = c ? RED : GREEN;` needs no cast, nested `?:` included. 10.8 makes the second and third operands
+of `?:` in an assignment assignment-like contexts, so each arm is checked as if assigned to `e`. An
+arm that is a number or a value of another enum type still needs a cast, and an x condition stores
+the merged value even if it names no member. Against it, 6.19.4 has an enum variable used "as part
+of an expression" cast to its base type.
+
+Ruled by the LRM judges (Inferred).
+
+## 100. One-bit and 2-state part-selects, and unsized operands in braces (11.4.12, 11.5.1)
+
+- `v[3:3]` is a legal one-bit part-select. 11.4.12.1 uses `a[P-1:0]` and calls it "legal for all P
+  from 1 to 32". Against it, 11.5.1 says the first index "shall address a more significant bit than
+  the second expression".
+- The out-of-range bits of a 2-state part-select read 0: for `bit [7:0] v = 8'hFF;`, `v[8 +: 4]` is
+  0. 11.5.1 has an invalid bit-select return "0 for 2-state", and `v[8 +: 1]` must agree with
+  `v[8]`. Against it, 11.5.1 says a part-select wholly out of range "shall yield the value x".
+- Only an operand that is itself an unsized number is forbidden in braces: `{1}` is an error,
+  `{a + 1}` and `{'1}` are legal. 11.4.12 gives the reason as "the size of each operand in the
+  concatenation". Against it, the clause says "Unsized constant numbers shall not be allowed in
+  concatenations", and an unsized number inside a sum leaves its size "At least 32 bits".
+
+Ruled by the LRM judges (Inferred).
+
+## 101. A zero replication of strings (11.4.12.1, 6.16)
+
+`r = {0{"Hi"}};` with a string `r` is legal and stores the empty string. Table 6-9: "If the value
+of multiplier is zero, then the result shall be of string type and shall be the empty string."
+Against it, 11.4.12.1 allows a zero replication "only within a concatenation in which at least one
+of the operands of the concatenation has a positive size", which is a rule about bits.
+
+Ruled by the LRM judges (Inferred).
+
+## 102. What `inside` evaluates and compares (11.4.13)
+
+- `inside` evaluates every member, even after a match (`case ... inside` stops, note 91). 11.3.5
+  says of the operators that do not short-circuit that "all of their operand expressions are always
+  evaluated". Against it, 11.4.13 says the members "are scanned until a match is found".
+- The left operand is sized for each comparison separately, so `x inside {A, B}` equals
+  `x inside {A} || x inside {B}`; a function call in `x` runs once. With `logic [3:0] a4 = 8,
+  b4 = 8;`, `(a4 + b4) inside {8'd16, 4'd1}` and `(a4 + b4) inside {8'd1, 4'd0}` are both 1. 11.4.13
+  calls the result "the OR reduction of all the comparisons", each with `==` or `==?`, and
+  `case ... inside` sizes the same way. Against it, the left operand is one expression that takes
+  two values.
+- A range is `(e >= lo) && (e <= hi) && !(lo > hi)`, each comparison sized and signed on its own,
+  and a `$` bound drops its comparison. With `logic signed [7:0] s = -1;`, `s inside {[0:8'd255]}`
+  is 0; `5 inside {[-5:8'd10]}` is 0 because `-5 > 8'd10` unsigned, so the range is empty. 11.4.13
+  defines a range through `>=` and `<=`, which take two operands each. Against it, 11.4.13 says
+  "inclusively within the range", which suggests one ordering for all three values.
+- One false comparison makes a range false even if the other is x: `7 inside {[4'bxxxx:5]}` is 0,
+  `3 inside {[4'bxxxx:5]}` is x. A value is in a range when both comparisons hold, and `x && 0` is
+  0. Against it, 11.4.13 returns x if "some of the comparisons result in x".
+
+Ruled by the LRM judges (Inferred).
+
+## 103. Streaming: unpack order, where a stream may stand, casts and handles (11.4.14, 6.24.1)
+
+- `<<` unpack undoes `<<` pack: take the bits needed from the left of the source, cut blocks from
+  the left so that the short block is last, then reverse the block order. `{<<4{a6}} = 6'b010111;`
+  leaves `a6` 110101, and `{<<4{a6}}` reads 010111. 11.4.14 calls unpack "the reverse operation".
+  Against it, the only slicing rule, "starting with the right-most bit", applied to the source gives
+  011101.
+- A stream may be used wherever a value is assigned to an object of known type: ports, by-value
+  arguments, `return`, assignment-pattern members and typed parameters. It is an error as an arm of
+  `?:`, as a `ref` or `inout` connection and where no type is stated, as in `$display`. 11.4.14
+  makes it "an error to use a streaming_concatenation as an operand in an expression without first
+  casting it". Against it, 11.4.14 speaks of an "assignment", not of the wider assignment-like
+  context.
+- A cast of a stream aligns left like an assignment: `int'({>>{8'hA5}})` is `a5000000`. A narrower
+  fixed-size type is an error, and so is a size cast such as `32'(...)`. 6.24.1 says a cast returns
+  what a variable of the type "would hold after being assigned the expression". Against it, 11.4.14
+  calls this a "bit-stream cast", and 6.24.3 makes unequal fixed sizes an error when a type is
+  unpacked.
+- Streaming a base-class handle streams the whole object, derived members included, and unpack
+  writes them. 11.4.14.1 streams "each data member of the referenced object", and 8.12 uses that
+  term for the whole derived object. Against it, the first branch of 11.4.14.1 casts anything "of
+  any bit-stream type", which a class of such members is, sized by its declared type.
+
+Ruled by the LRM judges (Inferred).
+
+## 104. Assignments inside expressions, and `C::n` as a target (11.3.6, 8.23)
+
+- `(h = new)` inside an expression is an error, as are `(d = new[3])` and `(h = D::new)`; `(h = g)`
+  is legal. A.8.3 allows `( operator_assignment )`, whose right side is an expression, which `new`
+  is not. Against it, 11.3.6 says an expression "can include a blocking assignment". (Inferred)
+- An initializer at module level cannot assign: `int x = (y = 3);` is an error there, as in a
+  package or a class property. 11.3.6 forbids it "in an expression that is not within a procedural
+  statement". Against it, 10.5 calls a variable initializer "a special case of procedural
+  assignment". (Text)
+- In a block or subroutine the same initializer is legal, for a static variable too, and `++` and
+  `--` likewise: the declaration stands inside a statement. 13.4 runs a function body "as if they
+  were enclosed in a begin-end group". Against it, 9.3.5 counts only a "non-declaration statement"
+  as a procedural statement. (Inferred)
+- `C::n = 1`, `C::n += 1`, `C::n <= 1`, `C::n++` and `C::n` as an output argument are legal. 8.23
+  says such expressions can be "written (in assignments or subroutines calls)". Against it, the
+  `variable_lvalue` of A.8.5 lists no `class_scope`. (Inferred)
+
+Ruled by the LRM judges (Inferred; the module-level initializer is Text).
+
+## 105. What the restrictions on `always_comb` and `always_ff` cover (9.2.2.2, 9.2.2.4)
+
+The limits apply to the procedure's own statements and stop at a task call.
+
+- All three kinds of `fork` are errors written in an `always_comb`, `join_none` included; a called
+  function may contain one. 9.2.2.2.2 bans "fork-join statements", and 9.3 delimits one parallel
+  block by "fork and join, join_any, or join_none". Against it, 13.4 lists "fork-join,
+  fork-join_any" apart from "fork-join_none constructs", so "fork-join" can mean one form.
+- `y <= @(e) a;` is legal in `always_comb`, with `e` not in the sensitivity list, and an error in
+  `always_ff`, where it is a second event control; `y <= #1 a;` is legal in both. 9.2.2.4 requires
+  "one and only one event control". Against it, that sentence goes on "and no blocking timing
+  controls", so it may mean only controls at which the procedure waits.
+- A task call is legal in `always_comb` even if the task blocks, so `mbx.get(y)` is legal and the
+  procedure waits there; `wait`, `#` and `@` written in the procedure are errors. 9.2.2.2.1 says
+  "Task calls are allowed in an always_comb". Against it, 15.4.5 says of `get()` that "the current
+  process blocks".
+- An `always_ff` may call a task that has timing controls, and may contain a `fork` with no timing
+  control of its own. 9.2.2.4 limits the procedure's own "event control" and "blocking timing
+  controls" and does not repeat the `fork` ban. Against it, 13.4 counts fork-join among the
+  "time-controlling statements".
+- Two `always_comb` procedures may call the same static function: the one-writer rule covers
+  variables declared outside the function. 12.4.2.2 and 16.4.5 show such calls with defined
+  results. Against it, 9.2.2.2 says variables assigned there "shall not be assigned by any other
+  process", with no exception for a function's static locals.
+
+Ruled by the LRM judges (Inferred).
+
+## 106. `always_comb` sensitivity to partly written variables and indexes (9.2.2.2.1)
+
+- A variable both read and partly written leaves the list by the written elements only. With
+  `logic [7:0] v, y;`, `always_comb begin v[0] <= a; y = v; end` wakes on `v[7:1]` and not on
+  `v[0]`; a write to `v[i]` removes all of `v`. 9.2.2.2.1 works on "the expansions of the longest
+  static prefix", and 6.5 calls each bit "an independent element". Against it, exception b) covers a
+  whole "expression" that is also written, and `v` is not written as a whole.
+- In `y = obj.arr[i];` the index `i` is in the list and `obj` and `arr` are not: `i` is a variable
+  read in its own right. Against it, 9.2.2.2.1 says references to class objects "do not add anything
+  to the sensitivity list" except "for any contributions from argument expressions", which an index
+  is not.
+
+Ruled by the LRM judges (Inferred).
+
+## 107. What `@*` includes for unpacked arrays and compound assignments (9.4.2.2)
+
+- `@*` over `y = m[i];` wakes when any element of `m` changes. 9.4.2.2 adds "All net and variable
+  identifiers", and its example 6 lists `state` for `state[IDLE]`. Against it, no written event
+  expression can say the same, since 9.4.2 allows an aggregate only if the expression "reduces to a
+  singular value".
+- `y += a;` and `y++;` read `y`, so `@*` includes it. 11.4.1 makes a compound assignment
+  "semantically equivalent" to the plain one with `y` on the right. Against it, `y` appears in the
+  statement only as its target.
+
+Ruled by the LRM judges (Inferred).
+
+## 108. Changes an event control must see, and edges of handles (9.4.2)
+
+- A result that changes and changes back in one time step is still an event, whether it comes from a
+  method, an operator, a select or a property: after `q.push_back(1); void'(q.pop_back());` a
+  process at `@(q.size())` wakes. It may read either size, as it may run between the two calls.
+  9.4.2 detects "any change in the value of the expression". A `wait` differs: 9.4 has it act as
+  an event control in a `while` loop, so it tests again when it runs, and `wait (q.size() > 0)` may
+  stay blocked. Against it, 4.5 only schedules an evaluation, which 4.7 lets run after the second
+  change.
+- `@(posedge s)` is an error for a string, class handle, chandle, event or virtual interface. 9.4.2
+  detects an edge "only on the LSB of the expression", and these have none. Against it, only real
+  operands are named as prohibited, by 6.12.
+
+Ruled by the LRM judges (Inferred).
+
+## 109. A delay whose value is zero (9.4.1, 4.4.2.3, 4.9.3)
+
+The value decides, after rounding: with `int d = 0;`, `#d` suspends the process to the Inactive
+region, or Re-Inactive in the reactive set, as `#0` does. So an `initial` that starts with `#d` runs
+on after another `initial` that does not wait. 4.9.3 says "If the delay is 0, the process is
+scheduled as an Inactive event". Against it, 4.4.2.3 speaks of "an explicit #0 delay control",
+which may mean the literal.
+
+Ruled by the LRM judges (Inferred).
+
+## 110. Fork blocks and the order of initializers (9.3, 6.21, 10.5)
+
+- A static variable declared in a `fork` is initialized once, before simulation starts:
+  `repeat (2) fork static int s = 0; begin s++; $display(s); end join` prints 1, then 2. 6.21 says
+  `static` shows the "intent of executing that initialization only once at the beginning of
+  simulation". Against it, 9.3.2 initializes the variables declared in a fork "whenever execution
+  enters their scope".
+- `fork join_any` with no statement does not block. A join waits for processes the fork spawned, and
+  9.3.2 is written for "One or more statements". Against it, Table 9-1 has the parent block "until
+  any one of the processes" completes, which never happens.
+- A `#0` after `join_none` lets the children run, up to their first blocking statement, before the
+  parent goes on. 4.4.2.3 has the Inactive events wait until "all the Active events are processed".
+  Against it, 9.3.2 says they do not start until the parent "is blocked or terminates", and names no
+  region.
+- The initializers of one block run in declaration order, so `automatic int a = 3;` followed by
+  `automatic int b = a + 1;` gives 4. 10.5 calls an initializer "a special case of procedural
+  assignment". Against it, 4.6 guarantees order for statements "within a begin-end block", not for
+  declarations.
+
+Ruled by the LRM judges (Inferred).
+
+## 111. Suspended and self-disabled processes (9.7, 9.6.2, 9.6.3, 15.3.3)
+
+- A suspended process in a semaphore or mailbox queue is passed over and keeps its place: the next
+  waiter is served, and the suspended one is served at `resume()` if its request can be met. 9.7 has
+  `suspend()` "desensitize" a blocked process until it is resumed, and 15.3.3 says "arrival order
+  shall be preserved". Against it, strict "first-in first-out" would let nobody pass.
+- A process that disables the block that is its whole statement ends KILLED, whoever executes the
+  `disable`; if the block is nested inside, the process goes on and can end FINISHED, and an
+  `always` procedure restarts. 9.7 defines KILLED as forcibly killed "via kill() or disable".
+  Against it, 9.6.2 describes a jump to "the statement following the block", after which the process
+  would reach its end.
+
+Ruled by the LRM judges (Inferred).
+
+## 112. Scheduled updates outlive their process and block (4.9.4, 9.6.2, 9.7)
+
+An executed nonblocking assignment's update belongs to the scheduler, not to the process.
+
+- `kill()` and `disable fork` do not cancel it: after `a <= #5 1;` and a kill at time 1, `a` is
+  still 1 at time 5. 4.9.4 says the statement "schedules the update as an NBA update event". Against
+  it, 9.6.2 leaves open whether a `disable` of a task stops the assignments it scheduled.
+- Disabling a named block does not cancel the updates its statements scheduled:
+  `begin : blk a <= 1; disable blk; end` still sets `a`. 9.6.2 leaves such results unspecified only
+  "if the task is disabled". Against it, 9.6.2 says that "All activities enabled within the named
+  block or task shall be terminated".
+
+Ruled by the LRM judges (Inferred).
+
+## 113. Who is served first at a semaphore or mailbox (15.3, 15.4)
+
+- A small request is served even while a larger, earlier one waits, and among the waiters that can
+  be served the earliest goes first: after `s.get(2)` and then `s.get(1)` wait, `s.put(1)` serves
+  the `get(1)`. 15.3.3 returns keys whenever enough are available, and 15.3.2 says a waiting process
+  "shall execute if enough keys have been returned". Against it, "The semaphore waiting queue is
+  first-in first-out (FIFO)".
+- `put()` gives the key or message to the waiter during the call: `try_get()` right after it fails,
+  and `num()` does not count the message. A waiting `put()` places its message during the `get()`
+  that makes room. 15.3.2 says the waiter "shall execute". Against it, 15.3.3 can be read as the
+  waiter taking the keys itself when it runs.
+- A mailbox has one waiting queue: processes blocked in `get` and `peek` are served in the order
+  they arrived. A `peek` copies the message and leaves it for the next in line; a `get` removes it,
+  and everyone behind waits for the next message. 15.4.5 says the queue preserves their "arrival
+  order". Against it, 15.4.7 says that while a message remains, "any process blocked in either a
+  peek() or get() operation shall become unblocked".
+
+Ruled by the LRM judges (Inferred).
+
+## 114. Message types of mailboxes (15.4.9, G.4)
+
+- `put` and `try_put` of a `mailbox #(T)` take anything assignment compatible with `T` and convert
+  it; `get`, `try_get`, `peek` and `try_peek` need an equivalent type. So a `mailbox #(byte)` takes
+  `m.put(5)`, and `m.get(i)` with an `int i` is an error. G.4 declares `put(T message)` against
+  `get(ref T message)`. Against it, 15.4.9 names `put` among the calls that "use argument types
+  equivalent to the mailbox type".
+- An unpacked structure or array is illegal as a message of a plain `mailbox` and legal in a
+  `mailbox #(T)` of its type. 15.4.3 takes "any singular expression", which G.4's
+  `dynamic_singular_type` matches, and a type parameter replaces that limit. Against it, 15.4.9
+  calls the compile-time check "The only difference" between the two kinds.
+
+Ruled by the LRM judges (Inferred).
+
+## 115. Which event object an operation uses (15.5)
+
+An operation on an event uses the object the variable named when it began.
+
+- A process blocked at `@e1` wakes when its object is triggered through another variable, after
+  `old = e1; e1 = e2; -> old;`. 15.5.1 unblocks "all processes currently waiting on that event".
+  Against it, 15.5.5.1 says such a process "shall never unblock", in an example where nothing else
+  names the old object.
+- Assigning `e` does not release or redirect a process blocked in `wait (e.triggered)`. 15.5.5.1
+  says the assignment "only affects the execution of subsequent event control or wait operations".
+  Against it, 15.5.3 reevaluates on a change to "the event prefix", which an assignment is.
+- `->> #5 ev[i];` triggers the object `ev[i]` named when the statement ran, even if `i` changes
+  before time 5. 10.4.2 evaluates an index in a nonblocking target together with the right-hand
+  side. Against it, 15.5.1 creates the update event only "in the time in which the delay control
+  expires".
+
+Ruled by the LRM judges (Inferred).
+
+## 116. `wait_order`, `@(e.triggered)` and events as Booleans (15.5.3, 15.5.4, 15.5.5.3)
+
+- `wait_order` ignores triggers of its later events from before it started, for success and for
+  failure: after `-> b;`, a new `wait_order (a, b)` succeeds on `-> a; -> b;`. 15.5.4 says "Only the
+  first event in the list can wait for the persistent triggered event". Against it, the same clause
+  says preceding events "shall all be untriggered at this point", which can mean the triggered
+  state.
+- `@(e.triggered)` that starts while the state is already true wakes at the next trigger in a later
+  time step, not at a second trigger in the same one. 15.5.3 has the method return false just before
+  that trigger. Against it, 15.5.3 says the state becoming false at the end of a step "will not
+  affect an event control".
+- `!e`, `a && b`, `||`, `->`, `<->` and conditions are legal on events and test for non-null; `~e`
+  and `e & 1` are errors. 15.5.5.3 allows a "Test for a Boolean value" that is 0 for `null`. Against
+  it, 15.5.5.3 begins "Only the following operators are allowed" and Table 11-1 gives events no
+  logical operator.
+
+Ruled by the LRM judges (Inferred).
+
+## 117. A batch of nonblocking updates, and repeated events at one time (10.4.2, 9.4.5)
+
+- All updates of one NBA batch land before any process they wake runs, one that only reads
+  included: with `always @(a) $display(b);`, `a <= 1; b <= 1;` prints 1. 10.4.2 has the blocking
+  events "processed after the scheduled nonblocking events". Against it, 10.4.2 names only blocking
+  assignments, and the reference algorithm of 4.5 takes "any event from region".
+- `a = repeat (2) @(posedge p or negedge q) 7;` counts two events that happen with no suspension
+  between them, as with `p = 1; q = 0;` in one process. 9.4.5 has each of two such events "detected
+  and counted separately". Against it, Table 9-3 writes the blocking form as two successive `@`
+  statements, which would miss the second.
+
+Ruled by the LRM judges (Inferred).
+
+## 118. Which delay a continuous assignment uses, and when it is read (10.3.3, 28.16)
+
+- On a vector the falling delay applies whenever the whole new value is zero, whatever it was, the
+  turn-off delay only when every bit becomes z, and the rising delay otherwise. With
+  `assign #(10,20,30) w = a;` the values `2'b1x`, `00`, `z0` and `zz` take 10, 20, 10 and 30. 10.3.3
+  lists the cases by the value the right side makes its transition to, and "For all other cases, the
+  rising delay shall be used". Against it, a condition is true for any "nonzero known value"
+  (12.4), so "nonzero" alone can mean having a 1 bit.
+- With two delays, a vector going to z takes the smaller one: `#(10,4)` gives `zz` after 4. 28.16
+  says the delay to high impedance "shall be the lesser of the two delay values". Against it, 10.3.3
+  cites 28.16 only for a scalar net.
+- A one-bit target follows the gate rule, even a bit of a vector net (`assign #(10,4) w[0] = a;`
+  goes to x after 4). A wider target, a concatenation included, takes one delay for the whole value.
+  10.3.3 gives the vector rules for "a vector net" and handles one value and one pending event.
+  Against it, `w[0]` references a vector net, and 28.8 lists "scalar nets or bit-selects of vector
+  nets" separately.
+- A delay expression is evaluated each time an update is scheduled; a change of it alone moves
+  nothing. With `assign #d w = a;`, a change of `d` affects the next change of `a`. 10.3.3 step d
+  calculates the delay when it schedules the event. Against it, 10.3.3 speaks of "the delays
+  indicated on the statement", which could mean fixed numbers.
+- Gate and net delays read x, z and negative values as a procedural delay does (notes 39 and 56),
+  each value before a minimum is taken, so an x delay makes the minimum 0: `buf #(-1) g (o, i);`
+  never delivers. 28.16 gives gates and nets one delay mechanism, and 9.4.1 has the only conversion
+  rule. Against it, 9.4.1 speaks of the "delay control" of a procedural statement.
+
+Ruled by the LRM judges (Inferred).
+
+## 119. Drive strength on vector, supply and variable targets (10.3.4, 6.7.1)
+
+- A drive strength on a continuous assignment to a vector net is legal and applies to each bit:
+  `assign (pull1,pull0) w = 2'b11;` loses to `assign w = 2'b00;`. 6.7.1 says "each bit of a net
+  shall have additional strength information". Against it, 10.3.4 says "This applies only to
+  assignments to scalar nets".
+- On a supply net the strength is legal and has no effect: a `supply0` net stays 0. 10.3.4 excepts
+  "nets of types supply0 and supply1" from strength. Against it, the same sentence reads as
+  excluding the strength itself, not only its effect.
+- A drive strength on a continuous assignment to a variable is an error. In Syntax 10-1 only the net
+  form has a `drive_strength`. Against it, 6.5 speaks of a continuous assignment to a variable where
+  "the strength is lost", with only a warning.
+
+Ruled by the LRM judges (Inferred).
+
+## 120. Targets of continuous and procedural continuous assignments (10.3, 10.6, A.8.5)
+
+- The index in the target of a continuous assignment is constant: `assign m[i] = a;` is an error,
+  `assign m[1] = a;` legal. For a net, `net_lvalue` takes only a `constant_select` (Text). For a
+  variable, Table 10-1 asks for a "Constant bit-select of a vector net or packed variable", and
+  10.3.2 evaluates again only on a right-hand change (Inferred). Against it, 4.9.1 has a continuous
+  assignment use "current values to determine the target".
+- One concatenation cannot mix nets and variables as targets, in `assign` or `force`. A.8.5 gives
+  `net_lvalue` and `variable_lvalue` separate forms, each holding only its own kind. Against it,
+  Table 10-1 allows a concatenation "of any of the above", which includes both. (Inferred)
+- A variable index in `force` or procedural `assign` is read once, when the statement executes:
+  after `force m[i] = a; i = 1;` the force stays on `m[0]`; `release m[i]` and `deassign m[i]` read
+  `i` when they execute. A net's index must be constant (Text). For a variable, 10.6.2 keeps a force
+  "until a release procedural statement is executed on the variable", so it belongs to one variable
+  (Inferred). Against it, 4.9.2 too speaks of "current values to determine the target".
+
+Ruled by the LRM judges (Inferred; the net cases of the first and last rules are Text).
+
+## 121. Releasing and forcing part of a vector or structure (10.6.2, 7.2.1, 7.4.1)
+
+- `release v[0];` and `deassign v[0];` of a variable are errors, since `force` and `assign` act on
+  whole variables there. 10.6.2 says a force "shall not be a bit-select or a part-select of a
+  variable". Against it, the syntax of `release` takes any `variable_lvalue`, and the ban speaks of
+  "The left-hand side of the assignment".
+- Releasing one bit of a forced net frees only that bit; after `force w = 2'b11; release w[0];` bit
+  1 still follows the force. 10.6.2 lets a force be a "constant bit-select" of a vector net, and
+  `release w` frees every forced bit. Against it, 4.9.2 says a release "deactivates any
+  corresponding assign or force statement(s)", which could mean the whole statement.
+- A packed member or element is a part: forcing `s.f` of a packed struct variable is an error, and
+  forcing `n[1]` of a `wire [1:0][7:0] n` is legal, as is a member of an unpacked struct, a whole
+  variable. 7.4.1 calls packing "a mechanism for subdividing a vector into subfields". Against it,
+  7.4.5 defines "part-select" for single-dimension arrays.
+
+Ruled by the LRM judges (Inferred).
+
+## 122. Forcing an input port or an `always_comb` variable (10.6.2, 6.5, 9.2.2.2)
+
+`force p = 1;` on an input-port variable and `force y = 1;` on a variable that an `always_comb`
+writes are legal; a procedural `assign` to either is an error. After the releases `p` returns to its
+port value, and `y` keeps 1 until the `always_comb` next runs. The bans are on assignments, and 6.5
+says a force "is neither a continuous nor a procedural assignment". Against it, 6.5 says so about
+its own rule, not 9.2.2.2's, and 4.9.2 calls a force "a process".
+
+Ruled by the LRM judges (Inferred).
+
+## 123. A variable as a gate output (6.5, 10.3.2)
+
+`buf g (v, a);` with a variable `v` is legal when the gate is its only driver; a second gate, an
+`assign` or a procedural write to `v` is an error. The output is one bit, strength is lost, H and L
+become x, and a 2-state variable turns x and z into 0. Terminals that are bidirectional still need
+nets. 10.3.2 says a variable may be written by "one primitive output". Against it, 4.9.6 says output
+terminals "shall be connected directly to 1-bit nets or 1-bit structural net expressions".
+
+Ruled by the LRM judges (Inferred).
+
+## 124. Gates with one input or an odd number of inputs (28.4)
+
+- `xnor` is the inverse of `xor` over all its inputs: `xnor g (o, 1'b1, 1'b1, 1'b1);` gives 0.
+  11.4.9 computes reduction XNOR as the inverse of reduction XOR. Against it, 28.4 says versions
+  with more inputs "shall have a natural extension", which could mean applying the two-input table
+  again.
+- With one input `and`, `or` and `xor` act as `buf`, and `nand`, `nor` and `xnor` as `not`:
+  `and (o, 1'bz)` gives x. This is the same extension downwards. Against it, 28.4 shows no table for
+  one input.
+
+Ruled by the LRM judges (Inferred).
+
+## 125. Gate instance arrays and terminal widths (28.3.5, 28.3.6, 4.9.6, 10.7)
+
+- A gate array may have any number of dimensions, and `[4]` is allowed: `and g [2][1:0] (o, a, b);`
+  is four gates, `g[1][0]` to `g[0][1]` taking `o[0]` to `o[3]` as 23.3.3.5 orders them. Syntax 28-1
+  allows any number of `unpacked_dimension`. Against it, 28.3.5 says the range "shall be specified
+  by two constant expressions".
+- A single gate uses the least significant bit of a wide input, so `buf g (o, 2'b10);` gives 0, and
+  a wide output or inout is an error. 4.9.6 assigns an input expression to an implicit one-bit net,
+  and 10.7 discards the upper bits. In an array the widths must fit exactly, `g [0:0]` included.
+  Against it, 28.3.6 says for arrays that "Too many or too few bits to connect to all the instances
+  shall be considered an error".
+
+Ruled by the LRM judges (Inferred).
+
+## 126. A gate that drives a 2-state member of a net (4.9.6, 6.7.1, 7.2.1, 6.11.2, 10.8)
+
+A net of a packed struct with `logic` and `bit` members is 4-state throughout, and the member's type
+matters only where its value is read or assigned.
+
+```
+typedef struct packed { logic a; bit b; } s_t;
+wire s_t w;
+bufif1 g (w.b, d, en);             // en = 0: w is zz, w.b reads 0
+assign w.b = en ? d : 1'bz;        // en = 0, in place of g: w is z0
+```
+
+- A primitive output is connected to the net's bit without conversion, so a gate that is off leaves
+  z there, and a second driver of 1 makes the bit 1. 4.9.6 connects the terminal directly, "with no
+  intervening process that could alter the strength". Against it, 7.2.1 converts "from 2-state to
+  4-state when writing them", and a gate output does write the member. (Inferred)
+- A continuous assignment to the member converts to `bit` first, so `1'bz` drives a strong 0, and a
+  second driver of 1 gives x. 10.8 makes it an assignment to a `bit` target, and by 6.11.2 "any
+  unknown or high-impedance bits shall be converted to zeros". Against it, 6.7.1 says a net "is
+  composed entirely of 4-state bits and is treated accordingly". (Inferred)
+- Reading the member converts: `w.b` of a z or x bit is 0, while `w` and `w[0]` show the bit. 7.2.1
+  has "an implicit conversion from 4-state to 2-state when reading those members". Against it, the
+  same bit then reads differently by name and by index. (Text)
+
+Ruled by the LRM judges (Inferred; reading the member is Text).

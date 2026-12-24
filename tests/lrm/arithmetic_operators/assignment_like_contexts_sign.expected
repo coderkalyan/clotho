@@ -1,0 +1,12 @@
+nonblocking ff
+continuous ff
+input port ff
+signed output port ff
+unsigned output port 0f
+output port to a variable 11111110
+output port to a concatenation 11 111101
+output port with x xxxxxx01
+input argument ff
+output argument ff
+return ff
+type cast ff

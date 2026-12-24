@@ -1,0 +1,12 @@
+unsigned 2, 3: 1010
+unsigned 3, 3: 0011
+unsigned 4, 3: 0101
+signed -2, -1: 1010
+signed -1, -1: 0011
+signed 1, -1: 0101
+real 2.25, 2.50: 1010
+real 2.50, 2.50: 0011
+real 2.75, 2.50: 0101
+wide 0ffffffffffffffffffffffff: 1010
+wide 1000000000000000000000000: 0011
+wide 1000000000000000000000001: 0101

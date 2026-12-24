@@ -1,0 +1,4 @@
+get waiting, key left after put: 0
+get waiting, num after put: 0
+peek and get waiting, num after put: 0
+put waiting, num after get: 1

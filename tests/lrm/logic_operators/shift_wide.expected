@@ -1,0 +1,13 @@
+digits << 36: 9abcdef011223344000000000
+top >> 67:    0000000000000000100000000
+top >>> 67:   fffffffffffffffff00000000
+200 bits << 0: ones 1, lowest 0
+200 bits << 64: ones 1, lowest 64
+200 bits << 128: ones 1, lowest 128
+200 bits << 199: ones 1, lowest 199
+200 bits << 200: ones 0, lowest -1
+200 bits >>> 0: ones 1, lowest 199
+200 bits >>> 64: ones 65, lowest 135
+200 bits >>> 128: ones 129, lowest 71
+200 bits >>> 199: ones 200, lowest 0
+200 bits >>> 200: ones 200, lowest 0

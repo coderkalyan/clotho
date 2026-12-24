@@ -1,0 +1,3 @@
+c : tranif1 tranif0 rtranif1 rtranif0
+0 : HiZ St1 HiZ Pu1
+1 : St1 HiZ Pu1 HiZ

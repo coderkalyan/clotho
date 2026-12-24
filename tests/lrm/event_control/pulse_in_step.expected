@@ -1,0 +1,9 @@
+part-select at 2
+list of signals at 3
+property beside a signal at 4
+signal beside a property at 5
+signal beside a named event at 6
+signal beside a virtual interface at 7
+operator at 8
+signal: posedge 1, negedge 1
+bit-select: posedge 1, negedge 1

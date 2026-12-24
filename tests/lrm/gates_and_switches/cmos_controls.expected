@@ -1,0 +1,17 @@
+d n : p=0 p=1 p=x p=z
+0 0 : St0/Pu0 HiZ/HiZ StL/PuL StL/PuL
+0 1 : St0/Pu0 St0/Pu0 St0/Pu0 St0/Pu0
+0 x : St0/Pu0 StL/PuL StL/PuL StL/PuL
+0 z : St0/Pu0 StL/PuL StL/PuL StL/PuL
+1 0 : St1/Pu1 HiZ/HiZ StH/PuH StH/PuH
+1 1 : St1/Pu1 St1/Pu1 St1/Pu1 St1/Pu1
+1 x : St1/Pu1 StH/PuH StH/PuH StH/PuH
+1 z : St1/Pu1 StH/PuH StH/PuH StH/PuH
+x 0 : StX/PuX HiZ/HiZ StX/PuX StX/PuX
+x 1 : StX/PuX StX/PuX StX/PuX StX/PuX
+x x : StX/PuX StX/PuX StX/PuX StX/PuX
+x z : StX/PuX StX/PuX StX/PuX StX/PuX
+z 0 : HiZ/HiZ HiZ/HiZ HiZ/HiZ HiZ/HiZ
+z 1 : HiZ/HiZ HiZ/HiZ HiZ/HiZ HiZ/HiZ
+z x : HiZ/HiZ HiZ/HiZ HiZ/HiZ HiZ/HiZ
+z z : HiZ/HiZ HiZ/HiZ HiZ/HiZ HiZ/HiZ

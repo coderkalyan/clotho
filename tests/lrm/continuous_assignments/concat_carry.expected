@@ -1,0 +1,4 @@
+net  co=1 sum=1111
+var  co=1 sum=0000000000000000
+net  co=0 sum=0011
+var  co=0 sum=ffffffffffffffff

@@ -1,0 +1,6 @@
+element y=1.50 a=2.50
+element a=2.75
+member y=1.50 s=2.50
+member s=2.75
+property y=1.50 h=2.50
+property h=2.75

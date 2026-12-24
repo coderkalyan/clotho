@@ -1,0 +1,8 @@
+assign calls=1 y=7 a=0 7 20 30
+compound calls=1 a=0 15 20 30
+increment calls=1 y=10 a=0 11 20 30
+part-select calls=1 v=1244
+concat calls=1 y=33 p=0 2 2 3 b=1
+associative calls=1 y=0 m[1]=1 num=1
+queue calls=1 q=10 25 30
+string calls=1 y=98 s=acc
