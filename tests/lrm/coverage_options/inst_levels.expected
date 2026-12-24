@@ -1,0 +1,17 @@
+group name=inst
+group weight=2
+group goal=90
+group comment=group
+group at_least=3
+group auto_bin_max=32
+group cross_num_print_missing=4
+group cross_retain_auto_bins=0
+group detect_overlap=1
+group per_instance=1
+group get_inst_coverage=1
+point weight=5
+point goal=80
+point comment=point
+point at_least=6
+point auto_bin_max=16
+point detect_overlap=0

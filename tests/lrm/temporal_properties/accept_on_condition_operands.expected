@@ -1,0 +1,12 @@
+no abort, index of a select: fail=1
+no abort, member of a structure: fail=1
+no abort, static class property: fail=1
+no abort, operand of an operator: fail=1
+no abort, bit 100 of a vector: fail=1
+no abort, real of 0.25: fail=1
+abort, index of a select: fail=0
+abort, member of a structure: fail=0
+abort, static class property: fail=0
+abort, operand of an operator: fail=0
+abort, bit 100 of a vector: fail=0
+abort, real of 0.25: fail=0

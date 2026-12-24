@@ -1,0 +1,6 @@
+super argument
+base property
+base body: b 1, a 5
+derived property
+derived body: d 16
+done: b 6, d 20

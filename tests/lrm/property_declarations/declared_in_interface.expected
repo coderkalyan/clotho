@@ -1,0 +1,2 @@
+limit 4: fail 0110
+limit 6: fail 0010

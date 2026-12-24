@@ -1,0 +1,6 @@
+string: add
+string: done
+real: 1.50
+handle: 42
+queue: 3 elements, last 3
+queue of the caller: 2 elements

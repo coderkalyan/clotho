@@ -1,0 +1,10 @@
+int: 1
+int unsigned: 1
+integer: 1
+bit signed [0:31]: 1
+struct: 1
+struct with the same members: 1
+array [0:1]: 1
+array [1:0]: 1
+Vec#(4): 1
+Vec#(5): 1
