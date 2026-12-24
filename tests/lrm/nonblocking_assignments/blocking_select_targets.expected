@@ -1,0 +1,6 @@
+bit 00001000
+part 01001000
+ascending part 00011100
+packed slice 11abcd44
+word 11 22 ff 44
+part of word 11 2a ff 44

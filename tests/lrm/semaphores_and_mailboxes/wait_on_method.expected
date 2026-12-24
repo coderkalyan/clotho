@@ -1,0 +1,6 @@
+@ num: 1
+wait for two messages: 2
+wait for none: 4
+wait for a key: 5
+wait on a method that reads a mailbox property: 6
+wait on a method of a derived class: 8

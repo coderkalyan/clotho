@@ -1,0 +1,5 @@
+x constant 10
+x variable 10
+z variable 10
+trigger constant 20
+trigger variable 40

@@ -1,0 +1,17 @@
+d n : p=0 p=1 p=x p=z
+0 0 : --- --- x/x x/x
+0 1 : --- --- 0/0 0/0
+0 x : 0/0 x/x x/x x/x
+0 z : 0/0 x/x x/x x/x
+1 0 : --- --- x/x x/x
+1 1 : --- --- 1/1 1/1
+1 x : 1/1 x/x x/x x/x
+1 z : 1/1 x/x x/x x/x
+x 0 : --- --- x/x x/x
+x 1 : --- --- x/x x/x
+x x : x/x x/x x/x x/x
+x z : x/x x/x x/x x/x
+z 0 : --- --- z/z z/z
+z 1 : --- --- z/z z/z
+z x : z/z z/z z/z z/z
+z z : z/z z/z z/z z/z

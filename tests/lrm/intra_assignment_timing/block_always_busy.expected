@@ -1,0 +1,4 @@
+waiting x=10
+done x=1
+done without a clock x=1
+next clock and done x=2
