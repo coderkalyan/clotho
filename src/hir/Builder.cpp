@@ -27,6 +27,12 @@ static_assert(std::size(opcode_table) == kSharedOpcodes, "an opcode only HIR has
 // One value says that a record names no instruction, whatever the member.
 static_assert(ir::kNoWaitHandle == ir::kNoIndex && ir::kNoFormatValue == ir::kNoIndex);
 
+// The members of a payload record that name no instruction. A record may hold no other
+// type the conversion does not handle: one it skipped would keep its HIR index.
+template<class T>
+concept NamesNoInstruction = (std::is_enum_v<T> && !std::is_same_v<T, ir::Index>) || std::is_integral_v<T> ||
+                             std::is_same_v<T, ir::LayoutSignal> || std::is_same_v<T, ir::TickScale>;
+
 // Converts the instruction indices an HIR body holds to those of its MIR body, whose extra
 // table starts as a copy of the HIR one. It reads the HIR table and writes the MIR one, so
 // a word two records view is converted once however often it is visited.
@@ -83,6 +89,10 @@ public:
                 for (auto w = static_cast<uint32_t>(field.start); w < static_cast<uint32_t>(field.end); w += words) {
                     record<typename T::element>(static_cast<ir::ExtraIndex>(w));
                 }
+            } else if constexpr (requires { typename T::element; }) {
+                static_assert(NamesNoInstruction<typename T::element>, "a run the conversion does not map");
+            } else {
+                static_assert(NamesNoInstruction<T>, "a record member the conversion does not map");
             }
         });
         if (rewrite) {
