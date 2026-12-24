@@ -800,6 +800,7 @@ void io_ensure_init() {
     }
     mcd_channels[0] = stdout;
     fd_streams      = { stdin, stdout, stderr };
+    file_errors     = {};
 }
 
 // Reconstruct a string from a right-justified packed-ASCII vector: byte 0 is the

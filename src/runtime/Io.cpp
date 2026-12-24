@@ -14,6 +14,7 @@ using namespace rt_internal;
 namespace rt_internal {
 
 std::vector<std::FILE*>  fd_streams;
+FileErrors               file_errors;
 MonitorState             g_monitor;
 std::vector<void*>       g_strobe_queue;
 std::vector<std::string> g_plusargs;
@@ -40,10 +41,100 @@ std::string read_ascii_arg(const char* buf, uint32_t len, int32_t forward) {
     return forward != 0 ? std::string(buf, len) : unpack_ascii(buf, len);
 }
 
-// Resolve a single-stream FD to its FILE*, or nullptr if out of range / closed.
+// Resolve a single-stream FD to its FILE*, or nullptr if it names no open stream. A
+// descriptor with bit 31 clear is not an FD (LRM 21.3.1), so the 0 a failed $fopen
+// returns does not name stdin.
 std::FILE* fd_stream(int32_t desc) {
+    if ((desc & kFdBit) == 0) {
+        return nullptr;
+    }
     const uint32_t idx = static_cast<uint32_t>(desc & ~kFdBit);
     return idx < fd_streams.size() ? fd_streams[idx] : nullptr;
+}
+
+// -- The error of each operation (LRM 21.3.7) --
+//
+// "A string description of the type of error encountered by the most recent file
+// I/O operation": $ferror takes a descriptor, so the most recent operation is read
+// per descriptor. Every operation records its outcome, an errno value or 0. A
+// descriptor that names nothing open holds none, except 0, which stands for what
+// a failed $fopen returns; a write to MCD 0 selects no file and records nothing.
+// Reaching end of file is no error, and $feof and $ferror are queries, not
+// operations.
+
+void set_fd_error(int32_t desc, int code) {
+    const size_t idx = static_cast<uint32_t>(desc & ~kFdBit);
+    if (idx >= file_errors.fd.size()) {
+        file_errors.fd.resize(idx + 1, 0);
+    }
+    file_errors.fd[idx] = code;
+}
+
+void record_error(int32_t desc, int code) {
+    if (desc == 0) {
+        file_errors.zero = code;
+    } else if ((desc & kFdBit) != 0) {
+        if (fd_stream(desc) != nullptr) {
+            set_fd_error(desc, code);
+        }
+    } else {
+        for (int b = 0; b < 31; ++b) {
+            if ((desc & (int32_t{ 1 } << b)) != 0 && mcd_channels[b] != nullptr) {
+                file_errors.mcd[b] = code;
+            }
+        }
+    }
+}
+
+// The error $ferror reports for `desc` (for an MCD, the first among its open
+// channels), or -1 for a descriptor that names nothing open.
+int last_error(int32_t desc) {
+    if (desc == 0) {
+        return file_errors.zero;
+    }
+    if ((desc & kFdBit) != 0) {
+        if (fd_stream(desc) == nullptr) {
+            return -1;
+        }
+        const size_t idx = static_cast<uint32_t>(desc & ~kFdBit);
+        return idx < file_errors.fd.size() ? file_errors.fd[idx] : 0;
+    }
+    int code = -1;
+    for (int b = 0; b < 31; ++b) {
+        if ((desc & (int32_t{ 1 } << b)) != 0 && mcd_channels[b] != nullptr && code <= 0) {
+            code = file_errors.mcd[b];
+        }
+    }
+    return code;
+}
+
+// The stream an operation on `fd` works on, or null after recording that it has none.
+std::FILE* op_stream(int32_t fd) {
+    std::FILE* f = fd_stream(fd);
+    if (f == nullptr) {
+        record_error(fd, EBADF);
+    }
+    return f;
+}
+
+// Before reading `f`: drop the indicator an earlier operation left, but not the end
+// of file $feof reports, and errno with it.
+void begin_read(std::FILE* f) {
+    if (std::feof(f) == 0) {
+        std::clearerr(f);
+    }
+    errno = 0;
+}
+
+// After the reads of one operation: the errno they failed with, or 0 when they
+// stopped at end of file or did not fail.
+int read_error(std::FILE* f) {
+    return std::ferror(f) != 0 && std::feof(f) == 0 ? errno : 0;
+}
+
+// Write `out` to one stream; -> the errno of a failure, or 0.
+int write_error(std::FILE* f, const std::string& out) {
+    return std::fwrite(out.data(), 1, out.size(), f) != out.size() ? errno : 0;
 }
 
 // Store `count` bytes right-justified into a packed vector's planes: byte 0 (LSB)
@@ -217,13 +308,13 @@ void write_word_planes_wide(uint8_t* mm, uint8_t* z, uint32_t width, uint64_t* m
 void write_raw(int32_t desc, const std::string& out) {
     if ((desc & kFdBit) != 0) {
         if (std::FILE* f = fd_stream(desc)) {
-            std::fwrite(out.data(), 1, out.size(), f);
+            set_fd_error(desc, write_error(f, out));
         }
         return;
     }
     for (int b = 0; b < 31; ++b) {
         if ((desc & (int32_t{ 1 } << b)) != 0 && mcd_channels[b] != nullptr) {
-            std::fwrite(out.data(), 1, out.size(), mcd_channels[b]);
+            file_errors.mcd[b] = write_error(mcd_channels[b], out);
         }
     }
 }
@@ -340,13 +431,17 @@ extern "C" int32_t rt_fopen_mcd(const char* name_buf, uint32_t name_len, int32_t
         if (mcd_channels[b] == nullptr) {
             std::FILE* f = std::fopen(path.c_str(), "wb");
             if (f == nullptr) {
+                file_errors.zero = errno;
                 return 0;
             }
-            mcd_channels[b] = f;
+            mcd_channels[b]    = f;
+            file_errors.mcd[b] = 0;
+            file_errors.zero   = 0;
             return int32_t{ 1 } << b;
         }
     }
-    return 0; // all 30 channels in use
+    file_errors.zero = EMFILE; // all 30 channels in use
+    return 0;
 }
 
 extern "C" int32_t rt_fopen_fd(const char* name_buf, uint32_t name_len, int32_t name_fwd,
@@ -365,18 +460,24 @@ extern "C" int32_t rt_fopen_fd(const char* name_buf, uint32_t name_len, int32_t 
     }
     std::FILE* f = std::fopen(path.c_str(), mode.c_str());
     if (f == nullptr) {
+        file_errors.zero = errno;
         return 0;
     }
     // Reuse a slot emptied by $fclose before growing the table; indices 0..2 are
     // the reserved standard streams.
-    for (uint32_t idx = 3; idx < fd_streams.size(); ++idx) {
-        if (fd_streams[idx] == nullptr) {
-            fd_streams[idx] = f;
-            return kFdBit | static_cast<int32_t>(idx);
-        }
+    uint32_t idx = 3;
+    while (idx < fd_streams.size() && fd_streams[idx] != nullptr) {
+        ++idx;
     }
-    fd_streams.push_back(f);
-    return kFdBit | static_cast<int32_t>(fd_streams.size() - 1);
+    if (idx == fd_streams.size()) {
+        fd_streams.push_back(f);
+    } else {
+        fd_streams[idx] = f;
+    }
+    const int32_t desc = kFdBit | static_cast<int32_t>(idx);
+    set_fd_error(desc, 0);
+    file_errors.zero = 0;
+    return desc;
 }
 
 extern "C" void rt_fclose(int32_t desc) {
@@ -423,14 +524,25 @@ extern "C" int32_t rt_system(const char* cmd_buf, uint32_t cmd_len, int32_t cmd_
 
 extern "C" int32_t rt_fgetc(int32_t fd) {
     io_ensure_init();
-    std::FILE* f = fd_stream(fd);
-    return f != nullptr ? std::fgetc(f) : -1;
+    std::FILE* f = op_stream(fd);
+    if (f == nullptr) {
+        return -1;
+    }
+    begin_read(f);
+    const int c = std::fgetc(f);
+    record_error(fd, read_error(f));
+    return c;
 }
 
 extern "C" int32_t rt_ungetc(int32_t c, int32_t fd) {
     io_ensure_init();
-    std::FILE* f = fd_stream(fd);
-    return f != nullptr ? std::ungetc(c, f) : -1;
+    std::FILE* f = op_stream(fd);
+    if (f == nullptr) {
+        return -1;
+    }
+    const int result = std::ungetc(c, f);
+    record_error(fd, result == EOF ? EINVAL : 0); // ungetc sets no errno
+    return result;
 }
 
 extern "C" int32_t rt_feof(int32_t fd) {
@@ -441,13 +553,18 @@ extern "C" int32_t rt_feof(int32_t fd) {
 
 extern "C" int32_t rt_ftell(int32_t fd) {
     io_ensure_init();
-    std::FILE* f = fd_stream(fd);
-    return f != nullptr ? static_cast<int32_t>(std::ftell(f)) : -1;
+    std::FILE* f = op_stream(fd);
+    if (f == nullptr) {
+        return -1;
+    }
+    const long pos = std::ftell(f);
+    record_error(fd, pos < 0 ? errno : 0);
+    return static_cast<int32_t>(pos);
 }
 
 extern "C" int32_t rt_fseek(int32_t fd, int32_t offset, int32_t operation) {
     io_ensure_init();
-    std::FILE* f = fd_stream(fd);
+    std::FILE* f = op_stream(fd);
     if (f == nullptr) {
         return -1;
     }
@@ -463,32 +580,31 @@ extern "C" int32_t rt_fseek(int32_t fd, int32_t offset, int32_t operation) {
             whence = SEEK_END;
             break;
         default:
+            record_error(fd, EINVAL);
             return -1;
     }
-    return std::fseek(f, offset, whence) == 0 ? 0 : -1;
+    const bool failed = std::fseek(f, offset, whence) != 0;
+    record_error(fd, failed ? errno : 0);
+    return failed ? -1 : 0;
 }
 
+// LRM 21.3.5: "$rewind is equivalent to $fseek (fd,0,0)".
 extern "C" int32_t rt_rewind(int32_t fd) {
-    io_ensure_init();
-    std::FILE* f = fd_stream(fd);
-    if (f == nullptr) {
-        return -1;
-    }
-    std::rewind(f);
-    return 0;
+    return rt_fseek(fd, 0, 0);
 }
 
 extern "C" int32_t rt_fgets(uint8_t* mm, uint8_t* z, uint32_t width, int32_t fd, uint32_t flags) {
     io_ensure_init();
-    std::FILE*     f        = fd_stream(fd);
+    std::FILE*     f        = op_stream(fd);
     const uint32_t capacity = width / 8;
-    if (f == nullptr || capacity == 0) {
+    if (f == nullptr) {
         return 0;
     }
     // Read up to `capacity` characters, stopping once a newline is stored (LRM
     // §21.3.4).
     std::vector<uint8_t> line;
     line.reserve(capacity);
+    begin_read(f);
     while (line.size() < capacity) {
         const int c = std::fgetc(f);
         if (c == EOF) {
@@ -499,6 +615,7 @@ extern "C" int32_t rt_fgets(uint8_t* mm, uint8_t* z, uint32_t width, int32_t fd,
             break;
         }
     }
+    record_error(fd, read_error(f));
     const uint32_t count = static_cast<uint32_t>(line.size());
     if (count == 0) {
         return 0;
@@ -527,11 +644,12 @@ extern "C" void rt_sformat_str(rt_string* dst, const char* fmt, uint32_t argc, c
 
 extern "C" int32_t rt_fgets_str(rt_string* dst, int32_t fd, uint32_t limit, const rt_alloc_site* site) {
     io_ensure_init();
-    std::FILE* f = fd_stream(fd);
+    std::FILE* f = op_stream(fd);
     if (f == nullptr) {
         return 0;
     }
     std::string line;
+    begin_read(f);
     while (limit == 0 || line.size() < limit) {
         const int c = std::fgetc(f);
         if (c == EOF) {
@@ -542,6 +660,7 @@ extern "C" int32_t rt_fgets_str(rt_string* dst, int32_t fd, uint32_t limit, cons
             break;
         }
     }
+    record_error(fd, read_error(f));
     if (line.empty()) {
         return 0;
     }
@@ -549,23 +668,22 @@ extern "C" int32_t rt_fgets_str(rt_string* dst, int32_t fd, uint32_t limit, cons
     return static_cast<int32_t>(line.size());
 }
 
-extern "C" int32_t rt_ferror(int32_t fd, uint8_t* mm, uint8_t* z, uint32_t width, uint32_t flags) {
-    // $ferror (LRM §21.3.6): return the stream's error code and write the matching
-    // message into `str`. C stdio has no per-stream error code, only an indicator,
-    // so errno is the closest portable source. A cleared stream reports 0.
-    // TODO: the LRM's exact error-code values are implementation-defined; this
-    // surfaces errno / strerror rather than a fixed table.
-    io_ensure_init();
-    std::FILE*  f    = fd_stream(fd);
-    int         code = 0;
-    const char* msg  = "";
-    if (f == nullptr) {
-        code = -1;
-        msg  = "invalid file descriptor";
-    } else if (std::ferror(f) != 0) {
-        code = errno;
-        msg  = std::strerror(errno);
+namespace {
+
+// $ferror's code and message for `desc` (LRM 21.3.7). The codes are errno values.
+std::pair<int, const char*> ferror_report(int32_t desc) {
+    const int code = last_error(desc);
+    if (code < 0) {
+        return { -1, "invalid file descriptor" };
     }
+    return { code, code == 0 ? "" : std::strerror(code) };
+}
+
+} // namespace
+
+extern "C" int32_t rt_ferror(int32_t fd, uint8_t* mm, uint8_t* z, uint32_t width, uint32_t flags) {
+    io_ensure_init();
+    const auto [code, msg] = ferror_report(fd);
     store_string_planes(mm, z, width, reinterpret_cast<const uint8_t*>(msg),
                         static_cast<uint32_t>(std::strlen(msg)), (flags & 1u) != 0);
     return code;
@@ -573,16 +691,7 @@ extern "C" int32_t rt_ferror(int32_t fd, uint8_t* mm, uint8_t* z, uint32_t width
 
 extern "C" int32_t rt_ferror_str(int32_t fd, rt_string* dst, const rt_alloc_site* site) {
     io_ensure_init();
-    std::FILE*  f    = fd_stream(fd);
-    int         code = 0;
-    const char* msg  = "";
-    if (f == nullptr) {
-        code = -1;
-        msg  = "invalid file descriptor";
-    } else if (std::ferror(f) != 0) {
-        code = errno;
-        msg  = std::strerror(errno);
-    }
+    const auto [code, msg] = ferror_report(fd);
     rt_string_assign_bytes(dst, msg, std::strlen(msg), site);
     return code;
 }
@@ -823,13 +932,16 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
 
 extern "C" int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t argc, const rt_scan_arg* args) {
     io_ensure_init();
-    std::FILE* f = fd_stream(fd);
+    std::FILE* f = op_stream(fd);
     if (f == nullptr) {
         return -1;
     }
     ScanSource src;
     src.f = f;
-    return scan_run(src, fmt, argc, args);
+    begin_read(f);
+    const int32_t count = scan_run(src, fmt, argc, args);
+    record_error(fd, read_error(f));
+    return count;
 }
 
 extern "C" int32_t rt_sscanf(const char* buf, uint32_t len, int32_t fwd, const char* fmt,
@@ -860,21 +972,27 @@ rt_timeformat_set(int32_t units, int32_t precision, const char* suffix, uint32_t
 }
 
 extern "C" void rt_fflush(int32_t desc) {
+    io_ensure_init();
+    const auto flush = [](std::FILE* f) { return std::fflush(f) != 0 ? errno : 0; };
     if (desc == 0) {
-        // No-argument $fflush: passing nullptr flushes all C stdio buffers.
-        std::fflush(nullptr);
+        // No-argument $fflush: passing nullptr flushes all C stdio buffers. A
+        // failure does not say which stream it was, so every open one records it.
+        const int code = flush(nullptr);
+        for (int b = 0; b < 31; ++b) {
+            file_errors.mcd[b] = code;
+        }
+        file_errors.fd.assign(fd_streams.size(), code);
         return;
     }
-    io_ensure_init();
     if ((desc & kFdBit) != 0) {
-        if (std::FILE* f = fd_stream(desc)) {
-            std::fflush(f);
+        if (std::FILE* f = op_stream(desc)) {
+            set_fd_error(desc, flush(f));
         }
         return;
     }
     for (int b = 0; b < 31; ++b) {
         if ((desc & (int32_t{ 1 } << b)) != 0 && mcd_channels[b] != nullptr) {
-            std::fflush(mcd_channels[b]);
+            file_errors.mcd[b] = flush(mcd_channels[b]);
         }
     }
 }
@@ -1635,7 +1753,7 @@ extern "C" int32_t rt_fread(int32_t        fd,
     // number of bytes read. A `start` outside the declared range reads nothing,
     // returns 0 and warns (docs/LRM_NOTES.md 55); `site` / `now` locate that warning.
     io_ensure_init();
-    std::FILE* f = fd_stream(fd);
+    std::FILE* f = op_stream(fd);
     if (f == nullptr || word_count <= 0) {
         return 0;
     }
@@ -1656,7 +1774,10 @@ extern "C" int32_t rt_fread(int32_t        fd,
                         static_cast<uint64_t>(ring_head),
                         static_cast<uint64_t>(ring_cap) };
     ArrayWords    sink(dest, decl_left, decl_right, lo_word, word_count, /*track=*/false);
-    return read_words(sink, order, f, has_start, has_count, start, max_count, width, site, now);
+    begin_read(f);
+    const int32_t bytes = read_words(sink, order, f, has_start, has_count, start, max_count, width, site, now);
+    record_error(fd, read_error(f));
+    return bytes;
 }
 
 // $readmemh / $readmemb into an associative array of integral index (LRM 21.4.1): loading an
@@ -1730,7 +1851,7 @@ extern "C" int32_t rt_fread_assoc(int32_t              fd,
                                   const rt_alloc_site* alloc,
                                   const rt_loc*        site) {
     io_ensure_init();
-    std::FILE* f = fd_stream(fd);
+    std::FILE* f = op_stream(fd);
     if (f == nullptr || (flags & 32u) != 0) {
         return 0;
     }
@@ -1743,7 +1864,11 @@ extern "C" int32_t rt_fread_assoc(int32_t              fd,
     RowOrder   order(inner, inner_dims);
     AssocWords sink(handle, ops, alloc, key_width, key_signed, stride, width, z_off, four_state, narrow,
                     order.leaves(), /*track=*/false);
-    return read_words(sink, order, f, has_start, has_count, start, max_count, width, site, rt_diag_now());
+    begin_read(f);
+    const int32_t bytes =
+      read_words(sink, order, f, has_start, has_count, start, max_count, width, site, rt_diag_now());
+    record_error(fd, read_error(f));
+    return bytes;
 }
 namespace {
 
