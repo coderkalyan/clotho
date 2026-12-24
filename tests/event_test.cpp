@@ -2923,7 +2923,7 @@ TEST_CASE("a wait on an expression sees a value that one process sets and takes 
 }
 
 // LRM 9.4.2. A string's value is its characters (6.16), a class handle's the object it names (8.4).
-TEST_CASE("a nonblocking update to an equal value is no event, for values that are not integral") {
+TEST_CASE("a nonblocking update to an equal value is no event, for whole objects and other types") {
     struct Row {
         const char *y, *read, *same, *diff;
     };
@@ -2940,6 +2940,19 @@ TEST_CASE("a nonblocking update to an equal value is no event, for values that a
         { "logic [2:0] y;", "s.a", "s <= @e c; #1 -> e;", "c.a = 2; s <= @e c; #1 -> e;" },
         { "logic [2:0] y;", "r[i].a", "r[i] <= c;", "c.a = 2; r[i] <= c;" },
         { "logic [2:0] y;", "b.s.a", "v.s <= c;", "c.a = 2; v.s <= c;" },
+        { "real y;", "ra[i]", "ra[i] <= #1 1.5;", "ra[i] <= #1 2.5;" },
+        { "C y;", "hs.h", "hs <= #1 hc;", "hc.h = o; hs <= #1 hc;" },
+        { "logic [2:0] y;", "r[i].a", "r[i] <= #1 c;", "c.a = 2; r[i] <= #1 c;" },
+        // Beyond the first word of the value.
+        { "wide_t y;", "wm[i]", "wm[i] <= 0;", "wm[i][100] <= 1;" },
+        { "wide_t y;", "wm[i]", "wm[i] <= #1 0;", "wm[i][100] <= #1 1;" },
+        { "wide_t y;", "wr[i].w", "wr[i].w <= 'x;", "wr[i].w[100] <= 'z;" },
+        { "wide_t y;", "wr[i].w", "wr[i].w <= #1 'x;", "wr[i].w[100] <= #1 'z;" },
+        // The last update of the step changes nothing.
+        { "logic [7:0] y;", "m[0]", "m[0] <= 1; m[1] <= 2;", "m[0] <= 9; m[1] <= 2;" },
+        { "logic [7:0] y;", "m[0]", "m[0] <= #1 1; m[1] <= #1 2;", "m[0] <= #1 9; m[1] <= #1 2;" },
+        { "logic [2:0] y;", "r[i].a", "r[i].a <= 1; r[i].b <= 7;", "r[i].a <= 2; r[i].b <= 7;" },
+        { "logic [2:0] y;", "r[i].a", "r[i].a <= #1 1; r[i].b <= #1 7;", "r[i].a <= #1 2; r[i].b <= #1 7;" },
         { "string y;", "ms.t", "ms <= mc;", "mc.t = \"y\"; ms <= mc;" },
         { "C y;", "ms.h", "ms <= mc;", "mc.h = o; ms <= mc;" },
         { "logic [7:0] y;", "m[0]", "m <= mm;", "mm[0] = 9; m <= mm;" },
@@ -2952,6 +2965,9 @@ TEST_CASE("a nonblocking update to an equal value is no event, for values that a
             class C; int x; endclass
             typedef struct { logic [2:0] a; int b; logic [7:0] w [2]; } st_t;
             typedef struct { int n; string t; C h; } mt_t;
+            typedef struct { bit [2:0] a; C h; } ht_t;
+            typedef logic [127:0] wide_t;
+            typedef struct { bit [2:0] a; wide_t w; } wt_t;
             interface ifc; logic [7:0] m [2]; st_t s; string t; C h; endinterface
             module top;
               ifc b(); virtual ifc v = b;
@@ -2960,6 +2976,8 @@ TEST_CASE("a nonblocking update to an equal value is no event, for values that a
               real ra [2];
               st_t s, c, r [2];
               mt_t ms, mc;
+              ht_t hs, hc;
+              wide_t wm [2]; wt_t wr [2];
               logic [7:0] m [2], mm [2];
               event e; int i = 1, n, n0;
               )") + row.y + R"(
@@ -2972,7 +2990,7 @@ TEST_CASE("a nonblocking update to an equal value is no event, for values that a
                 other = {"the same text, too long ", "to be stored inline: B"};
                 ta[1] = t; b.t = t;
                 h = p; ha[1] = p; b.h = p;
-                ra[1] = 1.5;
+                ra[1] = 1.5; wm[1] = 0; hs = '{1, p}; hc = '{1, p};
                 s = '{1, 7, '{1, 2}}; c = '{1, 7, '{1, 2}}; r[1] = s; b.s = s;
                 ms = '{1, "x", p}; mc = '{1, "x", p};
                 m = '{1, 2}; mm = '{1, 2}; b.m = m;

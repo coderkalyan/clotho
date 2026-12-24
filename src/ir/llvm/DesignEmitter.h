@@ -94,6 +94,8 @@ private:
 
     llvm::Constant* chg_shared_slot(uint32_t k);
 
+    LeafShape leaf_shape(Ref type);
+
     llvm::StructType* agg_leaf_slot_ty(Ref type);
 
     // Of a variable of type `type`: how LLVM spells storage_.extent(type).
@@ -457,11 +459,13 @@ private:
 
     uint32_t str_buf_idx(Signal sig) const;
 
-    void collect_leaf_shapes(Ref type, std::vector<LeafShape>& out);
+    void collect_leaf_shapes(Ref                                      type,
+                             std::span<const NbaLeaf>                 plan,
+                             uint32_t&                                next,
+                             llvm::function_ref<bool(const NbaLeaf&)> held,
+                             std::vector<LeafShape>&                  out);
 
-    std::vector<LeafShape> leaf_shapes(const SignalSlot& s);
-
-    llvm::ArrayType* leaf_bytes_ty(const SignalSlot& s);
+    void plan_leaf_shapes(Signal sig);
 
     llvm::StructType* agg_rec_ty(const SignalSlot& s);
 

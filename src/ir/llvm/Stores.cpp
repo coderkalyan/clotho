@@ -221,6 +221,9 @@ void DesignEmitter::nba_classify() {
             }
         }
     }
+    for (uint32_t i = 0; i < slots_.size(); ++i) {
+        plan_leaf_shapes(Signal{ i });
+    }
 }
 
 void DesignEmitter::build_nba_state() {
@@ -391,12 +394,11 @@ BodyEmitter::LeafChange BodyEmitter::commit_leaf(const SignalSlot& s, const Bloc
         }
         live = b_.CreateInBoundsGEP(s.storage_ty, live, idx);
     }
-    const LeafShape  shape{ m.slot_ty, m.width, m.four_state, m.has_z };
     const LeafPlanes staged{ .mm = shadow_ptr(s, m.mm_field), .z = m.has_z ? shadow_ptr(s, m.z_field) : nullptr };
     // The mask is a compile-time immediate unless some write of the leaf selects bits at run time.
     llvm::Value*     mask = m.run_time_bits ? static_cast<llvm::Value*>(b_.CreateLoad(zty, shadow_ptr(s, m.mask_field)))
                                             : static_cast<llvm::Value*>(llvm::ConstantInt::get(zty, written.mask));
-    const LeafChange c    = update_leaf(shape, planes_at(shape, live), staged, mask);
+    const LeafChange c    = update_leaf(m, planes_at(m, live), staged, mask);
     if (m.run_time_bits) {
         b_.CreateStore(zero(m.width), shadow_ptr(s, m.mask_field)); // clear for next instant
     }
@@ -662,7 +664,7 @@ llvm::StructType* DesignEmitter::intra_rec_ty(const SignalSlot& s) {
     auto*                    i32 = b_.getInt32Ty();
     std::vector<llvm::Type*> f   = { rt_mirror_literal<rt_intra_rec>() };
     if (s.is_agg) {
-        auto* bytes = leaf_bytes_ty(s);
+        auto* bytes = leaf_bytes_ty(s.intra_shapes);
         f.push_back(ptr);
         f.push_back(i32);
         if (intra_rec_rooted(s)) {
@@ -1070,38 +1072,57 @@ void BodyEmitter::emit_string_whole_commit(Signal sig) {
     }
 }
 
-void DesignEmitter::collect_leaf_shapes(Ref type, std::vector<LeafShape>& out) {
+// Adds the shapes of the leaves of `type` that `held` picks to `out`. `next` is the position in
+// `plan` of its first leaf, and becomes that of the one after its last.
+void DesignEmitter::collect_leaf_shapes(Ref                                      type,
+                                        std::span<const NbaLeaf>                 plan,
+                                        uint32_t&                                next,
+                                        llvm::function_ref<bool(const NbaLeaf&)> held,
+                                        std::vector<LeafShape>&                  out) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
-        collect_leaf_shapes(t.element, out);
-    } else if (t.kind == Type::Kind::Struct && !t.is_packed) {
+        collect_leaf_shapes(t.element, plan, next, held, out);
+        return;
+    }
+    if (t.kind == Type::Kind::Struct && !t.is_packed) {
         for (const Field& f : mod_.pool.struct_fields(t.fields_id)) {
-            collect_leaf_shapes(f.type, out);
+            collect_leaf_shapes(f.type, plan, next, held, out);
         }
-    } else if (types::storage_class(mod_.pool, type) == types::StorageClass::Plane) {
-        const Layout    lay = mod_.pool.layout(type);
-        const LeafShape shape{
-            agg_leaf_slot_ty(type), lay.width == 0 ? 1 : lay.width, lay.domain == Domain::Four, lay.may_z
-        };
-        if (std::ranges::find(out, shape.slot_ty, &LeafShape::slot_ty) == out.end()) {
-            out.push_back(shape);
-        }
+        return;
+    }
+    const uint32_t leaf = next;
+    next += nba_.leaf_count(type);
+    if (types::storage_class(mod_.pool, type) != types::StorageClass::Plane || !held(plan[leaf])) {
+        return;
+    }
+    const LeafShape shape = leaf_shape(type);
+    if (std::ranges::find(out, shape.slot_ty, &LeafShape::slot_ty) == out.end()) {
+        out.push_back(shape);
     }
 }
 
-// The shapes of the leaves a record of `s` can hold. A record names its leaf's by the place in
-// this list, which depends on the type alone, so all writers of the signal agree on it.
-std::vector<LeafShape> DesignEmitter::leaf_shapes(const SignalSlot& s) {
-    std::vector<LeafShape> shapes;
-    collect_leaf_shapes(s.ir_type, shapes);
-    assert(!shapes.empty() && "a leaf of the aggregate takes nonblocking writes");
-    return shapes;
+// The plan and the type are the same for all instances that run one code or that one handle can
+// name, so they agree on the lists.
+void DesignEmitter::plan_leaf_shapes(Signal sig) {
+    SignalSlot& s = slots_[static_cast<uint32_t>(sig)];
+    if (!s.is_agg) {
+        return;
+    }
+    const auto collect = [&](llvm::function_ref<bool(const NbaLeaf&)> held, std::vector<LeafShape>& out) {
+        uint32_t next = 0;
+        collect_leaf_shapes(s.ir_type, nba_.of(sig), next, held, out);
+    };
+    collect([](const NbaLeaf& l) { return l.route == NbaRoute::Record; }, s.rec_shapes);
+    if (is_intra_target(sig)) {
+        // A plain assignment can add a record behind timed ones (emit_intra_nba_ordered).
+        collect([](const NbaLeaf& l) { return l.timed || l.route != NbaRoute::None; }, s.intra_shapes);
+    }
 }
 
-// Room for the slot of any leaf of `s`.
-llvm::ArrayType* DesignEmitter::leaf_bytes_ty(const SignalSlot& s) {
+// Room for a slot of any of the shapes.
+llvm::ArrayType* Emitter::leaf_bytes_ty(std::span<const LeafShape> shapes) {
     uint64_t bytes = 0;
-    for (const LeafShape& shape : leaf_shapes(s)) {
+    for (const LeafShape& shape : shapes) {
         bytes = std::max(bytes, layout_of(shape.slot_ty).extent().bytes);
     }
     return llvm::ArrayType::get(b_.getInt8Ty(), bytes);
@@ -1122,7 +1143,7 @@ uint32_t DesignEmitter::agg_rec_ctx(const SignalSlot& s) {
 }
 
 llvm::StructType* DesignEmitter::agg_rec_ty(const SignalSlot& s) {
-    auto*                    bytes = leaf_bytes_ty(s);
+    auto*                    bytes = leaf_bytes_ty(s.rec_shapes);
     std::vector<llvm::Type*> f{ raw_ptr_ty(), b_.getInt32Ty() };
     if (agg_rec_rooted(s)) {
         f.push_back(b_.getInt32Ty());
@@ -1143,19 +1164,19 @@ llvm::Value* BodyEmitter::agg_arg_ptr(const Guarded& g, Ref type, ArgDir dir) {
     return dir == ArgDir::In ? agg_read_ptr(g, type) : agg_place_ptr(g, type);
 }
 
-// Stages a write to a leaf of an aggregate in a record: the leaf's address and shape, the value
-// as the leaf's slot holds it, and the bits written unless `mask` is null.
-void BodyEmitter::stage_leaf(const LValue& lv,
-                             const Plane&  rhs,
-                             llvm::Value*  dest,
-                             llvm::Value*  shape_no,
-                             llvm::Value*  value,
-                             llvm::Value*  mask) {
+// Stages a write to a leaf of an aggregate in a record: the leaf's address, its shape's place in
+// `shapes`, the value as the leaf's slot holds it, and the bits written unless `mask` is null.
+void BodyEmitter::stage_leaf(std::span<const LeafShape> shapes,
+                             const LValue&              lv,
+                             const Plane&               rhs,
+                             llvm::Value*               dest,
+                             llvm::Value*               shape_no,
+                             llvm::Value*               value,
+                             llvm::Value*               mask) {
     const uint32_t    W = lv.store_width;
     const llvm::Align a1{ 1 }; // records are packed
-    const auto        shapes = design_.leaf_shapes(design_.slot_of(lv.sig));
-    const auto        shape  = std::ranges::find(shapes, lv.slot_ty, &LeafShape::slot_ty);
-    assert(shape != shapes.end() && "the target is a leaf of its signal");
+    const auto        shape = std::ranges::find(shapes, lv.slot_ty, &LeafShape::slot_ty);
+    assert(shape != shapes.end() && "the plan has every leaf a record holds");
     b_.CreateAlignedStore(slot_ptr(lv), dest, a1);
     b_.CreateAlignedStore(b_.getInt32(static_cast<uint32_t>(shape - shapes.begin())), shape_no, a1);
     const LeafPlanes to = planes_at(*shape, value, /*packed=*/true);
@@ -1175,17 +1196,17 @@ void BodyEmitter::stage_leaf(const LValue& lv,
 }
 
 // Performs the update a record made by stage_leaf holds, and tells whether the value changed.
-llvm::Value* BodyEmitter::commit_staged_leaf(const SignalSlot& s,
-                                             llvm::Value*      dest,
-                                             llvm::Value*      shape_no,
-                                             llvm::Value*      value,
-                                             llvm::Value*      mask) {
-    const auto shapes = design_.leaf_shapes(s);
+llvm::Value* BodyEmitter::commit_staged_leaf(std::span<const LeafShape> shapes,
+                                             llvm::Value*               dest,
+                                             llvm::Value*               shape_no,
+                                             llvm::Value*               value,
+                                             llvm::Value*               mask) {
     const auto commit = [&](const LeafShape& shape) {
         llvm::Value* bits =
           mask == nullptr ? nullptr : b_.CreateAlignedLoad(int_ty(shape.width), mask, llvm::Align{ 1 });
         return differs(update_leaf(shape, planes_at(shape, dest), planes_at(shape, value, /*packed=*/true), bits));
     };
+    assert(!shapes.empty() && "a queue exists only for leaves the plan sends to it");
     if (shapes.size() == 1) {
         return commit(shapes.front());
     }
@@ -1216,7 +1237,8 @@ void BodyEmitter::emit_agg_nba(const LValue& lv, Plane rhs) {
     const auto        stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     llvm::Value* rec = b_.CreateCall(RUNTIME_FN(rt_nba_arr_slot), { agg_id_value(lv.sig), b_.getInt32(stride) });
     const uint32_t    payload = design_.agg_rec_payload(s);
-    stage_leaf(lv,
+    stage_leaf(s.rec_shapes,
+               lv,
                rhs,
                b_.CreateStructGEP(rt, rec, 0),
                b_.CreateStructGEP(rt, rec, 1),
@@ -1261,7 +1283,7 @@ void BodyEmitter::emit_agg_array_commit(Signal sig, llvm::Value* /*state*/) {
     llvm::Value*   dest    = b_.CreateAlignedLoad(raw_ptr_ty(), b_.CreateStructGEP(rt, rec, 0), llvm::Align{ 1 });
     llvm::Value*   shape   = b_.CreateAlignedLoad(b_.getInt32Ty(), b_.CreateStructGEP(rt, rec, 1), llvm::Align{ 1 });
     const uint32_t payload = design_.agg_rec_payload(s);
-    llvm::Value*   changed = commit_staged_leaf(s,
+    llvm::Value*   changed = commit_staged_leaf(s.rec_shapes,
                                                 dest,
                                                 shape,
                                                 b_.CreateStructGEP(rt, rec, payload),
@@ -1378,7 +1400,8 @@ void BodyEmitter::fill_intra_payload(const LValue& lv, Plane rhs, llvm::StructTy
 void BodyEmitter::fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::StructType* rt, llvm::Value* rec) {
     const SignalSlot& s       = design_.slot_of(lv.sig);
     const uint32_t    payload = design_.intra_agg_payload(s);
-    stage_leaf(lv,
+    stage_leaf(s.intra_shapes,
+               lv,
                rhs,
                b_.CreateStructGEP(rt, rec, kIntraAggDest),
                b_.CreateStructGEP(rt, rec, kIntraAggShape),
@@ -1634,8 +1657,8 @@ void BodyEmitter::emit_intra_commit(Signal sig) {
                              .packed = true };
     llvm::Value*     mask =
       s.intra_masked ? b_.CreateAlignedLoad(zty, b_.CreateStructGEP(rt, recp, intra_rec_mask(s)), a1) : nullptr;
-    const LeafChange c       = update_leaf({ s.slot_ty, W, s.four_state, s.has_z }, dest, staged, mask);
-    llvm::Value*     changed = b_.CreateOr(any, differs(c));
+    const LeafChange c       = update_leaf(s.shape(), dest, staged, mask);
+    llvm::Value*     changed = s.is_array ? b_.CreateOr(any, differs(c)) : any;
     // Per-record wake for a vif member (records may land in different instances).
     if (s.intra_ptr) {
         llvm::Value* rec_ctx = b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, intra_rec_ctx(s)), a1);
@@ -1705,7 +1728,7 @@ void BodyEmitter::emit_intra_agg_commit(Signal sig) {
     llvm::Value*   dest    = b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, kIntraAggDest), a1);
     llvm::Value*   shape   = b_.CreateAlignedLoad(i32, b_.CreateStructGEP(rt, recp, kIntraAggShape), a1);
     const uint32_t payload = design_.intra_agg_payload(s);
-    llvm::Value*   changed = commit_staged_leaf(s,
+    llvm::Value*   changed = commit_staged_leaf(s.intra_shapes,
                                                 dest,
                                                 shape,
                                                 b_.CreateStructGEP(rt, recp, payload),
@@ -1782,7 +1805,7 @@ void BodyEmitter::emit_array_commit(Signal sig, llvm::Value* state) {
                              .packed = true };
     llvm::Value*     mask =
       s.rec_masked ? b_.CreateAlignedLoad(zty, b_.CreateStructGEP(rt, recp, arr_rec_mask(s)), a1) : nullptr;
-    const LeafChange c       = update_leaf({ s.slot_ty, W, s.four_state, s.has_z }, dest, staged, mask);
+    const LeafChange c       = update_leaf(s.shape(), dest, staged, mask);
     llvm::Value*     changed = any;
     if (s.vif_rec) {
         // Wakes per record, as records may land in different instances.

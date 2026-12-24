@@ -21,7 +21,9 @@ std::optional<Signal> target_signal(const Ir& body, Index lv) {
 NbaLeaf join(const NbaLeaf& a, const NbaLeaf& b) {
     assert((a.route == NbaRoute::None || b.route == NbaRoute::None || a.route == b.route) &&
            "the route follows from the leaf's type and whether a handle writes it");
-    return { std::max(a.route, b.route), a.partial || b.partial, a.run_time_bits || b.run_time_bits };
+    return {
+        std::max(a.route, b.route), a.partial || b.partial, a.run_time_bits || b.run_time_bits, a.timed || b.timed
+    };
 }
 
 } // namespace
@@ -65,17 +67,23 @@ NbaPlan::NbaPlan(const Module& m, const DesignFacts& facts)
 void NbaPlan::scan(const Module& m, const DesignFacts& facts, const Ir& body) {
     for (size_t k = 0; k < body.inst_count(); ++k) {
         const auto i     = static_cast<Index>(k);
-        const bool gated = body.tag(i) == Inst::Tag::StoreNbGated;
-        if (!gated && body.tag(i) != Inst::Tag::StoreNb) {
+        const Inst::Tag tag   = body.tag(i);
+        const bool      timed =
+          tag == Inst::Tag::StoreNbDelay || tag == Inst::Tag::StoreNbEvent || tag == Inst::Tag::StoreInertialDelay;
+        if (!timed && tag != Inst::Tag::StoreNb && tag != Inst::Tag::StoreNbGated) {
             continue;
         }
-        const Index                 lv  = gated ? body.payload(i).op_extra.op : body.payload(i).binary.l;
+        const Index lv = tag == Inst::Tag::StoreNb ? body.payload(i).binary.l : body.payload(i).op_extra.op;
         const std::optional<Signal> sig = target_signal(body, lv);
         if (!sig) {
             continue; // the backend refuses it
         }
         const ZLeaves::Range range = leaves_.place(body, std::nullopt, lv);
         assert(range.count == 1 && "an assignment of a whole struct is one store for each leaf");
+        if (timed) {
+            plan_[range.first].timed = true;
+            continue;
+        }
         const SelectShape shape = select_shape(body, lv);
         const bool        bits  = types::storage_class(m.pool, place_type(m, nullptr, body, lv)) == types::StorageClass::Plane;
         // The elements of an array share a leaf, and so do the instances a handle can name.

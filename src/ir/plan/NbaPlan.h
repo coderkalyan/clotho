@@ -23,12 +23,15 @@ enum class NbaRoute : uint8_t {
     Shadow,
 };
 
-// The undelayed nonblocking assignments to one leaf (ZLeaves) of a signal, taken together.
+// The nonblocking assignments to one leaf (ZLeaves) of a signal, taken together. All but `timed`
+// are about those without a delay or an event control.
 struct NbaLeaf {
     NbaRoute route = NbaRoute::None;
     // One of them writes only some bits, and which ones is known only at run time.
     bool partial       = false;
     bool run_time_bits = false;
+    // Another has intra-assignment timing (LRM 9.4.5), so its updates wait in a record of their own.
+    bool timed = false;
 };
 
 // Updates are performed in the order their assignments were executed (LRM 10.4.2), and the

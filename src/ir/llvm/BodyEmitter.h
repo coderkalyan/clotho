@@ -126,8 +126,8 @@ private:
 
     void notify_container_mutation(const LValueInfo& lv);
 
-    // Wakes what waits for any change of `sig` if `changed`, an i1, holds. A container passes true:
-    // its contents are not compared.
+    // Wakes what waits for any change of `sig` if `changed`, an i1, holds. True is for a caller
+    // that has tested it, and for a container, whose contents are not compared.
     void service_level_change(Signal sig, llvm::Value* changed);
 
     void fire_prop_notifier(const LValueInfo& lv, Edge edge);
@@ -1115,18 +1115,19 @@ private:
 
     llvm::Value* agg_arg_ptr(const Guarded& lv, Ref type, ArgDir dir);
 
-    void stage_leaf(const LValue& lv,
-                    const Plane&  rhs,
-                    llvm::Value*  dest,
-                    llvm::Value*  shape_no,
-                    llvm::Value*  value,
-                    llvm::Value*  mask);
+    void stage_leaf(std::span<const LeafShape> shapes,
+                    const LValue&              lv,
+                    const Plane&               rhs,
+                    llvm::Value*               dest,
+                    llvm::Value*               shape_no,
+                    llvm::Value*               value,
+                    llvm::Value*               mask);
 
-    llvm::Value* commit_staged_leaf(const SignalSlot& s,
-                                    llvm::Value*      dest,
-                                    llvm::Value*      shape_no,
-                                    llvm::Value*      value,
-                                    llvm::Value*      mask);
+    llvm::Value* commit_staged_leaf(std::span<const LeafShape> shapes,
+                                    llvm::Value*               dest,
+                                    llvm::Value*               shape_no,
+                                    llvm::Value*               value,
+                                    llvm::Value*               mask);
 
     void emit_agg_nba(const LValue& lv, Plane rhs);
 

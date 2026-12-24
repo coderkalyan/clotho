@@ -1679,18 +1679,18 @@ TEST_CASE("nested struct member nonblocking assignment") {
 TEST_CASE("combinational reader wakes on a struct-array-member NBA commit") {
     CHECK(run_capture(R"(
         module m;
-            typedef struct { logic [7:0] mem [0:3]; logic [7:0] cnt; } s_t;
+            typedef struct { logic [7:0] mem [0:3]; } s_t;
             s_t w; logic clk; logic [7:0] y;
             always_comb y = w.mem[2];
             initial begin
-                clk = 0; w.cnt = 8'd0; w.mem[2] = 8'h55;
+                clk = 0; w.mem[2] = 8'h55;
                 #1 $display("%h", y);
                 clk = 1;
-                #1 $display("%h %0d", y, w.cnt);
+                #1 $display("%h", y);
             end
-            always @(posedge clk) begin w.mem[2] <= 8'h66; w.cnt <= w.cnt + 8'd1; end
+            always @(posedge clk) w.mem[2] <= 8'h66;
         endmodule
-    )") == "55\n66 1\n");
+    )") == "55\n66\n");
 }
 
 TEST_CASE("whole-object copy of a nested struct is per-leaf") {
