@@ -287,3 +287,34 @@ TEST_CASE("a production passes time where the body around it may") {
     )");
     CHECK_MESSAGE(r.ok, r.diagnostic_text());
 }
+
+// An always_ff counts the event controls of its productions with its own (9.2.2.4).
+TEST_CASE("a randsequence in an always_ff has the procedure's one event control") {
+    const LowerResult legal = lower_text(R"(
+        module top;
+            bit clk;
+            int x;
+            always_ff @(posedge clk) randsequence(m) m : { x <= x + 1; }; endsequence
+        endmodule
+    )");
+    CHECK_MESSAGE(legal.ok, legal.diagnostic_text());
+
+    const LowerResult second = lower_text(R"(
+        module top;
+            bit clk, other;
+            always_ff @(posedge clk) randsequence(m) m : { @(posedge other); }; endsequence
+        endmodule
+    )");
+    CHECK_FALSE(second.ok);
+}
+
+// Refused until an assertion in procedural code follows the control flow that reaches it.
+TEST_CASE("a concurrent assertion in a production is rejected") {
+    const LowerResult r = lower_text(R"(
+        module top;
+            bit clk;
+            always @(posedge clk) randsequence(m) m : { assert property (0); }; endsequence
+        endmodule
+    )");
+    CHECK_FALSE(r.ok);
+}
