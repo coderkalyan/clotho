@@ -1469,13 +1469,14 @@ foreach(root IN LISTS clotho_corpus_roots)
   endforeach()
 endforeach()
 
-# One entry per design of an LRM suite, lrm/<feature>/<name> (tests/lrm/README.md).
+# One entry per design of an LRM suite, lrm/<feature>/<name> (tests/lrm/README.md). The
+# time limit leaves room for the config matrix, which runs a design about ten times.
 file(GLOB clotho_lrm_designs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/lrm/*/*.sv")
 foreach(design IN LISTS clotho_lrm_designs)
   file(RELATIVE_PATH name "${CMAKE_CURRENT_SOURCE_DIR}/tests/lrm" "${design}")
   string(REGEX REPLACE "\\.sv$" "" name "${name}")
   add_test(NAME lrm/${name} COMMAND clotho_test --duration=true "-tc=lrm: *")
-  set_tests_properties(lrm/${name} PROPERTIES ENVIRONMENT "CLOTHO_LRM_DESIGN=${design}" TIMEOUT 60)
+  set_tests_properties(lrm/${name} PROPERTIES ENVIRONMENT "CLOTHO_LRM_DESIGN=${design}" TIMEOUT 300)
 endforeach()
 
 # Executables written by `clotho build`, linked by its in-process lld, and run:

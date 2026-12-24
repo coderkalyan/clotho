@@ -17,3 +17,5 @@
 #
 # The wording of LRM clauses cited here is not yet checked against the LRM text.
 
+bug "lrm/selects_and_concatenation/select_very_wide_invalid" o3=true: takes minutes to compile and times out (#553)
+
