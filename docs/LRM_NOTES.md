@@ -130,7 +130,7 @@ of bits as its right-hand element. Deviation: Clotho does not enforce that, and 
 mismatched member truncates or extends exactly as the plain assignment the
 pattern stands for. Not gated.
 
-Code: `src/lower/Assign.cpp` (`store_pattern_elem`). Tests: `tests/assign_pattern_test.cpp` ("assignment-pattern lvalue: per-element width truncates like an ordinary assignment").
+Code: `src/lower/AssignTarget.cpp` (`write_pattern_from`). Tests: `tests/assign_pattern_test.cpp` ("assignment-pattern lvalue: per-element width truncates like an ordinary assignment").
 
 ## 13. Equality of unpacked aggregates with unknown members (11.2.2, 11.4.5)
 
@@ -3217,7 +3217,27 @@ Inferred, except the `?:` and concatenation assignments, which the text settles.
 `patches/slang-literal-operator-result.patch`. Tests: `tests/string_test.cpp` ("a number does
 not convert to a string without a cast").
 
-## 193. A production's `ref` formal inside a fork around the `randsequence` (9.3.2, 18.17.7)
+## 193. `@*` as the control of an assignment or a `->>` (9.4.2.2, 9.4.5, 15.5.1)
+
+`a = @* b;`, `a <= repeat (2) @* b;` and `->> @* e;` are illegal. The grammar admits them, but
+9.4.2.2 defines the event list of `@*` only from the statement of a procedural timing control,
+and these have none, so the form has no defined meaning.
+
+Ruled by the maintainer. Code: `patches/slang-implicit-event-no-statement.patch`.
+Tests: `tests/event_test.cpp` ("@* cannot be an intra-assignment event control").
+
+## 194. Which places of a `foreach` list need a dimension (12.7.3, 20.7)
+
+Every place counts, filled or not: `foreach (e[i,])` over `real e[2]` is illegal, because the
+second place names a dimension the array does not have. An element that is a scalar `bit`, a
+real, a class handle or an enum over a scalar adds no dimension; a predefined integer type and a
+`string` add one.
+
+Inferred; the leading form `e[, j]` is settled by the text. Code:
+`patches/slang-foreach-extra-variables.patch`. Tests: `tests/loop_test.cpp` ("foreach with more
+loop variables than dimensions is illegal").
+
+## 195. A production's `ref` formal inside a fork around the `randsequence` (9.3.2, 18.17.7)
 
 It may be referred to. 9.3.2 bars a `ref` formal inside a `fork ... join_any` or `join_none`;
 here the fork encloses the whole scope of the formal, and the process that binds it is the one

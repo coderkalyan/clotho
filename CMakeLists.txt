@@ -397,6 +397,15 @@ FetchContent_Declare(
   # `?:`, concatenation or range with a literal in only one part, for a string literal, so
   # `s = -"a"` was accepted and some of these forms crashed. Not upstream.
   #
+  # slang-foreach-extra-variables: LRM 12.7.3, "The number of loop variables shall not be
+  # greater than the number of dimensions". slang stopped only at a scalar, so a variable past
+  # the last dimension of an array of reals, structs, handles or 1-bit enums was accepted. Not
+  # upstream.
+  #
+  # slang-implicit-event-no-statement: `@*` waits for what the statement it controls reads
+  # (LRM 9.4.2.2). slang also accepted it inside an assignment or a `->>`, where there is no
+  # such statement. Not upstream.
+  #
   # slang-randseq-body-context: the code of a randsequence production is part of the body around
   # it, under the restrictions of a function, `final`, `always_comb`, `always_latch` and
   # `always_ff` (LRM 13.4, 9.2.3, 9.2.2). slang bound it as if no body held it. Not upstream.
