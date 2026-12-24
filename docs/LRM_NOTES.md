@@ -1343,3 +1343,38 @@ Not implemented for a constant expression, such as a `localparam`, which slang e
 other rules (#387).
 
 Decided by the project owner. Code: `src/runtime/Strings.cpp` (`parse_double`, `rt_string_atoreal`). Tests: `tests/string_test.cpp` ("atoreal reads the real number a string begins with", "atoreal ignores underscores after a digit").
+
+## 90. A tolerance range over string literals (11.4.13, Table 11-1, 6.16)
+
+`[A +/- B]` and `[A +%- B]` in a string `inside` or `case ... inside` are illegal. 11.4.13
+defines the bounds by arithmetic, which strings have none of, and bounds computed from
+integral literals are numbers, which do not compare with a string (Table 6-9).
+
+Inferred. Code: `src/lower/Expr.cpp`, `src/lower/Statements.cpp`. Tests:
+`tests/string_test.cpp` ("a tolerance range in a string comparison is illegal").
+
+## 91. An operator applied to string literals (6.16, 11.10, Table 6-9)
+
+`s == ("a" ^ "b")` and `s == -"a"` are illegal: the operator yields an integral value
+(11.10), which needs a cast to meet a string. Concatenation, replication and the
+comparisons are the operators that apply to strings.
+
+Inferred. Code: `src/lower/Expr.cpp` (`lower_unary`, the string arm of the binary
+operators). Tests: `tests/string_test.cpp` ("an operator on string literals yields a
+number, not a string").
+
+## 92. A method that modifies a conditional expression (11.4.11, 10.4, 13.5)
+
+`(c ? x : y).sort()` is illegal, as is any method that changes such an object: the
+conditional operator yields a value, and only a variable can be modified.
+
+Inferred. Code: `src/lower/Expr.cpp`. Tests: `tests/array_ordering_test.cpp` ("a
+conditional expression cannot be modified by a method").
+
+## 93. A sequence that can never match, under `cover sequence` (16.12.22, 16.14.3)
+
+16.12.22 makes such a sequence illegal as a property or an implication's antecedent.
+`cover sequence` uses it as neither, so it is legal there and counts no match.
+
+Inferred. Code: `src/lower/Assertions.cpp`. Clotho does not run the legal form yet: it
+stops with an internal error.

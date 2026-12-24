@@ -7,12 +7,15 @@
 
 #include <doctest/doctest.h>
 
+#include <format>
+
 #include <cstdio>
 #include <string>
 #include <string_view>
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "ir/Jit.h"
 #include "ir/Module.h"
 #include "ir/Printer.h"
@@ -6388,4 +6391,22 @@ TEST_CASE("an action block's virtual call does not reach an unrelated class") {
         endmodule
     )")
             .starts_with("action\nq=5\n"));
+}
+
+// A sequence used as a property, or as the antecedent of an implication, must be able to match.
+TEST_CASE("a property over a sequence that can never match is illegal (16.12.22)") {
+    for (const char* const property : { "a intersect (b ##1 c)",
+                                        "a intersect (b ##1 c) |-> a",
+                                        "first_match(a intersect (b ##1 c)) |=> a",
+                                        "b |-> (a intersect (b ##1 c))" }) {
+        const LowerResult r = lower_text(std::format(R"(
+            module m;
+                logic clk, a, b, c;
+                assert property (@(posedge clk) {});
+            endmodule
+        )",
+                                                     property));
+        INFO(property);
+        clotho::test::check_error(r, ErrorReason::Illegal, "a sequence that can never match");
+    }
 }

@@ -6100,6 +6100,7 @@ private:
                              bool                          require_head,
                              ir::Builder&                  b,
                              ir::SourceLoc                 l) {
+        require_may_block();
         const std::array<ir::Place, 2> qw{ qwords_[0], qwords_[1] };
         const ir::Index fast = b.binary(ir::Inst::Tag::Land, queue_empty, ready(), l);
         b.open_region();
@@ -6543,6 +6544,12 @@ private:
     // The named block that is the current procedure's outermost scope, or null;
     // see outermost_named_block. Set per procedural block, read by lower_disable.
     const Symbol* proc_root_block_ = nullptr;
+
+    // Whether the current procedural block is an always_comb or always_latch. Its own body,
+    // where fn_ctx_ is null, may not block; see require_may_block.
+    bool comb_body_ = false;
+    // LRM 9.2.2.2.2: refuse a blocking method call where the procedure may not block.
+    void require_may_block();
     // Whether the procedure being lowered holds a deferred immediate assertion. Then
     // every event control and wait statement in its own body is a flush point for the
     // reports it queued (LRM 16.4.2), and lower_event_wait / lower_wait_stmt say so.

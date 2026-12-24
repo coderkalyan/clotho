@@ -1,10 +1,13 @@
 #include <doctest/doctest.h>
 
+#include <format>
+
 #include <string>
 #include <string_view>
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "ir/Jit.h"
 
 #include <cstdio>
@@ -561,4 +564,14 @@ TEST_CASE("each fork child gets its own stream, seeded from the parent's") {
 TEST_CASE("a system function whose result is discarded lowers and runs") {
     const std::string out = run_capture(prog("", "  void'($clog2(10));\n  $urandom;\n  $display(\"ok\");"));
     CHECK(out == "ok\n");
+}
+
+TEST_CASE("a real $random seed is illegal (20.14.1)") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            real seed = 2.0;
+            initial $display($random(seed));
+        endmodule
+    )");
+    clotho::test::check_error(r, ErrorReason::Illegal, "the seed of $random must be an integral variable");
 }

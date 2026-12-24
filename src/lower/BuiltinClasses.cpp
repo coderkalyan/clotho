@@ -418,6 +418,13 @@ ir::Index Lowerer::weak_notifier_handle(const CallExpression& get, ir::Builder& 
 // Whether `sub` is one of `process`'s nine built-in methods (LRM 9.7). Keyed on
 // the owning ClassType's name and package rather than on a remembered Ref: a
 // method call can be lowered before any `process` variable has been declared.
+void Lowerer::require_may_block() {
+    if (comb_body_ && fn_ctx_ == nullptr) {
+        illegal("a blocking method call is not allowed in an always_comb or always_latch procedure "
+                "(LRM 9.2.2.2.2)");
+    }
+}
+
 bool Lowerer::is_process_method(const slang::ast::SubroutineSymbol& sub) {
     if (!sub.flags.has(slang::ast::MethodFlags::BuiltIn)) {
         return false;
@@ -491,6 +498,7 @@ std::optional<ir::Index> Lowerer::lower_process_method(const CallExpression&   c
     if (sub.name == "await") {
         // A task: it parks the calling thread until the target completes, so it
         // is a statement with no value (LRM 9.7).
+        require_may_block();
         const std::array<ir::Index, 1> args{ recv() };
         b.proc_wait(ir::ProcOp::Await, args, l);
         return std::nullopt;

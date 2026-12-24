@@ -1627,6 +1627,15 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
     // is clotho's own choice and this is where the choice is recorded.
     monitor.cover_matches = cover_matches;
 
+    // LRM 16.12.22: a sequence used as a property, or as an implication's antecedent, must be
+    // able to match. `cover sequence` uses it as neither.
+    const bool never_matches =
+      monitor.obligation.state_count == 0 || (monitor.has_trigger && monitor.trigger.state_count == 0);
+    if (never_matches && !cover_matches) {
+        illegal("a sequence that can never match cannot be used as a property or an implication's "
+                "antecedent (LRM 16.12.22)");
+    }
+
     if (kind == ir::AssertionKind::Expect) {
         expect_shape_check(monitor, disable);
     }

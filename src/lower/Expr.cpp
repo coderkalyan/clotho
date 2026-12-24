@@ -395,6 +395,11 @@ ir::Index Lowerer::lower_unary(const UnaryExpression& u, ir::Builder& b) {
     const ir::SourceLoc l = loc(u);
     using U               = slang::ast::UnaryOperator;
     using T               = ir::Inst::Tag;
+    // As for a binary operator: no unary operator yields a string.
+    if (u.type->isString()) {
+        illegal("only comparison, concatenation and replication apply to a string; the result of another "
+                "operator needs a cast (LRM 6.16)");
+    }
     // Increment/decrement (LRM 11.4.2): `i = i +/- 1`, LHS evaluated once.
     // Handled before lowering the operand as an rvalue so the lvalue's
     // selectors are not evaluated twice. Pre returns the new value, post the
@@ -783,9 +788,10 @@ ir::Index Lowerer::lower_binary(const BinaryExpression& bin, ir::Builder& b) {
                 // Table 6-9 lists no arithmetic operator for strings.
                 illegal("the + operator is not legal on string operands (LRM Table 11-1, 6.16)");
             default:
-                // Only comparison, concatenation and replication apply to a
-                // string (LRM 6.16); slang rejects the rest upstream.
-                internal_error("internal: a binary operator on string operands that slang rejects");
+                // slang types an operator over string literals as a string, so its
+                // result arrives here as one. It is a number (LRM 11.10).
+                illegal("only comparison, concatenation and replication apply to a string; the result of "
+                        "another operator needs a cast (LRM 6.16)");
         }
     }
     if (bin.left().type->isFloating() || bin.right().type->isFloating()) {
@@ -1227,9 +1233,9 @@ ir::Index Lowerer::lower_inside(const InsideExpression& e, ir::Builder& b) {
             if (m->kind == ExpressionKind::ValueRange) {
                 const auto& vr = m->as<ValueRangeExpression>();
                 if (vr.rangeKind != ValueRangeKind::Simple) {
-                    // slang binds a tolerance range only over numeric bounds, which
-                    // 11.4.13 defines the arithmetic of, so no string reaches one.
-                    internal_error("internal: a tolerance range over strings");
+                    // slang admits one over string literals. 11.4.13 defines the
+                    // bounds by arithmetic, which strings have none of.
+                    illegal("a tolerance range needs numeric operands, not strings (LRM 11.4.13)");
                 }
                 // A `$` side bounds nothing, as for a number (inside_real_range_pred).
                 std::optional<ir::Index> above;
@@ -2211,18 +2217,14 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, Access a
             // expression position that by definition has no destination of its
             // own to be written into.
             //
-            // A WRITE never arrives: slang rejects a conditional as assignable
-            // ("expression is not assignable"), exactly as it does `f().m = v`,
-            // so no store can be silently discarded into the temp. Guarded
-            // anyway, because silently writing a temp is the one failure mode
-            // here that would produce no diagnostic at all.
+            // A write is illegal: the operator yields a value (LRM 11.4.11). slang
+            // rejects it as an assignment target, and not as the object of a method
+            // that modifies it.
+            if (access == Access::Write) {
+                illegal("a conditional expression is a value, which cannot be modified (LRM 11.4.11)");
+            }
             if (!is_agg_abi_type(*expr.type)) {
                 unsupported("unsupported assignment target kind=ConditionalOp");
-            }
-            if (access == Access::Write) {
-                // slang rejects a conditional operator as a write target ("expression is
-                // not assignable"), so none arrives.
-                internal_error("internal: a conditional operator as a write target");
             }
             const ir::Ref   cty  = lower_type(*expr.type);
             const ir::Place temp = make_canonical_agg_temp(cty, b, l);

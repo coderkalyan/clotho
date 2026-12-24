@@ -1,11 +1,14 @@
 #include <doctest/doctest.h>
 
+#include <format>
+
 #include <cstdio>
 #include <string>
 #include <string_view>
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "Subprocess.h"
 #include "ir/Jit.h"
 
@@ -1027,4 +1030,25 @@ TEST_CASE("mailbox: a negative bound from a derived class's constructor is a loc
     CHECK(run.out.find("after") == std::string::npos);
     CHECK(run.err.find("mailbox bound is negative") != std::string::npos);
     CHECK(run.err.find(":4:") != std::string::npos);
+}
+
+TEST_CASE("a blocking method call in always_comb or always_latch is illegal (9.2.2.2.2)") {
+    for (const char* const body : { "always_comb s.get();",
+                                    "always_comb m.put(a);",
+                                    "always_latch m.get(x);",
+                                    "always_latch m.peek(x);",
+                                    "always_comb begin x = a; p.await(); end" }) {
+        const LowerResult r = lower_text(std::format(R"(
+            module t;
+                bit a; int x;
+                semaphore s = new(1);
+                mailbox #(int) m = new;
+                process p;
+                {}
+            endmodule
+        )",
+                                                     body));
+        INFO(body);
+        clotho::test::check_error(r, ErrorReason::Illegal, "a blocking method call is not allowed");
+    }
 }

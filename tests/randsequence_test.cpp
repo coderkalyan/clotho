@@ -1,11 +1,14 @@
 #include <doctest/doctest.h>
 
+#include <format>
+
 #include <cstdio>
 #include <string>
 #include <string_view>
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "ir/Jit.h"
 
 using namespace clotho;
@@ -889,4 +892,16 @@ TEST_CASE("%m in a production code block names the enclosing scope") {
           end
         endmodule
     )") == "first top.blk\nsecond top.blk\n");
+}
+
+TEST_CASE("fork in a function's randsequence is illegal (13.4)") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            function void f();
+                randsequence(main) main : { fork $display("a"); join }; endsequence
+            endfunction
+            initial f();
+        endmodule
+    )");
+    clotho::test::check_error(r, ErrorReason::Illegal, "is not allowed in a function");
 }

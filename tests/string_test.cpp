@@ -1,5 +1,7 @@
 #include <doctest/doctest.h>
 
+#include <format>
+
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -2665,4 +2667,27 @@ a558
 1 1010000100000101
 )");
     std::remove(path.c_str());
+}
+
+TEST_CASE("an operator on string literals yields a number, not a string (6.16, 11.10)") {
+    for (const char* const expr : { R"("a" ^ "b")", R"("a" * "b")", R"("a" << 1)", R"(-"a")", R"(~"a")" }) {
+        const LowerResult r = lower_text(std::format(R"(
+            module m;
+                string s;
+                initial if (s == ({})) $display(1);
+            endmodule
+        )",
+                                                     expr));
+        INFO(expr);
+        clotho::test::check_error(r, ErrorReason::Illegal, "needs a cast");
+    }
+}
+
+TEST_CASE("a tolerance range in a string comparison is illegal (11.4.13)") {
+    for (const char* const stmt :
+         { R"(if (s inside {["a" +/- "c"]}) ;)", R"(case (s) inside ["a" +%- "b"]: ; default: ; endcase)" }) {
+        const LowerResult r = lower_text(std::format("module m; string s; initial {} endmodule", stmt));
+        INFO(stmt);
+        clotho::test::check_error(r, ErrorReason::Illegal, "a tolerance range needs numeric operands");
+    }
 }

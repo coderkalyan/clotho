@@ -1,11 +1,14 @@
 #include <doctest/doctest.h>
 
+#include <format>
+
 #include <cstdio>
 #include <string>
 #include <string_view>
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "ir/Jit.h"
 
 using namespace clotho;
@@ -1212,5 +1215,14 @@ TEST_CASE("sort, rsort and reverse move elements that are arrays (LRM 7.12.2)") 
             )";
             CHECK(run_capture(src) == "1:10 2:20 3:30 \n3:30 2:20 1:10 \n1:10 2:20 3:30 \n");
         }
+    }
+}
+
+TEST_CASE("a conditional expression cannot be modified by a method (11.4.11)") {
+    for (const char* const call : { "(c ? x : y).sort()", "(c ? q : p).push_back(1)" }) {
+        const LowerResult r =
+          lower_text(std::format("module m; bit c; int x[2], y[2]; int q[$], p[$]; initial {}; endmodule", call));
+        INFO(call);
+        clotho::test::check_error(r, ErrorReason::Illegal, "a conditional expression is a value");
     }
 }

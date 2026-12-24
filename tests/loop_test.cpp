@@ -1,11 +1,14 @@
 #include <doctest/doctest.h>
 
+#include <format>
+
 #include <cstdio>
 #include <string>
 #include <string_view>
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "Subprocess.h"
 #include "ir/Jit.h"
 
@@ -2906,4 +2909,14 @@ TEST_CASE("a loop that formats a string does not grow the stack") {
           end
         endmodule
     )") == "199999 0 199999\n");
+}
+
+TEST_CASE("foreach with more loop variables than dimensions is illegal (12.7.3)") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            real a [2];
+            initial foreach (a[i, j]) $display(i);
+        endmodule
+    )");
+    clotho::test::check_error(r, ErrorReason::Illegal, "more loop variables than the array has dimensions");
 }

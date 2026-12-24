@@ -200,6 +200,7 @@ void Lowerer::lower_procedural_block(const ProceduralBlockSymbol& sym) {
     // under the subtly different 9.4.2.2 rules (see SensitivityMode).
     const bool comb =
       sym.procedureKind == ProceduralBlockKind::AlwaysComb || sym.procedureKind == ProceduralBlockKind::AlwaysLatch;
+    comb_body_ = comb;
     bool infer = comb;
 
     // A top-level event control on an `always` is the process's sensitivity
@@ -793,19 +794,14 @@ void Lowerer::lower_fork(const BlockStatement& blk, ir::Builder& b) {
     captures = std::move(d.captured);
 
     if (fn_ctx_ != nullptr) {
-        // LRM 13.4.4 allows `fork … join_none` in a function -- it schedules
-        // processes and returns, consuming no time -- and slang enforces the rest
-        // (`join` / `join_any` there are rejected as time-consuming, and inside a
-        // join_none block it clears its own function flag so the children may hold
-        // anything a task may). The other two kinds cannot reach here through the
-        // front end; `is_task` is the real discriminator, so the fail stays.
+        // LRM 13.4 allows `fork … join_none` in a function -- it schedules
+        // processes and returns, consuming no time -- but neither `join` nor
+        // `join_any`. slang rejects those except in a randsequence production.
         //
         // Which CALLERS may reach a spawning function is a whole-call-graph
         // question and is checked once, after lowering, by check_spawn_roots.
         if (!fn_ctx_->is_task && kind != ir::ForkKind::JoinNone) {
-            internal_error("internal: " + std::string(kind_name) +
-                           " inside a function, which slang rejects as "
-                           "time-consuming (LRM 13.4.4)");
+            illegal(std::string(kind_name) + " is not allowed in a function (LRM 13.4)");
         }
         // "the enclosing task's" would be wrong in a function, where the captures
         // that matter are its own formals -- which is exactly the shape of LRM
@@ -1582,8 +1578,8 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, ir::B
             lower_foreach_runtime_dim(f, dim, ty, iter_lv, len, b, l);
             return;
         }
-        internal_error("internal: a foreach dimension without a range that is neither a string, queue, "
-                       "dynamic array nor associative array");
+        // Every other dimension has a range, so this variable names none of the array's.
+        illegal("a foreach loop has more loop variables than the array has dimensions (LRM 12.7.3)");
     }
 
     // Fixed-range dimension (packed or unpacked): iterate the declared
@@ -2238,9 +2234,9 @@ ir::Index Lowerer::string_case_label_pred(const Expression& label, ir::Index sel
         // (lexicographic) and the backend's Ge / Le over strings already are.
         const auto& vr = label.as<ValueRangeExpression>();
         if (vr.rangeKind != ValueRangeKind::Simple) {
-            // slang binds a tolerance range only over numeric bounds, which
-            // 11.4.13 defines the arithmetic of, so no string reaches one.
-            internal_error("internal: a tolerance range over strings");
+            // slang admits one over string literals. 11.4.13 defines the bounds by
+            // arithmetic, which strings have none of.
+            illegal("a tolerance range needs numeric operands, not strings (LRM 11.4.13)");
         }
         // A `$` side bounds nothing, as for a number (inside_real_range_pred).
         std::optional<ir::Index> above;

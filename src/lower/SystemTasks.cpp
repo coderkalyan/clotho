@@ -1668,6 +1668,10 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             return b.random(l);
         }
         const Expression&              seed_arg = *call.arguments()[0];
+        // slang checks the seed of the $dist_* functions, and not this one's.
+        if (!seed_lvalue_expr(seed_arg).type->isIntegral()) {
+            illegal("the seed of $random must be an integral variable (LRM 20.14.1)");
+        }
         const ir::Ref                  i32s     = make_int_type(32, false);
         const ir::Index                lo       = b.constant(module_.pool.put_int(i32s, 0x80000000ull), l);
         const ir::Index                hi       = b.constant(module_.pool.put_int(i32s, 0x7fffffffull), l);
