@@ -1,0 +1,4 @@
+blocking: 0a
+nonblocking: 5a
+increment: 5b
+compound: 51

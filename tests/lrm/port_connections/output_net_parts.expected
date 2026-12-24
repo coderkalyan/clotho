@@ -1,0 +1,7 @@
+packed element 1,2,3
+unpacked element 1,2,3
+part-select z321
+packed element 1,a,3 inside 5
+unpacked element 1,a,3 inside 5
+part-select z3a1 inside 5
+inout halves a5 inside a5 a5
