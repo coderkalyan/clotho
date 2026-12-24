@@ -526,7 +526,7 @@ const char* non_spawn_root(const ir::Process& p) {
         case ir::Activation::Preponed:
             return "an assertion sampling process";
         case ir::Activation::Observed:
-            return "a property evaluation process";
+            return "a process that evaluates a property or samples a covergroup";
         case ir::Activation::ReNba:
             return "a clocking block drive";
         case ir::Activation::Final:
