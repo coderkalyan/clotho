@@ -1474,7 +1474,7 @@ extern "C" double rt_cover_point_coverage(uint64_t h, uint32_t point) {
     if (point >= ty.npoints) {
         return 0.0;
     }
-    return ratio_percent(point_ratio(inst, point), ty.points[point].weight);
+    return ratio_percent(point_ratio(inst, point), inst->popts[point].weight);
 }
 
 extern "C" int32_t rt_cover_point_covered(uint64_t h, uint32_t point) {
