@@ -1313,7 +1313,7 @@ is false. 12.4 says that `if (e)` and `if (e != 0)` "express the same logic", an
 comparison is x only when "the relation is ambiguous". The same holds for `while`, `do`...`while`, `for`,
 `wait` and `iff`. Against it, 12.4 asks for "a nonzero known value".
 
-Ruled by the LRM judges (Inferred). Tests: `tests/lrm/selection_statements/if_unknown`,
+Decided by the project owner. Tests: `tests/lrm/selection_statements/if_unknown`,
 `tests/lrm/loops/while_condition_value`.
 
 ## 89. What a `case` evaluates after a match (12.5, 12.5.3, 12.5.4)
@@ -1324,7 +1324,7 @@ either. 12.5 ends "the linear search" there, and 12.5.3 makes continuing a rule 
 `unique0` alone. Against it, "evaluated and then compared" can mean that everything is evaluated
 first; and for `inside`, 11.3.5 does not list the operator among those that skip an operand.
 
-Ruled by the LRM judges (Inferred). Clotho does not follow it yet (#412). Tests:
+Decided by the project owner. Clotho does not follow it yet (#412). Tests:
 `tests/lrm/selection_statements/case_stop_after_match`, `case_inside_stop_after_match`,
 `case_stop_after_match_types`.
 
@@ -1334,7 +1334,7 @@ A real count is legal and is rounded to the nearest integer, halves away from ze
 converts reals: `repeat (2.5)` runs three times. A count with any x or z bit is unknown and runs the
 body zero times.
 
-Ruled by the LRM judges (Inferred). Tests: `tests/lrm/loops/repeat_real_count`,
+Decided by the project owner. Tests: `tests/lrm/loops/repeat_real_count`,
 `repeat_no_iterations`.
 
 ## 91. What `disable` ends besides the process in the block (9.6.2, 9.6.3, 9.3.3, 6.21)
@@ -1349,5 +1349,5 @@ of the disabled block".
 
 Clotho refuses to disable a block or task that calls a subroutine that forks (docs/TODO.md).
 
-Ruled by the LRM judges (Inferred). Tests: `tests/lrm/disable` (`finished_fork_children`,
+Decided by the project owner. Tests: `tests/lrm/disable` (`finished_fork_children`,
 `finished_block_children`, `finished_task_children`, `block_returned_task_children`).
