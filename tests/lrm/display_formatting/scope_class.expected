@@ -1,0 +1,5 @@
+inherited top.Base::own
+virtual top.Derived::over
+static top.Base::common
+extern top.Base::apart
+block top.Base::run.NB

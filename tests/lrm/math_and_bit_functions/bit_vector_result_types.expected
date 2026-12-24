@@ -1,0 +1,4 @@
+countbits difference -2
+countones negative 1
+int bits 32 32
+concatenated 110

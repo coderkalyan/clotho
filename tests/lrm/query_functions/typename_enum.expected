@@ -1,0 +1,1 @@
+enum{A=32'sd0,B=32'sd1,C=32'sd99}top.code_t

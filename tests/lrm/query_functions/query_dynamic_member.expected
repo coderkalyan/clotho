@@ -1,0 +1,2 @@
+struct member: size 2 right 1 bits 64
+queue element: size 1 right 0 bits 32

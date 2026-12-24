@@ -1,0 +1,4 @@
+t.a reg 1: 0:1($dumpvars) 5:x($dumpoff) 20:1($dumpon) 30:x($dumpoff) 40:1($dumpon)
+t.b reg 4: 0:110($dumpvars) 5:x($dumpoff) 20:111($dumpon) 30:x($dumpoff) 40:111($dumpon)
+t.n wire 1: 0:1($dumpvars) 5:x($dumpoff) 20:0($dumpon) 30:x($dumpoff) 40:1($dumpon) 45:0
+t.v reg 4: 0:1($dumpvars) 5:x($dumpoff) 20:10($dumpon) 25:100 30:x($dumpoff) 40:101($dumpon) 45:110

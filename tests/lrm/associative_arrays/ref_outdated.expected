@@ -1,0 +1,3 @@
+delete: r 99 exists 0
+new entry: r 77 a[1] 5
+assignment: r 9 a[1] 2

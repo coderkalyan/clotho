@@ -1,0 +1,7 @@
+empty -1
+white space -1
+ends in literal -1
+no match 0
+ends after suppressed 0
+ends after one 1
+fails after one 1

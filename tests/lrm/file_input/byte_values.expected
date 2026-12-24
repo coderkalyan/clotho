@@ -1,0 +1,4 @@
+fgets 4 6100ff0a
+fread 4 6100ff0a
+ungetc 0
+fgetc 255

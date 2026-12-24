@@ -1,0 +1,3 @@
+start: size 6, ee ee ee aa bb ee
+file address: size 6, ee ee ee ee cc ee
+past the end: size 6, ee ee ee ee aa bb

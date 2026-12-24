@@ -1,0 +1,6 @@
+empty peek 0 num 1 value 0
+nested 0 num 1 1
+string 0 num 1 value []
+kept 0 value 5
+index 0 calls 1 num 2
+peek 1 num 1 value 7 left 1

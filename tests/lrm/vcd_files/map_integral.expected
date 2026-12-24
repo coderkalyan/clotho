@@ -1,0 +1,6 @@
+t.b reg 3: 0:1
+t.g reg 64: 0:101
+t.i integer 32: 0:11
+t.l reg 5: 0:10
+t.s reg 16: 0:100
+t.y reg 8: 0:110

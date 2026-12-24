@@ -1,0 +1,5 @@
+same x x x 1 0
+x and 0 x x 0 1
+x and z x x 0 1
+neighbour differs 0 1 0 1
+outer differs 0 1 0 1

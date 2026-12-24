@@ -1,0 +1,6 @@
+source 1 2 6, 3, 4
+source sizes 3 1 1
+copy 90 2, 3, 4 5
+copy sizes 2 1 2
+element 1 2, 91
+element sizes 2 1

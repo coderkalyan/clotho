@@ -1,0 +1,5 @@
+open x x
+other element 0 1
+same element 0 1
+case same 1 0
+case differs 0 1

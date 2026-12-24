@@ -8,8 +8,8 @@
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
 #include "ir/Jit.h"
 
 using namespace clotho;
@@ -31,29 +31,7 @@ LowerResult lower_ok(std::string_view src, bool as_written = true) {
 std::string run_capture(std::string_view source) {
     const LowerResult r = lower_ok(source, false);
 
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
+    return test::capture_stdout([&] { ir::run_jit(*r.module); });
 }
 
 } // namespace
