@@ -2564,6 +2564,19 @@ endmodule
        "'{112, 113, 0}\n");
 }
 
+TEST_CASE("system task output arguments: an assignment pattern of an array of byte") {
+    CHECK(run_capture(R"(
+module t;
+  typedef byte U[3];
+  byte a, b, c;
+  initial begin
+    $sformat(U'{a, b, c}, "xy"); $display("%0d %0d %0d", a, b, c);
+    $swrite(U'{c, b, a}, "xyz"); $display("%0d %0d %0d", a, b, c);
+  end
+endmodule
+)") == "120 121 0\n122 121 120\n");
+}
+
 TEST_CASE("system task output arguments: a queue or dynamic array of byte is rejected") {
     for (const char* target : { "byte t[$];", "byte t[];" }) {
         CAPTURE(target);

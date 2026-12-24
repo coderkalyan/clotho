@@ -4970,8 +4970,8 @@ private:
     // What an assignment writes. bind_target evaluates the target expression, once, except for a
     // Slice; what follows reads and writes what it bound (AssignTarget.cpp).
     struct AssignTarget {
-        // The operands of a concatenation or of an assignment pattern, in the order they are
-        // written (LRM 11.4.12, 10.9).
+        // The operands of a concatenation or of an assignment pattern, in source order (LRM
+        // 11.4.12, 10.9).
         struct Concat {
             std::vector<AssignTarget> operands;
         };
@@ -5326,15 +5326,15 @@ private:
                              ir::SourceLoc                           l,
                              const IntraNbTiming*                    nbt = nullptr);
 
-    // The value of `expr`. An integral expression is in the domain of its slang
-    // type (LRM 6.3.1), whichever domain its lowering found it in: a system
-    // function's result or a builtin method's return value is the usual case.
     ir::Index lower_converted(const Expression&       operand,
                               const slang::ast::Type& to,
                               bool                    sign_extend,
                               hir::Builder&           b,
                               ir::SourceLoc           l);
 
+    // The value of `expr`. An integral expression is in the domain of its slang
+    // type (LRM 6.3.1), whichever domain its lowering found it in: a system
+    // function's result or a builtin method's return value is the usual case.
     ir::Index lower_expr(const Expression& expr, hir::Builder& b);
     ir::Index lower_expr_value(const Expression& expr, hir::Builder& b);
 

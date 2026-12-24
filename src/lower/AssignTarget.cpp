@@ -216,13 +216,13 @@ void Lowerer::write_task_result(const AssignTarget& target, ir::Index value, hir
         write_target(target, b.convert(value, ty, /*sign_extend=*/false, l), b, l);
         return;
     }
-    if (const auto* slice = std::get_if<AssignTarget::Slice>(&target.storage)) {
-        const ir::Place text = make_canonical_agg_temp(ty, b, l);
-        emit_string_array_store(text, ty, value, b, l);
-        emit_indexed_slice_copy(*slice->expr, text, /*into_slice=*/true, hir::Inst::Tag::Store, b, l);
+    if (const auto* place = std::get_if<ir::Place>(&target.storage)) {
+        emit_string_array_store(*place, ty, value, b, l);
         return;
     }
-    emit_string_array_store(std::get<ir::Place>(target.storage), ty, value, b, l);
+    const ir::Place text = make_canonical_agg_temp(ty, b, l);
+    emit_string_array_store(text, ty, value, b, l);
+    write_target_from(target, text, type, b, l);
 }
 
 // Assigns the result a system task left in `from`, only where its signed `result` is above
