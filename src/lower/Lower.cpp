@@ -1053,6 +1053,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         globals.set_foreign_calls(&foreign_calls);
         globals.lower_globals(comp, root);
 
+        std::optional<LowerError> port_needs_flag;
         for (const InstanceSymbol* top : root.topInstances) {
             const std::string prefix = single ? std::string() : std::string(top->name) + ".";
             Lowerer           lw(*module, *result.sources, tick_fs, allow_system);
@@ -1083,6 +1084,12 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             result.diagnostics.insert(result.diagnostics.end(), recovered.begin(), recovered.end());
             poisoned  = poisoned || lw.poisoned();
             dumps_vcd = dumps_vcd || lw.dumps_vcd();
+            if (!port_needs_flag) {
+                port_needs_flag = lw.port_needs_flag();
+            }
+        }
+        if (port_needs_flag) {
+            throw LowerError{ *port_needs_flag };
         }
         if (root.topInstances.empty()) {
             // No top module at all (an interface-only file bound into a package,

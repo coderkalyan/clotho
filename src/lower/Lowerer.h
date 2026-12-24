@@ -1469,6 +1469,11 @@ public:
     [[nodiscard]] std::span<const Diagnostic> recovered_diags() const {
         return diags_;
     }
+    // The first port that only the missing --allow-port-coercion refuses. Raised once
+    // every instance has passed, so a port that cannot be coerced is reported as that.
+    [[nodiscard]] const std::optional<LowerError>& port_needs_flag() const {
+        return port_needs_flag_;
+    }
     [[nodiscard]] bool poisoned() const {
         return poisoned_;
     }
@@ -2062,6 +2067,9 @@ private:
     void init_global_scope_signals(const Scope& scope);
 
     void build_inout_aliases(const InstanceSymbol& inst);
+
+    enum class PortShare : uint8_t { Ok, SelectPort, OtherWidth, NotWholeSignal };
+    static PortShare port_share(const PortSymbol& p, const Expression& conn);
 
     bool needs_port_coercion(const PortConnection& pc, const PortSymbol& p);
 
@@ -6873,6 +6881,7 @@ private:
     const InferredClockMap* inferred_clocks_ = nullptr;
     // Port coercion (LRM 23.3.3.1); see set_allow_port_coercion.
     bool allow_port_coercion_ = false;
+    std::optional<LowerError> port_needs_flag_;
     // See set_merge_ports.
     bool merge_ports_ = true;
     // The ports build_inout_aliases coerced to inout: wire_ports copies nothing for them.
