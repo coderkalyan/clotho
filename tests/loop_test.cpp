@@ -205,9 +205,7 @@ TEST_CASE("do-while lowers to a Loop instruction") {
 // -- disable of a named block (LRM 9.6.2). A `disable` naming a block that
 // lexically encloses it is a structured multi-level exit — the only one the
 // language has, since SV has no labelled break — so it belongs beside
-// break/continue. Oracle: iverilog. Everything else about `disable` (a task
-// target, a remote target, `disable fork`) is refused; see task_test.cpp and
-// fork_test.cpp. --
+// break/continue. --
 
 // The lexical form is the only one lowered, and it is lowered as structure: a
 // labelled region plus a terminator, no flag and no runtime call.
@@ -1343,17 +1341,6 @@ TEST_CASE("a process-level repeat still uses module-signal storage") {
     CHECK(any_process_has_tag(*r.module, ir::Inst::Tag::Signal));
     CHECK_FALSE(any_process_has_tag(*r.module, ir::Inst::Tag::Local));
 }
-
-// -- Block-local lifetime (LRM 6.21) -------------------------------------------
-//
-// A declaration in a procedural block defaults to STATIC lifetime: one instance,
-// initialized once before time zero. An `automatic` one has the lifetime of the
-// BLOCK and is initialized on every entry to it -- with its initializer if it has
-// one, else with the type's default (LRM 6.8, Table 6-7).
-//
-// Neither reset happened: an automatic declaration with no initializer kept the
-// previous entry's value, and a static one re-ran its initializer on every entry, so
-// both lifetimes behaved the same way and neither matched the LRM.
 
 // A temporary's stack slot is reused by every iteration. Each design needs several times the
 // usual 8 MB main-thread stack if an iteration keeps its slot.

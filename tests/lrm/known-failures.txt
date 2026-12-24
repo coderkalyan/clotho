@@ -10,11 +10,13 @@
 
 bug "selection_statements/case_inside_stop_after_match" #412 the rest of an item list is evaluated after a match
 bug "selection_statements/case_stop_after_match" #412 the rest of an item list is evaluated after a match
+bug "selection_statements/case_stop_after_match_types" #412 the rest of an item list is evaluated after a match
 bug "loops/break_foreach_multidimensional" #409 `break` leaves only the inner loop
 bug "loops/for_type_reference_without_var" #418 illegal code accepted
 bug "loops/foreach_int_max_bound" #410 the loop never ends
 bug "loops/foreach_selected_array" #418 illegal code accepted
 bug "loops/foreach_too_many_variables" #411 internal error instead of an error in the design
+bug "loops/repeat_in_constant_functions" #446 a real count crashes the compiler, and #383 a negative one is refused
 bug "disable/concurrent_outermost" #414 a pending assertion instance is not cleared
 bug "disable/concurrent_specific" #414 a pending assertion instance is not cleared
 bug "disable/task_disables_calling_block" #415 the task runs on
@@ -41,9 +43,14 @@ bug "tasks_and_arguments/ref_queue_element_kept" #118 the run stops when the con
 bug "tasks_and_arguments/static_output_retained" #175 the formals or result of a static subroutine are not static
 bug "tasks_and_arguments/static_task_in_automatic_module" #175 the formals or result of a static subroutine are not static
 bug "tasks_and_arguments/static_task_shares_arguments" #175 the formals or result of a static subroutine are not static
+bug "tasks_and_arguments/const_ref_delete" #447 illegal code accepted
+bug "tasks_and_arguments/const_ref_push_back" #447 illegal code accepted
+bug "tasks_and_arguments/const_ref_putc" #447 illegal code accepted
+bug "tasks_and_arguments/const_ref_sort" #447 illegal code accepted
 bug "final_procedures/finish_in_final" #413 the other final procedures still run
 
 refused "selection_statements/case_inside_array" #425 array as an item
+refused "selection_statements/report_flush_deferred_same_process" TODO: Deferred immediate assertion reports: `$display` as the action
 refused "selection_statements/violation_reports_off" TODO: Assertion control state for every assertion kind: `$assertcontrol` of violation reports
 refused "disable/block_called_task_children" TODO: Abort of a call chain suspended in, or owned by, another frame: the target can wait or fork in a task it calls
 refused "disable/block_calling_task" TODO: Abort of a call chain suspended in, or owned by, another frame: the target can wait or fork in a task it calls

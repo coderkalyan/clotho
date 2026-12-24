@@ -10,8 +10,9 @@
 
 using namespace clotho;
 
-// What Clotho does with the rest of time zero after a $finish in a declaration initializer,
-// which the LRM leaves open (9.2.3, 20.2). tests/lrm/final_procedures has the LRM's rules.
+// What the LRM leaves to the tool (9.2.3, 20.2): the order of final procedures, and the rest of
+// time zero after a $finish in a declaration initializer. tests/lrm/final_procedures has the
+// LRM's own rules.
 
 namespace {
 
@@ -80,4 +81,16 @@ TEST_CASE("final runs once after $finish in a declaration initializer") {
             final $display("final ran");
         endmodule
     )") == "final ran\n");
+}
+
+// 9.2.3 asks for an "arbitrary but deterministic sequential order". Clotho runs the final
+// procedures of a module in source order.
+TEST_CASE("multiple final blocks run in source order") {
+    CHECK(run_capture(R"(
+        module m;
+            final $display("final A");
+            final $display("final B");
+            final $display("final C");
+        endmodule
+    )") == "final A\nfinal B\nfinal C\n");
 }

@@ -1,2 +1,12 @@
-7
-7
+if 7
+if 7
+read 5
+read 10
+case 5
+case 5
+case 6
+case 6
+loop 3
+loop 3
+loop 2
+loop 2

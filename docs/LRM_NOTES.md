@@ -1325,7 +1325,8 @@ either. 12.5 ends "the linear search" there, and 12.5.3 makes continuing a rule 
 first; and for `inside`, 11.3.5 does not list the operator among those that skip an operand.
 
 Ruled by the LRM judges (Inferred). Clotho does not follow it yet (#412). Tests:
-`tests/lrm/selection_statements/case_stop_after_match`, `case_inside_stop_after_match`.
+`tests/lrm/selection_statements/case_stop_after_match`, `case_inside_stop_after_match`,
+`case_stop_after_match_types`.
 
 ## 90. Real and partly unknown `repeat` counts (12.7.2, 6.12.1)
 
@@ -1345,6 +1346,8 @@ also ends a child forked by a task the block called, whether or not that task ha
 process that has left the block is not affected. Against it, 9.6.2 gives a `disable` no effect when
 "the block is not currently executing", and 9.6.3 says it "uses the static, syntactical information
 of the disabled block".
+
+Clotho refuses to disable a block or task that calls a subroutine that forks (docs/TODO.md).
 
 Ruled by the LRM judges (Inferred). Tests: `tests/lrm/disable` (`finished_fork_children`,
 `finished_block_children`, `finished_task_children`, `block_returned_task_children`).

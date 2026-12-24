@@ -54,23 +54,6 @@ std::string reject(std::string_view source) {
 
 } // namespace
 
-// A `return` inside a loop terminates the whole function, not just the iteration.
-TEST_CASE("return inside a loop exits the function") {
-    constexpr std::string_view src = R"(
-        module m;
-            function [3:0] lsb(input [7:0] v);
-                integer i;
-                lsb = 4'd8;
-                for (i = 0; i < 8; i = i + 1)
-                    if (v[i]) return i[3:0];
-            endfunction
-            initial $display("%0d %0d %0d",
-                lsb(8'b0010_0000), lsb(8'b0000_0001), lsb(8'b0000_0000));
-        endmodule
-    )";
-    CHECK(run_capture(src) == "5 0 8\n");
-}
-
 // A combinational process re-triggers when a signal read INSIDE a called function
 // changes — sensitivity descends into the callee body (13.4, 9.2.2.2).
 TEST_CASE("always_comb sensitivity includes signals read inside a function") {
@@ -586,28 +569,27 @@ TEST_CASE("aggregate returns Clotho still refuses loudly") {
     }
 }
 
-// The one-hot reverse case, `case (1'b1)` over single-bit selects, is chosen at
-// lowering time when its selector folds to 1. A selector that calls a function
-// is evaluated at run time: 1'(1) is 1 and selects the set bit, 1'(2) is 0 and
-// selects the first clear one.
-TEST_CASE("a call in a case selector keeps the one-hot form from being chosen") {
-    CHECK(run_capture(R"(
+// -- The implicit return variable of a static function --
+//
+// tests/lrm/functions tests the rule. Clotho gives the variable storage that outlives the call
+// only where its entry value can be seen (`static_return_needs_storage`), and these designs reach
+// each way it can be. Delete them with that analysis.
+
+// A `return` inside a loop terminates the whole function, not just the iteration.
+TEST_CASE("return inside a loop exits the function") {
+    constexpr std::string_view src = R"(
         module m;
-            function int tick(); static int n = 0; n = n + 1; return n; endfunction
-            logic [3:0] v = 4'b0100;
-            initial begin
-                repeat (2) begin
-                    case (1'(tick()))
-                        v[0]: $write("A ");
-                        v[1]: $write("B ");
-                        v[2]: $write("C ");
-                        v[3]: $write("D ");
-                    endcase
-                end
-                $display("");
-            end
+            function [3:0] lsb(input [7:0] v);
+                integer i;
+                lsb = 4'd8;
+                for (i = 0; i < 8; i = i + 1)
+                    if (v[i]) return i[3:0];
+            endfunction
+            initial $display("%0d %0d %0d",
+                lsb(8'b0010_0000), lsb(8'b0000_0001), lsb(8'b0000_0000));
         endmodule
-    )") == "C A \n");
+    )";
+    CHECK(run_capture(src) == "5 0 8\n");
 }
 
 // Where the function lives decides the default lifetime (13.4.2): a module,
@@ -706,4 +688,29 @@ TEST_CASE("an implicit return variable whose entry value is observed persists") 
            "nest 7 0\n"
            "rec 0 reca 3\n"
            "f4 xxxx 1001 1001\n");
+}
+
+// An implicit return variable that is overwritten on every path before it is read
+// is indistinguishable from a fresh one, which is what keeps these functions free
+// of design-state storage; `return expr` hands the caller `expr` and does not
+// write the variable (13.4.1: it "shall override any value assigned to the
+// function name"), so `h(-1)` leaves what `h(5)` stored for the next call.
+TEST_CASE("an implicit return variable overwritten before any read, and return expr") {
+    CHECK(run_capture(R"(
+        module m;
+            function int w1(int x); w1 = x + 1; endfunction
+            function int w2(int x); if (x > 0) w2 = 1; else w2 = 2; endfunction
+            function int w3(int x); case (x) 0: w3 = 5; default: w3 = 6; endcase endfunction
+            function int w4(int x); return x * 2; endfunction
+            function int w5(int x); w5 = 0; for (int i = 0; i < x; i++) w5 = w5 + i; endfunction
+            function int h(int x); if (x < 0) return 100; h = h + x; endfunction
+            function int r(int x); return r + x; endfunction
+            initial begin
+                $display("%0d %0d | %0d %0d | %0d %0d | %0d %0d | %0d %0d",
+                         w1(1), w1(1), w2(1), w2(0), w3(0), w3(9), w4(3), w4(3), w5(4), w5(4));
+                $display("h %0d %0d %0d r %0d %0d", h(5), h(-1), h(5), r(5), r(5));
+            end
+        endmodule
+    )") == "2 2 | 1 2 | 5 6 | 6 6 | 6 6\n"
+           "h 5 100 10 r 5 5\n");
 }

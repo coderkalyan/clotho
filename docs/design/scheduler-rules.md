@@ -225,7 +225,7 @@ Rows involving no speedup: B1, B4, B14, B27, B31, B45, B46.
 | NBA creation order × staging paths and ready lists | R12 × S23, S24 | B9, B12, B22, B38, B40, B42, B49 | none | `intra_assign_test` |
 | disable/kill × one-wake token, inline runs, claim gating | R23 × S2, S15, S16 | B13, B28, B29, B32, B44 | none | `loop_test`, `process_test`, `sync_test` |
 | force × continuous processes, inertial commit, NBA commit | R14 × S21, S22, S26 | B10, B26, B33, B35, B36, B47 | none | `force_release_test`, `net_delay_test`, `trace_check_test` |
-| `$finish` × cooperative finish | R24 × S11, S17 | B19, B34, B37 | none (S11: `dedup`) | `function_test`, `class_test`, `llvm_backend_test` |
+| `$finish` × cooperative finish | R24 × S11, S17 | B19, B34, B37 | none (S11: `dedup`) | `lrm/final_procedures`, `class_test`, `llvm_backend_test` |
 | `->>` × pend chain and region elision | R20 × S13, S25 | B20, B21, B41 | none | `event_test`, `intra_assign_test` |
 | per-update events × block commit, ready lists, event nets | R8, R9 × S21-S24 | B48, B49, B50 | none | none on main (`nba-glitch` only) |
 | `always`/`initial` start × static subscription | R18 × S1, S4, S6 | B6 | S6: `thunk` | `llvm_backend_test` |

@@ -48,16 +48,6 @@ std::string run_capture(std::string_view source) {
 
 } // namespace
 
-// -- Priority-order case dedup (LRM 12.5 first-match) --
-
-// -- Switch-lowered constant case: packed-key routing --
-// These run through the multiway switch path (all labels clean constants). The
-// key is {may^must, must}: a clean selector keys on its value; any x/z bit sets
-// the high half so the key lands outside every case value and hits default.
-
-// -- One-hot reverse-case `case (1'b1)` over base[i] selects (ctz/clz + jump) --
-// Cross-checked against iverilog.
-
 namespace {
 
 // JIT-run a module and return everything it wrote to stderr. Priority-case
@@ -103,143 +93,6 @@ size_t count_occ(std::string_view hay, std::string_view needle) {
 }
 
 } // namespace
-
-// casez: two identical wildcard labels -- the later is dead (identical label
-// yields an identical match predicate).
-TEST_CASE("duplicate casez wildcard label is dead") {
-    constexpr std::string_view src = R"(
-        module m;
-            logic [3:0] s;
-            initial begin
-                s = 4'b1010;
-                casez (s)
-                    4'b1?1?: $display("first");
-                    4'b1?1?: $display("dup");
-                    default: $display("def");
-                endcase
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "first\n");
-}
-
-TEST_CASE("one-hot ascending: lowest set bit wins") {
-    // bits 1 and 3 set; LSB-first source order -> bit 1 (arm a1) wins.
-    constexpr std::string_view src = R"(
-        module m;
-            logic [3:0] s;
-            initial begin
-                s = 4'b1010;
-                case (1'b1)
-                    s[0]: $display("a0");
-                    s[1]: $display("a1");
-                    s[2]: $display("a2");
-                    s[3]: $display("a3");
-                    default: $display("def");
-                endcase
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "a1\n");
-}
-
-TEST_CASE("one-hot descending: highest set bit wins") {
-    // bits 1 and 3 set; MSB-first source order -> bit 3 (arm m3) wins.
-    constexpr std::string_view src = R"(
-        module m;
-            logic [3:0] s;
-            initial begin
-                s = 4'b1010;
-                case (1'b1)
-                    s[3]: $display("m3");
-                    s[2]: $display("m2");
-                    s[1]: $display("m1");
-                    s[0]: $display("m0");
-                    default: $display("def");
-                endcase
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "m3\n");
-}
-
-TEST_CASE("one-hot: x/z bit is not a definite 1 (skipped)") {
-    // bit 0 = x (no match), bit 2 = 1 -> arm a2.
-    constexpr std::string_view src = R"(
-        module m;
-            logic [3:0] s;
-            initial begin
-                s = 4'b010x;
-                case (1'b1)
-                    s[0]: $display("a0");
-                    s[1]: $display("a1");
-                    s[2]: $display("a2");
-                    default: $display("def");
-                endcase
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "a2\n");
-}
-
-TEST_CASE("one-hot: no definite-1 bit hits default") {
-    constexpr std::string_view src = R"(
-        module m;
-            logic [3:0] s;
-            initial begin
-                s = 4'bxxxx;
-                case (1'b1)
-                    s[0]: $display("a0");
-                    s[1]: $display("a1");
-                    s[2]: $display("a2");
-                    default: $display("def");
-                endcase
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "def\n");
-}
-
-TEST_CASE("one-hot with a gap in indices masks unselected bits") {
-    // Only bits 0 and 3 are arms; bit 1 is set but has no arm -> must not
-    // shadow. Here bit 3 set, bit 1 set -> arm for bit 3 (ascending: lowest
-    // *selected* set bit is 3 since bit-0 arm's bit is 0).
-    constexpr std::string_view src = R"(
-        module m;
-            logic [3:0] s;
-            initial begin
-                s = 4'b1010;
-                case (1'b1)
-                    s[0]: $display("a0");
-                    s[3]: $display("a3");
-                    default: $display("def");
-                endcase
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "a3\n");
-}
-
-// Non-monotonic arm order can't use ctz/clz (source-order priority differs from
-// bit order under multiple set bits); it falls back to the chain and still
-// yields the source-order first match.
-TEST_CASE("one-hot non-monotonic order falls back to chain (source priority)") {
-    constexpr std::string_view src = R"(
-        module m;
-            logic [3:0] s;
-            initial begin
-                s = 4'b0011;
-                case (1'b1)
-                    s[2]: $display("n2");
-                    s[0]: $display("n0");
-                    s[1]: $display("n1");
-                    default: $display("nd");
-                endcase
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "n0\n");
-}
 
 // LRM 12.4.2 / 12.5.3 defer the violation report to the Observed region
 // (LRM 4.4.2.4), not the Active region where the case executes. A clocked
@@ -291,6 +144,23 @@ TEST_CASE("priority case: reports once per no-match execution") {
         endmodule
     )";
     CHECK(count_occ(run_capture_stderr(src), "no condition is true") == 3);
+}
+
+// A wildcard `priority casez` keeps the if-else chain (no switch/one-hot path)
+// and still reports when no item's pattern matches.
+TEST_CASE("priority casez: no matching pattern reports a violation") {
+    constexpr std::string_view src = R"(
+        module m;
+            logic [1:0] sel;
+            initial begin
+                sel = 2'd3;
+                priority casez (sel)
+                    2'b0?: $display("lo");
+                endcase
+            end
+        endmodule
+    )";
+    CHECK(run_capture_stderr(src).find("no condition is true") != std::string::npos);
 }
 
 // -- unique / unique0 (LRM 12.5.3) --
@@ -426,11 +296,6 @@ TEST_CASE("unique case inside: overlapping range and label report and run the fi
     CHECK(run_capture(src) == "A\n");
 }
 
-// -- Recursive switch segmentation (find_switch_run) --
-// A non-constant/range/wildcard item no longer disables switch dispatch for
-// the REST of the statement -- only the item's own run boundary. These cases
-// specifically exercise more than one switch run in a single statement.
-
 // `$` range bounds and string ranges of `case ... inside` (LRM 12.5.4 over
 // 11.4.13): `[$:hi]` is "at most hi", `[lo:$]` "at least lo", a string range is
 // lexicographic (6.16.9). iverilog 13 cannot parse these; expectations are the LRM's.
@@ -457,31 +322,6 @@ TEST_CASE("case inside: unbounded and string range bounds") {
         endmodule
     )";
     CHECK(run_capture(src) == "LL...HH\nd-f\n");
-}
-
-// A run whose every item duplicates an EARLIER residual item's constant
-// dedups to zero live arms; find_switch_run must skip switch emission and
-// recurse straight through rather than emit an empty/invalid switch.
-TEST_CASE("case: a run that dedups to zero arms falls through correctly") {
-    constexpr std::string_view src = R"(
-        module m;
-            logic [3:0] s;
-            logic [3:0] k;
-            initial begin
-                k = 4'd15;
-                for (int i = 0; i < 10; i++) begin
-                    s = i[3:0];
-                    case (s)
-                        4'd9, k: $display("R");
-                        4'd9:    $display("dup1");
-                        4'd9:    $display("dup2");
-                        default: $display("F");
-                    endcase
-                end
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "F\nF\nF\nF\nF\nF\nF\nF\nF\nR\n");
 }
 
 // type() (LRM 6.23): a type reference is a compile-time-only marker, legal
@@ -585,41 +425,6 @@ TEST_CASE("unique pattern case: two matching items report an overlap") {
     CHECK(run_capture(src) == "a 5\n");
 }
 
-// -- real selectors and labels (LRM 12.5) --
-// 12.5 words matching as a bit-for-bit `===` and Table 11-1 bars `===` on a
-// real, so the standard defines the comparison only for integral operands. A
-// real carries no x/z -- the entire content of the 4-state rule -- so clotho
-// matches with IEEE-754 equality, the same degeneration it already applies to a
-// string (6.16.9). iverilog 13 agrees on every case below.
-
-// An integral label against a real selector converts to real (11.8.1), so `2`
-// matches 2.0; -0.0 and 0.0 are the same IEEE-754 value; a multi-label item ORs
-// its labels.
-TEST_CASE("case with a real selector compares by value") {
-    const std::string out = run_capture(R"(
-        module m;
-            real r;
-            initial begin
-                r = 2.0;
-                case (r) 1.5: $display("a"); 2: $display("int-label"); default: $display("d"); endcase
-                r = -0.0;
-                case (r) 0.0: $display("negzero"); default: $display("nz-d"); endcase
-                r = 2.5;
-                case (r) 1.5, 2.5, 3.5: $display("multi"); default: $display("md"); endcase
-                r = 9.0;
-                case (r) 1.5: $display("x"); 2.5: $display("y"); default: $display("dflt"); endcase
-            end
-        endmodule
-    )");
-    CHECK(out == "int-label\nnegzero\nmulti\ndflt\n");
-}
-
-// casez / casex over a real never reaches lowering: 12.5.1's do-not-care
-// positions are BIT positions, and slang's binder refuses a non-integral
-// selector for either keyword ("invalid type 'real' for casez expression").
-// iverilog 13 accepts it and treats it as a plain case; clotho follows slang's
-// stricter reading, and the rejection is pinned in tests/real_test.cpp.
-
 // -- A violation report is flushed when its thread reaches a flush point (LRM 12.4.2.1,
 // 12.5.3.1, 16.4.2) --
 //
@@ -648,84 +453,19 @@ constexpr std::string_view overlap_stmts[] = {
 
 } // namespace
 
-// 12.5's linear search stops at the first match, so a later label is never
-// evaluated -- the real path chains lazily rather than computing every
-// predicate up front. iverilog also reports zero calls to bump().
-TEST_CASE("a real case stops the search at the first match") {
-    const std::string out = run_capture(R"(
-        module m;
-            real r;
-            int  hit;
-            function automatic real bump();
-                hit = hit + 1;
-                return 9.0;
-            endfunction
-            initial begin
-                hit = 0;
-                r = 1.0;
-                case (r) 1.0: $display("first"); bump(): $display("second"); default: $display("dd"); endcase
-                $display("bump calls=%0d", hit);
-            end
+// A design that has both kinds of report flushes both: a violation report and, in the process
+// beside it, a deferred assertion's.
+TEST_CASE("unique case report: the glitch of the reported design, beside a deferred assertion") {
+    const std::string err = run_capture_stderr(R"(
+        module t; logic a = 0, b = 0;
+          always @* begin unique case (1'b1) a: ; b: ; endcase end
+          always @* assert #0 (a ^ b) else $error("deferred viol");
+          initial begin #1 a = 1; #1 b = 1; #0 a = 0; #1 b = 0; #0 a = 1; end
         endmodule
     )");
-    CHECK(out == "first\nbump calls=0\n");
-}
-
-// `case ... inside` over reals: 11.4.13 membership is the pair of relational
-// comparisons, and Table 11-1 DOES define those for reals, so this arm needs no
-// interpretation. iverilog 13 does not parse a ranged `case ... inside` at all,
-// so the expectations are the LRM's: closed bounds, and a singular member
-// compares by value. (A case_inside_item is a bare range_list, A.6.7: no braces,
-// unlike the `inside` operator's open_range_list.)
-TEST_CASE("case inside with real ranges and members") {
-    const std::string out = run_capture(R"(
-        module m;
-            real r;
-            initial begin
-                r = 1.25;
-                case (r) inside [1.0:2.0]: $display("in-range"); default: $display("out"); endcase
-                r = 5.5;
-                case (r) inside [1.0:2.0], 5.5: $display("in-set"); default: $display("out2"); endcase
-                r = 3.0;
-                case (r) inside [1.0:2.0], 5.5: $display("in3"); default: $display("out3"); endcase
-                r = 2.0;
-                case (r) inside [1.0:2.0]: $display("closed-hi"); default: $display("open-hi"); endcase
-            end
-        endmodule
-    )");
-    CHECK(out == "in-range\nin-set\nout3\nclosed-hi\n");
-}
-
-// unique/unique0 keep their 12.5.3 checks on the real path: the per-item
-// predicates that feed the overlap sum are the same ones dispatch uses.
-TEST_CASE("unique case on a real reports an overlap and runs the first match") {
-    constexpr std::string_view src = R"(
-        module m;
-            real r;
-            initial begin
-                r = 1.5;
-                unique case (r) 1.5: $display("a"); 1.5: $display("b"); endcase
-            end
-        endmodule
-    )";
-    CHECK(run_capture_stderr(src).find("not unique") != std::string::npos);
-    CHECK(run_capture(src) == "a\n");
-}
-
-// A default-less priority case over reals that matches nothing reports the
-// no-match violation, exactly as the integral path does.
-TEST_CASE("priority case on a real reports a no-match") {
-    constexpr std::string_view src = R"(
-        module m;
-            real r;
-            initial begin
-                r = 7.25;
-                priority case (r) 1.5: $display("a"); 2.5: $display("b"); endcase
-            end
-        endmodule
-    )";
-    CHECK(run_capture_stderr(src).find("no condition is true") != std::string::npos);
-    CHECK(run_capture(src).empty());
+    CHECK_EQ(count_occ(err, "not unique"), 0u);
+    CHECK_EQ(count_occ(err, "no condition"), 0u);
+    CHECK_EQ(count_occ(err, "deferred viol"), 0u);
 }
 
 // A violation that stands at the end of the time step still reports, once.
@@ -903,4 +643,304 @@ TEST_CASE("unique / priority report: a disable of a non-outermost block flushes 
     )");
     CHECK_EQ(count_occ(err, "not unique"), 1u);
     CHECK_EQ(count_occ(err, "deferred fail"), 1u);
+}
+
+// -- Forms of `case` that Clotho lowers in a way of their own --
+//
+// The rules are tested in tests/lrm/selection_statements. These designs reach the forms below,
+// each of which can be wrong while the general one is right. Delete a group with its form.
+
+// Labels that repeat an earlier constant are dropped (`Lowerer::lower_case_item`).
+
+// casez: two identical wildcard labels -- the later is dead (identical label
+// yields an identical match predicate).
+TEST_CASE("duplicate casez wildcard label is dead") {
+    constexpr std::string_view src = R"(
+        module m;
+            logic [3:0] s;
+            initial begin
+                s = 4'b1010;
+                casez (s)
+                    4'b1?1?: $display("first");
+                    4'b1?1?: $display("dup");
+                    default: $display("def");
+                endcase
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "first\n");
+}
+
+// A run whose every item duplicates an EARLIER residual item's constant
+// dedups to zero live arms; find_switch_run must skip switch emission and
+// recurse straight through rather than emit an empty/invalid switch.
+TEST_CASE("case: a run that dedups to zero arms falls through correctly") {
+    constexpr std::string_view src = R"(
+        module m;
+            logic [3:0] s;
+            logic [3:0] k;
+            initial begin
+                k = 4'd15;
+                for (int i = 0; i < 10; i++) begin
+                    s = i[3:0];
+                    case (s)
+                        4'd9, k: $display("R");
+                        4'd9:    $display("dup1");
+                        4'd9:    $display("dup2");
+                        default: $display("F");
+                    endcase
+                end
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "F\nF\nF\nF\nF\nF\nF\nF\nF\nR\n");
+}
+
+// `case (1'b1)` over single bits of one vector is a bit scan (`Lowerer::build_onehot_plan`).
+
+TEST_CASE("one-hot ascending: lowest set bit wins") {
+    // bits 1 and 3 set; LSB-first source order -> bit 1 (arm a1) wins.
+    constexpr std::string_view src = R"(
+        module m;
+            logic [3:0] s;
+            initial begin
+                s = 4'b1010;
+                case (1'b1)
+                    s[0]: $display("a0");
+                    s[1]: $display("a1");
+                    s[2]: $display("a2");
+                    s[3]: $display("a3");
+                    default: $display("def");
+                endcase
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "a1\n");
+}
+
+TEST_CASE("one-hot descending: highest set bit wins") {
+    // bits 1 and 3 set; MSB-first source order -> bit 3 (arm m3) wins.
+    constexpr std::string_view src = R"(
+        module m;
+            logic [3:0] s;
+            initial begin
+                s = 4'b1010;
+                case (1'b1)
+                    s[3]: $display("m3");
+                    s[2]: $display("m2");
+                    s[1]: $display("m1");
+                    s[0]: $display("m0");
+                    default: $display("def");
+                endcase
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "m3\n");
+}
+
+TEST_CASE("one-hot: x/z bit is not a definite 1 (skipped)") {
+    // bit 0 = x (no match), bit 2 = 1 -> arm a2.
+    constexpr std::string_view src = R"(
+        module m;
+            logic [3:0] s;
+            initial begin
+                s = 4'b010x;
+                case (1'b1)
+                    s[0]: $display("a0");
+                    s[1]: $display("a1");
+                    s[2]: $display("a2");
+                    default: $display("def");
+                endcase
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "a2\n");
+}
+
+TEST_CASE("one-hot: no definite-1 bit hits default") {
+    constexpr std::string_view src = R"(
+        module m;
+            logic [3:0] s;
+            initial begin
+                s = 4'bxxxx;
+                case (1'b1)
+                    s[0]: $display("a0");
+                    s[1]: $display("a1");
+                    s[2]: $display("a2");
+                    default: $display("def");
+                endcase
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "def\n");
+}
+
+TEST_CASE("one-hot with a gap in indices masks unselected bits") {
+    // Only bits 0 and 3 are arms; bit 1 is set but has no arm -> must not
+    // shadow. Here bit 3 set, bit 1 set -> arm for bit 3 (ascending: lowest
+    // *selected* set bit is 3 since bit-0 arm's bit is 0).
+    constexpr std::string_view src = R"(
+        module m;
+            logic [3:0] s;
+            initial begin
+                s = 4'b1010;
+                case (1'b1)
+                    s[0]: $display("a0");
+                    s[3]: $display("a3");
+                    default: $display("def");
+                endcase
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "a3\n");
+}
+
+// Non-monotonic arm order can't use ctz/clz (source-order priority differs from
+// bit order under multiple set bits); it falls back to the chain and still
+// yields the source-order first match.
+TEST_CASE("one-hot non-monotonic order falls back to chain (source priority)") {
+    constexpr std::string_view src = R"(
+        module m;
+            logic [3:0] s;
+            initial begin
+                s = 4'b0011;
+                case (1'b1)
+                    s[2]: $display("n2");
+                    s[0]: $display("n0");
+                    s[1]: $display("n1");
+                    default: $display("nd");
+                endcase
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "n0\n");
+}
+
+// The one-hot reverse case, `case (1'b1)` over single-bit selects, is chosen at
+// lowering time when its selector folds to 1. A selector that calls a function
+// is evaluated at run time: 1'(1) is 1 and selects the set bit, 1'(2) is 0 and
+// selects the first clear one.
+TEST_CASE("a call in a case selector keeps the one-hot form from being chosen") {
+    CHECK(run_capture(R"(
+        module m;
+            function int tick(); static int n = 0; n = n + 1; return n; endfunction
+            logic [3:0] v = 4'b0100;
+            initial begin
+                repeat (2) begin
+                    case (1'(tick()))
+                        v[0]: $write("A ");
+                        v[1]: $write("B ");
+                        v[2]: $write("C ");
+                        v[3]: $write("D ");
+                    endcase
+                end
+                $display("");
+            end
+        endmodule
+    )") == "C A \n");
+}
+
+// A real selector has a path of its own (`Lowerer::lower_case_real`). It matches by IEEE-754
+// equality (docs/LRM_NOTES.md, note 19).
+
+// An integral label against a real selector converts to real (11.8.1), so `2`
+// matches 2.0; -0.0 and 0.0 are the same IEEE-754 value; a multi-label item ORs
+// its labels.
+TEST_CASE("case with a real selector compares by value") {
+    const std::string out = run_capture(R"(
+        module m;
+            real r;
+            initial begin
+                r = 2.0;
+                case (r) 1.5: $display("a"); 2: $display("int-label"); default: $display("d"); endcase
+                r = -0.0;
+                case (r) 0.0: $display("negzero"); default: $display("nz-d"); endcase
+                r = 2.5;
+                case (r) 1.5, 2.5, 3.5: $display("multi"); default: $display("md"); endcase
+                r = 9.0;
+                case (r) 1.5: $display("x"); 2.5: $display("y"); default: $display("dflt"); endcase
+            end
+        endmodule
+    )");
+    CHECK(out == "int-label\nnegzero\nmulti\ndflt\n");
+}
+
+// 12.5's linear search stops at the first match, so a later label is never
+// evaluated -- the real path chains lazily rather than computing every
+// predicate up front. iverilog also reports zero calls to bump().
+TEST_CASE("a real case stops the search at the first match") {
+    const std::string out = run_capture(R"(
+        module m;
+            real r;
+            int  hit;
+            function automatic real bump();
+                hit = hit + 1;
+                return 9.0;
+            endfunction
+            initial begin
+                hit = 0;
+                r = 1.0;
+                case (r) 1.0: $display("first"); bump(): $display("second"); default: $display("dd"); endcase
+                $display("bump calls=%0d", hit);
+            end
+        endmodule
+    )");
+    CHECK(out == "first\nbump calls=0\n");
+}
+
+// `case ... inside` over reals: 11.4.13 membership is the pair of relational
+// comparisons, and Table 11-1 DOES define those for reals, so this arm needs no
+// interpretation. iverilog 13 does not parse a ranged `case ... inside` at all,
+// so the expectations are the LRM's: closed bounds, and a singular member
+// compares by value. (A case_inside_item is a bare range_list, A.6.7: no braces,
+// unlike the `inside` operator's open_range_list.)
+TEST_CASE("case inside with real ranges and members") {
+    const std::string out = run_capture(R"(
+        module m;
+            real r;
+            initial begin
+                r = 1.25;
+                case (r) inside [1.0:2.0]: $display("in-range"); default: $display("out"); endcase
+                r = 5.5;
+                case (r) inside [1.0:2.0], 5.5: $display("in-set"); default: $display("out2"); endcase
+                r = 3.0;
+                case (r) inside [1.0:2.0], 5.5: $display("in3"); default: $display("out3"); endcase
+                r = 2.0;
+                case (r) inside [1.0:2.0]: $display("closed-hi"); default: $display("open-hi"); endcase
+            end
+        endmodule
+    )");
+    CHECK(out == "in-range\nin-set\nout3\nclosed-hi\n");
+}
+
+// unique/unique0 keep their 12.5.3 checks on the real path: the per-item
+// predicates that feed the overlap sum are the same ones dispatch uses.
+TEST_CASE("unique case on a real reports an overlap and runs the first match") {
+    constexpr std::string_view src = R"(
+        module m;
+            real r;
+            initial begin
+                r = 1.5;
+                unique case (r) 1.5: $display("a"); 1.5: $display("b"); endcase
+            end
+        endmodule
+    )";
+    CHECK(run_capture_stderr(src).find("not unique") != std::string::npos);
+    CHECK(run_capture(src) == "a\n");
+}
+
+// A default-less priority case over reals that matches nothing reports the
+// no-match violation, exactly as the integral path does.
+TEST_CASE("priority case on a real reports a no-match") {
+    constexpr std::string_view src = R"(
+        module m;
+            real r;
+            initial begin
+                r = 7.25;
+                priority case (r) 1.5: $display("a"); 2.5: $display("b"); endcase
+            end
+        endmodule
+    )";
+    CHECK(run_capture_stderr(src).find("no condition is true") != std::string::npos);
+    CHECK(run_capture(src).empty());
 }

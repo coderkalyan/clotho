@@ -1,7 +1,10 @@
 # LRM suites
 
-Tests written from the LRM alone, by someone who has not seen the implementation. Each
-directory is the suite of one feature. A test is a design and one other file:
+Tests written from the LRM alone, by someone who has not seen the implementation. They hold
+the rules of the language; the C++ tests in `tests/` hold what is particular to Clotho: its
+warnings and reports, its choices where the LRM leaves one, and special paths a rule takes
+through the compiler. Each directory here is the suite of one feature. A test is a design
+and one other file:
 
 | File | Holds |
 |---|---|
@@ -34,7 +37,8 @@ LRM, and the commit cites the clause.
 
 A design that Clotho fails is listed in `known-failures.txt`: as `refused` when Clotho does
 not implement what it uses, and as `bug` otherwise. A listed design that passes fails the
-suite, so the fix deletes the entry, and so does a `refused` one that is not refused.
+suite, so the fix deletes the entry, and so does a `refused` one that is not refused, or a
+`bug` one that is.
 
 ## Running
 

@@ -5,8 +5,14 @@ module top;
     if (set) f = v;
   endfunction
 
+  function automatic int sum(int x);
+    sum = sum + x;
+  endfunction
+
   initial begin
-    $display("%h", f(1'b1, 8'h07));
-    $display("%h", f(1'b0, 8'h09));
+    $display("unassigned %h", f(1'b1, 8'h07));
+    $display("unassigned %h", f(1'b0, 8'h09));
+    $display("read %0d", sum(5));
+    $display("read %0d", sum(5));
   end
 endmodule
