@@ -1,0 +1,29 @@
+front 1 integer 7
+front 1 int 7
+front 1 string [old]
+front 1 real 7.5
+front 1 class is null 0
+front 1 struct 7 [old]
+front 1 queue size 2
+front 2 integer x
+front 2 int 0
+front 2 string []
+front 2 real 0.0
+front 2 class is null 1
+front 2 struct x []
+front 2 queue size 0
+back 1 integer 7
+back 1 int 7
+back 1 string [old]
+back 1 real 7.5
+back 1 class is null 0
+back 1 struct 7 [old]
+back 1 queue size 2
+back 2 integer x
+back 2 int 0
+back 2 string []
+back 2 real 0.0
+back 2 class is null 1
+back 2 struct x []
+back 2 queue size 0
+sizes 0 0 0 0 0 0 0

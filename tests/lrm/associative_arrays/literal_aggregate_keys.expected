@@ -1,0 +1,5 @@
+struct 10
+struct 20
+struct default -1 num 2
+queue 5
+queue default -2 num 1

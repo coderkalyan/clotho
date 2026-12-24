@@ -1,0 +1,9 @@
+r+ reads X
+r+b reads X
+rb+ reads X
+w+ reads X
+w+b reads X
+wb+ reads X
+a+ reads a
+a+b reads a
+ab+ reads a

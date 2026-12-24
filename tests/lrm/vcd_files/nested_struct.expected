@@ -1,0 +1,7 @@
+t.s fork
+t.s.inner fork
+t.s.b reg 1: 0:1
+t.s.e reg 2: 0:1
+t.s.inner.a reg 1: 0:0 10:1
+t.s.p reg 4: 0:1010 5:1011
+t.s.r real: 0:0.5

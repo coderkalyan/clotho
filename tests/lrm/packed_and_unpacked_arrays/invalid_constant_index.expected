@@ -1,0 +1,5 @@
+4-state xx xx xx
+2-state 00 00 00
+bit of a word x 0
+blocking 11 22 33 44, 55 66 77 88
+nonblocking 11 22 33 44, 55 66 77 88

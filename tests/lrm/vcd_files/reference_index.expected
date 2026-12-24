@@ -1,0 +1,9 @@
+t.ascending[-1:4]
+t.matrix[7:0]
+t.number
+t.octet[7:0]
+t.one_bit[0:0]
+t.scalar
+t.structure[3:0]
+t.vector[31:0]
+t.ascending reg 6: 0:0 5:100000

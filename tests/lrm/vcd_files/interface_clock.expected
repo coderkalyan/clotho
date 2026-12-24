@@ -1,0 +1,6 @@
+t.bus module
+t.bus.clk reg 1: 0:0 1:1 2:0 3:1 4:0
+t.u0.m reg 4: 0:0 1:1 3:10
+t.u0.n reg 4: 0:0 1:1 3:10
+t.u1.m reg 4: 0:0 1:11 3:110
+t.u1.n reg 4: 0:0 1:1 3:10

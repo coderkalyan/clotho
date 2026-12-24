@@ -1,0 +1,5 @@
+new 0 xx xx
+d[0] 3 xx xx
+d[1] 0 xx ab
+copy 3 xx ab
+padding 0 xx xx

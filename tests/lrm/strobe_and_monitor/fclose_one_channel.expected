@@ -1,0 +1,9 @@
+file 1:
+  monitor 0: a=0
+  strobe 10
+file 2:
+  monitor 0: a=0
+  strobe 10
+  strobe 20
+  monitor 30: a=1
+file 3:

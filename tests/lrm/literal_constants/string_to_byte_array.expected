@@ -1,0 +1,8 @@
+shorter 61 62 63 00 00
+descending 61 62 00 00 00
+longer 68 65 6c
+NUL 61 00 62 63
+bit [7:0] 41 42
+assigned again 68 69 00 00 00
+member 68 69 00 00 00
+argument 68 69 00 00 00

@@ -1,0 +1,4 @@
+t.a reg 1: 0:1
+t.blk.n reg 1: 0:1
+t.g.v reg 1: 0:1
+t.tk.loc reg 1: 0:1
