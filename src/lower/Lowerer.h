@@ -218,6 +218,34 @@ bool is_sync_builtin_class(const slang::ast::ClassType& clt);
 // Whether `clt` is `std::process` (LRM 9.7).
 bool is_process_class(const slang::ast::ClassType& clt);
 
+// Whether `ctor` is the implicit `new` of a class that says `extends B(default)`
+// and writes none: its arguments are the superclass's and it does nothing but
+// `super.new(default)` (LRM 8.17). slang gives it no body and no `this`.
+bool is_implicit_default_ctor(const slang::ast::SubroutineSymbol& ctor);
+
+// The base construction that is part of constructing a class (LRM 8.7, 8.13, 8.15,
+// 8.17), however it is spelled. Lowering alone asks for it: the scans of called code
+// follow written calls, so they do not see a base constructor that isn't written as
+// one.
+struct BaseConstruction {
+    BaseConstruction()                                   = default;
+    BaseConstruction(BaseConstruction&&)                 = default;
+    BaseConstruction(const BaseConstruction&)            = delete;
+    BaseConstruction& operator=(const BaseConstruction&) = delete;
+    // Null for a class with no base.
+    const slang::ast::ClassType* base = nullptr;
+    // Null when the base declares no constructor; its own base construction follows.
+    const slang::ast::SubroutineSymbol* ctor = nullptr;
+    // One per formal of `ctor`.
+    std::vector<const Expression*> actuals;
+    // The references `default` stands for. `actuals` points into them.
+    std::deque<slang::ast::NamedValueExpression> forwarded;
+};
+
+// `passed` is what `clt`'s constructor was given; only the implicit constructor of
+// `extends B(default)` passes it on as it is.
+BaseConstruction base_construction(const slang::ast::ClassType& clt, std::span<const Expression* const> passed);
+
 // Whether `sub` is one of weak_reference's four built-in methods.
 bool is_weak_reference_method(const slang::ast::SubroutineSymbol& sub);
 
@@ -6068,7 +6096,13 @@ private:
                         hir::Builder&                      b,
                         ir::SourceLoc                      l);
 
-    void emit_base_construction(const slang::ast::ClassType& clt, ir::Index handle, hir::Builder& b, ir::SourceLoc l);
+    void emit_base_construction(const slang::ast::ClassType&       clt,
+                                ir::Index                          handle,
+                                hir::Builder&                      b,
+                                ir::SourceLoc                      l,
+                                std::span<const Expression* const> passed = {});
+
+    void check_default_base_ctor(const slang::ast::ClassType& clt);
 
     void emit_class_property_inits(const slang::ast::ClassType& clt,
                                    ir::Index                    handle,
@@ -6812,8 +6846,7 @@ private:
     static constexpr uint32_t         kSemQTail     = 2;
     // The built-in `std::weak_reference #(T)` class (LRM 8.30): the referent, and
     // after it the referent's change notifier when some `@` or `wait` in the design
-    // reads `get()`. The notifier takes the `$chg.` prefix every change notifier
-    // has, which is what keeps a shallow copy from sharing it.
+    // reads `get()`.
     static constexpr std::string_view kWeakReferentField = "$referent";
     static constexpr std::string_view kWeakNotifyField   = "$chg.$referent";
     static constexpr uint32_t         kWeakReferent      = 0;

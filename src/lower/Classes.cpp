@@ -2,7 +2,62 @@
 
 #include "lower/Lowerer.h"
 
+#include <slang/ast/Lookup.h>
+
 namespace clotho::lower {
+
+bool is_implicit_default_ctor(const slang::ast::SubroutineSymbol& ctor) {
+    return ctor.flags.has(slang::ast::MethodFlags::DefaultedSuperArg) &&
+           ctor.flags.has(slang::ast::MethodFlags::BuiltIn);
+}
+
+BaseConstruction base_construction(const slang::ast::ClassType& clt, std::span<const Expression* const> passed) {
+    BaseConstruction              out;
+    const slang::ast::Type* const base = clt.getBaseClass();
+    if (base == nullptr) {
+        return out;
+    }
+    out.base = &base->getCanonicalType().as<slang::ast::ClassType>();
+    // A written `super.new(args)` is a NewClassExpression and `extends B(args)` the
+    // call itself. `super.new(default)`, and `super.new()` to a base without a
+    // constructor, hold no call.
+    const Expression* call = clt.getBaseConstructorCall();
+    if (call != nullptr && call->kind == ExpressionKind::NewClass) {
+        call = call->as<slang::ast::NewClassExpression>().constructorCall();
+    }
+    if (call != nullptr && call->kind == ExpressionKind::Call) {
+        const auto& written = call->as<CallExpression>();
+        out.ctor            = std::get<0>(written.subroutine);
+        out.actuals.assign(written.arguments().begin(), written.arguments().end());
+        return out;
+    }
+    out.ctor = out.base->getConstructor();
+    if (out.ctor == nullptr) {
+        return out;
+    }
+    const slang::ast::SubroutineSymbol* const own = clt.getConstructor();
+    const bool defaults = own != nullptr && own->flags.has(slang::ast::MethodFlags::DefaultedSuperArg);
+    const bool implicit = defaults && is_implicit_default_ctor(*own);
+    const auto formals  = out.ctor->getArguments();
+    for (size_t k = 0; k < formals.size(); ++k) {
+        if (implicit && k < passed.size()) {
+            out.actuals.push_back(passed[k]);
+        } else if (defaults && !implicit) {
+            // `default` expanded to the superclass formals, names included, and 8.17
+            // lets no other argument take one of those names.
+            const auto mine =
+              std::ranges::find(own->getArguments(), formals[k]->name, [](const auto* f) { return f->name; });
+            assert(mine != own->getArguments().end());
+            out.actuals.push_back(
+              &out.forwarded.emplace_back(**mine, slang::SourceRange{ (*mine)->location, (*mine)->location }));
+        } else if (const Expression* def = formals[k]->getDefaultValue()) {
+            out.actuals.push_back(def);
+        } else {
+            break;
+        }
+    }
+    return out;
+}
 
 // Publish a lowered class: cache it against its ClassType and record its declared
 // name in the pool. One call for both because they are one fact -- this Ref is now
@@ -160,6 +215,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
             return cached->second;
         }
     }
+    check_default_base_ctor(clt);
     t.element         = base_ref;
     const ir::Ref ref = module_.pool.put(ir::Item{ t });
     bind_class_type(clt, ref);
@@ -396,9 +452,10 @@ uint32_t Lowerer::reserve_change_notifiers(const slang::ast::ClassPropertySymbol
 }
 
 // The field rows for one property's notifiers, in the index order
-// reserve_change_notifiers handed out. Named `$chg.` so they cannot collide with
-// a declared property (a SystemVerilog identifier has no `$`), the same way the
-// rand block's `$rand.` rows are kept out of the user's namespace.
+// reserve_change_notifiers handed out. The names label them in printed IR, and are
+// part of how ZLeaves::number_properties tells one declaration's fields apart. An
+// escaped identifier can spell any of them, so what marks a row as a notifier is
+// the ir::ChangeNotify that names its index.
 //
 // `names` owns the composed strings, because ir::FieldRow::name is a
 // string_view the pool copies only at set_struct_fields -- a temporary here
@@ -1112,13 +1169,21 @@ void Lowerer::emit_class_body_copy(ir::Index dst, ir::Index src, ir::Ref class_r
     // source-level existence at all). Copying the source's handle over the
     // destination's would alias one waiter list into two objects AND orphan every
     // waiter already parked on the destination's own notifier -- a silent hang for
-    // a process that was correctly waiting. Skipped by name, the one thing that
-    // marks these rows apart from properties.
-    const auto is_notifier = [&](uint32_t i) {
-        return module_.pool.field_name(module_.pool.struct_fields(t.fields_id)[i]).starts_with("$chg.");
-    };
+    // a process that was correctly waiting. The layout records each one against
+    // the property it notifies.
+    std::vector<bool> notifier(n);
+    for (const ir::ChangeNotify& cn : module_.change_notifies()) {
+        if (cn.class_ref != class_ref) {
+            continue;
+        }
+        for (const uint32_t at : cn.field) {
+            if (at != ir::kNoNotify) {
+                notifier[at] = true;
+            }
+        }
+    }
     for (uint32_t i = 0; i < n; ++i) {
-        if (is_notifier(i)) {
+        if (notifier[i]) {
             continue;
         }
         // Re-read the row each iteration: emit_agg_copy can intern a type and
@@ -1206,34 +1271,15 @@ void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
         emit_sync_ctor(clt, actuals, handle, lower_type(clt), where, b, l);
         return;
     }
-    if (ctor == nullptr) {
-        // No constructor: only the base part needs constructing. A ctor-less
-        // class cannot take constructor arguments.
-        emit_base_construction(clt, handle, b, l);
+    if (ctor == nullptr || is_implicit_default_ctor(*ctor)) {
+        // The class adds no constructor body: only its base part needs constructing.
+        emit_base_construction(clt, handle, b, l, actuals);
         return;
     }
     const ir::FunctionId id      = function_id(*ctor); // splices `this` as formal 0
     const auto           formals = ctor->getArguments();
-    if (actuals.size() > formals.size()) {
+    if (actuals.size() != formals.size()) {
         internal_error("internal: constructor argument count mismatch"); // slang binds the arguments.
-    }
-    // A class that declares no `new` constructs its base with an implicit
-    // `super.new()` and therefore supplies no actuals (LRM 8.7 / 8.15) -- but the
-    // base constructor may still declare formals, every one of which must then
-    // have a default for that to be legal (13.5.3). slang materializes defaults
-    // into the argument list of a real CallExpression, which is why a written
-    // `super.new()` or `new()` needs nothing here; this call is synthesized by
-    // emit_base_construction, so its defaults are filled in below.
-    //
-    // `uvm_callbacks_base extends uvm_object` is the shape: no `new` of its own,
-    // and uvm_object's takes `string name=""`.
-    std::vector<const Expression*> filled(actuals.begin(), actuals.end());
-    for (size_t k = actuals.size(); k < formals.size(); k++) {
-        const Expression* def = formals[k]->getDefaultValue();
-        if (def == nullptr) {
-            unsupported("constructor argument count mismatch");
-        }
-        filled.push_back(def);
     }
     std::vector<CopyOutArg> outs;
     // A defaulted constructor argument evaluates against the object under
@@ -1241,49 +1287,57 @@ void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
     // as the class DECLARING the constructor — a base ctor's default sees the
     // base class, not the most-derived one being built.
     std::vector<ir::Operand> args =
-      build_call_args(formals, filled, outs, b, l, CtorThis{ .handle = handle, .cls = lower_type(clt) });
+      build_call_args(formals, actuals, outs, b, l, CtorThis{ .handle = handle, .cls = lower_type(clt) });
     args.insert(args.begin(), handle);
     b.call(id, args, l); // the constructor is void
     emit_call_copyouts(outs, b, l);
 }
 
 // Construct the base-class part of an object during class `clt`'s construction
-// (LRM 8.15), for the IMPLICIT / `extends B(args)` cases — an explicit
-// `super.new` handles itself via the statement path. Runs the base constructor
-// against the same `handle`. Emitted either at a constructor's entry (where an
-// `extends`-arg referencing a ctor formal is in scope) or from emit_ctor_call
-// when recursing through a ctor-less class (whose base args are context-free).
-void Lowerer::emit_base_construction(const slang::ast::ClassType& clt,
-                                     ir::Index                    handle,
-                                     hir::Builder&                b,
-                                     ir::SourceLoc                l) {
-    const slang::ast::Type* base = clt.getBaseClass();
-    if (base == nullptr) {
+// (LRM 8.15), as base_construction says. Runs the base constructor against the same
+// `handle`. Emitted either at a constructor's entry (where an argument naming a ctor
+// formal is in scope) or from emit_ctor_call when recursing through a class that adds
+// no constructor body. `passed` is what `clt`'s constructor was given.
+void Lowerer::emit_base_construction(const slang::ast::ClassType&       clt,
+                                     ir::Index                          handle,
+                                     hir::Builder&                      b,
+                                     ir::SourceLoc                      l,
+                                     std::span<const Expression* const> passed) {
+    const BaseConstruction base = base_construction(clt, passed);
+    if (base.base != nullptr) {
+        emit_ctor_call(*base.base, base.ctor, base.actuals, handle, b, l);
+    }
+}
+
+// 8.18 hides a local constructor from subclasses, so the class cannot be extended
+// (8.17 NOTE 1). slang checks every way of reaching it but `default`.
+void Lowerer::check_default_base_ctor(const slang::ast::ClassType& clt) {
+    const slang::ast::SubroutineSymbol* const own = clt.getConstructor();
+    if (own == nullptr || !own->flags.has(slang::ast::MethodFlags::DefaultedSuperArg)) {
         return;
     }
-    const auto&       base_clt  = base->getCanonicalType().as<slang::ast::ClassType>();
-    const Expression* base_call = clt.getBaseConstructorCall();
-    // Both an explicit `super.new(args)` (a NewClassExpression) and an
-    // `extends B(args)` clause (a CallExpression) carry the base constructor +
-    // actual args; extract the underlying call uniformly. The args may
-    // reference this constructor's formals (in scope at its entry).
-    if (base_call != nullptr) {
-        const CallExpression* cc = nullptr;
-        if (base_call->kind == ExpressionKind::NewClass) {
-            if (const Expression* inner = base_call->as<slang::ast::NewClassExpression>().constructorCall()) {
-                cc = &inner->as<CallExpression>();
-            }
-        } else if (base_call->kind == ExpressionKind::Call) {
-            cc = &base_call->as<CallExpression>();
-        }
-        if (cc != nullptr) {
-            emit_ctor_call(base_clt, std::get<0>(cc->subroutine), cc->arguments(), handle, b, l);
-            return;
-        }
-        // `super.new()` to a ctor-less base: fall through to no-arg construction.
+    const slang::ast::ClassType&              base = *base_class_of(clt);
+    const slang::ast::SubroutineSymbol* const ctor = base.getConstructor();
+    if (ctor == nullptr || ctor->visibility != slang::ast::Visibility::Local ||
+        slang::ast::Lookup::isVisibleFrom(*ctor, clt)) {
+        return;
     }
-    // Implicit no-arg base construction (base's own defaults applied already).
-    emit_ctor_call(base_clt, base_clt.getConstructor(), {}, handle, b, l);
+    // The `default` is in the extends specifier or in the written argument list.
+    const auto&        extends = *clt.getSyntax()->as<slang::syntax::ClassDeclarationSyntax>().extendsClause;
+    slang::SourceRange where   = extends.sourceRange();
+    if (extends.defaultedArg != nullptr) {
+        where = extends.defaultedArg->sourceRange();
+    } else if (const auto* syntax = own->getSyntax()) {
+        for (const auto* port : syntax->as<slang::syntax::FunctionDeclarationSyntax>().prototype->portList->ports) {
+            if (port->kind == slang::syntax::SyntaxKind::DefaultFunctionPort) {
+                where = port->sourceRange();
+            }
+        }
+    }
+    throw LowerError{ ErrorReason::Illegal,
+                      "'default' cannot call the constructor of class '" + std::string(base.name) +
+                        "': it is declared 'local' (LRM 8.18)",
+                      to_source_span(where) };
 }
 
 // Apply a class's non-static property default initializers to a freshly-new'd
