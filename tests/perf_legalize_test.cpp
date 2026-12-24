@@ -81,7 +81,7 @@ Coverage measure(const std::filesystem::path& dir) {
     out.processes              = res.processes.size();
     for (const legalize::ProcessResult& p : res.processes) {
         out.signals += p.signals.size();
-        out.rejected += static_cast<size_t>(!p.synthesizable);
+        out.rejected += static_cast<size_t>(p.rejection.has_value());
     }
     std::map<int, int> why;
     for (const legalize::Note& n : res.notes) {

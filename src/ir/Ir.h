@@ -564,6 +564,17 @@ struct QueueArg {
     static constexpr auto fields = std::tuple{ &QueueArg::arg, &QueueArg::queue_type };
 };
 
+// Extra payload for `container_sort` (LRM 7.12.2). The handle place is the op.
+struct SortInfo {
+    // Place of the dynamic array with the key of each element, which its type tells how to
+    // compare; kNoIndex when the elements are the keys.
+    Index keys;
+    // rsort. A u32 because the record has no padding.
+    uint32_t descending;
+
+    static constexpr auto fields = std::tuple{ &SortInfo::keys, &SortInfo::descending };
+};
+
 // Extra payload for `queue_insert`: q.insert(idx, e) inserts the element value
 // `val` before position `idx` (LRM 7.10.2.4). The handle lvalue is the op.
 struct QueueInsertInfo {
