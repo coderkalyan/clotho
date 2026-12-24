@@ -9,6 +9,9 @@
 # Git for Windows' bash. Appends to $GITHUB_ENV: LLVM_PREFIX (the toolchain, with
 # bin/clang and lib/cmake/llvm), ZIG_EXECUTABLE and EXE (".exe" on Windows); and
 # ccache's directory to $GITHUB_PATH.
+#
+# With $ZIG_ARCHIVE_DIR set, Zig's archive is kept there and not downloaded again:
+# ziglang.org has taken a quarter of an hour to serve it.
 set -euo pipefail
 
 toolchain=toolchain-llvm-23.1.8-3
@@ -86,19 +89,26 @@ if [ "$RUNNER_OS" = Linux ]; then
     done
 fi
 
+zig_name="zig-$zig-$zig_version"
+zig_dir=${ZIG_ARCHIVE_DIR:-$tmp}
 if [ "$RUNNER_OS" = Windows ]; then
-    curl -fsSL --retry 3 -o "$tmp/zig.zip" "https://ziglang.org/download/$zig_version/zig-$zig-$zig_version.zip"
-    check "$zig_sha256" "$tmp/zig.zip"
-    7z x -y -bd "-o$(cygpath -w "$tmp")" "$tmp/zig.zip" > /dev/null
-    zig_exe="$tmp/zig-$zig-$zig_version/zig.exe"
+    zig_dir=$(cygpath -u "$zig_dir")
+    zig_archive="$zig_dir/$zig_name.zip"
     exe=.exe
 else
-    curl -fsSL --retry 3 -o "$tmp/zig.tar.xz" "https://ziglang.org/download/$zig_version/zig-$zig-$zig_version.tar.xz"
-    check "$zig_sha256" "$tmp/zig.tar.xz"
-    tar -C "$tmp" -xJf "$tmp/zig.tar.xz"
-    zig_exe="$tmp/zig-$zig-$zig_version/zig"
+    zig_archive="$zig_dir/$zig_name.tar.xz"
     exe=
 fi
+if [ ! -f "$zig_archive" ]; then
+    mkdir -p "$zig_dir"
+    curl -fsSL --retry 3 -o "$zig_archive" "https://ziglang.org/download/$zig_version/${zig_archive##*/}"
+fi
+check "$zig_sha256" "$zig_archive"
+case $zig_archive in
+*.zip) 7z x -y -bd "-o$(cygpath -w "$tmp")" "$zig_archive" > /dev/null ;;
+*) tar -C "$tmp" -xJf "$zig_archive" ;;
+esac
+zig_exe="$tmp/$zig_name/zig$exe"
 "$zig_exe" version
 
 {

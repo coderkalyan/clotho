@@ -2073,14 +2073,11 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b)
             emit_agg_copy(dst, from, ty, tag, b, loc(a), nbt);
             return true_const(b, loc(a));
         }
-        if (src.kind == ExpressionKind::Call) {
-            // `arr = f(...)`: the callee returns its result into a canonical
-            // aggregate temp (the call result lvalue).
-            const std::optional<ir::Operand> cv = lower_user_call(src.as<CallExpression>(), b);
-            if (!cv) {
-                internal_error("internal: whole-array assignment from a void call, which slang rejects");
-            }
-            emit_agg_copy(lower_lvalue(a.left(), b, Access::Write), std::get<ir::Place>(*cv), ty, tag, b, loc(a), nbt);
+        if (is_array_call(src, *a.left().type)) {
+            // `arr = f(...)`, `arr = q.pop_front()`: the result is in a temp whose
+            // lvalue is the call's value.
+            const ir::Place from = lower_call_place(src.as<CallExpression>(), b);
+            emit_agg_copy(lower_lvalue(a.left(), b, Access::Write), from, ty, tag, b, loc(a), nbt);
             return true_const(b, loc(a));
         }
         if (src.kind == ExpressionKind::ConditionalOp) {

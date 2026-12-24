@@ -1090,9 +1090,7 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, ir::
         const ir::ExtraSlice cond = b.close_region();
 
         b.open_region();
-        const ir::Operand key_operand =
-          is_agg_abi_ref(kr) ? ir::Operand{ key.lv(b, l) } : ir::Operand{ b.load(key.lv(b, l), l) };
-        add_into(acc, bitstream_width(b.assoc_select(lv, key_operand, aty, l), et, b, l));
+        add_into(acc, bitstream_width(b.assoc_select(lv, read(key.lv(b, l), kr, b, l), aty, l), et, b, l));
         const ir::ExtraSlice body = b.close_region();
 
         b.open_region();
@@ -3053,15 +3051,6 @@ ir::Index Lowerer::build_assoc_p_string(ir::Place               lv,
         const ir::Index                joined = b.concat(parts, l);
         b.store(dst, joined, l);
     };
-    // An aggregate key has no plane value, so it travels as an lvalue -- the same
-    // split lower_assoc_key makes for `a[k]`.
-    const auto key_operand = [&]() -> ir::Operand {
-        if (is_agg_abi_ref(kr)) {
-            return key.lv(b, l);
-        }
-        return b.load(key.lv(b, l), l);
-    };
-
     const ir::Place out_lv = out.lv(b, l);
     const ir::Index open   = str_const("'{");
     b.store(out_lv, open, l);
@@ -3092,12 +3081,11 @@ ir::Index Lowerer::build_assoc_p_string(ir::Place               lv,
     std::vector<ir::FmtArg> eargs;
     // The key prints by the same leaf rules as any other %p element, so an enum
     // key prints its name and a string key prints quoted. An unpacked struct /
-    // fixed array key has no plane value to Load -- same split key_operand()
-    // makes for a[k] itself -- so it renders through the ordinary aggregate %p
-    // expansion instead: expand_p_scalar assumes a packed value and crashes (a
-    // slang assertion, casting an unpacked struct's type as packed) on
-    // anything else. A bare queue / dynamic-array / associative-array key (P2/
-    // P3) is left on the scalar path, which refuses it the same way a
+    // fixed array key has no plane value to Load, so it renders through the
+    // ordinary aggregate %p expansion instead: expand_p_scalar assumes a packed
+    // value and crashes (a slang assertion, casting an unpacked struct's type as
+    // packed) on anything else. A bare queue / dynamic-array / associative-array
+    // key (P2/P3) is left on the scalar path, which refuses it the same way a
     // container-typed VALUE element already is -- expand_p_lvalue's container
     // renderer works from a flat element descriptor a nested container has no
     // image for (existing TODO, expand_p_scalar), a limitation orthogonal to
@@ -3112,7 +3100,7 @@ ir::Index Lowerer::build_assoc_p_string(ir::Place               lv,
         expand_p_scalar(b.load(key.lv(b, l), l), *kst, efrag, eargs, b, l);
     }
     efrag += ':';
-    expand_p_lvalue(b.assoc_select(lv, key_operand(), ty, l), t.element, est, efrag, eargs, b, l);
+    expand_p_lvalue(b.assoc_select(lv, read(key.lv(b, l), kr, b, l), ty, l), t.element, est, efrag, eargs, b, l);
     append(b.sformatf(efrag, eargs, l));
     const ir::ExtraSlice body = b.close_region();
 

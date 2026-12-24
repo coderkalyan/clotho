@@ -33,11 +33,14 @@ llvm::StructType* DesignEmitter::members_ty(Ref type) {
     if (members.has_descriptor()) {
         st = storage_struct(members.layout(), fields, "clotho.class.body");
     } else {
-        const auto [it, fresh] = agg_struct_tys_.try_emplace(std::move(fields), nullptr);
+        const auto [it, fresh] = agg_struct_tys_.try_emplace(storage_.shape(type), nullptr);
         if (fresh) {
-            it->second = storage_struct(members.layout(), it->first, "clotho.agg");
+            it->second = storage_struct(members.layout(), fields, "clotho.agg");
         }
         st = it->second;
+        for (uint32_t k = 0; k < fields.size(); ++k) {
+            assert(st->getElementType(element_of(st, k)) == fields[k] && "types of one shape have one LLVM type");
+        }
     }
     members_tys_.emplace(key, st);
     return st;

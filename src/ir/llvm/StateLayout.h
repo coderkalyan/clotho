@@ -11,6 +11,7 @@
 #include "ir/Module.h"
 #include "ir/llvm/LValue.h"
 #include "ir/plan/InstanceTree.h"
+#include "ir/plan/StateLayout.h"
 
 namespace clotho::ir::backend {
 
@@ -29,7 +30,11 @@ struct AggLeaf {
 struct SignalSlot {
     llvm::StructType* slot_ty = nullptr;
     llvm::Type* storage_ty = nullptr;
-    std::vector<uint32_t> path;
+    // From the design's StateLayout: whether it has storage, its field, and where the state
+    // struct has that.
+    bool     stored  = true;
+    uint32_t field   = StateLayout::none;
+    uint32_t element = StateLayout::none;
     uint32_t width      = 0;
     bool     four_state = false;
     // 2-state slots never have a z word; 4-state slots drop it if proven never-z.
@@ -71,9 +76,8 @@ struct SignalSlot {
     // no_anchor for root-level signals.
     static constexpr uint32_t no_anchor = InstanceTree::none;
     uint32_t anchor = no_anchor;
-    // no_flags unless the signal holds a container that can reach a class handle.
-    static constexpr uint32_t no_flags   = ~0u;
-    uint32_t                  cflag_base = no_flags;
+    // StateLayout::flag.
+    uint32_t cflag_base = StateLayout::none;
     // LRM 25.9, 10.4.2. Every writer takes the record path so commits stay in order.
     bool vif_rec = false;
 };
@@ -142,15 +146,8 @@ struct Anchor {
     llvm::StructType*     shadow_ty      = nullptr;
     llvm::GlobalVariable* shadow_gv      = nullptr;
     llvm::GlobalVariable* shadow_base_gv = nullptr;
-    uint32_t vif_head_base = 0;
     // -1 when none.
     int32_t first_vcd = -1;
-    // no_cards when the scope holds no class handle.
-    static constexpr uint32_t no_cards    = ~0u;
-    uint32_t                  cards_field = no_cards;
-    // no_flags when no signal holds a container of handles.
-    static constexpr uint32_t no_flags    = ~0u;
-    uint32_t                  flags_field = no_flags;
 
     // Per-instance record `@clotho.inst.<hier>.ctx` (fields 0=vcd, 1=shadow, 2=state,
     // followed by ctx_*_base sections).

@@ -339,7 +339,8 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
             }
         }
     }
-    module_.pool.set_struct_fields(fid, std::move(fields));
+    // A derived class has a rand block of its own, after its own properties.
+    module_.pool.set_struct_fields(fid, std::move(fields), /*inherited=*/idx);
 
     // Build the class's runtime descriptor: its dispatch table (LRM 8.20) and
     // its type identity (LRM 8.16). Every class gets one.
@@ -457,6 +458,18 @@ uint32_t Lowerer::class_type_id(const slang::ast::ClassType& clt) {
     const uint32_t id = class_ids_->next++;
     class_ids_->ids.emplace(&clt, id);
     return id;
+}
+
+// Design-wide id of the declaration of a class (ir::ClassDesc::decl_id).
+uint32_t Lowerer::class_decl_id(const slang::ast::ClassType& clt) {
+    // The built-in classes have no source.
+    const void* decl = clt.getSyntax();
+    if (decl == nullptr) {
+        decl = clt.genericClass != nullptr ? static_cast<const void*>(clt.genericClass) : &clt;
+    }
+    const auto [it, fresh] = class_ids_->decls.try_emplace(decl, class_ids_->next_decl);
+    class_ids_->next_decl += fresh ? 1 : 0;
+    return it->second;
 }
 
 // Design-wide bit of an interface class in every implementing class's
@@ -697,8 +710,12 @@ void Lowerer::compute_vtable(const slang::ast::ClassType& clt, ir::Ref class_ref
         table[s] = pure_stub_id(*proto);
     }
     auto [iface_slots, iface_ids] = build_iface_table(clt, slots, table);
-    module_.set_class_desc(
-      class_ref, std::move(table), class_type_id(clt), std::move(iface_slots), std::move(iface_ids));
+    module_.set_class_desc(class_ref,
+                           std::move(table),
+                           class_type_id(clt),
+                           class_decl_id(clt),
+                           std::move(iface_slots),
+                           std::move(iface_ids));
     vslot_guard.committed = true;
 }
 

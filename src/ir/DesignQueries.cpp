@@ -81,6 +81,10 @@ bool DesignQueries::reaches_class_handle(Ref type) {
     return found;
 }
 
+bool DesignQueries::is_gc_container(Ref type) {
+    return types::is_container(mod_.pool, type) && reaches_class_handle(type);
+}
+
 // Finds the subroutines that take their scheduling region from the calling thread (LRM 24.3.1,
 // 24.5). These are the ones reached both from reactive-home code (program code and action
 // blocks) and from ordinary code. A subroutine reached from only one kind has a fixed region.

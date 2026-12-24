@@ -1093,6 +1093,9 @@ struct ClassIds {
     // reading a null handle's stand-in object gives, both of which must match no
     // class at all.
     uint32_t next = 1;
+    // The ids of the declarations classes come from, by syntax or, for a built-in class, symbol.
+    ankerl::unordered_dense::map<const void*, uint32_t> decls;
+    uint32_t                                            next_decl = 0;
 };
 
 // Design-wide interface-class registry (LRM 8.26). Two numbering spaces, both
@@ -1720,6 +1723,8 @@ private:
     static const slang::ast::ClassType* base_class_of(const slang::ast::ClassType& clt);
 
     uint32_t class_type_id(const slang::ast::ClassType& clt);
+
+    uint32_t class_decl_id(const slang::ast::ClassType& clt);
 
     uint32_t iface_id(const slang::ast::ClassType& clt);
 
@@ -4696,7 +4701,6 @@ private:
         TempCell                       key_hold;
         const Expression*              iter_expr = nullptr;
         const slang::ast::ValueSymbol* iter_var  = nullptr;
-        bool                           agg_elem  = false;
         bool                           key_real  = false;
         // An integral key compares as a signed number.
         bool key_signed = false;
@@ -5263,7 +5267,15 @@ private:
 
     ir::Place lower_array_operand(const Expression& e, ir::Builder& b);
 
-    ir::Place array_rvalue_lvalue(const Expression& src, ir::Ref ty, ir::Builder& b, ir::SourceLoc l);
+    ir::Place array_rvalue_lvalue(const Expression&       src,
+                                  const slang::ast::Type& dst,
+                                  ir::Ref                 ty,
+                                  ir::Builder&            b,
+                                  ir::SourceLoc           l);
+
+    // Whether `src` is a call whose result a copy into an array of type `dst` can read as it
+    // is. A system call's result arrives with any cast stripped, and `q.find` returns a queue.
+    static bool is_array_call(const Expression& src, const slang::ast::Type& dst);
 
     static bool is_array_lvalue_shape(const Expression& e);
 

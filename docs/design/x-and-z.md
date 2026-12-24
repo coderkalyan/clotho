@@ -201,16 +201,22 @@ construct must seed.
 
 The analysis answers for each part of a variable: a scalar, each member of an
 unpacked struct, the elements of an array together. `mark_never_z`
-(`src/ir/NeverZ.cpp`) turns the answers into the types of signals and of the
-locals, arguments and results of subroutines, and storage and calls follow the
-types. A part proven never z has no z plane.
+(`src/ir/NeverZ.cpp`) turns the answers into the types of signals, of class
+properties and of the locals, arguments and results of subroutines, and storage
+and calls follow the types. A part proven never z has no z plane.
 
 Parts that some code reaches by address without knowing which it is share one
 answer: aggregates copied whole into each other, an argument and the formal it is
 passed to by address, and one declaration in the instances of a module, which
-share one compiled body. What the pass cannot follow keeps the z plane: members
-reachable through a virtual interface, containers, class properties, virtual
-methods and DPI.
+share one compiled body. A class property has one answer for all objects of its
+class and of the classes derived from it, because a handle can name any of them.
+Classes that come from one declaration, in several instances or as
+specializations, share it too for each property that has the same shape in them:
+code that goes through a virtual interface is compiled for the class of one
+instance.
+What the pass cannot follow keeps the z plane: members reachable through a
+virtual interface, the keys of associative arrays, the arguments of virtual
+methods, and DPI.
 
 **The audit** checks the analysis while designs run. In a build with extra
 assertions, after every instruction whose value the sweep claims is free of z,

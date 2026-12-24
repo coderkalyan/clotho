@@ -113,9 +113,6 @@ private:
 
     // -- Per-class trace map --
 
-    bool is_gc_container(Ref type);
-    bool holds_gc_container(Ref type);
-
     std::vector<uint32_t> class_handle_offsets(Ref class_ref);
 
     std::vector<llvm::Constant*> class_elem_leaves(Ref class_ref);
@@ -134,11 +131,14 @@ private:
 
     Guarded agg_member(Guarded lv, uint32_t field_index);
 
-    void build_scope_struct(const InstanceScope& scope, uint32_t aid);
-    void relayout_local_nets();
-    bool slot_dropped(const SignalSlot& s) const;
+    void build_slots();
+
+    // The region of an instance, or of the signals of none.
+    const StateRegion& region_of(uint32_t anchor) const;
+    llvm::StructType*  region_ty(const StateRegion& region, const std::string& name);
 
     void build_state_types();
+    void build_shadow_types();
 
     void classify_intra_target(const Ir& ir, Index lv_idx, const NbaTarget& t);
 
@@ -244,9 +244,7 @@ private:
                                     const std::vector<uint32_t>&    offsets,
                                     const std::vector<GcContainer>& containers,
                                     uint32_t                        index,
-                                    llvm::StructType*               owner,
-                                    uint32_t                        cards_field,
-                                    uint32_t                        flags_field);
+                                    const StateRegion&              region);
 
     struct WaitCounts {
         std::vector<std::array<uint32_t, 3>> sta;
@@ -332,9 +330,9 @@ private:
 
     void build_sched_groups(const std::vector<uint32_t>& pos);
 
-    // Decide which signals live only within one comb group's activation
-    // (sched_state_.local_net), before the state layout is final.
-    void classify_local_nets();
+    // Of each signal, whether it lives only within one comb group's activation, and so needs no
+    // storage as far as its own instance goes.
+    std::vector<uint8_t> classify_local_nets();
     void close_group_triggers();
 
     void build_nba_state();
@@ -387,16 +385,6 @@ private:
     // How much design state a store through `lv` writes: the whole signal for a whole-signal
     // place (a whole-aggregate nonblocking store), else one word.
     uint64_t gc_store_bytes(const LValueInfo& lv) const;
-
-    // The field of the state struct that holds the container flag bytes of a signal's region.
-    uint32_t gc_flags_field(const SignalSlot& s) const;
-
-    // The flag bytes a signal's storage needs (0 unless it holds a container of handles), and
-    // sets its cflag_base to `first`.
-    uint32_t assign_gc_flags(SignalSlot& s, uint32_t first);
-
-    // The field of the state struct that holds the card bytes of a signal's region.
-    uint32_t gc_cards_field(const SignalSlot& s) const;
 
     uint32_t intra_idx(Signal sig) const;
     bool              is_intra_target(Signal sig) const;
@@ -574,8 +562,6 @@ private:
     // The root `%clotho.state` struct: unscoped signals only (instance scopes
     // own their own state globals, see Anchor::state_gv).
     llvm::StructType*       state_ty_ = nullptr;
-    uint32_t                root_cards_field_ = Anchor::no_cards;
-    uint32_t                root_flags_field_ = Anchor::no_flags;
     // The NBA shadow struct (valid iff non-null) and its standalone global.
     llvm::StructType*       shadow_ty_     = nullptr;
     llvm::GlobalVariable*   shadow_global_ = nullptr;
@@ -585,7 +571,6 @@ private:
     llvm::GlobalVariable*   state_global_ = nullptr;
     // Slot-type memo, one `{ iW }` / `{ i(2W)[, iW] }` per (width, domain, has_z).
     std::vector<std::tuple<uint32_t, bool, bool, llvm::StructType*>> slot_types_;
-    std::vector<std::tuple<std::string, std::vector<llvm::Type*>, llvm::StructType*>> def_types_;
     std::vector<SignalSlot> slots_;
     // One per instance, numbered as in tree_; symbols created by emit_state_global.
     std::vector<Anchor> anchors_;
@@ -593,21 +578,20 @@ private:
     // `--stat=dedup-sets`, compared post-lowering by report_dedup_shapes.
     std::vector<std::vector<uint32_t>> shape_sets_;
     std::vector<uint32_t> group_unit_;
-    // Def-local signal table per anchor (slot.path's last element), kept from
+    // Def-local signal table per anchor (SignalSlot::field), kept from
     // build_wait_queues for the ctx layout and block-signal translation.
     std::vector<std::vector<Signal>> anchor_signals_;
     // Port-bound scalar signals use a uniform shape and port layout across all units.
     std::vector<uint8_t> uniform_;
     bool                 uniform(Signal sig) const;
-    // Per signal and Edge with DesignFacts::vif_wait: the waiter-list head's field, counted from
-    // its Anchor::vif_head_base.
-    std::vector<std::array<uint32_t, 3>> vif_head_ord_;
 
     // -1 when the signal is not a touched scalar.
     bool                  design_uses_vcd_ = false;
     // Whole-design analysis results, computed once at the top of run() and read by every stage.
     DesignFacts        facts_;
     const InstanceTree tree_;
+    // Known once the schedule groups are.
+    std::optional<StateLayout> layout_;
     // The per-instruction claims of each body the x/z audit checks, keyed by the
     // body (Process::ir / Function::ir); filled only with SimulationConfig::xz_audit.
     ankerl::unordered_dense::map<const Ir*, const ValueBits*> audit_bits_;
@@ -764,8 +748,8 @@ private:
     llvm::ArrayType*        nba_blocks_ty_        = nullptr;
     llvm::GlobalVariable*   block_head_gv_        = nullptr;    // ptr: first pending block's descriptor
 
-    // Memoized unpacked-struct storage mirror per field-type list (see members_ty).
-    std::map<std::vector<llvm::Type*>, llvm::StructType*> agg_struct_tys_;
+    // The struct of each StorageLayout::shape of an unpacked struct (see members_ty).
+    ankerl::unordered_dense::map<uint32_t, llvm::StructType*> agg_struct_tys_;
     // members_ty of each struct and class, by Ref.
     ankerl::unordered_dense::map<uint32_t, llvm::StructType*> members_tys_;
 };
