@@ -1,0 +1,4 @@
+read bit x
+read part xx11
+write bit 00000000
+write part 000000c0

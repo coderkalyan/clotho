@@ -1,0 +1,4 @@
+unsigned f5 ==? unsigned x101: 0
+unsigned 05 ==? unsigned x101: 1
+signed f5 ==? signed x101: 1
+signed f5 ==? unsigned x101: 0
