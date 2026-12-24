@@ -480,6 +480,12 @@ Index Builder::handle_copy_nb(Place dst, Place src, Ref queue_type, SourceLoc lo
     return emit({ Inst::Tag::HandleCopyNb, Inst::Payload{ .op_extra = { dst.i_, extra } } }, loc);
 }
 
+Index Builder::container_move(Place dst, Place src, Ref type, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(QueueArg{ src.i_, type });
+
+    return emit({ Inst::Tag::ContainerMove, Inst::Payload{ .op_extra = { dst.i_, extra } } }, loc);
+}
+
 Index Builder::queue_copy_dynarr(Place dst, Place src, Ref queue_type, SourceLoc loc) {
     const ExtraIndex extra = add_extra(QueueArg{ src.i_, queue_type });
 

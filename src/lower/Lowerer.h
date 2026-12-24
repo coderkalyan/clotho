@@ -6355,10 +6355,6 @@ private:
         // type.
         bool    is_agg = false;
         ir::Ref agg_ty = ir::Ref::Invalid;
-        // A container output / inout formal passed via a temp of the formal's type,
-        // so the copy-back is a whole-container assignment to the actual
-        // (container_actual_needs_temp).
-        bool is_container = false;
     };
 
     std::vector<ir::Operand> build_call_args(std::span<const FormalArgumentSymbol* const> formals,
@@ -6372,9 +6368,12 @@ private:
 
     void emit_call_copyouts(const std::vector<CopyOutArg>& outs, ir::Builder& b, ir::SourceLoc l);
 
-    bool place_in_container_payload(const Expression& e);
-
-    bool container_actual_needs_temp(const Expression& actual, ir::Ref actual_ty, ir::Ref formal_ty);
+    void emit_container_copyout(ir::Place     dst,
+                                ir::Ref       dst_ty,
+                                ir::Place     temp,
+                                ir::Ref       temp_ty,
+                                ir::Builder&  b,
+                                ir::SourceLoc l);
 
     void emit_container_place_copy(ir::Place     dst,
                                    ir::Ref       dst_ty,

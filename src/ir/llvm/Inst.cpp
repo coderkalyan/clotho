@@ -606,6 +606,9 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::ContainerReset:
             lower_container_reset(i);
             return;
+        case Inst::Tag::ContainerMove:
+            lower_container_move(i);
+            return;
         case Inst::Tag::AssocCopy:
             lower_assoc_copy(i);
             return;

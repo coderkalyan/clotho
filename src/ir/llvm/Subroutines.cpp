@@ -495,13 +495,6 @@ void BodyEmitter::pass_actuals(CallArgs& call, const std::string& callee, std::s
                                         actuals.size(),
                                         call.sig.formals.size()) };
     }
-    // A container is written through its address, so what waits on it is woken at the return
-    // (LRM 9.4.3).
-    const auto container_written = [&](const Guarded& lv) {
-        if (lv.ref_wake_fn != nullptr || lv.chg != nullptr || lv.is_signal || lv.mut_sig_valid) {
-            call.written.emplace_back(lv, ServiceSnapshot{ .container = true });
-        }
-    };
     for (size_t k = 0; k < actuals.size(); ++k) {
         const Formal& formal = call.sig.formals[k];
         llvm::Value*& first  = call.argv[formal.first];
@@ -537,10 +530,9 @@ void BodyEmitter::pass_actuals(CallArgs& call, const std::string& callee, std::s
             case Passing::Container: {
                 const Guarded lv = place(actuals[k], arg_access(formal.dir));
                 first            = container_ptr(lv, formal.type, HandleUse::Place);
-                if (formal.dir != ArgDir::In) {
-                    assert(lv.epoch_chain.empty() && "a container output actual is not inside a container's payload");
-                    container_written(lv);
-                }
+                assert((formal.dir == ArgDir::In ||
+                        (lv.epoch_chain.empty() && lv.chg == nullptr && lv.ref_wake_fn == nullptr)) &&
+                       "a container output actual is a caller temp, on which nothing waits");
                 break;
             }
             case Passing::Ref: {
@@ -555,10 +547,11 @@ void BodyEmitter::pass_actuals(CallArgs& call, const std::string& callee, std::s
                 if (pass_wake(call, formal, lv)) {
                     break;
                 }
-                if (is_handle_type(formal.type)) {
-                    container_written(lv);
-                } else {
+                // What waits on it is woken at the return: the callee has only its address.
+                if (!is_handle_type(formal.type)) {
                     call.written.emplace_back(lv, service_snapshot(lv));
+                } else if (lv.chg != nullptr || lv.is_signal || lv.mut_sig_valid) {
+                    call.written.emplace_back(lv, ServiceSnapshot{ .container = true });
                 }
                 break;
             }
@@ -1421,7 +1414,8 @@ void BodyEmitter::emit_copyout() {
                 break;
             case Passing::Container:
                 note();
-                emit_handle_assign(out, frame_field(k), formal.type);
+                // Nothing uses the formal after this.
+                emit_handle_move(out, frame_field(k), formal.type);
                 break;
             case Passing::String:
                 // Safe to move instead of copy because copy-out immediately precedes deinit_body_strings.

@@ -2478,10 +2478,9 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             args.push_back(temp);
             continue;
         }
-        // A container actual passes one handle lvalue: the callee deep-copies it in
-        // (input / inout) and copies its frame handle back out through it (output /
-        // inout). slang wraps an output / inout actual in an AssignmentExpression;
-        // unwrap to the bound lvalue.
+        // A container passes by the address of its handle, from which the callee copies
+        // it in. An output or inout passes a temp of the formal's type. slang wraps an output / inout actual in an
+        // AssignmentExpression; unwrap to the bound lvalue.
         if (is_handle_ref(pty)) {
             const Expression* actual = actuals[i];
             if (actual->kind == ExpressionKind::Assignment) {
@@ -2523,21 +2522,13 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 args.push_back(lower_lvalue(*actual, b, Access::Read));
                 continue;
             }
-            const ir::Ref src_ty = lower_type(*src.type);
-            if (container_actual_needs_temp(src, src_ty, pty)) {
-                // Hand the callee a temp of its formal's type and assign the temp to
-                // the actual after the call (LRM 13.5: copy-out is an assignment).
-                const ir::Place temp = make_arg_temp(pty, b, l);
-                if (dir == slang::ast::ArgumentDirection::InOut) {
-                    emit_container_place_copy(temp, pty, lower_lvalue(src, b, Access::Read), src_ty, b, l);
-                }
-                args.push_back(temp);
-                CopyOutArg oc{ temp, &src, src_ty, &formals[i]->getType() };
-                oc.is_container = true;
-                outs.push_back(oc);
-                continue;
+            const ir::Ref   src_ty = lower_type(*src.type);
+            const ir::Place temp   = make_arg_temp(pty, b, l);
+            if (dir == slang::ast::ArgumentDirection::InOut) {
+                emit_container_place_copy(temp, pty, lower_lvalue(src, b, Access::Read), src_ty, b, l);
             }
-            args.push_back(lower_lvalue(src, b, Access::Write));
+            args.push_back(temp);
+            outs.push_back(CopyOutArg{ temp, &src, src_ty, &formals[i]->getType() });
             continue;
         }
         if (dir == slang::ast::ArgumentDirection::In) {
@@ -2612,7 +2603,8 @@ ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, ir::Buil
 }
 
 // Copy each output / inout temp back to its actual after the call: actual =
-// (actual type) temp. Reuses the normal store path so width conversion and
+// (actual type) temp. The actual is evaluated here, at the return, whatever its type, and in
+// the order of the formals (docs/LRM_NOTES.md, note 127). Reuses the normal store path so width conversion and
 // complex actual lvalues (bit / part selects) work.
 void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, ir::Builder& b, ir::SourceLoc l) {
     for (const CopyOutArg& oc : outs) {
@@ -2632,8 +2624,8 @@ void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, ir::Builde
             continue;
         }
         const ir::Place dst = lower_lvalue(*oc.actual, b, Access::Write);
-        if (oc.is_container) {
-            emit_container_place_copy(dst, oc.actual_ty, oc.temp, lower_type(*oc.formal_ty), b, l);
+        if (is_handle_ref(oc.actual_ty)) {
+            emit_container_copyout(dst, oc.actual_ty, oc.temp, lower_type(*oc.formal_ty), b, l);
             continue;
         }
         if (oc.is_agg) {
@@ -2657,47 +2649,21 @@ void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, ir::Builde
     }
 }
 
-// Whether the place `e` names lies in the payload of a dynamic array, a queue or
-// an associative array: storage the container moves when it is resized, so its
-// address is good only until something that can resize the container runs. An
-// object does not move, so a property is no such place whatever its handle was
-// read from.
-bool Lowerer::place_in_container_payload(const Expression& e) {
-    switch (e.kind) {
-        case ExpressionKind::ElementSelect: {
-            const Expression& value = e.as<ElementSelectExpression>().value();
-            if (value.type->getCanonicalType().kind != SymbolKind::FixedSizeUnpackedArrayType) {
-                return true;
-            }
-            return place_in_container_payload(value);
-        }
-        case ExpressionKind::MemberAccess: {
-            const auto& ma = e.as<MemberAccessExpression>();
-            return ma.member.kind != SymbolKind::ClassProperty && place_in_container_payload(ma.value());
-        }
-        default:
-            return false;
+// Assigns the temp of a container argument to its actual. The temp has no use after it, so its
+// elements move, unless the assignment converts or can cut off elements (LRM 7.5.1, 7.10.5).
+void Lowerer::emit_container_copyout(ir::Place     dst,
+                                     ir::Ref       dst_ty,
+                                     ir::Place     temp,
+                                     ir::Ref       temp_ty,
+                                     ir::Builder&  b,
+                                     ir::SourceLoc l) {
+    const auto& to   = std::get<ir::Type>(module_.pool.get(dst_ty));
+    const auto& from = std::get<ir::Type>(module_.pool.get(temp_ty));
+    if (to.kind == from.kind && (to.kind != ir::Type::Kind::Queue || to.left == 0 || to.left == from.left)) {
+        b.container_move(dst, temp, dst_ty, l);
+    } else {
+        emit_container_place_copy(dst, dst_ty, temp, temp_ty, b, l);
     }
-}
-
-// Whether a container output / inout formal cannot be handed its actual's own
-// handle. The callee copies its formal back through the handle it is given when
-// it returns, as a container of its formal's type, so the actual has to be one
-// of that kind, at an address that is still the actual's then:
-//
-//   - A bounded queue actual: the callee knows only its formal's bound, and the
-//     copy-out truncates to the actual's (LRM 7.10.5).
-//   - A queue formal bound to a dynamic array, or the reverse (LRM 7.5.1, 7.10.2):
-//     the two handles are different records.
-//   - An actual inside another container's payload (`qq[0]`, `sq[i].q`): a task
-//     can suspend, and the payload can have moved by the time it returns.
-bool Lowerer::container_actual_needs_temp(const Expression& actual, ir::Ref actual_ty, ir::Ref formal_ty) {
-    const auto&          at          = std::get<ir::Type>(module_.pool.get(actual_ty));
-    const ir::Type::Kind formal_kind = std::get<ir::Type>(module_.pool.get(formal_ty)).kind;
-    if (at.kind != formal_kind || (at.kind == ir::Type::Kind::Queue && at.left != 0)) {
-        return true;
-    }
-    return place_in_container_payload(actual);
 }
 
 // Assign the container at `src` to the container at `dst`, whose type it is

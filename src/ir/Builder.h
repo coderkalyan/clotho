@@ -329,6 +329,7 @@ public:
     // dst <= src: nonblocking deep copy (staged in Active, moved into dst in the
     // NBA region).
     Index handle_copy_nb(Place dst, Place src, Ref queue_type, SourceLoc loc);
+    Index container_move(Place dst, Place src, Ref type, SourceLoc loc);
     // dst = src: deep copy of a dynamic array into a queue (src is a dynarray
     // handle place).
     Index queue_copy_dynarr(Place dst, Place src, Ref queue_type, SourceLoc loc);

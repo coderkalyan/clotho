@@ -120,6 +120,9 @@ OPCODE(AssocDefault,          "assoc_default",            OpType,      fx::none,
 // drops an associative array's pattern default. The delete methods do neither.
 OPCODE(ContainerReset,        "container_reset",          OpType,      fx::none,    ty::none)
 OPCODE(AssocCopy,             "assoc_copy",               OpExtra,     fx::none,    ty::none,      AssocArg)
+// `dst = src` of two containers of one kind, whose elements go over without a copy: `src` is a
+// temporary, left empty. The bound of `dst` is that of `src`, or it has none.
+OPCODE(ContainerMove,         "container_move",           OpExtra,     fx::none,    ty::none,      QueueArg)
 // LRM 7.9.3. The operand is a compiler cell of the index type, never the source variable, which an
 // ordinary store assigns from it: nothing waits on a cell.
 OPCODE(AssocFirst,            "assoc_first",              OpExtra,     fx::none,    ty::i32,       AssocArg)

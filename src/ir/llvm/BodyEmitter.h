@@ -573,7 +573,7 @@ private:
     struct CallArgs {
         const Signature&          sig;
         std::vector<llvm::Value*> argv; // by parameter; emit_call wants each of them
-        // The places the callee may write, whose waiters service_call wakes when it has returned.
+        // The ref actuals whose waiters service_call wakes when the callee has returned.
         std::vector<std::pair<Guarded, ServiceSnapshot>> written;
     };
     // `resume` is Signature::caller of a task.
@@ -1099,6 +1099,7 @@ private:
     void lower_assoc_delete_all(Index i);
 
     void lower_container_reset(Index i);
+    void lower_container_move(Index i);
 
     void lower_assoc_copy(Index i);
 
