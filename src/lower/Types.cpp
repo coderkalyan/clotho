@@ -1239,7 +1239,8 @@ using WriteMap = ankerl::unordered_dense::map<const ValueSymbol*, std::vector<co
 // reference is a read but for the root of an assignment target (a select's index and
 // a compound assignment's target are reads). An output port connection and a gate
 // output terminal are assignments too.
-struct NetUseScan : ASTVisitor<NetUseScan, VisitFlags::AllGood> {
+struct NetUseScan : ScopeConditionVisitor<NetUseScan> {
+    using ScopeConditionVisitor<NetUseScan>::handle;
     ankerl::unordered_dense::set<const ValueSymbol*>*                           reads  = nullptr;
     WriteMap*                                                                   writes = nullptr;
     ankerl::unordered_dense::map<const Expression*, const InstanceBodySymbol*>* in     = nullptr;
@@ -1619,6 +1620,35 @@ ir::Signal Lowerer::register_hidden_signal_in(ir::InstanceScope& node, ir::Signa
     const ir::Signal sig = module_.add_signal(std::move(info));
     own_signal(sig, ir::Owner{ .kind = ir::Owner::Kind::Scope, .index = node.id });
     signal_scope_[static_cast<uint32_t>(sig)] = node.id;
+    return sig;
+}
+
+// The one hidden signal named `of`'s name plus `suffix`, holding storage the
+// compiler keeps beside `of`. It takes its unit and scope from `of`, so there are
+// as many of it as of `of`, whichever Lowerer of the design asks first.
+ir::Signal Lowerer::companion_signal(ir::Signal of, std::string_view suffix, ir::Ref type) {
+    const auto  id  = static_cast<uint32_t>(of);
+    std::string key = std::to_string(id) + std::string(suffix);
+    if (const auto it = owners_->companions.find(key); it != owners_->companions.end()) {
+        return it->second;
+    }
+    ir::SignalInfo info;
+    info.name = module_.signal(of).name + std::string(suffix);
+    info.loc  = module_.signal(of).loc;
+    info.type = type;
+    info.dir  = ir::SignalInfo::Direction::Internal;
+    // A declared signal of an instance has its unit through its scope; any other
+    // has it recorded.
+    const auto       scope = signal_scope_.find(id);
+    const ir::Owner  owner = scope != signal_scope_.end()
+                               ? ir::Owner{ .kind = ir::Owner::Kind::Scope, .index = scope->second }
+                               : owners_->attribution.signals.at(id);
+    const ir::Signal sig   = module_.add_signal(std::move(info));
+    own_signal(sig, owner);
+    if (owner.kind == ir::Owner::Kind::Scope) {
+        signal_scope_[static_cast<uint32_t>(sig)] = owner.index;
+    }
+    owners_->companions.emplace(std::move(key), sig);
     return sig;
 }
 

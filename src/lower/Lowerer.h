@@ -131,6 +131,31 @@ bool delay_is_real(const TimingControl* tc);
 // turn-off selection Clotho does not represent) and for a control that is no delay.
 const Expression* single_delay_expr(const TimingControl& tc);
 
+// The base of a design-wide scan that has to see every expression. A `default
+// disable iff` condition (LRM 16.15) hangs off the scope that declares it and is
+// a node of no member or assertion, so it is visited after the scope's members.
+// A derived scan says `using ScopeConditionVisitor<Derived>::handle;`.
+template<class Derived>
+struct ScopeConditionVisitor : slang::ast::ASTVisitor<Derived, VisitFlags::AllGood> {
+    void handle(const slang::ast::InstanceBodySymbol& body) {
+        visit_scope(body);
+    }
+    void handle(const slang::ast::GenerateBlockSymbol& block) {
+        visit_scope(block);
+    }
+
+private:
+    template<class ScopeSymbol>
+    void visit_scope(const ScopeSymbol& symbol) {
+        this->visitDefault(symbol);
+        const slang::ast::Scope& scope    = symbol;
+        const auto&              declared = scope.getCompilation().getDefaultDisableMap();
+        if (const auto it = declared.find(&scope); it != declared.end()) {
+            it->second->visit(static_cast<Derived&>(*this));
+        }
+    }
+};
+
 // Walks a procedural block body for any real (`#1.5`-style) delay: a `#delay`
 // statement or an intra-assignment delay whose amount is floating. Existence-only
 // (stops mattering once `found` is set), so it never needs to descend further,
@@ -1190,6 +1215,9 @@ struct UnitOwners {
     // Import names already given, keyed "<owner kind>:<owner index>:<name>",
     // with how many times (own_function).
     ankerl::unordered_dense::map<std::string, uint32_t> names;
+    // The companion signals made so far (companion_signal), keyed
+    // "<signal><suffix>".
+    ankerl::unordered_dense::map<std::string, ir::Signal> companions;
     // Specializations (note_specialization). Dense ids, minted per canonical
     // body; an instance scope records its id and whether its body is a
     // duplicate slang did not visit; a (parent specialization, child ordinal)
@@ -1667,15 +1695,21 @@ private:
     // One `rand` / `randc` property of a class, as the generated body sees it.
     struct RandProp {
         const slang::ast::ClassPropertySymbol* sym = nullptr;
-        // The property's own field index in the object body.
-        uint32_t field = 0;
-        // Its bit in the object's rand_mode mask (LRM 18.8).
+        // Its bit in the argument mask of its kind, object or static (LRM 18.11);
+        // for an object variable also its bit in the rand_mode word.
         uint32_t ordinal = 0;
-        // `randc` (LRM 18.6): cyclic, and `randc_field` is the body field index of
-        // its 256-bit already-used bitmap.
-        bool     cyclic      = false;
-        uint32_t randc_field = 0;
-        uint32_t randc_vals  = 0;
+        // The body fields holding the variable's value and, for `randc`, its
+        // 256-bit already-used bitmap. None for a `static` property: one variable
+        // for all instances (LRM 18.6.3), whose value, rand_mode flag and history
+        // are signals (declare_static_prop, static_rand_state).
+        struct Fields {
+            uint32_t value   = 0;
+            uint32_t history = 0;
+        };
+        std::optional<Fields> fields;
+        // `randc` (LRM 18.4.2): cyclic over `randc_vals` values.
+        bool     cyclic     = false;
+        uint32_t randc_vals = 0;
     };
     // A class's rand block: the appended body fields plus the flattened rand-property
     // table of its whole inheritance chain. `present` is false for a class that
@@ -1686,6 +1720,18 @@ private:
         uint32_t              rng_field  = 0;
         uint32_t              mode_field = 0;
         std::vector<RandProp> props;
+    };
+    // The bit rand_mode keeps for one variable (get_mode, set_mode).
+    struct ModeBit {
+        ir::Place word;
+        ir::Ref   type;
+        ir::Index bit;
+    };
+    // The places of one random variable (rand_places).
+    struct RandPlaces {
+        ir::Place                value;
+        std::optional<ir::Place> history;
+        ModeBit                  mode;
     };
 
     void bind_class_type(const slang::ast::ClassType& clt, ir::Ref ref);
@@ -1701,9 +1747,35 @@ private:
                                      std::vector<ir::FieldRow>&             fields,
                                      std::deque<std::string>&               names);
 
-    RandProp admit_rand_prop(const slang::ast::ClassPropertySymbol& prop, uint32_t field, uint32_t ordinal);
+    RandProp admit_rand_prop(const slang::ast::ClassPropertySymbol& prop,
+                             std::optional<uint32_t>                field,
+                             uint32_t                               ordinal);
 
     static const char* rand_type_unsupported(const slang::ast::Type& ty);
+
+    const char* randc_unsupported(const slang::ast::Type& ty);
+
+    const char* static_rand_unsupported(const slang::ast::ClassPropertySymbol& prop);
+
+    ModeBit    object_mode(const ClassRand& rd,
+                           ir::Place        body,
+                           ir::Ref          class_ref,
+                           ir::Index        ordinal,
+                           hir::Builder&    b,
+                           ir::SourceLoc    l);
+    ModeBit    static_mode(const slang::ast::ClassPropertySymbol& prop, hir::Builder& b, ir::SourceLoc l);
+    ir::Index  get_mode(const ModeBit& m, hir::Builder& b, ir::SourceLoc l);
+    void       set_mode(const ModeBit& m, ir::Index on, hir::Builder& b, ir::SourceLoc l);
+    RandPlaces rand_places(const RandProp&  p,
+                           const ClassRand& rd,
+                           ir::Place        body,
+                           ir::Ref          class_ref,
+                           hir::Builder&    b,
+                           ir::SourceLoc    l);
+
+    std::vector<slang::SVInt> rand_enum_values(const slang::ast::EnumType& et);
+
+    ir::Signal static_rand_state(const slang::ast::ClassPropertySymbol& prop, bool history);
 
     ir::Ref rng_state_type();
 
@@ -2165,6 +2237,7 @@ private:
     ir::Signal register_signal(ir::SignalInfo info);
     ir::Signal register_hidden_signal(ir::SignalInfo info);
     ir::Signal register_hidden_signal_in(ir::InstanceScope& node, ir::SignalInfo info);
+    ir::Signal companion_signal(ir::Signal of, std::string_view suffix, ir::Ref type);
 
     ir::Signal signal_of(const ValueSymbol& sym);
 
@@ -2899,6 +2972,14 @@ private:
 
     static const Expression* body_disable(const AssertionExpr& expr);
 
+    // The `default disable iff` in effect in scope_ and the scope that declares
+    // it, both null with none (LRM 16.15).
+    struct DefaultDisable {
+        const Expression*        condition = nullptr;
+        const slang::ast::Scope* scope     = nullptr;
+    };
+    DefaultDisable default_disable() const;
+
     // -- Assertion control (LRM 20.12) ---------------------------------------
     //
     // `$assertoff` and its family name assertions Emit has not reached yet: a
@@ -3488,10 +3569,13 @@ private:
     ir::Index eval_root(const sva::Result& lowered, uint32_t node, bool sampled, hir::Builder& b, ir::SourceLoc l);
 
     ExpectPorts emit_monitor(const sva::Result&          lowered,
-                            const ir::AssertionMonitor& mon,
-                            uint32_t                    id,
-                            const AssertionActions&     act,
-                            const MonitorControl*       ctl);
+                             const ir::AssertionMonitor& mon,
+                             uint32_t                    id,
+                             const AssertionActions&     act,
+                             const MonitorControl*       ctl,
+                             // The scope declaring the default disable condition
+                             // that disables `mon`, or null when none does.
+                             const slang::ast::Scope* disable_scope);
 
     void emit_counted_step(const ir::AssertionMonitor& mon,
                            const MonitorState&         st,
@@ -4447,8 +4531,8 @@ private:
 
     std::vector<EnumMember> enum_members(const slang::ast::EnumType& et);
 
-    // An enum's name table for `enum_name`: each member's value as its must-plane
-    // bytes plus its source name. The value buffers must outlive the builder call,
+    // An enum's name table for `enum_name`: each member's value as its three
+    // planes (enum_name_table) plus its source name. The value buffers must outlive the builder call,
     // so they travel with the rows; `valbufs` is reserved up front so the spans in
     // `rows` never dangle behind a reallocation.
     struct EnumNameTable {
@@ -6081,11 +6165,19 @@ private:
                                hir::Builder&           b,
                                ir::SourceLoc           l);
 
-    ir::Index emit_rand_enum(const slang::ast::EnumType& et,
-                             ir::Ref                     target,
-                             ir::Index                   draw,
-                             hir::Builder&               b,
-                             ir::SourceLoc               l);
+    ir::Index emit_rand_enum(std::span<const slang::SVInt> values,
+                             ir::Ref                       target,
+                             ir::Index                     draw,
+                             hir::Builder&                 b,
+                             ir::SourceLoc                 l);
+
+    ir::Index rand_mode_on(const Expression& on_off, hir::Builder& b, ir::SourceLoc l);
+
+    ir::Index emit_enum_pick(std::span<const slang::SVInt> values,
+                             ir::Ref                       target,
+                             ir::Index                     idx,
+                             hir::Builder&                 b,
+                             ir::SourceLoc                 l);
 
     void build_randops_body(const slang::ast::ClassType& clt, ir::Ref class_ref, ir::FunctionId id);
 
@@ -6224,7 +6316,8 @@ private:
 
     ir::Index emit_randomize_dispatch(const slang::ast::ClassType& clt,
                                       ir::Index                    self,
-                                      uint64_t                     mask,
+                                      uint64_t                     object_mask,
+                                      uint64_t                     static_mask,
                                       hir::Builder&                b,
                                       ir::SourceLoc                l);
 

@@ -392,6 +392,11 @@ FetchContent_Declare(
   # Compilation::addSystemSubroutine keeps the subroutine already registered under
   # a name. Not upstream.
   #
+  # slang-literal-operator-result: a number is not a string without a cast (LRM 6.16,
+  # Table 6-9). slang took an operator applied to a string literal, a tolerance range, and a
+  # `?:`, concatenation or range with a literal in only one part, for a string literal, so
+  # `s = -"a"` was accepted and some of these forms crashed. Not upstream.
+  #
   # slang-type-param-override: `-G T=<type>` on a top-level type parameter was dropped
   # silently: slang's cli overrides skipped `isTypeParam` and parsed every value as an
   # expression. The value now parses as a data type when it is no expression, and the
@@ -722,7 +727,6 @@ add_library(clotho_ir STATIC
   src/ir/llvm/Containers.cpp
   src/ir/llvm/Dedup.cpp
   src/ir/llvm/Dpi.cpp
-  src/ir/llvm/ElemKernels.cpp
   src/ir/llvm/Events.cpp
   src/ir/llvm/Families.cpp
   src/ir/llvm/Feedback.cpp
@@ -1137,6 +1141,7 @@ if(clotho_rt_bitcode_built)
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/BitcodeImage.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Queue.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/AssocKey.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Runtime.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Sequence.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Element.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Gc.h"
     VERBATIM)
   set(clotho_rt_bitcode_image "alignas(16) const unsigned char kImage[] = {\n#embed \"${clotho_rt_bitcode}\"\n};\n")

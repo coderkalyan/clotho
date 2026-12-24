@@ -1525,17 +1525,18 @@ extern "C" void rt_run_init(void* event_pend_head) {
     // fd_streams[0..2] are stdin/stdout/stderr (:529-535), and closing those would
     // take the process's own output down with them.
     for (int b = 1; b < 31; ++b) {
-        if (mcd_channels[b] != nullptr) {
-            std::fclose(mcd_channels[b]);
+        if (mcd_channels[b].file != nullptr) {
+            std::fclose(mcd_channels[b].file);
         }
     }
     mcd_channels = {};
     for (size_t i = 3; i < fd_streams.size(); ++i) {
-        if (fd_streams[i] != nullptr) {
-            std::fclose(fd_streams[i]);
+        if (fd_streams[i].file != nullptr) {
+            std::fclose(fd_streams[i].file);
         }
     }
     fd_streams.clear();
+    zero_fd_error = 0;
 
     // 7. Per-site diagnostic suppression. Both are keyed on the addresses of JIT
     // globals, so carrying them across runs grows them without bound AND charges a

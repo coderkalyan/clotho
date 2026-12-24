@@ -1,0 +1,55 @@
+diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
+--- a/source/ast/Expression.cpp
++++ b/source/ast/Expression.cpp
+@@ -673,23 +673,23 @@
+     switch (kind) {
+         case ExpressionKind::StringLiteral:
+             return true;
+-        case ExpressionKind::UnaryOp:
+-            return as<UnaryExpression>().operand().isImplicitString();
+-        case ExpressionKind::BinaryOp: {
+-            auto& op = as<BinaryExpression>();
+-            return op.left().isImplicitString() || op.right().isImplicitString();
+-        }
++        // No unary or binary operator appears here: applied to a string literal, it
++        // treats it as a number (IEEE 1800-2023 11.10), and its result is one, which
++        // needs a cast to become a string (6.16).
+         case ExpressionKind::ConditionalOp: {
++            // One literal arm does not make a string of a number in the other
++            // (11.4.11, 6.16).
+             auto& op = as<ConditionalExpression>();
+-            return op.left().isImplicitString() || op.right().isImplicitString();
++            return op.left().isImplicitString() && op.right().isImplicitString();
+         }
+         case ExpressionKind::Concatenation: {
+-            auto& concat = as<ConcatenationExpression>();
+-            for (auto op : concat.operands()) {
+-                if (op->isImplicitString())
+-                    return true;
++            // With an operand of type string the whole is one, which is answered above.
++            // Otherwise it converts only if every operand is a literal (Table 6-9).
++            for (auto op : as<ConcatenationExpression>().operands()) {
++                if (!op->isImplicitString())
++                    return false;
+             }
+-            return false;
++            return true;
+         }
+         case ExpressionKind::Replication: {
+             auto& repl = as<ReplicationExpression>();
+@@ -697,8 +697,13 @@
+         }
+         case ExpressionKind::ValueRange: {
+             auto& range = as<ValueRangeExpression>();
+-            return range.left().isImplicitString() ||
+-                   (range.rangeKind == ValueRangeKind::Simple && range.right().isImplicitString());
++            // A tolerance range is arithmetic on its bounds (11.4.13), so it holds no
++            // string. A simple range is one of strings if each bound is a string or `$`.
++            auto holds = [](const Expression& bound) {
++                return bound.type->isUnbounded() || bound.isImplicitString();
++            };
++            return range.rangeKind == ValueRangeKind::Simple && holds(range.left()) &&
++                   holds(range.right());
+         }
+         case ExpressionKind::MinTypMax: {
+             auto& mtm = as<MinTypMaxExpression>();
