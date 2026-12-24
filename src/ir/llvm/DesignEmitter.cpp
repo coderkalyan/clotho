@@ -126,7 +126,7 @@ void DesignEmitter::run() {
         env_         = subroutine_env(static_cast<FunctionId>(i));
         fn_decls_[i] = declare_function(static_cast<FunctionId>(i));
     }
-    plan_feedback();
+    build_feedback();
     env_ = &root_env_;
     BodyEmitter(*this).make_vtable_entries();
     reserve_export_records();
@@ -431,10 +431,6 @@ ModuleEnv& DesignEmitter::unit_env(uint32_t anchor) {
         it->second = unit_envs_.back().get();
     }
     return *it->second;
-}
-
-std::string Emitter::unit_symbol(const Instance& inst) const {
-    return inst.decl.unit_key.empty() ? "clotho.inst." + inst.path : inst.decl.unit_key;
 }
 
 static_assert(max_integer_bits == static_cast<uint32_t>(llvm::IntegerType::MAX_INT_BITS),

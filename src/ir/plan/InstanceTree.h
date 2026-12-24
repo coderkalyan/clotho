@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <ankerl/unordered_dense.h>
@@ -33,6 +34,12 @@ struct Instance {
     std::vector<uint32_t>   expects;
     std::vector<FunctionId> dpi_context_imports;
 };
+
+// What the symbols of an instance's code start with: its unit's name, or its own when it has no
+// unit. Those of the code of no instance, and of the link glue, start with kRootSymbol, which a
+// unit named like the design cannot be.
+std::string                       unit_symbol(const Instance& inst);
+inline constexpr std::string_view kRootSymbol = "clotho.root";
 
 class InstanceTree {
 public:

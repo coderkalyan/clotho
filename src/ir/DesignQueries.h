@@ -112,6 +112,19 @@ public:
         return any_fn_may_finish_;
     }
 
+    // Whether instruction `i` is a call that can reach a $finish. A virtual one can wherever any
+    // subroutine does.
+    bool call_may_finish(const Ir& ir, Index i) const {
+        switch (ir.tag(i)) {
+            case Inst::Tag::Call:
+                return may_finish(ir.extra_data<CallInfo>(ir.payload(i).extra).func);
+            case Inst::Tag::CallVirtual:
+                return any_fn_may_finish();
+            default:
+                return false;
+        }
+    }
+
     size_t fork_child_count() const;
 
     bool design_forks() const {

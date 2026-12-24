@@ -243,4 +243,13 @@ Weights weights_of(const Map& map, const Profile& profile);
 // body changed since it was saved (its fingerprint differs).
 std::optional<BodyWeights> weights_of(const BodyLayout& layout, const SavedBody& saved);
 
+// The weights a saved profile gives the bodies of `map`, and how many it has a use for.
+struct SavedWeights {
+    Weights  weights;
+    uint32_t used    = 0;
+    uint32_t stale   = 0; // changed since
+    uint32_t missing = 0; // not in the profile
+};
+SavedWeights weights_of(const Map& map, const SavedProfile& saved);
+
 } // namespace clotho::ir::feedback

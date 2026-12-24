@@ -573,4 +573,23 @@ std::optional<BodyWeights> weights_of(const BodyLayout& layout, const SavedBody&
     return bw;
 }
 
+SavedWeights weights_of(const Map& map, const SavedProfile& saved) {
+    SavedWeights w;
+    for (const Owner& owner : map.owners) {
+        for (const Body& body : owner.bodies) {
+            const auto key = std::pair(owner.symbol, body.key);
+            const auto it  = saved.bodies.find(key);
+            if (it == saved.bodies.end()) {
+                ++w.missing;
+            } else if (std::optional<BodyWeights> of = weights_of(body.layout, it->second)) {
+                ++w.used;
+                w.weights.bodies.emplace(key, std::move(*of));
+            } else {
+                ++w.stale;
+            }
+        }
+    }
+    return w;
+}
+
 } // namespace clotho::ir::feedback

@@ -5,6 +5,10 @@
 
 namespace clotho::ir {
 
+std::string unit_symbol(const Instance& inst) {
+    return inst.decl.unit_key.empty() ? "clotho.inst." + inst.path : inst.decl.unit_key;
+}
+
 InstanceTree::InstanceTree(const Module& mod)
   : owner_(mod.signals().size(), none)
   , function_home_(mod.function_count())
