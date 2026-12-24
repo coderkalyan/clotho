@@ -1086,7 +1086,7 @@ ir::Place Lowerer::bind_rand_join_formal(const FormalArgumentSymbol& fa,
         b.store(cell, coerce(lower_expr(*actual, b), *actual->type, pty, b, l), l);
     }
     if (dir != slang::ast::ArgumentDirection::In) {
-        outs.push_back(CopyOutArg{ cell, actual, lower_type(*actual->type), &fa.getType(), agg, pty });
+        outs.push_back(CopyOutArg{ cell, actual, &fa.getType() });
     }
     if (!boxed) {
         return cell;

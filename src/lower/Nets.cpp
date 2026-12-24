@@ -1905,22 +1905,10 @@ ir::Index Lowerer::not_forced(const ForceInfo& fi,
 // shape-agnostic gate the whole-variable write uses.
 ir::Index Lowerer::gated_store(const AssignmentExpression& a, const ForceInfo& fi, hir::Builder& b) {
     const ir::SourceLoc l   = loc(a);
-    const hir::Inst::Tag     tag = a.isNonBlocking() ? hir::Inst::Tag::StoreNb : hir::Inst::Tag::Store;
-    std::optional<ir::Place> lv;
-    ir::Index                rhs = ir::Index{};
-    if (a.isCompound()) {
-        // `x op= e` (LRM 11.4.1, always blocking): bind the lvalue first, then
-        // lower slang's `op(LValueReference, e)` through it — the read sees the
-        // forced value (it is what storage holds), and only the write-back is
-        // gated, so a forced target keeps its value. Evaluation order matches
-        // lower_compound_assign so a side-effecting index behaves identically.
-        lv  = lower_lvalue(a.left(), b, Access::Write);
-        rhs = lower_compound_rhs(a, *lv, b);
-    } else {
-        rhs = lower_expr(a.right(), b);
-        lv  = lower_lvalue(a.left(), b, Access::Write);
-    }
-    store_or_gate(&fi, tag, *lv, rhs, b, l);
+    const hir::Inst::Tag tag = a.isNonBlocking() ? hir::Inst::Tag::StoreNb : hir::Inst::Tag::Store;
+    const ir::Index     rhs = lower_expr(a.right(), b);
+    const ir::Place     lv  = lower_lvalue(a.left(), b, Access::Write);
+    store_or_gate(&fi, tag, lv, rhs, b, l);
     return rhs;
 }
 

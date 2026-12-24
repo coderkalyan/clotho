@@ -1787,7 +1787,8 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             return ir::Index{};
         }
     }
-    if (ForceInfo* fi = pca_info_of_lvalue(a.left())) {
+    // A compound assignment gates its own write-back (write_target).
+    if (ForceInfo* fi = a.isCompound() ? nullptr : pca_info_of_lvalue(a.left())) {
         if (a.timingControl != nullptr) {
             // TODO: intra-assignment timing (`x = #5 e` / `x <= @e2 e`) on a
             // write to a force target. LRM 10.6.2 suppresses the update, which
@@ -2167,95 +2168,11 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
 
 // Lower the right-hand side slang synthesized for `lhs op= rhs` (LRM 11.4.1)
 // against an already-bound target: `a.right()` is `op(LValueReference, rhs)`,
-// and the embedded LValueReference reads the target back through `read`, so the
-// target is evaluated exactly once. Shared with the force-gated write path,
-// which needs the same read-modify-write with only the store-back gated.
-ir::Index Lowerer::lower_compound_rhs(const AssignmentExpression& a, const CompoundRead& read, hir::Builder& b) {
-    const Restore<const CompoundRead*> scope(compound_read_, &read);
+// and the embedded LValueReference reads the target back through `target`, so it
+// is evaluated exactly once.
+ir::Index Lowerer::lower_compound_rhs(const AssignmentExpression& a, const AssignTarget& target, hir::Builder& b) {
+    const Restore<const AssignTarget*> scope(compound_target_, &target);
     return lower_expr(a.right(), b);
-}
-
-// The same for a single lvalue `lv`, which the reference loads.
-ir::Index Lowerer::lower_compound_rhs(const AssignmentExpression& a, ir::Place lv, hir::Builder& b) {
-    const CompoundRead read = [lv](hir::Builder& bb, ir::SourceLoc l) { return bb.load(lv, l); };
-    return lower_compound_rhs(a, read, b);
-}
-
-// A read-modify-write target that is not one lvalue (LRM 11.4.1, 11.4.2). Each
-// piece of it is bound to an lvalue here, once, and `read` and `write` go through
-// those, so an index expression in the target (`{mem[i++], b} += 1`, `s[i++] += 1`)
-// runs a single time however many reads and writes the operator makes.
-std::optional<Lowerer::RmwPlace> Lowerer::bind_rmw_place(const Expression& target, hir::Builder& b) {
-    using T = hir::Inst::Tag;
-    if (target.kind == ExpressionKind::Concatenation) {
-        // `{a, b} op= x` is `{a, b} = {a, b} op x` (LRM 11.4.1 with 11.4.12): the
-        // concatenation reads as one unsigned vector and scatters back the way
-        // `{a, b} = v` does, leftmost operand taking the most significant bits.
-        const auto&                    cc = target.as<ConcatenationExpression>();
-        std::vector<const Expression*> leaves;
-        // The leaf operands in source order, each as the expression that names its
-        // storage (an operand may be an assignment whose left is the lvalue); a
-        // nested concatenation recurses.
-        const auto collect = [&](auto&& self, std::span<const Expression* const> ops) -> void {
-            for (const Expression* e : ops) {
-                const Expression& op = unwrap_lvalue_elem(*e);
-                if (op.kind == ExpressionKind::Concatenation) {
-                    self(self, op.as<ConcatenationExpression>().operands());
-                } else {
-                    leaves.push_back(&op);
-                }
-            }
-        };
-        collect(collect, cc.operands());
-        const auto bound = std::make_shared<ConcatLvalues>();
-        for (const Expression* leaf : leaves) {
-            if (is_string_expr(*leaf)) {
-                illegal("a concatenation with a string operand is not legal as an lvalue: \"String "
-                        "concatenation is not allowed on the left-hand side of an assignment\" (LRM 11.4.12.2)");
-            }
-            bound->emplace(leaf, lower_lvalue(*leaf, b, Access::Write));
-        }
-        // The value of one concatenation level: its operands' current values,
-        // joined most significant first. A leaf is narrowed to its declared type
-        // for the reason LValueReference narrows (narrow_to_declared).
-        const auto read_ops =
-          [this,
-           bound](auto&& self, std::span<const Expression* const> ops, hir::Builder& bb, ir::SourceLoc l) -> ir::Index {
-            std::vector<ir::Index> parts;
-            parts.reserve(ops.size());
-            for (const Expression* e : ops) {
-                const Expression& op = unwrap_lvalue_elem(*e);
-                if (op.kind == ExpressionKind::Concatenation) {
-                    parts.push_back(self(self, op.as<ConcatenationExpression>().operands(), bb, l));
-                } else {
-                    parts.push_back(narrow_to_declared(bb.load(bound->at(&op), l), *op.type, bb, l));
-                }
-            }
-            return parts.size() == 1 ? parts.front() : bb.concat(parts, l);
-        };
-        return RmwPlace{ .read = [read_ops, &cc](hir::Builder& bb,
-                                                 ir::SourceLoc l) { return read_ops(read_ops, cc.operands(), bb, l); },
-                         .write =
-                           [this, bound, &cc](ir::Index val, hir::Builder& bb, ir::SourceLoc l) {
-                               store_concat(cc, val, T::Store, bb, l, nullptr, bound.get());
-                           } };
-    }
-    if (target.kind == ExpressionKind::ElementSelect &&
-        is_string_expr(target.as<ElementSelectExpression>().value())) {
-        // `s[i] op= x` is `s[i] = s[i] op x`: a character read is `getc`, a write
-        // is `putc` (LRM 6.16.2, 6.16.3), and an index outside the string, or a
-        // zero byte written, leaves the string unchanged, so the read-modify-write
-        // needs no guard of its own.
-        const auto&     es  = target.as<ElementSelectExpression>();
-        const ir::Place str = lower_lvalue(es.value(), b, Access::Write);
-        const ir::Index idx = lower_index(es.selector(), b);
-        return RmwPlace{
-            .read = [str, idx](hir::Builder& bb,
-                               ir::SourceLoc l) { return bb.binary(T::StrGetc, bb.load(str, l), idx, l); },
-            .write = [str, idx](ir::Index val, hir::Builder& bb, ir::SourceLoc l) { bb.str_putc(str, idx, val, l); }
-        };
-    }
-    return std::nullopt;
 }
 
 // Compound assignment `lhs op= rhs` (LRM 11.4.1, always blocking). slang has
@@ -2265,12 +2182,7 @@ std::optional<Lowerer::RmwPlace> Lowerer::bind_rmw_place(const Expression& targe
 // for the embedded LValueReference (single-evaluation, so `mem[i++] += 1` bumps
 // i once).
 ir::Index Lowerer::lower_compound_assign(const AssignmentExpression& a, hir::Builder& b) {
-    const ir::SourceLoc l = loc(a);
-    if (const std::optional<RmwPlace> place = bind_rmw_place(a.left(), b)) {
-        const ir::Index rhs = lower_compound_rhs(a, place->read, b);
-        place->write(rhs, b, l);
-        return rhs;
-    }
+    const AssignTarget target = bind_target(a.left(), b);
     if (is_string_expr(a.left())) {
         // The LRM defines the assignment operators over numeric operands (11.4.1,
         // Table 11-1), so `s += x` is not LRM source; slang rejects it as a
@@ -2278,11 +2190,8 @@ ir::Index Lowerer::lower_compound_assign(const AssignmentExpression& a, hir::Bui
         illegal("compound assignment to a string is illegal: the arithmetic assignment operators take "
                 "integral, real or shortreal operands (LRM Table 11-1)");
     }
-    // A compound assignment reads then writes the same member, so one guard
-    // covers both; the write wording is the more specific of the two.
-    const ir::Place lv  = lower_lvalue(a.left(), b, Access::Write);
-    const ir::Index rhs = lower_compound_rhs(a, lv, b);
-    b.store(lv, in_lvalue_domain(lv, rhs, b, l), l);
+    const ir::Index rhs = lower_compound_rhs(a, target, b);
+    write_target(target, rhs, b, loc(a));
     return rhs;
 }
 
