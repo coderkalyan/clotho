@@ -831,15 +831,10 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
     const ir::Ref       u64  = make_int_type(64, false);
     const auto          args = call.arguments();
     if (sub.name == "pre_randomize" || sub.name == "post_randomize") {
-        // A class that declares no hook calls its base class's (LRM 18.6.2), so
-        // an explicit call, typically `super.pre_randomize()`, runs the nearest
-        // one declared above.
-        const auto& owner = sub.getParentScope()->asSymbol().as<slang::ast::ClassType>();
-        if (find_rand_hook(owner, sub.name) != nullptr) {
-            const ir::Index self =
-              call.thisClass() != nullptr ? lower_expr(*call.thisClass(), b) : implicit_this(b, l).first;
-            emit_rand_hook(owner, sub.name, self, b, l);
-        } else if (call.thisClass() != nullptr) {
+        // The synthesized default is empty, and it reaches here only when no
+        // class up the chain declares a hook (called_subroutine), so there is
+        // nothing to run but the receiver.
+        if (call.thisClass() != nullptr) {
             (void)lower_expr(*call.thisClass(), b);
         }
         return std::nullopt;

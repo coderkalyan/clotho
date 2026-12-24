@@ -189,6 +189,16 @@ bool subroutine_has_real_delay(const SubroutineSymbol& sub);
 // the variables named as its arguments, if any, and on no object.
 bool is_scope_randomize(const slang::ast::CallExpression& call);
 
+// The `pre_randomize` / `post_randomize` that `clt` runs: the nearest one a class
+// of its chain declares, or null (LRM 18.6.2).
+const slang::ast::SubroutineSymbol* find_rand_hook(const slang::ast::ClassType& clt, std::string_view name);
+
+// The subroutine a call to a user subroutine names (subroutine index 0). slang
+// resolves a hook call on a class declaring none to its own empty built-in; this
+// is the inherited hook instead, where there is one. Every pass that follows a
+// callee goes through here.
+const slang::ast::SubroutineSymbol& called_subroutine(const slang::ast::CallExpression& call);
+
 const slang::ast::ClassPropertySymbol* instance_class_prop(const Expression& e);
 
 bool is_notified_container(const slang::ast::Type& ty);
@@ -799,6 +809,41 @@ struct LocalRefDetector : ASTVisitor<LocalRefDetector, VisitFlags::AllGood> {
     void handle(const HierarchicalValueExpression& hv);
 };
 
+// Walk everything a randsequence block can read. slang's generic ASTVisitor
+// stops dead at RandSequenceStatement (it has neither visitExprs nor
+// visitStmts) and RandSeqProductionSymbol::visitExprs deliberately skips code
+// blocks, so the walk has to be spelled out.
+template<typename V>
+void visit_randseq(const slang::ast::RandSequenceStatement& rs, V& v) {
+    using Prod = slang::ast::RandSeqProductionSymbol;
+    for (const Prod* p : rs.productions) {
+        if (p == nullptr) {
+            continue;
+        }
+        for (const slang::ast::FormalArgumentSymbol* fa : p->arguments) {
+            if (const slang::ast::Expression* dv = fa->getDefaultValue()) {
+                dv->visit(v);
+            }
+        }
+        p->visitExprs(v);
+        for (const Prod::Rule& rule : p->getRules()) {
+            for (const Prod::ProdBase* prod : rule.prods) {
+                if (prod->kind != Prod::ProdKind::CodeBlock) {
+                    continue;
+                }
+                if (const slang::ast::Statement* s = prod->as<Prod::CodeBlockProd>().block->tryGetStatement()) {
+                    s->visit(v);
+                }
+            }
+            if (rule.codeBlock) {
+                if (const slang::ast::Statement* s = rule.codeBlock->block->tryGetStatement()) {
+                    s->visit(v);
+                }
+            }
+        }
+    }
+}
+
 // Every value symbol an expression references. Used by BoxCandidateScan below, which
 // needs the references of a fork child before any storage exists to filter them
 // against.
@@ -814,6 +859,9 @@ struct ValueRefScan : ASTVisitor<ValueRefScan, VisitFlags::AllGood> {
 
     void handle(const NamedValueExpression& nv);
     void handle(const HierarchicalValueExpression& hv);
+    void handle(const slang::ast::RandSequenceStatement& rs) {
+        visit_randseq(rs, *this);
+    }
 
     void take(const slang::ast::ValueSymbol& sym);
 };
@@ -869,6 +917,9 @@ struct BoxCandidateScan : ASTVisitor<BoxCandidateScan, VisitFlags::AllGood> {
     bool implicit_this = false;
 
     void handle(const BlockStatement& blk);
+    void handle(const slang::ast::RandSequenceStatement& rs) {
+        visit_randseq(rs, *this);
+    }
 };
 
 // Collects what a `fork` child body reads or writes out of the ENCLOSING
@@ -900,6 +951,11 @@ struct ForkCaptureDetector : ASTVisitor<ForkCaptureDetector, VisitFlags::AllGood
     void handle(const VariableDeclStatement& d);
 
     void handle(const CallExpression& call);
+
+    // A randsequence inside the body reads the frame through this one too.
+    void handle(const slang::ast::RandSequenceStatement& rs) {
+        visit_randseq(rs, *this);
+    }
 };
 
 // Detects everything an assertion action block may not contain, for
@@ -4162,40 +4218,6 @@ private:
         ankerl::unordered_dense::map<const RsProd*, uint32_t> total;
     };
 
-    // Walk everything a randsequence block can read. slang's generic ASTVisitor
-    // stops dead at RandSequenceStatement (it has neither visitExprs nor
-    // visitStmts) and RandSeqProductionSymbol::visitExprs deliberately skips code
-    // blocks, so the walk has to be spelled out.
-    template<typename V>
-    static void visit_randseq(const RandSequenceStatement& rs, V& v) {
-        for (const RsProd* p : rs.productions) {
-            if (p == nullptr) {
-                continue;
-            }
-            for (const FormalArgumentSymbol* fa : p->arguments) {
-                if (const Expression* dv = fa->getDefaultValue()) {
-                    dv->visit(v);
-                }
-            }
-            p->visitExprs(v);
-            for (const RsProd::Rule& rule : p->getRules()) {
-                for (const RsProdBase* prod : rule.prods) {
-                    if (prod->kind != RsProdKind::CodeBlock) {
-                        continue;
-                    }
-                    if (const Statement* s = prod->as<RsProd::CodeBlockProd>().block->tryGetStatement()) {
-                        s->visit(v);
-                    }
-                }
-                if (rule.codeBlock) {
-                    if (const Statement* s = rule.codeBlock->block->tryGetStatement()) {
-                        s->visit(v);
-                    }
-                }
-            }
-        }
-    }
-
     void lower_randsequence(const RandSequenceStatement& rs, hir::Builder& b);
 
     void declare_capture_formals(const RandSeqCtx&        rs,
@@ -6125,8 +6147,6 @@ private:
                                 ankerl::unordered_dense::map<const slang::ast::ClassType*, ir::FunctionId>& map);
 
     void drain_rand_bodies();
-
-    const SubroutineSymbol* find_rand_hook(const slang::ast::ClassType& clt, std::string_view name);
 
     void emit_rand_hook(const slang::ast::ClassType& clt,
                         std::string_view             name,

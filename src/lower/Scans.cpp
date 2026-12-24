@@ -660,7 +660,7 @@ void CalleeReadScan::handle(const CallExpression& call) {
     if (call.isSystemCall() || call.subroutine.index() != 0) {
         return;
     }
-    const SubroutineSymbol& sub = *std::get<0>(call.subroutine);
+    const SubroutineSymbol& sub = called_subroutine(call);
     if (!sub.flags.has(slang::ast::MethodFlags::Static) &&
         (call.thisClass() != nullptr ? call.thisClass()->type->getCanonicalType().isClass() : sub.thisVar != nullptr)) {
         out->method_call = true;
@@ -1480,7 +1480,7 @@ void SensitivityCollector::handle(const CallExpression& c) {
     if (c.isSystemCall() || mode != SensitivityMode::Comb || object_call) {
         return;
     }
-    const SubroutineSymbol* sub = std::get<0>(c.subroutine);
+    const SubroutineSymbol* sub = &called_subroutine(c);
     if (sub != nullptr && sub->subroutineKind == SubroutineKind::Function && entered.insert(sub).second) {
         sub->getBody().visit(*this);
     }
@@ -1741,7 +1741,7 @@ struct ForeignCallScan : ScopeConditionVisitor<ForeignCallScan> {
 
     void handle(const CallExpression& call) {
         if (!call.isSystemCall()) {
-            const SubroutineSymbol& sub = *std::get<0>(call.subroutine);
+            const SubroutineSymbol& sub = called_subroutine(call);
             if (const InstanceSymbol* callee = owning_top(sub);
                 callee != nullptr && callee != top && is_instance_subroutine(sub)) {
                 if (out.fns.try_emplace(&sub).second) {
@@ -2166,7 +2166,7 @@ struct CalleeScan : ASTVisitor<CalleeScan, VisitFlags::AllGood> {
         if (call.isSystemCall()) {
             opaque = opaque || call.getSubroutineName() == "randomize";
         } else {
-            const SubroutineSymbol& callee = *std::get<0>(call.subroutine);
+            const SubroutineSymbol& callee = called_subroutine(call);
             constexpr auto hidden = MethodFlags::Virtual | MethodFlags::Pure | MethodFlags::DPIImport |
                                     MethodFlags::BuiltIn | MethodFlags::InterfaceExtern | MethodFlags::ModportImport;
             opaque                = opaque || callee.flags.has(hidden);
@@ -2258,7 +2258,7 @@ void ValueRefScan::handle(const VariableDeclStatement& d) {
 // does.
 void ValueRefScan::handle(const CallExpression& call) {
     if (implicit_this != nullptr && call.thisClass() == nullptr && call.subroutine.index() == 0) {
-        const auto& sub = *std::get<0>(call.subroutine);
+        const auto& sub = called_subroutine(call);
         const bool  virt =
           sub.isVirtual() && !sub.flags.has(slang::ast::MethodFlags::BuiltIn);
         if (sub.thisVar != nullptr || virt) {
@@ -2366,7 +2366,7 @@ void ForkCaptureDetector::handle(const VariableDeclStatement& d) {
 // yet is still one, hence the virtualness test.
 void ForkCaptureDetector::handle(const CallExpression& call) {
     if (this_var != nullptr && call.thisClass() == nullptr && call.subroutine.index() == 0) {
-        const auto& sub  = *std::get<0>(call.subroutine);
+        const auto& sub  = called_subroutine(call);
         const bool  virt = sub.isVirtual() && !sub.flags.has(slang::ast::MethodFlags::BuiltIn);
         if (sub.thisVar != nullptr || virt) {
             check(*this_var);

@@ -1659,19 +1659,34 @@ void Lowerer::drain_rand_bodies() {
 // `super.pre_randomize()`, and where a class declares no override the walk finds
 // the nearest base's declaration, which is exactly what the LRM's default
 // (chaining) implementation would have run.
-const SubroutineSymbol* Lowerer::find_rand_hook(const slang::ast::ClassType& clt, std::string_view name) {
-    for (const slang::ast::ClassType* k = &clt; k != nullptr; k = base_class_of(*k)) {
-        for (const slang::ast::Symbol& m : k->members()) {
-            const auto* sub = m.as_if<SubroutineSymbol>();
-            if (const auto* proto = m.as_if<slang::ast::MethodPrototypeSymbol>()) {
+const SubroutineSymbol* find_rand_hook(const slang::ast::ClassType& clt, std::string_view name) {
+    for (const slang::ast::ClassType* k = &clt; k != nullptr;) {
+        if (const slang::ast::Symbol* m = k->find(name); m != nullptr) {
+            const auto* sub = m->as_if<SubroutineSymbol>();
+            if (const auto* proto = m->as_if<slang::ast::MethodPrototypeSymbol>()) {
                 sub = proto->getSubroutine();
             }
-            if (sub != nullptr && m.name == name && !sub->flags.has(slang::ast::MethodFlags::BuiltIn)) {
+            if (sub != nullptr && !sub->flags.has(slang::ast::MethodFlags::BuiltIn)) {
                 return sub;
             }
         }
+        const slang::ast::Type* base = k->getBaseClass();
+        k = base != nullptr ? &base->getCanonicalType().as<slang::ast::ClassType>() : nullptr;
     }
     return nullptr;
+}
+
+const SubroutineSymbol& called_subroutine(const slang::ast::CallExpression& call) {
+    const SubroutineSymbol&  sub = *std::get<0>(call.subroutine);
+    const slang::ast::Scope* own = sub.getParentScope();
+    if (sub.flags.has(slang::ast::MethodFlags::BuiltIn) && own != nullptr &&
+        own->asSymbol().kind == SymbolKind::ClassType &&
+        (sub.name == "pre_randomize" || sub.name == "post_randomize")) {
+        if (const SubroutineSymbol* hook = find_rand_hook(own->asSymbol().as<slang::ast::ClassType>(), sub.name)) {
+            return *hook;
+        }
+    }
+    return sub;
 }
 
 void Lowerer::emit_rand_hook(const slang::ast::ClassType& clt,

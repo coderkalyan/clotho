@@ -349,7 +349,7 @@ void Lowerer::scan_assert_control(const ProceduralBlockSymbol& blk) {
         }
         void handle(const CallExpression& c) {
             if (c.subroutine.index() == 0) {
-                const SubroutineSymbol* sub = std::get<0>(c.subroutine);
+                const SubroutineSymbol* sub = &called_subroutine(c);
                 // `entered` is recursion protection, not memoization: a
                 // subroutine reached twice has nothing new to say.
                 if (sub != nullptr && entered.insert(sub).second) {
@@ -386,7 +386,7 @@ bool Lowerer::design_virtual_forks(slang::ast::Compilation& comp) {
         void handle(const CallExpression& c) {
             visitDefault(c);
             if (!c.isSystemCall() && std::holds_alternative<const SubroutineSymbol*>(c.subroutine)) {
-                const auto* sub = std::get<const SubroutineSymbol*>(c.subroutine);
+                const auto* sub = &called_subroutine(c);
                 if (sub != nullptr && seen.insert(sub).second) {
                     sub->getBody().visit(*this);
                 }
@@ -467,7 +467,7 @@ void Lowerer::scan_disable_targets(const ProceduralBlockSymbol& blk) {
             if (c.isSystemCall() || !std::holds_alternative<const SubroutineSymbol*>(c.subroutine)) {
                 return;
             }
-            const auto* sub = std::get<const SubroutineSymbol*>(c.subroutine);
+            const auto* sub = &called_subroutine(c);
             if (sub == nullptr) {
                 return;
             }
@@ -507,7 +507,7 @@ void Lowerer::scan_disable_targets(const ProceduralBlockSymbol& blk) {
             saved.swap(open);
             ++sub_depth;
             const uint32_t before = forks_seen;
-            Lowerer::visit_randseq(s, *this);
+            visit_randseq(s, *this);
             const bool forks = forks_seen != before;
             --sub_depth;
             open.swap(saved);
@@ -776,7 +776,7 @@ bool Lowerer::hard_park(const Statement& body) {
         // then sees the mark. That is also why the batch never double-wakes.
         void handle(const CallExpression& c) {
             if (!c.isSystemCall() && std::holds_alternative<const SubroutineSymbol*>(c.subroutine)) {
-                const auto* sub = std::get<const SubroutineSymbol*>(c.subroutine);
+                const auto* sub = &called_subroutine(c);
                 // Only a call that can PARK matters. A task that consumes no time
                 // runs to completion inside the call, so the process is never
                 // suspended behind it and there is nothing to double-wake — which
@@ -887,7 +887,7 @@ bool Lowerer::subroutine_parks(const SubroutineSymbol& sub) {
         }
         void handle(const CallExpression& c) {
             if (!c.isSystemCall() && std::holds_alternative<const SubroutineSymbol*>(c.subroutine)) {
-                const auto* callee = std::get<const SubroutineSymbol*>(c.subroutine);
+                const auto* callee = &called_subroutine(c);
                 if (callee != nullptr) {
                     found = found || self->task_parks_unseen(*callee, /*direct=*/false);
                     calls->push_back(callee);
@@ -977,7 +977,7 @@ struct ReportScan : ASTVisitor<ReportScan, VisitFlags::AllGood> {
     }
     void handle(const CallExpression& c) {
         if (!c.isSystemCall() && std::holds_alternative<const SubroutineSymbol*>(c.subroutine)) {
-            const auto* callee = std::get<const SubroutineSymbol*>(c.subroutine);
+            const auto* callee = &called_subroutine(c);
             if (callee != nullptr) {
                 found = found || (callee->isVirtual() && virtual_reports);
                 if (calls != nullptr) {
