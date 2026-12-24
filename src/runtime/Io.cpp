@@ -6,6 +6,7 @@
 
 // File and console I/O, $monitor and $strobe, $readmem, plusargs, $system and DPI helpers.
 
+#include "NumberText.h"
 #include "RuntimeInternal.h"
 
 using namespace rt_internal;
@@ -142,29 +143,6 @@ void wide_or_shifted(uint64_t* dst, const uint64_t* src, uint32_t words, uint32_
         if (bs != 0) {
             dst[ws + k + 1] |= src[k] >> (64 - bs);
         }
-    }
-}
-
-// a = a * mul + add, in place (high bits drop). `mul`/`add` are small (base and a
-// single digit), so each partial product fits __int128. The multi-word analogue
-// of the scalar `v = v * 10 + d` decimal accumulation.
-void wide_mul_add(uint64_t* a, uint32_t words, uint64_t mul, uint64_t add) {
-    uint64_t carry = add;
-    for (uint32_t k = 0; k < words; ++k) {
-        const unsigned __int128 p = static_cast<unsigned __int128>(a[k]) * mul + carry;
-        a[k]                      = static_cast<uint64_t>(p);
-        carry                     = static_cast<uint64_t>(p >> 64);
-    }
-}
-
-// Two's-complement negate a `words`-word value in place (~a + 1). For one word
-// this is the scalar `-v`; the target-width masking happens at write time.
-void wide_negate(uint64_t* a, uint32_t words) {
-    uint64_t carry = 1;
-    for (uint32_t k = 0; k < words; ++k) {
-        const uint64_t inv = ~a[k] + carry;
-        carry              = (carry != 0 && inv == 0) ? 1 : 0;
-        a[k]               = inv;
     }
 }
 
@@ -610,10 +588,6 @@ extern "C" int32_t rt_ferror_str(int32_t fd, rt_string* dst, const rt_alloc_site
 }
 namespace {
 
-// Defined below, next to $readmem which shares them.
-int hex_digit(char c);
-int bin_digit(char c);
-
 // A character source for the scan engine: a file ($fscanf) or an in-memory buffer
 // ($sscanf), with one character of pushback.
 struct ScanSource {
@@ -638,23 +612,26 @@ struct ScanSource {
             --pos;
         }
     }
+    // A null character is white space for $sscanf alone (LRM 21.3.4.3).
+    bool is_ws(int c) const {
+        return scan_ws(c) || (c == 0 && f == nullptr);
+    }
 };
 
 // Skip a run of input whitespace, pushing back the first non-space character.
 void skip_ws(ScanSource& src) {
     int c;
-    while ((c = src.get()) != EOF && scan_ws(c)) {
+    while ((c = src.get()) != EOF && src.is_ws(c)) {
     }
     src.unget(c);
 }
 
 // The $fscanf / $sscanf engine (LRM §21.3.4). Walks `fmt`, matching literal text
 // and whitespace against `src` and converting each %-directive into the next
-// output descriptor. Supports d/o/b/h/x (with x/z digits on the power-of-two
-// bases), c, and s, plus `*` suppression and an optional maximum field width.
-// Returns the number of stored conversions, or -1 if the input is exhausted before
-// the first conversion (matching $fscanf's EOF result). Unsupported conversions are
-// rejected by the frontend, so `fmt` only carries the above.
+// output descriptor. Supports d/o/b/h/x (with x/z digits), c, and s, plus `*` suppression and an optional maximum field
+// width. Returns the number of stored conversions, or -1 if the input is exhausted before the first conversion
+// (matching $fscanf's EOF result). Unsupported conversions are rejected by the frontend, so `fmt` only carries the
+// above.
 int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_arg* args) {
     uint32_t ai    = 0;
     int32_t  count = 0;
@@ -750,14 +727,14 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
         } else if (conv == 's') {
             skip_ws(src);
             int c;
-            while ((c = src.get()) != EOF && !scan_ws(c)) {
+            while ((c = src.get()) != EOF && !src.is_ws(c)) {
                 if (maxw != 0 && tok.size() >= maxw) {
                     src.unget(c);
                     break;
                 }
                 tok.push_back(static_cast<uint8_t>(c));
             }
-            if (scan_ws(c)) {
+            if (src.is_ws(c)) {
                 src.unget(c);
             }
             if (tok.empty()) {
@@ -777,84 +754,32 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
                 ok = true;
             }
         } else {
-            // Numeric: d (signed decimal), o / b / h / x (power-of-two bases, with
-            // x/z digits marking unknown bits like $readmem).
-            // NOTE: a token shorter than the target zero-extends its high bits (the
-            // natural value read). Whether it x-extends when the token carries
-            // unknowns is not pinned down by the LRM (§21.3.4), so the simpler
-            // zero-extension is used.
-            const int base = conv == 'd' ? 10 : conv == 'o' ? 8 : conv == 'b' ? 2 : 16;
-            const int bits = base == 16 ? 4 : base == 8 ? 3 : base == 2 ? 1 : 0;
+            // Numeric (LRM Table 21-7). A value shorter than the target is zero-extended, also
+            // when its first digit is x or z, which the LRM leaves open.
             skip_ws(src);
-            bool     neg  = false;
-            uint32_t used = 0;
-            int      c    = src.get();
-            if (base == 10 && (c == '+' || c == '-')) {
-                neg = c == '-';
-                c   = src.get();
-            }
-            const uint64_t dmask = bits != 0 ? static_cast<uint64_t>((1u << bits) - 1) : 0;
-            while (c != EOF) {
-                if (str_dest && (must[words - 1] >> 60) != 0) {
-                    // Keeps a free top bit above the magnitude for the sign.
+            const auto   planes = [&] { return NumberPlanes{ must.data(), may.data(), z.data(), words }; };
+            NumberReader number = NumberReader::conversion(conv, planes());
+            uint32_t used = 0; // characters of the field, which the width limits
+            int      c;
+            while ((c = src.get()) != EOF && (maxw == 0 || used < maxw)) {
+                if (str_dest && number.full()) {
                     ++words;
                     must.resize(words);
                     may.resize(words);
                     z.resize(words);
+                    number.widen(planes());
                 }
-                if (maxw != 0 && used >= maxw) {
+                if (!number.take(c)) {
                     break;
                 }
-                uint64_t dv = 0;
-                uint64_t mv = 0;
-                uint64_t zz = 0;
-                if (base != 10 && (c == 'x' || c == 'X')) {
-                    mv = dmask;
-                } else if (base != 10 && (c == 'z' || c == 'Z' || c == '?')) {
-                    mv = zz = dmask;
-                } else {
-                    int hv;
-                    if (base == 10) {
-                        hv = (c >= '0' && c <= '9') ? c - '0' : -1;
-                    } else if (base == 8) {
-                        hv = (c >= '0' && c <= '7') ? c - '0' : -1;
-                    } else if (base == 2) {
-                        hv = bin_digit(static_cast<char>(c));
-                    } else {
-                        hv = hex_digit(static_cast<char>(c));
-                    }
-                    if (hv < 0) {
-                        break;
-                    }
-                    dv = static_cast<uint64_t>(hv);
-                    mv = dv; // known digit: may == must
-                }
-                if (base == 10) {
-                    wide_mul_add(must.data(), words, 10, dv);
-                } else {
-                    wide_shl(must.data(), words, bits);
-                    must[0] |= dv;
-                    wide_shl(may.data(), words, bits);
-                    may[0] |= mv;
-                    wide_shl(z.data(), words, bits);
-                    z[0] |= zz;
-                }
-                ok        = true;
-                converted = true;
                 ++used;
-                c = src.get();
             }
-            digit_bits = used * static_cast<uint32_t>(bits);
             src.unget(c);
-            if (!ok && c == EOF) {
-                input_failed = true;
-            }
-            if (ok && base == 10) {
-                if (neg) {
-                    wide_negate(must.data(), words);
-                }
-                std::copy(must.begin(), must.end(), may.begin()); // decimal: no x/z
-            }
+            number.finish();
+            digit_bits   = number.digit_bits();
+            ok           = number.digits() != 0;
+            converted    = converted || ok;
+            input_failed = used == 0 && c == EOF;
         }
 
         if (!ok) {
@@ -954,23 +879,6 @@ extern "C" void rt_fflush(int32_t desc) {
     }
 }
 namespace {
-
-// Hex / binary digit value, or -1 if `c` is not a digit of that base.
-int hex_digit(char c) {
-    if (c >= '0' && c <= '9') {
-        return c - '0';
-    }
-    if (c >= 'a' && c <= 'f') {
-        return c - 'a' + 10;
-    }
-    if (c >= 'A' && c <= 'F') {
-        return c - 'A' + 10;
-    }
-    return -1;
-}
-int bin_digit(char c) {
-    return (c == '0' || c == '1') ? c - '0' : -1;
-}
 
 // Destination geometry for a bulk memory load, shared by $readmem and $fread: the
 // `count` leaves of the words that exist, each `width` bits in a slot of `stride`
@@ -1386,12 +1294,7 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
     // Its ends in the order of travel, as the reports name it.
     const int64_t range_a = a.has_start ? a.start : lo_addr;
 
-    const int      bits   = a.hex ? 4 : 1;
-    const uint64_t nibble = a.hex ? 0xFu : 0x1u;
-
-    // Value planes accumulate into word arrays; a <= 64-bit element uses one word
-    // and reduces to the scalar (v << bits) | d path, a wider element assembles
-    // multi-word. Allocated once and reused per token.
+    // The value planes, allocated once and reused per token.
     const uint32_t        words = plane_words(a.width);
     std::vector<uint64_t> must(words);
     std::vector<uint64_t> may(words);
@@ -1444,9 +1347,8 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
             // Address directive @hexaddr (always hex, regardless of readmemh/b).
             ++i;
             uint64_t at_bits = 0;
-            for (int d; i < n && (d = hex_digit(buf[i])) >= 0; ++i) {
-                at_bits = at_bits * 16 + static_cast<uint64_t>(d);
-            }
+            NumberReader address(16, NumberReader::kDigits, { &at_bits, nullptr, nullptr, 1 });
+            i      = static_cast<size_t>(address.read(buf.data() + i, buf.data() + n) - buf.data());
             saw_at = true;
             // The address has to lie in the range the task names (LRM 21.4); one outside it
             // ends the load, and what was loaded before it stays.
@@ -1466,49 +1368,11 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
             order.restart();
             continue;
         }
-        // A data token: accumulate digits MSB-first; x/z (and ?) mark unknown bits.
-        // wide_shl a[0] |= d reduces to (a << bits) | d for a single word.
-        std::fill(must.begin(), must.end(), 0);
-        std::fill(may.begin(), may.end(), 0);
-        std::fill(z.begin(), z.end(), 0);
-        bool any = false;
-        while (i < n) {
-            const char d = buf[i];
-            uint64_t   dv;
-            uint64_t   mv;
-            uint64_t   zv;
-            if (d == '_') {
-                ++i;
-                continue;
-            }
-            if (d == 'x' || d == 'X') {
-                dv = 0;
-                mv = nibble;
-                zv = 0;
-            } else if (d == 'z' || d == 'Z' || d == '?') {
-                dv = 0;
-                mv = nibble;
-                zv = nibble;
-            } else {
-                const int hv = a.hex ? hex_digit(d) : bin_digit(d);
-                if (hv < 0) {
-                    break;
-                }
-                dv = static_cast<uint64_t>(hv);
-                mv = dv;
-                zv = 0;
-            }
-            wide_shl(must.data(), words, bits);
-            must[0] |= dv;
-            wide_shl(may.data(), words, bits);
-            may[0] |= mv;
-            wide_shl(z.data(), words, bits);
-            z[0] |= zv;
-            any = true;
-            ++i;
-        }
-        if (!any) {
-            ++i; // an unrecognized character; skip it and continue
+        const size_t token = i;
+        NumberReader number(a.hex ? 16 : 2, NumberReader::kUnknown, { must.data(), may.data(), z.data(), words });
+        i = static_cast<size_t>(number.read(buf.data() + i, buf.data() + n) - buf.data());
+        if (number.digits() == 0) {
+            i = std::max(i, token + 1); // an unrecognized character; skip it and continue
             continue;
         }
         ++numbers;
@@ -1902,58 +1766,19 @@ extern "C" int32_t rt_test_plusargs(const char* s, uint32_t len) {
 }
 namespace {
 
-// Convert a $value$plusargs remainder string into must/may bits per `conv`
-// (z is always 0 — LRM §21.6 writes an all-unknown result as 'bx, never a z
-// bit). Unlike $sscanf, which stops at the first bad character, every
-// character in `rem` must be legal or the whole result is 'bx.
-// Parse the plusarg remainder into the `words`-word planes (must == may; plusarg
-// values carry no x/z except the whole-'bx illegal result). A single word reduces
-// to the scalar `val * base + digit` accumulation.
-void value_plusargs_numeric(std::string_view rem, char conv, uint64_t* must, uint64_t* may, uint32_t words) {
-    std::fill(must, must + words, 0);
-    std::fill(may, may + words, 0);
-    if (rem.empty()) {
-        return; // LRM: no remaining string -> store zero.
+// Read the remainder of a plusarg as a number. The characters are those of a $sscanf conversion
+// (LRM Table 21-7), but all of the remainder has to be the number: with any other character in
+// it the value is 'bx, and with no digits it is 0 (LRM 21.6). Returns the bits its digits stand for.
+uint32_t value_plusargs_numeric(std::string_view rem, char conv, const NumberPlanes& planes) {
+    NumberReader      number = NumberReader::conversion(conv, planes);
+    const char* const end    = rem.data() + rem.size();
+    if (number.read(rem.data(), end) == end) {
+        return number.digit_bits();
     }
-    const int base = conv == 'd' ? 10 : conv == 'o' ? 8 : conv == 'b' ? 2 : 16;
-    size_t    i    = 0;
-    bool      neg  = false;
-    if (base == 10 && (rem[0] == '-' || rem[0] == '+')) {
-        neg = rem[0] == '-';
-        i   = 1;
-    }
-    // Illegal input -> whole result 'bx (VPI: must=0, may=all-1, z=0). Masked to
-    // the target width at write time.
-    const auto set_x = [&] {
-        std::fill(must, must + words, 0);
-        std::fill(may, may + words, ~uint64_t{ 0 });
-    };
-    if (i >= rem.size()) {
-        set_x(); // bare sign, no digits
-        return;
-    }
-    for (; i < rem.size(); ++i) {
-        int        hv;
-        const char c = rem[i];
-        if (base == 10) {
-            hv = (c >= '0' && c <= '9') ? c - '0' : -1;
-        } else if (base == 8) {
-            hv = (c >= '0' && c <= '7') ? c - '0' : -1;
-        } else if (base == 2) {
-            hv = (c == '0' || c == '1') ? c - '0' : -1;
-        } else {
-            hv = hex_digit(c);
-        }
-        if (hv < 0) {
-            set_x();
-            return;
-        }
-        wide_mul_add(must, words, static_cast<uint64_t>(base), static_cast<uint64_t>(hv));
-    }
-    if (neg) {
-        wide_negate(must, words);
-    }
-    std::copy(must, must + words, may);
+    std::fill_n(planes.must, planes.words, 0);
+    std::fill_n(planes.may, planes.words, ~uint64_t{ 0 });
+    std::fill_n(planes.z, planes.words, 0);
+    return 0;
 }
 
 } // namespace
@@ -1981,14 +1806,14 @@ rt_value_plusargs(const char* prefix, uint32_t prefix_len, uint32_t conv, const 
         }
         std::copy(must.begin(), must.end(), may.begin());
     } else {
-        value_plusargs_numeric(rem, c, must.data(), may.data(), words);
+        value_plusargs_numeric(rem, c, { must.data(), may.data(), z.data(), words });
     }
 
     const bool narrow = (arg->flags & 1u) != 0;
     if (arg->width > 64) {
         write_word_planes_wide(arg->mm, arg->z, arg->width, must.data(), may.data(), z.data(), narrow);
     } else {
-        write_word_planes(arg->mm, arg->z, arg->width, must[0], may[0], 0, narrow);
+        write_word_planes(arg->mm, arg->z, arg->width, must[0], may[0], z[0], narrow);
     }
     return 1;
 }
@@ -2012,13 +1837,12 @@ extern "C" int32_t rt_value_plusargs_str(const char* prefix, uint32_t prefix_len
     }
     // A numeric conversion stores the converted value cast to string
     // (numeric_to_string); the planes hold every digit, with a word to spare.
-    const uint32_t        digit_bits = (c == 'o' ? 3u : c == 'b' ? 1u : 4u);
-    const auto            words      = static_cast<uint32_t>(rem.size() * digit_bits / 64) + 2;
+    const auto            words = static_cast<uint32_t>(rem.size() * 4 / 64) + 2;
     std::vector<uint64_t> must(words);
     std::vector<uint64_t> may(words);
-    value_plusargs_numeric(rem, c, must.data(), may.data(), words);
-    const std::string s =
-      numeric_to_string(must.data(), words, c == 'd', static_cast<uint32_t>(rem.size()) * digit_bits);
+    std::vector<uint64_t> z(words);
+    const uint32_t        bits = value_plusargs_numeric(rem, c, { must.data(), may.data(), z.data(), words });
+    const std::string     s    = numeric_to_string(must.data(), words, c == 'd', bits);
     rt_string_assign_bytes(dst, s.data(), s.size(), site);
     return 1;
 }

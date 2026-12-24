@@ -362,7 +362,7 @@ OPCODE(StrAtoi,               "str_atoi",                 Unary,       fx::none,
 OPCODE(StrAtohex,             "str_atohex",               Unary,       fx::none,    ty::integer)
 OPCODE(StrAtooct,             "str_atooct",               Unary,       fx::none,    ty::integer)
 OPCODE(StrAtobin,             "str_atobin",               Unary,       fx::none,    ty::integer)
-// LRM 6.16.10: unlike atoi, consumes leading whitespace and '+'; 0.0 if nothing matched.
+// LRM 6.16.10, and docs/LRM_NOTES.md note 89 for what it accepts beyond it; 0.0 if nothing matched.
 OPCODE(StrAtoreal,            "str_atoreal",              Unary,       fx::none,    ty::real)
 // From here through StrRealtoa l is the destination string lvalue and r the value (LRM
 // 6.16.11-6.16.15). x/z bits of an integer read as 0.

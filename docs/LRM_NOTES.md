@@ -1304,3 +1304,42 @@ start. `auto_bin_max = 0` is legal and creates no automatic bins. In a covergrou
 Clotho refuses all of these as unsupported.
 
 Ruled by the LRM judges (Inferred). Code: `src/lower/Coverage.cpp`.
+
+## 88. Characters of a number in `$fscanf`, `$sscanf` and `$value$plusargs` (21.3.4.3, 21.6, 5.7.1, 11.4.3)
+
+Table 21-7 lists the characters of each conversion, but not every value they give, and
+21.6 does not say which characters are "illegal for the specified conversion".
+Clotho's reading:
+
+- A lone `x` under `%d` makes every bit of the target x, and `z` or `?` every bit z. The
+  next conversion starts at the character after it. A sign may come first, and the value
+  is then x, because the sign is an operator (11.4.3).
+- `_` has no value and may be the first character. It counts towards the field width, as
+  a sign does. A field with no digit, such as `_` or `-`, is a matching failure, not the
+  end of the input.
+- `$value$plusargs` takes the same characters, and all of the remainder has to be the
+  number: `zz` under `%d`, or any white space, gives `'bx`. A remainder with no digit but
+  no illegal character gives 0. A value shorter than the target is zero-extended, also
+  one whose first digit is x or z.
+
+Code: `src/runtime/NumberText.h`, `src/runtime/Io.cpp` (`scan_run`, `value_plusargs_numeric`). Tests: `tests/llvm_backend_test.cpp` ("$sscanf numeric fields take every character of their set"), `tests/plusargs_test.cpp` ("$value$plusargs: underscores and unknown digits").
+
+## 89. What `atoreal` accepts beyond a real constant (6.16.10, 5.7.2)
+
+`atoreal` "parses for real constants", which have no sign and need a digit on both sides
+of the point, and stops at the first character that does not fit. By that text `"-1.5"`,
+`" 1.5"` and `".5"` give 0, and `"4.E3"` gives 4.
+
+Deviation: Clotho also accepts leading white space, one sign, and a number with digits on
+only one side of the point, so these give -1.5, 1.5, 0.5 and 4000. Otherwise a negative
+number would silently read as 0, also one that `realtoa` wrote. Icarus Verilog 13 and
+Verilator 5.052 accept them too.
+
+The rest follows the text: an underscore may follow a digit and is ignored, and a string
+that begins with no digits is 0, which includes `"inf"` and `"nan"`. Those two simulators
+stop at an underscore and accept both words.
+
+Not implemented for a constant expression, such as a `localparam`, which slang evaluates by
+other rules (#387).
+
+Decided by the project owner. Code: `src/runtime/Strings.cpp` (`parse_double`, `rt_string_atoreal`). Tests: `tests/string_test.cpp` ("atoreal reads the real number a string begins with", "atoreal ignores underscores after a digit").
