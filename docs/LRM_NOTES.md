@@ -4503,3 +4503,16 @@ conversion to 0 is stated "For 2-state integer types". Against it, the same clau
 "2-state types, such as int or enumerated types".
 
 Ruled by the LRM judges (Inferred).
+
+## 261. What a default argument sees (6.19, 13.3.2, 13.5.3, 23.9)
+
+- A default never sees the formals of its subroutine, nor the labels of an enum that a formal
+declares inline: it is "evaluated in the scope containing the subroutine declaration", and both are
+declared in the subroutine. With a module constant `GREEN`, the default in
+`task show(input enum {RED, GREEN} c, input int n = GREEN);` means that constant. Against it, 23.9
+uses the local item where a name is referenced within a task. Deviation: Clotho takes the label
+(#911).
+- If the name does not resolve there, the declaration is the error, also when no call uses the
+default. 13.5.3 calls `task t2 (output o = b)` "illegal, b cannot be resolved".
+
+Ruled by the LRM judges (Inferred; the second point is Text).
