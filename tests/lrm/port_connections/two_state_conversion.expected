@@ -1,0 +1,4 @@
+2-state port 1000
+4-state port 1xz0
+2-state outside 1000
+4-state outside 1xz0
