@@ -11,7 +11,6 @@
 bug "selection_statements/case_inside_stop_after_match" #412 the rest of an item list is evaluated after a match
 bug "selection_statements/case_stop_after_match" #412 the rest of an item list is evaluated after a match
 bug "selection_statements/case_stop_after_match_types" #412 the rest of an item list is evaluated after a match
-bug "loops/break_foreach_multidimensional" #409 `break` leaves only the inner loop
 bug "loops/for_type_reference_without_var" #418 illegal code accepted
 bug "loops/foreach_int_max_bound" #410 the loop never ends
 bug "loops/foreach_selected_array" #418 illegal code accepted

@@ -1312,7 +1312,7 @@ Lowerer::HomePreInit::~HomePreInit() {
 void Lowerer::lower_for(const ForLoopStatement& f, hir::Builder& b) {
     // A `break` anywhere below binds to this loop (LRM 12.8), not to an
     // enclosing randsequence (18.17.6). Same note at every other loop.
-    const Restore<uint32_t> depth(loop_depth_, loop_depth_ + 1);
+    const Restore<LoopState> loop(loop_, loop_.enter());
     // Init: declared loop vars and assignment initializers are mutually
     // exclusive. Either is lowered in source order so a later init may read
     // an earlier one (12.7.1).
@@ -1342,7 +1342,7 @@ void Lowerer::lower_for(const ForLoopStatement& f, hir::Builder& b) {
 
 // while-loop: a for-loop with no init and no step.
 void Lowerer::lower_while(const WhileLoopStatement& w, hir::Builder& b) {
-    const Restore<uint32_t> depth(loop_depth_, loop_depth_ + 1);
+    const Restore<LoopState> loop(loop_, loop_.enter());
     b.open_region();
     const ir::Index      pred = lower_loop_cond(w.cond, b);
     const ir::ExtraSlice cond = b.close_region();
@@ -1362,7 +1362,7 @@ void Lowerer::lower_while(const WhileLoopStatement& w, hir::Builder& b) {
 // body; `continue` still lands on the step block, which re-evaluates the
 // condition (empty step -> header).
 void Lowerer::lower_do_while(const DoWhileLoopStatement& d, hir::Builder& b) {
-    const Restore<uint32_t> depth(loop_depth_, loop_depth_ + 1);
+    const Restore<LoopState> loop(loop_, loop_.enter());
     b.open_region();
     const ir::Index      pred = lower_loop_cond(d.cond, b);
     const ir::ExtraSlice cond = b.close_region();
@@ -1384,7 +1384,7 @@ void Lowerer::lower_do_while(const DoWhileLoopStatement& d, hir::Builder& b) {
 // without one this is the legal zero-delay infinite loop noted in
 // lower_procedural_block.
 void Lowerer::lower_forever(const Statement& body, hir::Builder& b) {
-    const Restore<uint32_t> depth(loop_depth_, loop_depth_ + 1);
+    const Restore<LoopState> loop(loop_, loop_.enter());
     b.open_region();
     const ir::Index      pred = true_const(b, loc(body));
     const ir::ExtraSlice cond = b.close_region();
@@ -1413,7 +1413,7 @@ void Lowerer::lower_forever(const Statement& body, hir::Builder& b) {
 // (-0.6)` rounds to -1 and runs the body zero times), and 64 bits is where
 // FtoI saturates, so a huge real cannot wrap into a small positive count.
 void Lowerer::lower_repeat(const RepeatLoopStatement& r, hir::Builder& b) {
-    const Restore<uint32_t> depth(loop_depth_, loop_depth_ + 1);
+    const Restore<LoopState> loop(loop_, loop_.enter());
     const ir::SourceLoc l = loc(r);
     const ir::Ref           ty = r.count.type->isFloating() ? make_int_type(64, false) : lower_type(*r.count.type);
 
@@ -1451,6 +1451,40 @@ void Lowerer::lower_repeat(const RepeatLoopStatement& r, hir::Builder& b) {
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
 }
 
+namespace {
+
+// Finds a `break` that binds to the loop around the statement visited (LRM 12.8).
+struct LoopBreakScan : slang::ast::ASTVisitor<LoopBreakScan, slang::ast::VisitFlags::AllGood> {
+    bool found = false;
+
+    template<std::derived_from<Statement> T>
+    void handle(const T& s) {
+        switch (s.kind) {
+            case StatementKind::Break:
+                found = true;
+                break;
+            case StatementKind::ForLoop:
+            case StatementKind::RepeatLoop:
+            case StatementKind::ForeachLoop:
+            case StatementKind::WhileLoop:
+            case StatementKind::DoWhileLoop:
+            case StatementKind::ForeverLoop:
+            case StatementKind::RandSequence:
+                break;
+            default:
+                visitDefault(s);
+        }
+    }
+};
+
+bool holds_loop_break(const Statement& body) {
+    LoopBreakScan scan;
+    body.visit(scan);
+    return scan.found;
+}
+
+} // namespace
+
 // foreach-loop (12.7.3): nested loops over an array's declared dimensions.
 // `loopDims` has one entry per bracketed slot the user wrote, in array-
 // dimension order (leftmost = outermost, matching "outer loops correspond
@@ -1475,7 +1509,18 @@ void Lowerer::lower_foreach(const ForeachLoopStatement& f, hir::Builder& b) {
                to_source_span(f.sourceRange));
         return;
     }
-    const Restore<uint32_t> depth(loop_depth_, loop_depth_ + 1);
+    // A `break` leaves the whole statement, and the loop instructions leave one
+    // dimension, so the outer dimensions test a flag the `break` sets (12.8).
+    std::optional<TempCell> exit_flag;
+    const auto              iterated =
+      std::ranges::count_if(f.loopDims, [](const ForeachLoopStatement::LoopDim& d) { return d.loopVar != nullptr; });
+    if (iterated > 1 && holds_loop_break(f.body)) {
+        const ir::SourceLoc l    = loc(f);
+        const ir::Ref       bit1 = make_int_type(1, false);
+        exit_flag                = make_temp_cell(bit1, "foreach_break");
+        b.store(exit_flag->lv(b, l), b.constant(module_.pool.put_int(bit1, 0), l), l);
+    }
+    const Restore<LoopState> loop(loop_, { loop_.depth + 1, exit_flag ? &*exit_flag : nullptr });
     // The loop variables are one set for this execution of the statement, whichever
     // dimension's loop declares each one's storage.
     for (const ForeachLoopStatement::LoopDim& d : f.loopDims) {
@@ -1484,6 +1529,24 @@ void Lowerer::lower_foreach(const ForeachLoopStatement& f, hir::Builder& b) {
         }
     }
     lower_foreach_dim(f, 0, b);
+}
+
+// The body of dimension `dim`'s loop: the loops of the later dimensions, or the
+// statement. A `break` in the statement left only the innermost of those loops.
+void Lowerer::lower_foreach_body(const ForeachLoopStatement& f, size_t dim, hir::Builder& b, ir::SourceLoc l) {
+    lower_foreach_dim(f, dim + 1, b);
+    if (loop_.exit_flag == nullptr ||
+        std::ranges::none_of(std::span(f.loopDims).subspan(dim + 1),
+                             [](const ForeachLoopStatement::LoopDim& d) { return d.loopVar != nullptr; })) {
+        return;
+    }
+    const ir::Index broke = b.load(loop_.exit_flag->lv(b, l), l);
+    b.open_region();
+    b.break_(l);
+    const ir::ExtraSlice leave = b.close_region();
+    b.open_region();
+    const ir::ExtraSlice stay = b.close_region();
+    b.cond(broke, leave, stay, l);
 }
 
 // The container dimension `dim` iterates: the array the `foreach` names, with one
@@ -1608,7 +1671,7 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
-    lower_foreach_dim(f, dim + 1, b);
+    lower_foreach_body(f, dim, b, l);
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
@@ -1649,7 +1712,7 @@ void Lowerer::lower_foreach_runtime_dim(const ForeachLoopStatement& f,
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
-    lower_foreach_dim(f, dim + 1, b);
+    lower_foreach_body(f, dim, b, l);
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
@@ -1689,7 +1752,7 @@ void Lowerer::lower_foreach_assoc_dim(const ForeachLoopStatement& f,
 
     b.open_region();
     emit_agg_copy(iter_lv, key.lv(b, l), ty, hir::Inst::Tag::Store, b, l);
-    lower_foreach_dim(f, dim + 1, b);
+    lower_foreach_body(f, dim, b, l);
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
@@ -3104,7 +3167,7 @@ void Lowerer::lower_case_item(const CaseStatement&                  c,
 // indexes loop_targets_.back() unconditionally, so this must never reach it.
 void Lowerer::lower_break(const Statement& stmt, hir::Builder& b) {
     const ir::SourceLoc l = loc(stmt);
-    if (loop_depth_ == 0 && fn_ctx_ != nullptr && fn_ctx_->in_randseq) {
+    if (loop_.depth == 0 && fn_ctx_ != nullptr && fn_ctx_->in_randseq) {
         const ir::Ref   bit1 = make_int_type(1, false);
         const ir::Place dst  = b.local(fn_ctx_->randseq_abort, bit1, l);
         const ir::Index yes  = b.constant(module_.pool.put_int(bit1, 1), l);
@@ -3112,6 +3175,10 @@ void Lowerer::lower_break(const Statement& stmt, hir::Builder& b) {
         sync_capture_boxes(b, l, false);
         b.ret_void(l);
         return;
+    }
+    if (loop_.exit_flag != nullptr) {
+        const ir::Ref bit1 = make_int_type(1, false);
+        b.store(loop_.exit_flag->lv(b, l), b.constant(module_.pool.put_int(bit1, 1), l), l);
     }
     b.break_(l);
 }

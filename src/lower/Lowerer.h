@@ -3825,6 +3825,8 @@ private:
 
     void lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::Builder& b);
 
+    void lower_foreach_body(const ForeachLoopStatement& f, size_t dim, hir::Builder& b, ir::SourceLoc l);
+
     void lower_foreach_runtime_dim(const ForeachLoopStatement& f,
                                    size_t                      dim,
                                    ir::Ref                     ty,
@@ -3860,6 +3862,19 @@ private:
     };
 
     TempCell make_temp_cell(ir::Ref type, std::string_view role);
+
+    // The user loops around the statement being lowered, within this body.
+    struct LoopState {
+        uint32_t depth = 0;
+        // Set by a `break` out of a `foreach` over several dimensions, which leaves
+        // the loops of the outer ones too (LRM 12.8). Null for every other innermost
+        // loop.
+        const TempCell* exit_flag = nullptr;
+
+        LoopState enter() const {
+            return { depth + 1, nullptr };
+        }
+    };
 
     ir::Signal declare_temp(ir::Ref type, std::string_view role);
 
@@ -5841,7 +5856,7 @@ private:
           : ctx_(l.fn_ctx_, ctx)
           , blocks_(l.named_blocks_, {})
           , root_(l.proc_root_block_, nullptr)
-          , depth_(l.loop_depth_, 0)
+          , loop_(l.loop_, {})
           , defers_(l.proc_defers_, false)
           , flushes_(l.proc_flushes_, false) {}
 
@@ -5849,7 +5864,7 @@ private:
         Restore<FnCtx*>                 ctx_;
         Restore<std::vector<OpenBlock>> blocks_;
         Restore<const Symbol*>          root_;
-        Restore<uint32_t>               depth_;
+        Restore<LoopState>              loop_;
         Restore<bool>                   defers_;
         Restore<bool>                   flushes_;
     };
@@ -6779,11 +6794,10 @@ private:
     };
     static constexpr uint32_t kNoBlockLabel = UINT32_MAX;
     std::vector<OpenBlock>    named_blocks_;
-    // How many user loops enclose the statement being lowered, within this body
-    // (FnScope resets it: a `break` cannot bind to a loop outside its own body).
-    // Read only by lower_break, to tell LRM 12.8's "innermost enclosing loop" from
-    // 18.17.6's "otherwise, it terminates the randsequence block".
-    uint32_t loop_depth_ = 0;
+    // FnScope resets it: a `break` cannot bind to a loop outside its own body.
+    // Read only by lower_break, which tells LRM 12.8's "innermost enclosing loop"
+    // from 18.17.6's "otherwise, it terminates the randsequence block" by the depth.
+    LoopState loop_;
     // The lowered function set of each randsequence statement (LRM 18.17). Keyed on
     // the statement: a production takes everything it reads as a formal, so its
     // body does not depend on which enclosing body generated the block.
