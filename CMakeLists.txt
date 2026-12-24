@@ -397,6 +397,15 @@ FetchContent_Declare(
   # `?:`, concatenation or range with a literal in only one part, for a string literal, so
   # `s = -"a"` was accepted and some of these forms crashed. Not upstream.
   #
+  # slang-foreach-extra-variables: LRM 12.7.3, "The number of loop variables shall not be
+  # greater than the number of dimensions". slang stopped only at a scalar, so a variable past
+  # the last dimension of an array of reals, structs, handles or 1-bit enums was accepted. Not
+  # upstream.
+  #
+  # slang-implicit-event-no-statement: `@*` waits for what the statement it controls reads
+  # (LRM 9.4.2.2). slang also accepted it inside an assignment or a `->>`, where there is no
+  # such statement. Not upstream.
+  #
   # slang-modifiable-method-objects: a method that changes its object, and $random with a seed,
   # need one that may be changed (LRM 6.20, 10.4, 11.4.11, 20.14.1). slang did not ask, so a
   # constant was silently modified and a net or a `?:` accepted. A call's result is changeable
