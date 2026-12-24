@@ -1,0 +1,12 @@
+1 a int: 2
+1 a string: a1
+1 a real: 1.5
+2 b int: 2
+2 b string: b1
+2 b real: 1.5
+3 a1 rest: 12
+4 b1 rest: 12
+loop body: 1
+loop body: 11
+join string: new
+join real: 2.5

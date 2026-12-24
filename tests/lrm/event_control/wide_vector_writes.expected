@@ -1,0 +1,22 @@
+bit 0, 0 to 1: logic 1 1 0, bit 1 1 0
+bit 0, 1 to x: logic 1 0 1, bit 1 0 1
+bit 0, x to z: logic 1 0 0, bit 0 0 0
+bit 0, z to 1: logic 1 1 0, bit 1 1 0
+bit 0, 1 to x again: logic 1 0 1, bit 1 0 1
+bit 0, x to 0: logic 1 0 1, bit 0 0 0
+far bit: logic 1 0 0, bit 1 0 0
+far bit, same value: logic 0 0 0, bit 0 0 0
+bit 63: logic 1 0 0, bit 1 0 0
+bit 64: logic 1 0 0, bit 1 0 0
+far bit, 0 to x: logic 1 0 0, bit 0 0 0
+far bit, x to z: logic 1 0 0, bit 0 0 0
+part across bit 128: logic 1 0 0, bit 1 0 0
+part of 200 bits: logic 1 0 0, bit 1 0 0
+part of 200 bits, same value: logic 0 0 0, bit 0 0 0
+part over the top: logic 1 0 0, bit 1 0 0
+part over the bottom: logic 1 1 0, bit 1 1 0
+bit above: logic 0 0 0, bit 0 0 0
+bit below: logic 0 0 0, bit 0 0 0
+part above: logic 0 0 0, bit 0 0 0
+part below: logic 0 0 0, bit 0 0 0
+part at x: logic 0 0 0, bit 0 0 0

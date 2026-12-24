@@ -1,0 +1,7 @@
+fork branch, by itself: KILLED
+fork branch, by another process: KILLED
+initial, by itself: KILLED
+initial, by another process: KILLED
+nested block: FINISHED
+always: WAITING
+passes of always: 2

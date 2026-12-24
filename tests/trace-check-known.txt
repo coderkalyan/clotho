@@ -16,3 +16,5 @@
 #          docs/design/scheduler-rules.md to reword.
 #
 # The wording of LRM clauses cited here is not yet checked against the LRM text.
+
+bug "lrm/procedural_continuous_assignments/override_ref_argument" R14.1 a write through a `ref` argument passes the override (#493)

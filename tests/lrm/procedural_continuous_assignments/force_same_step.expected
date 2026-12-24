@@ -1,0 +1,6 @@
+forced: continuous 9, assign 9, net 9
+released: continuous 7, assign 7, net 7
+next statement: force 7
+next statement: assign 7
+next statement: net 1010
+next statement: net forced again zzzz

@@ -1,0 +1,9 @@
+0 before: static 0, automatic 0
+0 after: static 1, automatic 1
+1 before: static 1, automatic 0
+1 after: static 1, automatic 1
+call 0 before: 0
+call 0 after: 1
+call 1 before: 1
+call 1 after: 1
+waiter at 5

@@ -1,0 +1,9 @@
+waiting, real: 1.50
+waiting, vector: 10xz 5 zx01
+waiting, same object: 1
+waiting, enum: 1
+waiting, string: text
+stored, real: 1.50
+stored, vector: 10xz 5 zx01
+stored, same object: 1
+stored, enum: 1

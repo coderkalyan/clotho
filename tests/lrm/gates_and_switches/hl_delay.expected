@@ -1,0 +1,2 @@
++2: bufif1=HiZ,HiZ nmos=HiZ,HiZ cmos=HiZ
++4: bufif1=StH,StL nmos=StH,StL cmos=StH
