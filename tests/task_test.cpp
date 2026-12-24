@@ -583,9 +583,10 @@ TEST_CASE("a real delay inside a task rounds to the declaring scope's precision"
 TEST_CASE("copy-out: an output goes to the object its actual names at the return, whatever its type") {
     CHECK(run_capture(R"(
         module m;
+            typedef struct { int a; string s; } s_t;
             class C;
                 int x; string s;
-                int u[$]; int b[$:7]; int d[]; int k[string];
+                int u[$]; int b[$:7]; int d[]; int k[string]; s_t t; int f[2];
             endclass
             C c, p, r;
             function automatic void fx(output int o);         c = r; o = 7;      endfunction
@@ -593,6 +594,8 @@ TEST_CASE("copy-out: an output goes to the object its actual names at the return
             function automatic void fq(output int o[$]);      c = r; o = {1, 2}; endfunction
             function automatic void fd(output int o[]);       c = r; o = new[3]; endfunction
             function automatic void fk(output int o[string]); c = r; o["a"] = 4; endfunction
+            function automatic void ft(output s_t o);         c = r; o = '{3, "z"}; endfunction
+            function automatic void ff(output int o[2]);      c = r; o = '{6, 5}; endfunction
             function automatic void io(inout int o[$]);       c = r; o.push_back(9); endfunction
             initial begin
                 p = new; r = new;
@@ -602,6 +605,8 @@ TEST_CASE("copy-out: an output goes to the object its actual names at the return
                 c = p; fq(c.b);  $display("b %0d %0d", p.b.size(), r.b.size());
                 c = p; fd(c.d);  $display("d %0d %0d", p.d.size(), r.d.size());
                 c = p; fk(c.k);  $display("k %0d %0d", p.k.num(), r.k.num());
+                c = p; ft(c.t);  $display("t %0d %0d", p.t.a, r.t.a);
+                c = p; ff(c.f);  $display("f %0d %0d", p.f[1], r.f[1]);
                 p.u = {5};
                 c = p; io(c.u);  $display("io %p %p", p.u, r.u);
             end
@@ -612,6 +617,8 @@ TEST_CASE("copy-out: an output goes to the object its actual names at the return
            "b 0 2\n"
            "d 0 3\n"
            "k 0 1\n"
+           "t 0 3\n"
+           "f 0 5\n"
            "io '{5} '{5, 9}\n");
 }
 
@@ -624,7 +631,7 @@ TEST_CASE("copy-out: the index of an actual is evaluated at the return, and at t
             function automatic void fio(inout int o);     i = 2; o = o + 1;       endfunction
             function automatic void fq(output int o[$]);  i = 2; o = {1};         endfunction
             function automatic void fqio(inout int o[$]); i = 2; o.push_back(3);  endfunction
-            function automatic void fn(output int o);     n = 2; o = 7;           endfunction
+            function automatic void fn(output int o);     n += 2; o = 9;          endfunction
             task automatic ti(output int o);     #10 o = 7;    endtask
             task automatic tq(output int o[$]);  #10 o = {8};  endtask
             initial begin
@@ -646,7 +653,7 @@ TEST_CASE("copy-out: the index of an actual is evaluated at the return, and at t
            "'{4} '{4, 3}\n"
            "0 7\n"
            "'{} '{8}\n"
-           "3 0 7\n"
+           "3 0 9\n"
            "2 '{5, 60, 61, 8}\n");
 }
 
@@ -674,37 +681,94 @@ TEST_CASE("copy-out: a task whose process is ended copies nothing out") {
 }
 
 // The order of the copy-outs of one call is Clotho's choice: that of the formals.
-TEST_CASE("copy-out: actuals inside containers, bounds and conversions") {
+TEST_CASE("copy-out: actuals inside containers, and formals that start or end as something else") {
     CHECK(run_capture(R"(
         module m;
             typedef int q_t[$];
             int i, a[4], aa[string][$];
-            q_t qq[$]; int b[$:2], u[$], d[];
+            q_t qq[$]; int b[$:2], u[$];
             function automatic void two(output int x, output int y); x = 1; y = 2; endfunction
             function automatic void grow(output int o[$]);
                 qq.push_front({}); qq.push_front({}); o = {1, 2, 3};
             endfunction
             function automatic void gone(output int o[$]);  qq = {}; o = {4}; endfunction
-            function automatic void five(output int o[$]);  o = {1, 2, 3, 4, 5}; endfunction
+            function automatic void one(output int o[$]);   o.push_back(1); endfunction
+            function automatic q_t  both(output int o[$]);  o = {1, 2}; return o; endfunction
+            function automatic void entry(output int o[$]); $display("%0d", aa.num()); o = {1}; endfunction
             function automatic void same(inout int x[$], inout int y[$]); x.push_back(1); y.push_back(2); endfunction
             initial begin
                 i = 3; two(i, a[i]);       $display("%0d %0d %0d", i, a[1], a[3]);
                 u = {9}; qq.push_back(u); u.push_back(9); qq.push_back(u); u = {};
                 grow(qq[1]);               $display("%0d %0d %0d %0d", qq[0].size(), qq[1].size(), qq[2].size(), qq[3].size());
                 gone(qq[1]);               $display("%0d", qq.size());
-                five(aa["k"]);             $display("%0d %0d", aa.num(), aa["k"].size());
-                five(b);                   $display("%p", b);
-                five(d);                   $display("%p", d);
-                five(u); five(u);          $display("%p", u);
+                entry(aa["k"]);            $display("%0d %0d", aa.num(), aa["k"].size());
+                b = both(u);               $display("%p %p", b, u);
+                u = {8, 9}; one(u); one(u); $display("%p", u);
                 u = {0}; same(u, u);       $display("%p", u);
             end
         endmodule
     )") == "1 2 0\n"
            "0 3 1 2\n"
            "0\n"
-           "1 5\n"
-           "'{1, 2, 3}\n"
-           "'{1, 2, 3, 4, 5}\n"
-           "'{1, 2, 3, 4, 5}\n"
+           "0\n"
+           "1 1\n"
+           "'{1, 2} '{1, 2}\n"
+           "'{1}\n"
            "'{0, 2}\n");
+}
+
+// LRM 7.10.5: no element past a bound is kept, at any depth.
+TEST_CASE("copy-out: a bound of the actual or of its elements cuts off what does not fit") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef int two_t[$:1];
+            typedef int any_t[$];
+            two_t a[$], c[$:3], d[], k[string], aa[int][$];
+            int   u[$] = {1, 2, 3, 4, 5}, b[$:2];
+            function automatic void fq(output any_t o[$]);      o.push_back({1, 2, 3, 4}); endfunction
+            function automatic void fb(output any_t o[$:3]);    o.push_back({1, 2, 3, 4}); endfunction
+            function automatic void fd(output any_t o[]);       o = new[1]; o[0] = {1, 2, 3, 4}; endfunction
+            function automatic void fk(output any_t o[string]); o["x"] = {1, 2, 3, 4}; endfunction
+            function automatic void io(inout any_t o[$]);       o[0] = {1, 2, 3, 4}; endfunction
+            function automatic void in3(inout int o[$:2]);      $display("%p", o); o[0] = 9; endfunction
+            function automatic void in5(inout int o[$:4]);      o = {1, 2, 3, 4, 5}; endfunction
+            initial begin
+                fq(a);     $display("%p", a);
+                fb(c);     $display("%p", c);
+                fd(d);     $display("%p", d);
+                fk(k);     $display("%p", k["x"]);
+                fq(aa[1]); $display("%p", aa[1]);
+                a = {};    a.push_back({7}); io(a); $display("%p", a);
+                in3(u);    $display("%p", u);
+                in5(b);    $display("%p", b);
+            end
+        endmodule
+    )") == "'{'{1, 2}}\n"
+           "'{'{1, 2}}\n"
+           "'{'{1, 2}}\n"
+           "'{1, 2}\n"
+           "'{'{1, 2}}\n"
+           "'{'{1, 2}}\n"
+           "'{1, 2, 3}\n"
+           "'{9, 2, 3}\n"
+           "'{1, 2, 3}\n");
+}
+
+// LRM 9.6.2 leaves the results open. As for a scalar or a string: an inout has the value it had at
+// the call, and an output a default value.
+TEST_CASE("disable of a task skips its container copy-out") {
+    CHECK(run_capture(R"(
+        module m;
+            int q[$] = {1}, d[] = '{2, 3}, k[int] = '{4: 5};
+            task automatic t(output int o[$], inout int i[], inout int a[int]);
+                o = {7, 8}; i = new[9]; a[6] = 6;
+                #20 o = {};
+            endtask
+            initial begin
+                t(q, d, k);
+                $display("%0t %p %p %p", $time, q, d, k);
+            end
+            initial #2 disable t;
+        endmodule
+    )") == "2 '{} '{2, 3} '{4:5}\n");
 }

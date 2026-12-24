@@ -2523,9 +2523,10 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 continue;
             }
             const ir::Ref   src_ty = lower_type(*src.type);
-            const ir::Place temp   = make_arg_temp(pty, b, l);
+            // The callee applies its formal's bound, and reports what that cuts off.
+            const ir::Place temp = make_arg_temp(without_bound(pty), b, l);
             if (dir == slang::ast::ArgumentDirection::InOut) {
-                emit_container_place_copy(temp, pty, lower_lvalue(src, b, Access::Read), src_ty, b, l);
+                emit_container_place_copy(temp, without_bound(pty), lower_lvalue(src, b, Access::Read), src_ty, b, l);
             }
             args.push_back(temp);
             outs.push_back(CopyOutArg{ temp, &src, src_ty, &formals[i]->getType() });
@@ -2625,7 +2626,7 @@ void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, ir::Builde
         }
         const ir::Place dst = lower_lvalue(*oc.actual, b, Access::Write);
         if (is_handle_ref(oc.actual_ty)) {
-            emit_container_copyout(dst, oc.actual_ty, oc.temp, lower_type(*oc.formal_ty), b, l);
+            emit_container_place_copy(dst, oc.actual_ty, oc.temp, lower_type(*oc.formal_ty), b, l, /*last_use=*/true);
             continue;
         }
         if (oc.is_agg) {
@@ -2649,34 +2650,37 @@ void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, ir::Builde
     }
 }
 
-// Assigns the temp of a container argument to its actual. The temp has no use after it, so its
-// elements move, unless the assignment converts or can cut off elements (LRM 7.5.1, 7.10.5).
-void Lowerer::emit_container_copyout(ir::Place     dst,
-                                     ir::Ref       dst_ty,
-                                     ir::Place     temp,
-                                     ir::Ref       temp_ty,
-                                     ir::Builder&  b,
-                                     ir::SourceLoc l) {
-    const auto& to   = std::get<ir::Type>(module_.pool.get(dst_ty));
-    const auto& from = std::get<ir::Type>(module_.pool.get(temp_ty));
-    if (to.kind == from.kind && (to.kind != ir::Type::Kind::Queue || to.left == 0 || to.left == from.left)) {
-        b.container_move(dst, temp, dst_ty, l);
-    } else {
-        emit_container_place_copy(dst, dst_ty, temp, temp_ty, b, l);
+// The type of an unbounded queue in place of a bounded one; any other type as it is.
+ir::Ref Lowerer::without_bound(ir::Ref type) {
+    ir::Type t = std::get<ir::Type>(module_.pool.get(type));
+    if (t.kind != ir::Type::Kind::Queue || t.left == 0) {
+        return type;
     }
+    t.left = 0;
+    return module_.pool.put(ir::Item{ t });
 }
 
 // Assign the container at `src` to the container at `dst`, whose type it is
 // assignment compatible with (LRM 7.5.1, 7.9.9, 7.10.2). Place to place, so there
-// is no expression to dispatch on.
+// is no expression to dispatch on. With `last_use`, `src` is a temp of no further
+// use, whose elements can move. They do where the assignment changes none of them:
+// a bound can cut some off at any depth (LRM 7.10.5).
 void Lowerer::emit_container_place_copy(ir::Place     dst,
                                         ir::Ref       dst_ty,
                                         ir::Place     src,
                                         ir::Ref       src_ty,
                                         ir::Builder&  b,
-                                        ir::SourceLoc l) {
-    const ir::Type::Kind dk = std::get<ir::Type>(module_.pool.get(dst_ty)).kind;
-    const ir::Type::Kind sk = std::get<ir::Type>(module_.pool.get(src_ty)).kind;
+                                        ir::SourceLoc l,
+                                        bool          last_use) {
+    const ir::Type       to   = std::get<ir::Type>(module_.pool.get(dst_ty));
+    const ir::Type       from = std::get<ir::Type>(module_.pool.get(src_ty));
+    const ir::Type::Kind dk   = to.kind;
+    const ir::Type::Kind sk   = from.kind;
+    const bool           fits = dk != ir::Type::Kind::Queue || to.left == 0 || (from.left != 0 && from.left <= to.left);
+    if (last_use && dk == sk && to.element == from.element && to.fields_id == from.fields_id && fits) {
+        b.container_move(dst, src, dst_ty, l);
+        return;
+    }
     switch (dk) {
         case ir::Type::Kind::Queue:
             if (sk == ir::Type::Kind::DynArray) {

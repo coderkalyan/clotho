@@ -6368,19 +6368,15 @@ private:
 
     void emit_call_copyouts(const std::vector<CopyOutArg>& outs, ir::Builder& b, ir::SourceLoc l);
 
-    void emit_container_copyout(ir::Place     dst,
-                                ir::Ref       dst_ty,
-                                ir::Place     temp,
-                                ir::Ref       temp_ty,
-                                ir::Builder&  b,
-                                ir::SourceLoc l);
+    ir::Ref without_bound(ir::Ref type);
 
     void emit_container_place_copy(ir::Place     dst,
                                    ir::Ref       dst_ty,
                                    ir::Place     src,
                                    ir::Ref       src_ty,
                                    ir::Builder&  b,
-                                   ir::SourceLoc l);
+                                   ir::SourceLoc l,
+                                   bool          last_use = false);
 
     void emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, ir::Builder& b, ir::SourceLoc l);
 

@@ -895,18 +895,18 @@ TEST_CASE("%m in a production code block names the enclosing scope") {
 TEST_CASE("rand join copies container outputs of its productions to their actuals") {
     CHECK(run_capture(R"(
         module m;
-            int q[$], d[], n;
+            int q[$], d[] = '{5}, n;
             always @(q.size()) $display("woke %0d", q.size());
             initial begin
                 #1 randsequence(main)
                     main : rand join A(q) B(d);
                     A(output int o[$]) : { o = {1, 2, 3}; } A2;
                     A2 : { n++; };
-                    B(inout int o[]) : { o = new[2]; } B2;
+                    B(inout int o[]) : { o = new[o.size() + 1](o); } B2;
                     B2 : { n++; };
                 endsequence
-                #1 $display("%0d %0d %0d", q.size(), d.size(), n);
+                #1 $display("%p %p %0d", q, d, n);
             end
         endmodule
-    )") == "woke 3\n3 2 2\n");
+    )") == "woke 3\n'{1, 2, 3} '{5, 0} 2\n");
 }

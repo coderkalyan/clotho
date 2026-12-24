@@ -1968,8 +1968,9 @@ f(a[next()]);       // one call of next, at the return; an inout makes two
   of the return, which it never reaches, and the example in 9.6.3 relies on it. Against it, 9.6.2
   leaves the results of a disabled task unspecified. (Inferred)
 
-After a `disable` of the task itself, which 9.6.2 leaves unspecified, Clotho assigns whatever the
-argument's temporary holds.
+After a `disable` of the task itself, which 9.6.2 leaves unspecified, an inout has the value it had
+at the call, and an output a default value. This note is not about system tasks, which bind their
+output arguments at the call.
 
 Ruled by the LRM judges (Inferred).
 
