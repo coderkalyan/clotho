@@ -258,7 +258,7 @@ ir::Ir Builder::finish() {
             ir::Index             handle;
             const ir::ForceState* state = force_state_at(p.op_extra.op, handle);
             const auto            info  = ir::decode_extra<AssignInfo>(extra_, p.op_extra.extra);
-            const size_t first = mir.scratch_.size();
+            const size_t          first = mir.scratch_.size();
             const auto            store = emit_assign(mir,
                                                       pool_,
                                                       place_at(convert(p.op_extra.op)),

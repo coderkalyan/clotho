@@ -2050,8 +2050,8 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
         unsupported("procedural continuous assign on a hierarchical or cross-scope target "
                     "is not supported");
     }
-    const ir::Signal v           = signal_of(*sym);
-    const ir::Signal force_site  = fs->force_site;
+    const ir::Signal v          = signal_of(*sym);
+    const ir::Signal force_site = fs->force_site;
     // TODO(#894): a variable only a task's `assign` targets has no assign state when a block
     // forces it, because the scan reads procedural blocks. Signal 0 stands in, so running
     // such a statement writes there; a call that never happens costs nothing.
