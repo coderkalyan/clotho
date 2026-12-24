@@ -876,7 +876,6 @@ bug "math_and_bit_functions/bit_vector_class" #784 `$countones` and `$countbits`
 bug "math_and_bit_functions/bit_vector_dynamic" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 bug "math_and_bit_functions/discarded_without_cast" #843 no warning for a discarded system function result
 bug "math_and_bit_functions/random_net_seed" #785 `$random` accepts a seed that is not an integral variable
-bug "math_and_bit_functions/random_real_seed" #785 `$random` accepts a seed that is not an integral variable
 bug "math_and_bit_functions/random_upper_limit" #822 `$random` gives -2147483648 where the draw exceeds the largest integer
 bug "math_and_bit_functions/rtoi_out_of_range" #754 infinity and NaN convert to numbers, not x
 bug "math_and_bit_functions/bit_vector_string" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
@@ -893,7 +892,6 @@ bug "compiler_directives/directive_names_not_defined" #788 `ifdef` treats `__LIN
 bug "compiler_directives/formal_escaped" #504 illegal code accepted
 bug "compiler_directives/formal_keyword" #504 illegal code accepted
 bug "compiler_directives/hidden_else_in_define" #787 an `else inside a `define ends an ignored block
-bug "compiler_directives/include_current_file" #504 illegal code accepted
 bug "compiler_directives/keywords_in_macro_text" #383 legal code rejected
 bug "compiler_directives/keywords_missing_interface" #791 an identifier like `endinterface` is recovered as the keyword
 bug "compiler_directives/line_after_text" #504 illegal code accepted
