@@ -1,0 +1,6 @@
+low part v=10
+high part v=ff
+bit v=00
+packed element p=00000000
+part of element m=aa 00
+across bit 64 w=000000000000000ff000000000000000

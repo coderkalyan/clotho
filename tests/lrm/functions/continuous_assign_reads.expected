@@ -1,0 +1,9 @@
+start: variable 12
+start: net 12
+start: nested 1012
+other changed: variable 13
+other changed: net 13
+other changed: nested 1013
+argument changed: variable 43
+argument changed: net 43
+argument changed: nested 1043

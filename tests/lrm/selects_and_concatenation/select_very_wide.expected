@@ -1,0 +1,10 @@
+last 1 1 ones=1
+first 1 1 ones=1
+middle variable 00112233445566778899aabbccddeeff ones=64
+middle constant 00112233445566778899aabbccddeeff
+down variable 1e2d ones=8
+down constant 1e2d
+unknown variable 00123xxxxzzzz456789abcdef0
+unknown constant 0123xxxxzzzz456789abcdef
+above x6 ones=2
+below ax ones=2

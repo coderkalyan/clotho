@@ -1210,8 +1210,7 @@ void BodyEmitter::lower_inst(Index i) {
             } else if (p.label == kDisableOwnTarget) {
                 emit_defer_gen_bump_at(defer_gen_ptr(), kGenDisableBump);
             } else {
-                emit_defer_gen_bump_at(defer_gen_ptr_for(design_.sched_state_.group_of[mod_.disable_flush_proc[p.label]]),
-                                       kGenDisableBump);
+                emit_defer_gen_bump_at(defer_gen_ptr_of(mod_.disable_flush_proc[p.label]), kGenDisableBump);
             }
             return;
         case Inst::Tag::DisableAbort:
