@@ -715,7 +715,6 @@ add_library(clotho_ir STATIC
   src/ir/llvm/Containers.cpp
   src/ir/llvm/Dedup.cpp
   src/ir/llvm/Dpi.cpp
-  src/ir/llvm/ElemKernels.cpp
   src/ir/llvm/Events.cpp
   src/ir/llvm/Families.cpp
   src/ir/llvm/Feedback.cpp
@@ -1130,6 +1129,7 @@ if(clotho_rt_bitcode_built)
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/BitcodeImage.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Queue.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/AssocKey.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Runtime.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Sequence.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Element.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Gc.h"
     VERBATIM)
   set(clotho_rt_bitcode_image "alignas(16) const unsigned char kImage[] = {\n#embed \"${clotho_rt_bitcode}\"\n};\n")

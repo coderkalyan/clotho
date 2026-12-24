@@ -228,7 +228,7 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
     // A read can make the default, so every access that asks for it records the array.
     const auto dflt = [&]() -> llvm::Value* {
         llvm::Value* const made =
-          b_.CreateCall(RUNTIME_FN(rt_assoc_default_ptr), { handle, ops, b_.getInt32(key ? 0 : 1), site() });
+          engine_call(RUNTIME_FN(rt_assoc_default_ptr), { handle, ops, b_.getInt32(key ? 0 : 1), site() });
         barrier();
         return made;
     };
@@ -281,7 +281,7 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
         slot = pointer_if(
           k.valid,
           [&]() -> llvm::Value* {
-              return b_.CreateCall(RUNTIME_FN(rt_assoc_put_ptr), { handle, ops, k.ptr, k.desc, site() });
+              return engine_call(RUNTIME_FN(rt_assoc_put_ptr), { handle, ops, k.ptr, k.desc, site() });
           },
           null);
     } else {
