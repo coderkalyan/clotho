@@ -58,6 +58,7 @@
 #include "Os.h"
 #include "Runtime.h"
 #include "RuntimeInternal.h"
+#include "Sequence.h"
 
 #include <algorithm>
 #include <bit>
@@ -1714,7 +1715,15 @@ void visit_elem_image(uint8_t* image, const rt_elem_ops* ops) {
     }
 }
 
-// One dynamic array: `len` element images at data + i * stride (Runtime.h:985-991).
+// Every element, wherever the ring puts it. A walk that ignored the wraparound would
+// silently miss exactly the elements a push_front wrapped past the end of the buffer, and
+// a reachable handle the collector misses is a use-after-free, not a lost element.
+void visit_elements(const rt_internal::Sequence& s, const rt_elem_ops* eops) {
+    for (uint64_t i = 0; i < s.len; ++i) {
+        visit_elem_image(s.at(i), eops);
+    }
+}
+
 void walk_dynarr(const rt_dynarr* h, const rt_elem_ops* cops) {
     assert(h != nullptr && "a dynamic-array walk needs its handle");
     assert(cops != nullptr && "a dynamic-array walk needs a container descriptor");
@@ -1725,17 +1734,9 @@ void walk_dynarr(const rt_dynarr* h, const rt_elem_ops* cops) {
     // whose own stride is the 24-byte rt_dynarr handle slot.
     const rt_elem_ops* eops = cops->inner;
     assert_elem_ops(eops);
-    uint8_t* data = static_cast<uint8_t*>(h->data);
-    for (uint64_t i = 0; i < h->len; ++i) {
-        visit_elem_image(data + i * eops->stride, eops);
-    }
+    visit_elements(rt_internal::sequence_of(h, eops->stride), eops);
 }
 
-// One queue, in RING order: element i sits at base + rt_queue_slot(h, i) * stride,
-// i.e. (head + i) mod cap (Runtime.h:1048-1056). A walk that ignored the
-// wraparound would silently miss exactly the elements a push_front wrapped past
-// the end of the buffer, and a reachable handle the collector misses is a
-// use-after-free, not a lost element.
 void walk_queue(const rt_queue* h, const rt_elem_ops* cops) {
     assert(h != nullptr && "a queue walk needs its handle");
     assert(cops != nullptr && "a queue walk needs a container descriptor");
@@ -1744,16 +1745,9 @@ void walk_queue(const rt_queue* h, const rt_elem_ops* cops) {
     assert((h->cap == 0 || h->base != nullptr) && "a non-empty ring owns its buffer");
     assert((h->cap == 0 || h->head < h->cap) && "the head is a ring slot index");
     assert(h->cap <= kContainerElemsMax && "an implausible queue capacity");
-    if (h->len == 0 || h->cap == 0) {
-        return;  // empty; also keeps a zero capacity out of the ring arithmetic
-    }
     const rt_elem_ops* eops = cops->inner;
     assert_elem_ops(eops);
-    uint8_t* base = static_cast<uint8_t*>(h->base);
-    for (uint64_t i = 0; i < h->len; ++i) {
-        const uint64_t slot = rt_queue_slot(h, i);
-        visit_elem_image(base + slot * eops->stride, eops);
-    }
+    visit_elements(rt_internal::sequence_of(h, eops->stride), eops);
 }
 
 // One normalized key span being walked. Every read is checked against the end of the

@@ -461,6 +461,63 @@ TEST_CASE("queue indexing across a wrapped ring") {
           "rq[0]=20,6\nrq[1]=30,9\nrq[2]=40,12\nrq[3]=50,15\nrq oob 0\n");
 }
 
+// LRM 7.10, 7.5.1, 7.12.2: the value of a queue is its elements in order, however it was
+// built. push_front puts an element before the start of the queue's storage.
+TEST_CASE("operations on a whole queue whose elements wrap around its storage") {
+    constexpr std::string_view of_int    = R"(
+        module m;
+            typedef int elem_t;
+            function automatic elem_t name(int i);
+                return i;
+            endfunction
+    )";
+    constexpr std::string_view of_string = R"(
+        module m;
+            typedef string elem_t;
+            function automatic elem_t name(int i);
+                return $sformatf("element %0d, long enough to live on the heap", i);
+            endfunction
+    )";
+    constexpr std::string_view body      = R"(
+            typedef elem_t queue_t[$];
+            queue_t q, copy, nba;
+            elem_t  d[];
+            int     hits[queue_t];
+            int     n, found;
+            initial begin
+                // name(0) .. name(n - 1), with every split between the two ends of the storage.
+                for (n = 1; n <= 9; n++)
+                    for (int front = 0; front <= n; front++) begin
+                        q.delete();
+                        for (int i = front; i < n; i++) q.push_back(name(i));
+                        for (int i = front - 1; i >= 0; i--) q.push_front(name(i));
+                        copy = q;
+                        d = q;
+                        nba <= q;
+                        hits[q]++;
+                        #1;
+                        if (copy.size() != n || d.size() != n || nba.size() != n) $display("size %0d %0d", n, front);
+                        foreach (q[i])
+                            if (copy[i] != name(i) || d[i] != name(i) || nba[i] != name(i))
+                                $display("copy %0d %0d", n, front);
+                        q.reverse();
+                        foreach (q[i]) if (q[i] != name(n - 1 - i)) $display("reverse %0d %0d", n, front);
+                        q.shuffle();
+                        for (int i = 0; i < n; i++) begin
+                            found = 0;
+                            foreach (q[j]) if (q[j] == name(i)) found++;
+                            if (found != 1) $display("shuffle %0d %0d", n, front);
+                        end
+                    end
+                // One key per length: equal queues are one key.
+                $display("%0d keys", hits.num());
+            end
+        endmodule
+    )";
+    CHECK(run_capture(std::string(of_int) + std::string(body)) == "9 keys\n");
+    CHECK(run_capture(std::string(of_string) + std::string(body)) == "9 keys\n");
+}
+
 // The physical slot of a queue element is head + i less cap when it reaches it,
 // not a 64-bit remainder on every element access (and no clamp of a zero
 // capacity, since an empty queue has no in-range index). The remainder was a

@@ -923,7 +923,7 @@ void rt_fflush(int32_t desc);
 // load with `word_count` 0 names no word and does nothing. A nonzero `ring_cap` says
 // the words are in a queue's ring: `mm_base` / `z_base` then point at its slot 0 and
 // the first word that exists is at slot `ring_head`, the next after it, wrapping at
-// `ring_cap` slots (rt_queue_slot). `flags` bit0=hex, bit1=has_start, bit2=has_finish,
+// `ring_cap` slots. `flags` bit0=hex, bit1=has_start, bit2=has_finish,
 // bit3=four_state, bit4=path_forward, bit5=narrow (a 2-state memory of bare iW leaves),
 // bit6=slice (`start` and `finish` have to lie in the declared range, or nothing is loaded).
 // An `@` address of the file outside the range the task names ends the load with an error,
@@ -1434,17 +1434,6 @@ typedef struct rt_queue {
     // changes `len` — hence the meaning of `q[$]` — so every mutation bumps.
     uint64_t epoch;
 } rt_queue;
-
-// Physical ring slot of logical position `i`: head + i, less cap when that reaches
-// it. Requires i < cap and head < cap (so head + i < 2 * cap), which every caller
-// has: i < len <= cap for a live element, and one past the tail only after the
-// ring has been made big enough for it. A conditional subtract, as in Rust's
-// VecDeque, instead of a remainder, which is a 64-bit division on every element
-// access. The backend emits the same sequence (BodyEmitter::queue_ring_slot).
-static inline uint64_t rt_queue_slot(const rt_queue* h, uint64_t i) {
-    const uint64_t s = h->head + i;
-    return s >= h->cap ? s - h->cap : s;
-}
 
 // Add a copy of `elem` before position `at` to a ring that is full: allocate a larger
 // buffer (geometric growth, so repeated pushes stay amortised O(1)), put the copy and
