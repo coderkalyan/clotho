@@ -82,7 +82,6 @@ bug "set_membership_and_streaming/stream_local_members_inside" #475 the handle i
 bug "set_membership_and_streaming/stream_net_target" #504 illegal code accepted
 bug "set_membership_and_streaming/stream_unpack_class" #383 legal code rejected
 bug "set_membership_and_streaming/stream_unpack_excess" #383 legal code rejected
-bug "assignment_operators/illegal_compound_delay" #504 illegal code accepted
 bug "assignment_operators/illegal_enum_increment" #504 illegal code accepted
 bug "assignment_operators/illegal_module_initializer" #504 illegal code accepted
 bug "assignment_operators/illegal_new_array" #486 illegal code accepted
@@ -138,7 +137,6 @@ bug "named_events/order_same_step" #456 an event is missed
 bug "named_events/order_same_step_fail" #456 an event is missed
 bug "named_events/triggered_end_of_step" #462 only the first trigger wakes
 bug "intra_assignment_timing/illegal_class_new" #486 illegal code accepted
-bug "intra_assignment_timing/illegal_compound_assignment" #504 illegal code accepted
 bug "intra_assignment_timing/nba_automatic_count" #383 legal code rejected
 bug "intra_assignment_timing/nba_program_region" #484 the update comes in the NBA region
 bug "intra_assignment_timing/repeat_or_events_block" #492 two events at one time count once
@@ -291,7 +289,6 @@ bug "class_inheritance/const_instance_in_subclass" #504 illegal code accepted
 bug "class_inheritance/chain_property_after_super" #554 properties are initialized before the base constructor
 bug "class_inheritance/chain_order" #554 properties are initialized before the base constructor
 bug "class_inheritance/const_instance_twice" #504 illegal code accepted
-bug "class_inheritance/default_argument_implicit_call" #350 `new(default)` drops the arguments
 bug "class_inheritance/default_name_clash" #562 a name clash is reported at the wrong place
 bug "class_inheritance/local_name_outer" #383 legal code rejected
 bug "class_inheritance/override_const_ref" #504 illegal code accepted
@@ -300,9 +297,7 @@ bug "class_inheritance/super_new_not_first" #561 an extra error for the base arg
 bug "class_inheritance/super_pure_redeclared" #382 a call of a pure virtual method is accepted
 bug "class_inheritance/super_pure_virtual" #382 a call of a pure virtual method is accepted
 bug "class_inheritance/super_virtual_chain" #667 the call is dispatched virtually
-bug "class_inheritance/default_expanded_scope" #355 `extends Base(default)` fails
-bug "class_inheritance/extends_arguments_property" #355 `extends Base(default)` fails
-bug "class_inheritance/extends_arguments_order" #355 `extends Base(default)` fails, and #554 properties are initialized before the base constructor
+bug "class_inheritance/extends_arguments_order" #554 properties are initialized before the base constructor
 bug "class_scope_and_parameters/extern_type_names" #504 illegal code accepted
 bug "class_scope_and_parameters/extern_type_rebinding" #504 illegal code accepted
 bug "class_scope_and_parameters/match_types_vector" #558 one specialization is taken for two
@@ -325,11 +320,7 @@ bug "random_variables_and_randomize/hooks_shared_object" #568 hooks run in the w
 bug "random_variables_and_randomize/illegal_rand_mode_query_array" #566 a query of a whole array is accepted
 bug "random_variables_and_randomize/object_handle_inactive" #564 `rand_mode` acts on the object, not the handle, and TODO: Constraint blocks, and TODO: Inline constraints
 bug "random_variables_and_randomize/rand_mode_handle_element" #564 `rand_mode` acts on the object, not the handle, and TODO: rand_mode() on a subelement, and TODO: Constraint blocks
-bug "random_variables_and_randomize/rand_static" #157 a `static rand` property is not randomized
-bug "random_variables_and_randomize/randc_enum_narrow" #191 `randc` on an enumeration leaves its names
-bug "random_variables_and_randomize/randc_static" #157 a `static rand` property is not randomized
 bug "random_variables_and_randomize/rand_mode_handle_variable" #564 `rand_mode` acts on the object, not the handle
-bug "random_variables_and_randomize/mode_argument_is_bit" #565 the argument of `rand_mode` is not converted to `bit`
 bug "random_generation_and_stability/object_contained" #682 a contained object uses its own RNG
 bug "random_generation_and_stability/range_named_arguments" #383 legal code rejected
 bug "random_generation_and_stability/scope_local_qualifier" #383 legal code rejected, and TODO: Inline constraints
@@ -408,21 +399,10 @@ bug "assertion_clock_and_disable/clocking_input_equivalence" TODO: Clocking bloc
 bug "assertion_clock_and_disable/clocking_input_skew" #504 illegal code accepted
 bug "assertion_clock_and_disable/default_clocking_nested_module" #383 legal code rejected
 bug "assertion_clock_and_disable/default_clocking_leads_multiclock" #680 a clock after `##1` replaces the default clock of the whole assertion, and TODO: Sequence automaton beyond one clock and no data
-bug "assertion_clock_and_disable/default_disable_after" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/default_disable_cover_property" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/default_disable_cover_sequence" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/default_disable_generate_override" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/default_disable_generate" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/default_disable_name_scope" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/default_disable_nested_override" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/default_disable_nested_module" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/default_disable_procedural" #527 `default disable iff` is accepted and ignored
-bug "assertion_clock_and_disable/defaults_per_instance" #527 `default disable iff` is accepted and ignored
 bug "assertion_clock_and_disable/disable_iff_automatic" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
 bug "assertion_clock_and_disable/disable_iff_between_ticks" #674 `disable iff` misses a condition that holds only between clock ticks
 bug "assertion_clock_and_disable/disable_iff_const_cast" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
 bug "assertion_clock_and_disable/disable_iff_kinds" #674 `disable iff` misses a condition that holds only between clock ticks
-bug "assertion_clock_and_disable/disable_iff_not_sampled" #527 `default disable iff` is accepted and ignored
 bug "assertion_clock_and_disable/inferred_in_checker" #383 legal code rejected, and TODO: Checkers
 bug "assertion_clock_and_disable/procedure_clock_multiclocked" #504 illegal code accepted
 bug "assertion_clock_and_disable/late_clock_sampled" TODO: Iteration from the reactive region set back through Observed
@@ -668,7 +648,6 @@ refused "functions/static_procedural_assign" TODO: Force and procedural continuo
 refused "tasks_and_arguments/assign_from_automatic_task" TODO: Force and procedural continuous assignment beyond a whole variable or net: `force` or `assign` in a task
 refused "tasks_and_arguments/default_ignores_formals" #421 the default argument is refused
 refused "tasks_and_arguments/force_outlives_task" TODO: Force and procedural continuous assignment beyond a whole variable or net: `force` or `assign` in a task
-refused "tasks_and_arguments/output_to_concatenation" #422 concatenation as an output actual
 refused "tasks_and_arguments/ref_event_control" TODO: Event control that knows which term woke it: event control on a formal
 refused "tasks_and_arguments/ref_in_fork_join" #143 `ref` argument used in a `fork ... join`
 refused "tasks_and_arguments/ref_static_carries_over" #423 nonblocking assignment to a `ref static` argument
@@ -679,7 +658,6 @@ refused "tasks_and_arguments/static_item_hierarchical" #73 hierarchical name of 
 refused "logic_operators/conditional_x_assoc" TODO: By-value aggregate and container values: `?:` over a queue, dynamic array or associative array, or a fixed array of them
 refused "logic_operators/conditional_x_queue" TODO: By-value aggregate and container values: `?:` over a queue, dynamic array or associative array, or a fixed array of them
 refused "logic_operators/equality_size_and_keys" #109 `==` on associative arrays of 4-state elements
-refused "selects_and_concatenation/concat_task_output" #422 concatenation as an output argument
 refused "selects_and_concatenation/function_select" #424 select of a call
 refused "selects_and_concatenation/legal_concat_inout_port" TODO: Net merging and aliasing below a whole net: `inout` / `ref` port that is a select, or connection that is a select or concatenation
 refused "set_membership_and_streaming/inside_dollar_parameter" #474 a `$` parameter as a bound
@@ -1064,9 +1042,6 @@ refused "programs/port_string_in_reactive" TODO: Port copies of strings, contain
 refused "programs/top_level_references" TODO: One signal map across top-level modules
 refused "class_objects/object_kept_by_nonblocking" TODO: Deferred record with an owned payload or a target that is not a signal
 refused "class_objects/object_kept_pending_value" #557 a timed nonblocking assignment to a class handle
-refused "class_inheritance/default_argument_next_type" #350 `new(default)` drops the arguments
-refused "class_inheritance/default_argument_placement" #350 `new(default)` drops the arguments
-refused "class_inheritance/extends_default" #350 `new(default)` drops the arguments, and #355 `extends Base(default)` fails
 refused "class_inheritance/super_new_initialized_local" #668 a local before `super.new` is refused
 refused "interface_classes/randomize_classes_and_instances" TODO: Constraint blocks
 refused "interface_classes/randomize_inline_scope" TODO: Constraint blocks, and TODO: Inline constraints
@@ -1129,7 +1104,6 @@ refused "random_variables_and_randomize/rand_four_state_constrained" TODO: Const
 refused "random_variables_and_randomize/rand_mode_array" TODO: Inline constraints, and TODO: rand_mode() on a subelement
 refused "random_variables_and_randomize/rand_mode_element_in_constraint" TODO: rand_mode() on a subelement, and TODO: Inline constraints
 refused "random_variables_and_randomize/rand_mode_in_constraint" TODO: Constraint solver and the random-variable model
-refused "random_variables_and_randomize/rand_mode_static" #157 a `static rand` property is not randomized, and TODO: Inline constraints
 refused "random_variables_and_randomize/rand_mode_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints, and TODO: rand_mode() on a subelement
 refused "random_variables_and_randomize/rand_mode_struct_in_constraint" TODO: Constraint solver and the random-variable model
 refused "random_variables_and_randomize/rand_range" TODO: Inline constraints
@@ -1140,7 +1114,6 @@ refused "random_variables_and_randomize/rand_uniform_real" TODO: Constraint solv
 refused "random_variables_and_randomize/randc_array" #139 `randc` on an array property
 refused "random_variables_and_randomize/randc_constrained_cycle" TODO: Constraint blocks
 refused "random_variables_and_randomize/randc_constraint_change" TODO: Inline constraints
-refused "random_variables_and_randomize/randc_enum" #52 `randc` wider than 8 bits, and #191 `randc` on an enumeration leaves its names
 refused "random_variables_and_randomize/randc_failure" TODO: Constraint solver and the random-variable model
 refused "random_variables_and_randomize/randc_solved_first" TODO: Constraint blocks
 refused "random_variables_and_randomize/randomize_virtual" TODO: Constraint blocks
