@@ -1226,22 +1226,6 @@ void Lowerer::emit_cast_fatal_unless(ir::Index valid, const CallExpression& call
     b.cond(failed, then_region, else_region, l, /*unlikely=*/true);
 }
 
-// The value of `src` cast to the singular type `to`, whether or not it is legal there (LRM
-// 6.24.1). Between a string and an integral type the characters are its bytes (LRM 6.16).
-ir::Index Lowerer::lower_cast_value(const Expression&       src,
-                                    const slang::ast::Type& to,
-                                    hir::Builder&           b,
-                                    ir::SourceLoc           l) {
-    const ir::Index value = lower_expr(src, b);
-    if (is_string_expr(src) == to.isString()) {
-        return to.isString() ? value : coerce(value, *src.type, lower_type(to), b, l);
-    }
-    if (!(to.isString() ? *src.type : to).isIntegral()) {
-        unsupported(to.isString() ? "unsupported conversion to string" : "unsupported conversion from string");
-    }
-    return to.isString() ? b.unary(hir::Inst::Tag::StrFromPacked, value, l) : b.str_to_packed(value, lower_type(to), l);
-}
-
 // $cast(dest, source) (LRM 6.24.2 / 8.16): a dynamic, run-time-checked cast.
 // Assigns and answers 1 on success; on failure the destination keeps its value
 // and the function form answers 0 while the task form (`task_form`) reports a
@@ -1332,7 +1316,7 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, hir::Builder& b, bool 
         }
         return b.select(valid, int1, int0, l);
     }
-    const ir::Index conv = lower_cast_value(src_expr, *dest_expr.type, b, l);
+    const ir::Index conv = lower_converted(src_expr, *dest_expr.type, src_expr.type->isSigned(), b, l);
     const ir::Ref   bit1 = make_int_type(1, false);
     // The task form reports a failure; the function form answers 0.
     const auto assign_if_valid = [&](ir::Index valid) {

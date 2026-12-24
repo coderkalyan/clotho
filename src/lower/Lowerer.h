@@ -4557,8 +4557,6 @@ private:
 
     void emit_cast_fatal_unless(ir::Index valid, const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_cast_value(const Expression& src, const slang::ast::Type& to, hir::Builder& b, ir::SourceLoc l);
-
     ir::Index lower_cast(const CallExpression& call, hir::Builder& b, bool task_form);
 
     ir::Operand lower_sysfunc(const CallExpression& call, hir::Builder& b);
@@ -5331,6 +5329,12 @@ private:
     // The value of `expr`. An integral expression is in the domain of its slang
     // type (LRM 6.3.1), whichever domain its lowering found it in: a system
     // function's result or a builtin method's return value is the usual case.
+    ir::Index lower_converted(const Expression&       operand,
+                              const slang::ast::Type& to,
+                              bool                    sign_extend,
+                              hir::Builder&           b,
+                              ir::SourceLoc           l);
+
     ir::Index lower_expr(const Expression& expr, hir::Builder& b);
     ir::Index lower_expr_value(const Expression& expr, hir::Builder& b);
 
