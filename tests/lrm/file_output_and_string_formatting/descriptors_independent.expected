@@ -1,0 +1,8 @@
+f1 [f1 all open
+f1 after closing m
+]
+m [m all open
+]
+f2 [f2 all open
+f2 after closing f1
+]

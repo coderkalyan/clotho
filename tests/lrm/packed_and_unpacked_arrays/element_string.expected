@@ -1,0 +1,3 @@
+source [] [x] [another string much longer than the others]
+copy [] [hello] [a string much longer than the others]
+slice copy [hello] [a string much longer than the others]

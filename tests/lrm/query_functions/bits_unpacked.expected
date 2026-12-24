@@ -1,0 +1,4 @@
+struct type 9
+array of struct 27
+nested 81
+array of bit 5

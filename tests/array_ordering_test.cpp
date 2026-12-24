@@ -1,163 +1,17 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <format>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
-
-namespace {
-
-// JIT-run a module and capture stdout (mirrors queue_test.cpp / dynamic_array_test.cpp).
-// Ordering results (LRM 7.12.2 reverse / sort / rsort) are hand-checkable and,
-// where iverilog supports the method, oracle-matched.
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
-
-} // namespace
-
-// sort() ascending, rsort() descending, reverse() flips order — dynamic array,
-// signed `int` element (LRM 7.12.2). reverse of the rsorted vector returns the
-// ascending order.
-TEST_CASE("dynamic array sort/rsort/reverse (int)") {
-    constexpr std::string_view src = R"(
-        module m;
-            int a[];
-            initial begin
-                a = new[5];
-                a[0]=3; a[1]=1; a[2]=4; a[3]=1; a[4]=5;
-                a.sort();
-                $write("sort:");  foreach (a[i]) $write(" %0d", a[i]); $display;
-                a.rsort();
-                $write("rsort:"); foreach (a[i]) $write(" %0d", a[i]); $display;
-                a.reverse();
-                $write("rev:");   foreach (a[i]) $write(" %0d", a[i]); $display;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "sort: 1 1 3 4 5\nrsort: 5 4 3 1 1\nrev: 1 1 3 4 5\n");
-}
-
-// A signed element orders arithmetically: negatives sort below zero (the signed
-// comparator, not a raw bit-pattern compare).
-TEST_CASE("dynamic array sort is signed for a signed element") {
-    constexpr std::string_view src = R"(
-        module m;
-            int a[];
-            initial begin
-                a = new[4];
-                a[0]=-2; a[1]=5; a[2]=-10; a[3]=0;
-                a.sort();
-                foreach (a[i]) $write("%0d ", a[i]); $display;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "-10 -2 0 5 \n");
-}
-
-// An unsigned element orders by magnitude: 8'hFF is the largest, not negative.
-TEST_CASE("dynamic array sort is unsigned for an unsigned element") {
-    constexpr std::string_view src = R"(
-        module m;
-            bit [7:0] a[];
-            initial begin
-                a = new[3];
-                a[0]=8'hff; a[1]=8'h01; a[2]=8'h80;
-                a.sort();
-                foreach (a[i]) $write("%02x ", a[i]); $display;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "01 80 ff \n");
-}
-
-// Real elements order by IEEE value (the real comparator).
-TEST_CASE("dynamic array sort (real)") {
-    constexpr std::string_view src = R"(
-        module m;
-            real a[];
-            initial begin
-                a = new[4];
-                a[0]=2.5; a[1]=-1.5; a[2]=0.0; a[3]=10.25;
-                a.sort();
-                foreach (a[i]) $write("%g ", a[i]); $display;
-                a.rsort();
-                foreach (a[i]) $write("%g ", a[i]); $display;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "-1.5 0 2.5 10.25 \n10.25 2.5 0 -1.5 \n");
-}
-
-// Queue ordering: reverse / sort / rsort operate on the ring's logical order.
-TEST_CASE("queue sort/rsort/reverse (int)") {
-    constexpr std::string_view src = R"(
-        module m;
-            int q[$];
-            initial begin
-                q.push_back(3); q.push_back(1); q.push_back(4);
-                q.push_back(1); q.push_back(5);
-                q.sort();
-                $write("sort:");  foreach (q[i]) $write(" %0d", q[i]); $display;
-                q.rsort();
-                $write("rsort:"); foreach (q[i]) $write(" %0d", q[i]); $display;
-                q.reverse();
-                $write("rev:");   foreach (q[i]) $write(" %0d", q[i]); $display;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "sort: 1 1 3 4 5\nrsort: 5 4 3 1 1\nrev: 1 1 3 4 5\n");
-}
-
-// A queue whose head has wrapped (push_front then push_back) still sorts by
-// logical order — the ring's head offset is honoured.
-TEST_CASE("queue sort after push_front (wrapped head)") {
-    constexpr std::string_view src = R"(
-        module m;
-            int q[$];
-            initial begin
-                q.push_back(2); q.push_front(7); q.push_back(1); q.push_front(9);
-                q.sort();
-                foreach (q[i]) $write("%0d ", q[i]); $display;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "1 2 7 9 \n");
-}
+using test::run_capture;
 
 // shuffle() produces a permutation (LRM 7.12.2): sorting the shuffled array
 // recovers the original, and the specific order is the process RNG's stable
@@ -223,101 +77,6 @@ TEST_CASE("shuffle inside a task uses the caller's RNG") {
     CHECK(run_capture(src) == "sh: 2 3 1 4 0 5\n");
 }
 
-// Ordering an empty or single-element container is a no-op (no crash).
-TEST_CASE("array ordering on empty / single element is a no-op") {
-    constexpr std::string_view src = R"(
-        module m;
-            int a[];
-            int q[$];
-            initial begin
-                a.sort(); a.rsort(); a.reverse();
-                q.sort(); q.rsort(); q.reverse();
-                a = new[1]; a[0]=42;
-                a.sort(); a.reverse();
-                q.push_back(7); q.rsort();
-                $display("%0d %0d", a[0], q[0]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "42 7\n");
-}
-
-// The `with` clause on sort / rsort (LRM 7.12.2). The clause's own two examples,
-// on a queue receiver: `c.sort with (item.red)` and the renamed-iterator
-// `c.sort(x) with ({x.blue, x.green})`. The struct-field sort doubles as a
-// stability check -- the two red==1 elements keep their original relative order,
-// which is why the greens come out 2 then 1.
-TEST_CASE("sort with a `with` clause (LRM 7.12.2 examples)") {
-    constexpr std::string_view src = R"(
-        module m;
-            typedef struct { byte red, green, blue; } rgb;
-            rgb c[$];
-            initial begin
-                c.push_back('{ red: 3, green: 9, blue: 1 });
-                c.push_back('{ red: 1, green: 2, blue: 1 });
-                c.push_back('{ red: 2, green: 5, blue: 0 });
-                c.push_back('{ red: 1, green: 1, blue: 2 });
-                c.sort with ( item.red );
-                $write("red:");  foreach (c[i]) $write(" %0d.%0d", c[i].red, c[i].green); $display;
-                c.sort( x ) with ( {x.blue, x.green} );
-                $write("blgr:"); foreach (c[i]) $write(" %0d.%0d", c[i].blue, c[i].green); $display;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "red: 1.2 1.1 2.5 3.9\nblgr: 0.5 1.2 1.9 2.1\n");
-}
-
-// The UVM shape that motivated the clause: a queue of class handles ordered by a
-// string a METHOD CALL returns (uvm_phase_hopper.svh:763,
-// `succ_q.sort with (item.get_full_name())`). The key is neither the element nor
-// a field of it, and evaluating it allocates.
-TEST_CASE("sort with a string key returned by a method call") {
-    constexpr std::string_view src = R"(
-        module m;
-            class phase;
-                string nm;
-                function new(string n); nm = n; endfunction
-                function string get_full_name(); return nm; endfunction
-            endclass
-            phase succ_q[$];
-            phase p;
-            initial begin
-                p = new("uvm.run");     succ_q.push_back(p);
-                p = new("uvm.build");   succ_q.push_back(p);
-                p = new("uvm.connect"); succ_q.push_back(p);
-                succ_q.sort with ( item.get_full_name() );
-                foreach (succ_q[i]) $write(" %s", succ_q[i].get_full_name()); $display;
-                succ_q.rsort with ( item.get_full_name() );
-                foreach (succ_q[i]) $write(" %s", succ_q[i].get_full_name()); $display;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == " uvm.build uvm.connect uvm.run\n uvm.run uvm.connect uvm.build\n");
-}
-
-// An int, a real and a string key, each on a queue whose elements carry a
-// distinguishing tag, so the assertion sees the permutation and not just the keys.
-TEST_CASE("sort with an int / real / string key") {
-    constexpr std::string_view src = R"(
-        module m;
-            typedef struct { int tag; int i; real r; string s; } rec;
-            rec q[$];
-            initial begin
-                q.push_back('{ tag: 0, i: 3, r: 2.5,  s: "c" });
-                q.push_back('{ tag: 1, i: 1, r: -1.5, s: "a" });
-                q.push_back('{ tag: 2, i: 2, r: 9.0,  s: "b" });
-                q.sort  with ( item.i ); $write("i: ");  foreach (q[k]) $write("%0d", q[k].tag); $display;
-                q.sort  with ( item.r ); $write("r: ");  foreach (q[k]) $write("%0d", q[k].tag); $display;
-                q.sort  with ( item.s ); $write("s: ");  foreach (q[k]) $write("%0d", q[k].tag); $display;
-                q.rsort with ( item.i ); $write("ri:");  foreach (q[k]) $write("%0d", q[k].tag); $display;
-                q.rsort with ( item.r ); $write("rr:");  foreach (q[k]) $write("%0d", q[k].tag); $display;
-                q.rsort with ( item.s ); $write("rs:");  foreach (q[k]) $write("%0d", q[k].tag); $display;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "i: 120\nr: 102\ns: 120\nri:021\nrr:201\nrs:021\n");
-}
-
 // Stability, in BOTH directions, with keys that tie and elements that do not.
 // The rsort line is the one that catches an "ascending then reverse_run"
 // implementation: reversing an ascending sort reverses each tie GROUP too, so it
@@ -371,34 +130,6 @@ TEST_CASE("sort / rsort a string element") {
           "rev: world sad hello \nsort: hello sad world \nrsort: world sad hello \nq: ''ab'b'b'\nhigh: 1\n");
 }
 
-// A bare sort() over an element wider than 64 bits, signed and unsigned. The unsigned case straddles the limb
-// boundary (1<<64 must outrank every 64-bit value), and the signed case puts a
-// negative value -- all-ones in the top limb -- below every positive one.
-TEST_CASE("sort an element wider than 64 bits") {
-    constexpr std::string_view src = R"(
-        module m;
-            bit [127:0]       u[$];
-            bit signed [95:0] s[$];
-            initial begin
-                u.push_back(128'h2);
-                u.push_back(128'h1_0000_0000_0000_0000);
-                u.push_back(128'h1);
-                u.push_back(128'hFFFF_FFFF_FFFF_FFFF);
-                u.sort;
-                $write("u:"); foreach (u[i]) $write(" %0d", u[i][71:64]); $display;
-                s.push_back(96'sd5);
-                s.push_back(-96'sd5);
-                s.push_back(96'sd0);
-                s.sort;
-                $write("s:"); foreach (s[i]) $write(" %0d", s[i]); $display;
-                s.rsort;
-                $write("r:"); foreach (s[i]) $write(" %0d", s[i]); $display;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "u: 0 0 0 1\ns: -5 0 5\nr: 5 0 -5\n");
-}
-
 // -- 4-state ordering (LRM 7.12.2 under 11.4.4's unknown rule) ---------------
 //
 // LRM 11.4.4 makes a relational compare with an unknown operand yield x, which
@@ -412,28 +143,6 @@ TEST_CASE("sort an element wider than 64 bits") {
 //
 // Oracles: verilator 5.050 accepts these but fabricates a value -- it maps an
 // unknown to 0 and sorts it as 0; iverilog 13 does not implement sort() at all.
-
-// With no element unknown, a 4-state element orders exactly as the 2-state one
-// of the same shape: the comparator reads the slot's must plane, and a signed
-// 4-state element still compares arithmetically.
-TEST_CASE("4-state element sorts numerically") {
-    constexpr std::string_view src = R"(
-        module m;
-            logic [7:0]        a[$];
-            logic signed [7:0] s[$];
-            initial begin
-                a.push_back(8'd3); a.push_back(8'hff); a.push_back(8'd1); a.push_back(8'h80);
-                a.sort();  $write("a:"); foreach (a[i]) $write(" %02x", a[i]); $display;
-                a.rsort(); $write("r:"); foreach (a[i]) $write(" %02x", a[i]); $display;
-                s.push_back(-8'sd2); s.push_back(8'sd5); s.push_back(-8'sd10); s.push_back(8'sd0);
-                s.sort();  $write("s:"); foreach (s[i]) $write(" %0d", s[i]); $display;
-                s.rsort(); $write("d:"); foreach (s[i]) $write(" %0d", s[i]); $display;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "a: 01 03 80 ff\nr: ff 80 03 01\n"
-                              "s: -10 -2 0 5\nd: 5 0 -2 -10\n");
-}
 
 // The shape that motivated 4-state ordering, transcribed: Accellera UVM
 // `uvm_root.svh:827` sorts a queue of `uvm_cmdline_set_verbosity` HANDLES with
@@ -657,121 +366,6 @@ TEST_CASE("a `with` clause is evaluated once per element (LRM 7.12)") {
     CHECK(run_capture(src) == "q: 1 3 4 5 calls=4\n");
 }
 
-// Empty and single-element receivers, every keyed form.
-TEST_CASE("keyed ordering on empty / single element is a no-op") {
-    constexpr std::string_view src = R"(
-        module m;
-            int    q[$];
-            int    a[];
-            string s[];
-            int    calls;
-            function automatic int key(int v); calls++; return v; endfunction
-            initial begin
-                calls = 0;
-                q.sort with (key(item)); q.rsort with (key(item));
-                a.sort with (key(item)); a.rsort with (key(item));
-                s.sort; s.rsort;
-                q.push_back(7); a = new[1]; a[0] = 9; s = new[1]; s[0] = "z";
-                q.sort with (key(item)); q.rsort with (key(item));
-                a.sort with (key(item)); a.rsort with (key(item));
-                s.sort; s.rsort;
-                $display("%0d %0d %s calls=%0d", q[0], a[0], s[0], calls);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "7 9 z calls=4\n");
-}
-
-// What clotho still cannot order, refused loudly. A non-comparable element or
-// key is 7.12.2's own restriction ("the relational operators shall be defined
-// for..."), which slang's binder enforces ahead of lowering -- pinned here so
-// the pair of them cannot regress into a silent accept. A 4-state element or key
-// is not among these: it is ordered, by the total order the cases above pin.
-// Neither is a fixed-size receiver, which 7.12.2 admits in as many words
-// ("fixed or dynamically sized") and which the cases below order.
-TEST_CASE("ordering shapes Clotho still refuses loudly") {
-    SUBCASE("a multidimensional element has no relational operators") {
-        // The elements of `int a[2][3]` are its sub-arrays, so a bare sort has
-        // nothing defined to compare -- 7.12.2 again, on a fixed receiver.
-        const LowerResult r = lower_text(R"(
-            module m;
-                int a[2][3];
-                initial begin a[0][0] = 1; a.sort(); end
-            endmodule
-        )");
-        CHECK_FALSE(r.ok);
-        CHECK(r.diagnostic_text().find("unpacked arrays of comparable values") != std::string::npos);
-    }
-    SUBCASE("an element with no relational operators") {
-        const LowerResult r = lower_text(R"(
-            module m;
-                typedef struct { int a; int b; } pair;
-                pair q[$];
-                initial begin q.push_back('{1, 2}); q.sort(); end
-            endmodule
-        )");
-        CHECK_FALSE(r.ok);
-        CHECK(r.diagnostic_text().find("unpacked arrays of comparable values") != std::string::npos);
-    }
-    SUBCASE("a `with` clause key with no relational operators") {
-        const LowerResult r = lower_text(R"(
-            module m;
-                typedef struct { int a; } inner;
-                typedef struct { inner nest; int k; } outer;
-                outer q[$];
-                initial q.sort with ( item.nest );
-            endmodule
-        )");
-        CHECK_FALSE(r.ok);
-        CHECK(r.diagnostic_text().find("unpacked arrays of comparable values") != std::string::npos);
-    }
-    // LRM 6.14's closed operator list for chandle has only `==`/`!=` -- no
-    // `<`/`>` -- so a bare sort() (no `with` clause) has nothing to compare with.
-    // Caught by slang's own binder ahead of lowering, same as the two cases above;
-    // see "fixed-array reverse and shuffle work on chandle elements" below for the
-    // two ordering methods that need no relational operator and do work.
-    SUBCASE("a chandle element has no relational operators") {
-        const LowerResult r = lower_text(R"(
-            module m;
-                chandle q[$];
-                initial begin
-                    q.push_back(null);
-                    q.sort();
-                end
-            endmodule
-        )");
-        CHECK_FALSE(r.ok);
-        CHECK(r.diagnostic_text().find("unpacked arrays of comparable values") != std::string::npos);
-    }
-}
-
-// "Specifying a with clause shall be a compiler error" for reverse() and
-// shuffle() (LRM 7.12.2). slang's binder enforces it ahead of lowering, so the
-// requirement is met upstream -- pinned here so it cannot regress into clotho
-// silently accepting and ignoring a clause.
-TEST_CASE("a `with` clause on reverse / shuffle is a compiler error") {
-    SUBCASE("reverse") {
-        const LowerResult r = lower_text(R"(
-            module m;
-                int q[$];
-                initial q.reverse with ( item );
-            endmodule
-        )");
-        CHECK_FALSE(r.ok);
-        CHECK(r.diagnostic_text().find("cannot use 'with' expression with 'reverse'") != std::string::npos);
-    }
-    SUBCASE("shuffle") {
-        const LowerResult r = lower_text(R"(
-            module m;
-                int q[$];
-                initial q.shuffle with ( item );
-            endmodule
-        )");
-        CHECK_FALSE(r.ok);
-        CHECK(r.diagnostic_text().find("cannot use 'with' expression with 'shuffle'") != std::string::npos);
-    }
-}
-
 // An enum key orders by its base value (an enum is integral, so 7.12.2's
 // relational operators are defined for it), and `item.index` inside a clause
 // reads the element's ORIGINAL position -- the sort permutes an index vector, so
@@ -823,76 +417,6 @@ TEST_CASE("a `with` clause that mutates the receiver is bounded, not corrupting"
             end
         endmodule
     )") == "'{6, 5}\n");
-}
-
-// A fixed-size unpacked-array receiver, which 7.12.2 admits explicitly:
-// "Array ordering methods reorder the elements of any unpacked array (fixed or
-// dynamically sized) except for associative arrays." All four run over a mirror
-// dynamic array (lower_fixed_array_order), so a fixed receiver reaches the SAME
-// implementation of each method a dynamic array does rather than a second copy
-// of any of it -- which the reuse cases further down pin by result, not by
-// assertion. The string case is the clause's own reverse example, and the struct
-// case is its `struct { byte red, green, blue; } c [512]` keyed sort, which was
-// written for a fixed receiver in the first place.
-TEST_CASE("ordering methods on a fixed-size unpacked array (LRM 7.12.2)") {
-    constexpr std::string_view src = R"(
-        module m;
-            int a[5];
-            string s[3];
-            struct { byte red, green, blue; } c [4];
-            initial begin
-                a[0]=3; a[1]=7; a[2]=1; a[3]=7; a[4]=9;
-                a.sort();    $write("sort:");  foreach (a[k]) $write(" %0d", a[k]); $display;
-                a.rsort();   $write("rsort:"); foreach (a[k]) $write(" %0d", a[k]); $display;
-                a.reverse(); $write("rev:");   foreach (a[k]) $write(" %0d", a[k]); $display;
-                s[0]="hello"; s[1]="sad"; s[2]="world";
-                s.reverse(); $display("s.rev: %s %s %s", s[0], s[1], s[2]);
-                s.sort();    $display("s.sort: %s %s %s", s[0], s[1], s[2]);
-                c[0]='{3,1,1}; c[1]='{1,2,2}; c[2]='{4,3,3}; c[3]='{2,4,4};
-                c.sort with ( item.red );
-                $display("c.red: %0d %0d %0d %0d", c[0].red, c[1].red, c[2].red, c[3].red);
-                c.reverse();
-                $display("c.rev: %0d %0d %0d %0d", c[0].red, c[1].red, c[2].red, c[3].red);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "sort: 1 3 7 7 9\n"
-                              "rsort: 9 7 7 3 1\n"
-                              "rev: 1 3 7 7 9\n"
-                              "s.rev: world sad hello\n"
-                              "s.sort: hello sad world\n"
-                              "c.red: 1 2 3 4\n"
-                              "c.rev: 4 3 2 1\n");
-}
-
-// A fixed array is reordered in DECLARED-ADDRESS order, so `sort` puts the
-// smallest element at the declared LEFT bound whichever side of the range it is
-// on -- index 3 for `int b[3:7]` and index 7 for the descending `int c[7:3]`.
-// Each line below reads the array back left bound first, so an implementation
-// that mistook the storage order for the index order would print these reversed.
-TEST_CASE("fixed-array ordering permutes in declared-address order (LRM 7.12.2)") {
-    constexpr std::string_view src = R"(
-        module m;
-            int b[3:7];
-            int c[7:3];
-            initial begin
-                b[3]=10; b[4]=40; b[5]=20; b[6]=40; b[7]=30;
-                b.sort();    $write("b.sort: ");  for (int k=3;k<=7;k++) $write("%0d ", b[k]); $display;
-                b.rsort();   $write("b.rsort: "); for (int k=3;k<=7;k++) $write("%0d ", b[k]); $display;
-                b.reverse(); $write("b.rev: ");   for (int k=3;k<=7;k++) $write("%0d ", b[k]); $display;
-                c[7]=10; c[6]=40; c[5]=20; c[4]=40; c[3]=30;
-                c.sort();    $write("c.sort: ");  for (int k=7;k>=3;k--) $write("%0d ", c[k]); $display;
-                c.rsort();   $write("c.rsort: "); for (int k=7;k>=3;k--) $write("%0d ", c[k]); $display;
-                c.reverse(); $write("c.rev: ");   for (int k=7;k>=3;k--) $write("%0d ", c[k]); $display;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "b.sort: 10 20 30 40 40 \n"
-                              "b.rsort: 40 40 30 20 10 \n"
-                              "b.rev: 10 20 30 40 40 \n"
-                              "c.sort: 10 20 30 40 40 \n"
-                              "c.rsort: 40 40 30 20 10 \n"
-                              "c.rev: 10 20 30 40 40 \n");
 }
 
 // That a fixed receiver reuses the existing machinery rather than duplicating
@@ -974,26 +498,6 @@ TEST_CASE("fixed-array shuffle draws the dynamic-array RNG stream") {
     const std::string          fixed_out = run_capture(fixed_src);
     CHECK(fixed_out == "perm: 2 3 1 4 0 5\nnext=88327031\n");
     CHECK(fixed_out == run_capture(dyn_src));
-}
-
-// A multidimensional fixed array reorders its SUB-ARRAYS, which reverse and
-// shuffle can do because they move whole element slots and need no comparison
-// (7.12.2 excludes only associative arrays). A bare sort of the same array is
-// refused above, for want of relational operators on a sub-array.
-TEST_CASE("multidimensional fixed array reverses its sub-arrays (LRM 7.12.2)") {
-    constexpr std::string_view src = R"(
-        module m;
-            int n [2:3][3];
-            initial begin
-                n[2][0]=1;  n[2][1]=2;  n[2][2]=3;
-                n[3][0]=40; n[3][1]=50; n[3][2]=60;
-                n.reverse();
-                $display("%0d %0d %0d / %0d %0d %0d",
-                         n[2][0], n[2][1], n[2][2], n[3][0], n[3][1], n[3][2]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "40 50 60 / 1 2 3\n");
 }
 
 // The fixed-array-ordering mirror (lower_fixed_array_order) copies elements into

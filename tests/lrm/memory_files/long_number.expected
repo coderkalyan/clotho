@@ -1,0 +1,3 @@
+logic [7:0]: a5 22
+byte: ff
+logic [32:0]: z00000001

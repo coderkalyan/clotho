@@ -14,13 +14,12 @@
 // it waits on), and Icarus agrees on every one; the rest 2026-12-02 for this
 // rule's boundaries, where Icarus agrees except where a case says otherwise.
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 
 #include <doctest/doctest.h>
-#include <unistd.h>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "ir/Jit.h"
 #include "ir/SimConfig.h"
@@ -34,28 +33,7 @@ std::string run_capture(std::string_view source, bool as_written, ir::Simulation
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
     REQUIRE(r.module != nullptr);
 
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module, nullptr, config);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::string out;
-    std::rewind(tmp);
-    char   buf[4096];
-    size_t n = 0;
-    while ((n = std::fread(buf, 1, sizeof buf, tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
+    return test::capture_stdout([&] { ir::run_jit(*r.module, nullptr, config); });
 }
 
 void check_self_waits(std::string_view source, const std::string& expected) {

@@ -1,0 +1,4 @@
+sort name: a b c
+sort offset: c b a
+rsort offset: a b c
+rsort name: c b a

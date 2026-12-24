@@ -4,11 +4,14 @@
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "ir/Jit.h"
 
 using namespace clotho;
+using test::check_rejected;
+using test::run_capture;
 
 // `program` blocks per LRM §24. A program elaborates exactly like a module --
 // same scope, same variables, same subroutines -- and differs in one thing: its
@@ -25,45 +28,6 @@ using namespace clotho;
 // loudly rather than given module semantics again.
 
 namespace {
-
-// JIT-run a design and capture stdout (mirrors display_test.cpp / final_test.cpp).
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
-
-// Assert that `source` is rejected by the frontend with a diagnostic containing
-// `needle`. Covers both clotho's own guards and the LRM 24.3 rules slang
-// enforces before lowering ever sees them.
-void check_rejected(std::string_view source, std::string_view needle) {
-    const LowerResult r = lower_text(source);
-    CHECK_FALSE(r.ok);
-    CHECK_MESSAGE(r.diagnostic_text().find(needle) != std::string::npos, r.diagnostic_text());
-}
 
 // Assert that `source` lowers but the backend refuses it, with `needle` in the
 // message it writes to stderr. Used for the two rejections that are properties

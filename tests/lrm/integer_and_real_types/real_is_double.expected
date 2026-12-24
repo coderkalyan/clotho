@@ -1,0 +1,5 @@
+real 9007199254740991
+realtime 9007199254740991
+excess precision lost 1
+0.1 + 0.2 == 0.3: 0
+bits bff8000000000000

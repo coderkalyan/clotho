@@ -1,0 +1,4 @@
+p up: 1 2 0
+q up: 0 2 1
+p down: 0 2 1
+q down: 1 2 0
