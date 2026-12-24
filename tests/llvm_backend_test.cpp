@@ -3862,7 +3862,8 @@ TEST_CASE("$readmemh into a memory of 33-bit elements loads x and z") {
         module m;
             logic [32:0] mem [0:2];
             initial begin
-                $readmemh(")") + path + R"(", mem);
+                $readmemh(")") +
+                            path + R"(", mem);
                 foreach (mem[k]) $display("%h", mem[k]);
             end
         endmodule
@@ -6842,6 +6843,22 @@ TEST_CASE("an unpacked aggregate scan destination is rejected") {
     CHECK(r.diagnostic_text().find(
             "$fscanf / $sscanf into an unpacked aggregate destination is not supported") !=
           std::string::npos);
+}
+
+// LRM 21.3.4.3 lists integral, string, real and array-of-byte targets.
+TEST_CASE("a scan destination that holds neither a number nor text is rejected") {
+    for (const char* target : { "C t;", "event t;", "chandle t;", "virtual I t;", "mailbox #(int) t;", "CG t;" }) {
+        for (const char* call : { "$sscanf(\"1\", \"%d\", t)", "$fscanf(1, \"%s\", t)" }) {
+            CAPTURE(target);
+            CAPTURE(call);
+            const LowerResult r =
+              lower_text(std::string("interface I; endinterface module m; class C; endclass covergroup CG; endgroup ") +
+                         target + " int n; initial n = " + call + "; endmodule");
+            CHECK_FALSE(r.ok);
+            CHECK(r.diagnostic_text().find("$fscanf / $sscanf shall not read into a variable of type '") !=
+                  std::string::npos);
+        }
+    }
 }
 
 // The file-io write-backs are blocking writes: each must service the target

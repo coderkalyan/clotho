@@ -547,16 +547,14 @@ extern "C" void rt_sformat_str(rt_string* dst, const char* fmt, uint32_t argc, c
     rt_string_assign_bytes(dst, out.data(), out.size(), site);
 }
 
-extern "C" int32_t rt_fgets_str(rt_string* dst, int32_t fd, const rt_alloc_site* site) {
+extern "C" int32_t rt_fgets_str(rt_string* dst, int32_t fd, uint32_t limit, const rt_alloc_site* site) {
     io_ensure_init();
     std::FILE* f = fd_stream(fd);
     if (f == nullptr) {
         return 0;
     }
-    // No fixed width to cap at (unlike rt_fgets's packed-vector capacity): read
-    // the whole line, stopping after a newline or at EOF.
     std::string line;
-    for (;;) {
+    while (limit == 0 || line.size() < limit) {
         const int c = std::fgetc(f);
         if (c == EOF) {
             break;

@@ -812,12 +812,12 @@ struct rt_string;
 void rt_sformat_str(struct rt_string* dst, const char* fmt, uint32_t argc, const rt_arg* argv,
                     const rt_alloc_site* site, const rt_fmt_dyn* dyn);
 
-// $fgets(str, fd) into a `string` destination: no fixed width, so the whole
-// line is read (stopping after a newline or at EOF) and assigned to `dst`.
+// $fgets(str, fd) into a `string` destination: a line is read (stopping after a
+// newline, at EOF, or after `limit` characters unless that is 0) and assigned to `dst`.
 // -> the character count, or 0 on EOF / error, in which case `dst` is left
 // unchanged (matches rt_fgets's packed-vector behavior on a 0-byte read).
 // `site` locates the read for an allocation-failure report.
-int32_t rt_fgets_str(struct rt_string* dst, int32_t fd, const rt_alloc_site* site);
+int32_t rt_fgets_str(struct rt_string* dst, int32_t fd, uint32_t limit, const rt_alloc_site* site);
 
 // $ferror(fd, str) (LRM §21.3.6): write the descriptor's most recent error message
 // into the string variable at `mm` / `z` (`width` bits) and return its error code

@@ -1311,8 +1311,6 @@ private:
 
     const Guarded& path_root(Index i) const;
 
-    bool in_assoc_entry(Index i) const;
-
     Guarded packed_place(Guarded lv, Index at, Index offset, uint32_t width, BoundsWhat what);
 
     Guarded const_part_place(Guarded lv, const PartSelect& ps);
@@ -1401,30 +1399,20 @@ private:
 
     void lower_fgets(Index i);
 
-    std::tuple<llvm::Value*, llvm::Value*, uint32_t, uint32_t> string_dest(const Guarded& g, const char* who);
-
-    // A write-back target the runtime cannot address as a whole vector (a bit / part
-    // select, or a member of a packed aggregate), as a scratch vector it fills; the
-    // value is then stored through the place like an assignment (scratch_commit).
-    struct ScratchDest {
-        llvm::Value* mm;        // i(2*width) must|may, or iW when `two_state`
-        llvm::Value* z;         // iW z plane, a null pointer when the place stores none
-        uint32_t     width;     // the selection's width rounded up to whole bytes
-        bool         two_state; // the place is 2-state
+    // The variable a system task writes its result to.
+    struct VectorDest {
+        llvm::Value* mm; // i(2*width) must|may, or iW when `two_state`
+        llvm::Value* z;  // iW z plane, a null pointer when there is none
+        uint32_t     width;
+        bool         two_state;
     };
-    ScratchDest scratch_dest(const Guarded& g);
-    void        scratch_commit(const Guarded& g, const ScratchDest& s);
-
-    // An output argument that the call writes only if it has something to write.
-    struct OutputArg {
-        Index                      arg;
-        bool                       entry;         // the target is in an entry of an associative array
-        Guarded                    lv;            // the target, read: an absent entry is not allocated
-        llvm::Value*               str = nullptr; // stands in for a string target
-        std::optional<ScratchDest> vec = {};      // stands in for a packed one
+    struct StringDest {
+        llvm::Value* str;
     };
-    OutputArg output_arg(Index i);
-    void      commit_output(const OutputArg& out, llvm::Value* written);
+    using TaskDest = std::variant<VectorDest, StringDest>;
+    TaskDest task_dest(Index i);
+
+    void store_scan_arg(Index i, llvm::Value* arg, const TaskDest& dst);
 
     // LRM 21.3.3. A runtime format passes rt_string_data directly (NUL-terminated, borrowed for the call).
     struct FormatArg {
