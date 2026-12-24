@@ -1964,3 +1964,34 @@ TEST_CASE("virtual interface: handles in a class property queue, a mailbox and a
     )");
     CHECK(out == "1 2\n9\n1 7\n5 1\n");
 }
+
+// LRM 25.9, 10.4.2. A handle names one specialization of the interface, whose members can have
+// other types than those of the next.
+TEST_CASE("nonblocking writes through handles to two specializations of an interface are kept apart") {
+    CHECK(run_capture(R"(
+        interface bus #(int W = 8);
+          struct { logic [31:0] addr; logic [W-1:0] data; longint stamp; int id; } s;
+          logic [W-1:0] m [2];
+        endinterface
+        class driver #(int W = 8);
+          virtual bus #(W) vif;
+          task send(logic [W-1:0] d, int i);
+            vif.s.data <= d; vif.s.stamp <= 64'h1122334455667788; vif.s.id <= i; vif.m[i] <= ~d;
+          endtask
+        endclass
+        module top;
+          bus #(8) a(); bus #(32) b0(); bus #(32) b1();
+          driver #(8) da = new; driver #(32) d0 = new, d1 = new;
+          initial begin
+            da.vif = a; d0.vif = b0; d1.vif = b1;
+            da.send(8'h5a, 0); d0.send(32'h12345678, 1); d1.send(32'h89abcdef, 0);
+            #1;
+            $display("%h %h %0d %h", a.s.data, a.s.stamp, a.s.id, a.m[0]);
+            $display("%h %h %0d %h", b0.s.data, b0.s.stamp, b0.s.id, b0.m[1]);
+            $display("%h %h %0d %h", b1.s.data, b1.s.stamp, b1.s.id, b1.m[0]);
+            d1.send(32'h0, 1); #1 $display("%h %h", b1.s.data, b1.m[1]);
+          end
+        endmodule
+    )") == "5a 1122334455667788 0 a5\n12345678 1122334455667788 1 edcba987\n"
+           "89abcdef 1122334455667788 0 76543210\n00000000 ffffffff\n");
+}
