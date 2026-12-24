@@ -386,128 +386,139 @@ void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vect
     }
 }
 
-// LRM 13.4.4: a `fork … join_none` inside a FUNCTION schedules processes that can
-// only become active after that function has returned, and the LRM allows the call
-// "provided that the thread calling the function is created by an initial
-// procedure, always procedure, or fork block from one of those procedures and in a
-// context in which a side effect is allowed", requiring an error at compile or run
-// time otherwise. Its own example is the illegal shape: a static-variable
-// initializer calling such a function, with the same verdict for a continuous
-// assignment.
+// LRM 13.4.4: a function may schedule an event that cannot become active until
+// after it has returned -- by a nonblocking assignment, `->>`, a clocking drive or
+// `fork … join_none` -- and calling one is allowed "provided that the thread calling
+// the function is created by an initial procedure, always procedure, or fork block
+// from one of those procedures and in a context in which a side effect is allowed",
+// with an error at compile or run time otherwise. Its own example is the illegal
+// shape: a static-variable initializer calling such a function, with the same
+// verdict for a continuous assignment. The error is the call's.
 //
-// The offending pair is (spawning body, calling context) and neither half can see
+// TODO(#335): a blocking trigger `->` is not counted. It unblocks its waiters at
+// once (15.5.1), and whether the clause covers it is open.
+//
+// The offending pair is (scheduling body, calling context) and neither half can see
 // the other -- a function is lowered once and knows nothing of its callers -- so it
-// is answered here, once, over the whole lowered call graph. A fork in a PROCESS
-// body needs no check: slang refuses one in `always_comb` / `always_latch` and
-// there is no way to write one in a continuous assignment or in a
-// compiler-synthesized body.
+// is answered here, once, over the whole lowered call graph.
 //
-// "Spawning" covers tasks too, not just functions: a `final` block may enable a
-// task, and a `join_none` inside one has children the drain will never reach.
-struct SpawnGraph {
-    // Whether this body contains a fork or calls something that does.
-    std::vector<uint8_t> spawns;
-    // The fork site the body reaches, for the report.
-    std::vector<ir::SourceLoc> site;
+// Tasks are bodies too: a `final` block may enable one, and a `join_none` inside it
+// has children the drain will never reach.
 
-    [[nodiscard]] bool any() const {
-        return std::ranges::any_of(spawns, [](uint8_t s) { return s != 0; });
-    }
-};
-
-// Every function this body calls or enables. Fork children are deliberately NOT
-// followed: the body that forks is already marked by the Fork itself, and a child
-// is a thread of its own whose legality follows its parent's.
-void spawn_callees(const ir::Ir& ir, std::vector<ir::FunctionId>& out) {
-    for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-        const auto                i = static_cast<ir::Index>(k);
-        const ir::Inst::Payload& p = ir.payload(i);
-        switch (ir.tag(i)) {
-            case ir::Inst::Tag::Call:
-                out.push_back(ir.extra_data<ir::CallInfo>(p.extra).func);
-                break;
-            case ir::Inst::Tag::TaskCall:
-                out.push_back(ir.extra_data<ir::TaskCallInfo>(p.extra).func);
-                break;
-            case ir::Inst::Tag::CallVirtual:
-            case ir::Inst::Tag::TaskCallVirtual:
-                // The statically named target only -- the same bound the backend's
-                // own reachability walks document.
-                out.push_back(ir.extra_data<ir::VirtualCallInfo>(p.extra).func);
-                break;
-            default:
-                break;
+// Whether instruction `i` itself schedules such an event.
+bool schedules_event(const ir::Module& m, const ir::Ir& ir, ir::Index i) {
+    switch (ir.tag(i)) {
+        case ir::Inst::Tag::Fork:
+        case ir::Inst::Tag::StoreNb:
+        case ir::Inst::Tag::StoreNbDelay:
+        case ir::Inst::Tag::StoreNbEvent:
+        case ir::Inst::Tag::StoreNbGated:
+        case ir::Inst::Tag::HandleCopyNb:
+        case ir::Inst::Tag::EventTriggerNb:
+        case ir::Inst::Tag::EventTriggerNbEvent:
+        case ir::Inst::Tag::EventTriggerNbDelayed:
+            return true;
+        case ir::Inst::Tag::Store: {
+            // A clocking drive (LRM 14.16), which stores its pending flag.
+            const ir::Index dst = ir.payload(i).binary.l;
+            if (ir.tag(dst) == ir::Inst::Tag::Signal) {
+                return m.signal(ir.payload(dst).signal).clocking_pend;
+            }
+            return ir.tag(dst) == ir::Inst::Tag::IfaceSignal &&
+                   m.signal(ir.extra_data<ir::IfaceMember>(ir.payload(dst).op_extra.extra).signal.rep).clocking_pend;
         }
+        default:
+            return false;
     }
 }
 
-SpawnGraph build_spawn_graph(const ir::Module& m) {
-    const size_t nfn = m.function_count();
-    SpawnGraph   g{ std::vector<uint8_t>(nfn, 0), std::vector<ir::SourceLoc>(nfn, ir::SourceLoc{ 0 }) };
+// The function instruction `i` calls or enables. Fork children are deliberately NOT
+// followed: the body that forks is already marked by the Fork itself, and a child
+// is a thread of its own whose legality follows its parent's.
+std::optional<ir::FunctionId> callee_of(const ir::Ir& ir, ir::Index i) {
+    const ir::Inst::Payload& p = ir.payload(i);
+    switch (ir.tag(i)) {
+        case ir::Inst::Tag::Call:
+            return ir.extra_data<ir::CallInfo>(p.extra).func;
+        case ir::Inst::Tag::TaskCall:
+            return ir.extra_data<ir::TaskCallInfo>(p.extra).func;
+        case ir::Inst::Tag::CallVirtual:
+        case ir::Inst::Tag::TaskCallVirtual:
+            // The statically named target only -- the same bound the backend's
+            // own reachability walks document.
+            return ir.extra_data<ir::VirtualCallInfo>(p.extra).func;
+        default:
+            return std::nullopt;
+    }
+}
+
+// Per function, the statement matching `direct` that a call of it reaches, in its own
+// body or in what that calls, or SourceLoc{0} when it reaches none.
+template<typename Direct>
+std::vector<ir::SourceLoc> reached_by_call(const ir::Module& m, Direct direct) {
+    const auto                 nfn = static_cast<uint32_t>(m.function_count());
+    std::vector<ir::SourceLoc> site(nfn, ir::SourceLoc{ 0 });
+    std::vector<uint32_t>      work;
     for (uint32_t f = 0; f < nfn; ++f) {
         const ir::Ir& ir = m.function(static_cast<ir::FunctionId>(f)).ir;
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
             const auto i = static_cast<ir::Index>(k);
-            if (ir.tag(i) == ir::Inst::Tag::Fork) {
-                g.spawns[f] = 1;
-                g.site[f]   = ir.loc(i);
+            if (direct(ir, i)) {
+                site[f] = ir.loc(i);
+                work.push_back(f);
                 break;
             }
         }
     }
-    if (!g.any()) {
-        return g; // No fork anywhere: the common case pays one scan and stops.
+    if (work.empty()) {
+        return site;
     }
-    // Relax over the call edges. A DAG converges in at most as many rounds as it
-    // has functions; a cycle (recursion) needs no more, since the flag only ever
-    // goes from 0 to 1.
-    std::vector<ir::FunctionId> callees;
-    bool                        changed = true;
-    while (changed) {
-        changed = false;
-        for (uint32_t f = 0; f < nfn; ++f) {
-            if (g.spawns[f] != 0) {
-                continue;
-            }
-            callees.clear();
-            spawn_callees(m.function(static_cast<ir::FunctionId>(f)).ir, callees);
-            for (const ir::FunctionId c : callees) {
-                const auto ci = static_cast<uint32_t>(c);
-                if (ci < nfn && g.spawns[ci] != 0) {
-                    g.spawns[f] = 1;
-                    g.site[f]   = g.site[ci];
-                    changed     = true;
-                    break;
-                }
+    std::vector<std::vector<uint32_t>> callers(nfn);
+    for (uint32_t f = 0; f < nfn; ++f) {
+        const ir::Ir& ir = m.function(static_cast<ir::FunctionId>(f)).ir;
+        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
+            if (const auto c = callee_of(ir, static_cast<ir::Index>(k))) {
+                callers[static_cast<uint32_t>(*c)].push_back(f);
             }
         }
     }
-    return g;
+    // A function enters the worklist once, when it is first reached.
+    for (size_t k = 0; k < work.size(); ++k) {
+        for (const uint32_t f : callers[work[k]]) {
+            if (site[f] == ir::SourceLoc{ 0 }) {
+                site[f] = site[work[k]];
+                work.push_back(f);
+            }
+        }
+    }
+    return site;
 }
 
-// The first fork site `ir` reaches, directly or through a call, or SourceLoc{0}.
-ir::SourceLoc spawn_site_of(const SpawnGraph& g, const ir::Ir& ir) {
+// A call in a body that reaches a scheduling statement, and that statement.
+struct SchedulingCall {
+    ir::SourceLoc call;
+    ir::SourceLoc site;
+};
+
+// The first such call in `ir`, `reached` being reached_by_call's answer.
+std::optional<SchedulingCall> first_scheduling_call(const std::vector<ir::SourceLoc>& reached, const ir::Ir& ir) {
     for (uint32_t k = 0; k < ir.inst_count(); ++k) {
         const auto i = static_cast<ir::Index>(k);
-        if (ir.tag(i) == ir::Inst::Tag::Fork) {
-            return ir.loc(i);
+        const auto c = callee_of(ir, i);
+        if (c && reached[static_cast<uint32_t>(*c)] != ir::SourceLoc{ 0 }) {
+            return SchedulingCall{ ir.loc(i), reached[static_cast<uint32_t>(*c)] };
         }
     }
-    std::vector<ir::FunctionId> callees;
-    spawn_callees(ir, callees);
-    for (const ir::FunctionId c : callees) {
-        const auto ci = static_cast<uint32_t>(c);
-        if (ci < g.spawns.size() && g.spawns[ci] != 0) {
-            return g.site[ci];
-        }
-    }
-    return ir::SourceLoc{ 0 };
+    return std::nullopt;
 }
 
-// Why this process is not a thread LRM 13.4.4 lets spawn, or null when it is one.
+// Why this process is not a thread LRM 13.4.4 lets schedule, or null when it is one.
 const char* non_spawn_root(const ir::Process& p) {
     if (p.spawn_root) {
         return nullptr;
+    }
+    if (p.event_net) {
+        return "an event control expression";
     }
     switch (p.activation) {
         case ir::Activation::PreInit:
@@ -527,47 +538,56 @@ const char* non_spawn_root(const ir::Process& p) {
     }
 }
 
-void report_bad_spawn(std::string_view where, ir::SourceLoc site, ir::SourceSpan root,
-                      std::vector<Diagnostic>& out) {
+// An error at `at`, where `where` calls a function that schedules an event at `site`
+// (or does so itself, when the two are one).
+void report_bad_spawn(std::string_view where, ir::SourceLoc at, ir::SourceLoc site, std::vector<Diagnostic>& out) {
     Diagnostic d = LowerError{
         ErrorReason::Illegal,
-        "a function that spawns a background process (fork..join_none, LRM "
-        "13.4.4) is called from " +
-          std::string(where) +
-          ", which is not a thread of an initial or always procedure: the "
-          "spawned process could not become active",
-        ir::SourceSpan{ site, site }
+        "a function that schedules an event (nonblocking assignment, `->>`, clocking drive or "
+        "fork..join_none; LRM 13.4.4) is called from " +
+          std::string(where) + ", which is not a thread of an initial or always procedure",
+        ir::SourceSpan{ at, at }
     }.diagnostic();
-    if (root.valid()) {
+    if (site != at) {
         d.notes.push_back(Diagnostic{ .severity = Severity::Note,
                                       .origin   = DiagnosticOrigin::Lowering,
                                       .code     = std::string(error_tag(ErrorReason::Illegal)),
-                                      .message  = "called from here",
-                                      .span     = root });
+                                      .message  = "the event is scheduled here",
+                                      .span     = ir::SourceSpan{ site, site } });
     }
     out.push_back(std::move(d));
 }
 
-// Report every call of a spawning body from a context LRM 13.4.4 does not allow.
+// Report every call of a scheduling body from a context LRM 13.4.4 does not allow.
 void check_spawn_roots(const ir::Module& m, std::vector<Diagnostic>& out) {
-    const SpawnGraph g = build_spawn_graph(m);
-    if (!g.any()) {
-        return;
-    }
+    const std::vector<ir::SourceLoc> reached =
+      reached_by_call(m, [&](const ir::Ir& ir, ir::Index i) { return schedules_event(m, ir, i); });
     for (const ir::Process& p : m.processes()) {
         const char* where = non_spawn_root(p);
         if (where == nullptr) {
             continue;
         }
-        const ir::SourceLoc site = spawn_site_of(g, p.ir);
-        if (site != ir::SourceLoc{ 0 }) {
-            report_bad_spawn(where, site, p.span, out);
+        // A `final` block can hold a `fork` of its own. Its other statements are not
+        // calls, and the synthesized processes store nonblocking.
+        bool forks = false;
+        for (uint32_t k = 0; k < p.ir.inst_count() && !forks; ++k) {
+            const auto i = static_cast<ir::Index>(k);
+            if (p.ir.tag(i) == ir::Inst::Tag::Fork) {
+                report_bad_spawn(where, p.ir.loc(i), p.ir.loc(i), out);
+                forks = true;
+            }
+        }
+        if (forks) {
+            continue;
+        }
+        if (const auto bad = first_scheduling_call(reached, p.ir)) {
+            report_bad_spawn(where, bad->call, bad->site, out);
         }
     }
     // Bodies that are not processes and have no calling thread at all. A $strobe /
     // $monitor body runs in Postponed, where LRM 4.4.2.9 forbids a value change; a
     // DPI export is entered from native C. An action block (ReactivePend) is NOT
-    // here: it is reactive code of the assertion's own thread and may spawn.
+    // here: it is reactive code of the assertion's own thread and may schedule.
     const auto deferred_bodies = [&](const ir::Ir& ir) {
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
             const auto  i   = static_cast<ir::Index>(k);
@@ -575,11 +595,10 @@ void check_spawn_roots(const ir::Module& m, std::vector<Diagnostic>& out) {
             if (tag != ir::Inst::Tag::StrobePend && tag != ir::Inst::Tag::MonitorSet) {
                 continue;
             }
-            const auto f = static_cast<uint32_t>(
-              ir.extra_data<ir::StrobePendInfo>(ir.payload(i).extra).func);
-            if (f < g.spawns.size() && g.spawns[f] != 0) {
-                report_bad_spawn("a $strobe / $monitor body, which runs in the Postponed region",
-                                 g.site[f], ir::SourceSpan{ ir.loc(i), ir.loc(i) }, out);
+            const ir::FunctionId body = ir.extra_data<ir::StrobePendInfo>(ir.payload(i).extra).func;
+            if (const auto bad = first_scheduling_call(reached, m.function(body).ir)) {
+                report_bad_spawn(
+                  "a $strobe / $monitor body, which runs in the Postponed region", bad->call, bad->site, out);
             }
         }
     };
@@ -589,16 +608,21 @@ void check_spawn_roots(const ir::Module& m, std::vector<Diagnostic>& out) {
     for (uint32_t f = 0; f < m.function_count(); ++f) {
         deferred_bodies(m.function(static_cast<ir::FunctionId>(f)).ir);
     }
+    if (m.dpi_exports.empty()) {
+        return;
+    }
+    // LRM 13.4.4 judges the thread that makes the call, and C called from an initial
+    // procedure carries that thread into the export. Clotho enters an export with no
+    // thread to fork from, which only a fork needs. #336
+    const std::vector<ir::SourceLoc> forking =
+      reached_by_call(m, [](const ir::Ir& ir, ir::Index i) { return ir.tag(i) == ir::Inst::Tag::Fork; });
     for (const ir::DpiExport& ex : m.dpi_exports) {
-        const auto f = static_cast<uint32_t>(ex.func);
-        if (f < g.spawns.size() && g.spawns[f] != 0) {
-            // LRM 13.4.4 judges the thread that makes the call, and C called from an
-            // initial procedure carries that thread into the export. Clotho enters an
-            // export with no thread to fork from. #336
+        const ir::SourceLoc site = forking[static_cast<uint32_t>(ex.func)];
+        if (site != ir::SourceLoc{ 0 }) {
             out.push_back(LowerError{ ErrorReason::Unsupported,
                                       "exporting through DPI a subroutine that forks a process is not supported: "
                                       "an export runs with no thread the process could belong to",
-                                      ir::SourceSpan{ g.site[f], g.site[f] } }
+                                      ir::SourceSpan{ site, site } }
                             .diagnostic());
         }
     }
@@ -1144,8 +1168,8 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         }
         poisoned = poisoned || result.diagnostics.size() != before;
     }
-    // Same reason, one level up: which callers may reach a function that spawns a
-    // background process is a whole-call-graph question (LRM 13.4.4).
+    // Same reason, one level up: which callers may reach a function that schedules
+    // an event is a whole-call-graph question (LRM 13.4.4).
     {
         const size_t before = result.diagnostics.size();
         check_spawn_roots(*module, result.diagnostics);

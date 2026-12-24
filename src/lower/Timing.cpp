@@ -1441,6 +1441,7 @@ void Lowerer::collect_clocking_block(const ClockingBlockSymbol& cb) {
             var.drives     = true;
             var.drive_val  = declare_temp(type, "clocking_drv");
             var.drive_pend = declare_temp(mask_type(1), "clocking_pend");
+            module_.mark_clocking_pend(var.drive_pend);
             st.has_drives  = true;
         }
         st.vars.push_back(var);

@@ -76,6 +76,9 @@ struct SignalInfo {
     // Set on a compiler temp that materializes a by-value array actual so its
     // storage is layout-compatible with the callee's canonical aggregate formal.
     bool force_agg = false;
+    // The pending flag of a clocking block's synchronous drive (LRM 14.16). A drive
+    // lowers to plain stores, so a store of this flag is what says a body schedules one.
+    bool clocking_pend = false;
     // Elaboration-constant contents, as the pool value whose canonical bytes are
     // this signal's whole image (element-major planes for an array). Set only on
     // a compiler-materialized constant table: a parameter with an aggregate value
@@ -1173,6 +1176,10 @@ public:
 
     void set_signal_type(Signal s, Ref type) {
         signals_[static_cast<uint32_t>(s)].type = type;
+    }
+
+    void mark_clocking_pend(Signal s) {
+        signals_[static_cast<uint32_t>(s)].clocking_pend = true;
     }
 
     std::span<const SignalInfo> signals() const {

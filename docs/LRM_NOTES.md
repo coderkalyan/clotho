@@ -1253,11 +1253,11 @@ literal without x or z bits is 2-state, so `1` is an `int`.
 
 Decided by the project owner. The types are slang's; `map` itself is not lowered (#63).
 
-## 82. A forking function in a `$strobe` or `$monitor` argument (13.4.4, 4.4.2.9)
+## 82. A scheduling function in a `$strobe` or `$monitor` argument (13.4.4, 4.4.2.9)
 
 The standard does not say when such an argument is evaluated. Clotho evaluates it in the Postponed
 region, where no thread of an initial or always procedure makes the call and no side effect is
-allowed, so calling a function that forks there is an error.
+allowed, so calling a function there that forks or schedules an event is an error.
 
 Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`check_spawn_roots`). Tests:
 `tests/fork_test.cpp`.

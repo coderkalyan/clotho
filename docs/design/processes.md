@@ -77,9 +77,10 @@ record.
 
 A function may fork too, but only `join_none` (LRM 13.4.4); the children belong
 to the calling process and start when it next blocks. LRM 13.4.4 also limits who
-may call such a function at all (not a static initializer, a continuous
-assignment, a `final` block, `$strobe`/`$monitor` or a DPI export). Clotho checks
-that once over the whole design's call graph after lowering.
+may call a function that forks, or schedules an event by `<=`, `->>` or a
+clocking drive (not a static initializer, a continuous assignment, a `final`
+block or `$strobe`/`$monitor`); a DPI export may not fork. Clotho checks that
+once over the whole design's call graph after lowering.
 
 ## Bounding the scheduler's buffers
 
