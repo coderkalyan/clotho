@@ -242,7 +242,7 @@ llvm::Value* BodyEmitter::vcd_index_value(Signal sig, int32_t base) {
                                 b_.getInt32(static_cast<uint32_t>(base - a.first_vcd)));
         }
         if (llvm::Value* port = bound_port(s); port != nullptr && design_.port_of(s)->vcd != no_port_elem) {
-            llvm::Value* index = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(design_.port_ty(*design_.port_of(s)), port, design_.port_of(s)->vcd));
+            llvm::Value* index = port_cell(*design_.port_of(s), port, design_.port_of(s)->vcd);
             assert(base == design_.vcd_index_[static_cast<uint32_t>(sig)]);
             return index;
         }
@@ -330,7 +330,7 @@ bool BodyEmitter::vcd_touch_bound(Signal sig) {
     auto* const           cont   = llvm::BasicBlock::Create(ctx_, "vcd.cont", f);
     b_.CreateCondBr(b_.CreateICmpNE(active, b_.getInt8(0)), chk, cont);
     b_.SetInsertPoint(chk);
-    llvm::Value* const index = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(design_.port_ty(*design_.port_of(s)), bound_port(s), design_.port_of(s)->vcd));
+    llvm::Value* const index = port_cell(*design_.port_of(s), bound_port(s), design_.port_of(s)->vcd);
     b_.CreateCondBr(b_.CreateICmpNE(index, b_.getInt32(~0u)), touch, cont);
     b_.SetInsertPoint(touch);
     b_.CreateCall(RUNTIME_FN(rt_vcd_touch), { index });

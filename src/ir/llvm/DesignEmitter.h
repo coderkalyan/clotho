@@ -631,7 +631,6 @@ private:
     bool design_ref_wake_ = false;
     // Per function: a body the runtime ramps on its own, which publishes no generation.
     std::vector<uint8_t> gen_root_;
-    // Whether any process of the design holds a deferred assertion (sizes the records).
     // Prefixed with "i:" (instance) or "g:" (package/$unit) to avoid name collisions.
     std::vector<std::string>                            dpi_scope_names_;
     ankerl::unordered_dense::map<std::string, uint32_t> dpi_scope_index_;

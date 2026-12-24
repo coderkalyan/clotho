@@ -48,6 +48,7 @@ inline constexpr uint32_t no_port_elem = ~0u;
 struct PortLayout {
     uint32_t          index = 0; // in PortPlan::layouts()
     std::vector<Cell> cells;
+    Extent            extent; // of fields()
 
     std::array<uint32_t, kIdFamilies> id = [] {
         std::array<uint32_t, kIdFamilies> none;
@@ -142,11 +143,17 @@ enum class RecordPart : uint8_t {
     Expect,          // for each `expect`, its queue
     DpiScope,        // for each context import (LRM 35.5.3)
 };
-inline constexpr size_t kRecordParts = 17;
+inline constexpr size_t kRecordParts = static_cast<size_t>(RecordPart::DpiScope) + 1;
 
 // Of one import: its storage, its owner's record and its port there. The last two are null
 // where there is none.
+enum class BindField : uint32_t { Storage, Record, Port };
 inline constexpr uint32_t kBindFields = 3;
+
+// Which of the RecordPart::Bind fields is `field` of import `k`.
+constexpr uint32_t bind_field(uint32_t k, BindField field) {
+    return kBindFields * k + static_cast<uint32_t>(field);
+}
 
 // Nothing for a port, which has a layout of its own.
 constexpr std::optional<Cell> cell_of(RecordPart part) {
@@ -162,17 +169,27 @@ constexpr std::optional<Cell> cell_of(RecordPart part) {
             return Cell::Pointer;
         case RecordPart::DeferGeneration:
             return Cell::Int64;
-        default:
+        case RecordPart::FirstDump:
+        case RecordPart::Block:
+        case RecordPart::WakeBase:
+        case RecordPart::ProcessIndex:
+        case RecordPart::Program:
+        case RecordPart::Disable:
+        case RecordPart::Cover:
+        case RecordPart::SubroutineBlock:
+        case RecordPart::DpiScope:
             return Cell::Int32;
     }
+    assert(false && "a record part has a cell");
+    return std::nullopt;
 }
 
 class RecordLayout {
 public:
     using Counts = std::array<uint32_t, kRecordParts>;
 
-    // `ports` has the layout of each port, `instance` is one that has the record.
-    RecordLayout(uint32_t instance, const Counts& counts, std::vector<uint32_t> ports, const PortPlan& plan);
+    // `instance` is one that has the record. `ports`, a part of `plan`, has the layout of each port.
+    RecordLayout(uint32_t instance, const Counts& counts, std::span<const uint32_t> ports, const PortPlan& plan);
 
     uint32_t count(RecordPart part) const {
         return counts_[static_cast<size_t>(part)];
@@ -195,11 +212,11 @@ public:
     }
 
 private:
-    uint32_t              instance_ = 0;
-    Counts                counts_{};
-    Counts                first_{};
-    std::vector<uint32_t> ports_;
-    FieldLayout           fields_;
+    uint32_t                  instance_ = 0;
+    Counts                    counts_{};
+    Counts                    first_{};
+    std::span<const uint32_t> ports_;
+    FieldLayout               fields_;
 };
 
 class RecordPlan {
@@ -211,7 +228,7 @@ public:
         bool program   = false;
     };
 
-    // `owned` is how many processes each instance has.
+    // `owned` is how many processes each instance has. `ports` must outlive the plan.
     RecordPlan(const InstanceTree&       tree,
                const StateLayout&        state,
                const PortPlan&           ports,

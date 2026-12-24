@@ -98,7 +98,8 @@ PortPlan::PortPlan(const Module&              mod,
             if (f.uniform) {
                 // A wake mask, every list and bucket, every id, the dump index if the design
                 // dumps, and an address for each field that can be staged (must and may, z,
-                // dirty mask). The record leaves null, or no_id, what its signal lacks.
+                // dirty mask). For what the signal lacks, the record has a null, no_id, or the
+                // empty list.
                 n.facts.uniform = true;
                 n.facts.sta.fill(true);
                 n.facts.dyn.fill(true);
@@ -118,7 +119,8 @@ PortPlan::PortPlan(const Module&              mod,
                 places[r].push_back({});
                 continue;
             }
-            port.index = static_cast<uint32_t>(layouts_.size());
+            port.index  = static_cast<uint32_t>(layouts_.size());
+            port.extent = port.fields().extent();
             places[r].push_back({ port.index, static_cast<uint32_t>(of_region_[r].size()) });
             of_region_[r].push_back(port.index);
             layouts_.push_back(std::move(port));
@@ -200,16 +202,19 @@ void PortPlan::join_wake_bits(const Module& mod, const InstanceTree& tree, std::
     }
 }
 
-RecordLayout::RecordLayout(uint32_t instance, const Counts& counts, std::vector<uint32_t> ports, const PortPlan& plan)
+RecordLayout::RecordLayout(uint32_t                  instance,
+                           const Counts&             counts,
+                           std::span<const uint32_t> ports,
+                           const PortPlan&           plan)
   : instance_(instance)
   , counts_(counts)
-  , ports_(std::move(ports)) {
+  , ports_(ports) {
     assert(ports_.size() == count(RecordPart::Port) && "a layout for each port");
     for (size_t p = 0; p < kRecordParts; ++p) {
         first_[p]                      = fields_.size();
         const std::optional<Cell> cell = cell_of(static_cast<RecordPart>(p));
         for (uint32_t k = 0; k < counts_[p]; ++k) {
-            fields_.add(cell.has_value() ? cell_extent(*cell) : plan.layouts()[ports_[k]].fields().extent());
+            fields_.add(cell.has_value() ? cell_extent(*cell) : plan.layouts()[ports_[k]].extent);
         }
     }
 }
@@ -230,11 +235,10 @@ RecordPlan::RecordPlan(const InstanceTree&       tree,
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> known;
     of_.reserve(tree.size());
     for (uint32_t a = 0; a < tree.size(); ++a) {
-        const Instance&           inst   = tree[a];
-        const uint32_t            region = state.region_of(a);
-        std::span<const uint32_t> of_region = ports.of_region(region);
-        RecordLayout::Counts      counts{};
-        const auto                set = [&](RecordPart part, size_t n) {
+        const Instance&      inst   = tree[a];
+        const uint32_t       region = state.region_of(a);
+        RecordLayout::Counts counts{};
+        const auto           set = [&](RecordPart part, size_t n) {
             counts[static_cast<size_t>(part)] = static_cast<uint32_t>(n);
         };
         set(RecordPart::FirstDump, 1);
@@ -242,7 +246,7 @@ RecordPlan::RecordPlan(const InstanceTree&       tree,
         set(RecordPart::State, 1);
         set(RecordPart::Block, processes[region]);
         set(RecordPart::WakeBase, 1);
-        set(RecordPart::Port, of_region.size());
+        set(RecordPart::Port, ports.of_region(region).size());
         set(RecordPart::Bind, kBindFields * inst.externs.size());
         set(RecordPart::FunctionRecord, inst.decl.fn_externs.size());
         set(RecordPart::Name, 1);
@@ -257,7 +261,7 @@ RecordPlan::RecordPlan(const InstanceTree&       tree,
         const auto [it, fresh] =
           known.try_emplace({ region, inst.decl.unit }, static_cast<uint32_t>(layouts_.size()));
         if (fresh) {
-            layouts_.emplace_back(a, counts, std::vector<uint32_t>(of_region.begin(), of_region.end()), ports);
+            layouts_.emplace_back(a, counts, ports.of_region(region), ports);
         }
         assert(layouts_[it->second].counts() == counts && "instances of one unit lay their records out alike");
         of_.push_back(it->second);

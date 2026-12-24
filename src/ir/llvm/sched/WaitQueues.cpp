@@ -901,11 +901,8 @@ llvm::Function* BodyEmitter::bound_notify_fn(const PortLayout& pl) {
 }
 
 void BodyEmitter::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Value* want, llvm::Value* x) {
-    auto* const ptr  = llvm::PointerType::getUnqual(ctx_);
-    auto* const i32  = b_.getInt32Ty();
-    auto* const i64  = b_.getInt64Ty();
     auto* const f    = b_.GetInsertBlock()->getParent();
-    const auto  elem = [&](llvm::Type* ty, uint32_t k) { return b_.CreateLoad(ty, b_.CreateStructGEP(design_.port_ty(pl), port, k)); };
+    const auto  elem = [&](uint32_t k) { return port_cell(pl, port, k); };
     const auto  when = [&](llvm::Value* cond, const char* label, auto&& emit) {
         auto* const body = llvm::BasicBlock::Create(ctx_, label, f);
         auto* const cont = llvm::BasicBlock::Create(ctx_, std::string(label) + ".cont", f);
@@ -935,15 +932,15 @@ void BodyEmitter::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm:
                               static_cast<uint32_t>(Edge::Negative) }) {
         const bool any = e == static_cast<uint32_t>(Edge::Any);
         wake(1u << (PortLayout::mask_sta + e), any, "sta", [&] {
-            emit_static_scan_rt(elem(ptr, pl.sta[e]), { .kind = RT_TRACE_STATIC, .fact = e, .obj = x });
+            emit_static_scan_rt(elem(pl.sta[e]), { .kind = RT_TRACE_STATIC, .fact = e, .obj = x });
         });
         wake(1u << (PortLayout::mask_dyn + e), any, "dyn", [&] {
             emit_dynamic_scan_rt(
-              elem(ptr, pl.dyn[e].base), elem(ptr, pl.dyn[e].len), { .kind = RT_TRACE_DYNAMIC, .fact = e, .obj = x });
+              elem(pl.dyn[e].base), elem(pl.dyn[e].len), { .kind = RT_TRACE_DYNAMIC, .fact = e, .obj = x });
         });
         if (!design_.trigger_id_.empty()) {
             wake(1u << (PortLayout::mask_trig + e), any, "trig", [&] {
-                emit_trigger_fire(elem(i32, pl.id[static_cast<uint32_t>(IdFamily::TrigPos) + e]));
+                emit_trigger_fire(elem(pl.id[static_cast<uint32_t>(IdFamily::TrigPos) + e]));
             });
         }
     }
@@ -1007,8 +1004,7 @@ llvm::Function* BodyEmitter::bound_store_fn(const PortLayout& pl, bool four) {
     if (pl.vcd != no_port_elem && (pl.need & vcd_bit) != 0) {
         const auto touch = [&] {
             emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
-                return llvm::SmallVector<llvm::Value*, 2>{ b_.CreateLoad(i32,
-                                                                         b_.CreateStructGEP(design_.port_ty(pl), port, pl.vcd)) };
+                return llvm::SmallVector<llvm::Value*, 2>{ port_cell(pl, port, pl.vcd) };
             });
         };
         if ((pl.all & vcd_bit) != 0) {

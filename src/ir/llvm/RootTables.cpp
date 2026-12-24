@@ -121,10 +121,10 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
                 continue;
             }
             const SignalSlot& s = slot_of(a.inst.externs[k]);
-            set(ai, RecordPart::Bind, kBindFields * k, storage_address(s));
-            set(ai, RecordPart::Bind, kBindFields * k + 1,
+            set(ai, RecordPart::Bind, bind_field(k, BindField::Storage), storage_address(s));
+            set(ai, RecordPart::Bind, bind_field(k, BindField::Record),
                 s.anchor != SignalSlot::no_anchor ? static_cast<llvm::Constant*>(sym(anchors_[s.anchor].ctx_gv)) : null);
-            set(ai, RecordPart::Bind, kBindFields * k + 2, port_of(s) != nullptr ? port_address(s) : null);
+            set(ai, RecordPart::Bind, bind_field(k, BindField::Port), port_of(s) != nullptr ? port_address(s) : null);
         }
         for (uint32_t k = 0; k < a.fbind_used.size(); ++k) {
             if (a.fbind_used[k] == 0) {

@@ -166,6 +166,9 @@ private:
 
     llvm::Value* port_elem_ptr(const SignalSlot& s, uint32_t elem);
 
+    // Loads a cell of the port at `port`.
+    llvm::Value* port_cell(const PortLayout& pl, llvm::Value* port, uint32_t cell);
+
     llvm::Value* vif_head_ptr(Signal sig, uint32_t edge);
 
     bool def_relative_for(const SignalSlot& owner) const;

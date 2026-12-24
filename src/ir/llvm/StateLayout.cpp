@@ -469,7 +469,7 @@ llvm::Value* BodyEmitter::bound_record(const SignalSlot& s) {
     if (k == no_bind || s.anchor == SignalSlot::no_anchor) {
         return nullptr;
     }
-    return own_field(RecordPart::Bind, kBindFields * k + 1);
+    return own_field(RecordPart::Bind, bind_field(k, BindField::Record));
 }
 
 llvm::Value* BodyEmitter::bound_port(const SignalSlot& s) {
@@ -480,7 +480,7 @@ llvm::Value* BodyEmitter::bound_port(const SignalSlot& s) {
     if (k == no_bind) {
         return nullptr;
     }
-    return own_field(RecordPart::Bind, kBindFields * k + 2);
+    return own_field(RecordPart::Bind, bind_field(k, BindField::Port));
 }
 
 const PortLayout* DesignEmitter::port_of(const SignalSlot& s) const {
@@ -509,6 +509,10 @@ llvm::Value* BodyEmitter::port_elem_ptr(const SignalSlot& s, uint32_t elem) {
     return b_.CreateStructGEP(design_.port_ty(*pl), port, elem);
 }
 
+llvm::Value* BodyEmitter::port_cell(const PortLayout& pl, llvm::Value* port, uint32_t cell) {
+    return b_.CreateLoad(cell_ty(pl.cells[cell]), b_.CreateStructGEP(design_.port_ty(pl), port, cell));
+}
+
 llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
     // A local net of the group being lowered lives in the group's alloca.
     if (!local_alloca_.empty()) {
@@ -533,7 +537,7 @@ llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
         return v;
     };
     if (const uint32_t k = binding_of(s); k != no_bind) {
-        return mark(own_field(RecordPart::Bind, kBindFields * k), false);
+        return mark(own_field(RecordPart::Bind, bind_field(k, BindField::Storage)), false);
     }
     const std::array<llvm::Value*, 2> idx{ b_.getInt32(0), b_.getInt32(s.element) };
     if (s.anchor == SignalSlot::no_anchor) {
@@ -555,7 +559,7 @@ llvm::Value* BodyEmitter::vif_head_ptr(Signal sig, uint32_t edge) {
     Anchor&      a    = design_.anchors_[s.anchor];
     if (llvm::Value* port = bound_port(s); port != nullptr && design_.port_of(s)->vif[edge] != no_port_elem) {
         const PortLayout& pl = *design_.port_of(s);
-        return b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), b_.CreateStructGEP(design_.port_ty(pl), port, pl.vif[edge]));
+        return port_cell(pl, port, pl.vif[edge]);
     }
     llvm::Value* base = def_relative_for(s) ? ctx_field(a, RecordPart::State)
                                             : static_cast<llvm::Value*>(design_.sym(a.state_gv));
@@ -586,7 +590,7 @@ llvm::Value* BodyEmitter::shadow_ptr(const SignalSlot& owner, uint32_t field) {
         if (llvm::Value* port = bound_port(owner); port != nullptr) {
             const PortLayout& pl = *design_.port_of(owner);
             assert(field >= owner.sh_first && field - owner.sh_first < pl.n_shadow);
-            return b_.CreateLoad(ptr, b_.CreateStructGEP(design_.port_ty(pl), port, pl.shadow + (field - owner.sh_first)));
+            return port_cell(pl, port, pl.shadow + (field - owner.sh_first));
         }
         // An NBA target's anchor always carries a shadow struct (the
         // fields were assigned per anchor in build_shadow_types).
