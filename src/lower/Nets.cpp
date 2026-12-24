@@ -2687,13 +2687,8 @@ Lowerer::GateInput Lowerer::lower_gate_input(const Expression& e, std::string_vi
 // packed location is accepted (gate_static_term), which rules out every
 // non-integral target (a real is 32/64 bits wide, a string 0).
 //
-// The target's domain does not matter here. A 2-state target is legal: LRM
-// 10.3.2 lets one primitive output drive a variable, so `bit q; and (q, a, b);`
-// is a lone driver of 2-state storage, and a 2-state member of a 4-state packed
-// net (`struct packed { bit [3:0] lo; logic [3:0] hi; }`) is another. Either way
-// gate_output_value has already applied LRM 6.11.2's 4-state -> 2-state
-// conversion (x and z become 0), so the store carries nothing the target cannot
-// hold.
+// The target's domain does not matter here: gate_output_value has already brought
+// the value to it.
 Lowerer::GateTerm Lowerer::lower_gate_output(const Expression& conn) {
     if (conn.kind != ExpressionKind::Assignment) {
         internal_error("internal: a gate output terminal that is not an assignment");
@@ -3286,17 +3281,15 @@ ir::Place Lowerer::gate_bit_lvalue(ir::Signal sig, uint32_t bit, hir::Builder& b
 
 // Adapt a gate's folded output to the domain of the terminal it drives. Every
 // gate folds its output as 1-bit logic (LRM 28.4 Table 28-1 and friends are
-// defined over 0/1/x/z), but the driven terminal may be declared 2-state: a
-// variable, which LRM 10.3.2 allows exactly one primitive output to drive
-// (`bit q; and (q, a, b);`), or a 2-state member of a 4-state packed net
-// (`wire struct packed { bit [3:0] lo; logic [3:0] hi; } s;` driven at
-// `s.lo[0]`). LRM 6.11.2 makes the automatic 4-state -> 2-state conversion turn
-// x and z into 0; slang inserts that conversion on a continuous assign's
-// right-hand side, but a gate's value is synthesized here, so apply it here —
-// otherwise `and (s.lo[0], a, b)` would leave an x in the net where the
-// equivalent `assign s.lo[0] = a & b;` leaves a 0.
+// defined over 0/1/x/z). A 2-state variable, which LRM 10.3.2 allows exactly one
+// primitive output to drive (`bit q; and (q, a, b);`), converts x and z to 0
+// (LRM 6.11.2). A net "is composed entirely of 4-state bits" (LRM 6.7.1), a
+// member declared `bit` included, and a primitive terminal connects to it with no
+// intervening process (LRM 4.9.6), so what a gate drives there is not converted:
+// only reading the member converts.
 ir::Index Lowerer::gate_output_value(const Expression& left, ir::Index val, hir::Builder& b, ir::SourceLoc l) {
-    if (left.type->isFourState()) {
+    const ValueSymbol* root = lvalue_root(left);
+    if (left.type->isFourState() || (root != nullptr && canonical_value_symbol(*root).kind == SymbolKind::Net)) {
         return val;
     }
     return b.convert(val, make_int_type(1, /*is_four=*/false), false, l);
@@ -3449,8 +3442,8 @@ void Lowerer::emit_gate_as_process(GateTerm                   output,
                                    hir::Builder&              b,
                                    ir::SourceLoc              l,
                                    const Expression*          delay_expr) {
-    // A 2-state member of a 4-state packed net converts the gate's value to 2-state
-    // (gate_output_value), but the bit it stores to is a bit of the 4-state net.
+    // A 2-state variable's value arrives 2-state (gate_output_value); bring it to the
+    // domain of the storage.
     const bool four = module_.pool.layout(module_.signal(output.sig).type).domain == ir::Domain::Four;
     val             = b.convert(val, make_int_type(1, four), false, l);
     const ir::Place lv = gate_bit_lvalue(output.sig, output.bit, b, l);
@@ -3466,9 +3459,8 @@ void Lowerer::emit_gate_as_process(GateTerm                   output,
 // pre-folded 1-bit value `val` into this driver's own slot (whole net, or a
 // constant sub-range with a Z background) so the net's resolver folds it
 // against the other drivers — exactly like a resolved continuous assign
-// (emit_resolved_driver). `left` is the output lvalue; a 2-state one (a member
-// of a 4-state packed net) already arrived through gate_output_value, and the
-// slot itself is net-typed, hence 4-state (LRM 6.7.1), so it can hold the Z
+// (emit_resolved_driver). `left` is the output lvalue, and the slot is net-typed,
+// hence 4-state (LRM 6.7.1), so it can hold the Z
 // background a partial driver needs. A non-null `delay_expr` (`buf #d`, LRM
 // 28.16) makes that slot store inertial, delaying this gate's own contribution
 // ahead of resolution.

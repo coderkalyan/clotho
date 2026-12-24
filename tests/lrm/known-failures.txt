@@ -168,7 +168,6 @@ bug "nets_and_resolution/strength_highz_value" #488 the z level is ignored
 bug "nets_and_resolution/supply_nets_value" #501 the strength is not ignored
 bug "nets_and_resolution/var_drive_strength" #504 illegal code accepted
 bug "gates_and_switches/array_interconnect" #383 legal code rejected
-bug "gates_and_switches/output_bit_member" #499 z becomes 0
 bug "gate_and_net_delays/unpacked_net_delay" #383 legal code rejected, and TODO: Net delay
 bug "gate_and_net_delays/vector_net_delay_staggered" #498 one pending change for all bits
 bug "gates_and_switches/cmos_values" #506 x instead of the driven value
