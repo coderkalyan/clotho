@@ -795,11 +795,11 @@ void render(std::string& out, const char* fmt, uint32_t argc, const rt_arg* argv
 // Preopen the standard streams on first file-I/O use, so a design that never
 // touches file I/O pays nothing. mcd_channels[0] doubles as the init flag.
 void io_ensure_init() {
-    if (mcd_channels[0] != nullptr) {
+    if (mcd_channels[0].file != nullptr) {
         return;
     }
-    mcd_channels[0] = stdout;
-    fd_streams      = { stdin, stdout, stderr };
+    mcd_channels[0] = { stdout };
+    fd_streams      = { { stdin }, { stdout }, { stderr } };
 }
 
 // Reconstruct a string from a right-justified packed-ASCII vector: byte 0 is the

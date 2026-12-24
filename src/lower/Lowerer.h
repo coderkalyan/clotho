@@ -131,6 +131,31 @@ bool delay_is_real(const TimingControl* tc);
 // turn-off selection Clotho does not represent) and for a control that is no delay.
 const Expression* single_delay_expr(const TimingControl& tc);
 
+// The base of a design-wide scan that has to see every expression. A `default
+// disable iff` condition (LRM 16.15) hangs off the scope that declares it and is
+// a node of no member or assertion, so it is visited after the scope's members.
+// A derived scan says `using ScopeConditionVisitor<Derived>::handle;`.
+template<class Derived>
+struct ScopeConditionVisitor : slang::ast::ASTVisitor<Derived, VisitFlags::AllGood> {
+    void handle(const slang::ast::InstanceBodySymbol& body) {
+        visit_scope(body);
+    }
+    void handle(const slang::ast::GenerateBlockSymbol& block) {
+        visit_scope(block);
+    }
+
+private:
+    template<class ScopeSymbol>
+    void visit_scope(const ScopeSymbol& symbol) {
+        this->visitDefault(symbol);
+        const slang::ast::Scope& scope    = symbol;
+        const auto&              declared = scope.getCompilation().getDefaultDisableMap();
+        if (const auto it = declared.find(&scope); it != declared.end()) {
+            it->second->visit(static_cast<Derived&>(*this));
+        }
+    }
+};
+
 // Walks a procedural block body for any real (`#1.5`-style) delay: a `#delay`
 // statement or an intra-assignment delay whose amount is floating. Existence-only
 // (stops mattering once `found` is set), so it never needs to descend further,
@@ -217,6 +242,34 @@ bool is_sync_builtin_class(const slang::ast::ClassType& clt);
 
 // Whether `clt` is `std::process` (LRM 9.7).
 bool is_process_class(const slang::ast::ClassType& clt);
+
+// Whether `ctor` is the implicit `new` of a class that says `extends B(default)`
+// and writes none: its arguments are the superclass's and it does nothing but
+// `super.new(default)` (LRM 8.17). slang gives it no body and no `this`.
+bool is_implicit_default_ctor(const slang::ast::SubroutineSymbol& ctor);
+
+// The base construction that is part of constructing a class (LRM 8.7, 8.13, 8.15,
+// 8.17), however it is spelled. Lowering alone asks for it: the scans of called code
+// follow written calls, so they do not see a base constructor that isn't written as
+// one.
+struct BaseConstruction {
+    BaseConstruction()                                   = default;
+    BaseConstruction(BaseConstruction&&)                 = default;
+    BaseConstruction(const BaseConstruction&)            = delete;
+    BaseConstruction& operator=(const BaseConstruction&) = delete;
+    // Null for a class with no base.
+    const slang::ast::ClassType* base = nullptr;
+    // Null when the base declares no constructor; its own base construction follows.
+    const slang::ast::SubroutineSymbol* ctor = nullptr;
+    // One per formal of `ctor`.
+    std::vector<const Expression*> actuals;
+    // The references `default` stands for. `actuals` points into them.
+    std::deque<slang::ast::NamedValueExpression> forwarded;
+};
+
+// `passed` is what `clt`'s constructor was given; only the implicit constructor of
+// `extends B(default)` passes it on as it is.
+BaseConstruction base_construction(const slang::ast::ClassType& clt, std::span<const Expression* const> passed);
 
 // Whether `sub` is one of weak_reference's four built-in methods.
 bool is_weak_reference_method(const slang::ast::SubroutineSymbol& sub);
@@ -1162,6 +1215,9 @@ struct UnitOwners {
     // Import names already given, keyed "<owner kind>:<owner index>:<name>",
     // with how many times (own_function).
     ankerl::unordered_dense::map<std::string, uint32_t> names;
+    // The companion signals made so far (companion_signal), keyed
+    // "<signal><suffix>".
+    ankerl::unordered_dense::map<std::string, ir::Signal> companions;
     // Specializations (note_specialization). Dense ids, minted per canonical
     // body; an instance scope records its id and whether its body is a
     // duplicate slang did not visit; a (parent specialization, child ordinal)
@@ -1634,15 +1690,21 @@ private:
     // One `rand` / `randc` property of a class, as the generated body sees it.
     struct RandProp {
         const slang::ast::ClassPropertySymbol* sym = nullptr;
-        // The property's own field index in the object body.
-        uint32_t field = 0;
-        // Its bit in the object's rand_mode mask (LRM 18.8).
+        // Its bit in the argument mask of its kind, object or static (LRM 18.11);
+        // for an object variable also its bit in the rand_mode word.
         uint32_t ordinal = 0;
-        // `randc` (LRM 18.6): cyclic, and `randc_field` is the body field index of
-        // its 256-bit already-used bitmap.
-        bool     cyclic      = false;
-        uint32_t randc_field = 0;
-        uint32_t randc_vals  = 0;
+        // The body fields holding the variable's value and, for `randc`, its
+        // 256-bit already-used bitmap. None for a `static` property: one variable
+        // for all instances (LRM 18.6.3), whose value, rand_mode flag and history
+        // are signals (declare_static_prop, static_rand_state).
+        struct Fields {
+            uint32_t value   = 0;
+            uint32_t history = 0;
+        };
+        std::optional<Fields> fields;
+        // `randc` (LRM 18.4.2): cyclic over `randc_vals` values.
+        bool     cyclic     = false;
+        uint32_t randc_vals = 0;
     };
     // A class's rand block: the appended body fields plus the flattened rand-property
     // table of its whole inheritance chain. `present` is false for a class that
@@ -1653,6 +1715,18 @@ private:
         uint32_t              rng_field  = 0;
         uint32_t              mode_field = 0;
         std::vector<RandProp> props;
+    };
+    // The bit rand_mode keeps for one variable (get_mode, set_mode).
+    struct ModeBit {
+        ir::Place word;
+        ir::Ref   type;
+        ir::Index bit;
+    };
+    // The places of one random variable (rand_places).
+    struct RandPlaces {
+        ir::Place                value;
+        std::optional<ir::Place> history;
+        ModeBit                  mode;
     };
 
     void bind_class_type(const slang::ast::ClassType& clt, ir::Ref ref);
@@ -1668,9 +1742,35 @@ private:
                                      std::vector<ir::FieldRow>&             fields,
                                      std::deque<std::string>&               names);
 
-    RandProp admit_rand_prop(const slang::ast::ClassPropertySymbol& prop, uint32_t field, uint32_t ordinal);
+    RandProp admit_rand_prop(const slang::ast::ClassPropertySymbol& prop,
+                             std::optional<uint32_t>                field,
+                             uint32_t                               ordinal);
 
     static const char* rand_type_unsupported(const slang::ast::Type& ty);
+
+    const char* randc_unsupported(const slang::ast::Type& ty);
+
+    const char* static_rand_unsupported(const slang::ast::ClassPropertySymbol& prop);
+
+    ModeBit    object_mode(const ClassRand& rd,
+                           ir::Place        body,
+                           ir::Ref          class_ref,
+                           ir::Index        ordinal,
+                           hir::Builder&    b,
+                           ir::SourceLoc    l);
+    ModeBit    static_mode(const slang::ast::ClassPropertySymbol& prop, hir::Builder& b, ir::SourceLoc l);
+    ir::Index  get_mode(const ModeBit& m, hir::Builder& b, ir::SourceLoc l);
+    void       set_mode(const ModeBit& m, ir::Index on, hir::Builder& b, ir::SourceLoc l);
+    RandPlaces rand_places(const RandProp&  p,
+                           const ClassRand& rd,
+                           ir::Place        body,
+                           ir::Ref          class_ref,
+                           hir::Builder&    b,
+                           ir::SourceLoc    l);
+
+    std::vector<slang::SVInt> rand_enum_values(const slang::ast::EnumType& et);
+
+    ir::Signal static_rand_state(const slang::ast::ClassPropertySymbol& prop, bool history);
 
     ir::Ref rng_state_type();
 
@@ -2129,6 +2229,7 @@ private:
     ir::Signal register_signal(ir::SignalInfo info);
     ir::Signal register_hidden_signal(ir::SignalInfo info);
     ir::Signal register_hidden_signal_in(ir::InstanceScope& node, ir::SignalInfo info);
+    ir::Signal companion_signal(ir::Signal of, std::string_view suffix, ir::Ref type);
 
     ir::Signal signal_of(const ValueSymbol& sym);
 
@@ -2863,6 +2964,14 @@ private:
 
     static const Expression* body_disable(const AssertionExpr& expr);
 
+    // The `default disable iff` in effect in scope_ and the scope that declares
+    // it, both null with none (LRM 16.15).
+    struct DefaultDisable {
+        const Expression*        condition = nullptr;
+        const slang::ast::Scope* scope     = nullptr;
+    };
+    DefaultDisable default_disable() const;
+
     // -- Assertion control (LRM 20.12) ---------------------------------------
     //
     // `$assertoff` and its family name assertions Emit has not reached yet: a
@@ -3452,10 +3561,13 @@ private:
     ir::Index eval_root(const sva::Result& lowered, uint32_t node, bool sampled, hir::Builder& b, ir::SourceLoc l);
 
     ExpectPorts emit_monitor(const sva::Result&          lowered,
-                            const ir::AssertionMonitor& mon,
-                            uint32_t                    id,
-                            const AssertionActions&     act,
-                            const MonitorControl*       ctl);
+                             const ir::AssertionMonitor& mon,
+                             uint32_t                    id,
+                             const AssertionActions&     act,
+                             const MonitorControl*       ctl,
+                             // The scope declaring the default disable condition
+                             // that disables `mon`, or null when none does.
+                             const slang::ast::Scope* disable_scope);
 
     void emit_counted_step(const ir::AssertionMonitor& mon,
                            const MonitorState&         st,
@@ -4411,8 +4523,8 @@ private:
 
     std::vector<EnumMember> enum_members(const slang::ast::EnumType& et);
 
-    // An enum's name table for `enum_name`: each member's value as its must-plane
-    // bytes plus its source name. The value buffers must outlive the builder call,
+    // An enum's name table for `enum_name`: each member's value as its three
+    // planes (enum_name_table) plus its source name. The value buffers must outlive the builder call,
     // so they travel with the rows; `valbufs` is reserved up front so the spans in
     // `rows` never dangle behind a reallocation.
     struct EnumNameTable {
@@ -4853,38 +4965,67 @@ private:
                                    hir::Builder&           b,
                                    ir::SourceLoc           l);
 
-    ir::Index lower_compound_rhs(const AssignmentExpression& a, ir::Place lv, hir::Builder& b);
-
     ir::Index lower_compound_assign(const AssignmentExpression& a, hir::Builder& b);
 
-    // A read-modify-write target with no single lvalue to Load and Store through
-    // (a concatenation, a string character): `read` yields the target's current
-    // value, `write` stores a new one, and both go through lvalues bound once when
-    // the place was made, so a compound assignment or `++`/`--` evaluates its
-    // target's index expressions exactly once (LRM 11.4.1, 11.4.2).
-    using CompoundRead  = std::function<ir::Index(hir::Builder&, ir::SourceLoc)>;
-    using CompoundWrite = std::function<void(ir::Index, hir::Builder&, ir::SourceLoc)>;
+    // The target of an assignment that reads its target first or gets its value from a call:
+    // `op=`, `++`, an output of a subroutine or of a system task. bind_target evaluates the
+    // target expression, once, except for a Slice; what follows reads and writes what it bound
+    // (AssignTarget.cpp).
+    struct AssignTarget {
+        // The operands of a concatenation, the most significant first (LRM 11.4.12).
+        struct Concat {
+            std::vector<AssignTarget> operands;
+        };
+        // One character of a string (LRM 6.16.2, 6.16.3).
+        struct StringChar {
+            ir::Place str;
+            ir::Index index;
+        };
+        // A slice of an array with no place of its own (is_positional_array_slice), whose
+        // indices are evaluated when it is written.
+        struct Slice {
+            const RangeSelectExpression* expr;
+        };
+        using Storage = std::variant<ir::Place, Concat, StringChar, Slice>;
 
-    struct RmwPlace {
-        CompoundRead  read;
-        CompoundWrite write;
+        const Expression* expr;
+        Storage           storage;
     };
 
-    // Null for an ordinary single-lvalue target.
-    std::optional<RmwPlace> bind_rmw_place(const Expression& target, hir::Builder& b);
+    AssignTarget bind_target(const Expression& target, hir::Builder& b);
 
-    // An output argument of a system task (bind_output).
-    struct TaskOutput {
-        // What the actual is bound to: the place it names, the places a target such as a
-        // concatenation writes, or a slice of an array that has no place of its own.
-        using Target = std::variant<ir::Place, RmwPlace, const RangeSelectExpression*>;
+    ir::Index read_target(const AssignTarget& target, hir::Builder& b, ir::SourceLoc l);
 
-        const Expression*        actual;
-        Target                   target;
-        std::optional<ir::Place> temp = {}; // what the task writes, unless it yields a value
-    };
+    void write_target(const AssignTarget&  target,
+                      ir::Index            value,
+                      hir::Builder&        b,
+                      ir::SourceLoc        l,
+                      hir::Inst::Tag       tag = hir::Inst::Tag::Store,
+                      const IntraNbTiming* nbt = nullptr);
 
-    static const Expression& output_actual(const Expression& arg);
+    void reject_string_operand(const Expression& op);
+
+    void scatter_bits(ir::Index                                      value,
+                      size_t                                         count,
+                      slang::function_ref<const Expression&(size_t)> operand,
+                      slang::function_ref<void(size_t, ir::Index)>   store,
+                      hir::Builder&                                  b,
+                      ir::SourceLoc                                  l);
+
+    void write_target_from(const AssignTarget&     target,
+                           ir::Place               from,
+                           const slang::ast::Type& type,
+                           hir::Builder&           b,
+                           ir::SourceLoc           l);
+
+    void write_task_result(const AssignTarget& target, ir::Index value, hir::Builder& b, ir::SourceLoc l);
+
+    void write_task_result_if_above(ir::Index           result,
+                                    uint32_t            floor,
+                                    const AssignTarget& target,
+                                    ir::Place           from,
+                                    hir::Builder&       b,
+                                    ir::SourceLoc       l);
 
     static bool is_packed_select(const Expression& e);
 
@@ -4892,43 +5033,23 @@ private:
 
     ir::Ref text_temp_type(const Expression& actual);
 
-    TaskOutput bind_output(const Expression& actual, hir::Builder& b);
-
-    TaskOutput bind_output(const Expression& actual, ir::Ref temp_type, hir::Builder& b);
-
-    void assign_output(const TaskOutput& out, ir::Index value, hir::Builder& b, ir::SourceLoc l);
-
-    void assign_output(const TaskOutput& out, hir::Builder& b, ir::SourceLoc l);
-
-    void assign_output_if_above(ir::Index         result,
-                                uint32_t          floor,
-                                const TaskOutput& out,
-                                hir::Builder&     b,
-                                ir::SourceLoc     l);
-
     ir::Index lower_fgets(const Expression& actual, const Expression& fd_arg, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_compound_rhs(const AssignmentExpression& a, const CompoundRead& read, hir::Builder& b);
-
-    // The lvalue each leaf operand of an lvalue concatenation evaluated to, bound
-    // ahead of a scatter that must not evaluate them again.
-    using ConcatLvalues = ankerl::unordered_dense::map<const Expression*, ir::Place>;
+    ir::Index lower_compound_rhs(const AssignmentExpression& a, const AssignTarget& target, hir::Builder& b);
 
     void store_concat(const ConcatenationExpression& cc,
                       ir::Index                      rhs,
                       hir::Inst::Tag                 tag,
                       hir::Builder&                  b,
                       ir::SourceLoc                  l,
-                      const IntraNbTiming*           nbt   = nullptr,
-                      const ConcatLvalues*           bound = nullptr);
+                      const IntraNbTiming*           nbt = nullptr);
 
     void store_concat_ops(std::span<const Expression* const> ops,
                           ir::Index                          rhs,
                           hir::Inst::Tag                     tag,
                           hir::Builder&                      b,
                           ir::SourceLoc                      l,
-                          const IntraNbTiming*               nbt   = nullptr,
-                          const ConcatLvalues*               bound = nullptr);
+                          const IntraNbTiming*               nbt = nullptr);
 
     [[noreturn]] void fail_keyed_pattern_lvalue();
 
@@ -6036,11 +6157,19 @@ private:
                                hir::Builder&           b,
                                ir::SourceLoc           l);
 
-    ir::Index emit_rand_enum(const slang::ast::EnumType& et,
-                             ir::Ref                     target,
-                             ir::Index                   draw,
-                             hir::Builder&               b,
-                             ir::SourceLoc               l);
+    ir::Index emit_rand_enum(std::span<const slang::SVInt> values,
+                             ir::Ref                       target,
+                             ir::Index                     draw,
+                             hir::Builder&                 b,
+                             ir::SourceLoc                 l);
+
+    ir::Index rand_mode_on(const Expression& on_off, hir::Builder& b, ir::SourceLoc l);
+
+    ir::Index emit_enum_pick(std::span<const slang::SVInt> values,
+                             ir::Ref                       target,
+                             ir::Index                     idx,
+                             hir::Builder&                 b,
+                             ir::SourceLoc                 l);
 
     void build_randops_body(const slang::ast::ClassType& clt, ir::Ref class_ref, ir::FunctionId id);
 
@@ -6051,7 +6180,13 @@ private:
                         hir::Builder&                      b,
                         ir::SourceLoc                      l);
 
-    void emit_base_construction(const slang::ast::ClassType& clt, ir::Index handle, hir::Builder& b, ir::SourceLoc l);
+    void emit_base_construction(const slang::ast::ClassType&       clt,
+                                ir::Index                          handle,
+                                hir::Builder&                      b,
+                                ir::SourceLoc                      l,
+                                std::span<const Expression* const> passed = {});
+
+    void check_default_base_ctor(const slang::ast::ClassType& clt);
 
     void emit_class_property_inits(const slang::ast::ClassType& clt,
                                    ir::Index                    handle,
@@ -6173,7 +6308,8 @@ private:
 
     ir::Index emit_randomize_dispatch(const slang::ast::ClassType& clt,
                                       ir::Index                    self,
-                                      uint64_t                     mask,
+                                      uint64_t                     object_mask,
+                                      uint64_t                     static_mask,
                                       hir::Builder&                b,
                                       ir::SourceLoc                l);
 
@@ -6362,23 +6498,23 @@ private:
     // billion of them.
     static constexpr uint64_t kCoverMaxBins = 1u << 16;
 
+    // TODO: a dynamic array or queue bound to a fixed-size array formal (input or inout), and a
+    // fixed-size array bound to an output or inout container formal (LRM 13.5 over 7.6). The
+    // copy into the fixed-size side is an assignment whose sizes are compared at run time,
+    // which is not lowered as a statement either ("whole unpacked array assignment").
+    static constexpr std::string_view kMixedArrayArgument =
+      "binding a dynamic array or queue to a fixed-size array formal, or a fixed-size array to an output "
+      "or inout dynamic array or queue formal, is not supported";
+
     // One output / inout argument's copy-back record: the caller temp holding the
-    // formal's value, the actual lvalue to write at completion, and the types to
-    // coerce across (formal -> actual).
+    // formal's value, the actual to assign it to at completion, and the formal's type.
     struct CopyOutArg {
         ir::Place               temp;
         const Expression*       actual;
-        ir::Ref                 actual_ty;
         const slang::ast::Type* formal_ty;
-        // A whole-array output / inout formal passed via a canonical temp: the
-        // copy-back is an emit_agg_copy (temp -> actual), not a scalar plane store. `agg_ty` is the temp's aggregate
-        // type.
-        bool    is_agg = false;
-        ir::Ref agg_ty = ir::Ref::Invalid;
-        // A container output / inout formal passed via a temp of the formal's type,
-        // so the copy-back is a whole-container assignment to the actual
-        // (container_actual_needs_temp).
-        bool is_container = false;
+        // default_arg_this_ where the actual was built: a default one is evaluated in the
+        // scope of the subroutine's declaration then and now (LRM 13.5.3).
+        std::optional<CtorThis> default_this;
     };
 
     std::vector<ir::Operand> build_call_args(std::span<const FormalArgumentSymbol* const> formals,
@@ -6821,8 +6957,7 @@ private:
     static constexpr uint32_t         kSemQTail     = 2;
     // The built-in `std::weak_reference #(T)` class (LRM 8.30): the referent, and
     // after it the referent's change notifier when some `@` or `wait` in the design
-    // reads `get()`. The notifier takes the `$chg.` prefix every change notifier
-    // has, which is what keeps a shallow copy from sharing it.
+    // reads `get()`.
     static constexpr std::string_view kWeakReferentField = "$referent";
     static constexpr std::string_view kWeakNotifyField   = "$chg.$referent";
     static constexpr uint32_t         kWeakReferent      = 0;
@@ -6916,11 +7051,10 @@ private:
     // The function currently being lowered, or null when lowering a process. Drives
     // local-vs-signal name resolution and `return` handling.
     FnCtx* fn_ctx_ = nullptr;
-    // How the LValueReferenceExpression slang embeds in a compound assignment's
-    // rewritten RHS reads its target: through the lvalue lower_compound_rhs bound,
-    // or through a read-modify-write place. Null outside a compound assignment;
-    // scoped by Restore, never assigned bare.
-    const CompoundRead* compound_read_ = nullptr;
+    // The target the LValueReferenceExpression slang embeds in a compound assignment's
+    // rewritten RHS reads. Null outside a compound assignment; scoped by Restore,
+    // never assigned bare.
+    const AssignTarget* compound_target_ = nullptr;
     // The value an output port's connection assigns, read by the EmptyArgument
     // slang leaves for it in the connection's right-hand side (lower_port_output).
     // Nullopt outside one; scoped by Restore, never assigned bare.

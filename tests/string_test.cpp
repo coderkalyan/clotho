@@ -2519,6 +2519,24 @@ endmodule
     std::remove(path.c_str());
 }
 
+// LRM 11.4.12, 6.16.2.
+TEST_CASE("a character of a string in a concatenation target") {
+    CHECK(run_capture(R"(
+module t;
+  string s = "abc";
+  logic [7:0] v;
+  initial begin
+    {s[0], v} = "XY";      $display("%s %s", s, v);
+    {v, {s[1], s[2]}} = "123"; $display("%s %s", s, v);
+    {s[0], v} += 16'h0101; $display("%s %s", s, v);
+  end
+endmodule
+)") == "Xbc Y\nX23 1\nY23 2\n");
+    const LowerResult r = lower_text("module t; string s; logic [7:0] v; initial {s[0], v} <= 16'h4142; endmodule\n");
+    CHECK_FALSE(r.ok);
+    CHECK(r.diagnostic_text().find("nonblocking assignment to a string is not supported") != std::string::npos);
+}
+
 // LRM 7.4.5: a slice is an unpacked array, whose elements out of range take no write.
 TEST_CASE("system task output arguments: a slice of an array of byte") {
     CHECK(run_capture(R"(

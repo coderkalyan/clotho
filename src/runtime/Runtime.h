@@ -819,13 +819,15 @@ void rt_sformat_str(struct rt_string* dst, const char* fmt, uint32_t argc, const
 // `site` locates the read for an allocation-failure report.
 int32_t rt_fgets_str(struct rt_string* dst, int32_t fd, uint32_t limit, const rt_alloc_site* site);
 
-// $ferror(fd, str) (LRM §21.3.6): write the descriptor's most recent error message
-// into the string variable at `mm` / `z` (`width` bits) and return its error code
-// (0 when the stream is clear). `flags` as rt_fgets.
+// $ferror(fd, str) (LRM §21.3.7): write the message of the error the descriptor's
+// most recent file operation met into the string variable at `mm` / `z` (`width`
+// bits) and return its errno code, 0 and an empty message when it met none.
+// Descriptor 0 reports the most recent $fopen or operation on 0; one that names
+// nothing open reports -1. `flags` as rt_fgets.
 int32_t rt_ferror(int32_t fd, uint8_t* mm, uint8_t* z, uint32_t width, uint32_t flags);
 
 // $ferror(fd, str) into a `string` destination: same as rt_ferror, but always
-// assigns `dst` (even the empty message when the stream is clear). `site`
+// assigns `dst` (even the empty message when there is no error). `site`
 // locates the call for an allocation-failure report.
 int32_t rt_ferror_str(int32_t fd, struct rt_string* dst, const rt_alloc_site* site);
 
@@ -1118,8 +1120,8 @@ void rt_urandom_seed(uint64_t* state, uint64_t seed);
 //
 // One cyclic draw for a `randc` property. `seen` is that property's 256-bit
 // "already used this cycle" bitmap (4 words, word 0 holding values 0-63) and
-// `nvals` is its value count 1 << width, a power of two in [2, 256] (the
-// frontend refuses a randc wider than 8 bits). Picks uniformly among the values
+// `nvals` is its value count, in [1, 256]: 1 << width for an integral property,
+// the number of named constants for an enum. Picks uniformly among the values
 // in [0, nvals) whose bit is still clear, sets that bit and returns the value;
 // when no bit is clear the permutation has been exhausted, so the bitmap is
 // cleared first and a fresh cycle begins -- LRM §18.6's guarantee that no value
@@ -1298,7 +1300,8 @@ enum {
 };
 
 // Visit every live element image of an associative array, in unspecified order,
-// passing the normalized key bytes alongside. Exported for exactly one caller --
+// passing the normalized key bytes alongside; `elem` is null for an entry whose
+// element is being built (rt_assoc_put_ptr). Exported for exactly one caller --
 // the collector's precise walk -- because the map itself (an unordered_dense of
 // per-entry SlotVec blocks, AssocMap) is internal to runtime/Containers.cpp and
 // its payloads relocate on rehash, so no external code can iterate it by address.
@@ -1923,10 +1926,11 @@ void rt_string_toupper(rt_string* dst, const rt_string* src, const rt_alloc_site
 void rt_string_tolower(rt_string* dst, const rt_string* src, const rt_alloc_site* site);
 
 // dst = the source name of the enum member whose value equals `val`, or "" if
-// none matches (LRM §6.19.2 e.name()). `val` is the operand's must-plane bytes
-// (`vbytes` = (width+7)/8) and `values` is the `count` member values packed
-// contiguously (`vbytes` each); `names` / `lens` are the parallel name table.
-// Byte-compared, so a base wider than 64 bits works. With `fmt_fallback` set, a
+// none matches (LRM §6.19.5.6 e.name()). `val` is the operand's three planes, its
+// 1 bits, x or z bits and z bits, `vbytes` = 3 * ((width+7)/8) bytes in all, and
+// `values` is the `count` member values in that layout packed contiguously
+// (`vbytes` each); `names` / `lens` are the parallel name table. Byte-compared,
+// so x and z bits match only themselves at any width. With `fmt_fallback` set, a
 // value matching no member instead renders as a decimal leaf of `width` bits,
 // signed when `is_signed` — LRM §21.2.1.6's rule for `%p` of an enum ("according
 // to the base type"), against §6.19.2's "" for `.name()`.
@@ -2068,11 +2072,6 @@ uint64_t rt_event_detach_ready(uint32_t i);
 // collected object it may collect first, so the caller's other handles must be
 // where the collector looks.
 uint64_t rt_event_new(void);
-
-// The same for an element of a container: never collects, because element
-// construction runs inside container operations whose buffers the collector
-// cannot see until the operation is complete.
-uint64_t rt_event_new_elem(void);
 
 // The detached timer of a `->> #d e`: a wheel node that keeps the event `handle`
 // names alive until it expires. rt_event_timer_take, called by the expiry thunk,

@@ -396,13 +396,6 @@ rt_gc_mutator* rt_gc_mutator_current(void);
 void* rt_gc_alloc(rt_gc_mutator* mut, uint64_t size, const rt_gc_map* map,
                   const struct rt_alloc_site* site);
 
-// rt_gc_alloc for a runtime caller that holds handles where no collection would
-// find them (a container buffer being built): it never collects, at the price
-// that the nursery budget and --gc-heap-max are only enforced by the next
-// ordinary allocation or safepoint. An object that does not fit under the
-// ceiling without a collection ends the run.
-void* rt_gc_alloc_held(uint64_t size, const rt_gc_map* map);
-
 // The out-of-line half of the inlined fast path: the current free run cannot hold
 // the object, so find another (the next run in this block, then a block with
 // room, then a new chunk) and allocate. Refreshing `cursor` / `limit` is this
@@ -433,6 +426,18 @@ void rt_gc_frame_ran(rt_gc_frame* node);
 // emitted root table.
 void rt_gc_range_add(const void* base, uint64_t bytes);
 void rt_gc_range_remove(const void* base);
+
+// A buffer of elements that no walk of a container is sure to reach, and into which the
+// caller allocates collected objects. Between the two calls it is a conservative range, so
+// those allocations may collect; all `bytes` of it must be initialized at the first call.
+// Builds do not nest. No container names a part-built element: a collection in the build
+// would read it through a container the barrier has not recorded. The container's write
+// barrier follows the runtime call that builds, with no allocation from the collector
+// between the store and the barrier. A new associative entry is named, with no element,
+// while its element is built, for the sake of what its key names; so its array is
+// recorded before the call as well.
+void rt_gc_build_begin(const void* base, uint64_t bytes);
+void rt_gc_build_end(const void* base);
 
 // An NBA staging queue (rt_nba_arr_*, Runtime.h) whose records may hold a class handle
 // between staging and the NBA commit. The queue is a growable byte buffer of fixed-stride

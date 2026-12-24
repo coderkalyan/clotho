@@ -262,12 +262,12 @@ void BodyEmitter::lower_assoc_copy(Index i) {
     const auto& p  = ir_->payload(i).op_extra;
     const auto  aa = ir_->extra_data<AssocArg>(p.extra);
     const Guarded dst = place(p.op, Access::Create);
-    emit_gc_container_barrier(dst);
     b_.CreateCall(RUNTIME_FN(rt_assoc_assign),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
                     container_ptr(place(aa.arg, Access::Read), dst.type, HandleUse::Read),
                     design_.elem_ops_global(dst.type),
                     alloc_site_global(loc_text(i), "associative array") });
+    emit_gc_container_barrier(dst);
 }
 
 // LRM 7.9.3, 7.9.4.
