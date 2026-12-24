@@ -2,7 +2,7 @@
 
 Clotho compiles a design to machine code and runs it. This document follows a design
 through the stages in between, shows what each one produces, and says where its code
-is. The last stage before LLVM has its own document, [codegen.md](codegen.md).
+is. The last stage before LLVM has its own document, `codegen.md`.
 
 ```mermaid
 flowchart TD
@@ -91,7 +91,7 @@ Three things differ from the source:
 
 - **The event control is part of the process.** `@(posedge clk)` is in the first line of
   `process[0]` and not an instruction in it. The scheduler can then keep the process on
-  a permanent list of waiting processes ([scheduling.md](scheduling.md)).
+  a permanent list of waiting processes (`scheduling.md`).
 - **Type conversions are explicit.** `8'h5a` has only known bits, and `d` is a `logic`, so
   `to_four` converts the 2-state value to a 4-state one. `clk = 0` assigns a 32-bit
   `int` constant to one bit, which takes `to_four` and `trunc`. Lowering applies the
@@ -149,7 +149,7 @@ as a whole, which contains the scheduler. For the example, these are `top` and
 `clotho.root`.
 
 Up to this point, every instance has processes of its own. The backend recognizes
-instances that need the same code and generates it only once ([codegen.md](codegen.md)).
+instances that need the same code and generates it only once (`codegen.md`).
 
 ## LLVM
 
@@ -166,7 +166,7 @@ instead, which takes longer to compile and produces faster code.
 With **`clotho run`**, the machine code is loaded into the running `clotho` process and
 called there. With **`clotho build`**, it is written to object files and linked with the
 runtime library into an executable, which doesn't need Clotho to run
-([executables.md](executables.md)).
+(`executables.md`).
 
 Both start the simulation through the same function of the runtime, and the generated code
 is the same, so a design behaves the same either way.
