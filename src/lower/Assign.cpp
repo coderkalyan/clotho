@@ -1521,8 +1521,7 @@ bool Lowerer::intra_nb_target_decomposes(const Expression& e) {
 // compile-time non-positive repeat count a plain `<=`, so the caller emits an
 // ordinary StoreNb and the event expression is never executed.
 std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_event(const AssignmentExpression& a, hir::Builder& b) {
-    const TimingControl& tc = *a.timingControl;
-    refuse_implicit_intra_event(tc);
+    const TimingControl& tc  = *a.timingControl;
     const ir::SourceLoc  l  = loc(a);
     const TimingControl* evt = &tc;
     IntraNbTiming        t;

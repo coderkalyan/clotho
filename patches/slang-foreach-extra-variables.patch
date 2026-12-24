@@ -1,0 +1,12 @@
+diff --git a/source/ast/statements/LoopStatements.cpp b/source/ast/statements/LoopStatements.cpp
+--- a/source/ast/statements/LoopStatements.cpp
++++ b/source/ast/statements/LoopStatements.cpp
+@@ -328,7 +328,7 @@
+     for (auto loopVar : loopList.loopVariables) {
+         // If type is null, we've run out of dimensions so there were too many
+         // loop variables supplied.
+-        if (!type || type->isScalar()) {
++        if (!type || !type->isIterable()) {
+             context.addDiag(diag::TooManyForeachVars, loopList.loopVariables.sourceRange())
+                 << *arrayRef.type;
+             return nullptr;

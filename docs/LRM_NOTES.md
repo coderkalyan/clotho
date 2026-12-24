@@ -3210,5 +3210,5 @@ Ruled by the LRM judges (Inferred).
 9.4.2.2 defines the event list of `@*` only from the statement of a procedural timing control,
 and these have none, so the form has no defined meaning.
 
-Ruled by the maintainer. Code: `Lowerer::refuse_implicit_intra_event` (`src/lower/Timing.cpp`).
+Ruled by the maintainer. Code: `patches/slang-implicit-event-no-statement.patch`.
 Tests: `tests/event_test.cpp` ("@* cannot be an intra-assignment event control").

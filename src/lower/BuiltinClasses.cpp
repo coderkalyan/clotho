@@ -415,13 +415,6 @@ ir::Index Lowerer::weak_notifier_handle(const CallExpression& get, hir::Builder&
       b.member_select(b.handle_deref(handle, cls, l), cn->field[static_cast<uint32_t>(ir::Edge::Any)], cls, l), l);
 }
 
-void Lowerer::require_may_block() {
-    if (comb_body_ && fn_ctx_ == nullptr) {
-        illegal("a blocking method call is not allowed in an always_comb or always_latch procedure "
-                "(LRM 9.2.2.2.2)");
-    }
-}
-
 // Whether `sub` is one of `process`'s nine built-in methods (LRM 9.7). Keyed on
 // the owning ClassType's name and package rather than on a remembered Ref: a
 // method call can be lowered before any `process` variable has been declared.
@@ -498,7 +491,6 @@ std::optional<ir::Index> Lowerer::lower_process_method(const CallExpression&   c
     if (sub.name == "await") {
         // A task: it parks the calling thread until the target completes, so it
         // is a statement with no value (LRM 9.7).
-        require_may_block();
         const std::array<ir::Index, 1> args{ recv() };
         b.proc_wait(ir::ProcOp::Await, args, l);
         return std::nullopt;
@@ -568,7 +560,6 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
         return b.select(ok, granted, denied, l);
     }
     if (sub.name == "get") {
-        require_may_block();
         const uint32_t  site = sync_site_seq_++;
         const ir::Index n    = count();
         // The fast path is taken only when NOBODY is queued: LRM 15.3.3's FIFO
@@ -778,7 +769,6 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         return std::nullopt;
     }
     if (sub.name == "get") {
-        require_may_block();
         const uint32_t                 site  = sync_site_seq_++;
         // The argument is a `ref` (LRM 13.5.2): the call names it, not the end of the wait.
         const ir::Place                dst   = lower_lvalue(dest(), b, Access::Write);
@@ -791,7 +781,6 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         return std::nullopt;
     }
     if (sub.name == "peek") {
-        require_may_block();
         // LRM 15.4.7's own sentence -- "As long as a message remains in the
         // mailbox queue, any process blocked in either a peek() or get()
         // operation shall become unblocked" -- is why a peeker is NOT subject to

@@ -479,10 +479,10 @@ TEST_CASE("a class property mixed with a signal or an event in a list, or over a
 
 TEST_CASE("@* cannot be an intra-assignment event control (9.4.2.2)") {
     for (const char* const stmt :
-         { "a = @* b;", "a <= @* b;", "a = repeat (2) @* b;", "a <= repeat (2) @(*) b;", "->> @* e;" }) {
+         { "a = @* b;", "a <= @* b;", "a = repeat (2) @* b;", "a <= repeat (2) @(*) b;", "s = @* t;", "->> @* e;" }) {
         const LowerResult r =
-          lower_text(std::format("module m; int a, b; event e; initial begin {} end endmodule", stmt));
+          lower_text(std::format("module m; int a, b; string s, t; event e; task u(); {} endtask endmodule", stmt));
         INFO(stmt);
-        clotho::test::check_error(r, ErrorReason::Illegal, "@* cannot be an intra-assignment event control");
+        clotho::test::check_error(r, ErrorReason::Illegal, "@* is only allowed before a statement");
     }
 }

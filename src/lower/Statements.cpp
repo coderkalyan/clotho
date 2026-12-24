@@ -200,7 +200,6 @@ void Lowerer::lower_procedural_block(const ProceduralBlockSymbol& sym) {
     // under the subtly different 9.4.2.2 rules (see SensitivityMode).
     const bool comb =
       sym.procedureKind == ProceduralBlockKind::AlwaysComb || sym.procedureKind == ProceduralBlockKind::AlwaysLatch;
-    comb_body_ = comb;
     bool infer = comb;
 
     // A top-level event control on an `always` is the process's sensitivity
@@ -1583,8 +1582,8 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::
             lower_foreach_runtime_dim(f, dim, ty, iter_lv, len, b, l);
             return;
         }
-        // Every other dimension has a range, so this variable names none of the array's.
-        illegal("a foreach loop has more loop variables than the array has dimensions (LRM 12.7.3)");
+        internal_error("internal: a foreach dimension without a range that is neither a string, queue, "
+                       "dynamic array nor associative array");
     }
 
     // Fixed-range dimension (packed or unpacked): iterate the declared

@@ -1381,12 +1381,15 @@ TEST_CASE("a loop that formats a string does not grow the stack") {
     )") == "199999 0 199999\n");
 }
 
+// Also in a constant function and in one nothing calls, and for a variable that is skipped.
 TEST_CASE("foreach with more loop variables than dimensions is illegal (12.7.3)") {
-    const LowerResult r = lower_text(R"(
-        module m;
-            real a [2];
-            initial foreach (a[i, j]) $display(i);
-        endmodule
-    )");
-    clotho::test::check_error(r, ErrorReason::Illegal, "more loop variables than the array has dimensions");
+    for (const char* const body :
+         { "initial foreach (a[, j]) $display(j);",
+           "function int f(); foreach (a[i, j]) f++; endfunction localparam int P = f(); initial $display(P);",
+           "task t(); foreach (h[i, j]) $display(i); endtask" }) {
+        const LowerResult r =
+          lower_text(std::format("module m; class C; endclass real a[2]; C h[2]; {} endmodule", body));
+        INFO(body);
+        clotho::test::check_error(r, ErrorReason::Illegal, "too many loop variables");
+    }
 }
