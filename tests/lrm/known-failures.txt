@@ -44,16 +44,10 @@ bug "tasks_and_arguments/ref_queue_element_kept" #118 the run stops when the con
 bug "tasks_and_arguments/static_output_retained" #175 the formals or result of a static subroutine are not static
 bug "tasks_and_arguments/static_task_in_automatic_module" #175 the formals or result of a static subroutine are not static
 bug "tasks_and_arguments/static_task_shares_arguments" #175 the formals or result of a static subroutine are not static
-bug "tasks_and_arguments/const_ref_delete" #447 illegal code accepted
-bug "tasks_and_arguments/const_ref_push_back" #447 illegal code accepted
-bug "tasks_and_arguments/const_ref_putc" #447 illegal code accepted
-bug "tasks_and_arguments/const_ref_sort" #447 illegal code accepted
 bug "final_procedures/finish_in_final" #413 the other final procedures still run
 
 bug "arithmetic_operators/element_and_member_keep_sign" #480 treated as signed
 bug "arithmetic_operators/x_operand_makes_whole_result_x" #481 the known bits are kept
-bug "logic_operators/conditional_shortreal" #476 the operands are widened to real
-bug "logic_operators/conditional_x_class" #477 one of the two handles is returned
 bug "logic_operators/real_compared_with_x" #482 0 or 1 instead of x
 bug "logic_operators/precedence_logical" #478 wrong precedence
 bug "selects_and_concatenation/array_read_invalid" #225 member initializers ignored in array elements
@@ -85,8 +79,6 @@ bug "assignment_operators/illegal_module_initializer" #504 illegal code accepted
 bug "assignment_operators/illegal_new_array" #486 illegal code accepted
 bug "assignment_operators/illegal_new_object" #486 illegal code accepted
 bug "assignment_operators/target_assoc" #225 member initializers ignored in array elements
-bug "assignment_operators/value_real" #479 crash on a real target
-bug "assignment_operators/value_shortreal" #479 crash on a real target
 bug "set_membership_and_streaming/inside_tolerance_real_value" #471 the type of a tolerance range is ignored
 bug "set_membership_and_streaming/inside_constant_absolute_tolerance" #470 a tolerance is rounded
 bug "always_procedures/comb_blocking_task" #383 legal code rejected
@@ -237,7 +229,6 @@ bug "modports/illegal_default_not_in_prototype" #504 illegal code accepted
 bug "modports/illegal_default_without_prototype" #504 illegal code accepted
 bug "modports/illegal_named_without_prototype" #504 illegal code accepted
 bug "modports/illegal_modport_of_array" #504 illegal code accepted
-bug "modports/illegal_push_to_input_queue" #504 illegal code accepted
 bug "modports/import_default_scope" #383 legal code rejected
 bug "modports/import_default_from_prototype" #546 the prototype's default argument
 bug "modports/inout_net_resolves" #545 drivers through a modport

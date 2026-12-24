@@ -111,7 +111,7 @@ A second `force` on a variable supersedes the first, so a later change to the
 first force's right-hand side does not reach the variable. Each textual force
 site has its own id, and only the site whose id is current drives the variable.
 
-Code: `src/lower/Lowerer.h` (`ForceInfo`). Tests: `tests/lrm/procedural_continuous_assignments/release_after_two_forces`. Design: `docs/design/force-release.md` (Model).
+Code: `src/lower/Lowerer.h` (`PcaSiteIds`). Tests: `tests/lrm/procedural_continuous_assignments/release_after_two_forces`. Design: `docs/design/force-release.md` (Model).
 
 ## 11. Keyed assignment pattern over a descending packed array (10.9)
 
@@ -599,11 +599,9 @@ after any number, and a comparison sort over that relation has no defined result
 (`std::sort` is undefined, and the numbers around the NaN come out misordered).
 Clotho orders NaN after every number and treats all NaNs as equal, so `sort` puts
 NaNs last and `rsort`, the mirror, puts them first. The numbers themselves always
-come out in order. The runtime sort is unstable among equal NaNs and numbers
-(equal elements are byte-equal there); a `with` clause sort is stable, so equal
-NaN keys keep their input order.
+come out in order. Equal elements and NaNs keep their input order.
 
-Code: `src/runtime/Containers.cpp` (`slot_less`), `src/lower/Sort.cpp` (`sort_right_wins`). Tests: `tests/array_ordering_test.cpp` ("sorting reals with a NaN orders the numbers and puts NaN last", "sorting by a real key with a NaN"). Oracle: none; the LRM does not say, and iverilog does not implement these methods on reals.
+Code: `src/runtime/Sort.cpp` (`sort_elements`). Tests: `tests/array_ordering_test.cpp` ("sorting reals with a NaN orders the numbers and puts NaN last", "sorting by a real key with a NaN"). Oracle: none; the LRM does not say, and iverilog does not implement these methods on reals.
 
 ## 49. Force and release of a net with a net delay (10.6.2, 10.3.3, 28.16, 4.9.2)
 
@@ -1053,6 +1051,21 @@ no address. An `@` address of the file outside it is an error, located at the ca
 the load. "Terminated" is not a rollback: the words loaded before the address stay, wake the
 array's waiters, and the rest of the file is not read. iverilog 13 does the same, for a
 descending range, a descending declaration and an array that starts above 0 too.
+
+21.4 also says what the file "shall contain only": white space, comments and numbers, and, as
+described after it, `@` addresses. Anything else ends the load the same way, as an error:
+other text, a `/*` comment that does not end, and an address wider than 64 bits. The readings
+behind that:
+
+- The whole run of text is rejected, so nothing is loaded from `1g2`, not even the `1`.
+- A number or an address does not start with `_`: the digits are written "as in a
+  SystemVerilog source description", where 5.7.1 forbids it.
+- "White space and/or comments shall be used to separate the numbers" is not taken to cover
+  an address, so `12@4` is a number followed by an address, as iverilog reads it.
+- A carriage return is part of a newline; a vertical tab and a byte order mark are not in the
+  clause's list of white space.
+
+An error that ends a load is printed every time; only warnings are limited per call.
 
 "When slice syntax is used in the memory_name argument, any start_addr and finish_addr arguments
 shall fall within the bounds of the slice's range". A `start` or `finish` outside the range of
@@ -3236,6 +3249,25 @@ real, a class handle or an enum over a scalar adds no dimension; a predefined in
 Inferred; the leading form `e[, j]` is settled by the text. Code:
 `patches/slang-foreach-extra-variables.patch`. Tests: `tests/loop_test.cpp` ("foreach with more
 loop variables than dimensions is illegal").
+
+## 195. A production's `ref` formal inside a fork around the `randsequence` (9.3.2, 18.17.7)
+
+It may be referred to. 9.3.2 bars a `ref` formal inside a `fork ... join_any` or `join_none`;
+here the fork encloses the whole scope of the formal, and the process that binds it is the one
+that uses it, as with a task called from a fork.
+
+Inferred. Code: `patches/slang-randseq-body-context.patch`. Tests:
+`tests/randsequence_test.cpp` ("a production uses its own ref formal inside a fork around the
+randsequence").
+
+## 196. What a method that changes its object may be called on (11.4.11, 13.4.1, 13.5)
+
+A variable, and also the result of a function call or a part of one, which 13.4.1 lets be used
+as a variable: not a constant, a net or a value. `(c ? x : y).sort()` is illegal: the operator yields a value.
+
+Inferred. Code: `patches/slang-modifiable-method-objects.patch`. Tests:
+`tests/array_ordering_test.cpp` ("a method cannot change a constant, a net or the value of an
+operator").
 
 ## 197. Where a sequence must be able to match (16.12.22, 16.12.9, 16.14.3)
 

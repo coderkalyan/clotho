@@ -1287,12 +1287,9 @@ struct ValueSweep {
                 case Inst::Tag::QueueDeleteIdx:
                 case Inst::Tag::QueueDeleteAll:
                 case Inst::Tag::DynArrayReverse:
-                case Inst::Tag::DynArraySort:
-                case Inst::Tag::DynArrayRsort:
                 case Inst::Tag::DynArrayShuffle:
                 case Inst::Tag::QueueReverse:
-                case Inst::Tag::QueueSort:
-                case Inst::Tag::QueueRsort:
+                case Inst::Tag::ContainerSort:
                 case Inst::Tag::QueueShuffle:
                     // size() is a definite int; the rest are void statements that
                     // permute or write the handle's buffer, not a plane slot.

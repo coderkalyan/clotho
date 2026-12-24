@@ -916,6 +916,32 @@ TEST_CASE("a push_back under a live ref to a queue element is a located fatal") 
     CHECK(run.err.find("(LRM 13.5.2)") != std::string::npos);
 }
 
+// The reference has the address of an element of an inner queue, which an ordering method moves
+// to another position. Clotho cannot follow it and says so, instead of writing to a queue that
+// the reference does not name any more. The LRM has no such stop (13.5.2).
+TEST_CASE("a ref into a container that an ordering method moved is reported") {
+    for (const char* method : { "q.reverse()", "q.sort() with (-item[0])" }) {
+        CAPTURE(method);
+        const std::string     src = std::string("module m;\n"
+                                                "    int q[$][$];\n"
+                                                "    task automatic hold(ref int r);\n"
+                                                "        ") +
+                                    method +
+                                    ";\n"
+                                    "        r = 9;\n"
+                                    "    endtask\n"
+                                    "    initial begin\n"
+                                    "        q = '{'{1}, '{2}};\n"
+                                    "        hold(q[0][0]);\n"
+                                    "    end\n"
+                                    "endmodule\n";
+        const test::DesignRun run = test::run_design_captured(src);
+        CHECK(test::design_exit_code(run) != 0);
+        CHECK(run.err.find("fatal: ref 'hold argument 1' is stale: ") != std::string::npos);
+        CHECK(run.err.find("5 |         r = 9;\n") != std::string::npos);
+    }
+}
+
 // The container's name is recovered from the epoch pointer, through a table
 // the design emits once. That table can only key on containers whose handle has a
 // fixed address -- a signal. A queue that is a CLASS PROPERTY lives in a heap
@@ -1183,4 +1209,26 @@ TEST_CASE("ref class handle: the callee's reassignment is the caller's handle") 
         endmodule
     )");
     CHECK(out == "7\n");
+}
+
+// A port connection is a continuous assignment (LRM 23.3.3), which converts to its
+// target's type (10.8, 6.3.1): x and z become 0 in a 2-state member of a 4-state packed
+// struct (7.2.1), and the other members stay.
+TEST_CASE("data model: an output port copies into a 2-state member of a 4-state packed struct") {
+    CHECK(run_capture(R"(
+        module sub(input logic [31:0] i, output logic [31:0] o);
+            assign o = i;
+        endmodule
+        module m;
+            struct packed { logic [3:0] hi; bit [31:0] f; logic [3:0] lo; } s;
+            logic [31:0] v;
+            sub u(.i(v), .o(s.f));
+            initial begin
+                s.hi = 4'h9;
+                s.lo = 4'h6;
+                v = 32'h0000_x5z3;
+                #1 $display("%h", s);
+            end
+        endmodule
+    )") == "9000005036\n");
 }

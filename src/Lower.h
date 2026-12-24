@@ -112,13 +112,19 @@ LowerResult lower_sources(std::span<const std::string_view> args,
 // merged with what they connect to and the third loses the variables only its
 // own procedure writes (ir::prune_self_waits); `lint`, `synth` and a debugger
 // (`--as-written`) want every signal there is.
+// A consumer of a lowered module whose findings belong to the design's diagnostics:
+// what it returns is rendered and reported (`--diag-json` included) as Clotho's own
+// are. Run once, on a module lowered without error.
+using LateCheck = std::function<std::vector<Diagnostic>(const ir::Module&)>;
+
 LowerResult lower_driver(std::unique_ptr<slang::driver::Driver> driver,
                          Timings*                               timings             = nullptr,
                          ir::SystemAccess                       allow_system        = ir::SystemAccess::Off,
                          PathPrefixMap                          path_prefix_map     = {},
                          bool                                   allow_port_coercion = false,
                          uint32_t                               stats               = 0,
-                         bool                                   as_written          = false);
+                         bool                                   as_written          = false,
+                         LateCheck                              late_check          = {});
 
 // Lower a SystemVerilog source fragment held in memory. If `timings` is non-null,
 // the front-end and analysis phase durations are accumulated into it.
