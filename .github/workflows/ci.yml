@@ -43,7 +43,7 @@ env:
   # against rather than floating on whatever main happens to be, since
   # nothing else records this today (§8's delivery-mechanism decision is
   # still open — this is the minimal fix, not that one).
-  LIBSVA_REF: "92ea23beb3db4f2031f37c55c647f4f37e56845d"
+  LIBSVA_REF: "472eca95a7259b2f3f7278314a4bd94bcb241b2f"
   # sv-tests with the clotho runner, from the coderkalyan/sv-tests fork until
   # the runner is upstream.
   SV_TESTS_REPO: "https://github.com/coderkalyan/sv-tests.git"

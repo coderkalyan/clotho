@@ -1521,7 +1521,7 @@ bool Lowerer::intra_nb_target_decomposes(const Expression& e) {
 // compile-time non-positive repeat count a plain `<=`, so the caller emits an
 // ordinary StoreNb and the event expression is never executed.
 std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_event(const AssignmentExpression& a, hir::Builder& b) {
-    const TimingControl& tc = *a.timingControl;
+    const TimingControl& tc  = *a.timingControl;
     const ir::SourceLoc  l  = loc(a);
     const TimingControl* evt = &tc;
     IntraNbTiming        t;
@@ -1852,16 +1852,13 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             nbt = &*intra_timing;
         }
     }
-    if (const auto* pat = as_assignment_pattern(a.left())) {
+    if (as_assignment_pattern(a.left()) != nullptr) {
         // `'{a, b, c} = rhs` (LRM 10.9): a positional assignment-pattern
         // lvalue. Must be intercepted ahead of the is_aggregate /
         // is_unpacked_array dispatch below -- a.left().type mirrors
         // whatever aggregate/packed type slang assigned the pattern, which
         // would otherwise misroute into the ordinary whole-object paths and
         // hit lower_lvalue's default case (a pattern has no single address).
-        if (a.left().kind != ExpressionKind::SimpleAssignmentPattern) {
-            fail_keyed_pattern_lvalue();
-        }
         if (a.isCompound()) {
             // LRM 10.8's assignment-like contexts do not include
             // operator_assignment, so an assignment pattern cannot appear
@@ -1883,7 +1880,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
                         "lvalue is not supported");
         }
         const hir::Inst::Tag tag = a.isNonBlocking() ? hir::Inst::Tag::StoreNb : hir::Inst::Tag::Store;
-        return lower_pattern_assign(*pat, a.right(), tag, b, loc(a), nbt);
+        return lower_pattern_assign(a.left(), a.right(), tag, b, loc(a), nbt);
     }
     if (is_aggregate(*a.left().type)) {
         // Whole unpacked-struct assignment: decompose to per-member stores
@@ -1990,7 +1987,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         const ir::Index rhs = lower_expr(a.right(), b);
         lower_intra_timing(*a.timingControl, b, loc(a));
         if (a.left().kind == ExpressionKind::Concatenation) {
-            store_concat(a.left().as<ConcatenationExpression>(), rhs, hir::Inst::Tag::Store, b, loc(a));
+            write_target(bind_target(a.left(), b), rhs, b, loc(a));
             return rhs;
         }
         const ir::Place lvt = lower_lvalue(a.left(), b, Access::Write);
@@ -2144,7 +2141,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         return rhs;
     }
     if (a.left().kind == ExpressionKind::Concatenation) {
-        store_concat(a.left().as<ConcatenationExpression>(), rhs, tag, b, loc(a), nbt);
+        write_target(bind_target(a.left(), b), rhs, b, loc(a), tag, nbt);
         return rhs;
     }
     // A tagged-union member write needs no special case: LRM 11.9 forbids it
@@ -2189,60 +2186,6 @@ ir::Index Lowerer::lower_compound_assign(const AssignmentExpression& a, hir::Bui
     return rhs;
 }
 
-// Assign a value to a concatenation, `{a, b, c} = rhs` (LRM §11.4.12). The RHS is
-// sampled once by the caller, so a nonblocking concat assignment keeps
-// single-evaluation semantics.
-void Lowerer::store_concat(const ConcatenationExpression& cc,
-                           ir::Index                      rhs,
-                           hir::Inst::Tag                 tag,
-                           hir::Builder&                  b,
-                           ir::SourceLoc                  l,
-                           const IntraNbTiming*           nbt) {
-    store_concat_ops(cc.operands(), rhs, tag, b, l, nbt);
-}
-
-// The operands of a packed concatenation lvalue (LRM §11.4.12) or of a
-// positional assignment-pattern lvalue over a packed right-hand side (LRM 10.9,
-// see store_pattern below): for a packed struct or vector, field/element
-// declaration order already equals concatenation order, so a pattern lvalue
-// over one needs no separate structural walk. An operand is evaluated when it is
-// written, the last one first. A nested concat or (positional-only) pattern
-// operand recurses.
-void Lowerer::store_concat_ops(std::span<const Expression* const> ops,
-                               ir::Index                          rhs,
-                               hir::Inst::Tag                     tag,
-                               hir::Builder&                      b,
-                               ir::SourceLoc                      l,
-                               const IntraNbTiming*               nbt) {
-    const auto operand = [&](size_t k) -> const Expression& { return unwrap_lvalue_elem(*ops[k]); };
-    const auto store   = [&](size_t k, ir::Index val) {
-        const Expression& op = operand(k);
-        if (op.kind == ExpressionKind::Concatenation) {
-            store_concat(op.as<ConcatenationExpression>(), val, tag, b, l, nbt);
-        } else if (const auto* nested = as_assignment_pattern(op)) {
-            if (op.kind != ExpressionKind::SimpleAssignmentPattern) {
-                fail_keyed_pattern_lvalue();
-            }
-            store_concat_ops(nested->elements(), val, tag, b, l, nbt);
-        } else {
-            // Each operand carries its own force/assign state: a forced operand keeps
-            // its value while its siblings take theirs (LRM 10.6.2).
-            write_target(bind_target(op, b), val, b, l, tag, nbt);
-        }
-    };
-    scatter_bits(rhs, ops.size(), operand, store, b, l);
-}
-
-// LRM 10.9 on an assignment pattern in an lvalue: "the positional notation
-// shall be required". A keyed or replicated pattern there is illegal source,
-// not a gap. Three positions reach it -- a top-level pattern lvalue, one
-// inside an lvalue concatenation, and one nested in another pattern -- and
-// they share the sentence.
-void Lowerer::fail_keyed_pattern_lvalue() {
-    illegal("a keyed or replicated assignment pattern is not legal as an lvalue: \"the positional "
-            "notation shall be required\" (LRM 10.9)");
-}
-
 // Entry point for an assignment-pattern lvalue, `'{a, b, c} = rhs` / typed
 // `U'{a, b, c} = rhs` (LRM 10.9): a positional, non-compound assignment
 // whose right-hand side is a fixed-size array, an unpacked struct, or a
@@ -2250,12 +2193,12 @@ void Lowerer::fail_keyed_pattern_lvalue() {
 // right-hand side is rejected outright — the pattern's positional
 // correspondence needs a statically-known element count, which those types
 // do not have.
-ir::Index Lowerer::lower_pattern_assign(const slang::ast::AssignmentPatternExpressionBase& pat,
-                                        const Expression&                                  rhs_expr,
-                                        hir::Inst::Tag                                     tag,
-                                        hir::Builder&                                      b,
-                                        ir::SourceLoc                                      l,
-                                        const IntraNbTiming*                               nbt) {
+ir::Index Lowerer::lower_pattern_assign(const Expression&    target,
+                                        const Expression&    rhs_expr,
+                                        hir::Inst::Tag       tag,
+                                        hir::Builder&        b,
+                                        ir::SourceLoc        l,
+                                        const IntraNbTiming* nbt) {
     if (is_queue(rhs_expr) || is_dyn_array(rhs_expr) || is_assoc(rhs_expr)) {
         unsupported("an assignment-pattern lvalue with a queue, dynamic array or associative "
                     "array right-hand value is not supported (no statically known element count)");
@@ -2263,8 +2206,9 @@ ir::Index Lowerer::lower_pattern_assign(const slang::ast::AssignmentPatternExpre
     const ir::Ref rty = lower_type(*rhs_expr.type);
     if (!is_agg_abi_ref(rty)) {
         // Packed struct or plain bit vector: field/element order already
-        // equals concatenation order (see store_concat_ops above).
-        store_concat_ops(pat.elements(), lower_expr(rhs_expr, b), tag, b, l, nbt);
+        // equals concatenation order.
+        const ir::Index value = lower_expr(rhs_expr, b);
+        write_target(bind_target(target, b), value, b, l, tag, nbt);
         return true_const(b, l);
     }
     const Expression& src = unwrap_conversion(rhs_expr);
@@ -2275,91 +2219,9 @@ ir::Index Lowerer::lower_pattern_assign(const slang::ast::AssignmentPatternExpre
         unsupported("assignment-pattern lvalue from a non-variable right-hand value is "
                     "not supported");
     }
-    store_pattern(pat, lower_lvalue(src, b, Access::Read), rty, tag, b, l, nbt);
+    const ir::Place from = lower_lvalue(src, b, Access::Read);
+    write_target_from(bind_target(target, b), from, *rhs_expr.type, b, l, tag, nbt);
     return true_const(b, l);
-}
-
-// Distribute the elements of an unpacked aggregate rvalue (addressed by
-// `rhs_addr`) across a positional assignment-pattern lvalue, one struct
-// member / array element per pattern member (LRM 10.9). The right-hand
-// element is addressed once per member (elem_select/member_select), not
-// re-evaluated, so a nonblocking pattern assignment samples once.
-void Lowerer::store_pattern(const slang::ast::AssignmentPatternExpressionBase& pat,
-                            ir::Place                                          rhs_addr,
-                            ir::Ref                                            rhs_ty,
-                            hir::Inst::Tag                                     tag,
-                            hir::Builder&                                      b,
-                            ir::SourceLoc                                      l,
-                            const IntraNbTiming*                               nbt) {
-    const ir::Type rt    = std::get<ir::Type>(module_.pool.get(rhs_ty));
-    const auto     elems = pat.elements();
-    if (rt.kind == ir::Type::Kind::Struct) {
-        const auto fields = module_.pool.struct_fields(rt.fields_id);
-        if (elems.size() != fields.size()) {
-            illegal("assignment-pattern lvalue element count does not match the right-hand struct's "
-                    "member count: \"Every member shall be covered\" (LRM 10.9.2)");
-        }
-        for (uint32_t i = 0; i < fields.size(); ++i) {
-            store_pattern_elem(unwrap_lvalue_elem(*elems[i]), b.member_select(rhs_addr, i, rhs_ty, l),
-                               fields[i].type, tag, b, l, nbt);
-        }
-        return;
-    }
-    // UnpackedArray — the only other is_agg_abi_ref shape.
-    const uint32_t n = (rt.left >= rt.right ? rt.left - rt.right : rt.right - rt.left) + 1;
-    if (elems.size() != n) {
-        illegal("assignment-pattern lvalue element count does not match the right-hand array's size: "
-                "\"The expressions shall match element for element\" (LRM 10.9.1)");
-    }
-    for (uint32_t k = 0; k < n; ++k) {
-        const int32_t coord =
-          rt.left <= rt.right ? static_cast<int32_t>(rt.left + k) : static_cast<int32_t>(rt.left - k);
-        const ir::Index idx = b.constant(
-          module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
-        store_pattern_elem(unwrap_lvalue_elem(*elems[k]), b.elem_select(rhs_addr, idx, rhs_ty, l), rt.element,
-                           tag, b, l, nbt);
-    }
-}
-
-// One pattern member: a nested pattern/concat recurses; a plain lvalue
-// whose element type is itself an aggregate is a whole-object copy; a
-// scalar leaf is an ordinary truncating/extending assignment. LRM 10.9
-// requires a member to have "the same number of bits" as its RHS element;
-// Clotho does not enforce that here, and lets a mismatch truncate or extend
-// exactly like the plain scalar assignment this is sugar for
-// (docs/LRM_NOTES.md, note 12).
-void Lowerer::store_pattern_elem(const Expression&    member,
-                                 ir::Place            rhs_elem_addr,
-                                 ir::Ref              elem_ty,
-                                 hir::Inst::Tag       tag,
-                                 hir::Builder&        b,
-                                 ir::SourceLoc        l,
-                                 const IntraNbTiming* nbt) {
-    if (const auto* nested = as_assignment_pattern(member)) {
-        if (member.kind != ExpressionKind::SimpleAssignmentPattern) {
-            fail_keyed_pattern_lvalue();
-        }
-        store_pattern(*nested, rhs_elem_addr, elem_ty, tag, b, l, nbt);
-        return;
-    }
-    if (member.kind == ExpressionKind::Concatenation) {
-        store_concat(member.as<ConcatenationExpression>(), b.load(rhs_elem_addr, l), tag, b, l, nbt);
-        return;
-    }
-    if (is_string_expr(member) || value_cat(elem_ty) == ValueCat::string ||
-        value_cat(elem_ty) == ValueCat::handle) {
-        // TODO: string / queue / dynamic-array / associative-array element in
-        // an assignment-pattern lvalue.
-        unsupported("string or queue/dynamic-array/associative-array element in an "
-                    "assignment-pattern lvalue is not supported");
-    }
-    if (is_agg_abi_ref(elem_ty)) {
-        const ir::Place dst = lower_lvalue(member, b, Access::Write);
-        emit_agg_copy(dst, rhs_elem_addr, elem_ty, tag, b, l, nbt);
-        return;
-    }
-    const ir::Index val = b.convert(b.load(rhs_elem_addr, l), lower_type(*member.type), member.type->isSigned(), l);
-    store_leaf(tag, nbt, lower_lvalue(member, b, Access::Write), val, b, l);
 }
 
 } // namespace clotho::lower

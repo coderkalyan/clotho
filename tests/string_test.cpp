@@ -2531,9 +2531,10 @@ module t;
     {s[0], v} = "XY";      $display("%s %s", s, v);
     {v, {s[1], s[2]}} = "123"; $display("%s %s", s, v);
     {s[0], v} += 16'h0101; $display("%s %s", s, v);
+    {>>{s[2], v}} = "QR"; $display("%s %s", s, v);
   end
 endmodule
-)") == "Xbc Y\nX23 1\nY23 2\n");
+)") == "Xbc Y\nX23 1\nY23 2\nY2Q R\n");
     const LowerResult r = lower_text("module t; string s; logic [7:0] v; initial {s[0], v} <= 16'h4142; endmodule\n");
     CHECK_FALSE(r.ok);
     CHECK(r.diagnostic_text().find("nonblocking assignment to a string is not supported") != std::string::npos);
@@ -2561,6 +2562,19 @@ module t;
 endmodule
 )") == "'{0, 120, 121, 0}\n'{0, 97, 0, 0}\n'{0, 97, 0, 109}\n'{0, 120, 121, 0, 0}\n'{0, 120, 121, 97, 98}\n"
        "'{112, 113, 0}\n");
+}
+
+TEST_CASE("system task output arguments: an assignment pattern of an array of byte") {
+    CHECK(run_capture(R"(
+module t;
+  typedef byte U[3];
+  byte a, b, c;
+  initial begin
+    $sformat(U'{a, b, c}, "xy"); $display("%0d %0d %0d", a, b, c);
+    $swrite(U'{c, b, a}, "xyz"); $display("%0d %0d %0d", a, b, c);
+  end
+endmodule
+)") == "120 121 0\n122 121 120\n");
 }
 
 TEST_CASE("system task output arguments: a queue or dynamic array of byte is rejected") {
