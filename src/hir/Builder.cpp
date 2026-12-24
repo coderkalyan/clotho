@@ -202,12 +202,13 @@ ir::Index Builder::assign(ir::Place place, ir::Index value, ir::SourceLoc loc, W
     return emit({ Tag::Assign, ir::InstPayload{ .op_extra = { ir::place_as_value(place), extra } } }, loc);
 }
 
-const ir::ForceState* Builder::force_state_at(ir::Index place, ir::Index& handle) const {
+const ir::ForceState* Builder::gate_of(size_t k, ir::Index& handle) const {
     handle = ir::kNoIndex;
-    if (mod_.force_states.empty()) {
+    // A write a `force`, a procedural `assign` or a net resolver marks as its own passes.
+    if (mod_.force_states.empty() || override_marks_.contains(static_cast<uint32_t>(k))) {
         return nullptr;
     }
-    const auto at = static_cast<uint32_t>(root(place_at(place)));
+    const auto at = static_cast<uint32_t>(root(place_at(payloads_[k].op_extra.op)));
     if (tags_[at] == Tag::Signal) {
         return mod_.force_state(payloads_[at].signal);
     }
@@ -230,15 +231,14 @@ std::vector<ir::Signal> Builder::force_sites() const {
         }
         ir::Index handle;
         // Through a handle the state is that of whichever instance it names: no one signal.
-        if (const ir::ForceState* state = force_state_at(payloads_[k].op_extra.op, handle);
-            state != nullptr && handle == ir::kNoIndex && !override_marks_.contains(static_cast<uint32_t>(k))) {
+        if (const ir::ForceState* state = gate_of(k, handle); state != nullptr && handle == ir::kNoIndex) {
             sites.push_back(state->force_site);
         }
     }
     return sites;
 }
 
-ir::Ir Builder::finish(bool pre_init) {
+ir::Ir Builder::finish() {
     ir::Builder  mir(mod_);
     const size_t insts = tags_.size();
     mir.tags_.reserve(insts);
@@ -256,12 +256,8 @@ ir::Ir Builder::finish(bool pre_init) {
         const ir::PayloadKind kind = ir::payload_kind(tag);
         ir::InstPayload       p    = payloads_[k];
         if (tag == Tag::Assign) {
-            ir::Index             handle = ir::kNoIndex;
-            const ir::ForceState* state  = pre_init ? nullptr : force_state_at(p.op_extra.op, handle);
-            // A write a `force`, a procedural `assign` or a net resolver marks as its own passes.
-            if (state != nullptr && override_marks_.contains(static_cast<uint32_t>(k))) {
-                state = nullptr;
-            }
+            ir::Index             handle;
+            const ir::ForceState* state = gate_of(k, handle);
             const AssignInfo      info  = assigns_[static_cast<uint32_t>(p.op_extra.extra)];
             const size_t          first = mir.scratch_.size();
             const auto            store = emit_assign(mir,

@@ -140,7 +140,6 @@ public:
     // Read the value at `place`. A string is not copied: the value is the variable's own
     // storage, so a later write to the variable changes what it reads.
     Index load(Place place, SourceLoc loc);
-    // `place = value`, blocking.
     // A string method or stream target that writes the string at `dst` from `value`
     // (StrItoa, StrHextoa, StrOctoa, StrBintoa, StrRealtoa, StrAppendPacked).
     Index str_write(Tag tag, Place dst, Index value, SourceLoc loc);

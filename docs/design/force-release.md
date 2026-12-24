@@ -65,8 +65,7 @@ scoped to the statically known forceable set.
   signal of its place has state (`ir::Module::force_states`), so whole writes,
   selects, packed-struct members, RMW, concat-lvalue operands and call copy-out
   take one path. Release-hold falls out: while forced the write drops, after
-  release the next write lands. Declaration initializers are not gated: they run
-  before time 0, when nothing is forced yet.
+  release the next write lands.
 - A module-level continuous `assign` and a child's output-port copy
   (`wire_ports`, an implicit continuous assignment, LRM 4.9.6) are gated and
   made `force_site`-sensitive (`add_continuous_process`, for every variable the

@@ -1270,8 +1270,7 @@ void Lowerer::finalize_preinit(uint32_t scope) {
     if (!preinit_) {
         return;
     }
-    add_process(
-      ir::Process{ .activation = ir::Activation::PreInit, .ir = preinit_->finish(/*pre_init=*/true), .scope = scope });
+    add_process(ir::Process{ .activation = ir::Activation::PreInit, .ir = preinit_->finish(), .scope = scope });
     preinit_.reset();
 }
 

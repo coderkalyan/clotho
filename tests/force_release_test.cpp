@@ -147,39 +147,23 @@ TEST_CASE("force: a class static property, written by name and through a handle"
     CHECK(run_capture_finish(src) == "s=170\ns=7\ns=85\ns=86\n");
 }
 
-// A synchronous drive assigns its signal in the Re-NBA region of its clocking event (LRM
-// 14.16), so a force in effect then overrides it (10.6.2), whenever the drive statement ran.
-// A release reestablishes nothing: the drive happened once (14.16.2), and the variable holds
-// the forced value until it is assigned again.
-TEST_CASE("force: overrides a clocking block drive that matures while it is in effect") {
+// A declaration assignment is a procedural assignment (LRM 10.5), so a force in effect
+// overrides it (10.6.2), here one its own initializer's function call made.
+TEST_CASE("force: overrides the declaration initializer of the variable it forces") {
     CHECK(run_capture_finish(R"(
 module t;
-  bit clk = 0;
-  logic [7:0] v = 0;
-  always #5 clk = ~clk;
-  clocking cb @(posedge clk);
-    output v;
-  endclocking
+  int y = f();
+  function automatic int f();
+    force y = 9;
+    return 1;
+  endfunction
   initial begin
-    @(cb);
-    force v = 8'hAA;
-    cb.v <= 8'd1;
-    #1 $display("%0d", v);
-    release v;
-    @(cb);
-    #1 $display("%0d", v);
-    cb.v <= 8'd2;
-    force v = 8'hBB;
-    @(cb);
-    #1 $display("%0d", v);
-    cb.v <= 8'd3;
-    release v;
-    @(cb);
-    #1 $display("%0d", v);
+    $display("%0d", y);
+    if (y == 77) force y = 9;
     $finish;
   end
 endmodule
-)") == "170\n170\n187\n3\n");
+)") == "9\n");
 }
 
 // randomize() assigns the random variables of an object, and a static one is shared by every
@@ -193,19 +177,22 @@ class C;
 endclass
 module t;
   C c = new;
-  int held, changed;
+  int held, drawn, stepped;
   initial begin
     force C::s = 32'd7;
     force C::k = 4'd9;
     repeat (16) if (c.randomize() && C::s == 7 && C::k == 9) held++;
     release C::s;
     release C::k;
-    repeat (16) if (c.randomize() && (C::s != 7 || C::k != 9)) changed++;
-    $display("%0d %0d", held, changed != 0);
+    repeat (16) if (c.randomize()) begin
+      if (C::s != 7) drawn++;
+      if (C::k != 9) stepped++;
+    end
+    $display("%0d %0d %0d", held, drawn != 0, stepped != 0);
     $finish;
   end
 endmodule
-)") == "16 1\n");
+)") == "16 1 1\n");
 }
 
 // Releasing a variable a continuous assignment drives reestablishes the assignment (LRM

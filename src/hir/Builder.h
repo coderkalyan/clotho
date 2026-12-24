@@ -61,18 +61,16 @@ public:
     using BasicBuilder::finish; // $finish
     // Convert the body to MIR. The builder is spent afterwards, and the HIR goes with it. The
     // module's force_states must hold every variable the body assigns that has one.
-    // `pre_init` marks a body that runs before time 0 (LRM 6.8), when no `force` or
-    // procedural `assign` can own a variable yet: its writes are not tested, so that an
-    // initializer stays a write of the whole variable that analyses can see.
-    ir::Ir finish(bool pre_init = false);
+    ir::Ir finish();
 
 private:
     // The record of each `assign` (AssignInfo). One a rollback() leaves behind is unused.
     std::vector<AssignInfo> assigns_;
 
-    // The force state of the variable `place` is rooted at, or null. `handle` gets the virtual
-    // interface handle the place reaches it through, or kNoIndex.
-    [[nodiscard]] const ir::ForceState* force_state_at(ir::Index place, ir::Index& handle) const;
+    // The force state that gates the `assign` at instruction `k`, or null: that of the variable
+    // its place is rooted at, unless mark_override names the write. `handle` gets the virtual
+    // interface handle the place reaches the variable through, or kNoIndex.
+    [[nodiscard]] const ir::ForceState* gate_of(size_t k, ir::Index& handle) const;
 };
 
 } // namespace clotho::hir
