@@ -83,6 +83,8 @@ Tasks: `$dumpfile`, `$dumpvars`, `$dumpoff`, `$dumpon`, `$dumpall`,
   (it may park there), and before each return. Only a design that calls
   `$dumpvars` declares them. A class method's static variables stay in the
   instance's scope (`scope_type` has no class) and its formals are not dumped.
+- Only the first `$dumpvars` starts the dump; a later one does nothing, so it
+  does not resume a suspended dump.
 - `$dumpoff` / `$dumpon` — suspend / resume. `$dumpoff` writes an all-`x`
   checkpoint for every dumped var (`rNaN` for a real, which has no x);
   `$dumpon` re-dumps current values, and does nothing to a running dump. The
@@ -293,7 +295,8 @@ Emitted forms:
   is the trigger detector; the never-triggered sentinel is `UINT64_MAX`, which
   is what the shadow is seeded with so a trigger at tick 0 still reads as a
   change. A `$dumpvars` / `$dumpall` / `$dumpon` section resyncs that shadow
-  *without* emitting unless the event fired in that same instant, and the
+  *without* emitting unless the event fired in that same instant while the dump
+  was on (a trigger while it is off is not shown), and the
   `$dumpoff` section skips events — both would otherwise report an occurrence
   that never happened (iverilog reports all three).
 - Idcode: precomputed per var (dense printable ASCII 33..126), stored in the var

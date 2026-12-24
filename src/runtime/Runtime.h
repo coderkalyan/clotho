@@ -1021,7 +1021,7 @@ typedef struct rt_vcd_row {
 void rt_vcd_open(const char* path_buf, uint32_t path_len, uint32_t forward);
 
 // $dumpvars (LRM 21.7.1.2): the first call opens the file, writes the header from the
-// `n` rows and arms the initial full dump; a later one only re-arms it. `wheel` is
+// `n` rows and arms the initial full dump; a later one does nothing. `wheel` is
 // cached for the close-time flush; `tick_fs` sets the timescale.
 void rt_vcd_dumpvars(void* wheel, uint64_t tick_fs, const rt_vcd_row* rows, uint32_t n);
 

@@ -44,8 +44,7 @@ struct VcdVar {
     // named event (LRM 15.5): no value, only occurrences. `mm` points at the
     // event's 64-bit last-trigger tick, so the ordinary shadow diff detects a
     // trigger, and the emitted change is the bare pulse `1<id>`.
-    bool           is_event    = false;
-    bool           seen        = false;   // shadow valid (a value has been dumped)
+    bool is_event = false;
     // Shadow of the last dumped *raw* slot: mm_bytes of the mm field, then z_bytes
     // of the z field. The diff is a memcmp of these against the live slot; the
     // planes are assembled (vcd_read_planes) only when they differ.
@@ -372,9 +371,9 @@ void vcd_emit(const VcdVar& v, const uint64_t* must, const uint64_t* may, const 
 // -- Producer / sink seam --
 //
 // The producer (rt_vcd_flush, on the sim thread) diffs against the shadow and
-// appends records; the sink (vcd_drain) turns records into VCD text. Splitting the
-// two here is what lets a later step move vcd_drain onto a writer thread, or swap
-// in an FST / viewer sink, without touching the producer.
+// appends records; the sink (vcd_write_records, on the writer thread) turns records
+// into VCD text. The split lets an FST / viewer sink replace it without touching the
+// producer.
 
 // Grow recbuf by `n` and return a pointer to the fresh region. recbuf is reserved
 // to a whole handoff batch at start, so resize never reallocates -- far cheaper
@@ -410,8 +409,8 @@ bool vcd_scan_var(uint32_t i, bool force) {
     uint8_t* sh = v.shadow.data();
     // Cheap diff on the raw slot bytes (no plane assembly). Assemble the planes
     // only when the value actually changed.
-    if (!force && v.seen && std::memcmp(v.mm, sh, v.mm_bytes) == 0
-        && (v.z_bytes == 0 || std::memcmp(v.z, sh + v.mm_bytes, v.z_bytes) == 0)) {
+    if (!force && std::memcmp(v.mm, sh, v.mm_bytes) == 0 &&
+        (v.z_bytes == 0 || std::memcmp(v.z, sh + v.mm_bytes, v.z_bytes) == 0)) {
         return false;
     }
     uint64_t* scan = g_vcd.scratch.data();
@@ -421,7 +420,6 @@ bool vcd_scan_var(uint32_t i, bool force) {
     if (v.z_bytes != 0) {
         std::memcpy(sh + v.mm_bytes, v.z, v.z_bytes);
     }
-    v.seen = true;
     return true;
 }
 
@@ -457,7 +455,8 @@ bool vcd_scan_section(VcdSection s) {
         } else if (!v.is_event) {
             any |= vcd_scan_var(i, true);
         } else if (g_vcd.epoch[i] != 0) {
-            // An event has no current value: it shows only if it triggered in this step.
+            // An event has no current value: it shows only if it triggered in this step
+            // while the dump was on, which is when rt_vcd_touch marks it.
             any |= vcd_scan_var(i, false);
         } else {
             // A trigger missed while dumping was off must not surface as a pulse later.
@@ -706,8 +705,7 @@ static void vcd_register(std::string_view ref, uint32_t width, uint32_t flags, c
         // object that variable names now: its 64-bit last-trigger tick, not a value
         // slot. Diff all eight bytes, and seed the shadow with the never-triggered
         // sentinel an object starts with, so a trigger at tick 0 still reads as a
-        // change. `seen` starts true for the same reason -- there is no power-on
-        // value to dump, only occurrences.
+        // change.
         //
         // The object learns its dump index here, so a trigger reached through any
         // handle marks this variable dirty, and it is kept for the run because `mm`
@@ -727,7 +725,6 @@ static void vcd_register(std::string_view ref, uint32_t width, uint32_t flags, c
         }
         v.mm_bytes = sizeof(uint64_t);
         v.z_bytes  = 0;
-        v.seen     = true;
         v.shadow.assign(v.mm_bytes, 0xFF);
     } else {
         v.shadow.assign(static_cast<size_t>(v.mm_bytes) + v.z_bytes, 0);
@@ -879,18 +876,17 @@ static void vcd_start() {
 }
 
 extern "C" void rt_vcd_dumpvars(void* wheel, uint64_t tick_fs, const rt_vcd_row* rows, uint32_t n) {
-    if (!g_vcd.started) {
-        if (!vcd_begin(wheel, tick_fs)) {
-            return;
-        }
-        for (uint32_t i = 0; i < n; ++i) {
-            vcd_row(rows[i]);
-        }
-        vcd_start();
+    // Only the first call starts the dump. A later one changes nothing: a dump that
+    // $dumpoff suspended is resumed by $dumpon alone (21.7.1.3), and the variables of
+    // a running one are all dumped already. A call at a later time, which 21.7.1.2
+    // does not allow, is ignored the same way.
+    if (g_vcd.started || !vcd_begin(wheel, tick_fs)) {
+        return;
     }
-    if (vcd_capped()) {
-        return;   // the cap was already reached: $dumpvars does not restart the dump
+    for (uint32_t i = 0; i < n; ++i) {
+        vcd_row(rows[i]);
     }
+    vcd_start();
     g_vcd.active  = true;
     rt_vcd_active = 1;
     vcd_queue_section(VcdSection::Vars); // the step lists every variable's value
