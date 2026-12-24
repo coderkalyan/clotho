@@ -184,17 +184,16 @@ bool proto_is_zero(const rt_elem_ops* o) {
 
 // Copy the first `n` elements of `src` into the uninitialized buffer `out`, one after the
 // other.
-void copy_elements(uint8_t* out, const Sequence& src, uint64_t n, const rt_elem_ops* ops, const rt_alloc_site* site) {
-    const uint64_t stride = src.stride;
+void copy_elements(uint8_t* out, Sequence src, uint64_t n, const rt_elem_ops* ops, const rt_alloc_site* site) {
+    if (!elem_managed(ops)) {
+        src.copy_bytes(out, 0, n);
+        return;
+    }
     src.runs(0, n, [&](const uint8_t* first, uint64_t count) {
-        if (!elem_managed(ops)) {
-            std::memcpy(out, first, static_cast<size_t>(count * stride));
-        } else {
-            for (uint64_t i = 0; i < count; ++i) {
-                elem_copy_construct(ops, out + i * stride, first + i * stride, site);
-            }
+        for (uint64_t i = 0; i < count; ++i) {
+            elem_copy_construct(ops, out, first + i * src.stride, site);
+            out += src.stride;
         }
-        out += count * stride;
     });
 }
 
@@ -384,7 +383,7 @@ void swap_slots(uint8_t* a, uint8_t* b, uint64_t stride, uint8_t* tmp) {
     std::memcpy(b, tmp, static_cast<size_t>(stride));
 }
 
-void reverse_elements(const Sequence& s) {
+void reverse_elements(Sequence s) {
     std::vector<uint8_t> tmp(static_cast<size_t>(s.stride));
     for (uint64_t i = 0, j = s.len - 1; i < j; ++i, --j) {
         swap_slots(s.at(i), s.at(j), s.stride, tmp.data());
@@ -393,7 +392,7 @@ void reverse_elements(const Sequence& s) {
 
 // Fisher-Yates. The LRM does not fix the permutation (18.13-class tool-private), only that
 // it draw from the process RNG; a modulo index reduction is sufficient.
-void shuffle_elements(const Sequence& s, uint64_t* rng) {
+void shuffle_elements(Sequence s, uint64_t* rng) {
     std::vector<uint8_t> tmp(static_cast<size_t>(s.stride));
     for (uint64_t i = s.len - 1; i > 0; --i) {
         const uint64_t j = xoshiro_next(rng) % (i + 1);
@@ -404,13 +403,9 @@ void shuffle_elements(const Sequence& s, uint64_t* rng) {
 // Put the elements in the order that `less(a, b, i, j)` gives, where `a` and `b` are the
 // elements at positions `i` and `j`. They are compared in a copy without the wrap.
 template<typename Less>
-void sort_by(const Sequence& s, Less less) {
+void sort_by(Sequence s, Less less) {
     std::vector<uint8_t> copy(static_cast<size_t>(s.len * s.stride));
-    uint8_t*             out = copy.data();
-    s.runs(0, s.len, [&](const uint8_t* first, uint64_t count) {
-        std::memcpy(out, first, static_cast<size_t>(count * s.stride));
-        out += count * s.stride;
-    });
+    s.copy_bytes(copy.data(), 0, s.len);
     const uint8_t* const  elems  = copy.data();
     const uint64_t        stride = s.stride;
     std::vector<uint64_t> order(static_cast<size_t>(s.len));
@@ -536,7 +531,7 @@ int slot_cmp4(const uint8_t* a, const uint8_t* b, uint32_t kind, uint32_t width)
 // src/lower/Sort.cpp). A 4-STATE element breaks both the same way and has its own
 // driver below; this function and its comparator are reached only by the two
 // kinds above, and pay nothing for the existence of the other path.
-void sort_flat(const Sequence& s, uint32_t kind, uint32_t width, uint32_t rev) {
+void sort_flat(Sequence s, uint32_t kind, uint32_t width, uint32_t rev) {
     sort_by(s, [&](const uint8_t* a, const uint8_t* b, uint64_t /*i*/, uint64_t /*j*/) {
         return slot_less(a, b, s.stride, kind, width);
     });
@@ -556,7 +551,7 @@ void sort_flat(const Sequence& s, uint32_t kind, uint32_t width, uint32_t rev) {
 //   * Ascending-then-reverse is NOT a descending sort, because every unknown is
 //     one tie group and a reverse would flip it. So `rev` inverts the comparator
 //     instead, which keeps the tie-break ascending in both directions.
-void sort_flat4(const Sequence& s, uint32_t kind, uint32_t width, uint32_t rev) {
+void sort_flat4(Sequence s, uint32_t kind, uint32_t width, uint32_t rev) {
     const bool desc = rev != 0;
     sort_by(s, [&](const uint8_t* a, const uint8_t* b, uint64_t i, uint64_t j) {
         const int c = slot_cmp4(a, b, kind, width);
@@ -567,7 +562,7 @@ void sort_flat4(const Sequence& s, uint32_t kind, uint32_t width, uint32_t rev) 
     });
 }
 
-void sort_elements(const Sequence& s, uint32_t kind, uint32_t width, uint32_t rev) {
+void sort_elements(Sequence s, uint32_t kind, uint32_t width, uint32_t rev) {
     if (sort_kind_four(kind)) {
         sort_flat4(s, kind, width, rev);
     } else {
@@ -595,11 +590,11 @@ extern "C" void rt_dynarr_reverse(rt_dynarr* h, const rt_elem_ops* ops) {
 
 extern "C" void rt_dynarr_sort(rt_dynarr* h, const rt_elem_ops* ops, uint32_t kind, uint32_t width,
                                uint32_t rev) {
-    reorder(h, ops, [&](const Sequence& s) { sort_elements(s, kind, width, rev); });
+    reorder(h, ops, [&](Sequence s) { sort_elements(s, kind, width, rev); });
 }
 
 extern "C" void rt_dynarr_shuffle(rt_dynarr* h, const rt_elem_ops* ops, uint64_t* rng) {
-    reorder(h, ops, [&](const Sequence& s) { shuffle_elements(s, rng); });
+    reorder(h, ops, [&](Sequence s) { shuffle_elements(s, rng); });
 }
 
 // -- Queues (LRM 7.10) --
@@ -633,11 +628,11 @@ extern "C" void rt_queue_reverse(rt_queue* h, const rt_elem_ops* ops) {
 }
 
 extern "C" void rt_queue_sort(rt_queue* h, const rt_elem_ops* ops, uint32_t kind, uint32_t width, uint32_t rev) {
-    reorder(h, ops, [&](const Sequence& s) { sort_elements(s, kind, width, rev); });
+    reorder(h, ops, [&](Sequence s) { sort_elements(s, kind, width, rev); });
 }
 
 extern "C" void rt_queue_shuffle(rt_queue* h, const rt_elem_ops* ops, uint64_t* rng) {
-    reorder(h, ops, [&](const Sequence& s) { shuffle_elements(s, rng); });
+    reorder(h, ops, [&](Sequence s) { shuffle_elements(s, rng); });
 }
 
 // Render a queue / dynamic array as `%p` assignment-pattern text `'{e0, ...}`

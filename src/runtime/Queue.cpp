@@ -233,15 +233,9 @@ extern "C" void rt_queue_grow(rt_queue*            h,
     auto*          buf    = static_cast<uint8_t*>(rt_alloc_elems_checked(newcap, stride, site, rt_diag_now()));
     // `elem` may lie in the old buffer, so it is copied before anything there moves.
     q_copy_elem(ops, buf + at * stride, elem, site);
-    const Sequence s        = sequence_of(h, stride);
-    uint8_t*       out      = buf;
-    const auto     relocate = [&](const uint8_t* first, uint64_t count) {
-        std::memcpy(out, first, static_cast<size_t>(count * stride));
-        out += count * stride;
-    };
-    s.runs(0, at, relocate);
-    out += stride;
-    s.runs(at, s.len, relocate);
+    const Sequence s   = sequence_of(h, stride);
+    uint8_t* const gap = s.copy_bytes(buf, 0, at);
+    s.copy_bytes(gap + stride, at, s.len);
     rt_internal::buffer_free(h->base, h->cap * stride);
     h->base = buf;
     h->head = 0;

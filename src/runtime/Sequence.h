@@ -13,7 +13,9 @@
 
 #include "Runtime.h"
 
+#include <cassert>
 #include <cstdint>
+#include <cstring>
 
 namespace rt_internal {
 
@@ -48,6 +50,7 @@ struct Sequence {
     // [lo, hi), in order. The ring wraps at most once, so there are at most two.
     template <typename F>
     void runs(uint64_t lo, uint64_t hi, F f) const {
+        assert((lo >= hi || (head < cap && hi <= cap)) && "the positions are in the ring");
         while (lo < hi) {
             const uint64_t slot      = ring_slot(head, cap, lo);
             const uint64_t until_end = cap - slot;
@@ -55,6 +58,16 @@ struct Sequence {
             f(base + slot * stride, count);
             lo += count;
         }
+    }
+
+    // Copy the bytes of the elements at positions [lo, hi) to `out`, one element after the
+    // other, and return the end of what was written.
+    uint8_t* copy_bytes(uint8_t* out, uint64_t lo, uint64_t hi) const {
+        runs(lo, hi, [&](const uint8_t* first, uint64_t count) {
+            std::memcpy(out, first, static_cast<size_t>(count * stride));
+            out += count * stride;
+        });
+        return out;
     }
 };
 

@@ -1718,7 +1718,7 @@ void visit_elem_image(uint8_t* image, const rt_elem_ops* ops) {
 // Every element, wherever the ring puts it. A walk that ignored the wraparound would
 // silently miss exactly the elements a push_front wrapped past the end of the buffer, and
 // a reachable handle the collector misses is a use-after-free, not a lost element.
-void visit_elements(const rt_internal::Sequence& s, const rt_elem_ops* eops) {
+void visit_elements(rt_internal::Sequence s, const rt_elem_ops* eops) {
     for (uint64_t i = 0; i < s.len; ++i) {
         visit_elem_image(s.at(i), eops);
     }

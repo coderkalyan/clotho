@@ -461,9 +461,10 @@ TEST_CASE("queue indexing across a wrapped ring") {
           "rq[0]=20,6\nrq[1]=30,9\nrq[2]=40,12\nrq[3]=50,15\nrq oob 0\n");
 }
 
-// LRM 7.10, 7.5.1, 7.12.2: the value of a queue is its elements in order, however it was
-// built. push_front puts an element before the start of the queue's storage.
-TEST_CASE("operations on a whole queue whose elements wrap around its storage") {
+// The value of a queue is its elements in order (LRM 7.10), whichever end they were added at:
+// assigned to another array, blocking or not (7.6, 10.4.2), in a concatenation (10.10), as an
+// index (7.8.5) and reordered (7.12.2).
+TEST_CASE("operations on a whole queue built from both ends") {
     constexpr std::string_view of_int    = R"(
         module m;
             typedef int elem_t;
@@ -480,23 +481,29 @@ TEST_CASE("operations on a whole queue whose elements wrap around its storage") 
     )";
     constexpr std::string_view body      = R"(
             typedef elem_t queue_t[$];
-            queue_t q, copy, nba;
+            queue_t q, copy, nba, twice;
             elem_t  d[];
             int     hits[queue_t];
             int     n, found;
             initial begin
-                // name(0) .. name(n - 1), with every split between the two ends of the storage.
+                // name(0) .. name(n - 1), the first `front` of them added at the front.
                 for (n = 1; n <= 9; n++)
                     for (int front = 0; front <= n; front++) begin
                         q.delete();
                         for (int i = front; i < n; i++) q.push_back(name(i));
                         for (int i = front - 1; i >= 0; i--) q.push_front(name(i));
+                        // What the targets held, and how they were built, does not matter.
+                        copy.push_front(name(90)); copy.push_front(name(91));
+                        nba.push_front(name(92));
                         copy = q;
                         d = q;
                         nba <= q;
                         hits[q]++;
                         #1;
                         if (copy.size() != n || d.size() != n || nba.size() != n) $display("size %0d %0d", n, front);
+                        twice = {q, q};
+                        if (twice.size() != 2 * n) $display("concat %0d %0d", n, front);
+                        foreach (twice[i]) if (twice[i] != name(i % n)) $display("concat %0d %0d", n, front);
                         foreach (q[i])
                             if (copy[i] != name(i) || d[i] != name(i) || nba[i] != name(i))
                                 $display("copy %0d %0d", n, front);
