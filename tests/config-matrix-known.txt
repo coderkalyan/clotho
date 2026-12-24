@@ -5,6 +5,7 @@
 # is gone.
 #
 # One entry per line: <category> "<doctest test case name>" <reason, to end of line>
+# An LRM design (tests/lrm) is named lrm/<feature>/<name> instead of its test case.
 # This is the format of .github/scripts/sv-tests-known.txt, but for the quotes a test case
 # name needs because it has spaces. A test case with several designs is listed once.
 #

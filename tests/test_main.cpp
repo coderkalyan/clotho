@@ -189,6 +189,12 @@ int main(int argc, char** argv) {
     if (argc == 3 && clotho::test::run_design_flag == argv[1]) {
         return run_design(argv[2]);
     }
+    if (argc == 3 && clotho::test::lower_design_flag == argv[1]) {
+        return report_lowering(argv[2]);
+    }
+    if (argc == 3 && clotho::test::abort_flag == argv[1]) {
+        abort_child();
+    }
     if (argc == 3 && clotho::test::encoding_violation_flag == argv[1]) {
         return report_encoding_violation(argv[2]);
     }

@@ -394,10 +394,23 @@ public:
     // A known entry whose test passed without any of its designs differing is out of
     // date: the gate was fixed, or the test changed.
     void end_test(bool success) {
-        if (success && known_.count(test_) != 0 && differed_.count(test_) == 0) {
-            stale_.push_back(test_);
-        }
+        settle(success);
         test_.clear();
+    }
+
+    // A test case that runs many designs names each one it judges, so that an entry can
+    // list a single design (`lrm/<feature>/<name>`). The designs that follow belong to
+    // `name` instead of the test case, until end_subject gives the test case back. An
+    // entry is only checked for staleness by the process that ran its subject.
+    void begin_subject(std::string name) {
+        case_ = std::move(test_);
+        test_ = std::move(name);
+    }
+
+    void end_subject(bool success) {
+        settle(success);
+        test_ = std::move(case_);
+        case_.clear();
     }
 
     // Leave `variant` out for the designs checked until `include` (WithoutVariant).
@@ -439,6 +452,13 @@ public:
     const std::map<std::string, KnownEntry>& known() const { return known_; }
 
 private:
+    // Note the entry of `test_` as stale when `success` and no design of it differed.
+    void settle(bool success) {
+        if (success && known_.count(test_) != 0 && differed_.count(test_) == 0) {
+            stale_.push_back(test_);
+        }
+    }
+
     // A design that came from text is the same design when the text and the flags
     // are, and is checked alike when the same variants are left out; the others name
     // files, which can change under the same name.
@@ -783,6 +803,18 @@ inline void begin_test(const char* name) {
 inline void end_test(bool success) {
     if (installed()) {
         installed()->end_test(success);
+    }
+}
+
+inline void begin_subject(const std::string& name) {
+    if (installed()) {
+        installed()->begin_subject(name);
+    }
+}
+
+inline void end_subject(bool success) {
+    if (installed()) {
+        installed()->end_subject(success);
     }
 }
 

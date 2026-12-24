@@ -22,11 +22,14 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -53,6 +56,9 @@ extern char** environ;
 #endif
 #endif
 
+#include "Lower.h"
+#include "SourceContext.h"
+
 namespace clotho::test {
 
 // The argument that puts the test binary into single-design mode. Followed by
@@ -72,6 +78,15 @@ inline constexpr std::string_view xz_audit_violation_flag = "--clotho-xz-audit-v
 // design and simulate it under the configuration variant its next argument names
 // (ConfigMatrix.h spawns it, test_main.cpp implements it).
 inline constexpr std::string_view run_variant_flag = "--clotho-run-variant";
+
+// The argument that puts the test binary into lower-design child mode: lower the file
+// that follows through the driver and report a Lowering on stdout. lrm_test.cpp
+// compiles a design there when its bug may end the compiler.
+inline constexpr std::string_view lower_design_flag = "--clotho-lower-design";
+
+// The argument that makes the test binary abort, whatever file follows, for the test
+// of how a child that ended abnormally is judged.
+inline constexpr std::string_view abort_flag = "--clotho-abort";
 
 // Absolute path of the running test binary, captured by main() so a child can
 // be spawned from any working directory.
@@ -122,20 +137,8 @@ inline DesignRun spawn_design(std::string_view source, bool capture_err, std::st
 
     const std::string stem = unique_stem();
     const fs::path    dir  = fs::temp_directory_path();
-    const fs::path    src  = dir / (stem + ".sv");
     const fs::path    out  = dir / (stem + ".out");
     const fs::path    err  = dir / (stem + ".err");
-#ifdef CLOTHO_EXTRA_ASSERTS
-    const fs::path    trace       = dir / (stem + ".trace");
-    const std::string environment = std::string(env) + (env.empty() || env.back() == ' ' ? "" : " ") +
-                                    "CLOTHO_TRACE_REPORT=" + trace.string() + " ";
-#else
-    const std::string environment(env);
-#endif
-    {
-        std::ofstream f(src, std::ios::binary);
-        f.write(source.data(), static_cast<std::streamsize>(source.size()));
-    }
 
     const auto quote = [](const std::string& s) { return "\"" + s + "\""; };
     std::string prefix;
@@ -178,7 +181,6 @@ inline DesignRun spawn_design(std::string_view source, bool capture_err, std::st
 
     run.out = read_file(out);
     std::error_code ec;
-    fs::remove(src, ec);
     fs::remove(out, ec);
     if (capture_err) {
         run.err = read_file(err);
@@ -217,6 +219,12 @@ inline DesignRun run_design_captured(std::string_view source, std::string_view e
     return detail::spawn_design(source, /*capture_err=*/true, env);
 }
 
+// Run the test binary in the mode `flag` on the file `path`, capturing both streams
+// and its exit status.
+inline DesignRun run_mode_captured(std::string_view flag, const std::filesystem::path& path) {
+    return detail::spawn_mode(flag, path, /*capture_err=*/true, {});
+}
+
 // The child's exit code, or -1 when it did not exit normally. std::system
 // returns a wait status on POSIX and the exit code itself on Windows.
 inline int design_exit_code(const DesignRun& run) {
@@ -225,6 +233,76 @@ inline int design_exit_code(const DesignRun& run) {
 #else
     return WIFEXITED(run.status) ? WEXITSTATUS(run.status) : -1;
 #endif
+}
+
+// Whether the child ended abnormally, rather than by returning or calling exit.
+inline bool design_crashed(const DesignRun& run) {
+#if defined(_WIN32)
+    // abort() exits with status 3, and an unhandled exception with its NTSTATUS,
+    // which is negative as an int.
+    return run.status == 3 || run.status < 0;
+#else
+    // A shell that did not exec the command reports a signal as 128 plus its number.
+    const int code = design_exit_code(run);
+    return code < 0 || code > 128;
+#endif
+}
+
+// What the judgment of a design needs of a lowering: whether it succeeded and, for
+// each error, why and where.
+struct Lowering {
+    struct Error {
+        ErrorReason reason;
+        uint32_t    line; // 0 when the error has no location
+    };
+    bool               ok = false;
+    std::vector<Error> errors;
+    std::string        text; // the rendered diagnostics, for messages
+};
+
+inline Lowering summarize(const LowerResult& r) {
+    Lowering l{ .ok = r.ok, .errors = {}, .text = r.diagnostic_text() };
+    for (const Diagnostic& d : r.diagnostics) {
+        if (d.severity == Severity::Error) {
+            l.errors.push_back({ d.reason.value_or(ErrorReason::Internal),
+                                 d.span.valid() ? static_cast<uint32_t>(r.sources->resolve(d.span.start).line) : 0 });
+        }
+    }
+    return l;
+}
+
+// The lower-design child's stdout: an `error <reason> <line>` line per error, then
+// `lowered <ok>`, which marks the report complete. Its stderr holds the text.
+inline std::string lowering_report(const Lowering& l) {
+    std::string out;
+    for (const Lowering::Error& e : l.errors) {
+        out += std::format("error {} {}\n", static_cast<int>(e.reason), e.line);
+    }
+    return out + std::format("lowered {}\n", l.ok ? 1 : 0);
+}
+
+// The Lowering a lower-design child reported, or nothing when it ended before it had
+// reported one whole.
+inline std::optional<Lowering> reported_lowering(const DesignRun& run) {
+    if (design_exit_code(run) != 0) {
+        return std::nullopt;
+    }
+    Lowering           l{ .ok = false, .errors = {}, .text = run.err };
+    std::istringstream in(run.out);
+    for (std::string word; in >> word;) {
+        if (word == "error") {
+            int      reason = 0;
+            uint32_t line   = 0;
+            in >> reason >> line;
+            l.errors.push_back({ static_cast<ErrorReason>(reason), line });
+        } else if (word == "lowered") {
+            int ok = 0;
+            in >> ok;
+            l.ok = ok != 0;
+            return l;
+        }
+    }
+    return std::nullopt;
 }
 
 #if !defined(_WIN32)
