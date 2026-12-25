@@ -217,6 +217,10 @@ fn declared_values_in_many_ranges_are_equally_likely() {
     let narrowed = narrow(&model, request).expect("there are solutions");
     let groups = narrowed.groups(&model);
     assert_eq!(groups.len(), 1);
+    // `check_group` compares with the solutions of the group, so those have to be the
+    // listed values.
+    let listed: Vec<Vec<u64>> = ranges.iter().map(|range| vec![*range.start()]).collect();
+    assert_eq!(group_solutions(&model, &narrowed, &groups[0]), listed);
     assert!(check_group(&model, &narrowed, &groups[0], "declared values").is_some());
 }
 
@@ -233,8 +237,8 @@ enum Fault {
     OneChoiceTooFew,
     /// The largest choice is taken twice as often as the others.
     LastChoiceTwiceAsLikely,
-    /// The first decision of a try is not made again.
-    FirstNotRedrawn,
+    /// The first decision of a try is always 0.
+    FirstAlwaysZero,
 }
 
 impl Choose for Faulty<'_> {
@@ -246,13 +250,14 @@ impl Choose for Faulty<'_> {
                 let choice = self.decisions.below(count + 1);
                 choice.min(u64::try_from(count - 1).expect("a choice"))
             }
-            Fault::FirstNotRedrawn if first => 0,
+            Fault::FirstAlwaysZero if first => 0,
             _ => self.decisions.below(count),
         }
     }
 }
 
-/// The exact check rejects faulty draws.
+/// The exact check rejects a try whose choices are not uniform over all of their
+/// values, and a plan that leaves out the check of one node.
 #[test]
 fn the_exact_check_finds_faults() {
     let width = Width::new(3).unwrap();
@@ -278,7 +283,7 @@ fn the_exact_check_finds_faults() {
     for fault in [
         Fault::OneChoiceTooFew,
         Fault::LastChoiceTwiceAsLikely,
-        Fault::FirstNotRedrawn,
+        Fault::FirstAlwaysZero,
     ] {
         let tree = walk(|decisions| {
             let mut faulty = Faulty {

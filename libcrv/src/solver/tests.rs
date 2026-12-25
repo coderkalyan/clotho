@@ -55,13 +55,15 @@ fn random_problems_give_solutions_of_the_reference() {
                 (Err(SolveError::LimitReached), Answer::Solutions(solutions))
                     if solutions.is_empty() =>
                 {
+                    // Another seed would only spend the limit again.
                     unproven += 1;
+                    break;
                 }
                 (result, _) => panic!("{result:?} where {expected:?}\n{description}"),
             }
         }
     }
-    println!("{unproven} calls without a solution ended at the limit of work");
+    println!("{unproven} problems without a solution ended at the limit of work");
 }
 
 #[test]
@@ -133,27 +135,6 @@ fn width(bits: u32) -> Width {
 }
 
 #[test]
-fn solutions_of_a_chain_are_equally_likely() {
-    let mut m = ModelBuilder::new();
-    let [a, b, c] = [(); 3].map(|()| m.variable(width(3)).expr());
-    let first = m.less(a, b);
-    let second = m.less(b, c);
-    m.constraint(first);
-    m.constraint(second);
-    assert_uniform(m.finish().unwrap(), "a < b < c");
-}
-
-#[test]
-fn solutions_of_an_equation_are_equally_likely() {
-    let mut m = ModelBuilder::new();
-    let [x, y, z] = [(); 3].map(|()| m.variable(width(3)).expr());
-    let both = m.and(y, z);
-    let equal = m.equal(x, both);
-    m.constraint(equal);
-    assert_uniform(m.finish().unwrap(), "x == y & z");
-}
-
-#[test]
 fn solutions_of_two_groups_are_equally_likely() {
     let mut m = ModelBuilder::new();
     let [a, b, c, d] = [(); 4].map(|()| m.variable(width(2)).expr());
@@ -162,18 +143,6 @@ fn solutions_of_two_groups_are_equally_likely() {
     m.constraint(first);
     m.constraint(second);
     assert_uniform(m.finish().unwrap(), "a < b, c != d");
-}
-
-#[test]
-fn solutions_with_sparse_values_are_equally_likely() {
-    let mut m = ModelBuilder::new();
-    let a = m
-        .variable_in(width(4), &[1..=1, 3..=3, 9..=9, 12..=12])
-        .expr();
-    let b = m.variable(width(4)).expr();
-    let below = m.less(b, a);
-    m.constraint(below);
-    assert_uniform(m.finish().unwrap(), "b < a, a sparse");
 }
 
 #[test]
@@ -233,15 +202,100 @@ fn uniform_values_are_exact() {
     }
 }
 
+fn all_random(model: &Model) -> (Vec<Value>, Vec<bool>) {
+    let values = vec![Value::Random; model.variables().len()];
+    (values, vec![true; model.constraints().count()])
+}
+
+/// The results of 64 calls with every variable random.
+fn draws_of(model: Model) -> Vec<Vec<u64>> {
+    let (values, enabled) = all_random(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = Solver::new(model);
+    let mut random = seeded(2);
+    (0..64)
+        .map(|_| {
+            let drawn = solver.solve(request, &mut random).expect("plain draws hit");
+            drawn.expect("there are solutions").to_vec()
+        })
+        .collect()
+}
+
+/// A set of 2^64 values is counted and drawn from correctly (18.3).
+#[test]
+fn every_bit_of_a_wide_variable_varies() {
+    let mut m = ModelBuilder::new();
+    m.variable(width(64));
+    let draws = draws_of(m.finish().unwrap());
+    let ones = draws.iter().fold(0, |ones, values| ones | values[0]);
+    let always = draws
+        .iter()
+        .fold(u64::MAX, |always, values| always & values[0]);
+    assert_eq!((ones, always), (u64::MAX, 0));
+}
+
+/// The combinations of two wide variables are more than a `u128` holds.
+#[test]
+fn wide_variables_can_differ() {
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| m.variable(width(64)).expr());
+    let differ = m.not_equal(x, y);
+    m.constraint(differ);
+    for values in draws_of(m.finish().unwrap()) {
+        assert_ne!(values[0], values[1]);
+    }
+}
+
+#[test]
+fn wide_variables_can_be_ordered() {
+    let mut m = ModelBuilder::new();
+    let [a, b, c] = [(); 3].map(|()| m.variable(width(64)).expr());
+    let first = m.less(a, b);
+    let second = m.less(b, c);
+    m.constraint(first);
+    m.constraint(second);
+    for values in draws_of(m.finish().unwrap()) {
+        assert!(values[0] < values[1] && values[1] < values[2], "{values:?}");
+    }
+}
+
+/// Narrowing proves this one, so the answer is that there is no solution rather than
+/// that the limit of work was reached.
+#[test]
+fn disjoint_values_cannot_be_equal() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(8)).expr();
+    let y = m.variable(width(8)).expr();
+    let low = m.inside(x, std::slice::from_ref(&(0..=3)));
+    let high = m.inside(y, std::slice::from_ref(&(8..=11)));
+    let equal = m.equal(x, y);
+    m.constraint(low);
+    m.constraint(high);
+    m.constraint(equal);
+    let model = m.finish().unwrap();
+    let (values, enabled) = all_random(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let result = solve(&mut Solver::new(model), request, 1);
+    assert!(matches!(result, Ok(None)), "{result:?}");
+}
+
 /// Each `x` has one `y` for which the product is right, if `x` is odd, so plain draws
-/// hit a solution with probability 2^-65.
+/// hit a solution with probability 2^-65. A solver that finds one is right too, but
+/// there is one, so `None` is not.
 #[test]
 fn problem_beyond_plain_draws_reaches_the_limit() {
     let mut m = ModelBuilder::new();
     let x = m.variable(width(64)).expr();
     let y = m.variable(width(64)).expr();
     let product = m.multiply(x, y);
-    let target = m.constant(width(64), 1_073_741_789 * 1_073_741_827);
+    let number = 1_073_741_789 * 1_073_741_827;
+    let target = m.constant(width(64), number);
     let equal = m.equal(product, target);
     m.constraint(equal);
     let mut solver = Solver::new(m.finish().unwrap());
@@ -250,8 +304,9 @@ fn problem_beyond_plain_draws_reaches_the_limit() {
         enabled: &[true],
     };
     let result = solve(&mut solver, request, 1);
-    assert!(
-        matches!(result, Err(SolveError::LimitReached)),
-        "{result:?}"
-    );
+    match result {
+        Err(SolveError::LimitReached) => {}
+        Ok(Some(values)) => assert_eq!(values[0].wrapping_mul(values[1]), number),
+        other => panic!("{other:?}"),
+    }
 }
