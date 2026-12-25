@@ -1,0 +1,75 @@
+The constructor's super.new is found wherever it stands in the body, not only as the first
+statement. The parser reports a misplaced one (LRM 8.17); the call still counts as the base
+constructor call, so the base arguments are not also reported as missing.
+
+diff --git a/source/ast/symbols/ClassSymbols.cpp b/source/ast/symbols/ClassSymbols.cpp
+index 11ca1a9e7..9316def70 100644
+--- a/source/ast/symbols/ClassSymbols.cpp
++++ b/source/ast/symbols/ClassSymbols.cpp
+@@ -10,6 +10,7 @@
+ #include "ParameterBuilder.h"
+ 
+ #include "slang/ast/ASTSerializer.h"
++#include "slang/ast/ASTVisitor.h"
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/Constraints.h"
+ #include "slang/ast/expressions/AssignmentExpressions.h"
+@@ -584,40 +585,15 @@ const Expression* ClassType::getBaseConstructorCall() const {
+     bool constructorHasDefault = false;
+     auto ourConstructor = getConstructor();
+     if (ourConstructor) {
+-        // The first statement executed may be nested in begin-end blocks (a labelled
+-        // statement is one), which the parser lets super.new be (LRM 8.15).
+-        auto checkForSuperNew = [&](const Statement& first) {
+-            const Statement* stmt = &first;
+-            while (stmt) {
+-                if (stmt->kind == StatementKind::Block) {
+-                    auto& block = stmt->as<BlockStatement>();
+-                    if (block.blockKind != StatementBlockKind::Sequential)
+-                        return;
+-                    stmt = &block.body;
+-                }
+-                else if (stmt->kind == StatementKind::List) {
+-                    const Statement* next = nullptr;
+-                    for (auto item : stmt->as<StatementList>().list) {
+-                        if (item->kind != StatementKind::VariableDeclaration) {
+-                            next = item;
+-                            break;
+-                        }
+-                    }
+-                    stmt = next;
+-                }
+-                else {
+-                    break;
+-                }
+-            }
+-
+-            if (stmt && stmt->kind == StatementKind::ExpressionStatement) {
+-                auto& expr = stmt->as<ExpressionStatement>().expr;
+-                if (expr.kind == ExpressionKind::NewClass &&
+-                    expr.as<NewClassExpression>().isSuperClass) {
+-                    callExpr = &expr;
+-                }
+-            }
+-        };
++        // The parser reports a super.new that is not the first statement (LRM 8.17), so
++        // this takes the first super.new wherever it stands. A misplaced call still
++        // counts as the base constructor call, so its base arguments are not also
++        // reported as missing.
++        auto findSuperNew = makeVisitor([&](auto& visitor, const NewClassExpression& expr) {
++            if (expr.isSuperClass && !callExpr)
++                callExpr = &expr;
++            visitor.visitDefault(expr);
++        });
+ 
+         // If the body is invalid, early out now so we don't report
+         // spurious errors on top of it.
+@@ -626,7 +602,7 @@ const Expression* ClassType::getBaseConstructorCall() const {
+         if (body.bad())
+             return nullptr;
+ 
+-        checkForSuperNew(body);
++        body.visit(findSuperNew);
+     }
+ 
+     ASTContext context(*this, LookupLocation(this, uint32_t(headerIndex)));

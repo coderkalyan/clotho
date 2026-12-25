@@ -107,6 +107,9 @@ struct LowerError {
     ErrorReason    reason;
     std::string    message;
     ir::SourceSpan span;
+    // Declaration whose failure is cached and may be rethrown; recover prints
+    // each declaration's error once while still marking the design poisoned.
+    const Symbol* decl = nullptr;
 
     [[nodiscard]] Diagnostic diagnostic(Severity severity = Severity::Error) const {
         return Diagnostic{ .severity = severity,
@@ -1757,7 +1760,9 @@ private:
             // %m and, worse, make a later `disable` believe it is inside a block
             // it is not (lower_disable searches this stack).
             named_blocks_.clear();
-            diags_.push_back(e.diagnostic());
+            if (e.decl == nullptr || reported_decls_.insert(e.decl).second) {
+                diags_.push_back(e.diagnostic());
+            }
             poisoned_ = true;
         }
     }
@@ -2315,6 +2320,9 @@ private:
     void collapse_port_net(const PortConnection& pc, const NetSymbol& internal, const NetSymbol& external, ir::Signal target);
 
     void finalize_sim_nets();
+    // An `interconnect` port has no net type of its own (LRM 6.6.8): a dump
+    // gives that of the net it is merged with, final once finalize_sim_nets ran.
+    void describe_interconnect_ports();
 
     // A net's own net delay (LRM 28.16): its single delay-value expression and the
     // multipliers of the time unit of the module that declares the net (LRM 3.14.1),
@@ -2358,9 +2366,16 @@ private:
 
     ir::Signal declare_local(const ValueSymbol& vs);
 
+    // What the declaration of `sym` tells a dump beyond its IR type.
+    static ir::types::VcdDecl vcd_decl_of(const ValueSymbol& sym);
+    // Sets what every signal of a declared variable or net takes from `sym`,
+    // declared in `decl`: SignalInfo::is_event, ::vcd and ::dump_scope.
+    void describe_declaration(ir::SignalInfo& info, const ValueSymbol& sym, const Scope* decl);
     // The scopes below its instance that a variable declared in `decl` is dumped
     // in (SignalInfo::dump_scope), outermost first.
-    std::vector<ir::DumpScope> dump_scope_of(const Scope* decl, const slang::ast::Type& type);
+    std::vector<ir::DumpScope> dump_scope_of(const Scope*            decl,
+                                             const slang::ast::Type& type,
+                                             ir::types::VcdVarType   declared);
     uint32_t                   unnamed_block_ordinal(const slang::ast::StatementBlockSymbol& block);
 
     static bool is_const_table_symbol(const ValueSymbol& s);
@@ -3893,6 +3908,11 @@ private:
     bool zero_input_skew(const ClockingBlockSymbol& cb, const ClockVarSymbol& cv);
 
     void check_output_skew(const ClockingBlockSymbol& cb, const ClockVarSymbol& cv);
+
+    // Whether a clocking skew's delay (LRM 14.3) is an explicit `#0`. Refuses, as illegal,
+    // a delay that is neither a time literal nor a constant that evaluates to a
+    // non-negative integer.
+    bool skew_delay_is_zero(const Expression& delay);
 
     void collect_clocking_block(const ClockingBlockSymbol& cb);
 
@@ -5910,6 +5930,8 @@ private:
     // since a `break` in this body cannot bind to a loop outside it, and no deferred
     // assertions of its own to flush: a body that waits is a flush point of the
     // PROCESS that called it, which the body cannot name (see lower_task_call).
+    // It also restores `cur_range_`, so a refusal the caller raises after the body is
+    // lowered points at the caller's construct, not at the body's last one.
     class FnScope {
     public:
         FnScope(Lowerer& l, FnCtx* ctx)
@@ -5918,7 +5940,8 @@ private:
           , root_(l.proc_root_block_, nullptr)
           , loop_(l.loop_, {})
           , defers_(l.proc_defers_, false)
-          , flushes_(l.proc_flushes_, false) {}
+          , flushes_(l.proc_flushes_, false)
+          , range_(l.cur_range_) {}
 
     private:
         Restore<FnCtx*>                 ctx_;
@@ -5927,6 +5950,7 @@ private:
         Restore<LoopState>              loop_;
         Restore<bool>                   defers_;
         Restore<bool>                   flushes_;
+        Restore<slang::SourceRange>     range_;
     };
 
     // The PreInit segment of the instance that declares a static, while the
@@ -6269,8 +6293,6 @@ private:
                                  ir::SourceLoc                      l,
                                  std::span<const Expression* const> passed = {});
 
-    void check_default_base_ctor(const slang::ast::ClassType& clt);
-
     void emit_class_property_inits(const slang::ast::ClassType& clt, ir::Index handle, hir::Builder& b);
 
     // What `this` means where lowering stands (LRM 8.11): the object of the
@@ -6466,7 +6488,27 @@ private:
         std::string_view                  field;
     };
 
+    std::optional<CoverOptRef> cover_option_struct(const Expression& e);
+
     std::optional<CoverOptRef> cover_option_ref(const Expression& e);
+
+    ir::Index lower_cover_option_field(const CoverOptRef&      r,
+                                       uint32_t                idx,
+                                       ir::Index               h,
+                                       std::string_view        field,
+                                       const slang::ast::Type& field_type,
+                                       hir::Builder&           b,
+                                       ir::SourceLoc           l);
+
+    std::optional<ir::Place> try_lower_cover_option_lvalue(const Expression& e,
+                                                           hir::Builder&     b,
+                                                           Access            access,
+                                                           ir::SourceLoc     l);
+
+    ir::Place materialize_cover_option(const CoverOptRef&      r,
+                                       const slang::ast::Type& sty,
+                                       hir::Builder&           b,
+                                       ir::SourceLoc           l);
 
     ir::Index lower_cover_option_read(const MemberAccessExpression& ma, const CoverOptRef& r, hir::Builder& b);
 
@@ -6549,6 +6591,8 @@ private:
 
     uint32_t cover_type_of(const slang::ast::CovergroupType& cgt);
 
+    uint32_t build_cover_type(const slang::ast::CovergroupType& cgt);
+
     ir::CoverPoint cover_point_model(const slang::ast::CoverpointSymbol& cp, const CoverOpts& gopts,
                                      CoverOpts& resolved);
 
@@ -6556,7 +6600,7 @@ private:
                                const CoverSpace&                                      space,
                                const ir::CoverPoint&                                  model);
 
-    static const slang::ast::Type* cover_enum_type(const Expression& e);
+    static const slang::ast::Type& cover_point_effective_type(const slang::ast::CoverpointSymbol& cp);
 
     std::string cover_group_name(const slang::ast::CovergroupType& cgt);
 
@@ -6669,8 +6713,12 @@ private:
     // and final once Collect ends (finalize_sim_nets). A signal absent here is
     // reached through no inout port: its net type is the declared one.
     ankerl::unordered_dense::map<uint32_t, SimNet> sim_nets_;
+    // The entries of Attribution::port_aliases of `interconnect` ports, whose
+    // var_type is the simulated net's (describe_interconnect_ports).
+    std::vector<size_t> interconnect_ports_;
     // report_once's keys.
-    ankerl::unordered_dense::set<std::string> reported_once_;
+    ankerl::unordered_dense::set<std::string>   reported_once_;
+    ankerl::unordered_dense::set<const Symbol*> reported_decls_;
     // "<InstanceScope::id>|<port>" -> contributions that instance has made
     // through the port (contribute).
     ankerl::unordered_dense::map<std::string, uint32_t> contribution_ordinals_;
@@ -6944,7 +6992,8 @@ private:
     // Keyed on the CovergroupType symbol, so one declaration lowered once per
     // enclosing instance gets one entry per instance -- which is what makes the
     // model's coverpoint expressions belong to the right instance's signals.
-    ankerl::unordered_dense::map<const slang::ast::CovergroupType*, CoverDecl> cover_decls_;
+    ankerl::unordered_dense::map<const slang::ast::CovergroupType*, CoverDecl>  cover_decls_;
+    ankerl::unordered_dense::map<const slang::ast::CovergroupType*, LowerError> cover_failed_;
     // Bodies reserved by compute_vtable but not yet lowered, and the flag that says
     // to reserve rather than build. Set only while a vtable is being filled, which
     // is the one place a body build hangs off lowering a TYPE; every other
