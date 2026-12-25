@@ -2043,19 +2043,13 @@ void Lowerer::unpack_stream_dest(const AssignTarget& target,
     if (is_string_expr(d) || is_queue(d) || is_dyn_array(d)) {
         if (when.at == hir::When::Nonblocking) {
             // TODO: a string / queue / dynamic-array operand of a nonblocking streaming
-            // target, which is resized and filled in place (unpack_stream_dynamic_dest).
+            // target. The greedy destination is rebuilt in place from the trimmed stream
+            // (unpack_stream_dynamic_dest: it resizes a container, writes it, then fills
+            // it), which is not one deferrable leaf store; a timed update needs the
+            // deferred record's owned-handle tail class
+            // (docs/design/intra-assignment-timing.md, R3).
             unsupported("a nonblocking assignment to a streaming target with a string, queue or "
                         "dynamic-array operand is not supported");
-        }
-        if (when.timing != nullptr) {
-            // TODO: a string / queue / dynamic-array operand of an intra-timed
-            // streaming target. The greedy destination is rebuilt in place from
-            // the trimmed stream (it resizes a container, writes it, then fills
-            // it), which is not one deferrable leaf store; it needs the deferred
-            // record's owned-handle tail class
-            // (docs/design/intra-assignment-timing.md, R3).
-            unsupported("intra-assignment timing on a streaming target with a string, "
-                        "queue or dynamic-array operand is not supported");
         }
         const uint32_t bits = u.dyn_taken ? 0 : u.dyn_bits;
         u.dyn_taken         = true;

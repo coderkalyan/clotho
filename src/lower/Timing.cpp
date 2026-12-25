@@ -1062,6 +1062,9 @@ std::optional<uint64_t> Lowerer::const_repeat_count(const Expression& e) {
     }
     if (cv.isReal() || cv.isShortReal()) {
         const double n = std::round(cv.isReal() ? static_cast<double>(cv.real()) : static_cast<double>(cv.shortReal()));
+        if (n >= 0x1p64) {
+            return std::numeric_limits<uint64_t>::max();
+        }
         return n > 0 ? static_cast<uint64_t>(n) : 0;
     }
     return std::nullopt;
@@ -1108,7 +1111,8 @@ void Lowerer::lower_event_trigger(const EventTriggerStatement& ev, hir::Builder&
                 b.event_trigger_nb(event_handle(ev.target, b), loc(ev));
                 return;
             }
-            count = static_cast<uint32_t>(*n);
+            // The record's countdown is 32 bits (#906).
+            count = static_cast<uint32_t>(std::min<uint64_t>(*n, std::numeric_limits<uint32_t>::max()));
         }
         refuse_detached_member_event(*inner);
         std::vector<ir::WaitEvent> evs;

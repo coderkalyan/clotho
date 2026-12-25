@@ -1967,9 +1967,7 @@ void Lowerer::check_force_target_singular(const Expression& lhs, const char* ver
         return;
     }
     const ValueSymbol* root = lvalue_root(lhs);
-    // Through a virtual interface the root is the handle, not what is forced.
-    if (root != nullptr && canonical_value_symbol(*root).kind != SymbolKind::Net &&
-        !root->getType().getCanonicalType().isVirtualInterface()) {
+    if (root != nullptr && canonical_value_symbol(*root).kind != SymbolKind::Net) {
         illegal(std::string(verb) + " of an unpacked aggregate variable is illegal: the left-hand side shall be "
                                     "\"a reference to a singular variable, a net\" or a select of a net "
                                     "(LRM 10.6.2)");
@@ -3063,19 +3061,19 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
         // Fixed — so this family must be recognized by name, not by kind.
         unsupported("gate primitive '" + std::string(prim.name) + "' is not supported");
     }
+    // The output terminals: all but the last of a buf/not, else terminal 0.
+    const bool n_output    = prim.primitiveKind == PrimitiveSymbol::NOutput;
+    const auto output_span = conns.first(n_output && conns.size() > 1 ? conns.size() - 1
+                                                                      : std::min<size_t>(1, conns.size()));
     if (cur_pass_ == Pass::Emit) {
-        // The output terminals: all but the last of a buf/not, else terminal 0.
-        const size_t n_out = prim.primitiveKind == PrimitiveSymbol::NOutput && conns.size() > 1
-                               ? conns.size() - 1
-                               : std::min<size_t>(1, conns.size());
         // A pull source is exempt from the 1-bit rule: LRM 28.10 puts its value "on the nets
         // connected in its terminal list", of any width. 4.9.6, which speaks of every
         // primitive output terminal, reads the other way.
-        for (size_t i = 0; i < n_out; ++i) {
-            if (conns[i] == nullptr || conns[i]->kind != ExpressionKind::Assignment) {
+        for (const Expression* out : output_span) {
+            if (out == nullptr || out->kind != ExpressionKind::Assignment) {
                 continue;
             }
-            const Expression& left = conns[i]->as<AssignmentExpression>().left();
+            const Expression& left = out->as<AssignmentExpression>().left();
             if (!pull) {
                 check_gate_output_width(left);
             }
@@ -3126,9 +3124,7 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
     // independent process per output terminal. Fixed tri-state (bufif/notif)
     // and MOS switch (nmos/pmos/rnmos/rpmos): terminal 0 is the output,
     // terminals 1..2 are the data and control inputs.
-    const bool n_output    = prim.primitiveKind == PrimitiveSymbol::NOutput;
-    const auto input_span  = n_output ? conns.subspan(conns.size() - 1) : conns.subspan(1);
-    const auto output_span = n_output ? conns.subspan(0, conns.size() - 1) : conns.subspan(0, 1);
+    const auto input_span = n_output ? conns.subspan(conns.size() - 1) : conns.subspan(1);
 
     if (cur_pass_ == Pass::Classify) {
         // Record each output terminal as a continuous driver so a gate that
