@@ -1,0 +1,88 @@
+diff --git a/source/parsing/ParserBase.cpp b/source/parsing/ParserBase.cpp
+index 15b4411f8..033f9ee6f 100644
+--- a/source/parsing/ParserBase.cpp
++++ b/source/parsing/ParserBase.cpp
+@@ -99,19 +99,22 @@ Token ParserBase::expect(TokenKind kind) {
+ 
+     // If we expect a keyword but found an identifier, check if it looks like a typo
+     // for the expected keyword. If so, consume the identifier and issue a diagnostic
+-    // rather than leaving it in the stream and fabricating a new token.
++    // rather than leaving it in the stream and fabricating a new token. Skip identifiers
++    // that are reserved keywords in IEEE 1800-2023 (e.g. under `begin_keywords, 22.14).
+     if (peek(TokenKind::Identifier) && LexerFacts::isKeyword(kind)) {
+         auto kwText = LexerFacts::getTokenKindText(kind);
+         auto identText = peek().valueText();
+-        int dist = editDistance(identText, kwText, /* maxDistance */ 3);
+-        if (dist > 0 && identText.length() / size_t(dist) >= 3) {
+-            auto ident = peek();
+-            addDiag(diag::TypoKeyword, ident.range()) << identText << kwText;
+-            skipToken({});
+-
+-            auto result = Token::createMissing(alloc, kind, ident.location());
+-            prependSkippedTokens(result);
+-            return result;
++        if (!LexerFacts::getKeywordTable(KeywordVersion::v1800_2023)->contains(identText)) {
++            int dist = editDistance(identText, kwText, /* maxDistance */ 3);
++            if (dist > 0 && identText.length() / size_t(dist) >= 3) {
++                auto ident = peek();
++                addDiag(diag::TypoKeyword, ident.range()) << identText << kwText;
++                skipToken({});
++
++                auto result = Token::createMissing(alloc, kind, ident.location());
++                prependSkippedTokens(result);
++                return result;
++            }
+         }
+     }
+ 
+diff --git a/source/parsing/Parser_members.cpp b/source/parsing/Parser_members.cpp
+index c4be3348a..30e8068d7 100644
+--- a/source/parsing/Parser_members.cpp
++++ b/source/parsing/Parser_members.cpp
+@@ -268,27 +268,30 @@ MemberSyntax* Parser::parseMemberImpl(AttrList attributes, SyntaxKind parentKind
+ 
+             // Check whether this identifier looks like a typo for a member-starting keyword.
+             // If so issue a diagnostic and then replace the current token with one using the
+-            // corrected keyword type.
+-            TokenKind bestKw = TokenKind::Unknown;
+-            int bestDist = INT_MAX;
++            // corrected keyword type. Skip identifiers that are reserved keywords in
++            // IEEE 1800-2023 (e.g. `endinterface` under `begin_keywords, 22.14).
+             const auto identText = token.valueText();
+-            for (auto kw : MemberTypoKeywords) {
+-                int dist = editDistance(identText, LexerFacts::getTokenKindText(kw), bestDist);
+-                if (dist < bestDist) {
+-                    bestKw = kw;
+-                    bestDist = dist;
++            if (!LexerFacts::getKeywordTable(KeywordVersion::v1800_2023)->contains(identText)) {
++                TokenKind bestKw = TokenKind::Unknown;
++                int bestDist = INT_MAX;
++                for (auto kw : MemberTypoKeywords) {
++                    int dist = editDistance(identText, LexerFacts::getTokenKindText(kw), bestDist);
++                    if (dist < bestDist) {
++                        bestKw = kw;
++                        bestDist = dist;
++                    }
+                 }
+-            }
+ 
+-            if (bestDist > 0 && identText.length() / size_t(bestDist) >= 3) {
+-                addDiag(diag::TypoKeyword, token.range())
+-                    << identText << LexerFacts::getTokenKindText(bestKw);
+-                skipToken({});
++                if (bestDist > 0 && identText.length() / size_t(bestDist) >= 3) {
++                    addDiag(diag::TypoKeyword, token.range())
++                        << identText << LexerFacts::getTokenKindText(bestKw);
++                    skipToken({});
+ 
+-                auto newTok = Token::createMissing(alloc, bestKw, token.location());
+-                replaceCurrentToken(newTok);
++                    auto newTok = Token::createMissing(alloc, bestKw, token.location());
++                    replaceCurrentToken(newTok);
+ 
+-                return parseMemberImpl(attributes, parentKind, anyLocalModules);
++                    return parseMemberImpl(attributes, parentKind, anyLocalModules);
++                }
+             }
+ 
+             // Otherwise, assume it's an (erroneous) attempt at a variable declaration.

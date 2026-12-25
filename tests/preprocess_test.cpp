@@ -176,3 +176,76 @@ endmodule
         CHECK(run_args({ b.string(), a.string(), "--top", "top", "--timescale=1ns/1ns" }) == "b 5\na 5\n");
     }
 }
+
+// -- `begin_keywords / typo recovery (LRM 22.14) -------------------------
+
+TEST_CASE("reserved keywords from IEEE 1800-2023 are not recovered as typos under `begin_keywords") {
+    auto check_no_typo = [](std::string_view decl) {
+        std::string src = "`begin_keywords \"1364-2005\"\n";
+        src += decl;
+        src += "\n`end_keywords\nmodule t;\nendmodule\n";
+        const LowerResult r = lower_text(src);
+        INFO(src);
+        CHECK_FALSE(r.ok);
+        const std::string diag = r.diagnostic_text();
+        INFO(diag);
+        CHECK(diag.find("did you mean") == std::string::npos);
+        CHECK(diag.find("member not allowed") == std::string::npos);
+    };
+
+    SUBCASE("interface / endinterface") {
+        check_no_typo("interface bus; endinterface");
+    }
+    SUBCASE("package / endpackage") {
+        check_no_typo("package p; endpackage");
+    }
+    SUBCASE("program / endprogram") {
+        check_no_typo("program pr; endprogram");
+    }
+    SUBCASE("checker / endchecker") {
+        check_no_typo("checker c; endchecker");
+    }
+    SUBCASE("clocking / endclocking") {
+        check_no_typo("clocking cb; endclocking");
+    }
+    SUBCASE("property / endproperty") {
+        check_no_typo("property p; endproperty");
+    }
+    SUBCASE("sequence / endsequence") {
+        check_no_typo("sequence s; endsequence");
+    }
+
+    SUBCASE("non-keyword typos still report did you mean") {
+        const LowerResult r = lower_text(R"(
+            module m;
+                alwasy @(posedge clk) begin end
+            endmodule
+        )");
+        CHECK_FALSE(r.ok);
+        CHECK(r.diagnostic_text().find("did you mean 'always'") != std::string::npos);
+
+        const LowerResult r2 = lower_text(R"(
+            module m;
+                property p;
+                    1;
+                endpropety
+            endmodule
+        )");
+        CHECK_FALSE(r2.ok);
+        CHECK(r2.diagnostic_text().find("did you mean 'endproperty'") != std::string::npos);
+    }
+
+    SUBCASE("endinterface is a legal identifier under 1364-2005") {
+        CHECK(test::run_capture(R"(
+`begin_keywords "1364-2005"
+module m;
+    reg endinterface;
+    initial begin
+        endinterface = 1'b1;
+        $display("%0d", endinterface);
+    end
+endmodule
+`end_keywords
+        )") == "1\n");
+    }
+}
