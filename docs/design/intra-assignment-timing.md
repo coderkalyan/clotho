@@ -74,8 +74,8 @@ oracle for every shape it can express.
   `<=` or the record. The arm site's own zero branch (`rt_intra_now`) is a safety net.
   A non-positive repeat count assigns with no wait (9.4.5): decided in the frontend,
   folded if constant else `count < 1` in the count's **own signedness** (`<= 0` signed,
-  `== 0` unsigned; an unsigned variable holding -3 is 4294967293 and waits); x/z counts
-  clamp only when KNOWN non-positive; for a decomposing target the test sits at each
+  `== 0` unsigned; an unsigned variable holding -3 is 4294967293 and waits); a count with
+  an x or z bit is as good as zero; for a decomposing target the test sits at each
   leaf over the one evaluated value (wrapping would re-lower every RHS).
 - A decomposing target arms one record per leaf (`mem <= #5 other` over 1024 elements arms
   1024 timers); widening the record to a whole object would put a 1024-element image in

@@ -1728,22 +1728,15 @@ void Lowerer::check_nba_target(const Expression& lhs) {
             !var->flags.has(slang::ast::VariableFlags::RefStatic)) {
             illegal("a nonblocking assignment to an automatic variable is illegal (LRM 6.21, 10.4.2)");
         }
-        // TODO: nonblocking assignment to a class property. The aggregate NBA staging path
-        // shadows a signal's storage, but an object body is a heap block with no per-object
-        // shadow (docs/design/classes.md). A static property below a select of a handle
-        // member is a signal and needs none.
-        if (p.via == WrittenPlace::Via::ClassHandle && property) {
-            const auto& prop = p.symbol.as<slang::ast::ClassPropertySymbol>();
-            if (&p.expr == &lhs || prop.lifetime != slang::ast::VariableLifetime::Static) {
-                gap = "nonblocking assignment to a class property is not supported";
-            }
-        } else if (p.via == WrittenPlace::Via::Name && fn_ctx_ != nullptr) {
-            if (fn_ctx_->localmap.contains(&p.symbol)) {
-                // TODO: nonblocking assignment to a static subroutine local / formal argument.
-                gap = "nonblocking assignment to a subroutine-local variable is not supported";
-            } else if (property) {
-                gap = "nonblocking assignment to a class property is not supported";
-            }
+        // TODO: nonblocking assignment to a property that lives in an object. The aggregate
+        // NBA staging path shadows a signal's storage, but an object body is a heap block
+        // with no per-object shadow (docs/design/classes.md). A static property is a signal
+        // and needs none.
+        if (property && p.symbol.as<slang::ast::ClassPropertySymbol>().lifetime != slang::ast::VariableLifetime::Static) {
+            gap = "nonblocking assignment to a class property is not supported";
+        } else if (p.via == WrittenPlace::Via::Name && fn_ctx_ != nullptr && fn_ctx_->localmap.contains(&p.symbol)) {
+            // TODO: nonblocking assignment to a static subroutine local / formal argument.
+            gap = "nonblocking assignment to a subroutine-local variable is not supported";
         }
     });
     if (!gap.empty()) {
@@ -1957,15 +1950,6 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         assign_place(lower_lvalue(a.left(), b, Access::Write), rhs, b, loc(a));
         return rhs;
     }
-    // A force target takes a nonblocking assignment wherever it is written.
-    if (a.isNonBlocking() && fn_ctx_ != nullptr && force_state_of_lvalue(a.left()) == nullptr) {
-        // TODO: a nonblocking assignment by a hierarchical name in a subroutine (#490).
-        for_each_written_place(a.left(), [&](const WrittenPlace& p) {
-            if (p.via == WrittenPlace::Via::Name && p.expr.kind == ExpressionKind::HierarchicalValue) {
-                unsupported("nonblocking assignment by a hierarchical name in a subroutine is not supported");
-            }
-        });
-    }
     if (is_dyn_array(a.left())) {
         return lower_dyn_array_assign(a, b);
     }
@@ -2072,7 +2056,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         // the handle in the string NBA record range and moves it into the place's
         // own destination in the NBA region. This is the backstop for the rest,
         // each already reported elsewhere: a string character (`s[i] <= c`) above,
-        // a class property in lower_assign / check_subroutine_nba_target, and an
+        // a property of an object in check_nba_target, and an
         // element of a queue / dynamic / associative array of strings by slang
         // itself (LRM 6.21 forbids a nonblocking assignment to an element of a
         // dynamically sized array variable).

@@ -2057,6 +2057,12 @@ void Lowerer::unpack_stream_dest(const AssignTarget&  target,
                                  const IntraNbTiming* nbt) {
     const Expression& d = *target.expr;
     if (is_string_expr(d) || is_queue(d) || is_dyn_array(d)) {
+        if (tag != hir::Inst::Tag::Store) {
+            // TODO: a string / queue / dynamic-array operand of a nonblocking streaming
+            // target, which is resized and filled in place (unpack_stream_dynamic_dest).
+            unsupported("a nonblocking assignment to a streaming target with a string, queue or "
+                        "dynamic-array operand is not supported");
+        }
         if (nbt != nullptr) {
             // TODO: a string / queue / dynamic-array operand of an intra-timed
             // streaming target. The greedy destination is rebuilt in place from
