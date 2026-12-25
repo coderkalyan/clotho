@@ -147,7 +147,11 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         return;
     }
     if (name == "$readmemh" || name == "$readmemb") {
-        lower_readmem(call, name == "$readmemh", b);
+        lower_readmem(call, name == "$readmemh", /*write=*/false, b);
+        return;
+    }
+    if (name == "$writememh" || name == "$writememb") {
+        lower_readmem(call, name == "$writememh", /*write=*/true, b);
         return;
     }
     if (name == "$dumpfile") {
@@ -1845,7 +1849,7 @@ ir::Signal Lowerer::declare_static_return(const SubroutineSymbol& sub) {
     const std::optional<Home> home = home_of(sub.getParentScope());
     ir::SignalInfo            info;
     info.name            = subroutine_static_prefix(home, &sub) + std::string(rv.name);
-    info.dump_scope      = dump_scope_of(&sub);
+    info.dump_scope      = dump_scope_of(&sub, rv.getType());
     info.type            = lower_type(rv.getType());
     info.dir             = ir::SignalInfo::Direction::Internal;
     const ir::Signal sig = register_declared_signal(home, std::move(info));
@@ -1858,8 +1862,8 @@ ir::Signal Lowerer::declare_static_return(const SubroutineSymbol& sub) {
 // whole-design dump shows it (21.7.1.2), in the subroutine's own scope (21.7.2.1).
 // An automatic subroutine's formals live and die with one call, and a class
 // method's would land in the instance's scope, where its name collides with the
-// instance's own. A `ref` formal is the caller's variable. A formal that is not a
-// plain integral or floating-point value has no VCD form (vcd_unrepresentable).
+// instance's own. A `ref` formal is the caller's variable. Only a formal that is
+// a plain integral or floating-point value is mirrored.
 bool Lowerer::static_formal_dumped(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa) {
     if (!design_dumps_vcd_ || sub.defaultLifetime != slang::ast::VariableLifetime::Static ||
         fa.direction == slang::ast::ArgumentDirection::Ref) {
@@ -1871,7 +1875,13 @@ bool Lowerer::static_formal_dumped(const SubroutineSymbol& sub, const FormalArgu
     }
     const Scope* owner = sub.getParentScope();
 
-    return owner != nullptr && owner->asSymbol().kind != SymbolKind::ClassType && home_of(owner).has_value();
+    if (owner == nullptr) {
+        return false;
+    }
+    const SymbolKind kind = owner->asSymbol().kind;
+
+    return kind == SymbolKind::Package || kind == SymbolKind::CompilationUnit ? design_dumps_packages_
+                                                                              : home_of(owner).has_value();
 }
 
 std::optional<ir::Signal> Lowerer::declare_static_formal(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa) {
@@ -1885,7 +1895,7 @@ std::optional<ir::Signal> Lowerer::declare_static_formal(const SubroutineSymbol&
     ir::SignalInfo            info;
     info.name            = subroutine_static_prefix(home, &sub) + std::string(fa.name);
     info.loc             = to_source_loc(fa.location);
-    info.dump_scope      = dump_scope_of(&sub);
+    info.dump_scope      = dump_scope_of(&sub, fa.getType());
     info.type            = lower_type(fa.getType());
     info.dir             = ir::SignalInfo::Direction::Internal;
     const ir::Signal sig = register_declared_signal(home, std::move(info));

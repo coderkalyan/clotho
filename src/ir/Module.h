@@ -27,9 +27,11 @@ namespace clotho::ir {
 
 // One level of the scope a declared variable sits in below its instance, as the
 // VCD scope_type of LRM 21.7.2.1 names it: a sequential block, a fork, a function
-// or a task, or a generate block, which scope_type has no kind for.
+// or a task, or a generate block, which scope_type has no kind for. The outermost
+// level of a package's or `$unit`'s variable, which has no instance, is the
+// package or `$unit` itself.
 struct DumpScope {
-    enum class Kind : uint8_t { Begin, Fork, Function, Task, Generate };
+    enum class Kind : uint8_t { Begin, Fork, Function, Task, Generate, Package };
 
     Kind        kind = Kind::Begin;
     std::string name;
@@ -71,6 +73,9 @@ struct SignalInfo {
     // 1-bit logic placeholder; the value planes are never read or written, so
     // value-oriented passes (VCD, edge classification) skip it.
     bool is_event = false;
+    // A procedural variable of automatic lifetime that has signal storage, as one
+    // of a block in a static process does. It is not dumped (LRM 21.7.5).
+    bool automatic = false;
     // Force the canonical aggregate storage mirror (never may-z-narrowed) for an
     // unpacked array, even when a plain array would otherwise take flat storage.
     // Set on a compiler temp that materializes a by-value array actual so its
@@ -92,10 +97,19 @@ struct SignalInfo {
     // that it reaches the backend with it, whatever unit the signal lands in.
     uint32_t shared_notify = ~uint32_t{ 0 };
     // The block, function or task scopes the variable is declared in inside its
-    // instance, outermost first (empty: the instance's own scope). A whole-design
-    // dump nests the variable in them (LRM 21.7.2.1 scope_type, 21.7.5). The
-    // names are what the dump writes, so an unnamed block has one assigned.
+    // instance, package or `$unit`, outermost first. A whole-design dump nests
+    // the variable in them (LRM 21.7.2.1 scope_type, 21.7.5). The names are what
+    // the dump writes, so an unnamed block has one assigned. Empty for a variable
+    // of the instance's own scope, and for a package's or `$unit`'s that the dump
+    // neither writes nor warns of.
     std::vector<DumpScope> dump_scope;
+
+    // Whether this is a variable the source declares for a lifetime a dump can
+    // show: not an automatic one (LRM 21.7.5), and not one the compiler made,
+    // such as a function's implicit return variable, which has no location.
+    bool declared_static() const {
+        return !automatic && loc != SourceLoc{ 0 };
+    }
 
     bool operator==(const SignalInfo&) const = default;
 };
@@ -1102,10 +1116,16 @@ public:
     // Femtoseconds per wheel tick (the design's finest time unit). Used by %t to
     // convert a tick-valued time argument to real time. 1 when unitless.
     uint64_t tick_fs = 1;
-    // The interface instances a virtual interface handle can name (LRM 25.9). Every instance of the same definition
-    // must then present one runtime context record and one canonical signal shape, because an access through a handle
-    // is emitted once for the definition. Empty when the design declares no virtual interface.
+    // The interface instances a virtual interface handle can name (LRM 25.9). The instances one type of handle can name
+    // must present one runtime context record and one canonical signal shape, because an access through a handle is
+    // emitted once for all of them. Empty when the design declares no virtual interface.
     std::vector<VifScope> vif_scopes;
+    // The signals of those instances, by member: each set is one member of one type of handle, with
+    // the signal of every instance that has one. What a design connects to an instance can leave a
+    // signal out of it (a bound port) or add one (a driver's storage), so the instances' signals
+    // correspond by name and not by position. A signal the compiler numbers within its instance can
+    // be stored differently from the others of its set.
+    std::vector<std::vector<Signal>> vif_members;
     // Per flat signal, 1 when it is the storage a child's port is bound to
     // (Import::Kind::Port: a bound value port, an inout): code of the child's unit
     // reaches it through a binding in every instance, so it takes one shape and

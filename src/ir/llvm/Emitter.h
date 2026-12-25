@@ -627,7 +627,6 @@ protected:
     // The dump registration is a table (rt_vcd_row) that root hands the runtime.
     struct VcdRows;
 
-    const char* vcd_unrepresentable(Ref type) const;
 
     static uint32_t dpi_nchunks(uint32_t w);
 

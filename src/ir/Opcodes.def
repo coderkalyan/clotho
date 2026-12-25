@@ -338,6 +338,10 @@ OPCODE(ContainerFmtP,         "container_fmt_p",          OpType,      fx::none,
 // is synthesizable: the language's own simulation-time assertion with no hardware, and refusing it
 // would refuse every tagged union.
 OPCODE(TaggedCheck,           "tagged_check",             OpExtra,     fx::hw,      ty::none,      TaggedCheckInfo)
+// A report-only check: op is a 1-bit predicate, imm a ReportKind. No value and no effect on the
+// design's state. A kind whose sanitizer is off generates no code, but the instruction still
+// keeps the process that holds it from being fused or removed.
+OPCODE(ReportIf,              "report_if",                OpImm,       fx::hw,      ty::none)
 OPCODE(TaggedFmtP,            "tagged_fmt_p",             OpExtra,     fx::none,    ty::str,       TaggedFmtInfo)
 // Bytes MSB first, 0x00 bytes dropped.
 OPCODE(StrFromPacked,         "str_from_packed",          Unary,       fx::none,    ty::str)
@@ -418,6 +422,7 @@ OPCODE(Fflush,                "fflush",                   Unary,       fx::none,
 // imm is 1 when a command is given; without one, system(NULL).
 OPCODE(System,                "system",                   OpImm,       fx::none,    ty::i32)
 OPCODE(ReadMem,               "read_mem",                 OpExtra,     fx::none,    ty::none,      ReadMemInfo)
+OPCODE(WriteMem,              "write_mem",                OpExtra,     fx::none,    ty::none,      ReadMemInfo)
 
 // -- Value change dump (LRM 21.7) --
 OPCODE(DumpFile,              "dump_file",                Unary,       fx::none,    ty::none)

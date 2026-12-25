@@ -1,5 +1,5 @@
 diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
-index 5d74db23d..ef0abacef 100644
+index a55345320..c1ad43bc0 100644
 --- a/scripts/diagnostics.txt
 +++ b/scripts/diagnostics.txt
 @@ -1045,6 +1045,7 @@ error ArrayMethodIntegral "array method '{}' can only be called on unpacked arra
@@ -7,14 +7,14 @@ index 5d74db23d..ef0abacef 100644
  error SysFuncNotConst "'{}' is not allowed in a constant context"
  error QueryOnDynamicType "array query function '{}' cannot be called on a dynamically sized type identifier"
 +error BitsOfDynamicCall "'{}' cannot enclose a call that returns the dynamically sized type {}"
- error DimensionIndexInvalid "{} is not a valid dimension for {}"
  error DynamicDimensionIndex "cannot refer to a dynamically sized dimension with index {} greater than 1"
  error QueryOnAssociativeNonIntegral "'{}' cannot be called with an associative array with non-integral index type"
+ error QueryOnAssociativeWildcard "'{}' cannot be called with an associative array with non-integral (or wildcard) index type"
 diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs.cpp
-index f53935ffc..e904f138f 100644
+index 3cb23bfe7..45fdcc670 100644
 --- a/source/ast/builtins/QueryFuncs.cpp
 +++ b/source/ast/builtins/QueryFuncs.cpp
-@@ -48,6 +48,36 @@ static bool streamsClassHandle(const Type& type) {
+@@ -108,6 +108,36 @@ static bool streamsClassHandle(const Type& type) {
      return false;
  }
  
@@ -51,7 +51,7 @@ index f53935ffc..e904f138f 100644
  class BitsFunction : public SystemSubroutine {
  public:
      BitsFunction() : SystemSubroutine(KnownSystemName::Bits, SubroutineKind::Function) {}
-@@ -76,6 +106,14 @@ public:
+@@ -136,6 +166,14 @@ public:
              return comp.getErrorType();
          }
  
