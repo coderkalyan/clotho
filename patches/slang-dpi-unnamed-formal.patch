@@ -1,0 +1,34 @@
+diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
+index 3793fa326..59565e4c7 100644
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -653,6 +653,7 @@ error ArgDoesNotExist "argument '{}' does not exist in '{}'"
+ error ArgCannotBeEmpty "argument '{}' cannot be empty because it does not have a default value"
+ error CheckerArgCannotBeEmpty "checker port connection for '{}' cannot be empty"
+ error UnconnectedArg "argument '{}' is missing a value"
++error NamedArgWithUnnamedFormal "arguments of '{}' cannot be bound by name because not all its formal arguments are named"
+ error MissingReturnValue "must provide a return value for non-void function"
+ error MissingReturnValueProd "must provide a return value for non-void production"
+ error AssignmentNotAllowed "assignment expressions are not allowed in this context"
+diff --git a/source/ast/expressions/CallExpression.cpp b/source/ast/expressions/CallExpression.cpp
+index c527da52d..cd62e6488 100644
+--- a/source/ast/expressions/CallExpression.cpp
++++ b/source/ast/expressions/CallExpression.cpp
+@@ -209,6 +209,17 @@ bool CallExpression::bindArgs(const ArgumentListSyntax* argSyntax,
+             return false;
+     }
+ 
++    // LRM 35.6: arguments can be bound by name if all formal arguments are named. A DPI import
++    // declares its formals unnamed, so a call of one cannot bind any argument by name.
++    if (!namedArgs.empty()) {
++        for (auto formal : formalArgs) {
++            if (formal->name.empty()) {
++                context.addDiag(diag::NamedArgWithUnnamedFormal, range) << symbolName;
++                return false;
++            }
++        }
++    }
++
+     bool bad = false;
+     uint32_t orderedIndex = 0;
+     for (auto formal : formalArgs) {
