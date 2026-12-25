@@ -8,19 +8,17 @@ use crate::width::Width;
 /// The value of an expression of width `width` that is `node`, or `None` if it is
 /// undefined.
 ///
-/// `operand` gives the width and the value of an operand, and `inputs` and `variables`
-/// give the values of those leaves. Every value fits its width.
+/// `operand` gives the width and the value of an operand, and `variables` gives the
+/// values of the variables. Every value fits its width.
 pub(crate) fn evaluate(
     node: &Node,
     width: Width,
-    inputs: &[u64],
     variables: &[u64],
     operand: impl Fn(Expr) -> (Width, Option<u64>),
 ) -> Option<u64> {
     let value_of = |expr: Expr| operand(expr).1;
     let result = match node {
         Node::Variable(number) => variables[*number],
-        Node::Input(number) => inputs[*number],
         Node::Constant(constant) => *constant,
         Node::Unary {
             operator,
@@ -66,20 +64,21 @@ pub(crate) fn evaluate(
     Some(result & width.max_value())
 }
 
-/// A one-operand operator, before the result is cut to its width.
-fn unary(operator: UnaryOperator, (width, value): (Width, Option<u64>)) -> Option<u64> {
+/// The result of a one-operand operator on the width and value of its operand. The
+/// caller cuts it to the width of the expression.
+pub(crate) fn unary(operator: UnaryOperator, (width, value): (Width, Option<u64>)) -> Option<u64> {
     let value = value?;
     Some(match operator {
         UnaryOperator::Not => !value,
-        UnaryOperator::LogicalNot => value ^ 1,
         UnaryOperator::ZeroExtend | UnaryOperator::Truncate => value,
         UnaryOperator::SignExtend => signed(value, width) as u64,
         UnaryOperator::CountOnes => u64::from(value.count_ones()),
     })
 }
 
-/// A two-operand operator, before the result is cut to its width.
-fn binary(
+/// The result of a two-operand operator on the widths and values of its operands. The
+/// caller cuts it to the width of the expression.
+pub(crate) fn binary(
     operator: BinaryOperator,
     (width, left): (Width, Option<u64>),
     (right_width, right): (Width, Option<u64>),
