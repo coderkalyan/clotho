@@ -1083,6 +1083,61 @@ TEST_CASE("virtual interface: a subroutine of a nested interface instance is ref
             .find("a separate instance the handle does not name") != std::string::npos);
 }
 
+// LRM 13.4.1, 13.4.2, 25.9: a static interface function that calls itself
+// through a virtual interface shares its implicit return variable across calls.
+TEST_CASE("virtual interface: recursive static function shares its return variable") {
+    CHECK(run_capture(R"(
+        interface ifc;
+          function int f(int d, virtual ifc o);
+            f = d;
+            if (d > 0) void'(o.f(d - 1, o));
+          endfunction
+        endinterface
+        module top;
+          ifc a();
+          virtual ifc v = a;
+          initial $display("%0d", v.f(3, v));
+        endmodule
+    )") == "0\n");
+
+    // Indirect recursion through a helper function.
+    CHECK(run_capture(R"(
+        interface ifc;
+          function int helper(int d, virtual ifc o);
+            return o.f(d - 1, o);
+          endfunction
+          function int f(int d, virtual ifc o);
+            f = d;
+            if (d > 0) void'(helper(d, o));
+          endfunction
+        endinterface
+        module top;
+          ifc a();
+          virtual ifc v = a;
+          initial $display("%0d", v.f(3, v));
+        endmodule
+    )") == "0\n");
+
+    // Two instances and an array of instances: each instance shares only its own return variable.
+    CHECK(run_capture(R"(
+        interface ifc;
+          function int f(int d, virtual ifc next, virtual ifc back);
+            f = d;
+            if (d > 0) void'(next.f(d - 1, back, next));
+          endfunction
+          function int never(virtual ifc o);
+            never = 7;
+            if (0) void'(o.never(o));
+          endfunction
+        endinterface
+        module top;
+          ifc arr[2]();
+          virtual ifc va = arr[0], vb = arr[1];
+          initial $display("%0d %0d", va.f(3, vb, va), va.f(0, vb, va));
+        endmodule
+    )") == "1 0\n");
+}
+
 // LRM 23.3.1, 25.9: two top modules each calling through their own handle run
 // the subroutine on their own instances; slang attaches the shared placeholder
 // body to whichever top declared the virtual type first.

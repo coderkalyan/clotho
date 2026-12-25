@@ -2771,6 +2771,10 @@ struct CalleeScan : ASTVisitor<CalleeScan, VisitFlags::AllGood> {
     void handle(const CallExpression& call) {
         if (call.isSystemCall()) {
             opaque = opaque || call.getSubroutineName() == "randomize";
+        } else if (call.thisClass() != nullptr && call.thisClass()->type->getCanonicalType().isVirtualInterface()) {
+            // A call through a virtual interface resolves to an instance's body at
+            // run time rather than the placeholder's, so it may reenter `sub` (LRM 13.4.2).
+            opaque = true;
         } else {
             const SubroutineSymbol& callee = called_subroutine(call);
             constexpr auto hidden = MethodFlags::Virtual | MethodFlags::Pure | MethodFlags::DPIImport |
