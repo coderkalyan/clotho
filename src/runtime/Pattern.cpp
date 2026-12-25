@@ -9,6 +9,7 @@
 // wherever it is, so every type prints the same at every depth.
 
 #include "Element.h"
+#include "Gc.h"
 #include "RuntimeInternal.h"
 #include "Scalar.h"
 #include "Sequence.h"
@@ -260,10 +261,15 @@ public:
                 out_ += buf;
                 return;
             }
-            case rt_print_handle: {
+            case rt_print_handle:
+            case rt_print_object: {
                 uint64_t word = 0;
                 std::memcpy(&word, slot, sizeof word);
                 if (exact_) {
+                    // A collected object's address may be reused, its identity is not.
+                    if (t.kind == rt_print_object) {
+                        word = rt_gc_identity(reinterpret_cast<void*>(word));
+                    }
                     raw(&word, sizeof word);
                     return;
                 }

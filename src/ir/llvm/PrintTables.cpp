@@ -114,7 +114,8 @@ llvm::Constant* DesignEmitter::print_node(PrintDescReader&        desc,
             out.kind = rt_print_string;
             break;
         case PrintKind::Handle:
-            out.kind        = rt_print_handle;
+            out.kind =
+              type != Ref::Invalid && types::is_object_handle(mod_.pool, type) ? rt_print_object : rt_print_handle;
             out.handle_name = name_of(desc.name());
             break;
         case PrintKind::Enum: {

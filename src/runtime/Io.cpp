@@ -349,10 +349,10 @@ extern "C" void* rt_monitor_active_record() {
 
 namespace {
 
-// rt_arg flags bit 3: a bare $time / $stime / $realtime call.
+// rt_arg flags bit 3: an argument a monitor does not compare.
 constexpr uint32_t kArgUnwatched = 8;
 
-// The bytes that identify the values of every argument except the time calls, in
+// The bytes that identify the values of every argument a monitor compares, in
 // argument order: what $monitor compares from one time step to the next. A value
 // is its planes (a real its bit pattern, a string its characters), so two values
 // that print alike but differ, such as a %c of a vector whose high bits changed,

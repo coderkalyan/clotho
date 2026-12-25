@@ -698,7 +698,7 @@ Index BasicBuilder<I>::tagged_check(Index                             tag,
                                     std::string_view                  member,
                                     std::span<const std::string_view> names,
                                     SourceLoc                         loc) {
-    // Same two-pass shape as enum_name: pack every name's bytes first, then the
+    // Pack every name's bytes first, then the
     // fixed-size records, so the records form one contiguous ExtraSlice.
     const ExtraIndex member_at = add_bytes(member);
 
