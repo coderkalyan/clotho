@@ -275,8 +275,6 @@ TEST_CASE("a source that reads its own target sees the values from before the as
             function automatic int first(); return f[0]; endfunction
             task automatic swapr(ref s_t r, ref s_t w); w = '{r.b, r.a}; endtask
             initial begin
-                s = '{s.b, s.a};
-                $display("%p", s);
                 s = c ? '{s.b, s.a} : s;
                 $display("%p", s);
                 sa[0] = '{sa[0].b, sa[0].a};
@@ -293,30 +291,32 @@ TEST_CASE("a source that reads its own target sees the values from before the as
                 $display("%p %p", d, q);
                 aa = '{"a": 1, "b": 2};
                 aa = '{"a": aa["b"], "b": aa["a"]};
-                as["x"] = '{1, as.num()};
+                as["x"] = '{1, 2};
+                as["x"] = '{as["x"].b, as["x"].a};
                 $display("%p %p", aa, as);
                 h.q = '{1, 2};
                 h.f = '{3, 4};
                 h.d = '{5, 6};
                 h = '{'{h.q[1], h.q[0]}, '{h.f[1], h.f[0]}, '{h.d[1], h.d[0]}};
                 $display("%p", h);
-                bytes = {>>{bytes}};
+                bytes = {>>{bytes[1], bytes[2], bytes[0]}};
                 $display("%p", bytes);
                 x[0][1:2] = '{x[0][2], x[0][1]};
+                $display("%p", x[0]);
                 x[0][c +: 2] = '{x[0][c+1], x[0][c]};
                 $display("%p", x[0]);
                 begin
-                    int t0[] = '{0, 5, 6, 0};
+                    automatic int t0[] = '{0, 5, 6, 0};
                     y.push_back(t0);
                 end
                 y[0][1:2] = '{y[0][2], y[0][1]};
                 $display("%p", y);
                 begin
-                    int k[2] = '{1, 2};
+                    automatic int m[2][2] = '{'{1, 2}, '{3, 4}};
                     s = '{1, 2};
-                    '{k[1], k[0]} = k;
+                    '{m[1], m[0]} = m;
                     '{s.b, s.a} = s;
-                    $display("%p %p", k, s);
+                    $display("%p %p", m, s);
                 end
                 o = new;
                 o.swap();
@@ -326,16 +326,73 @@ TEST_CASE("a source that reads its own target sees the values from before the as
             end
         endmodule
     )") == "'{a:2, b:1}\n"
-           "'{a:1, b:2}\n"
            "'{'{a:3, b:4}, '{a:2, b:1}} '{2, 1} '{2, 1}\n"
            "'{3, 2}\n"
            "'{3, 2, 1}\n"
            "'{1, 2, 3} '{2, 1}\n"
-           "'{\"a\":2, \"b\":1} '{\"x\":'{a:1, b:0}}\n"
+           "'{\"a\":2, \"b\":1} '{\"x\":'{a:2, b:1}}\n"
            "'{q:'{2, 1}, f:'{4, 3}, d:'{6, 5}}\n"
-           "'{1, 2, 3}\n"
+           "'{2, 3, 1}\n"
+           "'{1, 3, 2, 4}\n"
            "'{1, 2, 3, 4}\n"
            "'{'{0, 6, 5, 0}}\n"
-           "'{2, 1} '{a:2, b:1}\n"
+           "'{'{3, 4}, '{1, 2}} '{a:2, b:1}\n"
            "'{a:2, b:1} '{a:2, b:1}\n");
+}
+
+// The same rule for a source that is a part of the target, a concatenation, the variable a
+// function returns, and storage reached through a second class handle.
+TEST_CASE("a part of the target, a return value and a second handle are read before the write") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef struct { int a; int b; } s_t;
+            typedef int pair_t[2];
+            class C;
+                s_t p = '{1, 2};
+                int d[] = '{1, 2, 3};
+            endclass
+            int d[] = '{1, 2, 3}, g[4][2] = '{'{1, 2}, '{3, 4}, '{5, 6}, '{7, 8}};
+            function automatic pair_t swapped(); return '{d[1], d[0]}; endfunction
+            function automatic s_t f(); f = '{1, 2}; return '{f.b, f.a}; endfunction
+            function automatic pair_t h(int c); h = '{1, 2}; return c ? '{h[1], h[0]} : h; endfunction
+            function automatic int shift(ref int r[]); r = r[1:2]; return 0; endfunction
+            initial begin
+                C o, other;
+                s_t sa[2] = '{'{1, 2}, '{3, 4}};
+                d = d[1:2];
+                $display("%p", d);
+                d = '{1, 2, 3};
+                d = d[0 +: 2];
+                $display("%p", d);
+                d = '{1, 2, 3};
+                d = swapped();
+                $display("%p", d);
+                d = '{1, 2, 3};
+                d = g[d[0]];
+                $display("%p", d);
+                d = '{1, 2, 3};
+                void'(shift(d));
+                $display("%p", d);
+                sa = {sa[1], sa[0]};
+                $display("%p", sa);
+                $display("%p %p", f(), h(1));
+                o = new;
+                other = o;
+                o.p = '{other.p.b, other.p.a};
+                '{o.p.b, o.p.a} = other.p;
+                o.d = other.d[1:2];
+                $display("%p %p", o.p, o.d);
+                o.d = '{other.d[1], other.d[0]};
+                $display("%p", o.d);
+            end
+        endmodule
+    )") == "'{2, 3}\n"
+           "'{1, 2}\n"
+           "'{2, 1}\n"
+           "'{3, 4}\n"
+           "'{2, 3}\n"
+           "'{'{a:3, b:4}, '{a:1, b:2}}\n"
+           "'{a:2, b:1} '{2, 1}\n"
+           "'{a:1, b:2} '{2, 3}\n"
+           "'{3, 2}\n");
 }

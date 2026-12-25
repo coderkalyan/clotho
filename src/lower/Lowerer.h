@@ -120,6 +120,8 @@ struct LowerError {
 
 const ValueSymbol& canonical_value_symbol(const ValueSymbol& sym);
 
+bool is_ref_formal(const slang::ast::Symbol& sym);
+
 uint64_t tsv_to_fs(slang::TimeScaleValue v);
 
 bool delay_is_real(const TimingControl* tc);
@@ -823,8 +825,6 @@ struct SpeculationScan : ASTVisitor<SpeculationScan, VisitFlags::Expressions> {
     }
 
     static bool node_safe(const slang::ast::Expression& e);
-
-    static bool is_ref_formal(const slang::ast::Symbol& sym);
 
     static bool member_base_safe(const MemberAccessExpression& ma);
 };
@@ -5465,7 +5465,9 @@ private:
 
     static bool is_array_lvalue_shape(const Expression& e);
 
-    static bool selects_property(const Expression& e);
+    static const Symbol* selected_property(const Expression& e);
+
+    static bool shares_connection(const ValueSymbol& s);
 
     bool may_share_storage(const Expression& a, const Expression& b);
 
@@ -5484,15 +5486,7 @@ private:
     // assignment pattern spreads over its operands. True where that cannot be told.
     bool source_may_read(const Expression& source, const StoreDest& to);
 
-    // Whether `source` is stored into its target part by part, each part read as it goes. A
-    // concatenation is not: a queue's is built aside, and no other target takes one.
-    static bool builds_in_target(const Expression& source);
-
-    ir::Place array_copy_source(const Expression& dst,
-                                const Expression& src,
-                                ir::Ref           ty,
-                                hir::Builder&     b,
-                                ir::SourceLoc     l);
+    static bool is_stored_whole(const Expression& source, const slang::ast::Type& type);
 
     ir::Place lower_packed_element_lvalue(const ElementSelectExpression& es,
                                           ir::Place                      base,
@@ -5668,6 +5662,8 @@ private:
         // cell is only scratch, made on first use (ret_var_ref).
         uint32_t ret_local       = 0;
         ir::Ref  ret_type        = ir::Ref::Invalid;
+        // The variable a function's name is (LRM 13.4.1), null where there is none to read.
+        const ValueSymbol* ret_symbol = nullptr;
         bool     has_ret_local   = false;
         bool     ret_local_ready = false;
         // The implicit return variable of a STATIC function: persistent

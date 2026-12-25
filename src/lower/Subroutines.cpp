@@ -1959,6 +1959,7 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
     if (!is_void) {
         ctx.has_ret_local = true;
         ctx.ret_type      = return_type;
+        ctx.ret_symbol    = sub.returnValVar;
         if (sub.defaultLifetime == slang::ast::VariableLifetime::Static && static_return_needs_storage(sub)) {
             ctx.ret_static = declare_static_return(sub);
         } else {

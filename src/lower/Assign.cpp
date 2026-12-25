@@ -596,7 +596,7 @@ void Lowerer::emit_agg_conditional(ir::Place                    lhs,
 // writing arm 1 into `lhs` first would clobber the storage arm 2 still has to
 // read. emit_agg_store is handed the destination's ir::Index and never the
 // destination expression, so there is nothing here to test aliasing against
-// the way array_copy_source can. It costs nothing where it matters: this is
+// the way builds_aside can. It costs nothing where it matters: this is
 // the cold path, reached only when a 4-state condition actually sits at x, and
 // neither definite branch allocates a temp.
 //
@@ -1732,8 +1732,13 @@ ir::Place Lowerer::evaluate_aside(const Expression& source, const slang::ast::Ty
         emit_container_store(tmp, ty, source, b, l);
         return tmp;
     }
-    const ir::Place tmp = make_canonical_agg_temp(ty, b, l);
-    emit_agg_store(tmp, ty, unwrap_conversion(source), b, l);
+    const ir::Place   tmp = make_canonical_agg_temp(ty, b, l);
+    const Expression& src = unwrap_conversion(source);
+    if (src.kind == ExpressionKind::RangeSelect) {
+        emit_agg_copy(tmp, array_rvalue_lvalue(src, type, ty, b, l), ty, b, l);
+    } else {
+        emit_agg_store(tmp, ty, src, b, l);
+    }
     return tmp;
 }
 
@@ -2006,7 +2011,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
                             "not supported");
             }
             emit_indexed_slice_copy(a.left().as<RangeSelectExpression>(),
-                                    array_copy_source(a.left(), src, ty, b, loc(a)),
+                                    array_rvalue_lvalue(src, *a.left().type, ty, b, loc(a)),
                                     /*into_slice=*/true,
                                     b,
                                     loc(a),
@@ -2040,7 +2045,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             // position k of the source, which is read through a staging temp when
             // the two may overlap.
             const ir::Place dst  = lower_lvalue(a.left(), b, Access::Write);
-            const ir::Place from = array_copy_source(a.left(), src, ty, b, loc(a));
+            const ir::Place from = array_rvalue_lvalue(src, *a.left().type, ty, b, loc(a));
             emit_agg_copy(dst, from, ty, b, loc(a), when);
             return true_const(b, loc(a));
         }

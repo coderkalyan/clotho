@@ -15,6 +15,11 @@ namespace clotho::lower {
 // shared for free — a modport read, a plain-port read, and a direct hierarchical
 // read all map to one ir::Signal, with no cross-boundary copy process. The loop
 // handles a modport re-exported through a nested interface's modport.
+bool is_ref_formal(const slang::ast::Symbol& sym) {
+    const auto* fa = sym.as_if<slang::ast::FormalArgumentSymbol>();
+    return fa != nullptr && fa->direction == slang::ast::ArgumentDirection::Ref;
+}
+
 const ValueSymbol& canonical_value_symbol(const ValueSymbol& sym) {
     const ValueSymbol* cur = &sym;
     while (cur->kind == SymbolKind::ModportPort) {
@@ -1763,14 +1768,6 @@ bool SpeculationScan::node_safe(const slang::ast::Expression& e) {
     }
 }
 
-// A read of a `ref` formal emits a relocation-epoch check that is a located
-// fatal by default (docs/design/data-model.md), so it
-// is not speculatable even though it is spelled as a bare name.
-bool SpeculationScan::is_ref_formal(const slang::ast::Symbol& sym) {
-    const auto* fa = sym.as_if<slang::ast::FormalArgumentSymbol>();
-    return fa != nullptr && fa->direction == slang::ast::ArgumentDirection::Ref;
-}
-
 // `obj.m` traps whenever the base has to be dereferenced or tag-checked. A
 // BARE property inside a method is not this case: it arrives as a NamedValue on
 // the ClassPropertySymbol and derefs `this`, which cannot be null.
@@ -2658,14 +2655,61 @@ struct ReadScan : ASTVisitor<ReadScan<Shares>, VisitFlags::Expressions> {
 
 } // namespace
 
+// Whether a store of `source` into one target of type `type` reads nothing after it has begun
+// to change the target. Every source that is not listed is built aside where it may read.
+bool Lowerer::is_stored_whole(const Expression& source, const slang::ast::Type& type) {
+    // A queue's value is built aside by its store.
+    if (type.isQueue()) {
+        return true;
+    }
+    const Expression& src = unwrap_conversion(source);
+    switch (src.kind) {
+        // A whole place of the target's type is the target itself or apart from it.
+        case ExpressionKind::NamedValue:
+        case ExpressionKind::HierarchicalValue:
+        case ExpressionKind::MemberAccess:
+        case ExpressionKind::ElementSelect:
+            return src.type->isEquivalent(type);
+        // A result is complete before it is stored, and a string literal reads nothing.
+        case ExpressionKind::Call:
+        case ExpressionKind::StringLiteral:
+            return true;
+        // The runtime copies the initializer array before it frees the target's.
+        case ExpressionKind::NewArray: {
+            const Expression* init = src.as<slang::ast::NewArrayExpression>().initExpr();
+            return init == nullptr || as_assignment_pattern(*init) == nullptr;
+        }
+        // The condition is evaluated first, and one arm is stored.
+        case ExpressionKind::ConditionalOp: {
+            const auto& c = src.as<ConditionalExpression>();
+            return is_stored_whole(c.left(), type) && is_stored_whole(c.right(), type);
+        }
+        default:
+            return false;
+    }
+}
+
 bool Lowerer::builds_aside(const StoreDest& to, const Expression& source) {
-    // The operands of a pattern target are written one by one.
+    // The operands of a pattern target are written one by one, each from the source as it
+    // then is.
     const auto* target = std::get_if<const Expression*>(&to);
     const bool  spread = target != nullptr && as_assignment_pattern(**target) != nullptr;
-    return (spread || builds_in_target(unwrap_conversion(source))) && source_may_read(source, to);
+    const slang::ast::Type& type =
+      target != nullptr ? *(*target)->type : std::get<const ValueSymbol*>(to)->getType();
+    return (spread || !is_stored_whole(source, type)) && source_may_read(source, to);
 }
 
 bool Lowerer::source_may_read(const Expression& source, const StoreDest& to) {
+    if (const auto* const* named = std::get_if<const ValueSymbol*>(&to)) {
+        // A variable of a subroutine, which only its own name and a `ref` reach.
+        const ValueSymbol& variable = **named;
+        ReadScan scan([&](const Expression& read) {
+            const ValueSymbol* root = lvalue_root(read);
+            return root == nullptr || vif_member_access(read) != nullptr || root == &variable || is_ref_formal(*root);
+        });
+        source.visit(scan);
+        return scan.found;
+    }
     const Expression& target = *std::get<const Expression*>(to);
     const auto any_of = [&](std::span<const Expression* const> operands) {
         return std::ranges::any_of(
@@ -2680,30 +2724,10 @@ bool Lowerer::source_may_read(const Expression& source, const StoreDest& to) {
     ReadScan scan([&](const Expression& read) {
         // A constant is no storage.
         const ValueSymbol* root = lvalue_root(read);
-        if (root != nullptr && (root->kind == SymbolKind::Parameter || root->kind == SymbolKind::EnumValue)) {
-            return false;
-        }
-        return may_share_storage(target, read);
+        return (root == nullptr || !is_elaboration_constant(*root)) && may_share_storage(target, read);
     });
     source.visit(scan);
     return scan.found;
-}
-
-bool Lowerer::builds_in_target(const Expression& source) {
-    if (as_assignment_pattern(source) != nullptr) {
-        return true;
-    }
-    switch (source.kind) {
-        case ExpressionKind::ConditionalOp:
-        case ExpressionKind::Streaming:
-            return true;
-        case ExpressionKind::NewArray: {
-            const Expression* init = source.as<slang::ast::NewArrayExpression>().initExpr();
-            return init != nullptr && as_assignment_pattern(*init) != nullptr;
-        }
-        default:
-            return false;
-    }
 }
 
 } // namespace clotho::lower

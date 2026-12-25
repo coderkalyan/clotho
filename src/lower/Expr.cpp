@@ -1678,33 +1678,51 @@ bool Lowerer::is_array_lvalue_shape(const Expression& e) {
     return is_whole_array_lvalue(e) || (e.kind == ExpressionKind::RangeSelect && is_unpacked_array(e));
 }
 
-// Whether `e` selects a class property, which two different handles can both reach.
-bool Lowerer::selects_property(const Expression& e) {
+// The class property `e` selects nearest the root of its storage, the last one reached through
+// a handle: two different ones are apart, and two handles can reach one.
+const Symbol* Lowerer::selected_property(const Expression& e) {
     switch (e.kind) {
         case ExpressionKind::NamedValue:
-        case ExpressionKind::HierarchicalValue:
-            return e.as<ValueExpressionBase>().symbol.kind == SymbolKind::ClassProperty;
+        case ExpressionKind::HierarchicalValue: {
+            const Symbol& symbol = e.as<ValueExpressionBase>().symbol;
+            return symbol.kind == SymbolKind::ClassProperty ? &symbol : nullptr;
+        }
         case ExpressionKind::ElementSelect:
-            return selects_property(e.as<ElementSelectExpression>().value());
+            return selected_property(e.as<ElementSelectExpression>().value());
         case ExpressionKind::RangeSelect:
-            return selects_property(e.as<RangeSelectExpression>().value());
+            return selected_property(e.as<RangeSelectExpression>().value());
+        case ExpressionKind::Conversion:
+            return selected_property(e.as<ConversionExpression>().operand());
         case ExpressionKind::MemberAccess: {
             const auto& ma = e.as<MemberAccessExpression>();
-            return ma.member.kind == SymbolKind::ClassProperty || selects_property(ma.value());
+            return ma.member.kind == SymbolKind::ClassProperty ? &ma.member : selected_property(ma.value());
         }
         default:
-            return false;
+            return nullptr;
     }
 }
 
-// Whether the storage `a` and `b` name may overlap. Where that cannot be told it may:
+// Whether `s` is the variable or net of an `inout` or `ref` port, which is its connection's
+// storage (LRM 23.3.3). An input or output port is merged with its connection only where it is
+// integral (value_port_bindable), which nothing compared here is.
+bool Lowerer::shares_connection(const ValueSymbol& s) {
+    for (const auto* ref = s.getFirstPortBackref(); ref != nullptr; ref = ref->getNextBackreference()) {
+        const slang::ast::ArgumentDirection dir = ref->port->direction;
+        if (dir == slang::ast::ArgumentDirection::InOut || dir == slang::ast::ArgumentDirection::Ref) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether the storage of unpacked type that `a` and `b` name may overlap. Where that cannot be
+// told it may:
 //
 //   - either names no variable (a concatenation, a value);
-//   - both are rooted at one variable, modport names seen through (LRM 25.5);
 //   - either is a `ref` formal (13.5.2) or goes through a virtual interface (25.9);
-//   - both select a class property;
-//   - either is a port's variable or net, which can be its connection's storage (23.3.3),
-//     unless the other is declared beside it and is no port.
+//   - both select one class property;
+//   - both are rooted at one variable, modport names seen through (LRM 25.5);
+//   - either is an `inout` or `ref` port's, unless the other is declared beside it and is none.
 bool Lowerer::may_share_storage(const Expression& a, const Expression& b) {
     const ValueSymbol* ar = lvalue_root(a);
     const ValueSymbol* br = lvalue_root(b);
@@ -1713,33 +1731,20 @@ bool Lowerer::may_share_storage(const Expression& a, const Expression& b) {
     }
     const ValueSymbol& x = canonical_value_symbol(*ar);
     const ValueSymbol& y = canonical_value_symbol(*br);
-    if (&x == &y || SpeculationScan::is_ref_formal(x) || SpeculationScan::is_ref_formal(y)) {
+    if (is_ref_formal(x) || is_ref_formal(y)) {
         return true;
     }
-    if (selects_property(a) && selects_property(b)) {
+    const Symbol* const ap = selected_property(a);
+    const Symbol* const bp = selected_property(b);
+    if (ap != nullptr && bp != nullptr) {
+        return ap == bp;
+    }
+    if (&x == &y) {
         return true;
     }
-    const bool x_port = x.getFirstPortBackref() != nullptr;
-    const bool y_port = y.getFirstPortBackref() != nullptr;
+    const bool x_port = shares_connection(x);
+    const bool y_port = shares_connection(y);
     return (x_port || y_port) && !(x_port != y_port && x.getParentScope() == y.getParentScope());
-}
-
-// The source of a whole-array / slice copy into `dst`, as an array lvalue of
-// `ty`: an overlapping lvalue source is staged in a temp first, everything else
-// (a `'{...}` pattern, a call result, an indexed slice) is already a private
-// temp built by array_rvalue_lvalue.
-ir::Place Lowerer::array_copy_source(const Expression& dst,
-                                     const Expression& src,
-                                     ir::Ref           ty,
-                                     hir::Builder&     b,
-                                     ir::SourceLoc     l) {
-    const ir::Place lv = array_rvalue_lvalue(src, *dst.type, ty, b, l);
-    if (is_positional_array_slice(src) || !is_array_lvalue_shape(src) || !may_share_storage(dst, src)) {
-        return lv;
-    }
-    const ir::Place temp = make_canonical_agg_temp(ty, b, l);
-    emit_agg_copy(temp, lv, ty, b, l);
-    return temp;
 }
 
 // Lower an element select on a packed place. A 1-bit
@@ -2549,7 +2554,12 @@ ir::Place Lowerer::agg_return_operand(const Expression& src, hir::Builder& b, ir
         unsupported("return of an unpacked-array slice is not supported");
     }
     const ir::Place rv = ret_var_ref(*fn_ctx_, l, b);
-    emit_agg_store(rv, fn_ctx_->ret_type, src, b, l);
+    // `return expr` assigns the function's name, which `expr` can read (LRM 13.4.1).
+    if (const ValueSymbol* name = fn_ctx_->ret_symbol; name != nullptr && builds_aside(name, src)) {
+        emit_agg_copy(rv, evaluate_aside(src, name->getType(), b), fn_ctx_->ret_type, b, l);
+    } else {
+        emit_agg_store(rv, fn_ctx_->ret_type, src, b, l);
+    }
     return rv;
 }
 

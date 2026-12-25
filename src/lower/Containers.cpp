@@ -254,8 +254,10 @@ void Lowerer::emit_dyn_array_store(ir::Place         dst,
         const auto&   fty = rhs.type->getCanonicalType().as<slang::ast::FixedSizeUnpackedArrayType>();
         const auto    n   = static_cast<uint32_t>(fty.range.width());
         const ir::Ref i32 = make_int_type(32, false);
+        // Evaluated before `dst` is resized, which its indices or a call in it can read.
+        const ir::Place from = lower_array_operand(rhs, b);
         b.dyn_array_new(dst, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, aty, l);
-        emit_fixed_array_into_dynarr(dst, rhs, aty, n, b, l);
+        emit_fixed_place_into_dynarr(dst, from, lower_type(*rhs.type), aty, n, b, l);
         return;
     }
     // arr = other: deep copy the source handle (value semantics).
