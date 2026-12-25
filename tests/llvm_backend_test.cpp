@@ -3434,6 +3434,53 @@ TEST_CASE("$readmemh reports unsigned associative addresses with unsigned format
     std::remove("clotho_readmem_u64_diag2.hex");
 }
 
+// LRM 21.4 (docs/LRM_NOTES.md note 69): a later @ address starts a new run even after
+// an earlier run passed the end of the memory; syntax errors and out-of-range addresses
+// after an overflow still terminate the load.
+TEST_CASE("$readmemh resumes at a later @ address after reaching the end of the range") {
+    write_file("clotho_readmem_after1.hex", "@2 22 33 44 55 @0 00 11\n");
+    write_file("clotho_readmem_after2.hex", "@1 11 22 33 @3 99\n");
+    write_file("clotho_readmem_after3.hex", "@1 aa bb cc @0 dd ee\n");
+    write_file("clotho_readmem_after4.hex", "@2 22 33 bad @0 00 11\n");
+    write_file("clotho_readmem_after5.hex", "@2 22 33 44 @9 00\n");
+    std::string design = R"(
+        module m;
+            logic [7:0] mem [0:3] = '{default: 8'hee};
+            logic [7:0] dn [0:3] = '{default: 8'hee};
+            logic [7:0] m2 [0:1][0:1] = '{default: '{default: 8'hee}};
+            logic [7:0] bad [0:3] = '{default: 8'hee};
+            logic [7:0] oor [0:3] = '{default: 8'hee};
+            initial begin
+                $readmemh("@A1@", mem);
+                $display("up %h %h %h %h", mem[0], mem[1], mem[2], mem[3]);
+                $readmemh("@A2@", dn, 3, 0);
+                $display("dn %h %h %h %h", dn[0], dn[1], dn[2], dn[3]);
+                $readmemh("@A3@", m2);
+                $display("m2 %h %h %h %h", m2[0][0], m2[0][1], m2[1][0], m2[1][1]);
+                $readmemh("@A4@", bad);
+                $display("bad %h %h %h %h", bad[0], bad[1], bad[2], bad[3]);
+                $readmemh("@A5@", oor);
+                $display("oor %h %h %h %h", oor[0], oor[1], oor[2], oor[3]);
+            end
+        endmodule
+    )";
+    for (int k = 1; k <= 5; ++k) {
+        design = with_path(design, "@A" + std::to_string(k) + "@", "clotho_readmem_after" + std::to_string(k) + ".hex");
+    }
+    CHECK(run_capture(design) == "up 00 11 22 33\n"
+                                 "dn 22 11 ee 99\n"
+                                 "m2 dd ee aa bb\n"
+                                 "bad ee ee 22 33\n"
+                                 "oor ee ee 22 33\n");
+    const std::string err = run_capture_stderr(design);
+    CHECK(count_substr(err, "holds more words than the range") == 4);
+    CHECK(count_substr(err, "which is no number, address or comment") == 1);
+    CHECK(count_substr(err, "outside the address range") == 1);
+    for (int k = 1; k <= 5; ++k) {
+        std::remove(("clotho_readmem_after" + std::to_string(k) + ".hex").c_str());
+    }
+}
+
 // An entry of an associative array that is itself an array or an associative array is loaded as
 // the array it is, and created by the load as a store to it would be (7.8.7); its slice
 // is a slice of that array. An x or z key names no array: nothing is created, and the file is

@@ -1124,17 +1124,17 @@ of words in the range implied by the start through finish addresses and no addre
 specifications appear within the data file", the words the file holds being loaded from the
 start address and the others left unmodified. Clotho warns of a file with fewer words once it
 has read it (`$readmemh: 'f.hex' holds fewer words than the range [0:7]`), and of one with
-more at the first extra word, which is ignored. The second
+more at the first extra word of a run, which is ignored. The second
 is also issued when the file has addresses, where the clause asks for nothing and the extra
 words have nowhere to go. A file with an `@` address, or a load that an error
 ended, is not short of words.
 
-A later `@` address starts a new run: with `mem[0:3]`, `@3 aa bb @0 cc` loads `mem[3]` and
-`mem[0]`, and `bb` is dropped. Each address "loads subsequent data starting at that memory
-address". Against it, loading goes "toward the highest address". Deviation: Clotho ignores the
-rest of the file once a run has passed the end of the memory (#798). For a memory of several dimensions a word of the file is a
-number, so the range holds one for each leaf of each of its rows (note 66); iverilog counts
-the flat leaves and warns differently there.
+A later `@` address starts a new run, including after a run that reached the end of the
+memory: with `mem[0:3]`, `@2 22 33 44 @0 00 11` loads `mem[2]`, `mem[3]`, `mem[0]` and
+`mem[1]`, and `44` is dropped with a warning. Each address "loads subsequent data starting at
+that memory address". Against it, loading goes "toward the highest address". (Inferred.) For a
+memory of several dimensions a word of the file is a number, so the range holds one for each
+leaf of each of its rows (note 66); iverilog counts the flat leaves and warns differently there.
 
 iverilog 13 has no slice, so the slice tests take the whole-memory load with the same
 addresses as oracle for the words placed, and derive the errors from the clause.

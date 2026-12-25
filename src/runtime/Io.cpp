@@ -1599,8 +1599,9 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
     const unsigned __int128 range_words =
       forward ? static_cast<unsigned __int128>(dir > 0 ? rank(end) - rank(addr) : rank(addr) - rank(end)) + 1 : 0;
     const unsigned __int128 expected = range_words * static_cast<unsigned __int128>(leaves);
-    const bool              counted  = a.has_finish || sink.bounded();
-    bool                    past_end = !forward;
+    const bool              counted      = a.has_finish || sink.bounded();
+    bool                    past_end     = !forward;
+    bool                    warned_extra = false;
 
     // The word the numbers are filling, once its first has arrived. `row_ok` says it
     // names storage: an address outside the memory is reported once for its word, and
@@ -1708,9 +1709,10 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
             }
             // An address names a whole word of the highest dimension, so a word that
             // was only partly filled keeps its other leaves (LRM 21.4.3).
-            addr     = at;
-            past_end = false;
-            in_row   = false;
+            addr         = at;
+            past_end     = false;
+            warned_extra = false;
+            in_row       = false;
             order.restart();
             continue;
         }
@@ -1722,15 +1724,18 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
         }
         ++numbers;
         if (past_end) {
-            // Past the finish / highest address: the remaining file data is dropped.
-            mem_load_report(
-              a.site,
-              false,
-              fmt::format(
-                "{}: '{}' holds more words than the range [{}:{}]", task, path, fmt_addr(range.first), fmt_addr(end)),
-              "the extra words are ignored");
-            cut = true;
-            break;
+            // Past the finish / highest address: drop extra words in this run, then keep
+            // scanning for a later @ address (LRM 21.4; docs/LRM_NOTES.md note 69).
+            if (!warned_extra) {
+                mem_load_report(
+                  a.site,
+                  false,
+                  fmt::format(
+                    "{}: '{}' holds more words than the range [{}:{}]", task, path, fmt_addr(range.first), fmt_addr(end)),
+                  "the extra words are ignored");
+                warned_extra = true;
+            }
+            continue;
         }
         if (!in_row) {
             row_ok = sink.open(addr);
