@@ -417,6 +417,11 @@ FetchContent_Declare(
   # it, under the restrictions of a function, `final`, `always_comb`, `always_latch` and
   # `always_ff` (LRM 13.4, 9.2.3, 9.2.2). slang bound it as if no body held it. Not upstream.
   #
+  # slang-modifiable-method-objects: a method that changes its object, and $random with a seed,
+  # need one that may be changed (LRM 6.20, 10.4, 11.4.11, 20.14.1). slang did not ask, so a
+  # constant was silently modified and a net or a `?:` accepted. A call's result is changeable
+  # (13.4.1). Not upstream.
+  #
   # slang-type-param-override: `-G T=<type>` on a top-level type parameter was dropped
   # silently: slang's cli overrides skipped `isTypeParam` and parsed every value as an
   # expression. The value now parses as a data type when it is no expression, and the

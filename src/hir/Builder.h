@@ -49,13 +49,13 @@ public:
     }
 
     // `place = value`, or `place <= value`; `value` has the type of `place`. While a `force` or a
-    // procedural `assign` owns the variable, the update is dropped (LRM 10.6); a `store` is
-    // not tested against either.
-    ir::Index assign(ir::Place place, ir::Index value, When when, ir::SourceLoc loc);
+    // procedural `assign` owns the variable, the update is dropped (LRM 10.6), unless
+    // mark_override names the write as one of theirs: that one is never tested.
+    ir::Index assign(ir::Place place, ir::Index value, ir::SourceLoc loc, When when = When::Now);
 
-    // The `force_site` of each variable the body assigns by name that has force state, in the
-    // order of the assignments: what a continuous assignment also waits on, so that a release
-    // reestablishes it (LRM 10.6.2).
+    // The `force_site` of each variable the body assigns by name that has force state, once each,
+    // in the order of the first assignments, marked writes aside: what a continuous assignment
+    // also waits on, so that a release reestablishes it (LRM 10.6.2).
     [[nodiscard]] std::vector<ir::Signal> force_sites() const;
 
     using BasicBuilder::finish; // $finish
@@ -64,9 +64,10 @@ public:
     ir::Ir finish();
 
 private:
-    // The force state of the variable `place` is rooted at, or null. `handle` gets the virtual
-    // interface handle the place reaches it through, or kNoIndex.
-    [[nodiscard]] const ir::ForceState* force_state_at(ir::Index place, ir::Index& handle) const;
+    // The force state that gates the `assign` or `assign_nb` at instruction `k`, or null: that of the variable
+    // its place is rooted at, unless mark_override names the write. `handle` gets the virtual
+    // interface handle the place reaches the variable through, or kNoIndex.
+    [[nodiscard]] const ir::ForceState* gate_of(size_t k, ir::Index& handle) const;
 };
 
 } // namespace clotho::hir
