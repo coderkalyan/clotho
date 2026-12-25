@@ -1265,7 +1265,8 @@ Ruled by the LRM judges (Inferred):
   exist or is empty leaves an empty file.
 
 An associative index that no 64-bit `@` address holds is left out, with a warning. A negative one
-is written in the width of the index (note 70).
+is written in the width of the index (note 70). The addresses of an unsigned index order as
+unsigned numbers, and a `start` or `finish` its type has no value for is outside the array.
 
 Code: `src/runtime/Io.cpp` (`write_words`, `write_assoc_words`, `MemFile`). Tests:
 `tests/lrm/memory_files/write_*.sv`, `tests/llvm_backend_test.cpp` ("$writemem writes what a read

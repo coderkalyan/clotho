@@ -1342,8 +1342,8 @@ public:
         }
     }
 
-    // The index of `key` as an address; false when it is not a 64-bit signed number, which an
-    // index wider than 64 bits, or an unsigned one of 64, can be.
+    // The index of `key` as an address, in the 64 bits of an `@` number; false when it does not
+    // fit, which an index wider than 64 bits can.
     bool decode(const uint8_t* key, uint32_t len, int64_t& addr) const {
         const unsigned top  = (key_width_ - 1) % 8;
         const auto     byte = [&](uint32_t k) {
@@ -1364,7 +1364,19 @@ public:
             }
         }
         addr = static_cast<int64_t>(bits);
-        return fits && (bits >> 63) == (negative ? 1u : 0u);
+        return fits && (!key_signed_ || (bits >> 63) == (negative ? 1u : 0u));
+    }
+
+    // Whether `addr`, the 64 bits of a task's argument, is a value of the index type, and where
+    // it comes in the order of the indices: that of unsigned numbers for an unsigned index.
+    bool has_address(int64_t addr) const {
+        if (key_signed_) {
+            return addr >= lo() && addr <= hi();
+        }
+        return key_width_ >= 64 || static_cast<uint64_t>(addr) >> key_width_ == 0;
+    }
+    uint64_t rank(int64_t addr) const {
+        return static_cast<uint64_t>(addr) ^ (key_signed_ ? uint64_t{ 1 } << 63 : 0);
     }
 
     // The `@` number of address `addr`, which `address` reads back.
@@ -1761,21 +1773,35 @@ void write_words(ArrayWords& sink, RowOrder& order, const LoadArgs& a, bool any,
 }
 
 // The elements of an associative array, each after its address (LRM 21.5.3), in the order the
-// task's addresses give (21.4): those `start` through `finish` name, or from `start` up. An
-// element whose index no 64-bit address holds cannot be read back, and is warned of.
+// task's addresses give (21.4): those `start` through `finish` name, or from `start` up. A
+// `start` or `finish` that the index type has no value for is an error that leaves the file
+// alone. An element whose index no 64-bit address holds is left out, with a warning.
 void write_assoc_words(AssocWords& sink, RowOrder& order, const LoadArgs& a) {
+    const auto outside = [&](bool given, int64_t at, const char* which) {
+        if (!given || sink.has_address(at)) {
+            return false;
+        }
+        mem_load_report(a.site,
+                        true,
+                        fmt::format("{}: {} address {} is outside the index type of the array", a.task, which, at),
+                        "nothing was written");
+        return true;
+    };
+    if (outside(a.has_start, a.start, "start") || outside(a.has_finish, a.finish, "finish")) {
+        return;
+    }
     MemFile file(a);
     if (!file.is_open()) {
         return;
     }
-    const bool    down = a.has_finish && a.finish < a.start;
-    const int64_t from = !a.has_start ? INT64_MIN : down ? a.finish : a.start;
-    const int64_t to   = !a.has_finish ? INT64_MAX : down ? a.start : a.finish;
+    const bool     down = a.has_finish && sink.rank(a.finish) < sink.rank(a.start);
+    const uint64_t from = !a.has_start ? 0 : sink.rank(down ? a.finish : a.start);
+    const uint64_t to   = !a.has_finish ? UINT64_MAX : sink.rank(down ? a.start : a.finish);
     sink.for_each_key(down, [&](const uint8_t* key, uint32_t len) {
         int64_t addr = 0;
         if (!sink.decode(key, len, addr)) {
-            // A range names 64-bit addresses, so an index without one lies outside it.
-            if (!a.has_start) {
+            // A finish address bounds the write to 64-bit addresses.
+            if (!a.has_finish) {
                 mem_load_report(a.site,
                                 false,
                                 fmt::format("{}: an index of the array has no 64-bit address", a.task),
@@ -1783,7 +1809,7 @@ void write_assoc_words(AssocWords& sink, RowOrder& order, const LoadArgs& a) {
             }
             return;
         }
-        if (addr < from || addr > to) {
+        if (sink.rank(addr) < from || sink.rank(addr) > to) {
             return;
         }
         sink.select(key, len);

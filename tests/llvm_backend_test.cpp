@@ -1979,11 +1979,11 @@ TEST_CASE("large memory uses element-addressed access, not array-width integers"
 
 // -- Unpacked array nonblocking writes (synchronous memories, phase 2) --
 
+std::string read_file(const char* path);
+
 // Write `text` to `path` for a $readmem test, replacing any existing file.
 // Binary: a text-mode stream rewrites \n as \r\n on Windows, and these fixtures
 // are compared byte-for-byte against what the design reads back.
-std::string read_file(const char* path);
-
 void write_file(const char* path, std::string_view text) {
     std::FILE* f = std::fopen(path, "wb");
     REQUIRE(f != nullptr);
@@ -2908,6 +2908,28 @@ TEST_CASE("$writemem with addresses loads back through $readmem") {
     std::remove("clotho_writemem_rt.bin");
 }
 
+// The addresses of an unsigned index order as unsigned numbers, and one its type lacks is an error.
+TEST_CASE("$writemem orders the addresses of an associative array as its index does") {
+    write_file("clotho_writemem_kept.hex", "stale\n");
+    const std::string err = run_capture_stderr(R"(
+        module m;
+            logic [7:0] a [bit [63:0]], by [byte];
+            initial begin
+                a[64'h1000] = 8'h11;
+                a[64'hffff_ffff_8000_0000] = 8'h22;
+                $writememh("clotho_writemem_high.hex", a, 64'h2000, 64'hffff_ffff_ffff_ffff);
+                by[1] = 1;
+                $writememh("clotho_writemem_kept.hex", by, 300);
+            end
+        endmodule
+    )");
+    CHECK(read_file("clotho_writemem_high.hex") == "@ffffffff80000000\n22\n");
+    CHECK(read_file("clotho_writemem_kept.hex") == "stale\n");
+    CHECK(err.find("$writememh: start address 300 is outside the index type of the array") != std::string::npos);
+    std::remove("clotho_writemem_high.hex");
+    std::remove("clotho_writemem_kept.hex");
+}
+
 // Clotho's `@` addresses are 64-bit numbers (#973): an index without one is warned of and left
 // out rather than written as another.
 TEST_CASE("$writemem warns of an associative index that no address holds") {
@@ -2928,6 +2950,12 @@ TEST_CASE("$writemem warns of an associative index that no address holds") {
     std::remove("clotho_writemem_wide.hex");
 }
 
+// A warning "shall be issued if the number of data words in the file differs from the number
+// of words in the range implied by the start through finish addresses and no address
+// specifications appear within the data file" (LRM 21.4). Oracle: iverilog 13 warns in the same
+// cases for a memory, and names the same range. It does not for a memory of several
+// dimensions, whose words it counts as flat leaves; here a word of the file is a number, so
+// the range of a row of three holds three (note 66 of docs/LRM_NOTES.md).
 TEST_CASE("$readmem warns of a file with fewer or more words than its range unless it has addresses") {
     write_file("clotho_readmem_wc1.hex", "a1 a2\n");
     write_file("clotho_readmem_wc2.hex", "a1 a2 a3 a4 a5 a6 a7 a8 a9\n");
