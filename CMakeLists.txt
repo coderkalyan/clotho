@@ -664,6 +664,7 @@ endif()
 # LLVM and no slang — plain native code, so it stays linkable on its own. The
 # timing wheel is part of this surface: the runtime exposes it behind a C ABI.
 add_library(clotho_runtime STATIC
+  src/runtime/AssocArray.cpp
   src/runtime/AssocKey.cpp
   src/runtime/Containers.cpp
   src/runtime/Format.cpp
@@ -1089,6 +1090,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ExeLicenses.inc"
      "static const unsigned char kLicenses[] = {${clotho_licenses_hex}};\n")
 
 add_library(clotho_runtime_exe STATIC
+  src/runtime/AssocArray.cpp
   src/runtime/AssocKey.cpp
   src/runtime/Containers.cpp
   src/runtime/Format.cpp

@@ -24,7 +24,7 @@ extern "C" {
 
 // rt_elem_leaf, from Runtime.h. Declared incomplete here so this header does not
 // depend on the whole runtime ABI; the GC only ever passes these to the
-// element-lifecycle walkers, which live in runtime/Containers.cpp.
+// element-lifecycle walkers, which live in runtime/Element.h.
 struct rt_elem_leaf;
 struct rt_elem_ops;
 struct rt_ref_witness;

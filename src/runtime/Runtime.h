@@ -1387,7 +1387,7 @@ enum {
 // passing the normalized key bytes alongside; `elem` is null for an entry whose
 // element is being built (rt_assoc_put_ptr). Exported for exactly one caller --
 // the collector's precise walk -- because the map itself (an unordered_dense of
-// per-entry SlotVec blocks, AssocMap) is internal to runtime/Containers.cpp and
+// per-entry SlotVec blocks, AssocMap) is internal to runtime/AssocArray.cpp and
 // its payloads relocate on rehash, so no external code can iterate it by address.
 void rt_assoc_visit(const struct rt_assoc* h,
                     void (*visit)(void* elem, const uint8_t* key, uint32_t klen, void* ctx),
