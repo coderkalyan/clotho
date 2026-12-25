@@ -19,9 +19,12 @@ mod logic;
 #[cfg(test)]
 mod tests;
 
-use crate::model::{BinaryOperator, Node};
+use crate::model::{BinaryOperator, Node, UnaryOperator};
 use crate::set::{MAX_RANGES, Range, Set};
 use crate::width::Width;
+
+/// A value, or undefined (`None`): what an expression is in one solution.
+pub(crate) type Possibility = Option<u64>;
 
 /// What an expression can still be: one of `values`, or undefined if
 /// `may_be_undefined`.
@@ -40,13 +43,43 @@ impl Domain {
         }
     }
 
+    /// `possibility` and nothing else.
+    pub(crate) fn only(width: Width, possibility: Possibility) -> Domain {
+        Domain {
+            values: possibility.map_or(Set::empty(width), |value| Set::single(width, value)),
+            may_be_undefined: possibility.is_none(),
+        }
+    }
+
+    /// The possibility, if there is exactly one.
+    pub(crate) fn as_only(&self) -> Option<Possibility> {
+        match (self.values.as_single(), self.may_be_undefined) {
+            (Some(value), false) => Some(Some(value)),
+            (None, true) if self.values.is_empty() => Some(None),
+            _ => None,
+        }
+    }
+
+    /// The possibilities of both, with the guarantees of [`Set::intersect`] for the values.
+    pub(crate) fn intersect(&self, other: &Domain) -> Domain {
+        Domain {
+            values: self.values.intersect(&other.values),
+            may_be_undefined: self.may_be_undefined && other.may_be_undefined,
+        }
+    }
+
+    /// Whether every possibility is one of `other`, as reliably as [`Set::is_subset`].
+    pub(crate) fn is_subset(&self, other: &Domain) -> bool {
+        self.values.is_subset(&other.values) && (!self.may_be_undefined || other.may_be_undefined)
+    }
+
     /// Whether nothing is possible.
     pub(crate) fn is_empty(&self) -> bool {
         self.values.is_empty() && !self.may_be_undefined
     }
 
-    /// Whether `possibility`, a value or undefined (`None`), is possible.
-    pub(crate) fn contains(&self, possibility: Option<u64>) -> bool {
+    /// Whether `possibility` is possible.
+    pub(crate) fn contains(&self, possibility: Possibility) -> bool {
         match possibility {
             Some(value) => self.values.contains(value),
             None => self.may_be_undefined,
@@ -188,13 +221,62 @@ fn backward_defined(node: &Node, result: &Set, operands: &mut [Domain]) {
     }
 }
 
-/// The values of `set`, if it has at least two and at most `limit`. A rule that is
-/// weak unless an operand is a single value can be applied to each of them.
-pub(super) fn few_values(set: &Set, limit: u64) -> Option<impl Iterator<Item = u64>> {
-    let count = set.count();
-    (2..=u128::from(limit))
-        .contains(&count)
-        .then(|| (0..count as u64).map(|index| set.nth(index)))
+/// What one application of the rule of `node` to `operands`, forward or backward, costs: about
+/// 1 for every 100 ns, and at least 1. It follows how the time of each rule grows.
+pub(crate) fn cost(node: &Node, operands: &[Domain]) -> u64 {
+    use BinaryOperator::*;
+    let ranges = |operand: &Domain| operand.values.ranges().len() as u64;
+    let all: u64 = operands.iter().map(ranges).sum();
+    let count = operands.len() as u64;
+    let usual = 2 + all / 3;
+    match node {
+        Node::Binary { operator, .. } => match operator {
+            // Only the ends of the factors and of the result matter much.
+            Multiply => 1 + all / 64,
+            // Only a single divisor narrows, and only it makes the remainders more than a range.
+            RemainderUnsigned if operands[1].values.as_single().is_some() => 2 + 2 * all / 3,
+            RemainderUnsigned => 1 + all / 32,
+            // Up to four unsigned divisions, one for each pair of signs.
+            DivideSigned | RemainderSigned => 12 + 2 * all,
+            LessSigned => 8 + all,
+            // One shift for each amount; with more amounts the rule gives up at once.
+            ShiftLeft | ShiftRight | ShiftRightSigned => {
+                let amounts = operands[1].values.count();
+                if amounts > u128::from(bits::MAX_AMOUNTS) {
+                    1
+                } else {
+                    1 + amounts as u64 * (6 + ranges(&operands[0]))
+                }
+            }
+            _ => usual,
+        },
+        Node::Unary {
+            operator: UnaryOperator::SignExtend,
+            ..
+        } => 4 + all,
+        // One look-up for each position, or a pass over the entries.
+        Node::Table { entries, .. } => {
+            let positions = operands[0].values.count();
+            if positions <= u128::from(logic::MAX_INDICES) {
+                1 + positions as u64 / 3 + all / 4
+            } else {
+                1 + entries.len() as u64 / 256
+            }
+        }
+        // One pass over the listed ranges and the gaps.
+        Node::Inside { ranges, .. } => 2 + all / 3 + ranges.len() as u64 / 8,
+        // A sort, and each single value is taken out of the sets that are not single, which get
+        // one more range for each, up to their limit.
+        Node::Unique(_) => {
+            let is_single = |operand: &&Domain| operand.values.as_single().is_some();
+            let singles = operands.iter().filter(is_single).count() as u64;
+            let removed = singles * (count - singles);
+            1 + count / 4 + all / 32 + removed * (1 + singles.min(64) / 12)
+        }
+        // The sums of the terms before and after each one.
+        Node::Sum(_) => 5 * count + all / 2,
+        _ => usual,
+    }
 }
 
 /// The members of `set` whose remainder by `period`, which is not 0, is in one of `residues`,
