@@ -1697,13 +1697,13 @@ if(NOT WIN32)
   endforeach()
 endif()
 
-# The C sides of the svScope tests in tests/dpi_test.cpp: native code that selects an
-# instance with svSetScope and calls an export several scopes share. Only a relocatable
+# The C sides of the tests in tests/dpi_test.cpp whose native code calls an export, after
+# selecting an instance with svSetScope or in the calling thread. Only a relocatable
 # object can reach an export, so those tests link one into the JIT; dpi_test.cpp learns
 # its path from the definitions below, which are set on that file alone so that the
 # rest of the suite does not rebuild with them.
 if(NOT WIN32)
-  foreach(name IN ITEMS dpi_scope dpi_scope_task)
+  foreach(name IN ITEMS dpi_scope dpi_scope_task dpi_stop)
     add_library(clotho_${name}_object OBJECT tests/dpi_scope/${name}.c)
     set_target_properties(clotho_${name}_object PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(clotho_${name}_object PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime")
@@ -1715,7 +1715,7 @@ if(NOT WIN32)
   target_include_directories(clotho_dpi_scope_archive PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime")
   add_dependencies(clotho_test clotho_dpi_scope_archive)
   set_source_files_properties(tests/dpi_test.cpp PROPERTIES COMPILE_DEFINITIONS
-    "CLOTHO_DPI_SCOPE_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_scope_object>\";CLOTHO_DPI_SCOPE_TASK_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_scope_task_object>\";CLOTHO_DPI_SCOPE_ARCHIVE=\"$<TARGET_FILE:clotho_dpi_scope_archive>\"")
+    "CLOTHO_DPI_SCOPE_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_scope_object>\";CLOTHO_DPI_SCOPE_TASK_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_scope_task_object>\";CLOTHO_DPI_SCOPE_ARCHIVE=\"$<TARGET_FILE:clotho_dpi_scope_archive>\";CLOTHO_DPI_STOP_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_stop_object>\"")
 endif()
 
 # A --dpi-lib definition wins over a same-named libc symbol, under the JIT and
