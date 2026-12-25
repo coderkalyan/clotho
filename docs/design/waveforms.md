@@ -208,9 +208,11 @@ runtime, which writes the header from it and sets up the marks and shadows.
   net are not variables of the design, so they are left out.
 
 VCD can only describe values of a fixed size, so a design with a string or a
-queue among its dumped variables is rejected at compile time. In a package or
-`$unit` such a variable is left out instead, since otherwise importing a package
-that has one would make a design impossible to dump.
+queue among its dumped variables is rejected at compile time. A package or
+`$unit` variable is dumped only if it is an integral, real or event variable, or
+a one-dimensional unpacked array of integral or real elements. Others are left
+out without a message, since otherwise importing a package that has one would
+make a design impossible to dump.
 
 ## Performance
 

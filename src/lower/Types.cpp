@@ -1719,8 +1719,9 @@ ir::Signal Lowerer::declare_local(const ValueSymbol& vs) {
 // has no class.
 //
 // A package's or `$unit`'s variable gets no scopes, which leaves it out of the
-// dump, when no $dumpvars asks for the packages or VCD has no form for `type`.
-// LRM 21.7.5 maps some types only; refusing the others, as for a module's
+// dump, when no $dumpvars asks for the packages or `type` is not one the dump
+// writes: an integral, real or event variable, or an unpacked array of one
+// dimension of integral or real elements. Refusing the others, as for a module's
 // variable, would refuse a design for importing a package that has one.
 std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope* decl, const slang::ast::Type& type) {
     using Kind = ir::DumpScope::Kind;

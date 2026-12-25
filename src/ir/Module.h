@@ -95,9 +95,10 @@ struct SignalInfo {
     uint32_t shared_notify = ~uint32_t{ 0 };
     // The block, function or task scopes the variable is declared in inside its
     // instance, package or `$unit`, outermost first (empty: the instance's own
-    // scope). A whole-design dump nests the variable in them (LRM 21.7.2.1
-    // scope_type, 21.7.5). The names are what the dump writes, so an unnamed
-    // block has one assigned.
+    // scope; a package's or `$unit`'s variable that is not dumped is empty too).
+    // A whole-design dump nests the variable in them (LRM 21.7.2.1 scope_type,
+    // 21.7.5). The names are what the dump writes, so an unnamed block has one
+    // assigned.
     std::vector<DumpScope> dump_scope;
 
     bool operator==(const SignalInfo&) const = default;
