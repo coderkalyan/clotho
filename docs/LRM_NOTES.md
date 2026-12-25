@@ -3356,8 +3356,7 @@ randsequence").
 
 - `'sh8000_0000` is positive 2147483648 and at least 33 bits wide: an unsized number has "at least
 the minimum width needed to properly represent the value, including a sign bit". Against it, the
-`s` designator leaves the bit pattern alone, and `4'shf` is -1. Deviation: Clotho reads it as
-negative (#752).
+`s` designator leaves the bit pattern alone, and `4'shf` is -1.
 - `{'1, 1'b0}` is legal and equals `2'b10`: the unsized numbers of 11.4.12 are those of 5.7.1, "a
 simple decimal number or a number with a base specifier but no size specification", and `'1` is
 neither. Against it, 5.7.1 also calls `'1` "an unsized unsigned single-bit value".
@@ -3540,7 +3539,7 @@ a string wherever it stands, so `v = {{0{"a"}}, "bc"}` with a vector `v` needs a
 11.4.12.1 allows a zero replication beside a sized operand for parameterized code.
 - `s = c ? "yes" : "no";` gives `"no"` for a false `c` and `""` for an unknown one: each literal is
 assigned to a string. `{s, c ? "a" : "b"}` is legal too. Against it, 11.4.11 alone gives an
-integral value, which would need a cast. Deviation: Clotho merges the literals' bits (#756).
+integral value, which would need a cast.
 
 Ruled by the LRM judges (Inferred).
 

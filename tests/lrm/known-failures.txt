@@ -244,7 +244,6 @@ bug "programs/exit_in_module_task" TODO: Abort of a call chain suspended in, or 
 bug "programs/illegal_anonymous_reads_program" #504 illegal code accepted
 bug "programs/port_design_change" #584 a shared net resolves in Reactive
 bug "programs/program_defparam" #383 legal code rejected
-bug "class_objects/parameter_of_result" #633 the call is skipped
 bug "class_objects/this_in_initializer" #504 illegal code accepted
 bug "class_inheritance/const_instance_in_subclass" #504 illegal code accepted
 bug "class_inheritance/const_instance_twice" #504 illegal code accepted
@@ -472,14 +471,12 @@ bug "coverage_computation/point_zero_denominator" #709 a type query of a coverpo
 bug "coverage_computation/stop_clocking_event" #659 a covergroup's clocking event samples in Observed, not at the event
 bug "deferred_assertions/legal_ref_static_formal" #383 legal code rejected
 bug "literal_constants/int_illegal_decimal_mixed_x" #504 illegal code accepted
-bug "literal_constants/int_unsized_signed_hex" #752 an unsized signed literal with bit 31 set is negative
 bug "literal_constants/string_cast_to_byte_array" #383 legal code rejected
 bug "literal_constants/string_illegal_hex_z_digit" #504 illegal code accepted
 bug "literal_constants/string_illegal_octal_x_digit" #504 illegal code accepted
 bug "literal_constants/string_to_byte_array" #383 legal code rejected
 bug "integer_and_real_types/real_without_integer_value" #754 infinity and NaN convert to numbers, not x
 bug "strings/atohex_unknown_digits" #755 `atohex`, `atooct` and `atobin` stop at x, z and `?` digits
-bug "strings/conditional_literal" #756 `?:` of two string literals merges their bits on an x condition
 bug "strings/hextoa" #741 `hextoa`, `octtoa` and `bintoa` write a sign and magnitude, not the bits
 bug "strings/itoa_unknown" #741 `hextoa`, `octtoa` and `bintoa` write a sign and magnitude, not the bits
 bug "strings/repl_zero" #383 legal code rejected
