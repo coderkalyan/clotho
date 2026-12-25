@@ -286,6 +286,19 @@ TEST_CASE("keyed pattern over an integer type fills bits from the MSB (LRM 7.4.1
                               "1000\n");
 }
 
+// A constant function gives a pattern the sign of its type, as run time does (LRM 10.9).
+TEST_CASE("a pattern of a signed type is signed in a constant function") {
+    CHECK(run_capture(R"(
+        module m;
+            function automatic int f(); byte v = '{7:1, default:0}; return v; endfunction
+            function automatic int g(); shortint v = '{16{1'b1}}; return v; endfunction
+            function automatic int h(); bit [7:0] v = '{default:1}; return v; endfunction
+            localparam int F = f(), G = g(), H = h();
+            initial $display("%0d %0d %0d %0d %0d %0d", F, f(), G, g(), H, h());
+        endmodule
+    )") == "-128 -128 -1 -1 255 255\n");
+}
+
 // LRM 6.21, 10.4.2: a nonblocking assignment to an automatic variable or to an
 // element of a dynamically sized array is illegal as an element of a pattern too.
 TEST_CASE("nonblocking pattern assignment rejects a queue element and an automatic variable") {
