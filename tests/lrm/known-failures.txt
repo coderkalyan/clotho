@@ -647,6 +647,7 @@ bug "memory_files/start_unknown" #799 `$fread` with an x or z `start` loads from
 bug "memory_files/wide_words" #389 `$readmem` loads text that is no number, and addresses wider than 64 bits, without a message
 bug "vcd_files/dumpfile_integral" #383 legal code rejected, and #62 `$dumpvars` dumps only the whole design
 bug "vcd_files/event_merge" #832 VCD: a dumped event keeps the object it named at `$dumpvars`
+bug "vcd_files/scope_function" #1032 VCD: the return variable of a static function is missing when the body only writes it
 bug "vcd_files/undone_change" #839 VCD: a variable that changes and returns in a step is not written
 bug "time_and_simulation_control/finish_out_of_range" #826 `$finish(3)` is accepted with a warning, not refused
 bug "time_and_simulation_control/printtimescale_root_unit" #827 the global precision ignores a `timescale no element follows

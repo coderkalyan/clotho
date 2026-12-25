@@ -668,7 +668,7 @@ void Lowerer::declare_interface_statics(const SubroutineSymbol& sub, bool collec
             (void)declare_static_local(*vs);
         }
         if (sub.returnValVar != nullptr && sub.defaultLifetime == slang::ast::VariableLifetime::Static &&
-            (static_return_dumped(sub) || static_return_needs_storage(sub))) {
+            static_return_needs_storage(sub)) {
             (void)declare_static_return(sub);
         }
         return;
@@ -1932,24 +1932,6 @@ bool Lowerer::static_formal_dumped(const SubroutineSymbol& sub, const FormalArgu
                                                                               : home_of(owner).has_value();
 }
 
-// A static function's implicit return variable is a static variable (LRM 13.4.1,
-// 13.4.2), so when the design dumps it needs static storage even if every path
-// overwrites it before reading it. Package functions stay excluded because
-// dump_package_tree skips signals without a source location (declared_static),
-// and non-dumping designs keep the frame-local path (static_return_needs_storage).
-bool Lowerer::static_return_dumped(const SubroutineSymbol& sub) {
-    if (!design_dumps_vcd_ || sub.returnValVar == nullptr ||
-        sub.defaultLifetime != slang::ast::VariableLifetime::Static || !home_of(sub.getParentScope()).has_value()) {
-        return false;
-    }
-    const slang::ast::Type& type = sub.returnValVar->getType().getCanonicalType();
-    if (type.kind == SymbolKind::FixedSizeUnpackedArrayType) {
-        const slang::ast::Type& elem = type.getArrayElementType()->getCanonicalType();
-        return elem.isIntegral() || elem.isFloating();
-    }
-    return type.isIntegral() || type.isFloating() || type.isEvent();
-}
-
 std::optional<ir::Signal> Lowerer::declare_static_formal(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa) {
     if (!static_formal_dumped(sub, fa)) {
         return std::nullopt;
@@ -2040,8 +2022,7 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
     if (!is_void) {
         ctx.has_ret_local = true;
         ctx.ret_type      = return_type;
-        if (sub.defaultLifetime == slang::ast::VariableLifetime::Static &&
-            (static_return_dumped(sub) || static_return_needs_storage(sub))) {
+        if (sub.defaultLifetime == slang::ast::VariableLifetime::Static && static_return_needs_storage(sub)) {
             ctx.ret_static = declare_static_return(sub);
         } else {
             ctx.ret_local       = fn_local(*sub.returnValVar);

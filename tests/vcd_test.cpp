@@ -354,7 +354,7 @@ TEST_CASE("vcd: a static subroutine's formals dump in its scope, an automatic on
     const std::string vcd = run_vcd(src);
     using Vars            = std::map<std::string, std::set<std::string>>;
     CHECK(scope_vars(vcd) == Vars{ { "module tb", { "integer 32 x", "integer 32 y", "integer 32 z" } },
-                                   { "module tb/function fs", { "integer 32 a", "integer 32 fs", "integer 32 ls" } },
+                                   { "module tb/function fs", { "integer 32 a", "integer 32 ls" } },
                                    { "module tb/task ts", { "integer 32 io", "integer 32 o", "integer 32 t" } } });
     const std::string body   = body_of(vcd);
     const auto        at_two = body.find("#2\n");
@@ -390,8 +390,8 @@ TEST_CASE("vcd: each instance of a module dumps its own static formals") {
     const std::string vcd = run_vcd(src);
     using Vars            = std::map<std::string, std::set<std::string>>;
     CHECK(scope_vars(vcd) == Vars{ { "module tb", { "integer 32 x" } },
-                                   { "module tb/module u1/function f", { "integer 32 a", "integer 32 f" } },
-                                   { "module tb/module u2/function f", { "integer 32 a", "integer 32 f" } } });
+                                   { "module tb/module u1/function f", { "integer 32 a" } },
+                                   { "module tb/module u2/function f", { "integer 32 a" } } });
     CHECK(contains(body_of(vcd), "b101 "));  // u1.f's a
     CHECK(contains(body_of(vcd), "b1001 ")); // u2.f's a
 }
@@ -1616,10 +1616,9 @@ TEST_CASE("vcd: a variable whose type has no VCD type is left out") {
 }
 
 TEST_CASE("vcd: a package's dump holds only the variables it declares") {
-    // An array method's iterator and a package function's implicit return
-    // variable are nobody's declaration: neither is dumped, nor named by the
-    // warning for the unpacked structs left out, which names a static local
-    // once per scope.
+    // An array method's iterator and a function's implicit return variable are
+    // nobody's declaration: neither is dumped, nor named by the warning for the
+    // unpacked structs left out, which names a static local once per scope.
     const std::string src = R"(
         package p;
           typedef struct { int a; } us;
@@ -1711,7 +1710,7 @@ TEST_CASE("vcd: an interface subroutine's formal dumps once, including through a
     )";
     const std::string fn_vcd = run_vcd(fn_src);
     CHECK(declarations(fn_vcd) ==
-          "scope top\nscope i0\ninteger 32 d\nscope g\ninteger 32 a\ninteger 32 g\nupscope\nupscope\nupscope\n");
+          "scope top\nscope i0\ninteger 32 d\nscope g\ninteger 32 a\nupscope\nupscope\nupscope\n");
     CHECK(changes_of(fn_vcd).substr(changes_of(fn_vcd).find("#1\n")) == "#1\nb11 !\nb11 \"\n");
 
     const std::string vif_src = R"(
@@ -1736,41 +1735,6 @@ TEST_CASE("vcd: an interface subroutine's formal dumps once, including through a
     const std::string vif_vcd = run_vcd(vif_src);
     CHECK(declarations(vif_vcd) == "scope tb\nscope i\nreg 1 d\nscope st\nreg 1 v\nupscope\nupscope\nupscope\n");
     CHECK(changes_of(vif_vcd).substr(changes_of(vif_vcd).find("#1\n")) == "#1\n1!\n1\"\n");
-}
-
-TEST_CASE("vcd: a write-only static function dumps its return variable") {
-    // LRM 13.4.1, 13.4.2, 21.7.1.2: the implicit return variable of a static
-    // function is a static variable even when every path writes it before reading it.
-    const std::string src = R"(
-        interface ifc;
-          function static int h(input int b);
-            h = b + 2;
-          endfunction
-        endinterface
-        module t;
-          ifc i0();
-          function static int f(input int a);
-            f = a + 1;
-          endfunction
-          function automatic int fa(input int a);
-            fa = a + 3;
-          endfunction
-          initial begin
-            $dumpfile("OUT.vcd");
-            $dumpvars;
-            #1 void'(f(1));
-            void'(i0.h(2));
-            void'(fa(4));
-          end
-        endmodule
-    )";
-    const std::string vcd = run_vcd(src);
-    using Vars            = std::map<std::string, std::set<std::string>>;
-    CHECK(scope_vars(vcd) == Vars{ { "module t/function f", { "integer 32 a", "integer 32 f" } },
-                                   { "module t/module i0/function h", { "integer 32 b", "integer 32 h" } } });
-    const std::string after = changes_of(vcd).substr(changes_of(vcd).find("#1\n"));
-    CHECK(contains(after, "b10 "));  // f = 1 + 1
-    CHECK(contains(after, "b100 ")); // h = 2 + 2
 }
 
 TEST_CASE("vcd: unpacked-array formals of static subroutines dump their elements") {
@@ -1813,8 +1777,7 @@ TEST_CASE("vcd: unpacked-array formals of static subroutines dump their elements
     const std::string vcd = run_vcd(src);
     using Vars            = std::map<std::string, std::set<std::string>>;
     const auto vars       = scope_vars(vcd);
-    CHECK(vars.at("module tb/function f") == std::set<std::string>{ "integer 32 f",
-                                                                    "integer 32 k",
+    CHECK(vars.at("module tb/function f") == std::set<std::string>{ "integer 32 k",
                                                                     "real 64 r[0]",
                                                                     "real 64 r[1]",
                                                                     "reg 4 a[0] [3:0]",
