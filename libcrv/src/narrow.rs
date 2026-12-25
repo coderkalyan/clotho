@@ -191,8 +191,22 @@ impl Narrowed {
         constraints: &[Expr],
         work: &mut Work,
     ) -> Option<Narrowed> {
-        let graph = Rc::new(Graph::new(model, values, constraints));
+        let graph = Graph::new(model, values, constraints);
         let limit = work.limit(graph.expressions.len());
+        Narrowed::within(graph, model, values, constraints, work, limit)
+    }
+
+    /// [`new`](Self::new) for the `graph` of these arguments, which stops propagating
+    /// when `work` reaches `limit`.
+    fn within(
+        graph: Graph,
+        model: &Model,
+        values: &[Value],
+        constraints: &[Expr],
+        work: &mut Work,
+        limit: u64,
+    ) -> Option<Narrowed> {
+        let graph = Rc::new(graph);
         let mut narrowed = Narrowed {
             domains: Vec::with_capacity(graph.expressions.len()),
             graph: Rc::clone(&graph),

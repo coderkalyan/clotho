@@ -93,8 +93,8 @@ struct Statistics {
 }
 
 /// Narrows one problem that `settle` leaves open and checks the result against the
-/// reference's solutions.
-fn check(problem: &Problem, statistics: &mut Statistics) {
+/// reference's solutions. `limit` replaces the work limit. Returns the work used.
+fn check(problem: &Problem, limit: Option<u64>, statistics: &mut Statistics) -> u64 {
     let model = &problem.model;
     let description = &problem.description;
     let Ok(Settled::Open {
@@ -102,18 +102,25 @@ fn check(problem: &Problem, statistics: &mut Statistics) {
         constraints,
     }) = settle(model, problem.request())
     else {
-        return;
+        return 0;
     };
     let Answer::Solutions(solutions) = answer(model, problem.request()) else {
         panic!("settle does not find the invalid constraint\n{description}");
     };
     statistics.open += 1;
-    let narrow = || Narrowed::new(model, &values, &constraints, &mut Work::default());
-    let Some(narrowed) = narrow() else {
+    let narrow = |work: &mut Work| match limit {
+        None => Narrowed::new(model, &values, &constraints, work),
+        Some(limit) => {
+            let graph = Graph::new(model, &values, &constraints);
+            Narrowed::within(graph, model, &values, &constraints, work, limit)
+        }
+    };
+    let mut work = Work::default();
+    let Some(narrowed) = narrow(&mut work) else {
         assert!(solutions.is_empty(), "there are solutions\n{description}");
-        assert!(narrow().is_none(), "{description}");
+        assert!(narrow(&mut Work::default()).is_none(), "{description}");
         statistics.proved_without_solution += 1;
-        return;
+        return work.used();
     };
     let needed = needed(model, &problem.values, &values, &constraints);
 
@@ -132,7 +139,7 @@ fn check(problem: &Problem, statistics: &mut Statistics) {
 
     // The same problem gives the same result.
     let groups = narrowed.groups(model);
-    let again = narrow().expect("there was a result the first time");
+    let again = narrow(&mut Work::default()).expect("there was a result the first time");
     for &expr in &needed {
         assert_eq!(narrowed.domain(expr), again.domain(expr), "{description}");
     }
@@ -181,6 +188,7 @@ fn check(problem: &Problem, statistics: &mut Statistics) {
     );
     statistics.groups_to_check += u32::from(groups.iter().any(|group| !group.unsettled.is_empty()));
     statistics.several_groups += u32::from(groups.len() > 1);
+    work.used()
 }
 
 #[test]
@@ -188,7 +196,7 @@ fn random_problems_keep_their_solutions() {
     const PROBLEMS: u64 = 1000;
     let mut statistics = Statistics::default();
     for seed in 0..PROBLEMS {
-        check(&Problem::generate(seed), &mut statistics);
+        check(&Problem::generate(seed), None, &mut statistics);
     }
     let Statistics {
         open,
@@ -202,6 +210,22 @@ fn random_problems_keep_their_solutions() {
     );
     // Otherwise the problems would say little about narrowing and the split.
     assert!(proved_without_solution > 0 && groups_to_check > 0 && several_groups > 0);
+}
+
+/// Narrowing can stop after any rule application. The domains are then wider, and the
+/// groups have to check what narrowing did not get to.
+#[test]
+fn stopping_at_any_point_keeps_the_solutions() {
+    const PROBLEMS: u64 = 100;
+    let mut statistics = Statistics::default();
+    for seed in 0..PROBLEMS {
+        let problem = Problem::generate(seed);
+        for limit in 0..check(&problem, None, &mut Statistics::default()) {
+            check(&problem, Some(limit), &mut statistics);
+        }
+    }
+    println!("{} problems and limits", statistics.open);
+    assert!(statistics.groups_to_check > 0 && statistics.several_groups > 0);
 }
 
 /// Narrows a model in which every constraint is in force.
