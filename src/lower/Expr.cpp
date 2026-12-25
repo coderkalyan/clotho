@@ -486,7 +486,12 @@ ir::Index Lowerer::lower_unary(const UnaryExpression& u, hir::Builder& b) {
         case U::BitwiseXnor:
             return b.unary(T::Bnot, b.unary(T::RedXor, op, l), l);
         case U::Plus:
-            return op;
+            // LRM 11.4.3 (inferred ruling, docs/LRM_NOTES.md note 95): unary +
+            // yields all x when any operand bit is x or z, as 0 + op does.
+            if (!b.type_of(op).four_state) {
+                return op;
+            }
+            return b.binary(T::Add, b.constant(module_.pool.put_int(lower_type(*u.type), 0), l), op, l);
         case U::Minus: {
             const ir::Index zero = b.constant(module_.pool.put_int(lower_type(*u.type), 0), l);
             return b.binary(T::Sub, zero, op, l);

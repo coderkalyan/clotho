@@ -36,7 +36,6 @@ bug "tasks_and_arguments/static_task_in_automatic_module" #175 the formals or re
 bug "tasks_and_arguments/static_task_shares_arguments" #175 the formals or result of a static subroutine are not static
 
 bug "arithmetic_operators/element_and_member_keep_sign" #480 treated as signed
-bug "arithmetic_operators/x_operand_makes_whole_result_x" #481 the known bits are kept
 bug "logic_operators/real_compared_with_x" #482 0 or 1 instead of x
 bug "selects_and_concatenation/array_read_invalid" #225 member initializers ignored in array elements
 bug "selects_and_concatenation/illegal_concat_unsized_based" #469 illegal code accepted, with a warning
