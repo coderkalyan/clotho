@@ -206,8 +206,7 @@ BodyEmitter::OaWriteBack BodyEmitter::dpi_oa_written(const LValue& actual, llvm:
     OaWriteBack back{ .actual = actual, .data = data, .bytes = bytes };
     if (write_wakes(actual)) {
         // The copy is as large as the array, too large for the stack of a function.
-        auto alloc = rt_fn("malloc", raw_ptr_ty(), { b_.getInt64Ty() });
-        back.old   = b_.CreateCall(alloc, { bytes }, "dpi.oa.old");
+        back.old = b_.CreateCall(RUNTIME_FN(rt_dpi_oa_alloc), { bytes }, "dpi.oa.old");
         b_.CreateMemCpy(*back.old, llvm::MaybeAlign(), data, llvm::MaybeAlign(), bytes);
     }
     return back;
@@ -216,8 +215,7 @@ BodyEmitter::OaWriteBack BodyEmitter::dpi_oa_written(const LValue& actual, llvm:
 // The C copy of an array's elements is as large as the array, which is too large for the stack
 // of a function. It is allocated on the heap, and lower_dpi_call frees it when the call returns.
 llvm::Value* BodyEmitter::dpi_oa_heap_buf(uint64_t bytes, std::vector<llvm::Value*>& heap) {
-    auto         alloc = rt_fn("malloc", raw_ptr_ty(), { b_.getInt64Ty() });
-    llvm::Value* buf   = b_.CreateCall(alloc, { b_.getInt64(bytes) }, "dpi.oa.buf");
+    llvm::Value* buf = b_.CreateCall(RUNTIME_FN(rt_dpi_oa_alloc), { b_.getInt64(bytes) }, "dpi.oa.buf");
     heap.push_back(buf);
     return buf;
 }
@@ -518,11 +516,9 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f,
         }
         const CtxOverride ov(*this, o.actual.vif_ctx, design_.lvalue_ctx_anchor(o.actual));
         if (o.old) {
-            auto compare = rt_fn("memcmp", b_.getInt32Ty(), { raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty() });
-            llvm::Value* changed =
-              b_.CreateICmpNE(b_.CreateCall(compare, { *o.old, o.data, o.bytes }), b_.getInt32(0));
-            auto release = rt_fn("free", b_.getVoidTy(), { raw_ptr_ty() });
-            b_.CreateCall(release, { *o.old });
+            llvm::Value* changed = b_.CreateICmpNE(
+              b_.CreateCall(RUNTIME_FN(rt_dpi_oa_differs), { *o.old, o.data, o.bytes }), b_.getInt32(0));
+            b_.CreateCall(RUNTIME_FN(rt_dpi_oa_free), { *o.old });
             auto* fn   = b_.GetInsertBlock()->getParent();
             auto* wake = llvm::BasicBlock::Create(ctx_, "dpi.oa.wake", fn);
             auto* cont = llvm::BasicBlock::Create(ctx_, "dpi.oa.cont", fn);
@@ -537,7 +533,7 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f,
         }
     }
     for (llvm::Value* buf : oa_heap) {
-        b_.CreateCall(rt_fn("free", b_.getVoidTy(), { raw_ptr_ty() }), { buf });
+        b_.CreateCall(RUNTIME_FN(rt_dpi_oa_free), { buf });
     }
     if (f.dpi_ret_ctype == DpiCType::String) {
         b_.CreateCall(RUNTIME_FN(rt_dpi_str_out),

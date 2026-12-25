@@ -1,0 +1,59 @@
+diff --git a/include/slang/ast/ASTContext.h b/include/slang/ast/ASTContext.h
+index b00c007..47f6ff9 100644
+--- a/include/slang/ast/ASTContext.h
++++ b/include/slang/ast/ASTContext.h
+@@ -184,8 +184,11 @@ enum class SLANG_EXPORT ASTFlags : uint64_t {
+ 
+     /// AST binding is for a wildcard port connection.
+     WildcardPortConn = 1ull << 42,
++
++    /// AST binding is for an operand of which only the type is read, such as that of `$bits`.
++    Unevaluated = 1ull << 43
+ };
+-SLANG_BITMASK(ASTFlags, WildcardPortConn)
++SLANG_BITMASK(ASTFlags, Unevaluated)
+ 
+ /// Various flags that can be applied to a constant expression evaluation.
+ enum class SLANG_EXPORT EvalFlags : uint8_t {
+diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
+index 8fbf1cf..98e81d4 100644
+--- a/source/ast/Expression.cpp
++++ b/source/ast/Expression.cpp
+@@ -1121,8 +1121,9 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
+     }
+ 
+     // A pure method has no body (LRM 8.21), so a call that names it through `super` or a class
+-    // scope has nothing to run.
+-    if (result.found && result.found->kind == SymbolKind::Subroutine &&
++    // scope has nothing to run. `$bits` and `type` read only its type.
++    if (!context.flags.has(ASTFlags::Unevaluated) && result.found &&
++        result.found->kind == SymbolKind::Subroutine &&
+         result.found->as<SubroutineSymbol>().flags.has(MethodFlags::Pure) &&
+         namesClassVersion(syntax)) {
+         context.addDiag(diag::PureVirtualStaticCall, syntax.sourceRange()) << result.found->name;
+diff --git a/source/ast/SystemSubroutine.cpp b/source/ast/SystemSubroutine.cpp
+index 94234f9..dc2d98d 100644
+--- a/source/ast/SystemSubroutine.cpp
++++ b/source/ast/SystemSubroutine.cpp
+@@ -59,6 +59,7 @@ bool SystemSubroutine::checkArgCount(const ASTContext& context, bool isMethod, c
+ ASTContext SystemSubroutine::unevaluatedContext(const ASTContext& sourceContext) {
+     ASTContext result = sourceContext;
+     result.flags &= ~ASTFlags::StaticInitializer;
++    result.flags |= ASTFlags::Unevaluated;
+     return result;
+ }
+ 
+diff --git a/source/ast/types/Type.cpp b/source/ast/types/Type.cpp
+index 87f0215..a86288d 100644
+--- a/source/ast/types/Type.cpp
++++ b/source/ast/types/Type.cpp
+@@ -1316,7 +1316,8 @@ const Type& Type::fromSyntax(Compilation& compilation, const DataTypeSyntax& nod
+         case SyntaxKind::TypeReference: {
+             auto& exprSyntax = *node.as<TypeReferenceSyntax>().expr;
+             auto& expr = Expression::bind(exprSyntax, context,
+-                                          ASTFlags::AllowDataType | ASTFlags::TypeOperator);
++                                          ASTFlags::AllowDataType | ASTFlags::TypeOperator |
++                                              ASTFlags::Unevaluated);
+ 
+             if (!expr.bad()) {
+                 if (expr.hasHierarchicalReference() &&

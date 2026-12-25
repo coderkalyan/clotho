@@ -1065,6 +1065,10 @@ bool Lowerer::names_class_version(const slang::ast::CallExpression& call) {
     if (s == nullptr) {
         return false;
     }
+    // slang gives an expression the syntax of the parentheses around it.
+    while (const auto* paren = s->as_if<slang::syntax::ParenthesizedExpressionSyntax>()) {
+        s = paren->expression;
+    }
     if (s->kind == slang::syntax::SyntaxKind::InvocationExpression) {
         s = s->as<slang::syntax::InvocationExpressionSyntax>().left;
     }
@@ -1073,7 +1077,8 @@ bool Lowerer::names_class_version(const slang::ast::CallExpression& call) {
     }
     const auto& scoped = s->as<slang::syntax::ScopedNameSyntax>();
     if (scoped.separator.kind == slang::parsing::TokenKind::DoubleColon) {
-        return true;
+        // `local::f()` is a call in the scope of a `randomize() with` (LRM 18.7.1), not of a class.
+        return scoped.left->kind != slang::syntax::SyntaxKind::LocalScope;
     }
     // `this.super.method` is `super.method` too.
     const slang::syntax::SyntaxNode* qualifier = scoped.left;

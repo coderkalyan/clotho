@@ -1376,3 +1376,35 @@ TEST_CASE("DPI import: a cast around an open-array actual") {
     CHECK(lower_fail(ranged).find("#976") != std::string::npos);
 }
 
+// LRM 35.5.4 gives malloc and free as examples of imports, so a design can declare them beside
+// the calls that need a copy of an array.
+TEST_CASE("DPI import: malloc and free can be imported beside open arrays that are copied") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function chandle malloc(int size);
+          import "DPI-C" function void free(chandle ptr);
+          import "DPI-C" function int dpi_oa_sum_int(input int a[]);
+          int d[2:0] = '{1, 2, 3};
+          chandle p;
+          initial begin
+            $display("%0d", dpi_oa_sum_int(d));
+            p = malloc(8);
+            $display("%0d", p != null);
+            free(p);
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "6\n1\n");
+}
+
+// LRM 13.5.4: positional arguments can be followed by named ones. Only an imported function has to
+// name all its formals for that (35.6).
+TEST_CASE("a method whose prototype leaves a formal unnamed takes named arguments") {
+    constexpr std::string_view src = R"(
+        module m;
+          virtual class V; pure virtual function int sub(int, int b = 2); endclass
+          class D extends V; virtual function int sub(int a, int b = 2); return a - b; endfunction endclass
+          D d = new; V v;
+          initial begin v = d; $display("%0d %0d", v.sub(9), v.sub(9, .b(4))); end
+        endmodule)";
+    CHECK(run_capture(src) == "7 5\n");
+}
