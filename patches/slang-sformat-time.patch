@@ -39,7 +39,7 @@ index 85d252c..94d569f 100644
  
  } // namespace slang::ast
 diff --git a/source/ast/Compilation.cpp b/source/ast/Compilation.cpp
-index c633343..18ba814 100644
+index c633343..93f94ed 100644
 --- a/source/ast/Compilation.cpp
 +++ b/source/ast/Compilation.cpp
 @@ -21,6 +21,7 @@
@@ -59,8 +59,8 @@ index c633343..18ba814 100644
      if (&tree->sourceManager() != sourceManager) {
          if (!sourceManager)
              sourceManager = &tree->sourceManager();
-@@ -1762,6 +1765,51 @@ void Compilation::forceElaborate(const Symbol& symbol) {
-         genericClass->getInvalidSpecialization().visit(visitor);
+@@ -278,6 +281,51 @@ const SourceLibrary* Compilation::getSourceLibrary(std::string_view name) const
+     return nullptr;
  }
  
 +std::optional<TimeScaleValue> Compilation::getGlobalTimePrecision() const {
@@ -108,9 +108,9 @@ index c633343..18ba814 100644
 +    return cachedGlobalTimePrecision;
 +}
 +
- int Compilation::getStructSystemId(const syntax::SyntaxNode& syntax, const Scope& scope) {
-     auto [it, inserted] = aggregateSystemIds.try_emplace({&syntax, &scope}, nextStructSystemId);
-     if (inserted)
+ const RootSymbol& Compilation::getRoot() {
+     return getRoot(/* skipDefParamsAndBinds */ false);
+ }
 diff --git a/source/ast/FmtHelpers.cpp b/source/ast/FmtHelpers.cpp
 index c3beab2..9a61531 100644
 --- a/source/ast/FmtHelpers.cpp
