@@ -1323,7 +1323,7 @@ ir::Operand Lowerer::lower_container_element_value(const Expression& val,
 }
 
 // What a container built-in method does to its receiver (LRM 7.9 / 7.10 / 7.12).
-Access Lowerer::method_access(std::string_view name) {
+Access method_access(std::string_view name) {
     const bool writes = name == "push_back" || name == "push_front" || name == "pop_back" || name == "pop_front" ||
                         name == "insert" || name == "delete" || name == "reverse" || name == "sort" ||
                         name == "rsort" || name == "shuffle" || name == "new";

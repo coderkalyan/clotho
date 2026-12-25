@@ -749,7 +749,7 @@ void Lowerer::emit_inferred_park(const Statement& body, SensitivityMode mode, hi
     // A null handle names no member to wait on: the handle's own change wakes the process.
     // The park evaluates the handle after the body, so where the body wrote what the
     // handle reads, the null need not be what the body saw and is not passed over.
-    for (const auto& [ma, stable] : handles.vif) {
+    for (const auto& [ma, stable, inner] : handles.vif) {
         const std::optional<ir::Signal> rep =
           vif_member_signal(ma->member, vif_named_body(ma->value()), "'" + std::string(ma->member.name) + "'");
         const ir::Index inst = lower_expr(ma->value(), b);

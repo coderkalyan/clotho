@@ -419,13 +419,6 @@ void ClassPropReadScan::handle(const VariableDeclStatement& d) {
     visit_run_initializer(d.symbol, *this);
 }
 
-void ClassPropReadScan::handle(const ForLoopStatement& f) {
-    for (const slang::ast::VariableSymbol* v : f.loopVars) {
-        visit_run_initializer(*v, *this);
-    }
-    visitDefault(f);
-}
-
 static bool names_automatic_variable(const Expression& e);
 
 void ClassPropReadScan::take(const Expression& e) {
@@ -645,13 +638,6 @@ void collect_method_overrides(const slang::ast::Compilation& comp,
 
 void CalleeReadScan::handle(const VariableDeclStatement& d) {
     visit_run_initializer(d.symbol, *this);
-}
-
-void CalleeReadScan::handle(const ForLoopStatement& f) {
-    for (const slang::ast::VariableSymbol* v : f.loopVars) {
-        visit_run_initializer(*v, *this);
-    }
-    visitDefault(f);
 }
 
 void CalleeReadScan::take(const slang::ast::Symbol& sym) {
@@ -1457,6 +1443,16 @@ void SensitivityCollector::handle(const TimedStatement& t) {
 void SensitivityCollector::handle(const BlockStatement& blk) {
     if (blk.blockKind == slang::ast::StatementBlockKind::Sequential) {
         visitDefault(blk);
+        return;
+    }
+    // The process that forks initializes the block's variables, before it spawns any child
+    // (LRM 9.3.2).
+    if (const auto* list = blk.body.as_if<slang::ast::StatementList>()) {
+        for (const Statement* s : list->list) {
+            if (s->kind == StatementKind::VariableDeclaration) {
+                s->visit(*this);
+            }
+        }
     }
 }
 
@@ -1475,22 +1471,17 @@ void SensitivityCollector::handle(const UnaryExpression& u) {
     visitDefault(u);
 }
 
-void SensitivityCollector::visit_initializer(const slang::ast::VariableSymbol& v) {
-    const bool outer = in_initializer;
-    in_initializer   = true;
-    visit_run_initializer(v, *this);
-    in_initializer = outer;
-}
-
 void SensitivityCollector::handle(const VariableDeclStatement& d) {
     mark_written(d.symbol); // a block-local temporary, not an input
-    visit_initializer(d.symbol);
+    const bool outer    = in_inner_expression;
+    in_inner_expression = true;
+    visit_run_initializer(d.symbol, *this);
+    in_inner_expression = outer;
 }
 
 void SensitivityCollector::handle(const ForLoopStatement& f) {
     for (const VariableSymbol* v : f.loopVars) {
         mark_written(*v);
-        visit_initializer(*v);
     }
     visitDefault(f);
 }
@@ -1526,9 +1517,11 @@ void SensitivityCollector::handle(const CallExpression& c) {
     if (c.isSystemCall()) {
         // An array method's `with` clause (LRM 7.12) is read by the call. Its iterator is
         // no signal, so it adds nothing.
-        if (const auto [clause, iterator] = std::get<1>(c.subroutine).getIteratorInfo(); clause != nullptr) {
-            with_iterators.insert(iterator);
+        if (const Expression* clause = std::get<1>(c.subroutine).getIteratorInfo().first) {
+            const bool outer    = in_inner_expression;
+            in_inner_expression = true;
             clause->visit(*this);
+            in_inner_expression = outer;
         }
         return;
     }
@@ -1536,7 +1529,10 @@ void SensitivityCollector::handle(const CallExpression& c) {
         return;
     }
     const SubroutineSymbol* sub = &called_subroutine(c);
-    if (sub != nullptr && sub->subroutineKind == SubroutineKind::Function && entered.insert(sub).second) {
+    // A body reached only from an initializer or a clause keeps their rule for its handles,
+    // so one also called elsewhere is walked again.
+    if (sub != nullptr && sub->subroutineKind == SubroutineKind::Function && !entered.contains(sub) &&
+        (in_inner_expression ? entered_inner : entered).insert(sub).second) {
         sub->getBody().visit(*this);
     }
 }
@@ -1572,9 +1568,7 @@ void SensitivityCollector::note_call_writes(const CallExpression& c) {
         }
     };
     if (c.isSystemCall()) {
-        static constexpr std::string_view mutators[] = { "delete",     "insert",  "pop_back", "pop_front", "push_back",
-                                                         "push_front", "reverse", "rsort",    "shuffle",   "sort" };
-        if (!c.arguments().empty() && std::ranges::find(mutators, c.getSubroutineName()) != std::end(mutators)) {
+        if (!c.arguments().empty() && method_access(c.getSubroutineName()) == Access::Write) {
             note(*c.arguments()[0]);
         }
         return;
@@ -1589,18 +1583,18 @@ void SensitivityCollector::note_call_writes(const CallExpression& c) {
     }
 }
 
-bool SensitivityCollector::names_with_iterator(const Expression& e) const {
+// Whether `e` names something that lives only inside part of a process: an automatic
+// variable or formal, or the variable of a `foreach` or of a `with` clause.
+static bool names_local(const Expression& e) {
     struct Scan : slang::ast::ASTVisitor<Scan, slang::ast::VisitFlags::AllGood> {
-        const SensitivityCollector* c     = nullptr;
-        bool                        found = false;
-        void                        handle(const NamedValueExpression& nv) {
-            found = found || c->with_iterators.contains(&nv.symbol);
+        bool found = false;
+        void handle(const NamedValueExpression& nv) {
+            found = found || nv.symbol.kind == SymbolKind::Iterator;
         }
     };
     Scan scan;
-    scan.c = this;
     e.visit(scan);
-    return scan.found;
+    return scan.found || names_automatic_variable(e);
 }
 
 void SensitivityCollector::mark_stable_handles() {
@@ -1635,11 +1629,22 @@ void SensitivityCollector::mark_stable_handles() {
             visitDefault(call);
         }
     };
-    for (HandleReads::Vif& r : handles.vif) {
+    const auto stable = [this](const Expression& handle) {
         Scan scan;
         scan.c = this;
-        r.read->value().visit(scan);
-        r.stable_handle = scan.stable && !calls_task;
+        handle.visit(scan);
+        return scan.stable && !calls_task;
+    };
+    for (HandleReads::Vif& r : handles.vif) {
+        r.stable_handle = stable(r.read->value());
+    }
+    // A wait on a handle the process changes would evaluate it to something the initializer
+    // or clause did not read through, so none is made.
+    std::erase_if(handles.vif, [](const HandleReads::Vif& r) { return r.inner && !r.stable_handle; });
+    for (const Expression* pe : inner_props) {
+        if (stable(pe->as<MemberAccessExpression>().value())) {
+            handles.props.push_back(pe);
+        }
     }
 }
 
@@ -1648,18 +1653,19 @@ void SensitivityCollector::mark_stable_handles() {
 // itself, in `always @*` (9.4.2.2: every variable the statement reads) and in
 // `always_comb` (9.2.2.2.1's exemption is for class objects only). A non-static class
 // property joins it in `always @*` the same way, and adds nothing at all to an
-// `always_comb`, handle included. A handle that is the iterator of a `with` clause, or is
-// reached from it, cannot be evaluated outside the clause, so no park names it. Nor can one
-// an initializer reads through an automatic variable, whose scope the park is outside.
+// `always_comb`, handle included. In an initializer or a `with` clause, a handle held in
+// something local to the process is not named: the park is outside its scope.
 void SensitivityCollector::handle(const MemberAccessExpression& ma) {
-    const auto unnameable = [this](const Expression& h) {
-        return names_with_iterator(h) || (in_initializer && names_automatic_variable(h));
-    };
+    const auto unnameable = [this](const Expression& h) { return in_inner_expression && names_local(h); };
     if (ma.value().type->getCanonicalType().isVirtualInterface()) {
-        if (!ma.type->isEvent() && !unnameable(ma.value()) &&
-            std::ranges::none_of(handles.vif,
-                                 [&](const HandleReads::Vif& h) { return same_member_read(*h.read, ma); })) {
-            handles.vif.push_back({ &ma });
+        if (!ma.type->isEvent() && !unnameable(ma.value())) {
+            const auto same = std::ranges::find_if(
+              handles.vif, [&](const HandleReads::Vif& h) { return same_member_read(*h.read, ma); });
+            if (same == handles.vif.end()) {
+                handles.vif.push_back({ .read = &ma, .inner = in_inner_expression });
+            } else {
+                same->inner = same->inner && in_inner_expression;
+            }
         }
         visitDefault(ma);
         return;
@@ -1670,7 +1676,7 @@ void SensitivityCollector::handle(const MemberAccessExpression& ma) {
             return;
         }
         if (level_waited_prop(ma) != nullptr && !unnameable(ma.value())) {
-            handles.props.push_back(&ma);
+            (in_inner_expression ? inner_props : handles.props).push_back(&ma);
         }
     }
     visitDefault(ma);

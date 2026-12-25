@@ -259,6 +259,9 @@ enum class Access : uint8_t {
     Write,
 };
 
+// What a container built-in method does to its receiver (LRM 7.9 / 7.10 / 7.12).
+Access method_access(std::string_view name);
+
 // What a store to a property of this type can classify, and therefore which change
 // notifiers the property may carry (LRM 9.4.2: "any change in the value").
 enum class PropNotify : uint8_t {
@@ -389,7 +392,6 @@ struct ClassPropReadScan : slang::ast::ASTVisitor<ClassPropReadScan, VisitFlags:
     void handle(const CallExpression& call);
     void handle(const slang::ast::ElementSelectExpression& es);
     void handle(const VariableDeclStatement& d);
-    void handle(const ForLoopStatement& f);
 
     // An event member or element of an aggregate class property, which `wait` parks on
     // like an event property (event_props).
@@ -464,7 +466,6 @@ struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGo
     void handle(const slang::ast::HierarchicalValueExpression& e);
     void handle(const MemberAccessExpression& ma);
     void handle(const VariableDeclStatement& d);
-    void handle(const ForLoopStatement& f);
 };
 
 CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides);
@@ -656,6 +657,8 @@ struct HandleReads {
         // evaluates to after the body is the one the body read through
         // (SensitivityCollector::mark_stable_handles).
         bool stable_handle = false;
+        // Read only in an initializer or a `with` clause.
+        bool inner = false;
     };
     std::vector<Vif>               vif;
     std::vector<const Expression*> props;
@@ -725,13 +728,12 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
 
     std::optional<ir::Signal> lookup(const ValueSymbol& sym);
 
-    // Walking the initializer of a declaration.
-    bool in_initializer = false;
-    void visit_initializer(const slang::ast::VariableSymbol& v);
-
-    // The iterators of the `with` clauses walked so far.
-    ankerl::unordered_dense::set<const slang::ast::Symbol*> with_iterators;
-    bool                                                    names_with_iterator(const Expression& e) const;
+    // Walking a declaration initializer or a `with` clause. The class properties read
+    // there wait for mark_stable_handles, and the functions entered from there are noted
+    // apart (entered_inner).
+    bool                                                  in_inner_expression = false;
+    std::vector<const Expression*>                        inner_props;
+    ankerl::unordered_dense::set<const SubroutineSymbol*> entered_inner;
 
     // Set HandleReads::Vif::stable_handle, once the whole body has been walked.
     void mark_stable_handles();
@@ -5004,8 +5006,6 @@ private:
                                               ir::Ref           container_ty,
                                               hir::Builder&     b,
                                               ir::SourceLoc     l);
-
-    static Access method_access(std::string_view name);
 
     ir::Operand lower_queue_method(std::string_view name, const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
