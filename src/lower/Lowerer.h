@@ -4333,24 +4333,21 @@ private:
         ir::Index hi;
     };
 
+    ir::Index inside_integral_tol(const ValueRangeExpression& vr, ir::Index a_int, hir::Builder& b);
+
     InsideBounds inside_range_bounds(const ValueRangeExpression& vr, ir::Ref ty, bool is_signed, hir::Builder& b);
 
     // The same range over a real selector: `sel >= lo && sel <= hi` at `real`.
-    ir::Index inside_real_range_pred(const ValueRangeExpression& vr,
-                                     ir::Index                   sel,
-                                     ir::Ref                     rty,
-                                     hir::Builder&               b,
-                                     std::optional<bool>         sel_int_signed = std::nullopt);
+    ir::Index inside_real_range_pred(const ValueRangeExpression& vr, ir::Index sel, ir::Ref rty, hir::Builder& b);
 
     ir::Index type_extreme(ir::Ref ty, bool is_signed, bool high, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index inside_assoc_pred(const Expression&   m,
-                                ir::Index           sel,
-                                ir::Ref             ty,
-                                bool                real,
-                                hir::Builder&       b,
-                                ir::SourceLoc       l,
-                                std::optional<bool> sel_int_signed = std::nullopt);
+    ir::Index inside_assoc_pred(const Expression& m,
+                                ir::Index         sel,
+                                ir::Ref           ty,
+                                bool              real,
+                                hir::Builder&     b,
+                                ir::SourceLoc     l);
 
     CaseCompareType common_inside_type(const CaseStatement& c);
 
@@ -5786,8 +5783,7 @@ private:
                              ir::Ref                 ty,
                              bool                    real,
                              hir::Builder&           b,
-                             ir::SourceLoc           l,
-                             std::optional<bool>     sel_int_signed = std::nullopt);
+                             ir::SourceLoc           l);
 
     ir::Index inside_fixed_array_pred(ir::Place               base,
                                       const slang::ast::Type& arr,
@@ -5795,16 +5791,14 @@ private:
                                       ir::Ref                 ty,
                                       bool                    real,
                                       hir::Builder&           b,
-                                      ir::SourceLoc           l,
-                                      std::optional<bool>     sel_int_signed = std::nullopt);
+                                      ir::SourceLoc           l);
 
-    ir::Index inside_container_pred(const Expression&   m,
-                                    ir::Index           sel,
-                                    ir::Ref             ty,
-                                    bool                real,
-                                    hir::Builder&       b,
-                                    ir::SourceLoc       l,
-                                    std::optional<bool> sel_int_signed = std::nullopt);
+    ir::Index inside_container_pred(const Expression& m,
+                                    ir::Index         sel,
+                                    ir::Ref           ty,
+                                    bool              real,
+                                    hir::Builder&     b,
+                                    ir::SourceLoc     l);
 
     ir::Index lower_inside(const InsideExpression& e, hir::Builder& b);
 

@@ -1,58 +1,74 @@
+diff --git a/include/slang/ast/expressions/OperatorExpressions.h b/include/slang/ast/expressions/OperatorExpressions.h
+index 0b11fea..b32e3f1 100644
+--- a/include/slang/ast/expressions/OperatorExpressions.h
++++ b/include/slang/ast/expressions/OperatorExpressions.h
+@@ -400,11 +400,13 @@ SLANG_ENUM(ValueRangeKind, VRK)
+ class SLANG_EXPORT ValueRangeExpression final : public Expression {
+ public:
+     ValueRangeKind rangeKind;
++    // Type of A before propagateType widens it to the comparison type (11.4.13).
++    const Type* leftType;
+ 
+     ValueRangeExpression(const Type& type, ValueRangeKind rangeKind, Expression& left,
+                          Expression& right, SourceRange sourceRange) :
+         Expression(ExpressionKind::ValueRange, type, sourceRange), rangeKind(rangeKind),
+-        left_(&left), right_(&right) {}
++        leftType(left.type), left_(&left), right_(&right) {}
+ 
+     const Expression& left() const { return *left_; }
+     Expression& left() { return *left_; }
 diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
-index a72a89e..79fabca 100644
+index a72a89e..b8a6674 100644
 --- a/source/ast/expressions/OperatorExpressions.cpp
 +++ b/source/ast/expressions/OperatorExpressions.cpp
-@@ -2576,6 +2576,13 @@ Expression& ValueRangeExpression::fromSyntax(Compilation& comp,
- 
- bool ValueRangeExpression::propagateType(const ASTContext& context, const Type& newType,
-                                          SourceRange opRange, ConversionKind) {
-+    if (rangeKind != ValueRangeKind::Simple) {
-+        // IEEE 1800-2023 11.4.13: "The resulting type of the range is always
-+        // the same type as A." Keep A at its own type rather than propagating
-+        // the comparison type into it.
-+        selfDetermined(context, left_);
-+        return true;
-+    }
-     // A `$` bound over strings or reals is no value to convert (IEEE 1800-2023
-     // 11.4.13: it stands for the lowest or highest value of the left operand's type,
-     // and a string has neither); converting it to `string` or `real` trips
-@@ -2585,8 +2592,7 @@ bool ValueRangeExpression::propagateType(const ASTContext& context, const Type&
-             contextDetermined(context, bound, this, newType, opRange);
+@@ -2613,15 +2613,21 @@ ConstantValue ValueRangeExpression::checkInside(EvalContext& context,
      };
-     propagate(left_);
--    if (rangeKind == ValueRangeKind::Simple)
--        propagate(right_);
-+    propagate(right_);
-     return true;
- }
  
-@@ -2655,16 +2661,27 @@ ConstantValue ValueRangeExpression::checkInside(EvalContext& context,
+     if (rangeKind != ValueRangeKind::Simple) {
+-        // Each form gives a tolerance and its type: B, or A*B/100.0 as a real.
++        // Each form gives a tolerance in type(A), then widens it by A's sign
++        // to the comparison type of A so the bounds keep that width (11.4.13).
+         auto& comp = context.getCompilation();
+         auto& lt = *left().type;
++        auto& at = *leftType;
+         const Type* tolType = right().type;
+         if (rangeKind == ValueRangeKind::RelativeTolerance) {
+-            // Convert both sides to the common type so we can scale them together.
+-            auto l = cvl;
+-            auto common = OpInfo::binaryType(comp, &lt, right().type, false);
+-            l = convert(lt, *common, left().sourceRange, std::move(l));
++            // Scale in the common type of A (in type(A)) and B.
++            ConstantValue l = at.isIntegral() && lt.isFloating()
++                                  ? ConstantValue(SVInt::fromDouble(
++                                        at.getBitWidth(), cvl.convertToReal().real(), at.isSigned(),
++                                        /* round */ false))
++                                  : convert(lt, at, left().sourceRange, ConstantValue(cvl));
++            auto common = OpInfo::binaryType(comp, &at, right().type, false);
++            l = convert(at, *common, left().sourceRange, std::move(l));
+             cvr = convert(*right().type, *common, right().sourceRange, std::move(cvr));
+ 
+             // Final equation looks like:
+@@ -2631,14 +2637,19 @@ ConstantValue ValueRangeExpression::checkInside(EvalContext& context,
+             tolType = &comp.getRealType();
          }
-     }
  
-+    // A tolerance range keeps A's own type, so it can differ from val's type.
-+    auto cmpBound = [](BinaryOperator op, const ConstantValue& lhs, const ConstantValue& rhs) {
-+        if ((lhs.isReal() || lhs.isShortReal()) && rhs.isInteger())
-+            return OpInfo::eval(op, lhs.convertToReal(), rhs.convertToReal());
-+        if (lhs.isInteger() && (rhs.isReal() || rhs.isShortReal()))
-+            return OpInfo::eval(op, lhs.convertToReal(), rhs.convertToReal());
-+        if ((lhs.isReal() && rhs.isShortReal()) || (lhs.isShortReal() && rhs.isReal()))
-+            return OpInfo::eval(op, lhs.convertToReal(), rhs.convertToReal());
-+        return OpInfo::eval(op, lhs, rhs);
-+    };
+-        // Then to the type of A. IEEE 1800-2023 11.4.13: "For real to integral
++        // Convert to the type of A. IEEE 1800-2023 11.4.13: "For real to integral
+         // conversions of the tolerance, truncation occurs instead of rounding."
+-        if (lt.isIntegral() && tolType->isFloating()) {
+-            cvr = SVInt::fromDouble(lt.getBitWidth(), cvr.convertToReal().real(), lt.isSigned(),
++        if (at.isIntegral() && tolType->isFloating()) {
++            cvr = SVInt::fromDouble(at.getBitWidth(), cvr.convertToReal().real(), at.isSigned(),
+                                     /* round */ false);
+         }
+         else {
+-            cvr = convert(*tolType, lt, right().sourceRange, std::move(cvr));
++            cvr = convert(*tolType, at, right().sourceRange, std::move(cvr));
++        }
 +
-     // If a side is unbounded, that comparison is just always true.
-     if (cvl.isUnbounded())
-         cvl = SVInt(1);
-     else
--        cvl = OpInfo::eval(BinaryOperator::GreaterThanEqual, val, cvl);
-+        cvl = cmpBound(BinaryOperator::GreaterThanEqual, val, cvl);
++        if (!at.isMatching(lt)) {
++            cvr = ConversionExpression::convert(context, at, lt, right().sourceRange,
++                                                std::move(cvr), ConversionKind::Explicit);
+         }
  
-     if (cvr.isUnbounded())
-         cvr = SVInt(1);
-     else
--        cvr = OpInfo::eval(BinaryOperator::LessThanEqual, val, cvr);
-+        cvr = cmpBound(BinaryOperator::LessThanEqual, val, cvr);
- 
-     return OpInfo::eval(BinaryOperator::LogicalAnd, cvl, cvr);
- }
+         // Form the range, [A - B : A + B], swapping A and B if needed

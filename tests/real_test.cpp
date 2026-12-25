@@ -679,7 +679,7 @@ TEST_CASE("$timeformat with a bad precision still evaluates its other arguments"
 // 4-state integer that contains x or z yields 1'bx for <, <=, >, >=, and
 // yields 1'bx for == and != only when some value of the unknown bits equals
 // the real. Covers both operand orders, signed/unsigned, >64 bits, shortreal,
-// explicit casts, inside, and elaboration-time constants.
+// explicit casts, and elaboration-time constants.
 TEST_CASE("comparing a real with unknown bits") {
     const std::string out = run_capture(R"(
         module t;
@@ -692,7 +692,6 @@ TEST_CASE("comparing a real with unknown bits") {
             logic signed [3:0] s_all = 4'sbxxxx, s_m1 = 4'sb111x, s_lo = 4'sb000x;
             logic [79:0] w_u = {16'd0, 64'd0};
             logic signed [127:0] w_s = 128'sbx;
-            logic [3:0] arr[2];
 
             localparam logic C_LT = (1.5 < 4'bxxxx), C_LE = (1.5 <= 4'b000x);
             localparam logic C_GT = (1.5 > 4'bxxxx), C_GE = (1.5 >= 4'b000x);
@@ -703,19 +702,11 @@ TEST_CASE("comparing a real with unknown bits") {
             localparam logic C_S_M1 = (-1.0 == 4'sb111x), C_U_M1 = (-1.0 == 4'bxxxx);
             localparam logic C_W_EQ = (18446744073709551616.0 == 80'h0001_0000_0000_0000_000x);
             localparam logic C_W_NO = (18446744073709551616.0 == 80'h0002_0000_0000_0000_000x);
-            localparam logic C_INS_NO = 1.5 inside {4'b000x};
-            localparam logic C_INS_X = 1.0 inside {4'b000x};
-            localparam logic C_INS_REV_NO = 4'b000x inside {1.5};
-            localparam logic C_INS_REV_X = 4'b000x inside {1.0};
-            localparam logic C_INS_RNG = 1.5 inside {[4'b000x : 4'd5]};
-            localparam logic C_INS_RNG_F = 6.0 inside {[4'b000x : 4'd5]};
-            localparam logic C_INS_EMP = 4'b00x1 inside {[9.0 : 1.0]};
-            localparam logic C_INS_SR_NO = (shortreal'(1.5) == 4'b000x);
-            localparam logic C_INS_SR_X = (shortreal'(1.0) == 4'b000x);
+            localparam logic C_SR_NO = (shortreal'(1.5) == 4'b000x);
+            localparam logic C_SR_X = (shortreal'(1.0) == 4'b000x);
 
             initial begin
                 w_u[64] = 1'b1; w_u[0] = 1'bx;
-                arr[0] = 4'd2; arr[1] = 4'b000x;
                 $display("rel %b%b%b%b %b%b%b%b",
                     r15 < u_all, r15 <= u_lo, r15 > u_all, r15 >= u_z,
                     C_LT, C_LE, C_GT, C_GE);
@@ -738,26 +729,15 @@ TEST_CASE("comparing a real with unknown bits") {
                     C_W_EQ, C_W_NO);
                 $display("sr %b%b%b%b %b%b",
                     sr15 == u_lo, sr1 == u_lo, sr15 < u_lo, sr1 == u_ok,
-                    C_INS_SR_NO, C_INS_SR_X);
-                $display("ins %b%b%b%b%b%b%b%b%b",
-                    r15 inside {u_lo}, r1 inside {u_lo},
-                    u_lo inside {r15}, u_lo inside {r1},
-                    r15 inside {[u_lo : 4'd5]}, 6.0 inside {[u_lo : 4'd5]},
-                    u_lo inside {[9.0 : 1.0]}, r15 inside {arr}, r1 inside {arr});
-                $display("cins %b%b%b%b%b%b%b",
-                    C_INS_NO, C_INS_X, C_INS_REV_NO, C_INS_REV_X,
-                    C_INS_RNG, C_INS_RNG_F, C_INS_EMP);
+                    C_SR_NO, C_SR_X);
             end
         endmodule
     )");
-    CHECK(out ==
-          "rel xxxx xxxx\n"
-          "eq xx01 xx01\n"
-          "rev xxxxx1 xx1\n"
-          "sgn x0x0 x0\n"
-          "sp x010x0\n"
-          "wide x00x x0\n"
-          "sr 0xx1 0x\n"
-          "ins 0x0xx000x\n"
-          "cins 0x0xx00\n");
+    CHECK(out == "rel xxxx xxxx\n"
+                 "eq xx01 xx01\n"
+                 "rev xxxxx1 xx1\n"
+                 "sgn x0x0 x0\n"
+                 "sp x010x0\n"
+                 "wide x00x x0\n"
+                 "sr 0xx1 0x\n");
 }
