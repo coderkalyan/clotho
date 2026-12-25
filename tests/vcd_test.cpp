@@ -992,6 +992,8 @@ TEST_CASE("vcd: var_type and size follow the declaration, not the width or the m
         typedef time stamp_t;
         typedef enum {A, B} state_t;
         typedef enum logic [1:0] {E, F} level_t;
+        typedef enum logic [4:1] {G = 1} offset_t;
+        typedef enum logic [0:0] {H, I} bit_t;
         module tb;
           bit signed [31:0] bs;
           int unsigned iu;
@@ -1004,6 +1006,8 @@ TEST_CASE("vcd: var_type and size follow the declaration, not the width or the m
           uwire [3:0] uw;
           tri [7:0] tr;
           wire level_t we;
+          offset_t eg;
+          bit_t ev;
           realtime rt;
           initial begin
             $dumpfile("OUT.vcd");
@@ -1023,6 +1027,8 @@ TEST_CASE("vcd: var_type and size follow the declaration, not the width or the m
                                                                                         "wire 4 uw [3:0]",
                                                                                         "tri 8 tr [7:0]",
                                                                                         "wire 2 we [1:0]",
+                                                                                        "reg 4 eg [4:1]",
+                                                                                        "reg 1 ev [0:0]",
                                                                                         "realtime 64 rt" } } });
 }
 
@@ -1089,6 +1095,10 @@ TEST_CASE("vcd: a function returning an event is dumped as an event") {
         endmodule
     )";
     const std::string vcd = run_vcd(src);
+    CHECK(scope_vars(vcd) ==
+          std::map<std::string, std::set<std::string>>{ { "module tb", { "event 1 e" } },
+                                                        { "module tb/begin unnamedblk1", { "event 1 got" } },
+                                                        { "module tb/function pick", { "event 1 pick", "reg 1 s" } } });
     CHECK(changes_of(vcd).find('b') == std::string::npos);
 }
 
@@ -1204,6 +1214,144 @@ TEST_CASE("vcd: a one-bit vector and a scalar that hold one value are each writt
         CHECK(contains(vcd, "\nbx " + vector + "\n"));
         CHECK(!contains(vcd, "\n1" + vector + "\n"));
     }
+}
+
+TEST_CASE("vcd: an interconnect port is typed as the net it is merged with") {
+    // It has no net type of its own (6.6.8): 23.3.3.7.1 makes the merged net
+    // that of the other side.
+    const std::string                                  src = R"(
+        module leaf(inout interconnect p);
+        endmodule
+        module pulled(inout tri1 p);
+        endmodule
+        module tb;
+          wire a, b;
+          leaf u(a);
+          leaf v(b);
+          pulled t(b);
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+          end
+        endmodule
+    )";
+    const std::map<std::string, std::set<std::string>> want{
+        { "module tb", { "wire 1 a", "wire 1 b" } },
+        { "module tb/module u", { "wire 1 p" } },
+        { "module tb/module v", { "tri1 1 p" } },
+        { "module tb/module t", { "tri1 1 p" } },
+    };
+    CHECK(scope_vars(run_vcd(src)) == want);
+}
+
+TEST_CASE("vcd: every net and variable type, as a signal, as each kind of port and in an interface") {
+    // The var_type and size of 21.7.2.1, 21.7.5 and Table 21-11, the range of
+    // 21.7.2.3 a). A position a type cannot be declared in is left out.
+    enum : unsigned { Sig = 1, In = 2, Out = 4, Inout = 8, Ref = 16, If = 32 };
+    constexpr unsigned net  = Sig | In | Out | Inout | If;
+    constexpr unsigned var  = Sig | In | Out | Ref | If;
+    struct Row {
+        const char* type;
+        unsigned    positions;
+        const char* var; // var_type and size, or null for no `$var`
+        const char* range = "";
+    };
+    const Row rows[] = {
+        { "wire", net, "wire 1" },
+        { "tri", net, "tri 1" },
+        { "tri0", net, "tri0 1" },
+        { "tri1", net, "tri1 1" },
+        { "triand", net, "triand 1" },
+        { "trior", net, "trior 1" },
+        { "wand", net, "wand 1" },
+        { "wor", net, "wor 1" },
+        { "uwire", net & ~Inout, "wire 1" },
+        { "supply0", net, "supply0 1" },
+        { "supply1", net, "supply1 1" },
+        { "bit", var, "reg 1" },
+        { "logic", var, "reg 1" },
+        { "reg", var, "reg 1" },
+        { "byte", var, "reg 8", "[7:0]" },
+        { "shortint", var, "reg 16", "[15:0]" },
+        { "int", var, "integer 32" },
+        { "longint", var, "reg 64", "[63:0]" },
+        { "integer", var, "integer 32" },
+        { "time", var, "time 64" },
+        { "real", var, "real 64" },
+        { "shortreal", var, "real 64" },
+        { "realtime", var, "realtime 64" },
+        { "enum_t", var, "integer 32" },
+        { "based_t", var, "reg 3", "[2:0]" },
+        { "struct_t", var, "reg 4", "[3:0]" },
+        { "union_t", var, "reg 4", "[3:0]" },
+        { "event", var, "event 1" },
+        { "either_t", var, nullptr },
+        { "chandle", Sig | If, nullptr },
+        { "virtual plain", Sig, nullptr },
+    };
+    const std::string types = R"(
+        typedef enum {A, B} enum_t;
+        typedef enum logic [2:0] {C, D} based_t;
+        typedef struct packed { logic [3:0] a; } struct_t;
+        typedef union packed { logic [3:0] a; bit [3:0] b; } union_t;
+        typedef union { int i; shortint s; } either_t;
+        interface plain;
+        endinterface
+    )";
+    struct Position {
+        unsigned    bit;
+        const char* dir;
+        const char* inst;
+    };
+    const Position ports[] = {
+        { In, "input", "u_in" }, { Out, "output", "u_out" }, { Inout, "inout", "u_io" }, { Ref, "ref", "u_ref" }
+    };
+
+    for (const Row& row : rows) {
+        CAPTURE(row.type);
+        const std::string                            type   = row.type;
+        const bool                                   is_net = (row.positions & Inout) != 0 || type == "uwire";
+        std::string                                  mods   = types;
+        std::string                                  body   = type + " s;\n";
+        std::map<std::string, std::set<std::string>> want;
+        const auto                                   expect = [&](const std::string& scope, const char* name) {
+            if (row.var != nullptr) {
+                want[scope].insert(std::string(row.var) + " " + name + (*row.range ? " " : "") + row.range);
+            }
+        };
+        expect("module tb", "s");
+        for (const Position& p : ports) {
+            if ((row.positions & p.bit) == 0) {
+                continue;
+            }
+            // An input or output variable is declared `var` (23.2.2.3).
+            const std::string kind = !is_net && p.bit != Ref ? " var " : " ";
+            mods += "module m_" + std::string(p.inst) + "(" + p.dir + kind + type + " p);\nendmodule\n";
+            body += type + " s_" + p.inst + ";\nm_" + p.inst + " " + p.inst + "(s_" + p.inst + ");\n";
+            expect("module tb", ("s_" + std::string(p.inst)).c_str());
+            expect("module tb/module " + std::string(p.inst), "p");
+        }
+        if ((row.positions & If) != 0) {
+            mods += "interface holds;\n" + type + " p;\nendinterface\n";
+            body += "holds u_if();\n";
+            expect("module tb/module u_if", "p");
+        }
+        const std::string src =
+          mods + "module tb;\n" + body + "initial begin $dumpfile(\"OUT.vcd\"); $dumpvars; end\nendmodule\n";
+        CHECK(scope_vars(run_vcd(src)) == want);
+    }
+
+    // An interconnect is declared as a port here and takes the net's type.
+    CHECK(scope_vars(run_vcd(R"(
+        module m(inout interconnect p);
+        endmodule
+        module tb;
+          wand s;
+          m u(s);
+          initial begin $dumpfile("OUT.vcd"); $dumpvars; end
+        endmodule
+    )")) == std::map<std::string, std::set<std::string>>{ { "module tb", { "wand 1 s" } },
+                                                          { "module tb/module u", { "wand 1 p" } } });
 }
 
 TEST_CASE("vcd: a variable whose type has no VCD type is left out") {

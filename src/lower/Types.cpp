@@ -1000,6 +1000,10 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         // The child holds no storage for the port; partition binds it to the
         // parent's signal (ir::Attribution::port_aliases).
         const uint32_t scope = cur_scope_id();
+        if (p.internalSymbol->kind == SymbolKind::Net &&
+            p.internalSymbol->as<NetSymbol>().netType.netKind == NetType::Interconnect) {
+            interconnect_ports_.push_back(owners_->attribution.port_aliases.size());
+        }
         owners_->attribution.port_aliases.push_back({ .scope  = scope,
                                                       .port   = std::string(p.internalSymbol->name),
                                                       .target = target,
@@ -1762,6 +1766,16 @@ static ir::types::VcdVarType net_var_type(NetType::NetKind kind, ir::types::VcdV
             break;
     }
     return of_data;
+}
+
+void Lowerer::describe_interconnect_ports() {
+    for (const size_t i : interconnect_ports_) {
+        ir::Attribution::PortAlias& pa  = owners_->attribution.port_aliases[i];
+        const auto                  sim = sim_nets_.find(static_cast<uint32_t>(pa.target));
+        if (sim != sim_nets_.end()) {
+            pa.vcd.var_type = net_var_type(sim->second.type->netKind, pa.vcd.var_type);
+        }
+    }
 }
 
 // Table 21-11 and 21.7.5. An unpacked array is described by its element, as it is

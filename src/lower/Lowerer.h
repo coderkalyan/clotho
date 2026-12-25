@@ -2303,6 +2303,9 @@ private:
     void collapse_port_net(const PortConnection& pc, const NetSymbol& internal, const NetSymbol& external, ir::Signal target);
 
     void finalize_sim_nets();
+    // An `interconnect` port has no net type of its own (LRM 6.6.8): a dump
+    // gives that of the net it is merged with, final once finalize_sim_nets ran.
+    void describe_interconnect_ports();
 
     // A net's own net delay (LRM 28.16): its single delay-value expression and the
     // multipliers of the time unit of the module that declares the net (LRM 3.14.1),
@@ -6642,6 +6645,9 @@ private:
     // and final once Collect ends (finalize_sim_nets). A signal absent here is
     // reached through no inout port: its net type is the declared one.
     ankerl::unordered_dense::map<uint32_t, SimNet> sim_nets_;
+    // The entries of Attribution::port_aliases of `interconnect` ports, whose
+    // var_type is the simulated net's (describe_interconnect_ports).
+    std::vector<size_t> interconnect_ports_;
     // report_once's keys.
     ankerl::unordered_dense::set<std::string> reported_once_;
     // "<InstanceScope::id>|<port>" -> contributions that instance has made
