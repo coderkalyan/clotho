@@ -846,7 +846,7 @@ TEST_CASE("vcd: a $dumpall in a final procedure after $finish is dumped at the f
           final $dumpall;
         endmodule
     )";
-    CHECK(changes_of(run_vcd(src)) == "#0\n0!\n#1\n1!\n");
+    CHECK(body_of(run_vcd(src)) == "#0\n$dumpvars\n0!\n$end\n#1\n$dumpall\n1!\n$end\n");
 }
 
 // LRM 21.7.1.2: the execution of all $dumpvars tasks shall be at the same simulation time. The
