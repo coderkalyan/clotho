@@ -2025,7 +2025,7 @@ std::optional<ir::Operand> Lowerer::lower_user_call(const CallExpression& call, 
     if (call.subroutine.index() != 0) {
         unsupported("system call used where a user subroutine was expected");
     }
-    const SubroutineSymbol& sub = *std::get<0>(call.subroutine);
+    const SubroutineSymbol& sub = called_subroutine(call);
     if (is_process_method(sub)) {
         // The nine `process` methods (LRM 9.7) have no lowerable body -- slang
         // synthesizes signatures only -- so they never reach the call path
