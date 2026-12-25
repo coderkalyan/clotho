@@ -1134,8 +1134,9 @@ void BodyEmitter::lower_task(FunctionId id) {
     // Process control (LRM 9.7). A fork child takes a pooled control block linked
     // as a child of the spawning thread, and a $strobe or $monitor body one with no
     // parent: it runs in Postponed, where the thread that scheduled it may have
-    // ended, and $monitor has none. A plain task carries the caller's block (LRM 13.3), and
-    // so does an assertion action block, which is left to the rewrite of assertions.
+    // ended, and $monitor has none. A plain task carries the caller's block (LRM 13.3). So
+    // does an assertion action block, and the block it gets is that of the property's process,
+    // which has finished by the time the action runs (#623).
     const bool postponed   = run == DesignQueries::BodyRun::Postponed;
     const bool own_process = f.is_fork_child || postponed;
     if (design_.design_uses_process_) {

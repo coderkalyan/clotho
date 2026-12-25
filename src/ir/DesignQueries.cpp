@@ -193,7 +193,9 @@ void DesignQueries::build_body_runs() {
             targets.clear();
             calls_.callees(body, edges, targets);
             for (const FunctionId f : targets) {
-                body_runs_[static_cast<uint32_t>(f)] = run;
+                BodyRun& of = body_runs_[static_cast<uint32_t>(f)];
+                assert((of == BodyRun::Called || of == run) && "a body is run one way");
+                of = run;
             }
         }
     };
