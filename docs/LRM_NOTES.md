@@ -3844,6 +3844,8 @@ Ruled by the LRM judges (Inferred).
 method that updates one is ignored, except on `q[$+1]`, where it creates the element. A method that
 changes its element is a write; passing by reference is not, and only associative arrays allocate
 for it. Against it, 7.8.7 could be extended to `q[$+1]`.
+- A write to part of `q[$+1]` (`q[$+1].f = x`, `qq[$+1][0] = x`) appends a default element and writes
+the part: it is a write to `q[$+1]`. Against it, 7.10.1 could mean a whole element only.
 - `assign y = q[0];` is illegal and `assign n = q.size();` is legal: "elements or members of dynamic
 variables" are for procedural code, and "dynamic" means a size that can change, not a lifetime.
 Against it, the term is undefined there.
