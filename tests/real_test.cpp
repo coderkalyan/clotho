@@ -674,3 +674,70 @@ TEST_CASE("$timeformat with a bad precision still evaluates its other arguments"
         endmodule
     )") == "1\n");
 }
+
+// LRM 11.4.4, 11.4.5 (inferred ruling, note 98): comparing a real with a
+// 4-state integer that contains x or z yields 1'bx for <, <=, >, >=, and
+// yields 1'bx for == and != only when some value of the unknown bits equals
+// the real. Covers both operand orders, signed/unsigned, >64 bits, shortreal,
+// explicit casts, and elaboration-time constants.
+TEST_CASE("comparing a real with unknown bits") {
+    const std::string out = run_capture(R"(
+        module t;
+            real r15 = 1.5, r1 = 1.0, rm1 = -1.0, rneg0 = -0.0;
+            real rnan = 0.0 / 0.0, rinf = 1.0 / 0.0;
+            real r2_64 = 18446744073709551616.0;
+            real r2_127 = 170141183460469231731687303715884105728.0;
+            shortreal sr15 = 1.5, sr1 = 1.0;
+            logic [3:0] u_all = 4'bxxxx, u_lo = 4'b000x, u_z = 4'b000z, u_ok = 4'b0001;
+            logic signed [3:0] s_all = 4'sbxxxx, s_m1 = 4'sb111x, s_lo = 4'sb000x;
+            logic [79:0] w_u = {16'd0, 64'd0};
+            logic signed [127:0] w_s = 128'sbx;
+
+            localparam logic C_LT = (1.5 < 4'bxxxx), C_LE = (1.5 <= 4'b000x);
+            localparam logic C_GT = (1.5 > 4'bxxxx), C_GE = (1.5 >= 4'b000x);
+            localparam logic C_EQ_1 = (1.0 == 4'b000x), C_NE_1 = (1.0 != 4'b000x);
+            localparam logic C_EQ_15 = (1.5 == 4'b000x), C_NE_15 = (1.5 != 4'b000x);
+            localparam logic C_REV_LT = (4'b000x < 1.5), C_REV_EQ = (4'b000x == 1.0);
+            localparam logic C_REV_NE = (4'b000x != 1.5);
+            localparam logic C_S_M1 = (-1.0 == 4'sb111x), C_U_M1 = (-1.0 == 4'bxxxx);
+            localparam logic C_W_EQ = (18446744073709551616.0 == 80'h0001_0000_0000_0000_000x);
+            localparam logic C_W_NO = (18446744073709551616.0 == 80'h0002_0000_0000_0000_000x);
+            localparam logic C_SR_NO = (shortreal'(1.5) == 4'b000x);
+            localparam logic C_SR_X = (shortreal'(1.0) == 4'b000x);
+
+            initial begin
+                w_u[64] = 1'b1; w_u[0] = 1'bx;
+                $display("rel %b%b%b%b %b%b%b%b",
+                    r15 < u_all, r15 <= u_lo, r15 > u_all, r15 >= u_z,
+                    C_LT, C_LE, C_GT, C_GE);
+                $display("eq %b%b%b%b %b%b%b%b",
+                    r1 == u_lo, r1 != u_lo, r15 == u_lo, r15 != u_lo,
+                    C_EQ_1, C_NE_1, C_EQ_15, C_NE_15);
+                $display("rev %b%b%b%b%b%b %b%b%b",
+                    u_lo < r15, u_lo <= r15, u_lo > r15, u_lo >= r15,
+                    u_lo == r1, u_lo != r15,
+                    C_REV_LT, C_REV_EQ, C_REV_NE);
+                $display("sgn %b%b%b%b %b%b",
+                    rm1 == s_m1, rm1 == s_lo, rm1 == s_all, rm1 == u_all,
+                    C_S_M1, C_U_M1);
+                $display("sp %b%b%b%b%b%b",
+                    rneg0 == u_lo, rnan == u_lo, rnan != u_lo,
+                    rinf == u_lo, rnan < u_lo, r15 == real'(u_lo));
+                $display("wide %b%b%b%b %b%b",
+                    r2_64 == w_u, (r2_64 * 2.0) == w_u,
+                    r2_127 == w_s, (-r2_127) == w_s,
+                    C_W_EQ, C_W_NO);
+                $display("sr %b%b%b%b %b%b",
+                    sr15 == u_lo, sr1 == u_lo, sr15 < u_lo, sr1 == u_ok,
+                    C_SR_NO, C_SR_X);
+            end
+        endmodule
+    )");
+    CHECK(out == "rel xxxx xxxx\n"
+                 "eq xx01 xx01\n"
+                 "rev xxxxx1 xx1\n"
+                 "sgn x0x0 x0\n"
+                 "sp x010x0\n"
+                 "wide x00x x0\n"
+                 "sr 0xx1 0x\n");
+}

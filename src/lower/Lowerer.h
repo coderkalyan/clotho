@@ -4354,6 +4354,8 @@ private:
         ir::Index hi;
     };
 
+    ir::Index inside_integral_tol(const ValueRangeExpression& vr, ir::Index a_int, hir::Builder& b);
+
     InsideBounds inside_range_bounds(const ValueRangeExpression& vr, ir::Ref ty, bool is_signed, hir::Builder& b);
 
     // The same range over a real selector: `sel >= lo && sel <= hi` at `real`.
@@ -5785,6 +5787,14 @@ private:
     ir::Index real_zero(const Expression& operand, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_real_binary(const BinaryExpression& bin, ir::Index lhs, ir::Index rhs, hir::Builder& b);
+
+    ir::Index lower_real_int_cmp(hir::Inst::Tag tag,
+                                 ir::Index      fv,
+                                 ir::Ref        fty,
+                                 ir::Index      iv,
+                                 bool           int_signed,
+                                 hir::Builder&  b,
+                                 ir::SourceLoc  l);
 
     ir::Index lower_binary(const BinaryExpression& bin, hir::Builder& b);
 
