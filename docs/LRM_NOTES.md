@@ -3195,6 +3195,13 @@ and an identifier declares "only one item within a scope". Against it, 23.9 does
 coverpoints.
 - An unpacked array inside a bin's braces stands for its elements, as in an `inside` set, to which
 19.5.1 refers (11.4.13). Against it, 19.5.1.2 already has a form for arrays.
+- On a signed coverpoint, a range with one signed and one unsigned integer end and no `$` is one of
+bit patterns of the coverpoint's type, as 11.8.1 compares operands of which one is unsigned; 19.5.7
+does not say in which type such ends are ordered. An end the type can hold stands for its pattern,
+and an upper end above the largest pattern is clipped to it. A lower end above the largest pattern,
+a negative end the type cannot hold, or reversed patterns leave the range empty. On a signed byte,
+`[-3:8'hFE]` is -3 to -2, `[0:8'hFF]` is every value and `[-2:8'h03]` is empty. `$` is the type's
+own extreme in the type's order, so `[8'hFE:$]` is -2 to 127 (`cover_values_in_type`).
 
 Ruled by the LRM judges (Inferred).
 
@@ -4565,16 +4572,21 @@ default. 13.5.3 calls `task t2 (output o = b)` "illegal, b cannot be resolved".
 
 Ruled by the LRM judges (Inferred; the second point is Text).
 
-## 265. A coverage bin range with one signed and one unsigned end (19.5.7, 11.8.1)
+## 265. What a method that changes its object may be called on (11.4.11, 13.4.1, 13.5)
 
-19.5.7 casts each expression of a range to the coverpoint's type and takes the intersection of
-the range with the values that type expresses. It does not say in which type a range whose ends
-differ in signedness is ordered. Clotho's reading, for a signed coverpoint, one signed and one
-unsigned integer end and no `$`: the ends are compared as bit patterns of the type, as 11.8.1
-compares operands of which one is unsigned. An end the type can hold stands for its pattern, and an
-upper end above the largest pattern is clipped to it. A lower end above the largest pattern, a
-negative end the type cannot hold, or reversed patterns leave the range empty. On a signed byte, `[-3:8'hFE]` is -3 to -2,
-`[0:8'hFF]` is every value and `[-2:8'h03]` is empty. `$` is the type's own extreme in the
-type's order, so `[8'hFE:$]` is -2 to 127.
+A variable, and also the result of a function call or a part of one, which 13.4.1 lets be used
+as a variable: not a constant, a net or a value. `(c ? x : y).sort()` is illegal: the operator yields a value.
 
-Code: `src/lower/Coverage.cpp` (`cover_values_in_type`).
+Inferred. Code: `patches/slang-modifiable-method-objects.patch`. Tests:
+`tests/array_ordering_test.cpp` ("a method cannot change a constant, a net or the value of an
+operator").
+
+## 266. Where a sequence must be able to match (16.12.22, 16.12.9, 16.14.3)
+
+A sequence that admits no match is illegal as a property and as the left operand of `|->`, `|=>`,
+`#-#` and `#=#`; the last two are defined by the implications (16.12.9). `cover sequence` uses its
+sequence as neither, so such a sequence is legal there, although 16.14.3 counts its matches as
+if it were an antecedent.
+
+Inferred. Code: `src/Sva.cpp`. Tests: `tests/sva_test.cpp` ("a sequence that can never match is
+neither a property nor an antecedent").

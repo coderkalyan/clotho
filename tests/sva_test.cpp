@@ -4518,3 +4518,43 @@ TEST_CASE("disabling a procedure in a design without deferred reports") {
         endmodule
     )") == "a1 failed at 9\n");
 }
+
+// LRM 16.12.22, F.5.2: only the shape of a sequence says whether it can match.
+TEST_CASE("a sequence that can never match is neither a property nor an antecedent") {
+    for (const std::string_view property : { "(a ##1 b) intersect a",
+                                             "strong((a ##1 b) intersect a)",
+                                             "not ((a ##1 b) intersect a)",
+                                             "a until ((a ##1 b) intersect a)",
+                                             "((a ##1 b) intersect a) |-> b",
+                                             "((a ##1 b) intersect a) |=> b",
+                                             "((a ##1 b) intersect a) #-# b",
+                                             "b |-> ((a ##1 b) intersect a)" }) {
+        CAPTURE(property);
+        const std::string source =
+          "module m; bit clk, a, b; assert property (@(posedge clk) " + std::string(property) + "); endmodule";
+        refuses(source, "can never match");
+    }
+}
+
+TEST_CASE("a boolean that never holds still lets a sequence match") {
+    for (const std::string_view property : { "1'b0", "a ##0 !a", "1'b0 |-> b", "((a ##1 b) intersect a) or b" }) {
+        CAPTURE(property);
+        const std::string source = "module m; bit clk, a, b; assert property (@(posedge clk) " + std::string(property) +
+                                   "); initial #1 $finish; endmodule";
+        const LowerResult r      = lower_text(source);
+        CHECK_MESSAGE(r.ok, r.diagnostic_text());
+    }
+}
+
+TEST_CASE("cover sequence of a sequence that can never match counts no match") {
+    // Legal: the sequence is used as neither a property nor an antecedent (LRM 16.12.22).
+    const LowerResult r = lower_text(R"(
+        module m;
+            bit clk, a;
+            cover sequence (@(posedge clk) (a ##1 1'b1) intersect a);
+            cover sequence (@(posedge clk) (1 ##1 1) intersect 1);
+            initial #1 $finish;
+        endmodule
+    )");
+    CHECK_MESSAGE(r.ok, r.diagnostic_text());
+}

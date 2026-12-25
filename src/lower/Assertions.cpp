@@ -1218,7 +1218,7 @@ int32_t Lowerer::const_control_arg(const Expression& e, const char* what) {
 void Lowerer::store_control_bit(ir::Signal sig, bool set, hir::Builder& b, ir::SourceLoc l) {
     const ir::Place dst = b.signal(sig, l);
     const ir::Index val = set ? true_const(b, l) : zero_mask(1, b, l);
-    b.store(dst, val, l);
+    b.assign(dst, val, l);
 }
 
 // The same, but holding its current value while the assertion is locked
@@ -1234,7 +1234,7 @@ void Lowerer::store_control_locked(const MonitorControl& ctl,
     const ir::Index locked = load_signal(ctl.lock, b, l);
     const ir::Index cur    = load_signal(sig, b, l);
     const ir::Index val    = b.select(locked, cur, want, l);
-    b.store(dst, val, l);
+    b.assign(dst, val, l);
 }
 
 // One control task's effect on one assertion.
@@ -1629,10 +1629,11 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
     }
 
     const sva::Request request{
-        .property = body,
-        .disable  = disable,
-        .clock    = clocking,
-        .kind     = kind,
+        .property       = body,
+        .disable        = disable,
+        .clock          = clocking,
+        .kind           = kind,
+        .cover_sequence = cover_matches,
     };
     sva::Result lowered = sva::lower(request);
     if (!lowered.ok) {
@@ -1780,7 +1781,7 @@ void Lowerer::emit_expect_wait(uint32_t                                        i
     // which is exact rather than an approximation -- see the guard above.
     const ir::Place req = b.signal(ports.req, l);
     const ir::Index yes = true_const(b, l);
-    b.store(req, yes, l);
+    b.assign(req, yes, l);
     b.expect_wait(id, l);
 }
 
@@ -1933,7 +1934,7 @@ ir::Signal Lowerer::new_cover_counter(ir::SourceLoc l) {
 void Lowerer::bump_cover_counter(ir::Signal counter, hir::Builder& b, ir::SourceLoc l) {
     const ir::Index cur  = b.load(b.signal(counter, l), l);
     const ir::Index next = b.binary(hir::Inst::Tag::Add, cur, int_const(1, counter_bits, b, l), l);
-    b.store(b.signal(counter, l), next, l);
+    b.assign(b.signal(counter, l), next, l);
 }
 
 // What the runtime is told of a site: `op` ('r' files the counts it is given, 'h' is one
@@ -2048,7 +2049,7 @@ void Lowerer::finalize_sva_history() {
         const ir::SourceLoc l   = module_.signal(entry).loc;
         const ir::Place     dst = b.signal(entry, l);
         const ir::Index     val = b.load(b.signal(live, l), l);
-        b.store(dst, val, l);
+        b.assign(dst, val, l);
     }
     sva_history_seeds_.clear();
 }
@@ -2240,7 +2241,7 @@ void Lowerer::finalize_preponed() {
         const ir::SourceLoc l   = module_.signal(shadow).loc;
         const ir::Place     dst = b.signal(shadow, l);
         const ir::Index     val = b.load(b.signal(live, l), l);
-        b.store(dst, val, l);
+        b.assign(dst, val, l);
     }
     // "Did this clocking block's event occur in the current time step" (LRM
     // 14.11's `##0`, and the maturation window of a drive): set in Observed,
@@ -2250,7 +2251,7 @@ void Lowerer::finalize_preponed() {
         const ir::SourceLoc l    = module_.signal(sig).loc;
         const ir::Place     dst  = b.signal(sig, l);
         const ir::Index     zero = zero_mask(1, b, l);
-        b.store(dst, zero, l);
+        b.assign(dst, zero, l);
     }
     for (Body& body : bodies) {
         add_process(ir::Process{ .activation = ir::Activation::Preponed, .ir = body.b->finish(), .scope = body.scope });

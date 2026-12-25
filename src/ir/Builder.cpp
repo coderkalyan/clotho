@@ -8,6 +8,14 @@ Index Builder::arg(uint32_t position, Ref type, SourceLoc loc) {
     return emit({ Inst::Tag::Arg, Inst::Payload{ .arg = { position, type } } }, loc);
 }
 
+Index Builder::store(Place place, Index value, SourceLoc loc) {
+    return emit({ Inst::Tag::Store, InstPayload{ .binary = { place_as_value(place), value } } }, loc);
+}
+
+Index Builder::store_nb(Place place, Index value, SourceLoc loc) {
+    return emit({ Inst::Tag::StoreNb, InstPayload{ .binary = { place_as_value(place), value } } }, loc);
+}
+
 Index Builder::store_nb_gated(Place                lvalue,
                               Index                value,
                               Place                force_site,

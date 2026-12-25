@@ -220,7 +220,7 @@ void Lowerer::warn_bin_value(const Expression& e, const CoverBound& b, const Cov
 // comparison with one unsigned operand. On a signed coverpoint an end the type holds
 // stands for its pattern, whose upper half are the negative values, one above the largest
 // pattern cuts the range there, and a negative one the type cannot hold leaves nothing
-// (docs/LRM_NOTES.md 265). `$` is the type's own extreme in the type's order, so a range
+// (docs/LRM_NOTES.md 186). `$` is the type's own extreme in the type's order, so a range
 // with it, like one between two signed ends or with a real end, is of values.
 void Lowerer::cover_values_in_type(const CoverBound&            lo,
                                    const CoverBound&            hi,
@@ -1024,7 +1024,7 @@ ir::FunctionId Lowerer::build_cover_sample(const slang::ast::CovergroupType&    
         if (embedded) {
             const ir::Place dst   = b.local(fn_ctx_->this_local, fn_ctx_->this_class, l);
             const ir::Index owner = b.cover_query(ir::CoverOp::Ctx, { { b.load(handle, l) } }, word, type_idx, 0, l);
-            b.store(dst, owner, l);
+            b.assign(dst, owner, l);
         }
         for (uint32_t k = 0; k < points.size(); ++k) {
             const slang::ast::CoverpointSymbol& cp = *points[k];
@@ -1126,7 +1126,7 @@ void Lowerer::cover_event_process(const slang::ast::CovergroupType& cgt, uint32_
             fired = b.binary(hir::Inst::Tag::Ne, clk_now, clk_was, l);
             break;
     }
-    b.store(b.signal(prev, l), clk_now, l);
+    b.assign(b.signal(prev, l), clk_now, l);
 
     b.open_region();
     // Walk this type's instances. A registry walk rather than a captured
@@ -1134,7 +1134,7 @@ void Lowerer::cover_event_process(const slang::ast::CovergroupType& cgt, uint32_
     // type, and the runtime owns them all.
     const ir::Place cur_lv = cur.lv(b, l);
     const ir::Index first  = b.cover_query(ir::CoverOp::First, {}, word, type_idx, 0, l);
-    b.store(cur_lv, first, l);
+    b.assign(cur_lv, first, l);
     b.open_region();
     const ir::Index      h    = b.load(cur.lv(b, l), l);
     const ir::Index      pred = b.binary(hir::Inst::Tag::Ne, h, int_const(0, 64, b, l), l);
@@ -1144,7 +1144,7 @@ void Lowerer::cover_event_process(const slang::ast::CovergroupType& cgt, uint32_
     b.call(sample, { { bh } }, l);
     const ir::Place next_lv = cur.lv(b, l);
     const ir::Index next    = b.cover_query(ir::CoverOp::Next, { { bh } }, word, type_idx, 0, l);
-    b.store(next_lv, next, l);
+    b.assign(next_lv, next, l);
     const ir::ExtraSlice body = b.close_region();
     b.open_region();
     const ir::ExtraSlice no_step = b.close_region();

@@ -65,6 +65,7 @@ struct Request {
     // know which event it may skip. Every other one is a multiclock refusal.
     const slang::ast::TimingControl* clock = nullptr;
     ir::AssertionKind kind = ir::AssertionKind::Assert;
+    bool                             cover_sequence = false;
 };
 
 // What came back. On failure, `error` holds a message, `reason` why the
