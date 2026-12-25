@@ -2917,19 +2917,21 @@ TEST_CASE("$writemem orders the addresses of an associative array as its index d
     write_file("clotho_writemem_kept.hex", "stale\n");
     const std::string err = run_capture_stderr(R"(
         module m;
-            logic [7:0] a [bit [63:0]], by [byte];
+            logic [7:0] a [bit [63:0]], by [byte], w [bit [31:0]];
             initial begin
                 a[64'h1000] = 8'h11;
                 a[64'hffff_ffff_8000_0000] = 8'h22;
                 $writememh("clotho_writemem_high.hex", a, 64'h2000, 64'hffff_ffff_ffff_ffff);
                 by[1] = 1;
                 $writememh("clotho_writemem_kept.hex", by, 300);
+                $writememh("clotho_writemem_kept.hex", w, 64'hffff_ffff_ffff_fff0);
             end
         endmodule
     )");
     CHECK(read_file("clotho_writemem_high.hex") == "@ffffffff80000000\n22\n");
     CHECK(read_file("clotho_writemem_kept.hex") == "stale\n");
     CHECK(err.find("$writememh: start address 300 is outside the index type of the array") != std::string::npos);
+    CHECK(err.find("start address 18446744073709551600 is outside the index type") != std::string::npos);
     std::remove("clotho_writemem_high.hex");
     std::remove("clotho_writemem_kept.hex");
 }
@@ -2984,6 +2986,8 @@ TEST_CASE("$writemem rejects an address that 64 bits do not hold") {
             logic [7:0] a [bit [71:0]], s [bit signed [71:0]];
             initial begin
                 $writememh("clotho_writemem_kept.hex", mem, 65'h1_0000_0000_0000_0001);
+                $writememh("clotho_writemem_kept.hex", mem, 2.0**65);
+                $writememh("clotho_writemem_kept.hex", mem, $bitstoreal(64'h7ff8_0000_0000_0000));
                 $writememh("clotho_writemem_kept.hex", n, 64'hffff_ffff_ffff_ffff);
                 $writememh("clotho_writemem_kept.hex", mem, {1'bx, 64'h2});
                 a[1] = 1;
@@ -2996,7 +3000,7 @@ TEST_CASE("$writemem rejects an address that 64 bits do not hold") {
     )");
     CHECK(read_file("clotho_writemem_kept.hex") == "stale\n");
     CHECK(read_file("clotho_writemem_high.hex") == "@4\n04\n");
-    CHECK(count_substr(err, "has an x or z bit or is too large for an address") == 4);
+    CHECK(count_substr(err, "has an x or z bit or is outside the addresses of the array") == 6);
     CHECK(err.find("has no 64-bit address") == std::string::npos);
     std::remove("clotho_writemem_kept.hex");
     std::remove("clotho_writemem_high.hex");

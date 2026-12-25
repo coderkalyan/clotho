@@ -95,11 +95,23 @@ void Lowerer::lower_dumpvars(const CallExpression& call, hir::Builder& b) {
 // holds the whole argument, 65 bits or more. The operand widens by its own signedness (LRM
 // 11.8.3, as coerce does): an unsigned `reg [7:0]` holding 200 is address 200, not -56. It
 // keeps its domain, so the backend can still see an x or z bit, and a value that a 64-bit
-// address cannot hold.
-ir::Index Lowerer::lower_address_arg(const Expression& expr, hir::Builder& b) {
-    const auto    width = std::max(static_cast<uint32_t>(expr.type->getBitWidth()), 64u) + 1;
+// address cannot hold. A real is rounded, and the conversion wraps one that is too large, so a
+// `write`, which judges the address, first turns NaN and a magnitude of 2^64 or more into 2^65.
+ir::Index Lowerer::lower_address_arg(const Expression& expr, hir::Builder& b, bool write) {
+    using T                 = hir::Inst::Tag;
+    const ir::SourceLoc l   = loc(expr);
+    ir::Index           v   = lower_expr(expr, b);
+    const bool          big = write && expr.type->isFloating();
+    if (big) {
+        const ir::Ref ty   = lower_type(*expr.type);
+        const auto    real = [&](double x) { return b.constant(module_.pool.put_real(ty, x), l); };
+        const auto    fits =
+          b.binary(T::Land, b.binary(T::FLt, v, real(0x1p64), l), b.binary(T::FGt, v, real(-0x1p64), l), l);
+        v = b.select(fits, v, real(0x1p65), l);
+    }
+    const auto    width = big ? 67u : std::max(static_cast<uint32_t>(expr.type->getBitWidth()), 64u) + 1;
     const ir::Ref wide  = make_int_type(width, expr.type->isFourState());
-    return coerce(lower_expr(expr, b), *expr.type, wide, b, loc(expr));
+    return coerce(v, *expr.type, wide, b, l);
 }
 
 // Whether the memory argument of $readmem / $fread names what the load can fill
@@ -272,10 +284,10 @@ void Lowerer::lower_readmem(const CallExpression& call, bool hex, bool write, hi
     ir::Index        start      = ir::kNoIndex;
     ir::Index        finish     = ir::kNoIndex;
     if (args.size() >= 3) {
-        start = lower_address_arg(*args[2], b);
+        start = lower_address_arg(*args[2], b, write);
     }
     if (args.size() >= 4) {
-        finish = lower_address_arg(*args[3], b);
+        finish = lower_address_arg(*args[3], b, write);
     }
     const ir::ReadMemInfo info{ .start      = start,
                                 .finish     = finish,
@@ -2123,10 +2135,10 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
             ir::Index        start     = ir::kNoIndex;
             ir::Index        cnt       = ir::kNoIndex;
             if (args.size() >= 3) {
-                start = lower_address_arg(*args[2], b);
+                start = lower_address_arg(*args[2], b, /*write=*/false);
             }
             if (args.size() >= 4) {
-                cnt = lower_address_arg(*args[3], b);
+                cnt = lower_address_arg(*args[3], b, /*write=*/false);
             }
             const ir::FreadMemInfo info{ .start      = start,
                                          .count      = cnt,

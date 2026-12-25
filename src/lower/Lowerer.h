@@ -4533,7 +4533,7 @@ private:
 
     ir::Index lower_string_arg(const Expression& expr, hir::Builder& b);
 
-    ir::Index lower_address_arg(const Expression& expr, hir::Builder& b);
+    ir::Index lower_address_arg(const Expression& expr, hir::Builder& b, bool write);
 
     // The array a $readmem / $fread loads or a $writemem writes (LRM 21.4, 21.3.4.4, 21.5),
     // as ReadMemInfo and FreadMemInfo name it: `target` the array lvalue, or the one an

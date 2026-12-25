@@ -1483,14 +1483,20 @@ AddressRange address_range(const LoadArgs& a, int64_t lowest, int64_t highest, u
 
 // Whether the task's `start` or `finish` is an error, which it reports: one that is no address
 // (`a.bad_address`), or one `has` says the array, whose addresses `where` names, does not have.
-// `nothing` says what the error leaves undone.
+// `nothing` says what the error leaves undone, and `is_unsigned` that the addresses are unsigned
+// numbers.
 template<typename Has>
-bool rejects_addresses(const LoadArgs& a, Has&& has, const std::string& where, const char* nothing) {
+bool rejects_addresses(const LoadArgs&    a,
+                       Has&&              has,
+                       const std::string& where,
+                       const char*        nothing,
+                       bool               is_unsigned = false) {
     if (a.bad_address) {
         mem_load_report(
           a.site,
           true,
-          fmt::format("{}: the start or finish address has an x or z bit or is too large for an address", a.task),
+          fmt::format("{}: the start or finish address has an x or z bit or is outside the addresses of the array",
+                      a.task),
           nothing);
         return true;
     }
@@ -1498,8 +1504,9 @@ bool rejects_addresses(const LoadArgs& a, Has&& has, const std::string& where, c
         if (!given || has(at)) {
             return false;
         }
+        const std::string address = is_unsigned ? fmt::to_string(static_cast<uint64_t>(at)) : fmt::to_string(at);
         mem_load_report(
-          a.site, true, fmt::format("{}: {} address {} is outside {}", a.task, which, at, where), nothing);
+          a.site, true, fmt::format("{}: {} address {} is outside {}", a.task, which, address, where), nothing);
         return true;
     };
     return outside(a.has_start, a.start, "start") || outside(a.has_finish, a.finish, "finish");
@@ -1834,7 +1841,11 @@ void write_words(ArrayWords& sink, RowOrder& order, const LoadArgs& a, bool any,
 // alone. An element whose index no 64-bit address holds is left out, with a warning.
 void write_assoc_words(AssocWords& sink, RowOrder& order, const LoadArgs& a) {
     if (rejects_addresses(
-          a, [&](int64_t at) { return sink.has_address(at); }, "the index type of the array", "nothing was written")) {
+          a,
+          [&](int64_t at) { return sink.has_address(at); },
+          "the index type of the array",
+          "nothing was written",
+          /*is_unsigned=*/sink.flip() == 0)) {
         return;
     }
     MemFile file(a);
