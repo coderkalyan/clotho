@@ -732,8 +732,8 @@ public:
     // `str`. No SSA operands.
     Index test_plusargs(std::string_view str, SourceLoc loc);
     // $value$plusargs(user_string, var): on a matching plusarg, convert its
-    // remainder per `conv` ('d'/'o'/'b'/'h'/'s') into the output place `dst`
-    // and yield nonzero; otherwise leave `dst` untouched and yield 0. `prefix`
+    // remainder per `conv`, a lowercase format character, into the output place
+    // `dst` and yield 1; otherwise leave `dst` untouched and yield 0. `prefix`
     // is the plusarg_string portion of user_string.
     Index value_plusargs(Place dst, std::string_view prefix, char conv, SourceLoc loc);
 

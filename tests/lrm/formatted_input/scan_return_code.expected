@@ -1,0 +1,4 @@
+second does not match: 1 1.500000 9.000000
+input ends after first: 1 1.500000 9.000000
+empty: -1 8.000000
+blank: -1 8.000000

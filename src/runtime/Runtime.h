@@ -899,13 +899,22 @@ int32_t rt_ferror_str(int32_t fd, struct rt_string* dst, const rt_alloc_site* si
 // One output destination of a $fscanf / $sscanf conversion: the must|may plane
 // pointer (2*`width` bits), the z plane pointer (`width` bits), and the width. The
 // conversion char in the format decides how the parsed value is stored here.
-// `flags` bit0: `mm` is a narrow 2-state slot holding the bare iW value — only
+// `flags` rt_scan_narrow: `mm` is a narrow 2-state slot holding the bare iW value — only
 // `width` bits are written (x/z parsed digits drop to 0 per LRM 6.3.1) and `z`
 // is null.
-// `flags` bit1: the destination is a `string` object. `str` / `site` are set and
+// `flags` rt_scan_string: the destination is a `string` object. `str` / `site` are set and
 // the plane fields are null / 0 — a scanned %s token is assigned to the handle
 // verbatim, and any other conversion stores its value cast to string (LRM 6.16,
 // sized like an unsized literal; docs/LRM_NOTES.md).
+// `flags` rt_scan_real: the destination at `mm` is a `double`, or a `float` when `width` is
+// 32. It gets the value nearest to the number read, whose x and z bits are 0 (LRM
+// 6.12.1). A real number is rounded for a packed destination; a `string` takes
+// none, and a real takes no %s.
+enum {
+    rt_scan_narrow = 1,
+    rt_scan_string = 2,
+    rt_scan_real   = 4,
+};
 typedef struct rt_scan_arg {
     uint8_t* mm;
     uint8_t* z;
@@ -917,7 +926,7 @@ typedef struct rt_scan_arg {
 
 // $fscanf(fd, fmt, args) (LRM §21.3.4): parse the descriptor's input per `fmt`,
 // writing each conversion into the matching `args` descriptor. Supports d/o/b/h/x
-// (with x/z digits), c, s, `*` suppression and a field width. -> the number of
+// (with x/z digits), e/f/g, c, s, `*` suppression and a field width. -> the number of
 // stored conversions, or -1 if the input is exhausted before the first.
 int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_scan_arg* args);
 
@@ -1269,27 +1278,13 @@ int32_t rt_test_plusargs(const char* s, uint32_t len);
 
 // $value$plusargs(user_string, var) (LRM §21.6): `prefix`/`prefix_len` are
 // the plusarg_string portion of user_string (a compile-time literal); `conv`
-// is the format character ('d'/'o'/'b'/'h'/'x'/'s'), whose digits are those of
-// rt_sscanf. Searches the plusargs in
-// order for one whose prefix matches `prefix`; on a match, converts its
-// remainder per `conv` into `arg` (zero-padded / truncated to `arg->width`,
-// a negative value always truncates, an illegal character writes 'bx) and
-// returns nonzero. On no match, `arg` is left untouched and the function
-// returns 0.
+// is the lowercase format character. Searches the plusargs in order for one
+// whose prefix matches `prefix`. If there is none, `arg` is left untouched and
+// the result is 0. Otherwise the rest of it is converted into `arg` as a $sscanf
+// conversion is, and the result is 1. Three things differ: %s takes all of the
+// rest, an empty rest is zero or empty, and one that is not a single number gives
+// 'bx.
 int32_t rt_value_plusargs(const char* prefix, uint32_t prefix_len, uint32_t conv, const rt_scan_arg* arg);
-
-// $value$plusargs(user_string, var) with a `string`-typed var (LRM §21.6). For
-// `conv` 's', the clause's "%s -- string (no conversion)" form, the remainder is
-// the value, so there is no width to pad or truncate to and no illegal
-// character to reject. For a numeric `conv` the remainder converts as in
-// rt_value_plusargs and the value is stored cast to string (LRM 6.16), sized like
-// an unsized literal (docs/LRM_NOTES.md). On a match the result is assigned to
-// `dst` (empty when the plusarg has no remainder, which is the clause's "empty
-// string value") and the function returns nonzero; on no match `dst` is left
-// untouched and it returns 0. `site` locates the assignment for an
-// allocation-failure report.
-int32_t rt_value_plusargs_str(const char* prefix, uint32_t prefix_len, uint32_t conv, struct rt_string* dst,
-                              const rt_alloc_site* site);
 
 // -- Deferred nonblocking writes to unpacked-array elements --
 //

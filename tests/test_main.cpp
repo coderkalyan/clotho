@@ -58,7 +58,8 @@ void limit_child() {
 // through lower_files so the buffer is named "source", matching what the same
 // design produces in-process. CLOTHO_TEST_DPI_LIB, when set, names a relocatable
 // object to link into the JIT (`--dpi-lib`): the C side of a design whose C calls
-// an export (dpi_test.cpp). CLOTHO_TEST_ACTIVATION_LIMIT, when set, is the run's
+// an export (dpi_test.cpp). CLOTHO_TEST_ARGS, when set, names a file with one
+// plusarg of the run per line (lrm_test.cpp). CLOTHO_TEST_ACTIVATION_LIMIT, when set, is the run's
 // SimulationConfig::activation_limit.
 int run_design(const char* path) {
     binary_std_streams();
@@ -82,10 +83,24 @@ int run_design(const char* path) {
     if (const char* const limit = std::getenv("CLOTHO_TEST_ACTIVATION_LIMIT"); limit != nullptr) {
         config.activation_limit = std::stoull(limit);
     }
+    std::string                   args;
+    std::vector<std::string_view> plusargs;
+    if (const char* const file = std::getenv("CLOTHO_TEST_ARGS"); file != nullptr) {
+        args = clotho::test::detail::read_file(file);
+        for (std::string_view rest = args; !rest.empty();) {
+            const std::string_view line = rest.substr(0, rest.find('\n'));
+            if (!line.starts_with('+')) {
+                std::fprintf(stderr, "%s: every line has to begin with '+'\n", file);
+                return 1;
+            }
+            plusargs.push_back(line.substr(1));
+            rest.remove_prefix(std::min(line.size() + 1, rest.size()));
+        }
+    }
     // Windows' std::system returns the child's status, where -1 also means that nothing
     // started, so a setup failure must not pass through as run_jit returns it.
     return clotho::ir::process_status(
-      clotho::ir::run_jit(*r.module, /*timings=*/nullptr, config, /*plusargs=*/{}, clotho::loc_resolver(r)));
+      clotho::ir::run_jit(*r.module, /*timings=*/nullptr, config, plusargs, clotho::loc_resolver(r)));
 }
 
 // Lower-design child mode: lower the file through the driver, as the LRM suites'

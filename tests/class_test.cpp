@@ -903,13 +903,13 @@ TEST_CASE("class: a stub's run-time report holds the refusal's text whole") {
     const auto run = clotho::test::run_design_captured("package p;\n"
                                                        "  class c;\n"
                                                        "    static function int f(); real r; "
-                                                       "return $value$plusargs(\"A=%f\", r); endfunction\n"
+                                                       "return $sscanf(\"1\", \"%t\", r); endfunction\n"
                                                        "    static int x = f();\n"
                                                        "  endclass\n"
                                                        "endpackage\n"
                                                        "module m; initial $display(p::c::x); endmodule\n");
     CHECK(clotho::test::design_exit_code(run) == 1);
-    CHECK_MESSAGE(run.err.find("%f") != std::string::npos, run.err);
+    CHECK_MESSAGE(run.err.find("%t") != std::string::npos, run.err);
     CHECK_MESSAGE(run.err.find("[unsupported-construct]") != std::string::npos, run.err);
 }
 

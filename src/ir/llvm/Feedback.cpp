@@ -6,240 +6,67 @@
 
 namespace clotho::ir::backend {
 
-void DesignEmitter::plan_feedback() {
-    const bool collect =
+static feedback::SavedProfile read_saved_profile(const std::string& path) {
+    std::FILE* const f = std::fopen(path.c_str(), "rb");
+    if (f == nullptr) {
+        throw BackendError{ ErrorReason::Invocation, "--feedback-use: cannot read '" + path + "'" };
+    }
+    std::string text;
+    char        buf[65536];
+    size_t      n = 0;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) {
+        text.append(buf, n);
+    }
+    std::fclose(f);
+    std::string                           error;
+    std::optional<feedback::SavedProfile> saved = feedback::parse_profile(text, error);
+    if (!saved) {
+        throw BackendError{ ErrorReason::Invocation, "--feedback-use: '" + path + "', " + error };
+    }
+    return std::move(*saved);
+}
+
+void DesignEmitter::build_feedback() {
+    const bool count =
       !config_.feedback_report.empty() || !config_.feedback_save.empty() || config_.tier_up_after.has_value();
-    const bool use     = !config_.feedback_use.empty();
-    if (!collect && !use) {
+    const bool use = !config_.feedback_use.empty();
+    if (!count && !use) {
         return;
     }
-    const auto where = [&](SourceSpan span) { return resolve_ ? resolve_(span).where : std::string("<unknown>"); };
-
-    feedback::SavedProfile saved;
+    const feedback::SavedProfile saved = use ? read_saved_profile(config_.feedback_use) : feedback::SavedProfile{};
+    feedback_.emplace(mod_,
+                      tree_,
+                      *queries_,
+                      FeedbackPlan::Groups{ .members  = sched_state_.groups,
+                                            .in_turn  = sched_state_.thunk_group,
+                                            .ordinals = sched_state_.proc_sched_ord },
+                      [&](SourceSpan span) {
+                          // Only the report of a counted run shows them.
+                          return !count ? std::string() : resolve_ ? resolve_(span).where : std::string("<unknown>");
+                      });
+    const feedback::Map& map = feedback_->map();
     if (use) {
-        std::string text;
-        if (std::FILE* const f = std::fopen(config_.feedback_use.c_str(), "rb")) {
-            char   buf[65536];
-            size_t n = 0;
-            while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) {
-                text.append(buf, n);
-            }
-            std::fclose(f);
-        } else {
-            throw BackendError{ ErrorReason::Invocation, "--feedback-use: cannot read '" + config_.feedback_use + "'" };
-        }
-        std::string                           error;
-        std::optional<feedback::SavedProfile> parsed = feedback::parse_profile(text, error);
-        if (!parsed) {
-            throw BackendError{ ErrorReason::Invocation, "--feedback-use: '" + config_.feedback_use + "', " + error };
-        }
-        saved = std::move(*parsed);
-    }
-    uint32_t used    = 0;
-    uint32_t stale   = 0;
-    uint32_t missing = 0;
-    // Each body's site node, shared by its instances' Irs, by (owner symbol, key).
-    std::map<std::pair<std::string, feedback::BodyKey>, llvm::MDNode*> site_body;
-
-    // An instance of a unit shares the unit's owner; one of no unit is an owner of
-    // its own (unit_symbol), and code of no instance is root's.
-    const auto owner_symbol = [&](uint32_t anchor) {
-        return (anchor != SignalSlot::no_anchor ? unit_symbol(tree_[anchor]) : std::string(kRootSymbol)) + ".fb";
-    };
-    const auto may_end_run = [&](const Ir& ir, Index i) {
-        switch (ir.tag(i)) {
-            case Inst::Tag::Call:
-                return callee_may_finish(ir.extra_data<CallInfo>(ir.payload(i).extra).func);
-            case Inst::Tag::CallVirtual:
-                return virtual_call_may_finish();
-            default:
-                return false;
-        }
-    };
-
-    // A thunk group counts one activation per all its members unless a member can exit early;
-    // later members then count their own.
-    const auto procs = mod_.processes();
-    using Members    = std::vector<uint32_t>;
-    std::vector<Members> entry_group(procs.size());
-    for (uint32_t g = 0; g < sched_state_.groups.size(); ++g) {
-        if (!sched_state_.thunk_group[g]) {
-            continue;
-        }
-        Members ords;
-        for (const uint32_t m : sched_state_.groups[g]) {
-            ords.push_back(sched_state_.proc_sched_ord[m]);
-        }
-        for (const uint32_t m : sched_state_.groups[g]) {
-            entry_group[m]  = ords;
-            const Ir& ir    = procs[m].ir;
-            bool      leave = false;
-            for (uint32_t i = 0; i < ir.inst_count() && !leave; ++i) {
-                const auto      idx = static_cast<Index>(i);
-                const Inst::Tag t   = ir.tag(idx);
-                leave               = ends_body(t) || may_end_run(ir, idx);
-            }
-            if (leave) {
-                break;
-            }
-        }
-    }
-    {
-        std::map<std::pair<std::string, uint32_t>, std::optional<Members>> agreed;
-        for (uint32_t k = 0; k < procs.size(); ++k) {
-            const auto [it, fresh] =
-              agreed.try_emplace(std::pair(owner_symbol(process_anchor(procs[k])), sched_state_.proc_sched_ord[k]), entry_group[k]);
-            if (!fresh && it->second != entry_group[k]) {
-                it->second = std::nullopt;
-            }
-        }
-        for (uint32_t k = 0; k < procs.size(); ++k) {
-            const auto& a = agreed.at(std::pair(owner_symbol(process_anchor(procs[k])), sched_state_.proc_sched_ord[k]));
-            if (!a) {
-                entry_group[k].clear();
-            }
-        }
-    }
-    std::map<std::pair<uint32_t, Members>, uint32_t> group_counter;
-
-    std::vector<ModuleEnv*>                             envs;
-    std::vector<std::map<feedback::BodyKey, uint32_t>>  body_of;
-    ankerl::unordered_dense::map<std::string, uint32_t> owner_of;
-    const auto                                          add = [&](uint32_t          anchor,
-                                                                  feedback::BodyKey key,
-                                                                  const Ir&         ir,
-                                                                  SourceSpan        span,
-                                                                  ModuleEnv*        env,
-                                                                  const Members&    group) {
-        // Any instruction with an effect can lower to a branch on whether a store
-        // changed what it wrote (service_after_write).
-        const auto           hosts_gen = [&](Index i) { return !tag_info(ir.tag(i)).pure; };
-        const auto           ends      = [&](Index i) { return may_end_run(ir, i); };
-        feedback::BodyLayout layout    = feedback::layout_body(ir, ends, hosts_gen, !group.empty());
-        if (layout.sites.empty() && layout.reach.empty()) {
-            return;
-        }
-        std::string symbol = owner_symbol(anchor);
-        const auto key_of = std::pair(symbol, key);
-        auto [sit, fresh] = site_body.try_emplace(key_of, nullptr);
-        if (fresh) {
-            sit->second =
-              llvm::MDNode::get(ctx_,
-                                { llvm::MDString::get(ctx_, symbol),
-                                  llvm::ConstantAsMetadata::get(b_.getInt32(static_cast<uint32_t>(key.kind))),
-                                  llvm::ConstantAsMetadata::get(b_.getInt32(key.ordinal)) });
-            if (use) {
-                const auto saved_it = saved.bodies.find(key_of);
-                if (saved_it == saved.bodies.end()) {
-                    ++missing;
-                } else if (std::optional<feedback::BodyWeights> w = feedback::weights_of(layout, saved_it->second)) {
-                    ++used;
-                    profile_.bodies.emplace(key_of, std::move(*w));
-                } else {
-                    ++stale;
-                }
-            }
-        }
-        site_body_of_.emplace(&ir, sit->second);
-        if (!collect) {
-            return;
-        }
-        const auto [oit, fresh_owner] = owner_of.try_emplace(symbol, static_cast<uint32_t>(feedback_.owners.size()));
-        if (fresh_owner) {
-            feedback_.owners.push_back(feedback::Owner{ .symbol = std::move(symbol) });
-            envs.push_back(env);
-            body_of.emplace_back();
-            gen_of_.emplace_back();
-        }
-        const uint32_t   o           = oit->second;
-        feedback::Owner& owner       = feedback_.owners[o];
-        const auto [bit, fresh_body] = body_of[o].try_emplace(key, static_cast<uint32_t>(owner.bodies.size()));
-        if (fresh_body) {
-            feedback::Body body{ .key = key, .where = where(span), .base = owner.counters };
-            body.site_where.reserve(layout.sites.size());
-            for (const feedback::BranchSite& s : layout.sites) {
-                body.site_where.push_back(where(SourceSpan{ ir.loc(s.inst), ir.end(s.inst) }));
-            }
-            owner.counters += static_cast<uint32_t>(layout.probes.size());
-            if (!group.empty()) {
-                const auto [git, fresh_group] = group_counter.try_emplace(std::pair(o, group), owner.counters);
-                if (fresh_group) {
-                    ++owner.counters;
-                }
-                body.entry_from = git->second;
-            }
-            body.layout = std::move(layout);
-            owner.bodies.push_back(std::move(body));
-        } else {
-            // Another instance's copy of a body the owner has: the same instruction
-            // indices, so the same probes.
-            [[maybe_unused]] const std::vector<feedback::Probe>& have = owner.bodies[bit->second].layout.probes;
-            assert(std::ranges::equal(have,
-                                      layout.probes,
-                                      [](const feedback::Probe& a, const feedback::Probe& b) {
-                                          return a.inst == b.inst && a.kind == b.kind && a.edge == b.edge &&
-                                                 a.slot == b.slot;
-                                      }) &&
-                   "bodies with one owner and key have the same probes");
-        }
-        feedback_of_.emplace(&ir, FeedbackBody{ .owner = o, .body = bit->second });
-    };
-
-    for (uint32_t k = 0; k < procs.size(); ++k) {
-        const uint32_t a = process_anchor(procs[k]);
-        add(a,
-            { feedback::BodyKey::Kind::Process, sched_state_.proc_sched_ord[k] },
-            procs[k].ir,
-            procs[k].span,
-            home_env(a),
-            entry_group[k]);
-    }
-    for (uint32_t f = 0; f < mod_.function_count(); ++f) {
-        const auto      id = static_cast<FunctionId>(f);
-        const Function& fn = mod_.function(id);
-        if (fn.is_dpi) {
-            continue;
-        }
-        // A function of an instance by its ordinal in the unit, which every
-        // instance agrees on; root's are never shared, so by their id.
-        const uint32_t a       = subroutine_anchor(fn);
-        const uint32_t ordinal = a != SignalSlot::no_anchor ? tree_.function_home(static_cast<FunctionId>(f)).ordinal : f;
-        add(a, { feedback::BodyKey::Kind::Function, ordinal }, fn.ir, fn.span, subroutine_env(id), Members{});
-    }
-    if (use) {
+        feedback::SavedWeights weights = feedback::weights_of(map, saved);
         std::fprintf(stderr,
                      "--feedback-use: %u bodies weighted, %u changed since the profile, %u not in it\n",
-                     used,
-                     stale,
-                     missing);
+                     weights.used,
+                     weights.stale,
+                     weights.missing);
+        profile_ = std::move(weights.weights);
     }
-    group_fb_.assign(sched_state_.groups.size(), FeedbackCounter{});
-    for (uint32_t g = 0; g < sched_state_.groups.size(); ++g) {
-        const Members& ords = entry_group[sched_state_.groups[g].front()];
-        const auto     oit  = owner_of.find(owner_symbol(process_anchor(procs[sched_state_.groups[g].front()])));
-        if (!sched_state_.thunk_group[g] || oit == owner_of.end()) {
-            continue;
-        }
-        Members all;
-        for (const uint32_t m : sched_state_.groups[g]) {
-            all.push_back(sched_state_.proc_sched_ord[m]);
-        }
-        assert((ords.empty() || ords == all) && "a counted member names its own group");
-        if (const auto cit = group_counter.find(std::pair(oit->second, all)); cit != group_counter.end()) {
-            group_fb_[g] = FeedbackCounter{ .owner = oit->second, .slot = static_cast<int64_t>(cit->second) };
-        }
+    if (!count) {
+        return;
     }
-
-    feedback_gvs_.reserve(feedback_.owners.size());
-    for (size_t o = 0; o < feedback_.owners.size(); ++o) {
-        const feedback::Owner& owner = feedback_.owners[o];
+    feedback_gvs_.reserve(map.owners.size());
+    for (size_t o = 0; o < map.owners.size(); ++o) {
+        const feedback::Owner& owner = map.owners[o];
         auto* const            ty    = llvm::ArrayType::get(b_.getInt64Ty(), owner.counters);
-        auto* const gv = new llvm::GlobalVariable(envs[o]->llmod,
-                                                  ty,
-                                                  false,
-                                                  llvm::GlobalValue::ExternalLinkage,
-                                                  llvm::ConstantAggregateZero::get(ty),
-                                                  owner.symbol);
+        auto* const            gv    = new llvm::GlobalVariable(home_env(feedback_->instance(o))->llmod,
+                                                                ty,
+                                                                false,
+                                                                llvm::GlobalValue::ExternalLinkage,
+                                                                llvm::ConstantAggregateZero::get(ty),
+                                                                owner.symbol);
         gv->setAlignment(llvm::Align(8));
         gv->setDSOLocal(true);
         assert(gv->getName() == owner.symbol && "an owner's symbol names nothing else");
@@ -247,14 +74,28 @@ void DesignEmitter::plan_feedback() {
     }
 }
 
+// One thread runs every process, so a plain increment counts exactly.
+void BodyEmitter::emit_count(FeedbackPlan::Counter counter, const char* name) {
+    llvm::Value* const slot = b_.CreateConstInBoundsGEP1_32(
+      b_.getInt64Ty(), design_.sym(design_.feedback_gvs_[counter.owner]), counter.slot, name);
+    b_.CreateStore(b_.CreateAdd(b_.CreateLoad(b_.getInt64Ty(), slot), b_.getInt64(1)), slot);
+}
+
+const FeedbackPlan::Place* BodyEmitter::feedback_place() const {
+    return design_.feedback_ ? design_.feedback_->of(ir_) : nullptr;
+}
+
+const FeedbackPlan::Place* BodyEmitter::counted_place() const {
+    return design_.feedback_gvs_.empty() ? nullptr : design_.feedback_->of(ir_);
+}
+
 void BodyEmitter::emit_group_count(uint32_t g) {
-    if (g >= design_.group_fb_.size() || design_.group_fb_[g].slot < 0) {
+    if (design_.feedback_gvs_.empty()) {
         return;
     }
-    const FeedbackCounter& c    = design_.group_fb_[g];
-    llvm::Value* const     slot = b_.CreateConstInBoundsGEP1_32(
-      b_.getInt64Ty(), design_.sym(design_.feedback_gvs_[c.owner]), static_cast<uint32_t>(c.slot), "fb.group");
-    b_.CreateStore(b_.CreateAdd(b_.CreateLoad(b_.getInt64Ty(), slot), b_.getInt64(1)), slot);
+    if (const auto counter = design_.feedback_->group(g)) {
+        emit_count(*counter, "fb.group");
+    }
 }
 
 namespace {
@@ -265,14 +106,27 @@ constexpr llvm::StringLiteral kSiteKind = "clotho.site";
 
 } // namespace
 
+// Names the branch for apply_profile: `!{!{owner symbol, kind, ordinal}, inst, seq}`, the first
+// the body and `seq` the ordinal of a GenSite or kIrSite.
+llvm::SmallVector<llvm::Metadata*, 4> BodyEmitter::site_name(const FeedbackPlan::Place& place,
+                                                             uint32_t                   inst,
+                                                             uint32_t                   seq) {
+    const feedback::BodyKey& key = design_.feedback_->body(place).key;
+    const auto               num = [&](uint32_t v) { return llvm::ConstantAsMetadata::get(b_.getInt32(v)); };
+    llvm::MDNode* const      body =
+      llvm::MDNode::get(ctx_,
+                        { llvm::MDString::get(ctx_, design_.feedback_->map().owners[place.owner].symbol),
+                          num(static_cast<uint32_t>(key.kind)),
+                          num(key.ordinal) });
+    return { body, num(inst), num(seq) };
+}
+
 void BodyEmitter::tag_site(llvm::Instruction* br, Index inst, std::span<const uint32_t> case_arms) {
-    const auto it = design_.site_body_of_.find(ir_);
-    if (it == design_.site_body_of_.end()) {
+    const FeedbackPlan::Place* const place = feedback_place();
+    if (place == nullptr) {
         return;
     }
-    llvm::SmallVector<llvm::Metadata*, 4> ops{ it->second,
-                                               llvm::ConstantAsMetadata::get(b_.getInt32(static_cast<uint32_t>(inst))),
-                                               llvm::ConstantAsMetadata::get(b_.getInt32(kIrSite)) };
+    llvm::SmallVector<llvm::Metadata*, 4> ops = site_name(*place, static_cast<uint32_t>(inst), kIrSite);
     if (!case_arms.empty()) {
         llvm::SmallVector<llvm::Metadata*, 16> arms;
         for (const uint32_t a : case_arms) {
@@ -293,43 +147,27 @@ BodyEmitter::GenBranch BodyEmitter::gen_cond_br(llvm::Value*      cond,
         return g;
     }
     const uint32_t ordinal = gen_seq_++;
-    if (const auto sit = design_.site_body_of_.find(ir_); sit != design_.site_body_of_.end()) {
-        br->setMetadata(kSiteKind,
-                        llvm::MDNode::get(ctx_,
-                                          { sit->second,
-                                            llvm::ConstantAsMetadata::get(b_.getInt32(gen_inst_)),
-                                            llvm::ConstantAsMetadata::get(b_.getInt32(ordinal)) }));
+    const FeedbackPlan::Place* const place   = feedback_place();
+    if (place != nullptr) {
+        br->setMetadata(kSiteKind, llvm::MDNode::get(ctx_, site_name(*place, gen_inst_, ordinal)));
     }
-    if (const auto fit = design_.feedback_of_.find(ir_); fit != design_.feedback_of_.end()) {
-        const uint32_t   o     = fit->second.owner;
-        feedback::Owner& owner = design_.feedback_.owners[o];
-        feedback::Body&  body  = owner.bodies[fit->second.body];
-        const auto [it, fresh] = design_.gen_of_[o].try_emplace(std::tuple(fit->second.body, gen_inst_, ordinal),
-                                                        static_cast<uint32_t>(body.gen.size()));
-        if (fresh) {
-            const auto inst = static_cast<Index>(gen_inst_);
-            body.gen.push_back(feedback::GenSite{ .inst = inst, .ordinal = ordinal, .slot = owner.counters++ });
-            body.gen_where.push_back(loc_text(inst).where);
-        }
-        g.slot  = body.gen[it->second].slot;
-        g.owner = o;
+    if (place != nullptr && !design_.feedback_gvs_.empty()) {
+        const auto inst = static_cast<Index>(gen_inst_);
+        g               = design_.feedback_->gen_site(*place, inst, ordinal, [&] { return loc_text(inst).where; });
     }
     return g;
 }
 
 void BodyEmitter::emit_gen_taken(const GenBranch& g) {
-    if (g.slot < 0) {
-        return;
+    if (g) {
+        emit_count(*g, "fb.gen");
     }
-    llvm::Value* const slot = b_.CreateConstInBoundsGEP1_32(
-      b_.getInt64Ty(), design_.sym(design_.feedback_gvs_[g.owner]), static_cast<uint32_t>(g.slot), "fb.gen");
-    b_.CreateStore(b_.CreateAdd(b_.CreateLoad(b_.getInt64Ty(), slot), b_.getInt64(1)), slot);
 }
 
 void DesignEmitter::finalize_feedback() {
     for (size_t o = 0; o < feedback_gvs_.size(); ++o) {
         llvm::GlobalVariable* const old   = feedback_gvs_[o];
-        const uint32_t              total = feedback_.owners[o].counters;
+        const uint32_t              total = feedback_->map().owners[o].counters;
         if (llvm::cast<llvm::ArrayType>(old->getValueType())->getNumElements() == total) {
             continue;
         }
@@ -347,27 +185,17 @@ void DesignEmitter::finalize_feedback() {
     }
 }
 
-bool BodyEmitter::has_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge) const {
-    const auto it = design_.feedback_of_.find(ir_);
-    return it != design_.feedback_of_.end() &&
-           feedback::find_probe(
-             design_.feedback_.owners[it->second.owner].bodies[it->second.body].layout.probes, inst, kind, edge) != nullptr;
+const feedback::Probe* BodyEmitter::feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge) const {
+    const FeedbackPlan::Place* const place = counted_place();
+    return place == nullptr ? nullptr
+                            : feedback::find_probe(design_.feedback_->body(*place).layout.probes, inst, kind, edge);
 }
 
 void BodyEmitter::emit_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge) {
-    const auto it = design_.feedback_of_.find(ir_);
-    if (it == design_.feedback_of_.end()) {
-        return;
+    if (const feedback::Probe* const probe = feedback_probe(inst, kind, edge)) {
+        const FeedbackPlan::Place& place = *counted_place();
+        emit_count({ .owner = place.owner, .slot = design_.feedback_->body(place).base + probe->slot }, "fb");
     }
-    const feedback::Body&  body  = design_.feedback_.owners[it->second.owner].bodies[it->second.body];
-    const feedback::Probe* probe = feedback::find_probe(body.layout.probes, inst, kind, edge);
-    if (probe == nullptr) {
-        return;
-    }
-    // One thread runs every process, so a plain increment counts exactly.
-    llvm::Value* const slot = b_.CreateConstInBoundsGEP1_32(
-      b_.getInt64Ty(), design_.sym(design_.feedback_gvs_[it->second.owner]), body.base + probe->slot, "fb");
-    b_.CreateStore(b_.CreateAdd(b_.CreateLoad(b_.getInt64Ty(), slot), b_.getInt64(1)), slot);
 }
 
 } // namespace clotho::ir::backend

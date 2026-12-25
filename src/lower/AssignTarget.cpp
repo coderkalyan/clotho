@@ -203,10 +203,10 @@ void Lowerer::write_pattern_from(const AssignTarget::Concat& pattern,
 }
 
 // Assigns the result of a system task: a number or text for an integral target, whose low bits
-// it takes, or text for a string or an array of byte.
+// it takes, text for a string or an array of byte, or a real for one.
 void Lowerer::write_task_result(const AssignTarget& target, ir::Index value, hir::Builder& b, ir::SourceLoc l) {
     const slang::ast::Type& type = *target.expr->type;
-    if (type.isString()) {
+    if (type.isString() || type.isFloating()) {
         write_target(target, value, b, l);
         return;
     }

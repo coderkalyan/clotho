@@ -6,6 +6,7 @@
 
 // File and console I/O, $monitor and $strobe, $readmem, plusargs, $system and DPI helpers.
 
+#include "Format.h"
 #include "NumberText.h"
 #include "RuntimeInternal.h"
 #include "Sequence.h"
@@ -762,10 +763,149 @@ void skip_ws(ScanSource& src) {
     src.unget(c);
 }
 
+// What one conversion read: the planes of an integral value, a real one, or text.
+struct ScanField {
+    std::vector<uint64_t> must;
+    std::vector<uint64_t> may;
+    std::vector<uint64_t> z;
+    uint32_t              digit_bits = 0; // of a based number, for its size as a string
+    double                real       = 0.0;
+    bool                  unknown    = false; // the value is 'bx, in the planes too
+    std::string           text; // the characters of %s and of a real number
+
+    // `words` is enough for the packed destinations. A number for another destination grows.
+    explicit ScanField(uint32_t words) : must(words), may(words), z(words) {}
+
+    void clear() {
+        std::fill(must.begin(), must.end(), 0);
+        std::fill(may.begin(), may.end(), 0);
+        std::fill(z.begin(), z.end(), 0);
+        digit_bits = 0;
+        real       = 0.0;
+        unknown    = false;
+        text.clear();
+    }
+    // The value 'bx: 0 where there is no x (LRM 6.3.1, 6.12.1), and an empty string (LRM 6.16).
+    void set_unknown() {
+        clear();
+        unknown = true;
+        std::fill(may.begin(), may.end(), ~uint64_t{ 0 });
+    }
+    NumberPlanes planes() {
+        return { must.data(), may.data(), z.data(), static_cast<uint32_t>(must.size()) };
+    }
+};
+
+// Reads the number of the conversion `conv` (LRM Table 21-7), at most `maxw` characters unless
+// that is 0. False when they are none: a matching failure, or the end of the input when `at_end`.
+// The number is for `dest`, null when it is not assigned: a string or a real one keeps every
+// digit, however many there are.
+bool read_number(ScanSource&        src,
+                 char               conv,
+                 uint32_t           maxw,
+                 const rt_scan_arg* dest,
+                 ScanField&         field,
+                 bool&              at_end) {
+    const auto characters = [&](auto&& take) {
+        uint32_t used = 0;
+        int      c;
+        while ((c = src.get()) != EOF && (maxw == 0 || used < maxw) && take(c)) {
+            ++used;
+        }
+        src.unget(c);
+        at_end = used == 0 && c == EOF;
+    };
+    if (clotho::ScanSpec::is_real(conv)) {
+        RealReader number(/*underscores=*/false);
+        characters([&](int c) {
+            if (!number.take(c)) {
+                return false;
+            }
+            field.text.push_back(static_cast<char>(c));
+            return true;
+        });
+        if (!number.complete()) {
+            return false;
+        }
+        field.real = text_to_real(field.text.data(), field.text.data() + field.text.size());
+        return true;
+    }
+    const bool   whole  = dest != nullptr && (dest->flags & (rt_scan_string | rt_scan_real)) != 0;
+    NumberReader number = NumberReader::conversion(conv, field.planes());
+    characters([&](int c) {
+        if (whole && number.full()) {
+            const size_t words = field.must.size() + 1;
+            field.must.resize(words);
+            field.may.resize(words);
+            field.z.resize(words);
+            number.widen(field.planes());
+        }
+        return number.take(c);
+    });
+    number.finish();
+    field.digit_bits = number.digit_bits();
+    return number.digits() != 0;
+}
+
+// Stores what the conversion `conv` read into its destination, converted to its type as a cast
+// converts it (docs/LRM_NOTES.md, note 267). A value shorter than a packed destination is
+// zero-extended, also when its first digit is x or z, which the LRM leaves open.
+void store_field(const rt_scan_arg& a, char conv, ScanField& field) {
+    const auto words = static_cast<uint32_t>(field.must.size());
+    const bool real  = clotho::ScanSpec::is_real(conv);
+    if ((a.flags & rt_scan_string) != 0) {
+        assert(a.str != nullptr && "a string destination carries its handle");
+        assert(!real && "a real number does not convert to a string");
+        if (conv == 's') {
+            store_string_value(a.str, field.text.data(), field.text.size(), a.site);
+        } else {
+            const std::string s = numeric_to_string(field.must.data(), words, conv == 'd', field.digit_bits);
+            rt_string_assign_bytes(a.str, s.data(), s.size(), a.site);
+        }
+        return;
+    }
+    if ((a.flags & rt_scan_real) != 0) {
+        assert(conv != 's' && "text does not convert to a real");
+        if (a.width == 32) {
+            const float v =
+              real ? static_cast<float>(field.real) : wide_to_float(field.must.data(), words * 64, conv == 'd');
+            std::memcpy(a.mm, &v, sizeof(v));
+        } else {
+            const double v = real ? field.real : wide_to_double(field.must.data(), words * 64, conv == 'd');
+            std::memcpy(a.mm, &v, sizeof(v));
+        }
+        return;
+    }
+    if (real) {
+        if (std::isinf(field.real)) {
+            field.set_unknown(); // no integer is nearest to it
+        }
+        if (!field.unknown) {
+            real_to_words(field.real, field.must.data(), words);
+            field.may = field.must;
+        }
+    }
+    if (conv == 's') {
+        // Right-justified (byte 0 is the last character) and cut to the width.
+        const size_t keep = std::min(field.text.size(), field.must.size() * 8);
+        for (size_t k = 0; k < keep; ++k) {
+            const auto c = static_cast<uint8_t>(field.text[field.text.size() - 1 - k]);
+            field.must[k / 8] |= static_cast<uint64_t>(c) << (8 * (k % 8));
+        }
+        std::copy(field.must.begin(), field.must.end(), field.may.begin());
+    }
+    const bool narrow = (a.flags & rt_scan_narrow) != 0;
+    if (a.width > 64) {
+        write_word_planes_wide(a.mm, a.z, a.width, field.must.data(), field.may.data(), field.z.data(), narrow);
+    } else {
+        write_word_planes(a.mm, a.z, a.width, field.must[0], field.may[0], field.z[0], narrow);
+    }
+}
+
 // The $fscanf / $sscanf engine (LRM §21.3.4). Walks `fmt`, matching literal text
 // and whitespace against `src` and converting each %-directive into the next
-// output descriptor. Supports d/o/b/h/x (with x/z digits), c, and s, plus `*` suppression and an optional maximum field
-// width. Returns the number of stored conversions, or -1 if the input is exhausted before the first conversion
+// output descriptor. Supports d/o/b/h/x (with x/z digits), e/f/g, c, and s, plus `*` suppression and an optional maximum
+// field width. Returns the number of stored conversions, or -1 if the input is exhausted before the first conversion
 // (matching $fscanf's EOF result). Unsupported conversions are rejected by the frontend, so `fmt` only carries the
 // above.
 int32_t scan_run(ScanSource& src, std::string_view fmt, uint32_t argc, const rt_scan_arg* args) {
@@ -781,17 +921,11 @@ int32_t scan_run(ScanSource& src, std::string_view fmt, uint32_t argc, const rt_
     bool input_failed = false;
     bool converted    = false;
 
-    // Value planes accumulate into word arrays sized to the widest target: a
-    // target wider than 64 bits assembles multi-word, a <= 64-bit target uses
-    // word 0 and reduces to the scalar accumulation. write_word_planes masks each
-    // conversion to its own arg's width.
-    uint32_t words = 1;
+    uint32_t words = 1; // of the widest packed target
     for (uint32_t k = 0; k < argc; ++k) {
         words = std::max(words, plane_words(args[k].width));
     }
-    std::vector<uint64_t> must(words);
-    std::vector<uint64_t> may(words);
-    std::vector<uint64_t> z(words);
+    ScanField field(words);
 
     const char* const end = fmt.data() + fmt.size();
     for (const char* p = fmt.data(); p != end; ++p) {
@@ -828,129 +962,48 @@ int32_t scan_run(ScanSource& src, std::string_view fmt, uint32_t argc, const rt_
             continue;
         }
 
-        bool suppress = false;
-        if (*p == '*') {
-            suppress = true;
-            ++p;
-        }
-        uint32_t maxw = 0;
-        while (p != end && *p >= '0' && *p <= '9') {
-            maxw = maxw * 10 + static_cast<uint32_t>(*p - '0');
-            ++p;
-        }
-        if (p == end) {
+        const clotho::ScanSpec spec = clotho::parse_scan_spec({ p, static_cast<size_t>(end - p) });
+        if (!spec.ok) {
             break;
         }
-        const char conv = *p;
+        p += spec.length - 1;
+        const char               conv = spec.conv;
+        const rt_scan_arg* const dest = !spec.suppress && ai < argc ? &args[ai] : nullptr;
 
-        std::fill(must.begin(), must.end(), 0);
-        std::fill(may.begin(), may.end(), 0);
-        std::fill(z.begin(), z.end(), 0);
+        field.clear();
         bool ok = false;
-        // A numeric conversion into a `string` destination converts the value to a
-        // string (numeric_to_string); its digits may outgrow the planes, which are
-        // sized to the packed targets, so they grow as the digits arrive.
-        const bool str_dest   = !suppress && ai < argc && (args[ai].flags & 2u) != 0;
-        uint32_t   digit_bits = 0;
-        // The %s token bytes, kept verbatim past the plane packing: a string-object
-        // destination stores these, not the planes.
-        std::vector<uint8_t> tok;
-
         if (conv == 'c') {
             const int c = src.get();
-            if (c == EOF) {
-                input_failed = true;
-            } else {
-                converted        = true;
-                must[0] = may[0] = static_cast<uint8_t>(c);
-                ok               = true;
+            if (c != EOF) {
+                field.must[0] = field.may[0] = static_cast<uint8_t>(c);
+                ok                           = true;
             }
+            input_failed = !ok;
         } else if (conv == 's') {
             skip_ws(src);
             int c;
-            while ((c = src.get()) != EOF && !src.is_ws(c)) {
-                if (maxw != 0 && tok.size() >= maxw) {
-                    src.unget(c);
-                    break;
-                }
-                tok.push_back(static_cast<uint8_t>(c));
-            }
-            if (src.is_ws(c)) {
-                src.unget(c);
-            }
-            if (tok.empty()) {
-                // After the whitespace skip a non-EOF character joins the token,
-                // so an empty token IS input ending at this directive.
-                input_failed = true;
-            } else {
-                converted = true;
-                // Right-justify the token bytes (byte 0 = last char) into `must`,
-                // capped at the widest target; write_word_planes masks to width.
-                const size_t cap  = static_cast<size_t>(words) * 8;
-                const size_t keep = tok.size() < cap ? tok.size() : cap;
-                for (size_t k = 0; k < keep; ++k) {
-                    must[k / 8] |= static_cast<uint64_t>(tok[tok.size() - 1 - k]) << (8 * (k % 8));
-                }
-                std::copy(must.begin(), must.end(), may.begin());
-                ok = true;
-            }
-        } else {
-            // Numeric (LRM Table 21-7). A value shorter than the target is zero-extended, also
-            // when its first digit is x or z, which the LRM leaves open.
-            skip_ws(src);
-            const auto   planes = [&] { return NumberPlanes{ must.data(), may.data(), z.data(), words }; };
-            NumberReader number = NumberReader::conversion(conv, planes());
-            uint32_t used = 0; // characters of the field, which the width limits
-            int      c;
-            while ((c = src.get()) != EOF && (maxw == 0 || used < maxw)) {
-                if (str_dest && number.full()) {
-                    ++words;
-                    must.resize(words);
-                    may.resize(words);
-                    z.resize(words);
-                    number.widen(planes());
-                }
-                if (!number.take(c)) {
-                    break;
-                }
-                ++used;
+            while ((c = src.get()) != EOF && !src.is_ws(c) && (spec.width == 0 || field.text.size() < spec.width)) {
+                field.text.push_back(static_cast<char>(c));
             }
             src.unget(c);
-            number.finish();
-            digit_bits   = number.digit_bits();
-            ok           = number.digits() != 0;
-            converted    = converted || ok;
-            input_failed = used == 0 && c == EOF;
+            // After the white space any character is one of the text, so without one the input ended.
+            ok           = !field.text.empty();
+            input_failed = !ok;
+        } else {
+            skip_ws(src);
+            ok = read_number(src, conv, spec.width, dest, field, input_failed);
         }
+        converted = converted || ok;
 
         if (!ok) {
             break; // conversion failed; stop like C scanf
         }
-        if (!suppress) {
-            if (ai >= argc) {
+        if (!spec.suppress) {
+            if (dest == nullptr) {
                 break; // more conversions than output args
             }
-            const rt_scan_arg& a = args[ai++];
-            if ((a.flags & 2u) != 0) {
-                // A `string` object destination (LRM 21.3.4.3): %s assigns the token
-                // verbatim, with no width cap, right-justification or padding; any
-                // other conversion stores its value cast to string.
-                assert(a.str != nullptr && "a string destination carries its handle");
-                if (conv == 's') {
-                    assert(!tok.empty() && "an empty %s token is an input failure, not a store");
-                    store_string_value(a.str, reinterpret_cast<char*>(tok.data()), tok.size(), a.site);
-                } else {
-                    const std::string s = numeric_to_string(must.data(), words, conv == 'd', digit_bits);
-                    rt_string_assign_bytes(a.str, s.data(), s.size(), a.site);
-                }
-            } else {
-                const bool narrow = (a.flags & 1u) != 0;
-                if (a.width > 64) {
-                    write_word_planes_wide(a.mm, a.z, a.width, must.data(), may.data(), z.data(), narrow);
-                } else {
-                    write_word_planes(a.mm, a.z, a.width, must[0], may[0], z[0], narrow);
-                }
-            }
+            store_field(*dest, conv, field);
+            ++ai;
             ++count;
         }
     }
@@ -2348,24 +2401,6 @@ const std::string* find_plusarg(std::string_view query) {
 extern "C" int32_t rt_test_plusargs(const char* s, uint32_t len) {
     return find_plusarg(std::string_view(s, len)) != nullptr ? 1 : 0;
 }
-namespace {
-
-// Read the remainder of a plusarg as a number. The characters are those of a $sscanf conversion
-// (LRM Table 21-7), but all of the remainder has to be the number: with any other character in
-// it the value is 'bx, and with no digits it is 0 (LRM 21.6). Returns the bits its digits stand for.
-uint32_t value_plusargs_numeric(std::string_view rem, char conv, const NumberPlanes& planes) {
-    NumberReader      number = NumberReader::conversion(conv, planes);
-    const char* const end    = rem.data() + rem.size();
-    if (number.read(rem.data(), end) == end) {
-        return number.digit_bits();
-    }
-    std::fill_n(planes.must, planes.words, 0);
-    std::fill_n(planes.may, planes.words, ~uint64_t{ 0 });
-    std::fill_n(planes.z, planes.words, 0);
-    return 0;
-}
-
-} // namespace
 
 extern "C" int32_t
 rt_value_plusargs(const char* prefix, uint32_t prefix_len, uint32_t conv, const rt_scan_arg* arg) {
@@ -2373,61 +2408,22 @@ rt_value_plusargs(const char* prefix, uint32_t prefix_len, uint32_t conv, const 
     if (pa == nullptr) {
         return 0;
     }
-    const std::string_view rem(pa->data() + prefix_len, pa->size() - prefix_len);
-    const char              c = static_cast<char>(conv);
-
-    const uint32_t        words = plane_words(arg->width);
-    std::vector<uint64_t> must(words, 0);
-    std::vector<uint64_t> may(words, 0);
-    std::vector<uint64_t> z(words, 0);
+    const std::string_view rest = std::string_view(*pa).substr(prefix_len);
+    const char             c    = static_cast<char>(conv);
+    ScanField              field(plane_words(arg->width));
     if (c == 's') {
-        // Right-justify the remainder bytes (byte 0 = last char) into `must`, like
-        // $sscanf's %s, capped at the target width; write_word_planes masks it.
-        const size_t cap  = static_cast<size_t>(words) * 8;
-        const size_t keep = rem.size() < cap ? rem.size() : cap;
-        for (size_t k = 0; k < keep; ++k) {
-            must[k / 8] |= static_cast<uint64_t>(static_cast<uint8_t>(rem[rem.size() - 1 - k])) << (8 * (k % 8));
+        field.text = rest;
+    } else if (!rest.empty()) {
+        // All of it has to be the number (LRM 21.6; docs/LRM_NOTES.md, notes 88 and 267).
+        ScanSource src;
+        src.buf     = reinterpret_cast<const uint8_t*>(rest.data());
+        src.len     = rest.size();
+        bool at_end = false;
+        if (!read_number(src, c, /*maxw=*/0, arg, field, at_end) || src.pos != src.len) {
+            field.set_unknown();
         }
-        std::copy(must.begin(), must.end(), may.begin());
-    } else {
-        value_plusargs_numeric(rem, c, { must.data(), may.data(), z.data(), words });
     }
-
-    const bool narrow = (arg->flags & 1u) != 0;
-    if (arg->width > 64) {
-        write_word_planes_wide(arg->mm, arg->z, arg->width, must.data(), may.data(), z.data(), narrow);
-    } else {
-        write_word_planes(arg->mm, arg->z, arg->width, must[0], may[0], z[0], narrow);
-    }
-    return 1;
-}
-
-extern "C" int32_t rt_value_plusargs_str(const char* prefix, uint32_t prefix_len, uint32_t conv, rt_string* dst,
-                                         const rt_alloc_site* site) {
-    const std::string* pa = find_plusarg(std::string_view(prefix, prefix_len));
-    if (pa == nullptr) {
-        return 0; // LRM §21.6: no match leaves the variable alone and returns 0.
-    }
-    assert(pa->size() >= prefix_len);
-    const std::string_view rem(pa->data() + prefix_len, pa->size() - prefix_len);
-    const char             c = static_cast<char>(conv);
-    if (c == 's') {
-        // "%s -- string (no conversion)": the remainder IS the value, verbatim. No
-        // right-justification and no width cap, unlike the packed-vector form above --
-        // a `string` grows to whatever the command line supplied. An empty remainder
-        // stores the empty string, which is the clause's stated result.
-        rt_string_assign_bytes(dst, rem.data(), rem.size(), site);
-        return 1;
-    }
-    // A numeric conversion stores the converted value cast to string
-    // (numeric_to_string); the planes hold every digit, with a word to spare.
-    const auto            words = static_cast<uint32_t>(rem.size() * 4 / 64) + 2;
-    std::vector<uint64_t> must(words);
-    std::vector<uint64_t> may(words);
-    std::vector<uint64_t> z(words);
-    const uint32_t        bits = value_plusargs_numeric(rem, c, { must.data(), may.data(), z.data(), words });
-    const std::string     s    = numeric_to_string(must.data(), words, c == 'd', bits);
-    rt_string_assign_bytes(dst, s.data(), s.size(), site);
+    store_field(*arg, c, field);
     return 1;
 }
 
