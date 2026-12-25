@@ -365,8 +365,8 @@ struct InertSite {
 
 // -- Force, release, assign and deassign (R14) --
 
-// One `force` statement of a net: the bits [lo, lo + n) of the net that its value signal holds. `flag` is its
-// mask, at least 32 bits wide: the site owns bit lo + i while bit i is set.
+// A forced segment of a net: the bits [lo, lo + n) of the net that its value signal holds. `flag` is its mask, at
+// least 32 bits wide: bit lo + i is forced while bit i is set.
 struct OvSite {
     uintptr_t             flag      = 0;
     uintptr_t             val       = 0;

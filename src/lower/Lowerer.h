@@ -2394,13 +2394,15 @@ private:
         enum class Kind : uint8_t {
             Fixed,   // exactly the bits [lo, lo + width)
             None,    // no bit: out of range, or an index with x or z (LRM 11.5.1)
-            RunTime, // an index that is not constant: somewhere in [lo, lo + width)
+            RunTime, // somewhere in [lo, lo + width): an index is not constant, or all of it is assumed
         };
         Kind     kind  = Kind::RunTime;
         uint64_t lo    = 0;
         uint64_t width = UINT64_MAX;
         // Low bits of the selected value that lie below the first bit that exists.
         uint32_t skip = 0;
+        // With Fixed: the chain goes through a member of an unpacked union.
+        bool through_union = false;
 
         [[nodiscard]] bool overlaps(const NetBits& o) const {
             return kind != Kind::None && o.kind != Kind::None && lo < o.lo + std::min(o.width, UINT64_MAX - o.lo) &&
@@ -2644,27 +2646,25 @@ private:
     PcaTargets  own_pca_;
     PcaTargets* pca_ = &own_pca_;
 
-    // One `force` statement of a net (LRM 10.6.2), whole or a constant select. A net
-    // has no procedural writers to gate; instead the net's resolver overlays, for
-    // each force site, the bits of `val` that the site still owns
-    // (emit_wire_resolvers). A later force takes the bits it names from the other
-    // sites, and a release clears the bits it names, so each bit has at most one
-    // owner.
-    struct NetForceSite {
-        ir::Signal              owned{ 0 }; // 2-state, at least 32 wide: bit i set while the site owns bit `lo + i`
-        ir::Signal              val{ 0 };   // `width`-wide forced value
-        uint64_t                lo    = 0;  // first bit of the net, numbered as NetBits does
-        uint32_t                width = 0;
-        uint32_t                skip  = 0;       // low bits of the right-hand side that fall below the net
-        const slang::ast::Type* type  = nullptr; // of the net
+    // Force and release of a net (LRM 10.6.2). A net has no procedural writers to
+    // gate; instead its resolver lays the forced bits over the value of its drivers
+    // (emit_wire_resolvers). The forced state is kept per segment: a run of the
+    // net's bits that every `force` statement of the net covers wholly or not at
+    // all. So a statement costs what it covers, however many other statements
+    // force the same bits.
+    struct NetForceSegment {
+        uint64_t   lo    = 0; // first bit of the net, numbered as NetBits does
+        uint32_t   width = 0;
+        ir::Signal owner{ 0 }; // 2-state i32: the statement forcing it, as 1 + its index in `sites`
+        ir::Signal owned{ 0 }; // 2-state, at least 32 wide: bit i set while bit `lo + i` is forced
+        ir::Signal val{ 0 };   // `width`-wide forced value
+        ir::Signal bit{ 0 };   // 2-state i32: the net's counter for a copy bit by bit
     };
-    // Net handle -> its force sites.
-    ankerl::unordered_dense::map<uint32_t, std::vector<NetForceSite>> net_force_sites_;
     // A net with both a net delay (LRM 28.16) and a force site. The delay is the
     // drivers' and the force is the net's (LRM 10.6.2), so the delayed fold cannot
     // be stored into the net itself: it would land over an active force, and the
     // inertial store would take the forced value for the net's own. The resolver
-    // keeps the delayed fold in `delayed` and lays the active sites over it for the
+    // keeps the delayed fold in `delayed` and lays the forced bits over it for the
     // net. `fold` is the latest undelayed fold: a release copies it into the freed bits
     // of `delayed`, so they take the drivers' value at once (release_net, LRM note 49).
     // Allocated with the net's first force site (register_net_force_site).
@@ -2672,9 +2672,17 @@ private:
         ir::Signal delayed{ 0 };
         ir::Signal fold{ 0 };
     };
-    ankerl::unordered_dense::map<uint32_t, NetDelayShadow> net_delay_shadow_;
+    // A net with a `force` statement.
+    struct ForcedNet {
+        const slang::ast::Type*       type = nullptr; // of the net
+        std::vector<NetBits>          sites;          // the bits each statement forces
+        std::vector<NetForceSegment>  segments;       // by `lo`; cut on first use (force_segments)
+        std::optional<NetDelayShadow> delay;          // with a net delay
+    };
+    // Keyed by net handle.
+    ankerl::unordered_dense::map<uint32_t, ForcedNet> forced_nets_;
     // Net handle -> the zero-formal function that re-folds the net's drivers and
-    // overlays its force sites. The resolver process calls it, and so does a
+    // lays its forced bits over them. The resolver process calls it, and so does a
     // `release` of the net, so the net takes its driven value at once (LRM
     // 10.6.2) instead of when the resolver process next runs. A plain function,
     // not a task, because a release may sit in a function. Reserved on first
@@ -2682,43 +2690,63 @@ private:
     ankerl::unordered_dense::map<uint32_t, ir::FunctionId> net_resolver_fn_;
 
     ir::FunctionId net_resolver_fn(uint32_t net);
-    // A `force` statement -> (net handle, index into net_force_sites_) so the Emit
+    // A `force` statement -> (net handle, index into ForcedNet::sites) so the Emit
     // lowering reuses the site the Classify scan (scan_force_targets) created, or
     // nullopt when the statement's select has no bit of the net.
     ankerl::unordered_dense::map<const void*, std::optional<std::pair<uint32_t, uint32_t>>> stmt_force_site_;
 
-    // The bits of `site` within [lo, lo + width) of the net, as {first, count} of
-    // the site's own bits.
-    static std::pair<uint32_t, uint32_t> site_overlap(const NetForceSite& site, uint64_t lo, uint64_t width);
+    // The segments of a forced net. Cuts them at the first call, which follows
+    // Classify and so the registration of every force of the net.
+    std::span<const NetForceSegment> force_segments(uint32_t net);
 
-    // The value a net force site holds: the right-hand side of `a`, 4-state, without
-    // the bits that fall outside the net.
-    ir::Index force_value(const AssignmentExpression& a, const NetForceSite& site, hir::Builder& b, ir::SourceLoc l);
+    // Those of `segments` that share a bit with [lo, lo + width).
+    static std::span<const NetForceSegment> segments_within(std::span<const NetForceSegment> segments,
+                                                            uint64_t                         lo,
+                                                            uint64_t                         width);
 
-    // A `site.owned` constant: bits [first, first + count) set and the others
+    // Bits [from, from + width) of `value`, a `value_width`-wide 4-state value.
+    ir::Index value_bits(ir::Index     value,
+                         uint32_t      value_width,
+                         uint32_t      from,
+                         uint32_t      width,
+                         hir::Builder& b,
+                         ir::SourceLoc l);
+
+    // The part of `value`, assigned to a select of a net that is `select_width` wide,
+    // that lands on the bits `bits` of the net (LRM 11.5.1).
+    ir::Index landing_bits(ir::Index      value,
+                           uint32_t       select_width,
+                           const NetBits& bits,
+                           hir::Builder&  b,
+                           ir::SourceLoc  l);
+
+    // A `seg.owned` constant: bits [first, first + count) set and the others
     // clear with `inside`, the reverse without it.
-    ir::Index owned_bits_const(const NetForceSite& site,
-                               uint32_t            first,
-                               uint32_t            count,
-                               bool                inside,
-                               hir::Builder&       b,
-                               ir::SourceLoc       l);
+    ir::Index owned_bits_const(const NetForceSegment& seg,
+                               uint32_t               first,
+                               uint32_t               count,
+                               bool                   inside,
+                               hir::Builder&          b,
+                               ir::SourceLoc          l);
 
-    ir::Index owned_mask(const NetForceSite& site, uint32_t first, uint32_t count, hir::Builder& b, ir::SourceLoc l);
-
-    // `site.owned` without bits [first, first + count).
-    ir::Index owned_without(const NetForceSite& site, uint32_t first, uint32_t count, hir::Builder& b, ir::SourceLoc l);
-
-    ir::Index site_owns_bits(const NetForceSite& site, hir::Builder& b, ir::SourceLoc l);
-
+    // For each bit i of [first, first + count) of `seg` that is forced, bit i of
+    // `dst()` takes bit i of `src()`; both give a place of the segment's width.
     template<typename Dst, typename Src>
-    void copy_owned_bits(const NetForceSite& site,
-                         uint32_t            first,
-                         uint32_t            count,
-                         Dst                 dst,
-                         Src                 src,
-                         hir::Builder&       b,
-                         ir::SourceLoc       l);
+    void copy_owned_bits(const NetForceSegment& seg,
+                         uint32_t               first,
+                         uint32_t               count,
+                         Dst                    dst,
+                         Src                    src,
+                         hir::Builder&          b,
+                         ir::SourceLoc          l);
+
+    // The process that keeps the right-hand side of the net force `id` in the value
+    // of the segments it still forces.
+    void add_net_force_reeval(const AssignmentExpression&      a,
+                              std::span<const NetForceSegment> segments,
+                              const NetBits&                   bits,
+                              uint32_t                         id,
+                              ir::SourceLoc                    l);
 
     const ValueSymbol* force_target(const Expression& lhs, bool* is_net);
 
@@ -2766,21 +2794,20 @@ private:
     // `pred_fn(rb)` holds, sensitive to the RHS reads plus `extra` wait events. A store that
     // applies an override to a variable (`apply` ForceApply or AssignApply) is marked with the
     // state lvalue `state_lv` names, which `pred_fn` sets (site_is) when it reads the layer's
-    // state; a store into a net site's value signal is no apply and takes no mark.
-    template<typename PredFn, typename ValueFn>
+    // state.
+    template<typename PredFn>
     void add_pca_reeval(const AssignmentExpression&     a,
                         ir::Signal                      v,
                         ir::SourceLoc                   l,
                         std::vector<ir::WaitEvent>      extra,
                         std::optional<ir::OverrideKind> apply,
                         const std::optional<ir::Place>& state_lv,
-                        PredFn                          pred_fn,
-                        ValueFn                         value_fn) {
+                        PredFn                          pred_fn) {
         hir::Builder    rb(module_);
         const ir::Index pred = pred_fn(rb);
         rb.open_region();
         const ir::Place dst   = rb.signal(v, l);
-        const ir::Index rhs   = value_fn(rb);
+        const ir::Index rhs   = lower_expr(a.right(), rb);
         const ir::Index store = rb.assign(dst, rhs, l);
         if (apply) {
             rb.mark_override(store, *apply, state_lv);

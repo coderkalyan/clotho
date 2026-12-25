@@ -2285,7 +2285,7 @@ public:
 // What the scheduler trace needs to know about a store that belongs to a force or a
 // procedural `assign` (LRM 10.6; docs/design/scheduler-trace.md, rule R14). The state
 // of an override lives in hidden signals the frontend lowers (a variable's `<var>$force_site`
-// and `<var>$assign_site`, the `active` flag of a net's force site), and the value it gives
+// and `<var>$assign_site`, the `owned` mask of a net's forced segment), and the value it gives
 // is stored by plain stores, so the backend cannot tell the stores that begin, end and apply
 // an override from any other store. The frontend marks them, by instruction index in a
 // sparse table of the body (Ir::override_mark), the way a construct's end is recorded.
@@ -2299,8 +2299,8 @@ public:
 enum class OverrideKind : uint8_t {
     // The store writes the state signal that is its lvalue: a variable's `force_site` (a
     // `force` site's id, zero for `release`), its `assign_site` (an `assign` site's id, zero
-    // for `deassign`), or the `owned` mask of one force site of a net, which the force
-    // statement gives all of the site's bits.
+    // for `deassign`), or the `owned` mask of one forced segment of a net, which the force
+    // statement gives all of the segment's bits.
     ForceState,
     AssignState,
     SiteState,
@@ -2308,7 +2308,7 @@ enum class OverrideKind : uint8_t {
     // or the process that re-evaluates its right-hand side while it stays in force. A
     // ForceApply and an AssignApply target a variable and name the layer's state signal in
     // `state`; a SiteApply is the force statement's immediate store of its value into the net,
-    // names the site's `active` flag in `state` and the signal that holds its forced value in
+    // names the segment's mask in `state` and the signal that holds its forced value in
     // `shadow`.
     ForceApply,
     AssignApply,
@@ -2317,7 +2317,7 @@ enum class OverrideKind : uint8_t {
     // of its drivers with every force site's bits laid over it. A store, or the copy of a
     // whole unpacked net.
     Resolve,
-    // The store is a `release` taking bits from the `owned` mask of one force site of a
+    // The store is a `release` taking bits from the `owned` mask of one forced segment of a
     // net; the mask it leaves may still have bits.
     SiteRelease,
 };

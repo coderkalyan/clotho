@@ -64,9 +64,9 @@ enum {
 // rt_trace_override_state, _apply and _resolve, in the order of ir::OverrideKind (Trace.cpp
 // checks it).
 enum {
-    // A variable's `force_site`, its `assign_site` and the `owned` mask of a net's force site
-    // written: a force or an assign began, or a release or a deassign ended it (a net's release
-    // is RT_TRACE_OVR_SITE_RELEASE).
+    // A variable's `force_site`, its `assign_site` and the `owned` mask of a net's forced
+    // segment written: a force or an assign began, or a release or a deassign ended it (a
+    // net's release is RT_TRACE_OVR_SITE_RELEASE).
     RT_TRACE_OVR_FORCE_STATE  = 64,
     RT_TRACE_OVR_ASSIGN_STATE = 65,
     RT_TRACE_OVR_SITE_STATE   = 66,
@@ -77,7 +77,7 @@ enum {
     RT_TRACE_OVR_SITE_APPLY   = 69,
     // The net resolver stored a net that has force sites.
     RT_TRACE_OVR_RESOLVE = 70,
-    // A `release` took bits from the `owned` mask of a net's force site.
+    // A `release` took bits from the `owned` mask of a net's forced segment.
     RT_TRACE_OVR_SITE_RELEASE = 71,
 };
 
@@ -544,7 +544,7 @@ void rt_trace_inertial_fire(const void* rec, uint32_t current);
 void rt_trace_inertial_applied(const void* rec);
 
 // A store wrote the state signal of an override: a variable's `force_site` or `assign_site`, or the
-// `owned` mask of a net's force site (`site->kind` RT_TRACE_OVR_FORCE_STATE, _ASSIGN_STATE,
+// `owned` mask of a net's forced segment (`site->kind` RT_TRACE_OVR_FORCE_STATE, _ASSIGN_STATE,
 // _SITE_STATE or _SITE_RELEASE). `state` is the storage of that signal, at least 32 bits, which the
 // checker reads: the id of a variable's site now in force, or zero once it is released (a
 // `release`, a `deassign`); or a net site's mask.

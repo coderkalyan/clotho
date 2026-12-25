@@ -655,6 +655,24 @@ endmodule
        "45 05 05 05 05 05 | 05 05 05\n");
 }
 
+// The resolver of an unpacked net builds the net's whole value, which for a large
+// one the stack does not hold.
+TEST_CASE("force: a bit of a large unpacked net") {
+    CHECK(run_capture_finish(R"(
+module top;
+  logic [31:0] d = 5;
+  wire [31:0] s [600000];
+  assign s[3] = d;
+  initial begin
+    force s[1][7] = 1'b1;
+    #1 d = 6;
+    #1 $display("%h %b", s[3], s[1]);
+    $finish;
+  end
+endmodule
+)") == "00000006 zzzzzzzzzzzzzzzzzzzzzzzz1zzzzzzz\n");
+}
+
 // LRM 10.6.2, 10.3.3: with a net delay or a delayed driver, the bits a release
 // frees take their drivers' value and the others stay forced.
 TEST_CASE("force: a release of part of a forced net with a delay") {

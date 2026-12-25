@@ -90,16 +90,20 @@ scoped to the statically known forceable set.
   release, drivers, output ports and gate terminals all use it; `bits_place`
   turns a range of those bits back into a place.
 - A forced net always resolves through `emit_wire_resolvers` (even
-  single-driver or undriven). The resolver builds the value in a frame cell —
-  the driven value, then each site's owned bits of `val` (positioned stores; a
-  bitwise mask/or would corrupt z) — and the net takes the cell in **one**
+  single-driver or undriven). The resolver builds the value in a cell (a frame
+  cell; a hidden `<net>$next` signal for an unpacked net, which the stack may not
+  hold) — the driven value, then the forced bits (positioned stores; a bitwise
+  mask/or would corrupt z) — and the net takes the cell in **one**
   store, since two stores would show readers the driven value for an instant (an
   edge and a change the force forbids).
-- Each net `force` statement registers a `NetForceSite {owned, val, lo, width}`.
-  `owned` has one bit per bit of the site. A force takes all of its site's bits
-  and clears them in every other site, so the force executed last has each bit;
-  `release` clears the bits it names. `owned` and `val` are in the resolver's
-  sensitivity.
+- **Forced state.** The net is cut at the ends of the bits of all its `force`
+  statements into segments, each covered by a statement wholly or not at all.
+  A segment has `owner` (the statement in charge), `owned` (one bit per bit,
+  set while forced) and `val`. A force fills the segments it covers, so the force
+  executed last has each bit; `release` clears the bits it names from `owned`;
+  the re-evaluation process of a statement writes only the segments it still
+  owns. So code grows with what each statement covers, and not with the number of
+  other statements on the same bits.
 - **Where the driven value is.** A packed net's drivers write driver slots, which
   the resolver folds. An unpacked net is not folded: its drivers write
   `<net>$driven`, a hidden signal of the net's type, in place of the net
@@ -111,7 +115,7 @@ scoped to the statically known forceable set.
   under an active force without disturbing it. With both delay and force
   (`net_delay_shadow_`), the resolver keeps hidden `$fold` (undelayed) and
   `$delayed` (through the inertial store, which compares against `$delayed`,
-  not the net); the net is `$delayed` with the owned bits overlaid, stored once.
+  not the net); the net is `$delayed` with the forced bits overlaid, stored once.
   A release overwrites freed bits of `$delayed` with `$fold` and re-stores
   (10.6.2: "immediately assigned the value determined by the drivers"; 28.16
   times a driver change, which a release is not). `docs/LRM_NOTES.md` note 49.
