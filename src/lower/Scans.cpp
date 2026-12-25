@@ -1849,31 +1849,39 @@ bool has_user_call(const slang::ast::Expression& e) {
 // the root for a scope outside every instance and package.
 const Scope* enclosing_instance_scope(const Scope* s);
 
+static const Scope* enclosing_instance_scope_impl(const Scope* s, std::vector<const Scope*>& seen);
+
 // The same for a type: the instance body of the first type it is built from that
 // a module declares (a class, an enum, a struct, a union, through any array or
 // queue of them), else null. Packed integer types depend on no instance: a
 // `logic [W-1:0]` is the same type wherever the same width comes from.
-static const Scope* instance_scope_of_type(const slang::ast::Type& t) {
+static const Scope* instance_scope_of_type(const slang::ast::Type& t, std::vector<const Scope*>& seen) {
     const slang::ast::Type& ct = t.getCanonicalType();
     if (const auto* cls = ct.as_if<ClassType>()) {
-        return enclosing_instance_scope(cls);
+        return enclosing_instance_scope_impl(cls, seen);
     }
     if (ct.isEnum() || ct.isStruct() || ct.isUnion()) {
-        return enclosing_instance_scope(ct.getParentScope());
+        return enclosing_instance_scope_impl(ct.getParentScope(), seen);
     }
     if (const auto* aa = ct.as_if<slang::ast::AssociativeArrayType>()) {
-        if (const Scope* s = instance_scope_of_type(*aa->indexType)) {
+        if (const Scope* s = instance_scope_of_type(*aa->indexType, seen)) {
             return s;
         }
     }
     if (ct.isUnpackedArray() || ct.isPackedArray()) {
-        return instance_scope_of_type(*ct.getArrayElementType());
+        return instance_scope_of_type(*ct.getArrayElementType(), seen);
     }
     return nullptr;
 }
 
-const Scope* enclosing_instance_scope(const Scope* s) {
+static const Scope* enclosing_instance_scope_impl(const Scope* s, std::vector<const Scope*>& seen) {
     while (s != nullptr) {
+        for (const Scope* prev : seen) {
+            if (prev == s) {
+                return nullptr;
+            }
+        }
+        seen.push_back(s);
         const Symbol& sym = s->asSymbol();
         switch (sym.kind) {
             case SymbolKind::Package:
@@ -1885,7 +1893,9 @@ const Scope* enclosing_instance_scope(const Scope* s) {
             case SymbolKind::ClassType:
                 if (sym.as<ClassType>().genericClass != nullptr) {
                     for (const auto& tp : sym.as<ClassType>().membersOfType<TypeParameterSymbol>()) {
-                        if (const Scope* local = instance_scope_of_type(tp.targetType.getType())) {
+                        // A type parameter's default anonymous struct, union, or enum has
+                        // this ClassType as its parent scope; `seen` breaks that cycle.
+                        if (const Scope* local = instance_scope_of_type(tp.targetType.getType(), seen)) {
                             return local;
                         }
                     }
@@ -1898,6 +1908,11 @@ const Scope* enclosing_instance_scope(const Scope* s) {
         }
     }
     return nullptr;
+}
+
+const Scope* enclosing_instance_scope(const Scope* s) {
+    std::vector<const Scope*> seen;
+    return enclosing_instance_scope_impl(s, seen);
 }
 
 // The root (top-level) instance whose hierarchy ultimately contains `scope`, or

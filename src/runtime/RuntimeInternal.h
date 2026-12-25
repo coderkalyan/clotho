@@ -134,6 +134,7 @@ void render_time_real(std::string& out, double ticks);
 // text in hand. Reported in the ordinary located-fatal shape (headline, source
 // caret, simulation time) and defined with that block below.
 [[noreturn]] void dynfmt_fatal(const rt_fmt_dyn* dyn, const std::string& what);
+void              dynfmt_warn(const rt_fmt_dyn* dyn, const std::string& what);
 
 // A specifier rendered back as source text, so a dynfmt_fatal headline can name
 // the conversion the format asked for.

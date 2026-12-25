@@ -3,6 +3,8 @@
 #include "lower/Lowerer.h"
 
 #include "slang/ast/SystemSubroutine.h"
+#include "slang/parsing/LexerFacts.h"
+#include "slang/text/CharInfo.h"
 
 namespace clotho::lower {
 
@@ -2600,7 +2602,35 @@ bool Lowerer::inside_instance() const {
 // The generate blocks between `scope` and the instance body that holds it
 // (".gen[0].blk"), spelled as the flattened signal names spell them. A block is
 // part of the instance's body, so these are static text after the path.
-std::string Lowerer::generate_path(const Scope* scope) {
+// Format one identifier for `%m` (LRM 5.6.1, 23.6): a name containing
+// non-identifier characters or matching a keyword keeps its leading backslash
+// and trailing space; a valid simple identifier is written bare.
+std::string Lowerer::escape_sv_ident(std::string_view text) {
+    if (text.empty()) {
+        return {};
+    }
+    bool needs_escape = !slang::isValidCIdChar(text[0]) || slang::isDecimalDigit(text[0]);
+    for (size_t i = 1; !needs_escape && i < text.size(); ++i) {
+        if (!slang::isValidCIdChar(text[i]) && text[i] != '$') {
+            needs_escape = true;
+        }
+    }
+    if (!needs_escape &&
+        slang::parsing::LexerFacts::getKeywordTable(slang::parsing::KeywordVersion::v1800_2023)->contains(text)) {
+        needs_escape = true;
+    }
+    if (!needs_escape) {
+        return std::string(text);
+    }
+    std::string out;
+    out.reserve(text.size() + 2);
+    out += '\\';
+    out += text;
+    out += ' ';
+    return out;
+}
+
+std::string Lowerer::build_generate_path(const Scope* scope, bool escape) {
     std::string path;
     for (const Scope* s = scope; s != nullptr; s = s->asSymbol().getParentScope()) {
         const Symbol& sym = s->asSymbol();
@@ -2610,14 +2640,23 @@ std::string Lowerer::generate_path(const Scope* scope) {
         if (sym.kind != SymbolKind::GenerateBlock) {
             continue;
         }
-        const auto&  block = sym.as<GenerateBlockSymbol>();
-        const Scope* up    = sym.getParentScope();
-        const bool   entry = up != nullptr && up->asSymbol().kind == SymbolKind::GenerateBlockArray;
-        path.insert(0,
-                    "." + (entry ? gen_entry_name(up->asSymbol().as<GenerateBlockArraySymbol>(), block)
-                                 : std::string(block.getExternalName())));
+        const auto&       block = sym.as<GenerateBlockSymbol>();
+        const Scope*      up    = sym.getParentScope();
+        const bool        entry = up != nullptr && up->asSymbol().kind == SymbolKind::GenerateBlockArray;
+        const std::string seg =
+          entry ? gen_entry_name(up->asSymbol().as<GenerateBlockArraySymbol>(), block, escape)
+                : (escape ? escape_sv_ident(block.getExternalName()) : std::string(block.getExternalName()));
+        path.insert(0, "." + seg);
     }
     return path;
+}
+
+std::string Lowerer::generate_path(const Scope* scope) {
+    return build_generate_path(scope, /*escape=*/true);
+}
+
+std::string Lowerer::plain_generate_path(const Scope* scope) {
+    return build_generate_path(scope, /*escape=*/false);
 }
 
 // The scope name up to the end of the instance's own scopes: the path of the
@@ -2648,31 +2687,34 @@ Lowerer::ScopeName Lowerer::hier_name() const {
     if (fn_ctx_ != nullptr && fn_ctx_->invoking_scope) {
         name = *fn_ctx_->invoking_scope;
     } else {
-        name = instance_scope();
+        name           = instance_scope();
+        bool colon_sep = false;
         if (!name.in_instance && name.text.empty() && scope_ != nullptr) {
             // A package / $unit subroutine sits under no instance, so %m still owes the
-            // scope chain (LRM 21.2.1.3, Verilator renders `pkg.fn`). UVM's
+            // scope chain (LRM 21.2.1.5, 37.10: packages and $unit join with "::"). UVM's
             // uvm_instance_scope (base/uvm_misc.svh) scans %m backwards for a '.' / ':'
             // separated prefix and reports SCPSTR -- 128 times, then a BUILDERR fatal --
             // when there is none, so the package segment is load-bearing, not cosmetic.
             for (const Scope* s = scope_; s != nullptr; s = s->asSymbol().getParentScope()) {
                 const Symbol& sym = s->asSymbol();
                 if (sym.kind == SymbolKind::Package) {
-                    name.text = std::string(sym.name);
+                    name.text = escape_sv_ident(sym.name);
+                    colon_sep = true;
                     break;
                 }
                 if (sym.kind == SymbolKind::CompilationUnit) {
                     name.text = "$unit";
+                    colon_sep = true;
                     break;
                 }
             }
         }
         if (fn_ctx_ != nullptr && !fn_ctx_->name_prefix.empty()) {
-            // A method is a scope of its class (LRM 8.3, 21.2.1.5): its classes,
-            // outermost first, come between the instance / package and the
-            // subroutine (iverilog and Verilator: `t.C.run`). The defining class
-            // names it, whatever handle the call went through; a specialization
-            // of a parameterized class keeps the declaration's plain name.
+            // A method is a scope of its class (LRM 8.3, 21.2.1.5, 37.10): its classes,
+            // outermost first, join with "::" between the instance / package and the
+            // subroutine (`top.C::who`). The defining class names it, whatever handle
+            // the call went through; a specialization of a parameterized class keeps the
+            // declaration's plain name.
             std::string  classes;
             const Scope* from = fn_ctx_->sym != nullptr ? fn_ctx_->sym->getParentScope() : nullptr;
             for (const Scope* s = from; s != nullptr; s = s->asSymbol().getParentScope()) {
@@ -2682,12 +2724,13 @@ Lowerer::ScopeName Lowerer::hier_name() const {
                     break;
                 }
                 if (sym.kind == SymbolKind::ClassType) {
-                    classes.insert(0, std::string(sym.name) + ".");
+                    classes.insert(0, escape_sv_ident(sym.name) + "::");
                 }
             }
-            name.text += '.';
+            const std::string_view sub_name(fn_ctx_->name_prefix.data(), fn_ctx_->name_prefix.size() - 1);
+            name.text += colon_sep ? "::" : ".";
             name.text += classes;
-            name.text.append(fn_ctx_->name_prefix, 0, fn_ctx_->name_prefix.size() - 1);
+            name.text += escape_sv_ident(sub_name);
         }
     }
     for (const OpenBlock& nb : named_blocks_) {
@@ -2695,7 +2738,7 @@ Lowerer::ScopeName Lowerer::hier_name() const {
             continue; // already in invoking_scope
         }
         name.text += '.';
-        name.text += nb.sym->name;
+        name.text += escape_sv_ident(nb.sym->name);
     }
     return name;
 }
@@ -2829,8 +2872,7 @@ void Lowerer::append_format_literal(std::string&              fmt,
             const ScopeName name = hier_name();
             if (name.in_instance) {
                 fmt += "%s";
-                pending.push_back(
-                  PendingSpec{ .conv = 's', .bound = b.inst_path(to_source_loc(cur_range_.start())) });
+                pending.push_back(PendingSpec{ .conv = 's', .bound = b.inst_path(to_source_loc(cur_range_.start())) });
             }
             append_escaped(fmt, name.text);
         } else if (conv == 'l') {
@@ -2880,6 +2922,10 @@ std::optional<std::string_view> Lowerer::handle_p_name(const slang::ast::Type& c
     }
     if (ct.isEvent()) {
         return "event";
+    }
+    if (ct.isNull()) {
+        // A bare `null` literal is always null (LRM 21.2.1.6).
+        return "null";
     }
     return std::nullopt;
 }
@@ -2986,17 +3032,51 @@ void Lowerer::append_print_desc(std::string& desc, const slang::ast::Type& sty) 
 }
 
 Lowerer::PrintArg Lowerer::lower_print_arg(const Expression& arg, hir::Builder& b) {
-    if (const Expression& src = unwrap_conversion(arg); src.kind == ExpressionKind::StringLiteral) {
+    // Strip only implicit conversions so an explicit cast keeps its own type
+    // (LRM 6.24.1, 6.24.3, 21.2.1.6).
+    const Expression& src = arg.unwrapImplicitConversions();
+    if (src.kind == ExpressionKind::StringLiteral) {
         // "A string data type or string literal shall print its value as a string
         // enclosed in quotes." A bare literal is an integral packed value (LRM 5.9).
         return { b.constant(string_value_ref(src.as<StringLiteral>().getValue()), loc(arg)),
                  module_.pool.string_type,
                  std::string(1, static_cast<char>(ir::PrintKind::String)) };
     }
+    if (arg.type->isNull()) {
+        // slang types the bare `null` literal as NullType, which lower_type rejects.
+        // Print it as a null handle word (LRM 21.2.1.6).
+        std::string desc;
+        append_print_desc(desc, *arg.type);
+        const ir::Ref i64 = make_int_type(64, false);
+        return { b.constant(module_.pool.put_int(i64, 0), loc(arg)), i64, std::move(desc) };
+    }
     const ir::Ref ty = lower_type(*arg.type);
     std::string   desc;
     append_print_desc(desc, *arg.type);
     if (is_agg_abi_ref(ty) || is_handle_ref(ty)) {
+        if (src.kind == ExpressionKind::Conversion) {
+            const auto& cv = src.as<ConversionExpression>();
+            if (cv.conversionKind == ConversionKind::BitstreamCast && is_agg_abi_ref(ty) && arg.type->isFixedSize() &&
+                cv.operand().type->isFixedSize()) {
+                const ir::SourceLoc l   = loc(arg);
+                const Expression*   cur = &cv.operand();
+                while (cur->kind == ExpressionKind::Conversion &&
+                       cur->as<ConversionExpression>().conversionKind == ConversionKind::BitstreamCast &&
+                       cur->type->isFixedSize() && cur->as<ConversionExpression>().operand().type->isFixedSize()) {
+                    cur = &cur->as<ConversionExpression>().operand();
+                }
+                const ir::Index raw =
+                  is_agg_bitstream_operand(*cur)
+                    ? serialize_agg_lvalue(lower_agg_eq_operand(*cur, b), lower_type(*cur->type), b, l)
+                    : lower_expr(*cur, b);
+                const ir::Place tmp = make_canonical_agg_temp(ty, b, l);
+                StreamUnpack    u{ .src = raw, .pos = static_cast<uint32_t>(arg.type->getBitstreamWidth()) };
+                unpack_stream_agg(tmp, ty, u, b, l);
+                return { tmp, ty, std::move(desc) };
+            }
+        }
+        // Any other cast is dropped, which is right between arrays of one element type: they print
+        // alike. A bit-stream cast to or from a dynamically sized type prints wrongly (#744).
         // An indexed slice of an unpacked array has no storage of its own (its first
         // position is a run-time value), so lower_array_operand copies it into a temp.
         return { lower_array_operand(unwrap_conversion(arg), b), ty, std::move(desc) };
@@ -3070,10 +3150,10 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
             if (next < pending.size()) {
                 conv = pending[next++].conv; // consumed by an earlier specifier
             } else if (fl) {
-                // Bare real: the "default decimal format" (LRM §21.2.1.1)
-                // is unpinned for reals; %#g (6 significant digits,
-                // trailing zeros kept) matches iverilog byte for byte.
-                fmt += "%#g";
+                // Bare real: LRM 21.2.1.1 prints it with the default decimal
+                // format, matching the 20.3.3 example ($monitor($realtime,,...):
+                // 0, 1.6, 3.2), i.e. %g without trailing zeros.
+                fmt += "%g";
             } else {
                 // Bare value default: the task's radix, auto-sized; a string or an
                 // array of byte formats as a string (LRM §21.2.1.1).
