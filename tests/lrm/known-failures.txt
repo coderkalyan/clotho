@@ -1947,8 +1947,6 @@ refused "file_input/sscanf_into_source" #87 scan and plusargs tasks require a li
 bug "memory_files/uneven_subarrays" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets
 bug "random_variables_and_randomize/interface_handle_inactive" #564 `rand_mode` acts on the object, not the handle
 bug "query_functions/dimensions_constant_enum" #816 array queries count a dimension for enum, packed struct or string elements
-bug "tasks_and_arguments/default_label_from_outside" #911 a default argument sees the labels of an enum declared in its own subroutine's header
-bug "tasks_and_arguments/default_own_label_illegal" #911 a default argument sees the labels of an enum declared in its own subroutine's header
 refused "vcd_files/array_argument" #62 `$dumpvars` dumps only the whole design
 refused "vcd_files/levels_mixed" #62 `$dumpvars` dumps only the whole design
 refused "vcd_files/levels_only" #62 `$dumpvars` dumps only the whole design
