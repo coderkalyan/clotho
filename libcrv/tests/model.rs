@@ -120,7 +120,7 @@ const OPERATORS: &[(&str, Call, Shape, Definition)] = &[
         |x| Some(x.all.iter().map(|&value| u128::from(value)).sum())),
     ("sum with a repeat", Any(|m, x, to| m.sum(to, &[x[0], x[1], x[0]])), SAME,
         |x| Some(2 * x.a + x.b)),
-    ("constant", Any(|m, _, to| m.constant(to, to.max_value())), NONE, |_| Some(u128::MAX)),
+    ("constant", Any(|m, _, to| m.constant(to, u64::MAX >> (64 - to.bits()))), NONE, |_| Some(u128::MAX)),
 ];
 
 const COMMUTATIVE: [&str; 10] = [
@@ -169,7 +169,7 @@ impl Probe {
             let result = result(&mut m, &variables);
             assert_eq!(m.width(result), width(result_bits), "{label}");
             let other = match observation {
-                0 => m.variable(width(result_bits)),
+                0 => m.variable(width(result_bits)).expr(),
                 _ => result,
             };
             let mut constraint = m.equal(result, other);
@@ -199,7 +199,9 @@ impl Probe {
 }
 
 fn variables(m: &mut ModelBuilder, bits: &[u32]) -> Vec<Expr> {
-    bits.iter().map(|&bits| m.variable(width(bits))).collect()
+    bits.iter()
+        .map(|&bits| m.variable(width(bits)).expr())
+        .collect()
 }
 
 /// Every combination of one value from each list.
@@ -210,13 +212,18 @@ fn product(lists: &[Vec<u64>]) -> Vec<Vec<u64>> {
             .collect()
     })
 }
+/// The largest unsigned value of `bits` bits.
+fn largest(bits: u32) -> u64 {
+    u64::MAX >> (64 - bits)
+}
+
 fn every_value(bits: u32) -> Vec<u64> {
     (0..1 << bits).collect()
 }
 
 /// The values of a width where wrapping, sign and shift amounts change behavior.
 fn corner_values(bits: u32) -> Vec<u64> {
-    let max = width(bits).max_value();
+    let max = largest(bits);
     let half = max / 2 + 1;
     let all = [
         0,
@@ -254,7 +261,7 @@ fn expected(define: Definition, all: &[u64], bits: &[u32], to: u32) -> Option<u6
         all,
         bits,
     };
-    define(&args).map(|value| (value & u128::from(width(to).max_value())) as u64)
+    define(&args).map(|value| (value & u128::from(largest(to))) as u64)
 }
 
 /// Checks every operator at every shape that the parameter pairs give.
@@ -297,8 +304,8 @@ fn operators_match_their_definitions_at_wide_widths() {
     check_operators(&pairs, corner_values);
 }
 
-/// The value of `&&`, `||`, `->` or `?:` when operands may be undefined: each ignores
-/// an operand that cannot change the result (Figure 18-3, 11.4.11).
+/// The value of an operator that ignores an undefined operand which cannot change the
+/// result: `&&`, `||`, `->`, `?:` and `unique` of one (Figure 18-3, 11.4.11, 18.5.4).
 fn lazy(name: &str, x: &[Option<u64>]) -> Option<Option<u64>> {
     let or = |a: Option<u64>, b: Option<u64>| match (a, b) {
         (Some(1), _) | (_, Some(1)) => Some(1),
@@ -310,6 +317,8 @@ fn lazy(name: &str, x: &[Option<u64>]) -> Option<Option<u64>> {
         "logical_or" => Some(or(x[0], x[1])),
         "implies" => Some(or(not(x[0]), x[1])),
         "select" => Some(x[0].and_then(|c| if c == 1 { x[1] } else { x[2] })),
+        // A group of fewer than two has no effect (18.5.4).
+        "unique of one" => Some(Some(1)),
         _ => None,
     }
 }
@@ -355,7 +364,7 @@ fn undefined_operands_propagate() {
 fn solution_counts_with_undefined_results() {
     for (guarded, count) in [(false, 199), (true, 76)] {
         let mut m = ModelBuilder::new();
-        let [a, b] = [(); 2].map(|()| m.variable(width(4)));
+        let [a, b] = [(); 2].map(|()| m.variable(width(4)).expr());
         let [zero, one] = [0, 1].map(|value| m.constant(width(4), value));
         let remainder = m.remainder_unsigned(a, b);
         let constraint = if guarded {
@@ -411,16 +420,80 @@ fn inside_matches_its_definition() {
     .check(&[3], Some(0));
 }
 
+/// `inside_signed` is membership of the two's complement value; a range that crosses 0
+/// is one set, and one with start above end is empty (11.4.13).
+#[test]
+fn inside_signed_matches_its_definition() {
+    let ends: Vec<i64> = (-4..4).collect();
+    let ranges: Vec<RangeInclusive<i64>> = (ends.iter())
+        .flat_map(|&start| ends.iter().map(move |&end| start..=end))
+        .collect();
+    for first in &ranges {
+        for second in &ranges {
+            let list = [first.clone(), second.clone()];
+            let probe = Probe::new(format!("inside_signed {list:?}"), &[3], 1, |m, x| {
+                m.inside_signed(x[0], &list)
+            });
+            for value in every_value(3) {
+                let number = value as i64 - if value < 4 { 0 } else { 8 };
+                let member = list.iter().any(|range| range.contains(&number));
+                probe.check(&[value], Some(u64::from(member)));
+            }
+        }
+    }
+    let list = [i64::MIN..=i64::MIN, -1..=-1, i64::MAX..=i64::MAX];
+    let probe = Probe::new(format!("inside_signed {list:?}"), &[64], 1, |m, x| {
+        m.inside_signed(x[0], &list)
+    });
+    let (min, max) = (1 << 63, u64::MAX);
+    for (value, member) in [
+        (min, 1),
+        (min + 1, 0),
+        (max, 1),
+        (max - 1, 0),
+        (min - 1, 1),
+        (0, 0),
+    ] {
+        probe.check(&[value], Some(member));
+    }
+    // The bounds of an empty range need not fit.
+    let list = [RangeInclusive::new(100, -100)];
+    Probe::new("inside_signed 100..=-100".into(), &[4], 1, |m, x| {
+        m.inside_signed(x[0], &list)
+    })
+    .check(&[4], Some(0));
+
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(4)).expr();
+    let crossing = m.inside_signed(x, &[-2..=1]);
+    assert_eq!(
+        crossing,
+        m.inside(x, &[0..=1, 14..=15]),
+        "a range that crosses 0"
+    );
+    let extremes = m.inside_signed(x, &[-8..=-8, 7..=7]);
+    assert_eq!(
+        extremes,
+        m.inside(x, &[7..=8]),
+        "touching as unsigned values"
+    );
+}
+
 /// A repeated request returns the same expression and different requests do not.
 #[test]
 fn equal_nodes_are_shared() {
     let mut m = ModelBuilder::new();
     let mut leaves: HashMap<(usize, u32), Expr> = HashMap::new();
     let mut seen: Vec<(&str, Expr)> = Vec::new();
-    for &(name, call, shape, _) in OPERATORS {
+    // `unique` of one is the same constant as of none, checked below.
+    for &(name, call, shape, _) in OPERATORS.iter().filter(|row| row.0 != "unique of one") {
         let (bits, to) = shape(3, 2).unwrap();
         let operands: Vec<Expr> = (bits.iter().enumerate())
-            .map(|(i, &b)| *leaves.entry((i, b)).or_insert_with(|| m.variable(width(b))))
+            .map(|(i, &b)| {
+                *leaves
+                    .entry((i, b))
+                    .or_insert_with(|| m.variable(width(b)).expr())
+            })
             .collect();
         let first = apply(&mut m, call, &operands, width(to));
         assert_eq!(
@@ -433,7 +506,7 @@ fn equal_nodes_are_shared() {
         }
         seen.push((name, first));
     }
-    let x = m.variable(width(8));
+    let x = m.variable(width(8)).expr();
     let [table, one] = [m.table(x, width(4), &[1]), m.constant(width(8), 1)];
     assert_ne!(
         m.table(x, width(5), &[1]),
@@ -446,7 +519,7 @@ fn equal_nodes_are_shared() {
         one,
         "constants of different widths"
     );
-    assert_ne!(m.variable(width(8)), x, "variables are always new");
+    assert_ne!(m.variable(width(8)).expr(), x, "variables are always new");
     let resizes: [(&str, Resize, [u32; 2]); 4] = [
         ("zero_extend", ModelBuilder::zero_extend, [9, 10]),
         ("sign_extend", ModelBuilder::sign_extend, [9, 10]),
@@ -462,16 +535,22 @@ fn equal_nodes_are_shared() {
             "{name}"
         );
     }
-    let y = m.variable(width(8));
+    let y = m.variable(width(8)).expr();
     assert_eq!(m.sum(width(8), &[x, y]), m.add(x, y), "sum of two");
     assert_eq!(m.sum(width(8), &[x]), x, "sum of one");
-    let [p, q] = [(); 2].map(|()| m.variable(width(1)));
+    let [p, q] = [(); 2].map(|()| m.variable(width(1)).expr());
     assert_eq!(m.equivalent(p, q), m.equal(p, q), "equivalent is equal");
     assert_eq!(m.logical_not(p), m.not(p), "logical_not is not");
+    let holds = m.constant(Width::BOOLEAN, 1);
+    assert_eq!(
+        [m.unique(&[]), m.unique(&[x])],
+        [holds; 2],
+        "unique of fewer than two"
+    );
 
     // Only commutative operators, `sum` and `unique` ignore the order of operands.
     let mut m = ModelBuilder::new();
-    let [a, b, c] = [(); 3].map(|()| m.variable(width(1)));
+    let [a, b, c] = [(); 3].map(|()| m.variable(width(1)).expr());
     for &(name, call, ..) in OPERATORS {
         let Two(method) = call else { continue };
         let same = method(&mut m, a, b) == method(&mut m, b, a);
@@ -511,7 +590,7 @@ fn equal_nodes_are_shared() {
 #[test]
 fn simplification_is_limited() {
     let mut m = ModelBuilder::new();
-    let x = m.variable(width(4));
+    let x = m.variable(width(4)).expr();
     let apart = m.inside(x, &[1..=2, 5..=9]);
     assert_eq!(m.inside(x, &[5..=9, 1..=2]), apart, "reordered ranges");
     let joined = m.inside(x, &[1..=9]);
@@ -538,26 +617,31 @@ fn simplification_is_limited() {
     assert_ne!(m.not(inverted), x);
 }
 
-/// Values are passed in the order the variables were made, and constraints are
-/// numbered in the order they were made.
+/// A variable's index is its position in the values, counted from 0 in creation order,
+/// and constraints are numbered in creation order.
 #[test]
 fn creation_order_is_kept() {
     let mut m = ModelBuilder::new();
-    let [x, y] = [(); 2].map(|()| m.variable(width(8)));
-    let [one, two] = [1, 2].map(|value| m.constant(width(8), value));
-    let (first, second) = (m.equal(y, two), m.equal(x, one));
+    let one = m.constant(width(8), 1);
+    let x = m.variable(width(8));
+    let two = m.constant(width(8), 2);
+    let y = m.variable(width(4));
+    assert_eq!([x.index(), y.index()], [0, 1]);
+    assert_eq!([x, y].map(|v| m.width(v.expr())), [width(8), width(4)]);
+    let wide = m.zero_extend(y.expr(), width(8));
+    let (first, second) = (m.equal(wide, two), m.equal(x.expr(), one));
     let ids = [first, second, first].map(|constraint| m.constraint(constraint));
     assert_eq!(ids.map(|id| id.index()), [0, 1, 2]);
     let model = m.finish().unwrap();
     assert!(model.accepts(&[1, 2]));
-    assert!(!model.accepts(&[2, 1]) && !model.accepts(&[1, 1]));
+    assert!(!model.accepts(&[2, 2]) && !model.accepts(&[1, 1]));
 }
 
 /// Evaluation does not recurse, so a very deep graph evaluates on a small stack.
 #[test]
 fn deep_graphs_evaluate() {
     let mut m = ModelBuilder::new();
-    let (x, one) = (m.variable(width(32)), m.constant(width(32), 1));
+    let (x, one) = (m.variable(width(32)).expr(), m.constant(width(32), 1));
     let chain = (0..100_000).fold(x, |sum, _| m.add(sum, one));
     let total = m.constant(width(32), 100_000);
     let constraint = m.equal(chain, total);
@@ -575,7 +659,7 @@ fn a_model_without_constraints_accepts_everything() {
     let empty = ModelBuilder::new().finish().unwrap();
     assert!(empty.accepts(&[]));
     let mut m = ModelBuilder::new();
-    let (long, zero) = (m.variable(width(64)), m.constant(width(64), 0));
+    let (long, zero) = (m.variable(width(64)).expr(), m.constant(width(64), 0));
     m.variable(width(1));
     m.divide_unsigned(long, zero);
     let model = m.finish().unwrap();
@@ -583,11 +667,11 @@ fn a_model_without_constraints_accepts_everything() {
 }
 
 /// A wrong operand is reported by operator, position and problem, with its widths in the
-/// message; the first error wins and building can continue after it.
+/// message; `error` shows it at once, the first one wins and building can continue.
 #[test]
 #[rustfmt::skip]
 fn wrong_operands_are_reported() {
-    use OperandError::{ConcatTooWide, DoesNotFit, Empty, Mismatch, Resize};
+    use OperandError::{ConcatTooWide, DoesNotFit, DoesNotFitSigned, Empty, Mismatch, Resize};
     let [w1, w13, w29, w40, w64] = [1, 13, 29, 40, 64].map(width);
     let (differ, narrow, wide, big, long, longer, grow, shrink) = (
         Mismatch { expected: w13, found: w29 },
@@ -599,8 +683,9 @@ fn wrong_operands_are_reported() {
         Resize { from: w13, to: w29 },
         Resize { from: w29, to: w13 },
     );
+    let [above, below] = [4096, -4097].map(|value| DoesNotFitSigned { value, width: w13 });
     // Operator, position, problem, the widths of the variables given, and the call.
-    let cases: [Case; 22] = [
+    let cases: [Case; 24] = [
         ("logical_and", 0, wide, &[13, 1], |m, x, _| m.logical_and(x[0], x[1])),
         ("logical_and", 1, wide, &[1, 13], |m, x, _| m.logical_and(x[0], x[1])),
         ("logical_or", 1, wide, &[1, 13], |m, x, _| m.logical_or(x[0], x[1])),
@@ -619,6 +704,8 @@ fn wrong_operands_are_reported() {
         ("table", 1, big, &[13], |m, x, to| m.table(x[0], to, &[0, 1 << 13])),
         ("constant", 0, big, &[], |m, _, to| m.constant(to, 1 << 13)),
         ("inside", 1, big, &[13], |m, x, _| m.inside(x[0], &[1..=2, 0..=1 << 13])),
+        ("inside_signed", 1, above, &[13], |m, x, _| m.inside_signed(x[0], &[-2..=1, 0..=4096])),
+        ("inside_signed", 0, below, &[13], |m, x, _| m.inside_signed(x[0], &[-4097..=0])),
         ("zero_extend", 0, shrink, &[29], |m, x, to| m.zero_extend(x[0], to)),
         ("sign_extend", 0, shrink, &[29], |m, x, to| m.sign_extend(x[0], to)),
         ("truncate", 0, grow, &[13], |m, x, _| m.truncate(x[0], width(29))),
@@ -629,7 +716,7 @@ fn wrong_operands_are_reported() {
     let binary = OPERATORS.iter().filter_map(|&(name, call, shape, _)| {
         let Two(method) = call else { return None };
         let build = move |m: &mut ModelBuilder| {
-            let (a, b) = (m.variable(w13), m.variable(w29));
+            let (a, b) = (m.variable(w13).expr(), m.variable(w29).expr());
             method(m, a, b)
         };
         (shape(2, 3)?.0 == [2, 2]).then(|| (name, 1, differ, Box::new(build) as Build))
@@ -643,16 +730,25 @@ fn wrong_operands_are_reported() {
     });
     for (operator, position, problem, build) in binary.chain(cases) {
         let mut m = ModelBuilder::new();
+        assert!(m.error().is_none());
         let broken = build(&mut m);
+        let reported = m.error().map(|e| (e.operator, e.operand, e.problem));
+        assert_eq!(reported, Some((operator, position, problem)));
         // The placeholder can be used, and a later error does not replace the first.
-        let other = m.variable(m.width(broken));
+        let other = m.variable(m.width(broken)).expr();
         m.add(broken, other);
         m.constant(width(2), 4);
+        assert_eq!(m.error().map(|e| (e.operator, e.operand, e.problem)), reported);
         let error = m.finish().expect_err(operator);
         assert_eq!((error.operator, error.operand, error.problem), (operator, position, problem));
         let widths = match problem {
             Mismatch { expected, found } => vec![expected, found],
             DoesNotFit { width, .. } => vec![width],
+            DoesNotFitSigned { value, width } => {
+                let message = error.to_string();
+                assert!(message.contains(&value.to_string()), "{message:?} lacks {value}");
+                vec![width]
+            }
             Resize { from, to } => vec![from, to],
             ConcatTooWide { high, low } => vec![high, low],
             Empty => vec![],
@@ -671,8 +767,8 @@ fn wrong_operands_are_reported() {
 #[test]
 fn misuse_panics() {
     let mut larger = ModelBuilder::new();
-    let foreign = [(); 9].map(|()| larger.variable(width(1)))[8];
-    let uses: [(&str, Foreign); 11] = [
+    let foreign = [(); 9].map(|()| larger.variable(width(1)).expr())[8];
+    let uses: [(&str, Foreign); 12] = [
         ("width", |m, _, x| _ = m.width(x)),
         ("not", |m, _, x| _ = m.not(x)),
         ("add", |m, own, x| _ = m.add(own, x)),
@@ -681,6 +777,7 @@ fn misuse_panics() {
         ("sum", |m, own, x| _ = m.sum(width(1), &[own, x])),
         ("unique", |m, _, x| _ = m.unique(&[x])),
         ("inside", |m, _, x| _ = m.inside(x, &[])),
+        ("inside_signed", |m, _, x| _ = m.inside_signed(x, &[])),
         ("table", |m, _, x| _ = m.table(x, width(1), &[0])),
         ("count_ones", |m, _, x| _ = m.count_ones(x, width(1))),
         ("constraint", |m, _, x| _ = m.constraint(x)),
@@ -689,7 +786,7 @@ fn misuse_panics() {
     for (name, use_foreign) in uses {
         let mut action = || {
             let mut m = ModelBuilder::new();
-            let own = m.variable(width(1));
+            let own = m.variable(width(1)).expr();
             use_foreign(&mut m, own, foreign);
         };
         assert!(

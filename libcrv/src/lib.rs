@@ -13,9 +13,9 @@
 //! // constraint c { kind == 0 -> len < 4;  len <= max_len; }
 //! let byte = Width::new(8).unwrap();
 //! let mut m = ModelBuilder::new();
-//! let len = m.variable(byte);
-//! let kind = m.variable(Width::new(2).unwrap());
-//! let max_len = m.variable(byte);
+//! let len = m.variable(byte).expr();
+//! let kind = m.variable(Width::new(2).unwrap()).expr();
+//! let max_len = m.variable(byte).expr();
 //!
 //! let zero = m.constant(Width::new(2).unwrap(), 0);
 //! let four = m.constant(byte, 4);
@@ -36,5 +36,5 @@ mod evaluate;
 mod model;
 mod width;
 
-pub use model::{ConstraintId, Expr, Model, ModelBuilder, ModelError, OperandError};
+pub use model::{ConstraintId, Expr, Model, ModelBuilder, ModelError, OperandError, Variable};
 pub use width::Width;

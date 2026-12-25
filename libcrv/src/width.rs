@@ -7,8 +7,8 @@
 pub struct Width(u32);
 
 impl Width {
-    /// The width of a Boolean.
-    pub(crate) const BIT: Width = Width(1);
+    /// The width of a Boolean, 1 bit.
+    pub const BOOLEAN: Width = Width(1);
 
     /// The width of `bits` bits, or `None` if `bits` is 0 or more than 64.
     pub const fn new(bits: u32) -> Option<Width> {
@@ -24,7 +24,7 @@ impl Width {
     }
 
     /// The largest unsigned value of this width, which is also the mask of its bits.
-    pub const fn max_value(self) -> u64 {
+    pub(crate) const fn max_value(self) -> u64 {
         u64::MAX >> (64 - self.0)
     }
 }
