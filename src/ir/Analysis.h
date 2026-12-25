@@ -244,16 +244,16 @@ struct DesignFacts {
     std::vector<bool> ref_arg;
 
     // Reachable through a virtual interface handle: a signal of an instance of
-    // an interface definition some `virtual` handle may name (Module::vif_scopes).
+    // an instance some `virtual` handle can name (Module::vif_members).
     // An access through a handle is emitted once against a base chosen at run
-    // time, so every instance of the definition presents the same layout, and a
+    // time, so every instance the handle can name presents the same layout, and a
     // write through one may land in any of them: the value sweep folds such a
-    // write into every reachable signal.
+    // write into every instance's signal of the member.
     std::vector<bool> vif_reachable;
 
     // LRM 25.9, 10.4.2. Some handle nonblocking-writes the signal, and LRM 25.9:
-    // some handle waits on it, per Edge. Both are spread to every instance of
-    // the signal's definition, which share one state layout.
+    // some handle waits on it, per Edge. Both are spread to the member's signal
+    // in every instance the same handles can name, which share one state layout.
     std::vector<bool>                vif_nba;
     std::vector<std::array<bool, 3>> vif_wait;
 
@@ -319,7 +319,7 @@ void spread_over_vif_members(const Module& m, std::vector<Mark>& marks, Join joi
     for (const std::vector<Signal>& member : m.vif_members) {
         Mark all{};
         for (const Signal s : member) {
-            all = join(all, marks[static_cast<uint32_t>(s)]);
+            all = join(std::move(all), marks[static_cast<uint32_t>(s)]);
         }
         for (const Signal s : member) {
             marks[static_cast<uint32_t>(s)] = all;

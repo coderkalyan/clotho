@@ -1948,40 +1948,13 @@ std::vector<bool> locals_written_first(const Ir& ir, size_t nlocals) {
 }
 
 // Every signal a virtual interface handle can reach (DesignFacts::vif_reachable).
-// The frontend records which instance scopes a handle may name
-// (Module::vif_scopes); every instance of the same interface definition is
-// reachable, keyed on the definition name, which is what the state-type dedup
-// keys on too.
 std::vector<bool> vif_reachable(const Module& m) {
     std::vector<bool> reach(m.signals().size(), false);
-    if (m.vif_scopes.empty()) {
-        return reach;
-    }
-    std::vector<std::string_view>     defs;
-    std::vector<const InstanceScope*> work;
-    for (const InstanceScope& top : m.tops()) {
-        work.push_back(&top);
-    }
-    std::vector<const InstanceScope*> all;
-    while (!work.empty()) {
-        const InstanceScope* s = work.back();
-        work.pop_back();
-        all.push_back(s);
-        if (std::ranges::contains(m.vif_scopes, s->id, &VifScope::scope)) {
-            defs.push_back(s->def_name);
-        }
-        for (const InstanceScope& c : s->children) {
-            work.push_back(&c);
+    for (const std::vector<Signal>& member : m.vif_members) {
+        for (const Signal s : member) {
+            reach[static_cast<uint32_t>(s)] = true;
         }
     }
-    for (const InstanceScope* s : all) {
-        if (std::ranges::contains(defs, std::string_view{ s->def_name })) {
-            for (const Signal sg : s->signals) {
-                reach[static_cast<uint32_t>(sg)] = true;
-            }
-        }
-    }
-
     return reach;
 }
 

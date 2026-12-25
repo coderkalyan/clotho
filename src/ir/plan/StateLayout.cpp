@@ -104,10 +104,19 @@ StateLayout::StateLayout(const Module&                        mod,
         }
         column.assign(mod.signals().size(), none_of_these);
         std::map<uint32_t, uint32_t> columns; // by type
+        // A member's columns by shape: what the compiler numbers within an instance can give
+        // one name to storage of two shapes.
+        std::vector<std::pair<uint32_t, uint32_t>> shapes;
         for (const std::vector<Signal>& member : mod.vif_members) {
-            const uint32_t c = columns[handle_type[tree.owner(member.front())]]++;
+            uint32_t& next = columns[handle_type[tree.owner(member.front())]];
+            shapes.clear();
             for (const Signal sig : member) {
-                column[static_cast<uint32_t>(sig)] = c;
+                const uint32_t shape = storage.shape(mod.signal(sig).type);
+                auto           it    = std::ranges::find(shapes, shape, &std::pair<uint32_t, uint32_t>::first);
+                if (it == shapes.end()) {
+                    it = shapes.insert(shapes.end(), { shape, next++ });
+                }
+                column[static_cast<uint32_t>(sig)] = it->second;
             }
         }
     }

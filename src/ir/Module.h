@@ -1076,14 +1076,15 @@ public:
     // Femtoseconds per wheel tick (the design's finest time unit). Used by %t to
     // convert a tick-valued time argument to real time. 1 when unitless.
     uint64_t tick_fs = 1;
-    // The interface instances a virtual interface handle can name (LRM 25.9). Every instance of the same definition
-    // must then present one runtime context record and one canonical signal shape, because an access through a handle
-    // is emitted once for the definition. Empty when the design declares no virtual interface.
+    // The interface instances a virtual interface handle can name (LRM 25.9). The instances one type of handle can name
+    // must present one runtime context record and one canonical signal shape, because an access through a handle is
+    // emitted once for all of them. Empty when the design declares no virtual interface.
     std::vector<VifScope> vif_scopes;
     // The signals of those instances, by member: each set is one member of one type of handle, with
     // the signal of every instance that has one. What a design connects to an instance can leave a
     // signal out of it (a bound port) or add one (a driver's storage), so the instances' signals
-    // correspond by name and not by position.
+    // correspond by name and not by position. A signal the compiler numbers within its instance can
+    // be stored differently from the others of its set.
     std::vector<std::vector<Signal>> vif_members;
     // Per flat signal, 1 when it is the storage a child's port is bound to
     // (Import::Kind::Port: a bound value port, an inout): code of the child's unit
