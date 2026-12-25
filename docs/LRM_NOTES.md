@@ -1408,7 +1408,7 @@ Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`check_spawn_ro
 ## 84. `force` of an element of an unpacked array variable (10.6.2)
 
 `mem[1]` is a reference to a singular variable (18.8 uses the term for an array element), not a
-bit-select or part-select, so forcing it is legal. slang rejects it (#337).
+bit-select or part-select, so forcing it is legal. slang rejects it (#494).
 
 Ruled by the LRM judges (Inferred). Tests: `tests/force_release_test.cpp`.
 
@@ -3381,7 +3381,7 @@ says nothing about the other elements.
 or an equivalent type, one element per character for the last two; `logic [7:0]` elements are not
 equivalent, and an associative array is illegal. 5.9 names "an unpacked array of bytes". `""` gives
 one element, since it is one zero character. Against it, 7.4.4 calls 8-bit fields of a packed
-vector "bytes". Deviation: a queue or dynamic array of `byte` is refused (#753), and so is an array
+vector "bytes". Deviation: a queue or dynamic array of `byte` is refused (#365), and so is an array
 of `bit [7:0]` (#383).
 - The first three quotes end a triple-quoted string, so `"""a""""` is a syntax error: "only a
 triple quote will end it". Against it, the syntax also allows `"` as an ordinary character.
@@ -3856,7 +3856,7 @@ from the array" when the entries are cleared. Against it, 13.5.2 names queues an
 for assignment and leaves associative arrays out. Deviation: the run stops (#118).
 - Assigning an element or a slice outdates no reference; assigning the whole queue or dynamic array
 does: 7.10.3 names "an entire queue". Against it, "updated by assignment" can include an element
-write. Deviation: `q = q` outdates nothing (#721).
+write. Deviation: `q = q` outdates nothing (#118).
 - A reference follows the bound of the actual queue, not that of the formal: a push through
 `ref int f[$:1]` onto an unbounded queue keeps every element, and one through an unbounded formal
 is still cut to a bounded actual. A reference shares "the same representation". Against it, 7.10.1
@@ -4418,7 +4418,7 @@ dimensions inside it, that a query on a constant is a constant, and the rule for
 
 - A `$random` draw that exceeds the largest integer returns 2147483647: the C code leaves the
 conversion undefined, and the arguments "bound the values returned". Against it, keeping the low
-bits gives a large negative number. Deviation: -2147483648 (#822).
+bits gives a large negative number.
 - The first seed is the tool's choice, so no output of an unseeded call is portable; 0 is the
 natural one. Against it, the values are to repeat "across different implementations".
 - Where the algorithm of Annex N returns early, as `$dist_uniform(s, 3, 3)` does, the seed is
