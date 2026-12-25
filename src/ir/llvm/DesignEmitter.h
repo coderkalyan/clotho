@@ -696,9 +696,6 @@ private:
     std::vector<int32_t> first_vcd_;
     // 1 = named by a scope alias; 2 = registered hidden (dumped under the alias name only).
     std::vector<uint8_t> vcd_hidden_;
-    // Per signal, whether some alias of it has an index range: the value format
-    // belongs to the identifier code the names share.
-    std::vector<uint8_t> vcd_vector_;
     // Every function the three caches above hold, in whichever module: the helpers the
     // shared-code check compares by their code (CodeText::Helpers).
     ankerl::unordered_dense::set<const llvm::Function*> module_helpers_;

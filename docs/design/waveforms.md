@@ -233,8 +233,10 @@ in `BoundPort::vcd`, so each name is described by its own declaration.
 - A vector has the range it was declared with, `[3:0]` or `[0:7]`. Other packed
   types (several dimensions, packed structs, `byte`, `shortint`, `longint`) are
   `[width-1:0]`. Scalars, `integer`, `time` and reals have none.
-- Values are written per identifier code, so a one-bit variable is written as a
-  vector (`b1 !`) if any name on its code has a range.
+- A value change is written as a scalar (`1!`) or a vector (`b1 !`), and names
+  share a code only if their values are written alike. So where a one-bit
+  variable has both a scalar name and a `[0:0]` name, there are two codes, and
+  the runtime writes each change on both.
 
 ## Performance
 

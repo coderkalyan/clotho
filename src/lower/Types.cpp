@@ -850,9 +850,8 @@ void Lowerer::register_global_scope_signals(const Scope& scope) {
         info.name     = std::string(vs.name);
         info.loc      = to_source_loc(vs.location);
         info.type     = lower_type(vs.getType());
-        info.is_event = vs.getType().isEvent();
         info.dir      = ir::SignalInfo::Direction::Internal;
-        describe_for_dump(info, vs, &scope);
+        describe_declaration(info, vs, &scope);
 
         sigmap_[&vs] = register_signal(std::move(info));
     }
@@ -1489,9 +1488,8 @@ void Lowerer::collect_scope_signals(
                 }
                 info.name       = prefix + std::string(vs.name);
                 info.loc        = to_source_loc(vs.location);
-                describe_for_dump(info, vs, &scope);
+                describe_declaration(info, vs, &scope);
                 info.type       = lower_type(vs.getType());
-                info.is_event   = vs.getType().isEvent();
                 info.dir        = ir::SignalInfo::Direction::Internal;
                 if (port_dir != nullptr) {
                     const auto found = port_dir->find(&m);
@@ -1694,16 +1692,9 @@ ir::Signal Lowerer::declare_local(const ValueSymbol& vs) {
     ir::SignalInfo info;
     info.name       = prefix_ + std::string(vs.name);
     info.loc        = to_source_loc(vs.location);
-    describe_for_dump(info, vs, vs.getParentScope());
+    describe_declaration(info, vs, vs.getParentScope());
     info.type       = lower_type(vs.getType());
-    // Every site that registers a *declared variable* must derive is_event from
-    // the type: the backend allocates an event's trigger-timestamp global only
-    // for a signal carrying the flag, so a cleared flag on an event makes
-    // `-> e` / `e.triggered` store through a null global. A block-local
-    // `event e;` reaches exactly here (declare_storage routes fn_ctx_ == null
-    // here), so omitting it crashed the backend rather than failing loudly.
-    info.is_event = vs.getType().isEvent();
-    info.dir      = ir::SignalInfo::Direction::Internal;
+    info.dir        = ir::SignalInfo::Direction::Internal;
     if (const auto* var = vs.as_if<VariableSymbol>()) {
         info.automatic = var->lifetime == slang::ast::VariableLifetime::Automatic;
     }
@@ -1788,7 +1779,13 @@ ir::types::VcdDecl Lowerer::vcd_decl_of(const ValueSymbol& sym) {
         t = &t->as<slang::ast::EnumType>().baseType.getCanonicalType();
     }
 
-    ir::types::VcdDecl out;
+    ir::types::VcdDecl      out;
+    const slang::ast::Type& declared = sym.getType().getCanonicalType();
+    if (declared.kind == SymbolKind::FixedSizeUnpackedArrayType) {
+        const slang::ConstantRange range = declared.getFixedRange();
+        out.elem_left                    = range.left;
+        out.elem_right                   = range.right;
+    }
     if (t->isCHandle() || t->isCovergroup() || t->isUnpackedUnion()) {
         out.var_type = Var::None;
     } else if (t->isEvent()) {
@@ -1827,7 +1824,10 @@ ir::types::VcdDecl Lowerer::vcd_decl_of(const ValueSymbol& sym) {
     return out;
 }
 
-void Lowerer::describe_for_dump(ir::SignalInfo& info, const ValueSymbol& sym, const Scope* decl) {
+void Lowerer::describe_declaration(ir::SignalInfo& info, const ValueSymbol& sym, const Scope* decl) {
+    // The backend allocates an event's trigger timestamp only for a signal with
+    // this flag, so `-> e` on an event without it stores through null.
+    info.is_event   = sym.getType().isEvent();
     info.vcd        = vcd_decl_of(sym);
     info.dump_scope = dump_scope_of(decl, sym.getType(), info.vcd.var_type);
 }
@@ -1878,11 +1878,10 @@ std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope*            decl,
             if (!design_dumps_packages_) {
                 return {};
             }
-            const bool value =
-              ir::types::vcd_form(module_.pool, lower_type(type), declared) == ir::types::VcdForm::Value;
-            // An unpacked struct keeps its scope, so that warn_package_structs
-            // finds it (Lower.cpp).
-            if (!value && !type.getCanonicalType().isUnpackedStruct()) {
+            // An unpacked struct, or an array of them, keeps its scope so that
+            // warn_package_structs finds it (Lower.cpp).
+            const ir::types::VcdForm form = ir::types::vcd_form(module_.pool, lower_type(type), declared);
+            if (form != ir::types::VcdForm::Value && form != ir::types::VcdForm::UnpackedStruct) {
                 return {};
             }
             std::string name =
@@ -2048,9 +2047,8 @@ ir::Signal Lowerer::declare_static_local(const ValueSymbol& vs) {
     ir::SignalInfo            info;
     info.name            = subroutine_static_prefix(home, vs.getParentScope()) + std::string(vs.name);
     info.loc             = to_source_loc(vs.location);
-    describe_for_dump(info, vs, vs.getParentScope());
+    describe_declaration(info, vs, vs.getParentScope());
     info.type            = lower_type(vs.getType());
-    info.is_event        = vs.getType().isEvent(); // see declare_local
     info.dir             = ir::SignalInfo::Direction::Internal;
     const ir::Signal sig = register_declared_signal(home, std::move(info));
     sigmap_[&vs]         = sig;
@@ -2111,9 +2109,8 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
     info.name            = (home ? home->instance_prefix : prefix_) + cls + std::string(prop.name);
     info.loc             = to_source_loc(prop.location);
     info.type            = pty;
-    info.is_event        = prop.getType().isEvent(); // see declare_local
     info.dir             = ir::SignalInfo::Direction::Internal;
-    describe_for_dump(info, prop, prop.getParentScope());
+    describe_declaration(info, prop, prop.getParentScope());
     const ir::Signal sig = register_declared_signal(home, std::move(info));
     sigmap_[&prop]       = sig;
 

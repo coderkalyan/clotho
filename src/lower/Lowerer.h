@@ -2345,9 +2345,9 @@ private:
 
     // What the declaration of `sym` tells a dump beyond its IR type.
     static ir::types::VcdDecl vcd_decl_of(const ValueSymbol& sym);
-    // What a dump says of `sym`, a variable or net declared in `decl`:
-    // SignalInfo::vcd and ::dump_scope.
-    void describe_for_dump(ir::SignalInfo& info, const ValueSymbol& sym, const Scope* decl);
+    // Sets what every signal of a declared variable or net takes from `sym`,
+    // declared in `decl`: SignalInfo::is_event, ::vcd and ::dump_scope.
+    void describe_declaration(ir::SignalInfo& info, const ValueSymbol& sym, const Scope* decl);
     // The scopes below its instance that a variable declared in `decl` is dumped
     // in (SignalInfo::dump_scope), outermost first.
     std::vector<ir::DumpScope> dump_scope_of(const Scope*            decl,

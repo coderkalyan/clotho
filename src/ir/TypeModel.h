@@ -219,6 +219,10 @@ struct VcdDecl {
     bool    is_vector = false;
     int32_t msb       = 0;
     int32_t lsb       = 0;
+    // The bounds of an unpacked array's dimension, which name its elements. A
+    // port's may differ from those of the storage it shares.
+    int32_t elem_left  = 0;
+    int32_t elem_right = 0;
 
     bool operator==(const VcdDecl&) const = default;
 };

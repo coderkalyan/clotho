@@ -164,7 +164,6 @@ void DesignEmitter::build_vcd_index() {
     }
     vcd_index_.assign(mod_.signals().size(), -1);
     vcd_hidden_.assign(mod_.signals().size(), 0);
-    vcd_vector_.assign(mod_.signals().size(), 0);
     uint32_t   next = 0;
     const auto tops = mod_.tops();
     if (tops.empty()) {
@@ -175,7 +174,6 @@ void DesignEmitter::build_vcd_index() {
         const auto mark = [&](auto&& self, const InstanceScope& sc) -> void {
             for (const InstanceScope::Alias& a : sc.aliases) {
                 vcd_hidden_[static_cast<uint32_t>(a.target)] = 1;
-                vcd_vector_[static_cast<uint32_t>(a.target)] |= static_cast<uint8_t>(a.info.vcd.is_vector);
             }
             for (const InstanceScope& child : sc.children) {
                 self(self, child);
@@ -456,12 +454,12 @@ struct Emitter::VcdRows {
     }
 
     // `label`, `mm`, `z` and what `decl` gives are the row's pointer members,
-    // which `row` leaves unset. `decl` is null for a scope row.
-    void add(const rt_vcd_row&     row,
-             std::string_view      label = {},
-             const types::VcdDecl* decl  = nullptr,
-             llvm::Constant*       mm    = nullptr,
-             llvm::Constant*       z     = nullptr) {
+    // which `row` leaves unset. A scope row has no `decl`.
+    void add(const rt_vcd_row&                    row,
+             std::string_view                     label = {},
+             const std::optional<types::VcdDecl>& decl  = std::nullopt,
+             llvm::Constant*                      mm    = nullptr,
+             llvm::Constant*                      z     = nullptr) {
         auto* const i32  = llvm::Type::getInt32Ty(mod.getContext());
         auto* const i64  = llvm::Type::getInt64Ty(mod.getContext());
         auto* const none = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(mod.getContext()));
@@ -470,7 +468,7 @@ struct Emitter::VcdRows {
         const auto  at   = [&](llvm::Constant* p) -> llvm::Constant* { return p != nullptr ? p : none; };
         llvm::Constant* var_type = none;
         llvm::Constant* range    = none;
-        if (decl != nullptr) {
+        if (decl) {
             var_type = name(types::vcd_var_type_name(decl->var_type));
             range    = name(decl->is_vector ? "[" + std::to_string(decl->msb) + ":" + std::to_string(decl->lsb) + "]"
                                             : std::string());
@@ -592,9 +590,7 @@ void DesignEmitter::vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc) 
 // LRM 21.7.2.3. Aliases share their target's identifier code and dump-var index.
 void DesignEmitter::vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a) {
     const int32_t index = vcd_index_[static_cast<uint32_t>(a.target)];
-    // The port's own declaration can be of a type the dump leaves out, such as a
-    // chandle.
-    if (a.info.name.empty() || index < 0 || a.info.vcd.var_type == types::VcdVarType::None) {
+    if (a.info.name.empty() || index < 0) {
         return;
     }
     std::string_view leaf = a.info.name;
@@ -605,7 +601,7 @@ void DesignEmitter::vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a)
         rows.add(
           { .kind = RT_VCD_ROW_ALIAS, .width = 1, .flags = RT_VCD_FLAG_EVENT, .index = static_cast<uint32_t>(index) },
           leaf,
-          &a.info.vcd);
+          a.info.vcd);
         return;
     }
     const SignalSlot& s     = slot_of(a.target);
@@ -613,16 +609,19 @@ void DesignEmitter::vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a)
     if (!s.is_array) {
         rows.add({ .kind = RT_VCD_ROW_ALIAS, .width = s.width, .flags = flags, .index = static_cast<uint32_t>(index) },
                  leaf,
-                 &a.info.vcd);
+                 a.info.vcd);
         return;
     }
-    const Type& at = std::get<Type>(mod_.pool.get(mod_.signal(a.target).type));
+    // By the alias's own declaration: a port's element addresses may differ from
+    // those of the array it shares, element by element from the left.
+    const int64_t left = a.info.vcd.elem_left;
+    const int64_t step = left <= a.info.vcd.elem_right ? 1 : -1;
     for (uint32_t k = 0; k < s.elem_count; ++k) {
-        const int64_t addr = at.left <= at.right ? at.left + static_cast<int64_t>(k) : at.left - static_cast<int64_t>(k);
+        const int64_t addr = left + step * static_cast<int64_t>(k);
         rows.add(
           { .kind = RT_VCD_ROW_ALIAS, .width = s.width, .flags = flags, .index = static_cast<uint32_t>(index) + k },
           std::string(leaf) + "[" + std::to_string(addr) + "]",
-          &a.info.vcd);
+          a.info.vcd);
     }
 }
 
@@ -655,7 +654,7 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
                    .flags = RT_VCD_FLAG_EVENT | hide,
                    .index = static_cast<uint32_t>(vcd_index_[static_cast<uint32_t>(sig)]) },
                  leaf,
-                 &info.vcd,
+                 info.vcd,
                  gep(slot_of(sig).slot_ty, storage_address(slot_of(sig)), { 0, 0 }));
         return;
     }
@@ -668,15 +667,13 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
         throw BackendError{ ErrorReason::Unsupported,
                             std::string("VCD dump of ") + what + " signal '" + info.name + "' is not supported" };
     }
-    const bool      vector  = info.vcd.is_vector || vcd_vector_[static_cast<uint32_t>(sig)] != 0;
-    const uint32_t  flags   = (s.four_state ? RT_VCD_FLAG_FOUR_STATE : 0u) | (s.is_real ? RT_VCD_FLAG_REAL : 0u) |
-                              (vector ? RT_VCD_FLAG_VECTOR : 0u) | hide;
+    const uint32_t  flags   = (s.four_state ? RT_VCD_FLAG_FOUR_STATE : 0u) | (s.is_real ? RT_VCD_FLAG_REAL : 0u) | hide;
     const auto      index   = static_cast<uint32_t>(vcd_index_[static_cast<uint32_t>(sig)]);
     llvm::Constant* storage = storage_address(s);
     if (!s.is_array) {
         rows.add({ .kind = RT_VCD_ROW_VAR, .width = s.width, .flags = flags, .index = index },
                  leaf,
-                 &info.vcd,
+                 info.vcd,
                  gep(s.slot_ty, storage, { 0, 0 }),
                  s.has_z ? gep(s.slot_ty, storage, { 0, 1 }) : nullptr);
         return;
@@ -698,7 +695,7 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
                .right  = at.right,
                .index  = index },
              leaf,
-             &info.vcd,
+             info.vcd,
              gep(s.slot_ty, storage, { 0, 0 }),
              s.has_z ? gep(s.slot_ty, storage, { 0, 1 }) : nullptr);
 }

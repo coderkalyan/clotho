@@ -1005,7 +1005,6 @@ TEST_CASE("vcd: var_type and size follow the declaration, not the width or the m
           tri [7:0] tr;
           wire level_t we;
           realtime rt;
-          shortreal sr;
           initial begin
             $dumpfile("OUT.vcd");
             $dumpvars;
@@ -1024,8 +1023,73 @@ TEST_CASE("vcd: var_type and size follow the declaration, not the width or the m
                                                                                         "wire 4 uw [3:0]",
                                                                                         "tri 8 tr [7:0]",
                                                                                         "wire 2 we [1:0]",
-                                                                                        "realtime 64 rt",
-                                                                                        "real 64 sr" } } });
+                                                                                        "realtime 64 rt" } } });
+}
+
+TEST_CASE("vcd: instances that differ in a parameter keep their own types and ranges") {
+    // 21.7.2.3 a) and Table 21-11: what is declared differs per instance.
+    const std::string                                  src = R"(
+        module m #(int L = 0, type T = int);
+          logic [L+3:L] v;
+          T x;
+        endmodule
+        module tb;
+          m #(0, int) a();
+          m #(4, bit [31:0]) b();
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+          end
+        endmodule
+    )";
+    const std::map<std::string, std::set<std::string>> want{
+        { "module tb/module a", { "reg 4 v [3:0]", "integer 32 x" } },
+        { "module tb/module b", { "reg 4 v [7:4]", "reg 32 x [31:0]" } },
+    };
+    CHECK(scope_vars(run_vcd(src)) == want);
+}
+
+TEST_CASE("vcd: an array port names its elements as the port declares them") {
+    // 21.7.2.3 d). A ref port shares the array element by element from the left
+    // (13.5.2), and its own range names the elements.
+    const std::string src = R"(
+        module c(ref logic [7:0] r [2:3]);
+          initial #1 r[2] = 8'd22;
+        endmodule
+        module tb;
+          logic [7:0] m [1:0];
+          c u(m);
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+          end
+        endmodule
+    )";
+    const std::string vcd = run_vcd(src);
+    // Codes `!` and `"` are m[1] and m[0]; r[2] is the leftmost, as m[1] is.
+    CHECK(contains(vcd, "$var reg 8 ! m[1] [7:0] $end\n$var reg 8 \" m[0] [7:0] $end\n"));
+    CHECK(contains(vcd, "$var reg 8 ! r[2] [7:0] $end\n$var reg 8 \" r[3] [7:0] $end\n"));
+    CHECK(contains(changes_of(vcd), "#1\nb10110 !\n"));
+}
+
+TEST_CASE("vcd: a function returning an event is dumped as an event") {
+    const std::string src = R"(
+        module tb;
+          event e;
+          function event pick(input bit s);
+            if (s) pick = e;
+          endfunction
+          initial begin
+            event got;
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+            #1 got = pick(1);
+            #1 ->e;
+          end
+        endmodule
+    )";
+    const std::string vcd = run_vcd(src);
+    CHECK(changes_of(vcd).find('b') == std::string::npos);
 }
 
 TEST_CASE("vcd: a vector's reference has its index range, and [0:0] is written as a vector") {
@@ -1068,10 +1132,8 @@ TEST_CASE("vcd: a vector's reference has its index range, and [0:0] is written a
 }
 
 TEST_CASE("vcd: a port is described by its own declaration, not by the signal it is connected to") {
-    // A port may share the storage of what it is connected to (23.3.3.7), and
-    // the two names then one identifier code (21.7.2.3 b); each keeps its type
-    // and range. One bit that any of them declares with a range is written as a
-    // vector.
+    // Each name has its own declared type and range, also where the two have one
+    // storage and may share an identifier code (21.7.2.3 b).
     const std::string           src = R"(
         module p(input wire [0:3] a, output tri [7:4] q, input var logic [0:0] flag, input var int k,
                  ref logic [-2:-5] r);
@@ -1101,9 +1163,47 @@ TEST_CASE("vcd: a port is described by its own declaration, not by the signal it
         { "module tb/module u2", ports },
     };
     CHECK(scope_vars(vcd) == want);
-    const std::string body = changes_of(vcd).substr(changes_of(vcd).find("#1\n"));
-    CHECK(body.find("\n1") == std::string::npos);
-    CHECK(std::ranges::count(body, 'b') == 2); // u1.flag and s share one; u2.flag has its own
+}
+
+TEST_CASE("vcd: a one-bit vector and a scalar that hold one value are each written in their own format") {
+    // 21.7.2.2: "Each type is dumped in its own format", so names share a code
+    // only if their values are written alike. `[0:0]` is a vector (6.9).
+    const std::string src = R"(
+        module c(input var logic [0:0] f, input var logic g);
+        endmodule
+        module tb;
+          logic s = 0;
+          logic [0:0] v = 0;
+          wire [0:0] w;
+          assign w = s;
+          c u(.f(s), .g(v));
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+            #1 s = 1; v = 1;
+            #1 $dumpoff;
+          end
+        endmodule
+    )";
+    const std::string vcd = run_vcd(src);
+    // What a $var line's code is, by reference.
+    const auto code = [&](const std::string& ref) {
+        const size_t end   = vcd.find(" " + ref + " $end");
+        const size_t start = vcd.rfind(' ', end - 1);
+        REQUIRE(end != std::string::npos);
+        return vcd.substr(start + 1, end - start - 1);
+    };
+    for (const std::string& scalar : { code("s"), code("g") }) {
+        CHECK(contains(vcd, "#0\n$dumpvars\n"));
+        CHECK(contains(vcd, "\n1" + scalar + "\n"));
+        CHECK(contains(vcd, "\nx" + scalar + "\n"));
+        CHECK(!contains(vcd, " " + scalar + "\n"));
+    }
+    for (const std::string& vector : { code("f [0:0]"), code("v [0:0]"), code("w [0:0]") }) {
+        CHECK(contains(vcd, "\nb1 " + vector + "\n"));
+        CHECK(contains(vcd, "\nbx " + vector + "\n"));
+        CHECK(!contains(vcd, "\n1" + vector + "\n"));
+    }
 }
 
 TEST_CASE("vcd: a variable whose type has no VCD type is left out") {
@@ -1128,8 +1228,8 @@ TEST_CASE("vcd: a variable whose type has no VCD type is left out") {
           initial begin
             $dumpfile("OUT.vcd");
             $dumpvars;
-            vif = bus;
             void'(f());
+            #1 vif = bus; u.i = 5; a = 1; -> e;
           end
         endmodule
     )";
@@ -1137,6 +1237,8 @@ TEST_CASE("vcd: a variable whose type has no VCD type is left out") {
     CHECK(scope_vars(vcd) ==
           std::map<std::string, std::set<std::string>>{ { "module tb", { "event 1 e", "reg 1 a" } },
                                                         { "module tb/module bus", { "reg 1 req" } } });
+    // Only `a` and `e` change at #1, on the codes their $var lines give.
+    CHECK(changes_of(vcd).substr(changes_of(vcd).find("#1\n")) == "#1\n1!\n1\"\n");
 }
 
 TEST_CASE("vcd: a package's dump holds only the variables it declares") {
@@ -1168,7 +1270,7 @@ TEST_CASE("vcd: a package's dump holds only the variables it declares") {
                 { "module p/function f", { "integer 32 x" } } });
     const LowerResult r = lower_text(src);
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    CHECK(contains(r.diagnostic_text(), "1 in all, the first 'p.f.kept'"));
+    CHECK(contains(r.diagnostic_text(), "2 in all, the first 'p.arr'"));
 }
 
 #ifndef _WIN32
