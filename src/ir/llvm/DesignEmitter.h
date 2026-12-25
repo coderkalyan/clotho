@@ -535,6 +535,7 @@ private:
     void vcd_index_signal(Signal sig, uint32_t& next);
 
     void vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc);
+    void vcd_plan_packages(VcdRows& rows);
     void vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a);
 
     void vcd_plan_var(VcdRows& rows, Signal sig, bool hidden = false);
@@ -635,7 +636,7 @@ private:
     bool                 uniform(Signal sig) const;
 
     // -1 when the signal is not a touched scalar.
-    bool                  design_uses_vcd_ = false;
+    bool design_uses_vcd_ = false;
     // Whole-design analysis results, computed once at the top of run() and read by every stage.
     DesignFacts        facts_;
     const InstanceTree tree_;

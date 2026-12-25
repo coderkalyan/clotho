@@ -319,44 +319,6 @@ void apply_severity_policy(slang::DiagnosticEngine& engine, DiagnosticPolicy pol
     }
 }
 
-// Why a signal's type has no VCD representation, or nullptr when it has one.
-//
-// VCD's $var forms carry a scalar, a vector, a `real` and an `event` (LRM 21.7.2)
-// -- everything with a fixed-width value image. A string, a heap container
-// (queue / dynamic array / associative array), an unpacked struct/union and a
-// class handle have none: `layout()` reports width 0 for all but the handle (64,
-// the pointer), so a $var written from the layout alone declares a 1-bit signal
-// aliased to the container's ring pointer, dumps a heap address, or -- for an
-// aggregate, whose storage is a recursive mirror with no leaf slot type -- reads a
-// null slot pointer and crashes. All three were silent before this check.
-//
-// TODO: an unpacked struct / array of structs could dump as one $var per leaf.
-// A container has no fixed-width form at all: its size changes during the run,
-// which VCD cannot express.
-const char* vcd_unrepresentable(const ir::InternPool& pool, ir::Ref type) {
-    ir::Ref leaf = type;
-    while (std::get<ir::Type>(pool.get(leaf)).kind == ir::Type::Kind::UnpackedArray) {
-        leaf = std::get<ir::Type>(pool.get(leaf)).element;
-    }
-    const ir::Type& t = std::get<ir::Type>(pool.get(leaf));
-    switch (t.kind) {
-        case ir::Type::Kind::String:
-            return "string";
-        case ir::Type::Kind::Queue:
-            return "queue";
-        case ir::Type::Kind::DynArray:
-            return "dynamic array";
-        case ir::Type::Kind::Assoc:
-            return "associative array";
-        case ir::Type::Kind::Class:
-            return "class handle";
-        case ir::Type::Kind::Struct:
-            return t.is_packed ? nullptr : "unpacked struct";
-        default:
-            return nullptr;
-    }
-}
-
 // Refuse a whole-design $dumpvars that would have to dump a signal with no VCD
 // form. Walks exactly the set the backend registers (each top's scope tree, in
 // order), so it neither misses a dumped signal nor rejects one that is never
@@ -369,10 +331,13 @@ const char* vcd_unrepresentable(const ir::InternPool& pool, ir::Ref type) {
 void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vector<Diagnostic>& out) {
     for (const ir::Signal sig : sc.signals) {
         const ir::SignalInfo& info = m.signal(sig);
-        if (info.name.empty() || info.is_event || info.loc == ir::SourceLoc{ 0 }) {
+        if (info.name.empty() || info.is_event || !info.declared_static()) {
             continue;
         }
-        const char* what = vcd_unrepresentable(m.pool, info.type);
+        // TODO: an unpacked struct / array of structs could dump as one $var per leaf.
+        // A container has no fixed-width form at all: its size changes during the
+        // run, which VCD cannot express.
+        const char* what = ir::types::vcd_element_refusal(ir::types::vcd_form(m.pool, info.type));
         if (what == nullptr) {
             continue;
         }
@@ -384,6 +349,40 @@ void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vect
     for (const ir::InstanceScope& child : sc.children) {
         check_vcd_scope(m, child, out);
     }
+}
+
+// LRM 21.7.5 dumps an unpacked struct as a fork-join block of its members, which
+// Clotho does not do yet. A module's is refused (check_vcd_scope); a package's or
+// `$unit`'s is left out, so that importing a package that has one does not stop a
+// dump, and this says so, once for all of them.
+void warn_package_structs(const ir::Module& m, std::vector<Diagnostic>& out) {
+    const ir::SignalInfo* first = nullptr;
+    size_t                count = 0;
+    for (uint32_t i = 0; i < m.signals().size(); ++i) {
+        const ir::SignalInfo& info = m.signal(static_cast<ir::Signal>(i));
+        if (!info.declared_static() || info.dump_scope.empty() ||
+            info.dump_scope.front().kind != ir::DumpScope::Kind::Package ||
+            ir::types::vcd_form(m.pool, info.type) != ir::types::VcdForm::UnpackedStruct) {
+            continue;
+        }
+        if (first == nullptr) {
+            first = &info;
+        }
+        ++count;
+    }
+    if (first == nullptr) {
+        return;
+    }
+    std::string name;
+    for (const ir::DumpScope& step : first->dump_scope) {
+        name += step.name + ".";
+    }
+    name += first->name.substr(first->name.rfind('.') + 1);
+    out.push_back(Diagnostic{ .severity = Severity::Warning,
+                              .code     = "dump-package-struct",
+                              .message  = "$dumpvars leaves out the unpacked structs of packages and $unit, " +
+                                          std::to_string(count) + " in all, the first '" + name + "'",
+                              .span     = ir::SourceSpan{ first->loc, first->loc } });
 }
 
 // LRM 13.4.4: a `fork … join_none` inside a FUNCTION schedules processes that can
@@ -975,12 +974,31 @@ LowerResult lower_design(slang::ast::Compilation&                            com
     RngReceiverScan rng_scan;
     rng_scan.out = &rng_classes;
     root.visit(rng_scan);
-    // Whether the design calls $dumpvars anywhere (instance, package or class),
-    // known before anything lowers (Lowerer::set_design_dumps_vcd).
+    // Whether the design calls $dumpvars anywhere (instance, package or class), and
+    // whether some call lists no scope, known before anything lowers
+    // (Lowerer::set_design_dumps_vcd).
     struct DumpvarsScan : slang::ast::ASTVisitor<DumpvarsScan, slang::ast::VisitFlags::AllGood> {
-        bool found = false;
+        bool found    = false;
+        bool packages = false;
+        // slang keeps a body for an untaken generate branch and for a module
+        // nothing instantiates; a call there is not in the design.
+        void handle(const slang::ast::GenerateBlockSymbol& block) {
+            if (!block.isUninstantiated) {
+                visitDefault(block);
+            }
+        }
+        void handle(const slang::ast::InstanceSymbol& instance) {
+            if (!instance.body.flags.has(slang::ast::InstanceFlags::Uninstantiated)) {
+                visitDefault(instance);
+            }
+        }
         void handle(const slang::ast::CallExpression& call) {
-            found = found || (call.isSystemCall() && call.getSubroutineName() == "$dumpvars");
+            if (call.isSystemCall() && call.getSubroutineName() == "$dumpvars") {
+                found = true;
+                // 21.7.1.2: with no scope listed the call dumps "all the variables
+                // in the model", packages' and `$unit`'s included.
+                packages = packages || call.arguments().size() <= 1;
+            }
             visitDefault(call);
         }
     };
@@ -1017,7 +1035,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
     try {
         Lowerer globals(*module, *result.sources, tick_fs, allow_system);
         globals.set_events_merge(events_merge);
-        globals.set_design_dumps_vcd(dumpvars_scan.found);
+        globals.set_design_dumps_vcd(dumpvars_scan.found, dumpvars_scan.packages);
         globals.set_class_ids(&class_ids);
         globals.set_iface_ids(&iface_ids);
         globals.set_vif_defs(&vif_defs);
@@ -1041,7 +1059,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             lw.set_vif_defs(&vif_defs);
             lw.set_pca_targets(&pca_targets);
             lw.set_events_merge(events_merge);
-            lw.set_design_dumps_vcd(dumpvars_scan.found);
+            lw.set_design_dumps_vcd(dumpvars_scan.found, dumpvars_scan.packages);
             lw.set_waited_props(&waited_props);
             lw.set_shared_notifiers(&shared_notifiers);
             lw.set_rng_classes(&rng_classes);
@@ -1142,6 +1160,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             check_vcd_scope(*module, top, result.diagnostics);
         }
         poisoned = poisoned || result.diagnostics.size() != before;
+        warn_package_structs(*module, result.diagnostics);
     }
     // Same reason, one level up: which callers may reach a function that spawns a
     // background process is a whole-call-graph question (LRM 13.4.4).

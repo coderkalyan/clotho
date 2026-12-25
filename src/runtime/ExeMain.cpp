@@ -10,6 +10,7 @@
 // compiled, and reaches here as clotho_design. Linked into executables only;
 // clotho has its own main.
 
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -70,9 +71,20 @@ void print_help(const char* program) {
                 kVersion);
 }
 
+#ifndef _WIN32
+// Finish an open VCD dump, then let the signal end the process.
+void on_fatal_signal(int sig) {
+    rt_vcd_crash_flush();
+    std::raise(sig);
+}
+#endif
+
 } // namespace
 
 int main(int argc, char** argv) {
+#ifndef _WIN32
+    rt_catch_fatal_signals(on_fatal_signal);
+#endif
     const char* program = program_name(argc > 0 ? argv[0] : "simulation");
 
     // At most one plusarg per argument.

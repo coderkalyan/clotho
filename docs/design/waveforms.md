@@ -136,6 +136,25 @@ the design's variables, and the only lock is the one around handing over buffers
 ends with a complete step. `$dumplimit` is checked by the writer, which knows the
 length of the text, and it also stops between two steps or two sections.
 
+## After a crash
+
+When the process gets a fatal signal (`SIGSEGV`, `SIGABRT` and their like), the
+signal handler has the writer thread finish the file before the signal ends the
+process. The file then holds every time step the simulation completed, and nothing
+of the step it was in.
+
+A signal handler may do very little, so it formats nothing itself. It posts the
+semaphore the writer sleeps on and waits. The simulation thread publishes, with
+each completed step, how many bytes of its current buffer are whole steps; the
+writer formats the queued buffers and then that much of the current one. The
+handler gives up immediately if the writer is the thread that crashed, and after a
+second in which nothing was written, so a crash never becomes a hang. A second
+fatal signal ends the process without waiting.
+
+`SIGKILL` cannot be caught, and `SIGINT` a second time or `SIGTERM` end the
+process without finishing the file. On Windows a crash also loses what was still
+buffered.
+
 ## Value formatting
 
 A record holds the bit planes described in `x-and-z.md`, and the
@@ -151,7 +170,7 @@ if that is the leftmost digit, so:
 
 The last one keeps a zero, because `bx01z` would be read back as `xxxxx01z`.
 
-A `real` is written as the shortest decimal that reads back as the same number.
+A `real` is written in the `%.16g` format of 21.7.2.1.
 An event has no value, so it is written as a `1` in each time step where it is
 triggered. The flush detects a trigger by comparing the time the event was last
 triggered with the shadow.
@@ -168,6 +187,15 @@ runtime, which writes the header from it and sets up the marks and shadows.
   block has no scope type of its own and is dumped as `begin`. VCD requires a
   name for every scope, so an unnamed block becomes `unnamedblk1`,
   `unnamedblk2` and so on.
+- **Packages and `$unit`.** Their variables belong to no instance. Each package,
+  and `$unit`, is a `module` scope of its own after the top modules. With
+  library files (`-v`, `-y`) there is more than one compilation unit: that of the
+  design's own files is `$unit`, and the libraries' are `$unit_1` and on. A
+  `$dumpvars` that lists the top modules asks for them and what is below, so
+  packages and `$unit` are dumped only when some call in the design lists no
+  scope.
+- **Automatic variables** are not dumped (21.7.5), including those of a block in
+  a static process, such as a `for` loop's counter.
 - **Names that share storage.** The optimizer can make a plain
   `assign a = b;` disappear by giving both names one piece of storage. Both names
   still appear, with the same identifier code, as `count` and `n` do above.
@@ -182,7 +210,13 @@ runtime, which writes the header from it and sets up the marks and shadows.
   net are not variables of the design, so they are left out.
 
 VCD can only describe values of a fixed size, so a design with a string or a
-queue among its dumped variables is rejected at compile time.
+queue among its dumped variables is rejected at compile time. A package or
+`$unit` variable is dumped only if it is an integral, real or event variable, or
+a one-dimensional unpacked array of integral or real elements. Others are left
+out, since otherwise importing a package that has one would make a design
+impossible to dump. 21.7.5 gives an unpacked struct a form that Clotho does not
+write yet, so leaving one out is reported in a warning, once per compile. The
+static variables of a package's or `$unit`'s classes are not dumped yet (#978).
 
 ## Performance
 
