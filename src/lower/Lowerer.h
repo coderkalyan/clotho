@@ -1937,7 +1937,8 @@ private:
                      std::string_view            fmt,
                      std::span<const ir::FmtArg> args,
                      ir::SourceLoc               l,
-                     uint32_t                    defer = 0);
+                     uint32_t                    defer = 0,
+                     ir::FaultKind               fault = ir::FaultKind::None);
 
     std::string case_banner(const CaseStatement& c) const;
 

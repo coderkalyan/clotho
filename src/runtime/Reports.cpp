@@ -927,6 +927,16 @@ extern "C" void rt_ref_check(const rt_ref_site* site, const rt_ref_witness* chai
     }
 }
 
+extern "C" int rt_ref_moved(const rt_ref_witness* chain) {
+    // Outermost first, as rt_ref_check: a level is read only once those around it are current.
+    for (; chain->epoch != nullptr; ++chain) {
+        if (*chain->epoch != chain->expect) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 extern "C" void rt_tagged_access(const rt_tagged_site* site, uint64_t tag, uint32_t tag_unknown,
                                  uint64_t now) {
     // Reached only from the guard the backend plants ahead of every tagged-union

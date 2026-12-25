@@ -1996,6 +1996,39 @@ private:
 
     void lower_cond(Index i);
 
+    // -- Failed checks --
+
+    void lower_attempt(Index i);
+
+    // Whether the code being emitted is in an `attempt` body, so that a failed check leaves the
+    // body. A helper function made while one is being lowered is not in it.
+    bool in_attempt() const {
+        return attempt_ && attempt_->end->getParent() == b_.GetInsertBlock()->getParent();
+    }
+
+    // Ends the current block, which a failed check reached: in an `attempt` body it leaves the
+    // body with `kind`, and elsewhere `report` makes the call that ends the run.
+    template<class Report>
+    void end_failed(FaultKind kind, Report&& report) {
+        if (in_attempt()) {
+            leave_attempt(kind);
+            return;
+        }
+        llvm::CallInst* const call = report();
+        call->addFnAttr(llvm::Attribute::NoReturn);
+        call->addFnAttr(llvm::Attribute::Cold);
+        b_.CreateUnreachable();
+    }
+
+    // In an `attempt` body: leaves the body with `kind` unless `ok` holds.
+    void fail_attempt_unless(llvm::Value* ok, FaultKind kind);
+    void leave_attempt(FaultKind kind);
+
+    // Whether index verdicts are acted on: by --sanitize=bounds, or by leaving an `attempt`.
+    bool checks_bounds() const {
+        return in_attempt() || sanitizer_on(config_.sanitizers, Sanitizer::Bounds);
+    }
+
     void lower_switch(Index i);
 
     void lower_select_lazy(Index i);
@@ -2257,8 +2290,19 @@ private:
     llvm::Value*           ctx_override_        = nullptr;
     uint32_t               ctx_override_anchor_ = SignalSlot::no_anchor;
     std::optional<VcdFold> vcd_fold_;
-    // Missing a bracket around a waited-on string write fails the build instead of hanging waiters.
-    uint32_t str_chg_open_ = 0;
+    // The snapshots str_chg_snapshot took that str_chg_after has yet to release. Missing that
+    // bracket around a waited-on string write fails the build instead of hanging waiters.
+    llvm::SmallVector<llvm::Value*, 2> str_chg_open_;
+    // What the instruction being lowered has to restore after it (emit_schedule_guard), else null.
+    llvm::Value* caller_outer_ = nullptr;
+
+    // The innermost `attempt` whose body is being lowered.
+    struct AttemptExit {
+        llvm::BasicBlock* end;
+        llvm::PHINode*    kind;        // the instruction's value, in `end`
+        size_t            block_depth; // block_targets_.size() at entry
+    };
+    std::optional<AttemptExit> attempt_;
     // The instruction lower_region is lowering and how many GenSites it has added
     // so far; gen_inst_ is kNoGenInst outside one (a commit function, a dispatcher).
     static constexpr uint32_t kNoGenInst = UINT32_MAX;

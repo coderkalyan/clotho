@@ -390,7 +390,7 @@ llvm::Value* BodyEmitter::str_chg_snapshot(const Guarded& lv) {
     }
     auto* snap = entry_alloca(str_slot_ty(), "chg.str");
     snap->setAlignment(llvm::Align(alignof(rt_string)));
-    ++str_chg_open_;
+    str_chg_open_.push_back(snap);
     emit_str_init(snap);
     b_.CreateCall(RUNTIME_FN(rt_string_assign),
                   { snap, lv_string_ptr(lv, StringUse::Read),
@@ -402,7 +402,7 @@ void BodyEmitter::str_chg_after(const Guarded& lv, llvm::Value* snap) {
     if (snap == nullptr) {
         return;
     }
-    --str_chg_open_;
+    llvm::erase(str_chg_open_, snap);
     llvm::Value* changed =
       b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_string_cmp), { snap, lv_string_ptr(lv, StringUse::Read) }), b_.getInt32(0));
     auto* fn   = b_.GetInsertBlock()->getParent();

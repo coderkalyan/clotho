@@ -392,6 +392,8 @@ public:
     // block means some `disable` names it from outside, so it needs the occupant
     // bookkeeping -- see ir::BlockInfo. `defer_flush` drops this process's
     // pending deferred reports (LRM 16.4.4).
+    // The FaultKind of the first check that fails in the body, or None. See Opcodes.def.
+    Index attempt(ExtraSlice body_region, SourceLoc loc);
     Index named_block(ExtraSlice body_region, uint32_t label, bool remote, SourceLoc loc);
     Index disable(uint32_t label, SourceLoc loc);
     Index disable_remote(uint32_t target, SourceLoc loc);
@@ -661,7 +663,8 @@ public:
                    SourceLoc               loc,
                    uint32_t                defer = 0,
                    Index                   path  = kNoIndex,
-                   std::string_view        tail  = {});
+                   std::string_view        tail  = {},
+                   FaultKind               fault = FaultKind::None);
     // $fflush: flush the descriptor `handle`'s output buffers when `has_arg` is
     // 1, or every open stream when `has_arg` is 0 (LRM 21.3.6).
     Index fflush(Index handle, uint32_t has_arg, SourceLoc loc);

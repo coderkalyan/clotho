@@ -142,18 +142,19 @@ void Lowerer::emit_report(hir::Builder&               b,
                           std::string_view            fmt,
                           std::span<const ir::FmtArg> args,
                           ir::SourceLoc               l,
-                          uint32_t                    defer) {
+                          uint32_t                    defer,
+                          ir::FaultKind               fault) {
     const ScopeName scope = hier_name();
     if (!scope.in_instance) {
         std::string banner = where;
         if (scope.text.empty()) {
             banner.pop_back(); // a scope-less call keeps no dangling space
         }
-        b.severity(level, banner + scope.text, fmt, args, l, defer);
+        b.severity(level, banner + scope.text, fmt, args, l, defer, ir::kNoIndex, {}, fault);
         return;
     }
     const ir::Index path = b.inst_path(l);
-    b.severity(level, where, fmt, args, l, defer, path, scope.text);
+    b.severity(level, where, fmt, args, l, defer, path, scope.text, fault);
 }
 
 // Banner for a unique/priority case or if violation, located at the statement.
