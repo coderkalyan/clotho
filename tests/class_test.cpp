@@ -1877,3 +1877,59 @@ endmodule
         endmodule
     )") == "5 4\n");
 }
+
+// LRM 8.6, 18.5, 19.4, 23.11: an enum label declared later in a class is visible to
+// the class's methods, constraints and covergroups, and one in a bind target is visible
+// to a bind written before the target. A module body still requires declare-before-use.
+TEST_CASE("enum label forward reference in classes and bind directives") {
+    CHECK(run_capture(R"(
+        module t;
+          class B;
+            function int lab(); return LC; endfunction
+            enum {LD, LC} en2;
+          endclass
+          B b;
+          initial begin b = new; $display("%0d", b.lab()); end
+        endmodule
+    )") == "1\n");
+
+    const LowerResult cg = lower_text(R"(
+        module t;
+          class B;
+            covergroup cg;
+              coverpoint en2 { bins c = {LC}; }
+            endgroup
+            enum {LD, LC} en2;
+            function new(); cg = new(); endfunction
+          endclass
+          initial begin B b = new(); b.cg.sample(); end
+        endmodule
+    )");
+    REQUIRE_MESSAGE(cg.ok, cg.diagnostic_text());
+
+    CHECK(fails(R"(
+        module t;
+          initial $display("%0d", LC);
+          enum {LD, LC} en2;
+        endmodule
+    )")
+            .find("used before its declaration") != std::string::npos);
+
+    CHECK(fails(R"(
+        module t;
+          function int lab(); return LC; endfunction
+          enum {LD, LC} en2;
+        endmodule
+    )")
+            .find("used before its declaration") != std::string::npos);
+
+    CHECK(fails(R"(
+        module t;
+          class B;
+            int x = LC;
+            enum {LD, LC} en2;
+          endclass
+        endmodule
+    )")
+            .find("used before its declaration") != std::string::npos);
+}
