@@ -1317,6 +1317,11 @@ void BodyEmitter::lower_task(FunctionId id) {
                                    : final_bb;
         b_.CreateCondBr(wake, has_bb, after);
         b_.SetInsertPoint(has_bb);
+        if (llvm::BasicBlock* skip = emit_unless_finishing(); skip != nullptr) {
+            llvm::IRBuilderBase::InsertPointGuard guard(b_);
+            b_.SetInsertPoint(skip);
+            b_.CreateBr(after);
+        }
         emit_wake_push(b_, parent, { .kind = RT_TRACE_CHILD, .obj = rec });
         b_.CreateBr(after);
         if (heap) {
@@ -1520,12 +1525,12 @@ void BodyEmitter::lower_call_inst(Index i) {
     if (f.is_dpi) {
         lower_dpi_call(i, ci, f);
         // A DPI import can call back into an export that calls $finish, so test rt_finishing after it.
-        emit_finish_check(design_.callee_may_finish(ci.func));
+        emit_stop_check(design_.callee_stops(ci.func));
         return;
     }
     llvm::Function* cf = design_.sym(design_.fn_decls_[static_cast<uint32_t>(ci.func)]);
     lower_call_common(i, ci.func, cf, callee_record(ci.func), ci.args);
-    emit_finish_check(design_.callee_may_finish(ci.func));
+    emit_stop_check(design_.callee_stops(ci.func));
 }
 
 // Lower a virtual method call (LRM 8.20). The null guard matches LRM 8.4.
@@ -1552,7 +1557,7 @@ void BodyEmitter::lower_virtual_call_inst(Index i) {
     // Every override has the signature of vci.func.
     llvm::Value* const callee = load_vtable_callee(vci, i);
     lower_call_common(i, vci.func, callee, design_.dispatch_record(), vci.args);
-    emit_finish_check(design_.virtual_call_may_finish());
+    emit_stop_check(design_.virtual_call_stops());
 }
 
 void BodyEmitter::lower_call_common(Index        i,
@@ -1674,7 +1679,10 @@ void BodyEmitter::lower_task_call_inst(Index i) {
 
     b_.SetInsertPoint(cont_bb);
     service_call(call);
-    emit_finish_check(virt ? design_.virtual_call_may_finish() : design_.callee_may_finish(fid));
+    // A `kill` is polled after every instruction that parks, this one included.
+    if ((virt ? design_.virtual_call_stops() : design_.callee_stops(fid)).finish) {
+        emit_finish_check();
+    }
 }
 
 // Build the runtime rt_arg[] descriptor array for every $display-family call.

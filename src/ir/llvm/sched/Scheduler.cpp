@@ -264,11 +264,7 @@ void BodyEmitter::lower_program_exit(Index i) {
     }
     llvm::BasicBlock* exit = proc_abort_exit();
     if (exit == nullptr) {
-        // TODO: `$exit` inside a function (needs a caller poll like callee_may_finish).
-        throw BackendError{ ErrorReason::Unsupported,
-                            "`$exit` inside a function is not supported: the function has no "
-                            "abort exit, so its caller would keep running past the point "
-                            "LRM 24.7 ends the thread" };
+        internal_error("internal: `$exit` in a body no thread of a program runs");
     }
     if (pcb_ == nullptr) {
         internal_error("internal: `$exit` with no thread control block");

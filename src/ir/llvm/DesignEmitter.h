@@ -515,19 +515,21 @@ private:
 
     // -- System tasks --
 
-    // The waiter queue of one `expect`, by flat monitor: a root global
-    // `{ i32 count, parked handles }` (expect_queue_ty).
+    // The head of the list of threads parked at `expect` monitor `monitor`.
     llvm::GlobalVariable* expect_queue(uint32_t monitor);
-
-    // The type of an `expect` queue, `{ i32, [cap x ptr] }`, and the slot of the
-    // parked handle `idx` of the queue at `queue`.
-    llvm::StructType* expect_queue_ty();
 
     llvm::Value* pend_record_slot();
 
-    bool callee_may_finish(FunctionId id) const;
+    // What running a subroutine may do to the thread that runs it: end the simulation
+    // (`finish`), or mark the thread itself for abort by `kill` or `$exit` (`kill`).
+    struct Stops {
+        bool finish = false;
+        bool kill   = false;
+    };
+    Stops callee_stops(FunctionId id) const;
 
-    bool virtual_call_may_finish() const;
+    // A virtual call can reach any override.
+    Stops virtual_call_stops() const;
 
     // -- Value-change dump (VCD, LRM §21.7) --
 

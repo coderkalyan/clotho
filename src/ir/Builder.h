@@ -596,6 +596,8 @@ public:
     // until the attempt it just requested resolves, then resume it in the Reactive
     // region. The request itself is a Store the caller emits first. A statement.
     Index expect_wait(uint32_t monitor, SourceLoc loc);
+    // Whether a thread is still parked in `monitor`'s queue. A 1-bit value.
+    Index expect_waiting(uint32_t monitor, SourceLoc loc);
     // The wake half: `resolved` high means `monitor`'s in-flight attempt reached a
     // verdict this cycle, so every waiter it holds goes onto the reactive ring.
     // Emitted into the monitor's own Observed process. A statement.

@@ -49,9 +49,9 @@ void DesignEmitter::plan_feedback() {
     const auto may_end_run = [&](const Ir& ir, Index i) {
         switch (ir.tag(i)) {
             case Inst::Tag::Call:
-                return callee_may_finish(ir.extra_data<CallInfo>(ir.payload(i).extra).func);
+                return callee_stops(ir.extra_data<CallInfo>(ir.payload(i).extra).func).finish;
             case Inst::Tag::CallVirtual:
-                return virtual_call_may_finish();
+                return virtual_call_stops().finish;
             default:
                 return false;
         }

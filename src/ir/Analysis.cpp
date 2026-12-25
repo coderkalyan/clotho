@@ -1632,6 +1632,7 @@ struct ValueSweep {
                 case Inst::Tag::StrobePend:
                 case Inst::Tag::ReactivePend:
                 case Inst::Tag::ExpectWait:
+                case Inst::Tag::ExpectWaiting:
                 case Inst::Tag::ExpectWake:
                 // Process control (LRM 9.7): a status word, a handle, or a
                 // statement -- all definite 2-state, none derived from an operand's

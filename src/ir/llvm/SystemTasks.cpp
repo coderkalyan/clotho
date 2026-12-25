@@ -181,9 +181,9 @@ llvm::GlobalVariable* DesignEmitter::expect_queue(uint32_t monitor) {
         return it->second;
     }
     ensure_reactive_queue();
-    auto* ty = expect_queue_ty();
+    auto* ty = llvm::PointerType::getUnqual(ctx_);
     auto* gv = new llvm::GlobalVariable(root_env_.llmod, ty, false, llvm::GlobalValue::InternalLinkage,
-                                        llvm::ConstantAggregateZero::get(ty),
+                                        llvm::ConstantPointerNull::get(ty),
                                         "clotho.expect" + std::to_string(monitor));
     decls_.expect_queue.emplace(monitor, gv);
     return gv;
@@ -212,17 +212,6 @@ llvm::Value* BodyEmitter::expect_trace_id(uint32_t monitor) {
     return expect_queue_ptr(monitor);
 }
 
-llvm::StructType* DesignEmitter::expect_queue_ty() {
-    return llvm::StructType::get(ctx_, { llvm::Type::getInt32Ty(ctx_), sched_state_.queue_arr_ty });
-}
-
-llvm::Value* BodyEmitter::expect_handle_slot(llvm::Value* queue, llvm::Value* idx) {
-    assert(root_env_.llmod.getDataLayout().getStructLayout(design_.expect_queue_ty())->getElementOffset(1) ==
-           kExpectHandlesOffset);
-    auto* handles = b_.CreateInBoundsGEP(b_.getInt8Ty(), queue, b_.getInt64(kExpectHandlesOffset));
-    return b_.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), handles, idx);
-}
-
 // LRM 16.17. Stored untagged because lower_expect_wake always pushes to the reactive ring.
 void BodyEmitter::lower_expect_wait(Index i) {
     if (in_subroutine()) {
@@ -234,15 +223,22 @@ void BodyEmitter::lower_expect_wait(Index i) {
     const auto info = ir_->extra_data<ExpectInfo>(ir_->payload(i).extra);
     llvm::Value* q  = expect_queue_ptr(info.monitor);
 
-    auto*        i32  = b_.getInt32Ty();
-    llvm::Value* sp   = b_.CreateLoad(i32, q);
-    llvm::Value* slot = expect_handle_slot(q, sp);
-    b_.CreateStore(coro().handle, slot);
-    b_.CreateStore(b_.CreateAdd(sp, b_.getInt32(1)), q);
+    auto*        ptr  = llvm::PointerType::getUnqual(ctx_);
+    auto*        null = llvm::ConstantPointerNull::get(ptr);
+    llvm::Value* node = proc_wait_node();
+    auto*        park = llvm::BasicBlock::Create(ctx_, "expect.park", fn_);
+    auto*        done = llvm::BasicBlock::Create(ctx_, "expect.over", fn_);
+    emit_wait_link(node, q);
+    b_.CreateBr(park);
+
+    b_.SetInsertPoint(park);
     // Clear scheduled flag so a later event wake is not dropped.
     emit_arm_wake_word();
     emit_suspend("expect.resume", { .kind = RT_TRACE_CTL_EXPECT, .rec = trace_on() ? expect_trace_id(info.monitor) : nullptr });
+    llvm::Value* owner = b_.CreateLoad(ptr, b_.CreateStructGEP(event_node_ty(), node, kNodeOwner));
+    emit_proc_wait_woken(b_.CreateICmpEQ(owner, null), [&] { emit_proc_unlink_node(node); }, park, done);
 
+    b_.SetInsertPoint(done);
     // LRM 24.3.1. Update home region after the suspend so subsequent parks stay in Reactive.
     b_.CreateStore(b_.getInt8(kReactiveHomeTag), home_ptr());
 }
@@ -250,12 +246,9 @@ void BodyEmitter::lower_expect_wait(Index i) {
 // Pushed after the step's action blocks so `expect` actions run before waiters resume.
 void BodyEmitter::lower_expect_wake(Index i) {
     const auto&  p      = ir_->payload(i).op_monitor;
-    auto*        i32    = b_.getInt32Ty();
     auto*        ptr_ty = llvm::PointerType::getUnqual(ctx_);
 
     auto* drain = llvm::BasicBlock::Create(ctx_, "expect.drain", fn_);
-    auto* head  = llvm::BasicBlock::Create(ctx_, "expect.drain.head", fn_);
-    auto* body  = llvm::BasicBlock::Create(ctx_, "expect.drain.body", fn_);
     auto* done  = llvm::BasicBlock::Create(ctx_, "expect.drain.done", fn_);
 
     b_.CreateCondBr(b_.CreateICmpNE(must_of(p.op), zero(1)), drain, done);
@@ -263,24 +256,14 @@ void BodyEmitter::lower_expect_wake(Index i) {
     b_.SetInsertPoint(drain);
     llvm::Value* q        = expect_queue_ptr(p.monitor);
     llvm::Value* trace_id = trace_on() ? expect_trace_id(p.monitor) : nullptr;
-    llvm::Value* n = b_.CreateLoad(i32, q);
-    // Clear the count before pushing so a woken process re-entering `expect` is not swallowed.
-    b_.CreateStore(b_.getInt32(0), q);
-    b_.CreateBr(head);
-
-    b_.SetInsertPoint(head);
-    llvm::PHINode* idx = b_.CreatePHI(i32, 2, "waiter");
-    idx->addIncoming(b_.getInt32(0), drain);
-    b_.CreateCondBr(b_.CreateICmpULT(idx, n), body, done);
-
-    b_.SetInsertPoint(body);
-    llvm::Value* slot   = expect_handle_slot(q, idx);
-    llvm::Value* parked = b_.CreateLoad(ptr_ty, slot);
-    emit_trace_wake(b_, parked, { .kind = RT_TRACE_EXPECT, .obj = trace_id, .ring = b_.getInt32(RT_TRACE_QUEUE_REACTIVE) });
-    emit_reactive_push(b_, parked);
-    llvm::Value* next = b_.CreateAdd(idx, b_.getInt32(1));
-    idx->addIncoming(next, b_.GetInsertBlock());
-    b_.CreateBr(head);
+    llvm::Value* first    = b_.CreateLoad(ptr_ty, q);
+    // Empty the list before waking, so a woken process re-entering `expect` is not swallowed.
+    b_.CreateStore(llvm::ConstantPointerNull::get(ptr_ty), q);
+    emit_wake_list(first, [&](llvm::Value* parked) {
+        emit_trace_wake(b_, parked, { .kind = RT_TRACE_EXPECT, .obj = trace_id, .ring = b_.getInt32(RT_TRACE_QUEUE_REACTIVE) });
+        emit_reactive_push(b_, parked);
+    });
+    b_.CreateBr(done);
 
     b_.SetInsertPoint(done);
 }
@@ -320,15 +303,22 @@ void BodyEmitter::emit_finish_exit() {
         b_.CreateBr(leave_blocks(0, coro().epilogue_bb));
         return;
     }
-    b_.CreateBr(fn_exit_->teardown_bb);
+    b_.CreateBr(leave_blocks(0, fn_exit_->teardown_bb));
 }
 
-void BodyEmitter::emit_finish_check(bool callee_may_finish) {
-    if (!callee_may_finish) {
-        return;
+void BodyEmitter::emit_stop_check(DesignEmitter::Stops stops) {
+    if (stops.finish) {
+        emit_finish_check();
     }
-    auto* leave = llvm::BasicBlock::Create(ctx_, "finish.leave", fn_);
-    auto* go    = llvm::BasicBlock::Create(ctx_, "finish.cont", fn_);
+    if (stops.kill) {
+        emit_kill_check();
+    }
+}
+
+void BodyEmitter::emit_finish_check() {
+    auto* fn    = b_.GetInsertBlock()->getParent();
+    auto* leave = llvm::BasicBlock::Create(ctx_, "finish.leave", fn);
+    auto* go    = llvm::BasicBlock::Create(ctx_, "finish.cont", fn);
     b_.CreateCondBr(
       b_.CreateICmpNE(b_.CreateLoad(b_.getInt8Ty(), finishing_gv()), b_.getInt8(0)), leave, go);
     b_.SetInsertPoint(leave);
@@ -336,13 +326,12 @@ void BodyEmitter::emit_finish_check(bool callee_may_finish) {
     b_.SetInsertPoint(go);
 }
 
-bool DesignEmitter::callee_may_finish(FunctionId id) const {
-    return queries_->may_finish(id);
+DesignEmitter::Stops DesignEmitter::callee_stops(FunctionId id) const {
+    return { .finish = queries_->may_finish(id), .kill = queries_->may_kill(id) };
 }
 
-// Any virtual call is treated as may-finish when any may-finish subroutine exists.
-bool DesignEmitter::virtual_call_may_finish() const {
-    return queries_->any_fn_may_finish();
+DesignEmitter::Stops DesignEmitter::virtual_call_stops() const {
+    return { .finish = queries_->any_fn_may_finish(), .kill = queries_->any_fn_may_kill() };
 }
 
 void BodyEmitter::lower_finish(Index i) {

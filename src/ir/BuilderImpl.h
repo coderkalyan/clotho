@@ -988,6 +988,13 @@ Index BasicBuilder<I>::expect_wait(uint32_t monitor, SourceLoc loc) {
 }
 
 template<class I>
+Index BasicBuilder<I>::expect_waiting(uint32_t monitor, SourceLoc loc) {
+    return emit(
+      { Tag::ExpectWaiting, builder_detail::pay(&InstPayload::extra, add_extra(ExpectInfo{ MonitorId{ monitor } })) },
+      loc);
+}
+
+template<class I>
 Index BasicBuilder<I>::expect_wake(Index resolved, uint32_t monitor, SourceLoc loc) {
     return emit({ Tag::ExpectWake, InstPayload{ .op_monitor = { resolved, MonitorId{ monitor } } } }, loc);
 }

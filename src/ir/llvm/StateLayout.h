@@ -115,8 +115,6 @@ struct NbaHold {
     bool operator==(const NbaHold&) const = default;
 };
 
-inline constexpr uint64_t kExpectHandlesOffset = 8;
-
 inline constexpr uint32_t kListHeader = 1;
 
 inline constexpr uint32_t kTriggerBits = 31;

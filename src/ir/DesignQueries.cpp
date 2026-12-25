@@ -15,7 +15,7 @@ DesignQueries::DesignQueries(const Module& mod, bool process_randstate)
     build_shared_home_fns();
     build_body_runs();
     build_rng_fns(process_randstate);
-    build_may_finish();
+    build_may_stop();
 
     design_forks_ = fork_child_count() != 0;
 
@@ -281,19 +281,50 @@ bool DesignQueries::ir_finishes(const Ir& ir) {
     return false;
 }
 
-// Which subroutines can reach a $finish.
-void DesignQueries::build_may_finish() {
+// Which subroutines can reach a $finish, and which a `kill` or `$exit`.
+void DesignQueries::build_may_stop() {
     const size_t            nf = mod_.function_count();
-    std::vector<FunctionId> seeds;
+    std::vector<FunctionId> finishing;
+    std::vector<FunctionId> killing;
+    std::vector<FunctionId> own_thread;
     for (size_t f = 0; f < nf; ++f) {
         const auto id = static_cast<FunctionId>(f);
-        if (ir_finishes(mod_.function(id).ir)) {
-            seeds.push_back(id);
+        const Ir&  ir = mod_.function(id).ir;
+        if (ir_finishes(ir)) {
+            finishing.push_back(id);
+        }
+        bool kills = false;
+        bool acts  = false;
+        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
+            const auto      i = static_cast<Index>(k);
+            const Inst::Tag t = ir.tag(i);
+            if (t == Inst::Tag::ProgramExit) {
+                kills = true;
+            } else if (t == Inst::Tag::ProcCtl || t == Inst::Tag::ProcQuery) {
+                const ProcOp op = ir.extra_data<ProcCtlInfo>(ir.payload(i).extra).op;
+                kills           = kills || op == ProcOp::Kill;
+                acts            = acts || op == ProcOp::Self || op == ProcOp::DisableFork;
+            }
+        }
+        if (kills) {
+            killing.push_back(id);
+        }
+        if (acts) {
+            own_thread.push_back(id);
         }
     }
-    any_fn_may_finish_ = !seeds.empty();
+    any_fn_may_finish_ = !finishing.empty();
+    any_fn_may_kill_   = !killing.empty();
     // A DPI import's C code can call any export, hence EdgeKind::DpiExport.
-    may_finish_ = calls_.reached_by(seeds, EdgeKind::Calls | EdgeKind::DpiExport);
+    may_finish_ = calls_.reached_by(finishing, EdgeKind::Calls | EdgeKind::DpiExport);
+    may_kill_     = calls_.reached_by(killing, EdgeKind::Calls | EdgeKind::DpiExport);
+    needs_thread_ = calls_.reached_by(own_thread, EdgeKind::Calls | EdgeKind::DpiExport);
+}
+
+bool DesignQueries::proc_needs_thread(const Process& p) const {
+    std::vector<FunctionId> callees;
+    calls_.callees(p, EdgeKind::Calls, callees);
+    return std::ranges::any_of(callees, [&](FunctionId f) { return needs_thread_[static_cast<uint32_t>(f)]; });
 }
 
 size_t DesignQueries::fork_child_count() const {

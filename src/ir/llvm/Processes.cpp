@@ -135,9 +135,15 @@ void BodyEmitter::lower_fork_inst(Index i) {
         pass_actuals(*call, mod_.function(first).name, caps);
     }
 
-    // Ramp all siblings before running any when a targeted block is involved (LRM 9.6.2).
+    // Ramp all siblings before running any when a targeted block is involved (LRM 9.6.2), or
+    // one of them may kill the parent: the walk then marks the siblings that have not run, and
+    // each leaves as it starts (LRM 9.7).
     const bool ramp_first =
-      !kids.empty() && !mod_.function(static_cast<FunctionId>(static_cast<uint32_t>(kids[0]))).fork_targets.empty();
+      !kids.empty() &&
+      (!mod_.function(static_cast<FunctionId>(static_cast<uint32_t>(kids[0]))).fork_targets.empty() ||
+       (design_.design_uses_process_ && std::ranges::any_of(kids, [&](Index kid) {
+            return design_.callee_stops(static_cast<FunctionId>(static_cast<uint32_t>(kid))).kill;
+        })));
     const std::string fork_where = trace_here();
     const auto        ramp       = [&](Index kid) {
         llvm::Function*           cf = design_.sym(design_.fn_decls_[static_cast<uint32_t>(kid)]);
@@ -193,6 +199,10 @@ void BodyEmitter::lower_fork_inst(Index i) {
         b_.CreateCall(coro_intr(llvm::Intrinsic::coro_destroy), { hdl });
         b_.CreateBr(nx);
         b_.SetInsertPoint(nx);
+        // LRM 20.2. A child that finished the run stops the parent too, and its siblings.
+        if (design_.callee_stops(static_cast<FunctionId>(static_cast<uint32_t>(kid))).finish) {
+            emit_finish_check();
+        }
         if (joined != nullptr) {
             b_.CreateBr(joined);
             b_.SetInsertPoint(joined);
@@ -699,7 +709,7 @@ llvm::Value* BodyEmitter::proc_obj_pcb_slot(Ref class_ref, llvm::Value* obj) {
 }
 
 // Wake every thread parked in `p.await()`. Reads `next` before the wake; uses the scheduled flag.
-void BodyEmitter::emit_proc_wake_waiters(llvm::Value* head, llvm::Value* who) {
+void BodyEmitter::emit_wake_list(llvm::Value* head, llvm::function_ref<void(llvm::Value* thread)> push) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* nty  = event_node_ty();
     auto* null = llvm::ConstantPointerNull::get(ptr);
@@ -723,13 +733,13 @@ void BodyEmitter::emit_proc_wake_waiters(llvm::Value* head, llvm::Value* who) {
     llvm::Value* next = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, n, kNodeNext));
     llvm::Value* hdl  = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, n, kNodeHandle));
     llvm::Value* flag = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, n, kNodeFlag));
-    // Off the list: the waiter reads this, and does not touch `who`'s block again, which may
-    // be another thread's by the time it runs.
+    // Off the list: the waiter reads this and does not touch the list again, which may be in
+    // a control block that is another thread's by the time it runs.
     b_.CreateStore(null, b_.CreateStructGEP(nty, n, kNodeOwner));
     b_.CreateCondBr(b_.CreateICmpEQ(b_.CreateLoad(sched_word_ty(), flag), b_.getInt64(0)), wake, step);
 
     b_.SetInsertPoint(wake);
-    emit_wake_push(b_, hdl, { .kind = RT_TRACE_AWAIT, .obj = who });
+    push(hdl);
     b_.CreateStore(b_.getInt64(1), flag);
     b_.CreateBr(step);
 
@@ -740,6 +750,27 @@ void BodyEmitter::emit_proc_wake_waiters(llvm::Value* head, llvm::Value* who) {
     b_.SetInsertPoint(done);
 }
 
+void BodyEmitter::emit_proc_wake_waiters(llvm::Value* head, llvm::Value* who) {
+    emit_wake_list(head, [&](llvm::Value* thread) {
+        emit_wake_push(b_, thread, { .kind = RT_TRACE_AWAIT, .obj = who });
+    });
+}
+
+// Past a `$finish` nothing more runs (LRM 20.2), so an ending thread wakes nobody: the
+// waiters' frames are destroyed with the run.
+llvm::BasicBlock* BodyEmitter::emit_unless_finishing() {
+    if (!design_.queries_->design_has_finish() && !design_.queries_->has_program_initial()) {
+        return nullptr;
+    }
+    auto* fn   = b_.GetInsertBlock()->getParent();
+    auto* go   = llvm::BasicBlock::Create(ctx_, "running", fn);
+    auto* skip = llvm::BasicBlock::Create(ctx_, "finishing", fn);
+    b_.CreateCondBr(
+      b_.CreateICmpEQ(b_.CreateLoad(b_.getInt8Ty(), finishing_gv()), b_.getInt8(0)), go, skip);
+    b_.SetInsertPoint(go);
+    return skip;
+}
+
 // End the calling thread: publish final state, wake `await`ers and a parent in `wait fork`.
 void BodyEmitter::emit_proc_complete() {
     if (pcb_ == nullptr) {
@@ -748,10 +779,20 @@ void BodyEmitter::emit_proc_complete() {
     // FINISHED or KILLED is decided by the runtime from the abort mark; one hook for both.
     llvm::Value* forkw = entry_alloca(llvm::PointerType::getUnqual(ctx_), "fork_waiters");
     // Notify before the state is written: a woken thread cannot run until this one has left.
+    llvm::BasicBlock* skip = emit_unless_finishing();
     emit_proc_status_notify(pcb_);
+    if (skip != nullptr) {
+        b_.CreateBr(skip);
+        b_.SetInsertPoint(skip);
+    }
     llvm::Value* waiters    = b_.CreateCall(RUNTIME_FN(rt_proc_complete), { pcb_, forkw });
+    skip = emit_unless_finishing();
     emit_proc_wake_waiters(waiters, pcb_);
     emit_proc_wake_waiters(b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), forkw), nullptr);
+    if (skip != nullptr) {
+        b_.CreateBr(skip);
+        b_.SetInsertPoint(skip);
+    }
     b_.CreateCall(RUNTIME_FN(rt_proc_thread_done), { pcb_ });
 }
 
@@ -822,16 +863,36 @@ void BodyEmitter::emit_pcb_acts_unlink() {
 }
 
 // The exit block when this thread is killed. A process body takes the final-suspend path; a
-// task or fork child takes the ordinary epilogue. Null in a function (no park point).
+// task or fork child takes the ordinary epilogue, a function its teardown. Null in a thunk,
+// which is no thread that can be killed.
 llvm::BasicBlock* BodyEmitter::proc_abort_exit() const {
     if (kind_ == BodyKind::Task) {
         return coro().epilogue_bb;
     }
     if (!coro_.has_value()) {
-        return nullptr;
+        return in_subroutine() ? fn_exit_->teardown_bb : nullptr;
     }
     // An aborted program `initial` has reached its end for LRM 24.3 purposes.
     return coro().program_end_bb != nullptr ? coro().program_end_bb : coro().final_bb;
+}
+
+void BodyEmitter::emit_kill_check() {
+    llvm::BasicBlock* exit = proc_abort_exit();
+    if (pcb_ == nullptr || exit == nullptr) {
+        return;
+    }
+    auto* fn    = b_.GetInsertBlock()->getParent();
+    auto* alive = llvm::BasicBlock::Create(ctx_, "kill.alive", fn);
+    if (!coro_.has_value()) {
+        // A function also runs in no thread: from a continuous assignment or a DPI export.
+        auto* threaded = llvm::BasicBlock::Create(ctx_, "kill.thread", fn);
+        b_.CreateCondBr(b_.CreateIsNotNull(pcb_), threaded, alive);
+        b_.SetInsertPoint(threaded);
+    }
+    llvm::Value* ctl = b_.CreateLoad(b_.getInt32Ty(), pcb_field<&rt_proc::ctl>(pcb_));
+    b_.CreateCondBr(b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_ABORT)), b_.getInt32(0)),
+                    leave_blocks(0, exit), alive);
+    b_.SetInsertPoint(alive);
 }
 
 void BodyEmitter::emit_proc_abort_poll() {
@@ -960,14 +1021,12 @@ void BodyEmitter::emit_proc_wake_marked(llvm::Value* chain) {
     b_.SetInsertPoint(done);
 }
 
-// `kill` and `disable fork`. The calling thread, when `target` names it, takes its own abort
-// exit: nothing else will resume it to notice the mark.
+// `kill` and `disable fork`. The calling thread, when the kill marked it (it is `target` or
+// one of its descendants), takes its own abort exit: nothing else will resume it to notice.
 void BodyEmitter::lower_proc_kill(llvm::Value* target, bool with_self) {
     emit_proc_wake_marked(emit_proc_mark_kill(target, with_self));
-    if (with_self && pcb_ != nullptr && proc_abort_exit() != nullptr) {
-        auto* cont = llvm::BasicBlock::Create(ctx_, "kill.other", b_.GetInsertBlock()->getParent());
-        b_.CreateCondBr(b_.CreateICmpEQ(target, pcb_), leave_blocks(0, proc_abort_exit()), cont);
-        b_.SetInsertPoint(cont);
+    if (with_self) {
+        emit_kill_check();
     }
 }
 
@@ -1282,21 +1341,7 @@ void BodyEmitter::lower_proc_wait(Index i) {
     b_.CreateCondBr(over, done, link);
 
     b_.SetInsertPoint(link);
-    llvm::Value* headp = pcb_field<&rt_proc::waiters>(pcb);
-    llvm::Value* old   = b_.CreateLoad(ptr, headp);
-    b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(nty, node, kNodeHandle));
-    b_.CreateStore(sched_ptr_, b_.CreateStructGEP(nty, node, kNodeFlag));
-    b_.CreateStore(null, b_.CreateStructGEP(nty, node, kNodePrev));
-    b_.CreateStore(old, b_.CreateStructGEP(nty, node, kNodeNext));
-    b_.CreateStore(pcb, b_.CreateStructGEP(nty, node, kNodeOwner));
-    auto* fixup = llvm::BasicBlock::Create(ctx_, "await.link.fix", fn);
-    auto* armed = llvm::BasicBlock::Create(ctx_, "await.armed", fn);
-    b_.CreateCondBr(b_.CreateICmpNE(old, null), fixup, armed);
-    b_.SetInsertPoint(fixup);
-    b_.CreateStore(node, b_.CreateStructGEP(nty, old, kNodePrev));
-    b_.CreateBr(armed);
-    b_.SetInsertPoint(armed);
-    b_.CreateStore(node, headp);
+    emit_wait_link(node, pcb_field<&rt_proc::waiters>(pcb));
     b_.CreateBr(park);
 
     b_.SetInsertPoint(park);
@@ -1307,6 +1352,29 @@ void BodyEmitter::lower_proc_wait(Index i) {
     emit_proc_wait_woken(b_.CreateICmpEQ(owner, null), [&] { emit_proc_unlink_node(node); }, park, done);
 
     b_.SetInsertPoint(done);
+}
+
+// Link `node` for this thread at the head of the waiter list whose head word is at `headp`.
+void BodyEmitter::emit_wait_link(llvm::Value* node, llvm::Value* headp) {
+    auto* ptr  = llvm::PointerType::getUnqual(ctx_);
+    auto* nty  = event_node_ty();
+    auto* null = llvm::ConstantPointerNull::get(ptr);
+    auto* fn   = b_.GetInsertBlock()->getParent();
+
+    llvm::Value* old = b_.CreateLoad(ptr, headp);
+    b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(nty, node, kNodeHandle));
+    b_.CreateStore(sched_ptr_, b_.CreateStructGEP(nty, node, kNodeFlag));
+    b_.CreateStore(null, b_.CreateStructGEP(nty, node, kNodePrev));
+    b_.CreateStore(old, b_.CreateStructGEP(nty, node, kNodeNext));
+    b_.CreateStore(headp, b_.CreateStructGEP(nty, node, kNodeOwner));
+    auto* fixup = llvm::BasicBlock::Create(ctx_, "wait.link.fix", fn);
+    auto* armed = llvm::BasicBlock::Create(ctx_, "wait.linked", fn);
+    b_.CreateCondBr(b_.CreateICmpNE(old, null), fixup, armed);
+    b_.SetInsertPoint(fixup);
+    b_.CreateStore(node, b_.CreateStructGEP(nty, old, kNodePrev));
+    b_.CreateBr(armed);
+    b_.SetInsertPoint(armed);
+    b_.CreateStore(node, headp);
 }
 
 void BodyEmitter::emit_proc_unlink_node(llvm::Value* node) {
@@ -1330,7 +1398,7 @@ void BodyEmitter::emit_proc_unlink_node(llvm::Value* node) {
     b_.CreateStore(next, b_.CreateStructGEP(nty, prev, kNodeNext));
     b_.CreateBr(mid);
     b_.SetInsertPoint(no_prev);
-    b_.CreateStore(next, pcb_field<&rt_proc::waiters>(owner));
+    b_.CreateStore(next, owner);
     b_.CreateBr(mid);
     b_.SetInsertPoint(mid);
     b_.CreateCondBr(b_.CreateICmpNE(next, null), has_next, tail);

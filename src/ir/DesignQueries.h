@@ -121,6 +121,20 @@ public:
         return any_fn_may_finish_;
     }
 
+    // Whether the subroutine can reach a `kill` or `$exit`, which may end the thread
+    // that called it.
+    bool may_kill(FunctionId id) const {
+        return may_kill_[static_cast<uint32_t>(id)];
+    }
+
+    bool any_fn_may_kill() const {
+        return any_fn_may_kill_;
+    }
+
+    // Whether the process calls a subroutine that acts on the thread running it
+    // (`process::self`, `disable fork`), so it must be one.
+    bool proc_needs_thread(const Process& p) const;
+
     size_t fork_child_count() const;
 
     bool design_forks() const {
@@ -152,7 +166,7 @@ private:
     void build_shared_home_fns();
     void build_body_runs();
     void build_rng_fns(bool process_randstate);
-    void build_may_finish();
+    void build_may_stop();
 
     static bool ir_draws_rng(const Ir& ir);
 
@@ -182,6 +196,9 @@ private:
 
     std::vector<bool> may_finish_;
     bool              any_fn_may_finish_ = false;
+    std::vector<bool> may_kill_;
+    bool              any_fn_may_kill_ = false;
+    std::vector<bool> needs_thread_;
     bool              design_has_finish_ = false;
     bool              design_forks_      = false;
 
