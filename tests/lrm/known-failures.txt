@@ -225,8 +225,6 @@ bug "virtual_interfaces/illegal_modport_compare" #504 illegal code accepted
 bug "virtual_interfaces/illegal_param_value_type" #504 illegal code accepted
 bug "virtual_interfaces/modport_from_handle" #383 legal code rejected
 bug "virtual_interfaces/procedural_assign" #494 legal code rejected
-bug "packages/declare_after_nested_use" #560 reported at the use
-bug "packages/explicit_import_after_wildcard_use" #560 reported at the use
 bug "packages/export_original_name" #504 illegal code accepted
 bug "packages/export_star_original_name" #504 illegal code accepted
 bug "packages/export_star_other_package" #504 illegal code accepted
