@@ -696,3 +696,42 @@ TEST_CASE("always_comb over calls through handles that it may not make") {
     )";
     CHECK(run_capture(src) == "-1 5 1 2\n");
 }
+
+// A handle a callee reaches through the object it runs on, or through an argument, is
+// followed where the waiting code can name it: a change in another instance wakes
+// nothing that reads this one. A recursive function still ends.
+TEST_CASE("wait and @ follow the instance a method or a formal reads through") {
+    constexpr std::string_view src = R"(
+        interface I; int a; endinterface
+        module m;
+          I i0(), i1();
+          class Cfg;
+            virtual I v;
+            function int get(); return this.v.a; endfunction
+          endclass
+          class D;
+            Cfg cfg;
+            function int mine(); return cfg.get(); endfunction
+            task run(); wait (this.mine() == 3); m.own = int'($time); endtask
+          endclass
+          D d = new;
+          Cfg c = new;
+          int y, runs, at, own, deep;
+          function int f(virtual I x); return x.a; endfunction
+          function automatic int depth(virtual I x, int n); return n == 0 ? x.a : depth(x, n - 1); endfunction
+          always_comb begin runs++; y = f(i0); end
+          initial begin
+            c.v = i0; d.cfg = c;
+            fork
+              d.run();
+              begin @(c.get()); at = int'($time); end
+              begin wait (depth(c.v, 2) == 3); deep = int'($time); end
+            join_none
+            #1 i1.a = 3;
+            #1 i0.a = 3;
+            #1 $display("%0d %0d %0d %0d %0d", at, own, deep, y, runs);
+          end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "2 2 2 3 2\n");
+}

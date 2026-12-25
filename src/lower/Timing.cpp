@@ -1934,8 +1934,8 @@ Lowerer::ParkReads Lowerer::plan_park_reads(const ExprWaitDeps& deps) {
     };
     for (const VifRead& read : deps.vif_reads) {
         // A callee's own handle is not lowered here; its receiver is.
-        if (read.handle != nullptr && !is_variable(*read.handle) && (!read.in_callee || read.bare)) {
-            take(*read.handle);
+        if (read.handle.base != nullptr && read.handle.path.empty() && !is_variable(*read.handle.base)) {
+            take(*read.handle.base);
         }
     }
     for (const Expression* pe : deps.props.notifiable) {
@@ -2030,7 +2030,7 @@ void Lowerer::push_wait_edges(const ExprWaitDeps&        deps,
         edges.push_back(ir::WaitEdge{ e.signal, static_cast<uint32_t>(e.edge) });
     }
     for (const VifRead& read : deps.vif_reads) {
-        push_vif_edges(read, parked_read(park, read.handle, b, l), /*nullable=*/true, b, l, edges);
+        push_vif_edges(read, parked_read(park, read.handle.base, b, l), /*nullable=*/true, b, l, edges);
     }
     const auto on_object = [&](ir::Index handle) {
         edges.push_back(ir::WaitEdge{ ir::Signal{ 0 }, static_cast<uint32_t>(ir::Edge::Any), handle });

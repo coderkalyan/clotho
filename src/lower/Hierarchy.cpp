@@ -665,7 +665,8 @@ std::optional<ir::Signal> Lowerer::vif_member_rep_quiet(const slang::ast::Symbol
 // The representative of the member `read` names. A read in the process's own code has
 // vif_member_signal's diagnostics; one in a callee is reported where the callee lowers.
 std::optional<ir::Signal> Lowerer::vif_read_rep(const VifRead& read) {
-    const slang::ast::InstanceBodySymbol* named = read.handle != nullptr ? vif_named_body(*read.handle) : nullptr;
+    const slang::ast::InstanceBodySymbol* named =
+      read.handle.base != nullptr && read.handle.path.empty() ? vif_named_body(*read.handle.base) : nullptr;
     if (!read.in_callee || read.member->kind == SymbolKind::ClockVar) {
         return vif_member_signal(*read.member, named, "'" + std::string(read.member->name) + "'");
     }
@@ -685,6 +686,35 @@ static const slang::ast::InstanceBodySymbol* vif_member_body(const slang::ast::S
     return declaring_body(member);
 }
 
+// The value of `handle` where the wait parks, null when a handle on the way is. The cells
+// are cleared again, so the wait holds no object.
+ir::Index Lowerer::lower_handle_ref(const HandleRef& handle, hir::Builder& b, ir::SourceLoc l) {
+    ir::Index value{};
+    if (handle.base != nullptr) {
+        value = lower_expr(*handle.base, b);
+    } else if (const std::optional<ThisObject> object = current_object(b, l)) {
+        value = object->handle;
+    } else {
+        internal_error("internal: a wait on the object of a method outside one");
+    }
+    const ir::Index zero = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l);
+    for (const HandleRef::Step& step : handle.path) {
+        const ir::Ref  cls  = lower_type(*step.object);
+        const TempCell cell = make_temp_cell(lower_type(step.prop->getType()), "park_handle");
+        b.assign(cell.lv(b, l), zero, l);
+        const ir::Index live = b.binary(hir::Inst::Tag::Ne, value, zero, l);
+        b.open_region();
+        b.assign(cell.lv(b, l), b.load(class_member_lvalue(value, *step.prop, cls, b, l), l), l);
+        const ir::ExtraSlice present = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice absent = b.close_region();
+        b.cond(live, present, absent, l);
+        value = b.load(cell.lv(b, l), l);
+        b.assign(cell.lv(b, l), zero, l);
+    }
+    return value;
+}
+
 void Lowerer::push_vif_edges(const VifRead&             read,
                              std::optional<ir::Index>   recorded,
                              bool                       nullable,
@@ -692,17 +722,17 @@ void Lowerer::push_vif_edges(const VifRead&             read,
                              ir::SourceLoc              l,
                              std::vector<ir::WaitEdge>& edges) {
     const std::optional<ir::Signal> rep  = vif_read_rep(read);
-    const auto                      edge = [&](ir::Index inst) {
+    const auto                      edge = [&](ir::Index inst, bool may_be_null) {
         edges.push_back(ir::WaitEdge{ *rep,
                                       static_cast<uint32_t>(ir::Edge::Any),
                                       ir::kNoWaitHandle,
                                       { inst },
-                                      static_cast<uint32_t>(nullable && read.handle != nullptr) });
+                                      static_cast<uint32_t>(may_be_null) });
     };
-    if (read.handle != nullptr) {
-        const ir::Index inst = recorded ? *recorded : lower_expr(*read.handle, b);
+    if (read.handle.known()) {
+        const ir::Index inst = recorded ? *recorded : lower_handle_ref(read.handle, b, l);
         if (rep) {
-            edge(inst);
+            edge(inst, nullable || !read.handle.path.empty());
         }
         return;
     }
@@ -714,7 +744,7 @@ void Lowerer::push_vif_edges(const VifRead&             read,
     const slang::ast::InstanceBodySymbol& body = *vif_member_body(*read.member);
     for (const VifInstance& inst : vif_defs_->insts) {
         if (inst.body->hasSameType(body)) {
-            edge(b.iface_ref(inst.scope, l));
+            edge(b.iface_ref(inst.scope, l), false);
         }
     }
 }

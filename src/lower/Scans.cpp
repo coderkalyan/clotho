@@ -340,14 +340,87 @@ static bool is_variable(const Expression& e) {
 // which costs at most a second park; counting `v0.a` and `v1.a` as one parked on one
 // instance only.
 static bool same_place(const VifRead& a, const VifRead& b) {
-    if (a.member != b.member) {
+    if (a.member != b.member || a.handle.from_this != b.handle.from_this || a.handle.path != b.handle.path) {
         return false;
     }
-    if (a.handle == b.handle) {
-        return true;
+    const Expression* x = a.handle.base;
+    const Expression* y = b.handle.base;
+    return x == y || (x != nullptr && y != nullptr && is_variable(*x) && is_variable(*y) &&
+                      &x->as<ValueExpressionBase>().symbol == &y->as<ValueExpressionBase>().symbol);
+}
+
+// The member a modport port stands for, else `m` itself.
+static const slang::ast::Symbol* storage_member(const slang::ast::Symbol& m) {
+    const auto* mp = m.as_if<slang::ast::ModportPortSymbol>();
+    return mp != nullptr && mp->internalSymbol != nullptr ? mp->internalSymbol : &m;
+}
+
+// The members of interfaces that a write to `lhs` in `scope` changes.
+static void note_vif_writes(const Expression&                                        lhs,
+                            const CalleeScope&                                       scope,
+                            ankerl::unordered_dense::set<const slang::ast::Symbol*>& out) {
+    switch (lhs.kind) {
+        case ExpressionKind::NamedValue:
+        case ExpressionKind::HierarchicalValue:
+            if (const std::optional<VifRead> place = scope.bare_member(lhs.as<ValueExpressionBase>().symbol)) {
+                out.insert(storage_member(*place->member));
+            }
+            break;
+        case ExpressionKind::MemberAccess: {
+            const auto& ma = lhs.as<MemberAccessExpression>();
+            if (ma.value().type->getCanonicalType().isVirtualInterface()) {
+                out.insert(storage_member(ma.member));
+            } else {
+                note_vif_writes(ma.value(), scope, out);
+            }
+            break;
+        }
+        case ExpressionKind::ElementSelect:
+            note_vif_writes(lhs.as<ElementSelectExpression>().value(), scope, out);
+            break;
+        case ExpressionKind::RangeSelect:
+            note_vif_writes(lhs.as<RangeSelectExpression>().value(), scope, out);
+            break;
+        case ExpressionKind::Concatenation:
+            for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
+                note_vif_writes(*op, scope, out);
+            }
+            break;
+        case ExpressionKind::Conversion:
+            note_vif_writes(lhs.as<ConversionExpression>().operand(), scope, out);
+            break;
+        default:
+            break;
     }
-    return a.handle != nullptr && b.handle != nullptr && is_variable(*a.handle) && is_variable(*b.handle) &&
-           &a.handle->as<ValueExpressionBase>().symbol == &b.handle->as<ValueExpressionBase>().symbol;
+}
+
+// LRM 9.2.2.2.1 b) leaves out what the block or a function it calls also writes. Which
+// instance a read with no handle means is not known, so it goes when any instance's copy
+// of the member is written: waiting on every instance would wake on the block's own
+// write through another call, without end.
+static void drop_written_reads(std::vector<VifRead>&                                          reads,
+                               const ankerl::unordered_dense::set<const slang::ast::Symbol*>& written) {
+    std::erase_if(reads, [&](const VifRead& r) {
+        return !r.handle.known() && written.contains(storage_member(*r.member));
+    });
+}
+
+static bool is_increment(slang::ast::UnaryOperator op) {
+    using slang::ast::UnaryOperator;
+    return op == UnaryOperator::Preincrement || op == UnaryOperator::Postincrement ||
+           op == UnaryOperator::Predecrement || op == UnaryOperator::Postdecrement;
+}
+
+void CalleeReadScan::handle(const AssignmentExpression& a) {
+    note_vif_writes(a.left(), scope, written);
+    visitDefault(a);
+}
+
+void CalleeReadScan::handle(const UnaryExpression& u) {
+    if (is_increment(u.op)) {
+        note_vif_writes(u.operand(), scope, written);
+    }
+    visitDefault(u);
 }
 
 void add_vif_read(std::vector<VifRead>& reads, const VifRead& read) {
@@ -672,7 +745,7 @@ void CalleeReadScan::take(const slang::ast::Symbol& sym) {
 }
 
 void CalleeReadScan::enter(const SubroutineSymbol& sub, const CalleeScope& inner) {
-    if (!entered.insert({ &sub, inner.handle, inner.own_object }).second) {
+    if (!enter_body(entered, sub, inner)) {
         return;
     }
     // A DPI import and a pure virtual prototype have no body here. What a DPI import
@@ -688,11 +761,8 @@ void CalleeReadScan::enter(const SubroutineSymbol& sub, const CalleeScope& inner
         return;
     }
     if (const auto it = overrides->of.find(&sub); it != overrides->of.end()) {
-        // An override's own properties are not those of the waiter's class.
-        CalleeScope overriding = inner;
-        overriding.own_object  = false;
         for (const SubroutineSymbol* impl : it->second) {
-            enter(*impl, overriding);
+            enter(*impl, inner);
         }
     }
 }
@@ -760,6 +830,7 @@ CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides) 
     scan.out       = &reads;
     scan.overrides = &overrides;
     e.visit(scan);
+    drop_written_reads(reads.vif, scan.written);
     return reads;
 }
 
@@ -1477,6 +1548,7 @@ void SensitivityCollector::handle(const HierarchicalValueExpression& hv) {
 }
 
 void SensitivityCollector::handle(const AssignmentExpression& a) {
+    note_vif_writes(a.left(), scope, written_vif);
     a.right().visit(*this); // RHS: pure reads
     if (a.isCompound()) {
         // `a += b` reads its target too. In Comb mode the write below
@@ -1520,6 +1592,7 @@ void SensitivityCollector::handle(const UnaryExpression& u) {
         case UnaryOperator::Predecrement:
         case UnaryOperator::Postdecrement:
             // A ++/-- target is both read and written, so it drops out.
+            note_vif_writes(u.operand(), scope, written_vif);
             record_write(u.operand());
             break;
         default:
@@ -1590,10 +1663,11 @@ void SensitivityCollector::handle(const CallExpression& c) {
         return;
     }
     const CalleeScope inner = scope.enter(c, sub);
-    const std::pair<const SubroutineSymbol*, const Expression*> body{ &sub, inner.handle };
     // A body reached only from an initializer or a clause keeps their rule for its handles,
     // so one also called elsewhere is walked again.
-    if (!entered.contains(body) && (in_inner_expression ? entered_inner : entered).insert(body).second) {
+    const bool        walked = std::ranges::any_of(
+      entered, [&](const auto& b) { return b.first == &sub && b.second.same_reads(inner); });
+    if (!walked && enter_body(in_inner_expression ? entered_inner : entered, sub, inner)) {
         const CalleeScope outer = scope;
         scope                   = inner;
         sub.getBody().visit(*this);
@@ -1680,15 +1754,9 @@ const Expression* CalleeScope::evaluable(const Expression& h) const {
     // Variables of a module, an interface or a package only, and none of the placeholder
     // instance whose members stand for those of whichever instance a handle holds.
     struct Scan : slang::ast::ASTVisitor<Scan, slang::ast::VisitFlags::AllGood> {
-        const slang::ast::InstanceBodySymbol* iface     = nullptr;
-        bool                                  design    = true;
-        bool                                  own_object = false;
+        const slang::ast::InstanceBodySymbol* iface  = nullptr;
+        bool                                  design = true;
         void                                  take(const ValueSymbol& sym) {
-            // The object the callee runs on is the waiter's own: the park reads its
-            // property through the same `this`.
-            if (own_object && sym.kind == SymbolKind::ClassProperty) {
-                return;
-            }
             const Scope* s = sym.getParentScope();
             while (s->asSymbol().kind == SymbolKind::GenerateBlock) {
                 s = s->asSymbol().getParentScope();
@@ -1696,7 +1764,8 @@ const Expression* CalleeScope::evaluable(const Expression& h) const {
             const SymbolKind kind = s->asSymbol().kind;
             design = design && (kind == SymbolKind::Package || kind == SymbolKind::CompilationUnit ||
                                 (kind == SymbolKind::InstanceBody &&
-                                 (iface == nullptr || !s->asSymbol().as<slang::ast::InstanceBodySymbol>().hasSameType(*iface))));
+                                 (iface == nullptr ||
+                                  !s->asSymbol().as<slang::ast::InstanceBodySymbol>().hasSameType(*iface))));
         }
         void handle(const NamedValueExpression& nv) {
             take(nv.symbol);
@@ -1706,29 +1775,159 @@ const Expression* CalleeScope::evaluable(const Expression& h) const {
         }
     };
     Scan scan;
-    scan.iface      = iface;
-    scan.own_object = own_object;
+    scan.iface = iface;
     h.visit(scan);
     return scan.design && is_speculation_safe(h) ? &h : nullptr;
 }
 
+// Whether class `type`, or a class it extends, declares `prop`.
+static bool class_has(const slang::ast::Type& type, const slang::ast::ClassPropertySymbol& prop) {
+    const slang::ast::Scope* owner = prop.getParentScope();
+    for (const ClassType* k = type.getCanonicalType().as_if<ClassType>(); k != nullptr;) {
+        if (static_cast<const slang::ast::Scope*>(k) == owner) {
+            return true;
+        }
+        const slang::ast::Type* base = k->getBaseClass();
+        k                            = base != nullptr ? base->getCanonicalType().as_if<ClassType>() : nullptr;
+    }
+    return false;
+}
+
+HandleRef CalleeScope::resolve(const Expression& e) const {
+    const Expression& h =
+      e.kind == ExpressionKind::Conversion ? e.as<ConversionExpression>().operand() : e;
+    // In the waiting code's own frame an inferred wait, which parks outside its locals
+    // and after a body that may not have evaluated the handle, takes only what cannot
+    // fail; a `wait` takes any expression from its test.
+    const bool own_frame = !in_callee && !inferred;
+    if (h.kind == ExpressionKind::NamedValue) {
+        const ValueSymbol& sym = h.as<NamedValueExpression>().symbol;
+        if (in_callee) {
+            if (sym.name == "this" || sym.name == "super") {
+                return self;
+            }
+            for (const auto& [formal, actual] : bound) {
+                if (formal == &sym) {
+                    return actual;
+                }
+            }
+        }
+    }
+    if (const slang::ast::ClassPropertySymbol* prop = instance_class_prop(h)) {
+        if (h.kind == ExpressionKind::MemberAccess) {
+            const auto& ma     = h.as<MemberAccessExpression>();
+            HandleRef   object = resolve(ma.value());
+            // The park evaluates the base of a path again.
+            if (object.base != nullptr && !is_variable(*object.base) && evaluable(*object.base) == nullptr) {
+                return {};
+            }
+            if (object.known()) {
+                object.path.push_back({ .prop = prop, .object = ma.value().type });
+                object.type = nullptr;
+            }
+            return object;
+        }
+        if (in_callee) {
+            // A property named by itself, of the object the method runs on. An
+            // override's own are not in the class that object is known by.
+            HandleRef object = self;
+            const slang::ast::Type* type =
+              object.type != nullptr ? object.type : (object.base != nullptr ? object.base->type : nullptr);
+            if (!object.known() || type == nullptr || !class_has(*type, *prop)) {
+                return {};
+            }
+            object.path.push_back({ .prop = prop, .object = type });
+            object.type = nullptr;
+            return object;
+        }
+    }
+    if (own_frame || (!in_callee && h.kind == ExpressionKind::NamedValue && !names_local(h))) {
+        return { .base = &h };
+    }
+    return { .base = evaluable(h) };
+}
+
+// Whether `sub` assigns its formal `formal`, or passes it where it can be assigned.
+static bool assigns(const SubroutineSymbol& sub, const slang::ast::Symbol& formal) {
+    struct Scan : slang::ast::ASTVisitor<Scan, slang::ast::VisitFlags::AllGood> {
+        const slang::ast::Symbol* formal = nullptr;
+        bool                      found  = false;
+        void handle(const AssignmentExpression& a) {
+            found = found || a.left().getSymbolReference() == formal;
+            visitDefault(a);
+        }
+        void handle(const CallExpression& c) {
+            if (!c.isSystemCall()) {
+                const auto formals = std::get<0>(c.subroutine)->getArguments();
+                for (size_t i = 0; i < formals.size() && i < c.arguments().size(); ++i) {
+                    found = found || (formals[i]->direction == slang::ast::ArgumentDirection::Ref &&
+                                      c.arguments()[i]->getSymbolReference() == formal);
+                }
+            }
+            visitDefault(c);
+        }
+    };
+    Scan scan;
+    scan.formal = &formal;
+    sub.getBody().visit(scan);
+    return scan.found;
+}
+
 CalleeScope CalleeScope::enter(const CallExpression& call, const SubroutineSymbol& sub) const {
-    CalleeScope       inner{ .inferred = inferred, .in_callee = true };
+    CalleeScope inner{ .inferred = inferred, .in_callee = true, .active = active };
+    inner.active.push_back(&sub);
     const Expression* receiver = call.thisClass();
-    // A method called by its name alone, from the waiter or from such a method.
-    inner.own_object = !inferred && receiver == nullptr && sub.thisVar != nullptr && (!in_callee || own_object);
-    if (receiver != nullptr && receiver->type->getCanonicalType().isVirtualInterface()) {
+    const bool        vif = receiver != nullptr && receiver->type->getCanonicalType().isVirtualInterface();
+    // Recursion passes other objects and handles at every depth.
+    const bool recursive = std::ranges::find(active, &sub) != active.end();
+    if (vif) {
         inner.iface = &receiver->type->getCanonicalType().as<slang::ast::VirtualInterfaceType>().iface.body;
-        // An inferred wait evaluates the handle after the body, which may not have: only
-        // one that cannot fail and has no effect.
-        inner.handle = in_callee || inferred ? evaluable(*receiver) : receiver;
+        if (!recursive) {
+            inner.handle = resolve(*receiver);
+        }
     } else if (iface != nullptr) {
-        if (const slang::ast::InstanceBodySymbol* body = declaring_body(sub); body != nullptr && body->hasSameType(*iface)) {
+        if (const slang::ast::InstanceBodySymbol* body = declaring_body(sub);
+            body != nullptr && body->hasSameType(*iface)) {
             inner.iface  = iface;
             inner.handle = handle;
         }
     }
+    if (recursive) {
+        return inner;
+    }
+    const Scope* owner = sub.getParentScope();
+    if (sub.thisVar != nullptr && owner != nullptr && owner->asSymbol().kind == SymbolKind::ClassType) {
+        const slang::ast::Type& declaring = owner->asSymbol().as<ClassType>();
+        if (receiver == nullptr) {
+            inner.self = in_callee ? self : HandleRef{ .from_this = true, .type = &declaring };
+        } else if (!vif) {
+            inner.self = resolve(*receiver);
+            if (inner.self.known() && inner.self.type == nullptr) {
+                inner.self.type = receiver->type;
+            }
+        }
+    }
+    const auto formals = sub.getArguments();
+    for (size_t i = 0; i < formals.size() && i < call.arguments().size(); ++i) {
+        const slang::ast::Type& type = formals[i]->getType().getCanonicalType();
+        if (formals[i]->direction != slang::ast::ArgumentDirection::In ||
+            (!type.isVirtualInterface() && !type.isClass()) || assigns(sub, *formals[i])) {
+            continue;
+        }
+        if (HandleRef actual = resolve(*call.arguments()[i]); actual.known()) {
+            inner.bound.emplace_back(formals[i], std::move(actual));
+        }
+    }
     return inner;
+}
+
+bool enter_body(EnteredBodies& entered, const SubroutineSymbol& sub, const CalleeScope& scope) {
+    if (std::ranges::any_of(entered,
+                            [&](const auto& b) { return b.first == &sub && b.second.same_reads(scope); })) {
+        return false;
+    }
+    entered.emplace_back(&sub, scope);
+    return true;
 }
 
 std::optional<VifRead> CalleeScope::member(const MemberAccessExpression& ma) const {
@@ -1737,7 +1936,7 @@ std::optional<VifRead> CalleeScope::member(const MemberAccessExpression& ma) con
         kind == SymbolKind::Specparam || kind == SymbolKind::EnumValue || (inferred && ma.type->isEvent())) {
         return std::nullopt;
     }
-    return VifRead{ .handle    = in_callee ? evaluable(ma.value()) : &ma.value(),
+    return VifRead{ .handle    = in_callee ? resolve(ma.value()) : HandleRef{ .base = &ma.value() },
                     .member    = &ma.member,
                     .in_callee = in_callee };
 }
@@ -1802,17 +2001,18 @@ void SensitivityCollector::mark_stable_handles() {
     };
     // A callee may have read under a test of the handle, which the park then finds null.
     for (VifRead& r : handles.vif) {
-        r.stable_handle = r.in_callee || stable(*r.handle);
+        r.stable_handle = r.in_callee || stable(*r.handle.base);
     }
     // A wait on a handle the process changes would evaluate it to something the initializer
     // or clause did not read through, so none is made. A member an interface function
     // writes is no input of the block that calls it (9.2.2.2.1).
     std::erase_if(handles.vif, [this](const VifRead& r) {
         return (r.inner && !r.stable_handle) ||
-               (r.bare && r.handle != nullptr && std::ranges::any_of(written_bare, [&](const VifRead& w) {
-                    return w.handle != nullptr && same_place(w, r);
+               (r.bare && r.handle.known() && std::ranges::any_of(written_bare, [&](const VifRead& w) {
+                    return w.handle.known() && same_place(w, r);
                 }));
     });
+    drop_written_reads(handles.vif, written_vif);
     for (const Expression* pe : inner_props) {
         if (stable(pe->as<MemberAccessExpression>().value())) {
             handles.props.push_back(pe);
