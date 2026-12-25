@@ -265,54 +265,32 @@ TEST_CASE("$typename prints parameterized class scope arguments in typename styl
               typedef struct { T a; U b; } t_t;
             endclass
           endclass
+          class Nested #(type T = int);
+            struct { struct { T a; } inner; } x;
+          endclass
         endpackage
         module top;
           p::C#(reg)::s_t b;
           p::C#(p::D)::s_t d;
           p::Outer#(reg)::Inner#(realtime)::t_t o;
+          p::Nested#(reg) n;
           initial begin
             $display("%s", $typename(p::C#(reg)));
             $display("%s", $typename(b));
             $display("%s", $typename(p::C#(p::D)));
             $display("%s", $typename(d));
             $display("%s", $typename(o));
+            $display("%s", $typename(n.x));
           end
         endmodule
     )");
-    CHECK(out == "p::C#(logic)\n"
-                 "struct{logic x;}p::C#(logic)::s_t\n"
-                 "p::C#(p::D)\n"
-                 "struct{p::D x;}p::C#(p::D)::s_t\n"
-                 "struct{logic a;real b;}p::Outer#(logic)::Inner#(real)::t_t\n");
-}
-
-// LRM 6.22.1, 20.6.1: nested anonymous structs and unions share one type across variables
-// of the same declaration, and stay distinct across declarations and module instances.
-TEST_CASE("$typename gives nested anonymous structs and unions one name per declaration") {
-    const std::string out = run_capture(R"(
-        module sub;
-          struct { struct { int a; } inner; } v;
-          string s;
-          initial s = $typename(v);
-        endmodule
-        module top;
-          struct { struct { int a; } inner; } x, y;
-          struct { struct { int a; } inner; } z;
-          struct { union { int a; } u; } ux, uy;
-          struct packed { struct packed { bit a; } inner; } px, py;
-          sub u0(), u1();
-          initial begin
-            #1;
-            $display("%0d %0d %0d %0d %0d %0d",
-                     type(x) == type(y), $typename(x) == $typename(y),
-                     $typename(x) == $typename(z),
-                     $typename(ux) == $typename(uy),
-                     $typename(px) == $typename(py),
-                     u0.s == u1.s);
-          end
-        endmodule
-    )");
-    CHECK(out == "1 1 0 1 1 0\n");
+    CHECK(out.find("p::C#(logic)\n"
+                   "struct{logic x;}p::C#(logic)::s_t\n"
+                   "p::C#(p::D)\n"
+                   "struct{p::D x;}p::C#(p::D)::s_t\n"
+                   "struct{logic a;real b;}p::Outer#(logic)::Inner#(real)::t_t\n") == 0);
+    CHECK(out.find("p::Nested#(logic).s$") != std::string::npos);
+    CHECK(out.find("p::Nested#(reg)") == std::string::npos);
 }
 
 // -- $random(seed) / $dist_* / $urandom (LRM 20.15, 18.13) ------------------

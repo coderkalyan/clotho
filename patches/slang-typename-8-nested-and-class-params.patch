@@ -1,112 +1,94 @@
-diff --git a/include/slang/ast/types/TypePrinter.h b/include/slang/ast/types/TypePrinter.h
-index 44f6fab..cecd8da 100644
---- a/include/slang/ast/types/TypePrinter.h
-+++ b/include/slang/ast/types/TypePrinter.h
-@@ -126,6 +126,7 @@ private:
-     void printUnpackedArrayDim(const Type& type);
-     void printScope(const Scope* scope);
-     void printAKA(const Type& type);
-+    std::string getScopePath(const Scope* scope) const;
+diff --git a/include/slang/ast/Symbol.h b/include/slang/ast/Symbol.h
+index c7a8297..82e7333 100644
+--- a/include/slang/ast/Symbol.h
++++ b/include/slang/ast/Symbol.h
+@@ -179,6 +179,10 @@ public:
+     /// Gets the symbol's hierarchical path.
+     std::string getHierarchicalPath() const;
  
-     std::unique_ptr<FormatBuffer> buffer;
- 
-diff --git a/source/ast/Compilation.cpp b/source/ast/Compilation.cpp
-index c633343..f8bc143 100644
---- a/source/ast/Compilation.cpp
-+++ b/source/ast/Compilation.cpp
-@@ -1762,15 +1762,32 @@ void Compilation::forceElaborate(const Symbol& symbol) {
-         genericClass->getInvalidSpecialization().visit(visitor);
++    /// Gets the symbol's hierarchical path, formatting class type parameters with
++    /// typenameStyle when requested (LRM 20.6.1).
++    std::string getHierarchicalPath(bool typenameStyle) const;
++
+     /// Gets the symbol's hierarchical path by walking up to the root node and appending
+     /// each parent's name to the provided buffer.
+     void appendHierarchicalPath(std::string& buffer) const;
+diff --git a/source/ast/Symbol.cpp b/source/ast/Symbol.cpp
+index 3c96fb2..b4c8d96 100644
+--- a/source/ast/Symbol.cpp
++++ b/source/ast/Symbol.cpp
+@@ -91,7 +91,7 @@ const DeclaredType* Symbol::getDeclaredType() const {
  }
  
-+// LRM 6.22.1: anonymous structs/unions nested inside one declaration share the enclosing
-+// non-struct/union scope's system ID across variables of that declaration.
-+static const Scope& enclosingScopeForSystemId(const Scope& scope) {
-+    const Scope* cur = &scope;
-+    while (cur->asSymbol().getParentScope()) {
-+        auto kind = cur->asSymbol().kind;
-+        if (kind != SymbolKind::PackedStructType && kind != SymbolKind::UnpackedStructType &&
-+            kind != SymbolKind::PackedUnionType && kind != SymbolKind::UnpackedUnionType) {
-+            break;
-+        }
-+        cur = cur->asSymbol().getParentScope();
-+    }
-+    return *cur;
+ static void getHierarchicalPathImpl(const Symbol& symbol, FormatBuffer& buffer,
+-                                    SmallSet<const Symbol*, 4>& visited) {
++                                    SmallSet<const Symbol*, 4>& visited, bool typenameStyle) {
+     auto scope = symbol.getParentScope();
+     auto current = &symbol;
+     if (scope && symbol.kind == SymbolKind::InstanceBody) {
+@@ -116,7 +116,7 @@ static void getHierarchicalPathImpl(const Symbol& symbol, FormatBuffer& buffer,
+     if (scope) {
+         auto& parent = scope->asSymbol();
+         if (parent.kind != SymbolKind::Root && parent.kind != SymbolKind::CompilationUnit) {
+-            getHierarchicalPathImpl(parent, buffer, visited);
++            getHierarchicalPathImpl(parent, buffer, visited, typenameStyle);
+             if (parent.kind == SymbolKind::Package || parent.kind == SymbolKind::ClassType ||
+                 parent.kind == SymbolKind::CovergroupType) {
+                 separator = "::"sv;
+@@ -195,6 +195,7 @@ static void getHierarchicalPathImpl(const Symbol& symbol, FormatBuffer& buffer,
+         auto& classType = current->as<ClassType>();
+         if (classType.genericClass) {
+             TypePrinter printer;
++            printer.options.typenameStyle = typenameStyle;
+             printer.appendParameters(classType.genericParameters, false);
+             buffer.append(printer.toString());
+         }
+@@ -202,15 +203,23 @@ static void getHierarchicalPathImpl(const Symbol& symbol, FormatBuffer& buffer,
+ }
+ 
+ std::string Symbol::getHierarchicalPath() const {
+-    std::string buf;
+-    appendHierarchicalPath(buf);
+-    return buf;
++    return getHierarchicalPath(false);
 +}
 +
- int Compilation::getStructSystemId(const syntax::SyntaxNode& syntax, const Scope& scope) {
--    auto [it, inserted] = aggregateSystemIds.try_emplace({&syntax, &scope}, nextStructSystemId);
-+    auto [it, inserted] = aggregateSystemIds.try_emplace(
-+        {&syntax, &enclosingScopeForSystemId(scope)}, nextStructSystemId);
-     if (inserted)
-         nextStructSystemId++;
-     return it->second;
++std::string Symbol::getHierarchicalPath(bool typenameStyle) const {
++    FormatBuffer buffer;
++    SmallSet<const Symbol*, 4> visited;
++    getHierarchicalPathImpl(*this, buffer, visited, typenameStyle);
++    if (buffer.empty())
++        buffer.append("$unit");
++
++    return buffer.str();
  }
  
- int Compilation::getUnionSystemId(const syntax::SyntaxNode& syntax, const Scope& scope) {
--    auto [it, inserted] = aggregateSystemIds.try_emplace({&syntax, &scope}, nextUnionSystemId);
-+    auto [it, inserted] = aggregateSystemIds.try_emplace(
-+        {&syntax, &enclosingScopeForSystemId(scope)}, nextUnionSystemId);
-     if (inserted)
-         nextUnionSystemId++;
-     return it->second;
+ void Symbol::appendHierarchicalPath(std::string& result) const {
+     FormatBuffer buffer;
+     SmallSet<const Symbol*, 4> visited;
+-    getHierarchicalPathImpl(*this, buffer, visited);
++    getHierarchicalPathImpl(*this, buffer, visited, false);
+     if (buffer.empty())
+         buffer.append("$unit");
+ 
 diff --git a/source/ast/types/TypePrinter.cpp b/source/ast/types/TypePrinter.cpp
-index 3850b61..7af1fb3 100644
+index 3850b61..0a161d4 100644
 --- a/source/ast/types/TypePrinter.cpp
 +++ b/source/ast/types/TypePrinter.cpp
-@@ -14,13 +14,26 @@ namespace slang::ast {
+@@ -14,13 +14,14 @@ namespace slang::ast {
  
  // The prefix of a user-defined type name for the scope that holds it (LRM 20.6.1 f). With
  // typenameStyle an instance body gives its instance path (`top.u0`), not its definition's
 -// name (`sub`), so each instance has types of its own.
--static std::string getScopePath(const Scope* scope, bool typenameStyle) {
-+// name (`sub`), so each instance has types of its own, and a class prints its parameters with
-+// typenameStyle instead of Symbol::getHierarchicalPath's default printer.
-+std::string TypePrinter::getScopePath(const Scope* scope) const {
++// name (`sub`), so each instance has types of its own, and any enclosing parameterized class
++// prints its parameters with typenameStyle.
+ static std::string getScopePath(const Scope* scope, bool typenameStyle) {
      if (!scope || scope->asSymbol().kind == SymbolKind::CompilationUnit)
          return "";
  
      auto& sym = scope->asSymbol();
 -    std::string str = typenameStyle ? sym.getHierarchicalPath() : sym.getLexicalPath();
-+    if (options.typenameStyle && sym.kind == SymbolKind::ClassType) {
-+        TypePrinter p;
-+        p.options = options;
-+        p.options.quoteChar.reset();
-+        p.options.printAKA = false;
-+        p.openClasses = openClasses;
-+        p.visit(sym.as<ClassType>(), ""sv);
-+        std::string str = p.toString();
-+        str.append("::");
-+        return str;
-+    }
-+
-+    std::string str = options.typenameStyle ? sym.getHierarchicalPath() : sym.getLexicalPath();
++    std::string str = typenameStyle ? sym.getHierarchicalPath(true) : sym.getLexicalPath();
  
      if (sym.kind == SymbolKind::Package || sym.kind == SymbolKind::ClassType ||
          sym.kind == SymbolKind::CovergroupType) {
-@@ -48,7 +61,7 @@ void TypePrinter::append(const Type& type) {
- 
-     if (options.printAKA && type.kind == SymbolKind::TypeAlias) {
-         if (!options.elideScopeNames)
--            buffer->append(getScopePath(type.getParentScope(), options.typenameStyle));
-+            buffer->append(getScopePath(type.getParentScope()));
-         buffer->append(type.name);
-     }
-     else {
-@@ -449,7 +462,7 @@ void TypePrinter::visit(const TypeAliasType& type, std::string_view overrideName
-         downstreamOverrideName = type.name;
-     }
-     else {
--        std::string path = getScopePath(type.getParentScope(), options.typenameStyle);
-+        std::string path = getScopePath(type.getParentScope());
-         path.append(type.name);
-         downstreamOverrideName = path;
-     }
-@@ -592,7 +605,7 @@ void TypePrinter::printScope(const Scope* scope) {
-     if (options.elideScopeNames)
-         return;
- 
--    buffer->append(getScopePath(scope, options.typenameStyle));
-+    buffer->append(getScopePath(scope));
- }
- 
- void TypePrinter::printAKA(const Type& type) {
