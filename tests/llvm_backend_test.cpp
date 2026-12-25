@@ -4144,6 +4144,51 @@ TEST_CASE("$readmemh ignores an underscore in an address and in a number") {
     std::remove(path);
 }
 
+// LRM 21.4: $readmem files allow x, X, z, Z and _, not ?. Scan functions keep ? (Table 21-7).
+TEST_CASE("$readmem rejects ? as a digit while $sscanf accepts it") {
+    write_file("clotho_readmem_q1.hex", "11 1? 33\n");
+    write_file("clotho_readmem_q2.hex", "11 ?1 33\n");
+    write_file("clotho_readmem_q3.bin", "00000001 0000001? 00000010\n");
+    write_file("clotho_readmem_q4.hex", "1x 1X 1z 1Z 1_2\n");
+    std::string design = R"(
+        module m;
+            logic [7:0] a [0:2] = '{default: 8'hee};
+            logic [7:0] b [0:2] = '{default: 8'hee};
+            logic [7:0] c [0:2] = '{default: 8'hee};
+            logic [7:0] ok [0:4];
+            logic [7:0] sh, sb;
+            initial begin
+                $readmemh("@Q1@", a);
+                $readmemh("@Q2@", b);
+                $readmemb("@Q3@", c);
+                $readmemh("@Q4@", ok);
+                void'($sscanf("1?", "%h", sh));
+                void'($sscanf("1?", "%b", sb));
+                $display("a %h %h %h", a[0], a[1], a[2]);
+                $display("b %h %h %h", b[0], b[1], b[2]);
+                $display("c %h %h %h", c[0], c[1], c[2]);
+                $display("ok %h %h %h %h %h", ok[0], ok[1], ok[2], ok[3], ok[4]);
+                $display("scan %h %b", sh, sb);
+            end
+        endmodule
+    )";
+    for (int k = 1; k <= 4; ++k) {
+        const char* ext = k == 3 ? ".bin" : ".hex";
+        design = with_path(design, "@Q" + std::to_string(k) + "@", "clotho_readmem_q" + std::to_string(k) + ext);
+    }
+    CHECK(run_capture(design) == "a 11 ee ee\n"
+                                 "b 11 ee ee\n"
+                                 "c 01 ee ee\n"
+                                 "ok 1x 1x 1z 1z 12\n"
+                                 "scan 1z 0000001z\n");
+    const std::string err = run_capture_stderr(design);
+    CHECK(count_substr(err, "which is no number, address or comment") == 3);
+    for (int k = 1; k <= 4; ++k) {
+        const char* ext = k == 3 ? ".bin" : ".hex";
+        std::remove(("clotho_readmem_q" + std::to_string(k) + ext).c_str());
+    }
+}
+
 // The clause's two zero-store outcomes (LRM 21.3.4.3): a matching failure on a
 // conflicting character returns the count so far (possibly 0) and leaves every
 // unconverted destination untouched; EOF (-1) is returned only when input ends

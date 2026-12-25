@@ -654,7 +654,6 @@ bug "file_input/ungetc_next" #624 `$ungetc` returns the character instead of 0
 bug "memory_files/assoc_entry_unknown_key" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "memory_files/assoc_enum_index_gap" #797 `$readmem` misreads negative and unnamed indices of an associative array
 bug "memory_files/assoc_enum_index_unnamed" #797 `$readmem` misreads negative and unnamed indices of an associative array
-bug "memory_files/question_mark_digit" #803 `$readmem` takes `?` in a data file as a z digit
 bug "memory_files/read_enum_out_of_range" #634 `$readmem` loads a value that is no member of an enum
 bug "memory_files/read_enum_unnamed" #634 `$readmem` loads a value that is no member of an enum
 bug "memory_files/read_enum_unknown" #634 `$readmem` loads a value that is no member of an enum
