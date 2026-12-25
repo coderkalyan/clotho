@@ -5048,7 +5048,12 @@ private:
 
     AssignTarget bind_target(const Expression& target, hir::Builder& b);
 
-    ir::Place evaluate_aside(const Expression& source, const slang::ast::Type& type, hir::Builder& b);
+    void emit_array_store(const Expression&        target,
+                          const Expression&        source,
+                          std::optional<ir::Place> aside,
+                          hir::Builder&            b,
+                          ir::SourceLoc            l,
+                          WriteWhen                when);
 
     ir::Index read_target(const AssignTarget& target, hir::Builder& b, ir::SourceLoc l);
 
@@ -5469,7 +5474,17 @@ private:
 
     static bool shares_connection(const ValueSymbol& s);
 
-    bool may_share_storage(const Expression& a, const Expression& b);
+    // Where a select chain's storage is: its root variable, seen through modports, the class
+    // property nearest it, and whether a virtual interface leads there.
+    struct StorageRoot {
+        const ValueSymbol* symbol      = nullptr;
+        const Symbol*      property    = nullptr;
+        bool               through_vif = false;
+    };
+
+    static StorageRoot storage_root(const Expression& e);
+
+    static bool may_share_storage(const StorageRoot& a, const StorageRoot& b);
 
     // What a blocking store of a whole value writes, as the source can know it: the storage an
     // expression or a variable names. Storage nothing can read yet, as a temporary's, needs no
@@ -5662,8 +5677,6 @@ private:
         // cell is only scratch, made on first use (ret_var_ref).
         uint32_t ret_local       = 0;
         ir::Ref  ret_type        = ir::Ref::Invalid;
-        // The variable a function's name is (LRM 13.4.1), null where there is none to read.
-        const ValueSymbol* ret_symbol = nullptr;
         bool     has_ret_local   = false;
         bool     ret_local_ready = false;
         // The implicit return variable of a STATIC function: persistent

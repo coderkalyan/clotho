@@ -1723,23 +1723,56 @@ void Lowerer::check_subroutine_nba_target(const Expression& lhs, bool through_ha
     }
 }
 
-// The value of `source` in a temporary of the target's type, `type`.
-ir::Place Lowerer::evaluate_aside(const Expression& source, const slang::ast::Type& type, hir::Builder& b) {
-    const ir::SourceLoc l  = loc(source);
-    const ir::Ref       ty = lower_type(type);
-    if (is_handle_ref(ty)) {
-        const ir::Place tmp = make_arg_temp(ty, b, l);
-        emit_container_store(tmp, ty, source, b, l);
-        return tmp;
+// A store of `source` into the whole unpacked array or constant slice `target`, or, given
+// `aside`, into that temporary of its type: what is accepted and refused is up to `target`.
+void Lowerer::emit_array_store(const Expression&        target,
+                               const Expression&        source,
+                               std::optional<ir::Place> aside,
+                               hir::Builder&            b,
+                               ir::SourceLoc            l,
+                               WriteWhen                when) {
+    const ir::Ref     ty   = lower_type(*target.type);
+    const Expression& src  = unwrap_conversion(source);
+    const auto        into = [&] { return aside ? *aside : lower_lvalue(target, b, Access::Write); };
+    if (is_whole_array_lvalue(target) && is_whole_array_lvalue(src)) {
+        // Two whole arrays of one type are the same storage or do not overlap.
+        const ir::Place dst = into();
+        emit_agg_copy(dst, lower_lvalue(src, b, Access::Read), ty, b, l, when);
+        return;
     }
-    const ir::Place   tmp = make_canonical_agg_temp(ty, b, l);
-    const Expression& src = unwrap_conversion(source);
-    if (src.kind == ExpressionKind::RangeSelect) {
-        emit_agg_copy(tmp, array_rvalue_lvalue(src, type, ty, b, l), ty, b, l);
-    } else {
-        emit_agg_store(tmp, ty, src, b, l);
+    if (as_assignment_pattern(src) != nullptr || src.kind == ExpressionKind::StringLiteral) {
+        // `mem = '{...}` or `mem = "literal"` (LRM 5.9): element-wise store into a
+        // scalar-element unpacked array (`is_aggregate` routes an array of aggregates
+        // through emit_struct_store instead).
+        emit_agg_store(into(), ty, src, b, l, when);
+        return;
     }
-    return tmp;
+    if (is_whole_array_lvalue(src) || (src.kind == ExpressionKind::RangeSelect && is_unpacked_array(src))) {
+        // A slice on either side: a constant-bounds ArrSlice lvalue, or an indexed slice
+        // materialized into a temp.
+        const ir::Place dst = into();
+        emit_agg_copy(dst, array_rvalue_lvalue(src, *target.type, ty, b, l), ty, b, l, when);
+        return;
+    }
+    if (is_array_call(src, *target.type)) {
+        // `arr = f(...)`, `arr = q.pop_front()`: the result is in a temp whose lvalue is
+        // the call's value.
+        const ir::Place from = lower_call_place(src.as<CallExpression>(), b);
+        emit_agg_copy(into(), from, ty, b, l, when);
+        return;
+    }
+    if (src.kind == ExpressionKind::ConditionalOp) {
+        // `arr = c ? p : q` (LRM 11.4.11). A flat (scalar-element) array never reaches
+        // the emit_struct_store dispatch, so the conditional is handed to emit_agg_store
+        // here for the same destination-directed branch an array of aggregates gets: the
+        // selected arm is copied straight into the target and the other arm is not
+        // evaluated.
+        emit_agg_store(into(), ty, src, b, l, when);
+        return;
+    }
+    // A whole-array assignment whose source is none of the shapes above (a non-lvalue,
+    // non-pattern, non-call expression) has no array value to copy from.
+    unsupported("whole unpacked array assignment is not supported");
 }
 
 // Lower an assignment. Returns the raw stored value (the RHS as written,
@@ -1845,12 +1878,24 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         }
         return lower_pattern_assign(a.left(), a.right(), b, loc(a), when);
     }
+    // A blocking store of a whole value that has to be built aside (builds_aside) is the
+    // ordinary store, into a temporary. A slice at run-time positions has no place of its
+    // own and is seen to by its branch below.
     if (!a.isNonBlocking() && !a.isCompound() && a.timingControl == nullptr &&
         (is_aggregate(*a.left().type) || is_unpacked_array(a.left()) || is_dyn_array(a.left()) ||
          is_queue(a.left()) || is_assoc(a.left())) &&
-        builds_aside(&a.left(), a.right())) {
+        !is_positional_array_slice(a.left()) && builds_aside(&a.left(), a.right())) {
+        const ir::Ref      ty     = lower_type(*a.left().type);
         const AssignTarget target = bind_target(a.left(), b);
-        const ir::Place    tmp    = evaluate_aside(a.right(), *a.left().type, b);
+        const ir::Place    tmp    = is_handle_ref(ty) ? make_arg_temp(ty, b, loc(a))
+                                                      : make_canonical_agg_temp(ty, b, loc(a));
+        if (is_handle_ref(ty)) {
+            emit_container_store(tmp, ty, a.right(), b, loc(a));
+        } else if (is_aggregate(*a.left().type)) {
+            emit_struct_store(tmp, ty, a.right(), b, loc(a), when);
+        } else {
+            emit_array_store(a.left(), a.right(), tmp, b, loc(a), when);
+        }
         write_target_from(target, tmp, *a.left().type, b, loc(a));
         if (const auto* place = std::get_if<ir::Place>(&target.storage)) {
             return ir::place_as_value(*place);
@@ -2010,65 +2055,25 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
                 unsupported("intra-assignment timing on an indexed array-slice target is "
                             "not supported");
             }
+            ir::Place from = array_rvalue_lvalue(src, *a.left().type, ty, b, loc(a));
+            // Any source but an indexed slice, which is read into a temporary above, may
+            // still be the storage the slice is written to.
+            if (when.at == hir::When::Now && !is_positional_array_slice(src) && is_array_lvalue_shape(src) &&
+                source_may_read(src, &a.left())) {
+                const ir::Place tmp = make_canonical_agg_temp(ty, b, loc(a));
+                emit_agg_copy(tmp, from, ty, b, loc(a));
+                from = tmp;
+            }
             emit_indexed_slice_copy(a.left().as<RangeSelectExpression>(),
-                                    array_rvalue_lvalue(src, *a.left().type, ty, b, loc(a)),
+                                    from,
                                     /*into_slice=*/true,
                                     b,
                                     loc(a),
                                     when);
             return true_const(b, loc(a));
         }
-        if (is_whole_array_lvalue(a.left()) && is_whole_array_lvalue(src)) {
-            // Two whole arrays of one type are the same storage or do not overlap.
-            const ir::Place dst  = lower_lvalue(a.left(), b, Access::Write);
-            const ir::Place from = lower_lvalue(src, b, Access::Read);
-            emit_agg_copy(dst, from, ty, b, loc(a), when);
-            return true_const(b, loc(a));
-        }
-        if (as_assignment_pattern(src)) {
-            // `mem = '{...}`: element-wise store of the (slang-ordered) pattern
-            // into a scalar-element unpacked array (`is_aggregate` routes an
-            // array of aggregates through emit_struct_store instead).
-            emit_agg_store(lower_lvalue(a.left(), b, Access::Write), ty, src, b, loc(a), when);
-            return true_const(b, loc(a));
-        }
-        if (src.kind == ExpressionKind::StringLiteral) {
-            // `mem = "literal"` (LRM 5.9): same element-wise store as the
-            // '{...} pattern case above.
-            emit_agg_store(lower_lvalue(a.left(), b, Access::Write), ty, src, b, loc(a), when);
-            return true_const(b, loc(a));
-        }
-        const bool slice_src = src.kind == ExpressionKind::RangeSelect && is_unpacked_array(src);
-        if (is_whole_array_lvalue(src) || slice_src) {
-            // A slice on either side: a constant-bounds ArrSlice lvalue, or an
-            // indexed slice materialized into a temp. Position k of dst takes
-            // position k of the source, which is read through a staging temp when
-            // the two may overlap.
-            const ir::Place dst  = lower_lvalue(a.left(), b, Access::Write);
-            const ir::Place from = array_rvalue_lvalue(src, *a.left().type, ty, b, loc(a));
-            emit_agg_copy(dst, from, ty, b, loc(a), when);
-            return true_const(b, loc(a));
-        }
-        if (is_array_call(src, *a.left().type)) {
-            // `arr = f(...)`, `arr = q.pop_front()`: the result is in a temp whose
-            // lvalue is the call's value.
-            const ir::Place from = lower_call_place(src.as<CallExpression>(), b);
-            emit_agg_copy(lower_lvalue(a.left(), b, Access::Write), from, ty, b, loc(a), when);
-            return true_const(b, loc(a));
-        }
-        if (src.kind == ExpressionKind::ConditionalOp) {
-            // `arr = c ? p : q` (LRM 11.4.11). A flat (scalar-element) array
-            // never reaches the emit_struct_store dispatch, so the conditional
-            // is handed to emit_agg_store here for the same destination-directed
-            // branch an array of aggregates gets: the selected arm is copied
-            // straight into the target and the other arm is not evaluated.
-            emit_agg_store(lower_lvalue(a.left(), b, Access::Write), ty, src, b, loc(a), when);
-            return true_const(b, loc(a));
-        }
-        // A whole-array assignment whose source is none of the shapes above (a
-        // non-lvalue, non-pattern, non-call expression) has no array value to
-        // copy from.
-        unsupported("whole unpacked array assignment is not supported");
+        emit_array_store(a.left(), a.right(), std::nullopt, b, loc(a), when);
+        return true_const(b, loc(a));
     }
 
     // `s[i] = c` (LRM 6.16.2). The element has type byte, so the selected base tells it apart.

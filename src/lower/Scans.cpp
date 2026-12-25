@@ -6,6 +6,14 @@
 
 namespace clotho::lower {
 
+// Reading or writing a `ref` formal reaches the caller's storage (LRM 13.5.2). A read also
+// checks that the storage is still there, a located fatal by default
+// (docs/design/data-model.md), so it is not speculatable even as a bare name.
+bool is_ref_formal(const slang::ast::Symbol& sym) {
+    const auto* fa = sym.as_if<slang::ast::FormalArgumentSymbol>();
+    return fa != nullptr && fa->direction == slang::ast::ArgumentDirection::Ref;
+}
+
 // Resolve an interface modport-port proxy to the interface instance's own
 // storage symbol. A modport (LRM 25.5) exposes each interface signal through a
 // distinct ModportPortSymbol whose `internalSymbol` is the underlying interface
@@ -15,11 +23,6 @@ namespace clotho::lower {
 // shared for free — a modport read, a plain-port read, and a direct hierarchical
 // read all map to one ir::Signal, with no cross-boundary copy process. The loop
 // handles a modport re-exported through a nested interface's modport.
-bool is_ref_formal(const slang::ast::Symbol& sym) {
-    const auto* fa = sym.as_if<slang::ast::FormalArgumentSymbol>();
-    return fa != nullptr && fa->direction == slang::ast::ArgumentDirection::Ref;
-}
-
 const ValueSymbol& canonical_value_symbol(const ValueSymbol& sym) {
     const ValueSymbol* cur = &sym;
     while (cur->kind == SymbolKind::ModportPort) {
@@ -2615,10 +2618,12 @@ namespace {
 // Finds a place `shares` answers for, or a call that can read any storage.
 template<class Shares>
 struct ReadScan : ASTVisitor<ReadScan<Shares>, VisitFlags::Expressions> {
-    explicit ReadScan(Shares shares)
-      : shares(std::move(shares)) {}
+    ReadScan(Shares shares, bool calls_read)
+      : shares(std::move(shares))
+      , calls_read(calls_read) {}
 
     Shares shares;
+    bool   calls_read;
     bool   found = false;
 
     template<typename T>
@@ -2635,13 +2640,16 @@ struct ReadScan : ASTVisitor<ReadScan<Shares>, VisitFlags::Expressions> {
                 case ExpressionKind::MemberAccess:
                     found = shares(static_cast<const Expression&>(node));
                     break;
-                case ExpressionKind::Call:
-                    // A subroutine of the design; a system function reads its arguments.
-                    found = !static_cast<const Expression&>(node).as<CallExpression>().isSystemCall();
+                case ExpressionKind::Call: {
+                    // A subroutine of the design, or `randomize`, which runs the design's
+                    // constraints and callbacks; another system function reads its arguments.
+                    const auto& call = static_cast<const Expression&>(node).as<CallExpression>();
+                    found = calls_read && (!call.isSystemCall() || call.getSubroutineName() == "randomize");
                     break;
+                }
                 case ExpressionKind::NewClass:
                 case ExpressionKind::CopyClass:
-                    found = true;
+                    found = calls_read;
                     break;
                 default:
                     break;
@@ -2679,11 +2687,6 @@ bool Lowerer::is_stored_whole(const Expression& source, const slang::ast::Type& 
             const Expression* init = src.as<slang::ast::NewArrayExpression>().initExpr();
             return init == nullptr || as_assignment_pattern(*init) == nullptr;
         }
-        // The condition is evaluated first, and one arm is stored.
-        case ExpressionKind::ConditionalOp: {
-            const auto& c = src.as<ConditionalExpression>();
-            return is_stored_whole(c.left(), type) && is_stored_whole(c.right(), type);
-        }
         default:
             return false;
     }
@@ -2696,36 +2699,46 @@ bool Lowerer::builds_aside(const StoreDest& to, const Expression& source) {
     const bool  spread = target != nullptr && as_assignment_pattern(**target) != nullptr;
     const slang::ast::Type& type =
       target != nullptr ? *(*target)->type : std::get<const ValueSymbol*>(to)->getType();
+    // The condition of a `?:` is evaluated first and one arm is stored, so each arm answers for
+    // itself.
+    const Expression& src = unwrap_conversion(source);
+    if (!spread && src.kind == ExpressionKind::ConditionalOp) {
+        const auto& c = src.as<ConditionalExpression>();
+        return builds_aside(to, c.left()) || builds_aside(to, c.right());
+    }
     return (spread || !is_stored_whole(source, type)) && source_may_read(source, to);
 }
 
 bool Lowerer::source_may_read(const Expression& source, const StoreDest& to) {
+    StorageRoot written{};
+    // A call can read and write any storage but the variables of an automatic function, which
+    // only its own names reach.
+    bool calls_read = true;
     if (const auto* const* named = std::get_if<const ValueSymbol*>(&to)) {
-        // A variable of a subroutine, which only its own name and a `ref` reach.
-        const ValueSymbol& variable = **named;
-        ReadScan scan([&](const Expression& read) {
-            const ValueSymbol* root = lvalue_root(read);
-            return root == nullptr || vif_member_access(read) != nullptr || root == &variable || is_ref_formal(*root);
-        });
-        source.visit(scan);
-        return scan.found;
+        written    = { *named, nullptr, false };
+        calls_read = (*named)->as<VariableSymbol>().lifetime != slang::ast::VariableLifetime::Automatic;
+    } else {
+        const Expression& target = *std::get<const Expression*>(to);
+        const auto any_of = [&](std::span<const Expression* const> operands) {
+            return std::ranges::any_of(
+              operands, [&](const Expression* op) { return source_may_read(source, &unwrap_lvalue_elem(*op)); });
+        };
+        if (const auto* pattern = as_assignment_pattern(target)) {
+            return any_of(pattern->elements());
+        }
+        if (target.kind == ExpressionKind::Concatenation) {
+            return any_of(target.as<ConcatenationExpression>().operands());
+        }
+        written = storage_root(target);
     }
-    const Expression& target = *std::get<const Expression*>(to);
-    const auto any_of = [&](std::span<const Expression* const> operands) {
-        return std::ranges::any_of(
-          operands, [&](const Expression* op) { return source_may_read(source, &unwrap_lvalue_elem(*op)); });
-    };
-    if (const auto* pattern = as_assignment_pattern(target)) {
-        return any_of(pattern->elements());
-    }
-    if (target.kind == ExpressionKind::Concatenation) {
-        return any_of(target.as<ConcatenationExpression>().operands());
-    }
-    ReadScan scan([&](const Expression& read) {
-        // A constant is no storage.
-        const ValueSymbol* root = lvalue_root(read);
-        return (root == nullptr || !is_elaboration_constant(*root)) && may_share_storage(target, read);
-    });
+    ReadScan scan(
+      [&](const Expression& read) {
+          // A constant is no storage.
+          const ValueSymbol* root = lvalue_root(read);
+          return (root == nullptr || !is_elaboration_constant(*root)) &&
+                 may_share_storage(written, storage_root(read));
+      },
+      calls_read);
     source.visit(scan);
     return scan.found;
 }

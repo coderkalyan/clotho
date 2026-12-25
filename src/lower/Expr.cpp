@@ -1715,38 +1715,36 @@ bool Lowerer::shares_connection(const ValueSymbol& s) {
     return false;
 }
 
-// Whether the storage of unpacked type that `a` and `b` name may overlap. Where that cannot be
-// told it may:
-//
-//   - either names no variable (a concatenation, a value);
-//   - either is a `ref` formal (13.5.2) or goes through a virtual interface (25.9);
-//   - both select one class property;
-//   - both are rooted at one variable, modport names seen through (LRM 25.5);
-//   - either is an `inout` or `ref` port's, unless the other is declared beside it and is none.
-bool Lowerer::may_share_storage(const Expression& a, const Expression& b) {
-    const ValueSymbol* ar = lvalue_root(a);
-    const ValueSymbol* br = lvalue_root(b);
-    if (ar == nullptr || br == nullptr || vif_member_access(a) != nullptr || vif_member_access(b) != nullptr) {
-        return true;
-    }
-    const ValueSymbol& x = canonical_value_symbol(*ar);
-    const ValueSymbol& y = canonical_value_symbol(*br);
-    if (is_ref_formal(x) || is_ref_formal(y)) {
-        return true;
-    }
-    const Symbol* const ap = selected_property(a);
-    const Symbol* const bp = selected_property(b);
-    if (ap != nullptr && bp != nullptr) {
-        return ap == bp;
-    }
-    if (&x == &y) {
-        return true;
-    }
-    const bool x_port = shares_connection(x);
-    const bool y_port = shares_connection(y);
-    return (x_port || y_port) && !(x_port != y_port && x.getParentScope() == y.getParentScope());
+Lowerer::StorageRoot Lowerer::storage_root(const Expression& e) {
+    const ValueSymbol* root = lvalue_root(e);
+    return { root != nullptr ? &canonical_value_symbol(*root) : nullptr,
+             selected_property(e),
+             vif_member_access(e) != nullptr };
 }
 
+// Whether the storage of unpacked type at `a` and at `b` may overlap. Where that cannot be told
+// it may:
+//
+//   - either names no variable (a concatenation, a value);
+//   - either goes through a virtual interface (LRM 25.9) or is a `ref` formal (13.5.2);
+//   - both select one class property (a property is apart from another and from any variable);
+//   - both are rooted at one variable, modport names seen through (25.5);
+//   - either is an `inout` or `ref` port's, unless the other is declared beside it and is none.
+bool Lowerer::may_share_storage(const StorageRoot& a, const StorageRoot& b) {
+    if (a.symbol == nullptr || b.symbol == nullptr || a.through_vif || b.through_vif || is_ref_formal(*a.symbol) ||
+        is_ref_formal(*b.symbol)) {
+        return true;
+    }
+    if (a.property != nullptr || b.property != nullptr) {
+        return a.property == b.property;
+    }
+    if (a.symbol == b.symbol) {
+        return true;
+    }
+    const bool a_port = shares_connection(*a.symbol);
+    const bool b_port = shares_connection(*b.symbol);
+    return (a_port || b_port) && !(a_port != b_port && a.symbol->getParentScope() == b.symbol->getParentScope());
+}
 // Lower an element select on a packed place. A 1-bit
 // element (ordinary vector `v[i]`) is a BitSelect. A wide element (a
 // multi-dim packed array `a[i]`, LRM 7.4.5) selects the whole W-wide element
@@ -2555,8 +2553,11 @@ ir::Place Lowerer::agg_return_operand(const Expression& src, hir::Builder& b, ir
     }
     const ir::Place rv = ret_var_ref(*fn_ctx_, l, b);
     // `return expr` assigns the function's name, which `expr` can read (LRM 13.4.1).
-    if (const ValueSymbol* name = fn_ctx_->ret_symbol; name != nullptr && builds_aside(name, src)) {
-        emit_agg_copy(rv, evaluate_aside(src, name->getType(), b), fn_ctx_->ret_type, b, l);
+    const ValueSymbol& name = fn_ctx_->sym->returnValVar->as<ValueSymbol>();
+    if (builds_aside(&name, src)) {
+        const ir::Place tmp = make_canonical_agg_temp(fn_ctx_->ret_type, b, l);
+        emit_agg_store(tmp, fn_ctx_->ret_type, src, b, l);
+        emit_agg_copy(rv, tmp, fn_ctx_->ret_type, b, l);
     } else {
         emit_agg_store(rv, fn_ctx_->ret_type, src, b, l);
     }
