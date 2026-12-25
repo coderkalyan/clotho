@@ -445,3 +445,18 @@ TEST_CASE("@* cannot be an intra-assignment event control (9.4.2.2)") {
         CHECK(std::ranges::count(r.diagnostics, Severity::Error, &Diagnostic::severity) == 1);
     }
 }
+
+// LRM 6.8: a variable initializer runs before any process exists, also through a function,
+// whose writes then wake no one.
+TEST_CASE("a write by a variable initializer's function wakes no process") {
+    CHECK(run_capture(R"(
+        module m;
+          int a, b, y;
+          int k = f();
+          function int f(); a = 5; b = 6; return 1; endfunction
+          always_comb y = a + 1;
+          always @(b) $display("woke");
+          initial #1 $display("%0d %0d %0d", k, a, y);
+        endmodule)") == "1 5 6\n");
+}
+
