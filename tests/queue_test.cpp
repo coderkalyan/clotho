@@ -1937,3 +1937,33 @@ TEST_CASE("constant function reads past a queue or dynamic array return defaults
     CHECK(run_capture(src) == "c=0,0,0,0,0,x,x,0,1,0,0,0,0,0,0,0,0,42\n"
                               "r=0,0,0,0,x,0,0\n");
 }
+
+// LRM 7.10, 7.10.4: `$` stands for `size() - 1`, so on an empty queue it widens
+// as signed -1 rather than zero-extended 2^32-1 when combined with a wide unsigned value.
+TEST_CASE("constant function widens queue $ as signed -1 in wide unsigned index (LRM 7.10)") {
+    constexpr std::string_view src = R"(
+        module m;
+            function automatic int f_u64(); int q[$]; longint unsigned one = 1; q[$+one] = 5; return q.size(); endfunction
+            function automatic int f_u64_rev(); int q[$]; longint unsigned one = 1; q[one+$] = 5; return q.size(); endfunction
+            function automatic int f_u128(); int q[$]; logic [127:0] one = 1; q[$+one] = 5; return q.size(); endfunction
+            function automatic int f_nonempty(); int q[$] = '{10, 20}; longint unsigned one = 1; q[$+one] = 30; return q.size(); endfunction
+            function automatic int f_slice_empty(); int q[$]; longint unsigned one = 1; int s[$] = q[0:$+one]; return s.size(); endfunction
+            function automatic int f_slice_nonempty(); int q[$] = '{10, 20, 30}; longint unsigned one = 1; int s[$] = q[0:$-one]; return s.size(); endfunction
+            function automatic int f_s64(); int q[$]; longint signed one = 1; q[$+one] = 5; return q.size(); endfunction
+            function automatic int f_read(); int q[$]; longint unsigned one = 1; q[$+one] = 42; return q[0]; endfunction
+            function automatic int f_nested(); int qq[$][$]; longint unsigned one = 1; qq[$+one].push_back(7); return qq[0][0]; endfunction
+            function automatic longint unsigned f_expr(); int q[$]; longint unsigned one = 1; return q.size() - 1 + one; endfunction
+
+            localparam int A = f_u64(), B = f_u64_rev(), C = f_u128(), D = f_nonempty();
+            localparam int E = f_slice_empty(), F = f_slice_nonempty(), G = f_s64();
+            localparam int H = f_read(), I = f_nested();
+            localparam longint unsigned EX = f_expr();
+
+            initial begin
+                $display("%0d %0d %0d %0d %0d %0d %0d %0d %0d", A, B, C, D, E, F, G, H, I);
+                $display("expr c=%0h r=%0h", EX, f_expr());
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 1 1 3 0 2 1 42 7\nexpr c=0 r=0\n");
+}
