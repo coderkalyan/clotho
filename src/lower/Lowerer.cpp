@@ -693,8 +693,12 @@ std::vector<uint64_t> Lowerer::abort_arming_row(const ir::AssertionAutomaton& au
 // arbitrary-precision, so the row is one constant and never a word array.
 ir::Ref Lowerer::mask_const(std::span<const uint64_t> row, uint32_t states) {
     const ir::Ref ty = mask_type(states);
+    // An empty row has no bits set, and its data() may be null.
+    if (row.empty()) {
+        return module_.pool.put_int(ty, 0);
+    }
     if (states <= 64) {
-        return module_.pool.put_int(ty, row.empty() ? 0 : row[0]);
+        return module_.pool.put_int(ty, row[0]);
     }
     // Two-state, so one plane, and both sides are little-endian words.
     std::vector<uint8_t> bytes(ir::plane_bytes(states), 0);
