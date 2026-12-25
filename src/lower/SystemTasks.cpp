@@ -2989,14 +2989,12 @@ Lowerer::PrintArg Lowerer::lower_print_arg(const Expression& arg, hir::Builder& 
                 unpack_stream_agg(tmp, ty, u, b, l);
                 return { tmp, ty, std::move(desc) };
             }
-            if (arg.type->isEquivalent(*cv.operand().type)) {
-                return { lower_array_operand(unwrap_conversion(cv.operand()), b), ty, std::move(desc) };
-            }
-            unsupported("explicit cast to '" + arg.type->toString() + "' in %p is not supported");
         }
+        // Any other cast is dropped, which is right between arrays of one element type: they print
+        // alike. A bit-stream cast to or from a dynamically sized type prints wrongly (#744).
         // An indexed slice of an unpacked array has no storage of its own (its first
         // position is a run-time value), so lower_array_operand copies it into a temp.
-        return { lower_array_operand(src, b), ty, std::move(desc) };
+        return { lower_array_operand(unwrap_conversion(arg), b), ty, std::move(desc) };
     }
     return { lower_expr(arg, b), ty, std::move(desc) };
 }
