@@ -143,7 +143,7 @@ TEST_CASE("inside: a reversed range yields 0 for an unknown operand") {
               u inside {[lo:hi]}, C_REV,
               s inside {[slo:shi]}, C_SIGNED_REV,
               w inside {[wlo:whi]},
-              u inside {[4'd9:4'd1], [4'd0:4'd15]});
+              u inside {[4'd9:4'd1], 4'b00?1});
             $display("%b %b %b %b %b %b",
               u inside {[hi:lo]}, C_ORD,
               4'd3 inside {[4'bxxxx:4'd5]}, C_UNK_LO,
@@ -152,4 +152,53 @@ TEST_CASE("inside: a reversed range yields 0 for an unknown operand") {
         endmodule
     )");
     CHECK(out == "0 0 0 0 0 1\nx x x x 0 0\n");
+}
+
+// LRM 11.4.13, 11.8.1, 11.8.2: absolute tolerance widens B by its own sign,
+// and relative tolerance widens both operands of A*B by their common sign.
+TEST_CASE("inside: tolerance widening matches between constants and run time") {
+    const std::string out = run_capture(R"(
+        module m;
+          localparam int A1 = 1000;
+          localparam logic [7:0] B1 = 200;
+          localparam bit C1 = 900 inside {[A1 +/- B1]};
+          int v1 = 900, a1 = 1000;
+          logic [7:0] b1 = 200;
+
+          localparam logic [15:0] A2 = 1000;
+          localparam logic signed [7:0] B2 = -1;
+          localparam bit C2 = 16'd400 inside {[A2 +%- B2]};
+          logic [15:0] a2 = 1000, v2 = 400;
+          logic signed [7:0] b2 = -1;
+
+          localparam logic signed [7:0] A3 = -10;
+          localparam logic [15:0] B3 = 10;
+          localparam bit C3 = 8'sd20 inside {[A3 +%- B3]};
+          logic signed [7:0] a3 = -10, v3 = 20;
+          logic [15:0] b3 = 10;
+
+          localparam int A4 = 1000;
+          localparam logic signed [7:0] B4 = -3;
+          localparam bit C4 = 997 inside {[A4 +/- B4]};
+          int a4 = 1000, v4 = 997;
+          logic signed [7:0] b4 = -3;
+
+          localparam bit C5 = 16'd900 inside {[A2 +/- B2]};
+          logic [15:0] v5 = 900;
+
+          initial #1 begin
+            $display("abs_u %b %b", C1, v1 inside {[a1 +/- b1]});
+            $display("rel_us %b %b", C2, v2 inside {[a2 +%- b2]});
+            $display("rel_su %b %b", C3, v3 inside {[a3 +%- b3]});
+            $display("abs_ss %b %b", C4, v4 inside {[a4 +/- b4]});
+            $display("abs_us %b %b", C5, v5 inside {[a2 +/- b2]});
+          end
+        endmodule
+    )");
+    CHECK(out ==
+          "abs_u 1 1\n"
+          "rel_us 0 0\n"
+          "rel_su 0 0\n"
+          "abs_ss 1 1\n"
+          "abs_us 0 0\n");
 }

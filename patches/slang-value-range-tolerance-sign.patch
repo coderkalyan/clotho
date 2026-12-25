@@ -1,0 +1,16 @@
+diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
+index d064337..7eae550 100644
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -2644,7 +2644,10 @@ ConstantValue ValueRangeExpression::checkInside(EvalContext& context,
+                                     /* round */ false);
+         }
+         else {
+-            cvr = convert(*tolType, lt, right().sourceRange, std::move(cvr));
++            // IEEE 1800-2023 11.4.13: type(A)'(B) widens B by its own sign,
++            // unlike ConversionKind::Propagated.
++            cvr = ConversionExpression::convert(context, *tolType, lt, right().sourceRange,
++                                                std::move(cvr), ConversionKind::Explicit);
+         }
+ 
+         // Form the range, [A - B : A + B], swapping A and B if needed

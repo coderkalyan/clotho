@@ -1147,11 +1147,13 @@ Lowerer::InsideBounds Lowerer::inside_range_bounds(const ValueRangeExpression& v
             const ir::Index ar = b.float_cvt(a_signed ? T::SItoF : T::UItoF, base, real_ty, l);
             scaled             = b.binary(T::FMul, ar, coerce(bv, *bx.type, real_ty, b, loc(bx)), l);
         } else {
-            const uint32_t  w      = std::max(a.type->getBitWidth(), bx.type->getBitWidth());
-            const ir::Ref   common = make_int_type(w, a.type->isFourState() || bx.type->isFourState());
-            const ir::Index prod   = b.binary(T::Mul, b.convert(base, common, a_signed, l),
-                                              b.convert(bv, common, bx.type->isSigned(), loc(bx)), l);
-            scaled = b.float_cvt(a_signed && bx.type->isSigned() ? T::SItoF : T::UItoF, prod, real_ty, l);
+            // LRM 11.8.1, 11.8.2: A*B uses the common sign of A and B when widening both.
+            const bool      c_signed = a_signed && bx.type->isSigned();
+            const uint32_t  w        = std::max(a.type->getBitWidth(), bx.type->getBitWidth());
+            const ir::Ref   common   = make_int_type(w, a.type->isFourState() || bx.type->isFourState());
+            const ir::Index prod     = b.binary(T::Mul, b.convert(base, common, c_signed, l),
+                                                b.convert(bv, common, c_signed, loc(bx)), l);
+            scaled = b.float_cvt(c_signed ? T::SItoF : T::UItoF, prod, real_ty, l);
         }
         const ir::Index hundred = b.constant(module_.pool.put_real(real_ty, 100.0), l);
         tol                     = b.float_cvt(T::FtoITrunc, b.binary(T::FDiv, scaled, hundred, l), a_ty, l);
