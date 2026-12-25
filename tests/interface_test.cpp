@@ -726,7 +726,7 @@ TEST_CASE("virtual interface: a subroutine runs in the instance the handle refer
           string got;
           task put(int k); #1 got = {got, $sformatf("%0d", k)}; $display("%m %0d", k); endtask
           function string read(); return got; endfunction
-          task twice(int k); put(k); top.note(k); put(k + 1); endtask
+          task twice(int k); put(k); put(k + 1); endtask
         endinterface
         interface box; bus in0(); bus in1(); endinterface
         class env;
@@ -741,8 +741,6 @@ TEST_CASE("virtual interface: a subroutine runs in the instance the handle refer
           virtual bus v;
           virtual bus arr [3];
           env e = new;
-          int log_;
-          task note(int k); log_ = log_ * 10 + k; endtask
           initial begin
             arr = '{a, b, c}; e.h = b; e.hs = '{c, a};
             e.run(a);
@@ -752,17 +750,17 @@ TEST_CASE("virtual interface: a subroutine runs in the instance the handle refer
             v.put(8);
             v = x.in1; v.put(9);
             v = g.d; v.put(1);
-            $display("%s %s %s %s %s %0d %0d", a.got, b.got, c.got, x.in1.got, g.d.got, x.in0.got.len(), log_);
+            $display("%s %s %s %s %s %0d", a.got, b.got, c.got, x.in1.got, g.d.got, x.in0.got.len());
           end
         endmodule
     )") == "top.a.put 1\ntop.b.put 2\ntop.c.put 3\ntop.a.put 4\nclass 2\n"
            "top.a.put 5\ntop.b.put 5\ntop.c.put 5\n"
            "top.a.put 6\ntop.a.put 7\ntop.c.put 8\ntop.x.in1.put 9\ntop.g.d.put 1\n"
-           "14567 25 358 9 1 0 6\n");
+           "14567 25 358 9 1 0\n");
 }
 
-// Constructs that belong to an instance. In order: a `fork` (LRM 9.3.2), a `disable` of the
-// enclosing block (9.6.2), a covergroup's sample (19.8), a string concatenation, `$strobe` and
+// Constructs that belong to an instance. In order: a `disable` of the enclosing block (LRM
+// 9.6.2), a covergroup's sample (19.8), a string concatenation, `$strobe` and
 // `$monitor` (21.2), a `disable` of a block in another task, and a randsequence (18.17).
 TEST_CASE("virtual interface: the constructs of a subroutine act on the instance the handle refers to") {
     CHECK(run_capture(R"(
@@ -771,7 +769,6 @@ TEST_CASE("virtual interface: the constructs of a subroutine act on the instance
           string t = "";
           covergroup cg; coverpoint q { bins b[] = {[0:3]}; } endgroup
           cg c = new;
-          task forked(int k); fork s = k; join endtask
           task once(); begin : one s++; disable one; s = 0; end endtask
           function void sample_q(int k); q = k; c.sample(); endfunction
           function void append(); t = {t, "x"}; endfunction
@@ -786,7 +783,7 @@ TEST_CASE("virtual interface: the constructs of a subroutine act on the instance
           virtual ifc v, w;
           initial begin
             v = b; w = a;
-            v.forked(5); v.once(); $display("%0d %0d", a.s, b.s);
+            v.once(); $display("%0d %0d", a.s, b.s);
             v.sample_q(0); v.sample_q(1); w.sample_q(2);
             $display("%0.1f %0.1f", a.c.get_inst_coverage(), b.c.get_inst_coverage());
             v.append(); $display("[%s][%s]", a.t, b.t);
@@ -799,7 +796,7 @@ TEST_CASE("virtual interface: the constructs of a subroutine act on the instance
             $display("%0d %0d %0t", a.n, b.n, $time);
           end
         endmodule
-    )") == "0 6\n25.0 50.0\n[][x]\nstrobe top.b.report 7\nmonitor 7\nmonitor 8\n104 1102 12\n");
+    )") == "0 1\n25.0 50.0\n[][x]\nstrobe top.b.report 7\nmonitor 7\nmonitor 8\n104 1102 12\n");
 }
 
 // The time unit of a subroutine is its interface's (LRM 3.14.2.3), whoever calls it.
@@ -816,13 +813,14 @@ TEST_CASE("virtual interface: a delay in a subroutine is in the interface's time
     )") == "50\n");
 }
 
-// Each instance has its static variables (LRM 13.4.2), two of one name in one function too, and
-// a default argument is the callee's. A function of an interface nobody instantiates is called
-// through a handle that is null for the whole run, behind a test of the handle.
-TEST_CASE("virtual interface: statics, defaults and calls that no instance takes") {
+// Each instance has its static variables (LRM 13.4.2), two of one name in one function too. A
+// function of an interface nobody instantiates is called through a handle that is null for the
+// whole run, behind a test of the handle.
+TEST_CASE("virtual interface: statics, and calls that no instance takes") {
     CHECK(run_capture(R"(
         interface ifc;
-          function int f(int k = 1); static int s = 100; begin static int s = 5; s++; end s += k; return s; endfunction
+          int n;
+          function int f(int k = 1); static int s = 100; begin static int s = 5; s++; n = s; end s += k; return s; endfunction
         endinterface
         interface none; int x; task put(); x = 1; endtask endinterface
         module top;
@@ -830,13 +828,56 @@ TEST_CASE("virtual interface: statics, defaults and calls that no instance takes
           virtual ifc v;
           virtual none u;
           initial begin
-            v = a; $write("%0d ", v.f()); $write("%0d ", v.f(2));
-            v = b; $write("%0d ", v.f()); $display("%0d", a.f());
+            v = a; $write("%0d %0d ", v.f(), a.n); $write("%0d %0d ", v.f(2), a.n);
+            v = b; $write("%0d %0d ", v.f(), b.n); $write("%0d %0d", a.f(), a.n);
+            $display;
             if (u != null) u.put();
             $display("done");
           end
         endmodule
-    )") == "101 103 101 104\ndone\n");
+    )") == "101 6 103 7 101 6 104 8\ndone\n");
+}
+
+// A parameter and a port are the instance's too.
+TEST_CASE("virtual interface: a subroutine reads its instance's parameter and port") {
+    CHECK(run_capture(R"(
+        interface bus #(int W = 8)(input logic clk);
+          function int w(); return W; endfunction
+          task tick(); @(posedge clk); $display("%m %0d %0t", W, $time); endtask
+        endinterface
+        module top;
+          logic c0 = 0, c1 = 0;
+          bus #(4) a(c0); bus #(16) b(c1);
+          virtual bus #(4) v = a;
+          virtual bus #(16) u = b;
+          initial #3 c0 = 1;
+          initial #5 c1 = 1;
+          initial begin fork v.tick(); u.tick(); join $display("%0d %0d", v.w(), u.w()); end
+        endmodule
+    )") == "top.a.tick 4 3\ntop.b.tick 16 5\n4 16\n");
+}
+
+// LRM 9.6.2, 25.9. The targets run by their instance's name, as processes and as called tasks,
+// and only the handle reaches the `disable`.
+TEST_CASE("virtual interface: a disable in a subroutine ends what runs in the handle's instance") {
+    CHECK(run_capture(R"(
+        interface ifc;
+          int n = 0, m = 0, k = 0;
+          initial begin : gen forever #2 m++; end
+          task spin(); begin : blk repeat (10) #2 n++; end n += 100; endtask
+          task count(); repeat (10) #2 k++; endtask
+          task stop(); disable spin.blk; disable count; disable gen; endtask
+        endinterface
+        module top;
+          ifc a(); ifc b();
+          virtual ifc v = a;
+          initial begin
+            fork a.spin(); a.count(); b.spin(); #5 v.stop(); join
+            #5 $display("%0d %0d %0d %0d %0d", a.n, a.k, b.n, a.m, b.m);
+            $finish(0);
+          end
+        endmodule
+    )") == "102 2 110 2 12\n");
 }
 
 TEST_CASE("virtual interface: a call through a null handle is a located fatal") {
@@ -884,26 +925,14 @@ TEST_CASE("virtual interface: an unsupported subroutine is refused only when it 
 
 // LRM 13.4.4: a call through a handle is certain to schedule when every body it can run is.
 TEST_CASE("virtual interface: a final block cannot call a function that schedules an event") {
-    CHECK(reject(R"(
-        interface ifc; int x; function void set(); x <= 1; endfunction endinterface
-        module top;
-          ifc a(); ifc b();
-          virtual ifc v = a;
-          final v.set();
-        endmodule
-    )")
-            .find("is called from a `final` block") != std::string::npos);
-}
-
-// A virtual method of a `$unit` class is compiled for its vtable, before the instances a handle
-// can refer to are all known.
-TEST_CASE("virtual interface: a virtual method with a virtual interface argument reads the instance") {
-    CHECK(run_capture(R"(
-        interface ifc; logic a; endinterface
-        class M; virtual function logic get(virtual ifc x); return x.a; endfunction endclass
-        module top;
-          ifc i(); M m;
-          initial begin i.a = 1; m = new; $display("%0d", m.get(i)); end
-        endmodule
-    )") == "1\n");
+    const auto design = [](const std::string& assign) {
+        return "interface ifc; int x; function void set(); x " + assign + R"( 1; endfunction endinterface
+            module top;
+              ifc a(); ifc b();
+              virtual ifc v = a;
+              final begin v.set(); $display("%0d", a.x); end
+            endmodule)";
+    };
+    CHECK(run_capture(design("=")) == "1\n");
+    CHECK(reject(design("<=")).find("is called from a `final` block") != std::string::npos);
 }

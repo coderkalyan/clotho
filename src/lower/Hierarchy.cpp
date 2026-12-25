@@ -1111,6 +1111,9 @@ void Lowerer::lower_members(const Scope&       scope,
             case SymbolKind::Subroutine:
                 if ((pass == Pass::Collect || emit) && is_iface_body_subroutine(m.as<SubroutineSymbol>())) {
                     recover([&] { declare_interface_statics(m.as<SubroutineSymbol>(), pass == Pass::Collect); });
+                    if (pass == Pass::Collect) {
+                        scan_disable_targets(m);
+                    }
                 }
                 // A `context` import registers its scope (LRM 35.5.3, H.9.3:
                 // svGetScopeFromName finds "an arbitrary function declaration"), called

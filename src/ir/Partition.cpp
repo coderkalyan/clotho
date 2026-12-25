@@ -507,10 +507,16 @@ private:
                 }
                 flush = p.local;
             }
+            std::string name = t < a_.disable_target_names.size() ? a_.disable_target_names[t] : "";
+            // A target no body declares (a task that nothing calls) is the glue unit's, where
+            // the instances' targets of one name must stay apart.
+            if (target_unit_[t] == kNone) {
+                name += "#" + std::to_string(t);
+            }
             unit.disable_targets.push_back(UnitDisableTarget{
               .is_task    = t < m_.disable_target_is_task.size() && m_.disable_target_is_task[t] != 0,
               .flush_proc = flush,
-              .name       = t < a_.disable_target_names.size() ? a_.disable_target_names[t] : "",
+              .name       = std::move(name),
             });
         }
     }

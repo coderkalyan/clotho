@@ -1178,11 +1178,10 @@ bool Lowerer::build_vif_target(uint32_t method, const VifInstance& inst) {
     return built;
 }
 
-void Lowerer::build_vif_targets(std::span<const std::unique_ptr<Lowerer>> tops, VifDefs& defs) {
-    for (const std::unique_ptr<Lowerer>& top : tops) {
-        top->join_vif_disable_targets();
-        // A body still queued may call through a handle too.
-        top->drain_pending_bodies();
+void Lowerer::build_vif_targets(VifDefs& defs) {
+    // A body still queued may call through a handle too.
+    for (const VifInstance& inst : defs.insts) {
+        inst.lowerer->drain_pending_bodies();
     }
     // A body lowered here can call further methods, which append to the list.
     for (uint32_t m = 0; m < defs.methods.size(); ++m) {

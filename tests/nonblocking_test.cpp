@@ -416,6 +416,8 @@ TEST_CASE("timed nonblocking writes through handles from two instances of a modu
         module drv(bus p, input int k);
           virtual bus v;
           event e;
+          int n;
+          always @(p.d) n++;
           initial begin
             v = p;
             #1;
@@ -433,9 +435,10 @@ TEST_CASE("timed nonblocking writes through handles from two instances of a modu
                         x.d, x.m[0], x.s.f, x.q, y.d, y.m[0], y.s.f, y.q);
             #9 $display("%0d %0d", x.q, y.q);
             #10 $display("%0d %0d", x.q, y.q);
+            $display("%0d %0d", da.n, db.n);
           end
         endmodule
-    )") == "0 0\n10 11 12 0, 20 21 22 0\n13 0\n13 23\n");
+    )") == "0 0\n10 11 12 0, 20 21 22 0\n13 0\n13 23\n1 1\n");
 }
 
 // A delayed update through a handle wakes a process that waits by name, when it is made.

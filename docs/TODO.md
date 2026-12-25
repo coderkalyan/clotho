@@ -298,8 +298,6 @@ milestones its shapes fall in:
   - [ ] **Parameter or other member with no signal storage** — `vif.P`, or a clockvar the
     interface's instances do not provide.
   - [ ] **Modport expression port** (25.5.4) — reached through a modport-qualified handle.
-  - [ ] **Subroutine call through a handle to an interface with no signals or no elaborated
-    instance** — refused rather than lowered against an instance layout.
 
 ### Observability and foreign code
 

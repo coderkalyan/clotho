@@ -1511,7 +1511,7 @@ public:
     // LRM 25.9. A call through a handle runs the body of the instance the handle names, so
     // every instance of the type gets its own body of each subroutine so called. Once every
     // top is lowered: until then an instance may be missing.
-    static void build_vif_targets(std::span<const std::unique_ptr<Lowerer>> tops, VifDefs& defs);
+    static void build_vif_targets(VifDefs& defs);
 
     // Ends the top that lower_top lowered, after build_vif_targets.
     void finish_top();
@@ -3208,19 +3208,11 @@ private:
 
     void scan_assert_control(const ProceduralBlockSymbol& blk);
 
-    void scan_disable_targets(const ProceduralBlockSymbol& blk);
+    void scan_disable_targets(const Symbol& from);
 
     void register_disable_target(const Symbol* t, bool remote);
 
     void join_disable_targets();
-
-    void join_vif_disable_targets();
-
-    static const slang::ast::InstanceBodySymbol* instance_body_of(const Symbol& s);
-
-    const Symbol& disable_twin(const Symbol&                         t,
-                               const slang::ast::InstanceBodySymbol& body,
-                               const std::vector<uint32_t>&          path);
 
     bool hard_park(const Statement& body);
 

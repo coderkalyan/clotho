@@ -889,7 +889,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             // so only the first top collects them.
             lw.collect_dpi_exports(comp, /*collect_globals=*/top == root.topInstances.front());
         }
-        Lowerer::build_vif_targets(tops, vif_defs);
+        Lowerer::build_vif_targets(vif_defs);
         for (const std::unique_ptr<Lowerer>& lw : tops) {
             lw->finish_top();
             const std::span<const Diagnostic> recovered = lw->recovered_diags();
