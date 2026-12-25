@@ -718,7 +718,6 @@ target_compile_options(clotho_runtime PRIVATE
 # ever reaches for LLVM.
 add_library(clotho_ir_core STATIC
   src/ir/InternPool.cpp
-  src/ir/Module.cpp
   src/ir/Ir.cpp
   src/ir/Design.cpp
   src/ir/CopyAlias.cpp

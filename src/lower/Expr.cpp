@@ -1494,10 +1494,8 @@ void Lowerer::guard_indexed_array_slice(const RangeSelectExpression& rs) {
 // type, as a constant index: position 0 is the array's own left bound, walking
 // toward its right bound for either endianness.
 ir::Index Lowerer::elem_coord_const(const ir::Type& t, uint32_t pos, hir::Builder& b, ir::SourceLoc l) {
-    const int32_t coord = t.left <= t.right ? static_cast<int32_t>(t.left) + static_cast<int32_t>(pos)
-                                            : static_cast<int32_t>(t.left) - static_cast<int32_t>(pos);
-    return b.constant(
-      module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
+    const int64_t index = ir::types::array_index(t, pos);
+    return b.constant(module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(index)), l);
 }
 
 // Copy between a positional array slice `rs` (see is_positional_array_slice)
