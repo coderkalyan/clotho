@@ -16,7 +16,7 @@ use crate::width::Width;
 ///
 /// An expression is an unsigned bit pattern of some [`Width`]; signedness is a
 /// property of the operators.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Expr(u32);
 
 impl Expr {
@@ -27,8 +27,28 @@ impl Expr {
     }
 }
 
+/// A variable of a model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Variable {
+    number: usize,
+    expr: Expr,
+}
+
+impl Variable {
+    /// The position of the variable's value in the values passed to and returned by
+    /// the library, from 0 in the order the variables were made.
+    pub fn index(self) -> usize {
+        self.number
+    }
+
+    /// The variable as an operand.
+    pub fn expr(self) -> Expr {
+        self.expr
+    }
+}
+
 /// A constraint of a model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ConstraintId(usize);
 
 impl ConstraintId {
@@ -67,7 +87,6 @@ impl UnaryOperator {
 /// the same name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BinaryOperator {
-    Add,
     Subtract,
     Multiply,
     DivideUnsigned,
@@ -93,7 +112,6 @@ impl BinaryOperator {
     fn name(self) -> &'static str {
         use BinaryOperator::*;
         match self {
-            Add => "add",
             Subtract => "subtract",
             Multiply => "multiply",
             DivideUnsigned => "divide_unsigned",
@@ -120,7 +138,7 @@ impl BinaryOperator {
         use BinaryOperator::*;
         matches!(
             self,
-            Add | Multiply | And | Or | Xor | Equal | LogicalAnd | LogicalOr
+            Multiply | And | Or | Xor | Equal | LogicalAnd | LogicalOr
         )
     }
 }
@@ -171,10 +189,10 @@ pub(crate) enum Node {
         /// Constants that fit the width of the expression.
         entries: Box<[u64]>,
     },
-    /// Whether the operands, at least one and in ascending order here, are all
+    /// Whether the operands, at least two and in ascending order here, are all
     /// different.
     Unique(Box<[Expr]>),
-    /// The sum of at least three operands, in ascending order here.
+    /// The sum of at least two operands, in ascending order here.
     Sum(Box<[Expr]>),
 }
 
@@ -230,6 +248,14 @@ pub enum OperandError {
         /// The width it has to fit.
         width: Width,
     },
+    /// A bound of a signed range is outside the two's complement numbers of the
+    /// width.
+    DoesNotFitSigned {
+        /// The bound.
+        value: i64,
+        /// The width it has to fit.
+        width: Width,
+    },
     /// A table has no entries. [`ModelError::operand`] is then 1, the position of
     /// the entries after the index.
     Empty,
@@ -262,6 +288,9 @@ impl fmt::Display for ModelError {
             OperandError::DoesNotFit { value, width } => {
                 write!(f, "{value} does not fit width {}", width.bits())
             }
+            OperandError::DoesNotFitSigned { value, width } => {
+                write!(f, "{value} does not fit signed width {}", width.bits())
+            }
             OperandError::Empty => f.write_str("the table has no entries"),
             OperandError::Resize { from, to } => write!(
                 f,
@@ -283,7 +312,7 @@ impl Error for ModelError {}
 
 /// The variables and constraints of a problem. It does not change and says nothing
 /// about how values are drawn.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Model {
     /// Each node with its width, operands before the nodes that use them.
     nodes: Vec<(Node, Width)>,
@@ -300,10 +329,8 @@ impl Model {
     /// Whether every constraint holds, that is, is defined and 1, for these values of
     /// the variables, given in the order they were made.
     ///
-    /// This judges one combination of values. When solving, an operand that is
-    /// undefined because of values that are not random makes the whole call fail,
-    /// and that is decided before any combination is tried (18.5.12: ERROR takes
-    /// precedence over RANDOM).
+    /// This is the answer of a call in which no variable is random, such as
+    /// `randomize(null)` (18.11.1).
     ///
     /// Panics if there is not one value per variable or a value does not fit its
     /// width.
@@ -325,15 +352,24 @@ impl Model {
     }
 }
 
-/// Makes a [`Model`], one expression at a time.
+/// What [`ModelBuilder::checked`] requires of two operands.
+enum Rule {
+    /// The second has the width of the first.
+    SameWidth,
+    /// Both are Booleans.
+    Booleans,
+}
+
+/// Makes a [`Model`], one expression at a time. A Boolean is an expression of width
+/// 1.
 ///
 /// Asking for an expression that is already there returns the existing [`Expr`]. So
 /// that equal expressions are found, the operands of commutative operators are put in
 /// ascending order, and [`inside`](Self::inside) sorts and joins its ranges. The graph
 /// is otherwise what the caller wrote, except that some methods are defined by other
-/// expressions: [`not_equal`](Self::not_equal) and its like, extending or truncating
-/// to the operand's own width, and [`sum`](Self::sum) and [`unique`](Self::unique)
-/// of short lists.
+/// expressions: [`add`](Self::add), [`not_equal`](Self::not_equal) and its like,
+/// extending or truncating to the operand's own width, and [`sum`](Self::sum) and
+/// [`unique`](Self::unique) of fewer than two operands.
 ///
 /// A wrong operand does not panic. The builder records the first such error, returns
 /// an arbitrary valid expression, and [`finish`](Self::finish) reports the error, so
@@ -344,8 +380,8 @@ impl Model {
 /// *undefined*: the LRM makes them evaluation errors in a constraint (11.4.3, 18.3,
 /// 18.5.12), and they can depend on random values. An operator with an undefined
 /// operand is undefined, except as [`logical_and`](Self::logical_and),
-/// [`logical_or`](Self::logical_or) and [`select`](Self::select) say. A constraint
-/// holds only if it is defined and 1.
+/// [`logical_or`](Self::logical_or), [`implies`](Self::implies) and
+/// [`select`](Self::select) say. A constraint holds only if it is defined and 1.
 #[derive(Default)]
 pub struct ModelBuilder {
     model: Model,
@@ -362,15 +398,12 @@ impl ModelBuilder {
     }
 
     /// A new variable: a value that the constraints refer to and that is not a
-    /// constant.
-    ///
-    /// Which variables are random is not part of the model. Each call to the solver
-    /// says, per variable, whether it is random, known, or could not be evaluated,
-    /// because a language decides this per call (18.8, 18.11).
-    pub fn variable(&mut self, width: Width) -> Expr {
-        let expr = self.push(Node::Variable(self.model.variables.len()), width);
+    /// constant. A model does not say which variables are random.
+    pub fn variable(&mut self, width: Width) -> Variable {
+        let number = self.model.variables.len();
+        let expr = self.push(Node::Variable(number), width);
         self.model.variables.push(expr);
-        expr
+        Variable { number, expr }
     }
 
     /// The constant `value`, which has to fit `width`.
@@ -388,9 +421,15 @@ impl ModelBuilder {
 
     /// Requires `expr`, a Boolean, to hold.
     pub fn constraint(&mut self, expr: Expr) -> ConstraintId {
-        self.require("constraint", 0, expr, Width::BIT);
+        self.require("constraint", 0, expr, Width::BOOLEAN);
         self.model.constraints.push(expr);
         ConstraintId(self.model.constraints.len() - 1)
+    }
+
+    /// The first error an operator has recorded so far, so that a caller can tell
+    /// where it arose.
+    pub fn error(&self) -> Option<&ModelError> {
+        self.error.as_ref()
     }
 
     /// The model, or the first error an operator recorded.
@@ -403,7 +442,9 @@ impl ModelBuilder {
 
     /// `left + right` modulo 2^width.
     pub fn add(&mut self, left: Expr, right: Expr) -> Expr {
-        self.apply(BinaryOperator::Add, left, right)
+        self.checked("add", Rule::SameWidth, left, right, |builder, width| {
+            builder.push(Node::Sum(sorted(&[left, right])), width)
+        })
     }
 
     /// `left - right` modulo 2^width.
@@ -513,11 +554,10 @@ impl ModelBuilder {
 
     /// The Boolean `left != right`.
     pub fn not_equal(&mut self, left: Expr, right: Expr) -> Expr {
-        if !self.same_width("not_equal", left, right) {
-            return self.placeholder();
-        }
-        let equal = self.equal(left, right);
-        self.not(equal)
+        self.checked("not_equal", Rule::SameWidth, left, right, |builder, _| {
+            let equal = builder.binary(BinaryOperator::Equal, left, right, Width::BOOLEAN);
+            builder.not(equal)
+        })
     }
 
     /// The Boolean `left < right`, unsigned.
@@ -532,20 +572,20 @@ impl ModelBuilder {
 
     /// The Boolean `left <= right`, unsigned.
     pub fn less_equal(&mut self, left: Expr, right: Expr) -> Expr {
-        if !self.same_width("less_equal", left, right) {
-            return self.placeholder();
-        }
-        let greater = self.less(right, left);
-        self.not(greater)
+        self.checked("less_equal", Rule::SameWidth, left, right, |builder, _| {
+            let greater = builder.binary(BinaryOperator::Less, right, left, Width::BOOLEAN);
+            builder.not(greater)
+        })
     }
 
     /// The Boolean `left <= right`, two's complement.
     pub fn less_equal_signed(&mut self, left: Expr, right: Expr) -> Expr {
-        if !self.same_width("less_equal_signed", left, right) {
-            return self.placeholder();
-        }
-        let greater = self.less_signed(right, left);
-        self.not(greater)
+        let name = "less_equal_signed";
+        self.checked(name, Rule::SameWidth, left, right, |builder, _| {
+            let operator = BinaryOperator::LessSigned;
+            let greater = builder.binary(operator, right, left, Width::BOOLEAN);
+            builder.not(greater)
+        })
     }
 
     /// The Boolean and. It is 0 if either operand is 0, even if the other is
@@ -562,27 +602,31 @@ impl ModelBuilder {
 
     /// The Boolean negation.
     pub fn logical_not(&mut self, value: Expr) -> Expr {
-        if !self.require("logical_not", 0, value, Width::BIT) {
+        if !self.require("logical_not", 0, value, Width::BOOLEAN) {
             return self.placeholder();
         }
         self.not(value)
     }
 
-    /// The Boolean `left -> right`, that is, `!left || right`.
+    /// The Boolean `left -> right`, that is, `!left || right`. So it is 1 if `left`
+    /// is 0 or `right` is 1, even if the other is undefined: `implies(0, undefined)`
+    /// and `implies(undefined, 1)` are 1.
     pub fn implies(&mut self, left: Expr, right: Expr) -> Expr {
-        if !self.booleans("implies", left, right) {
-            return self.placeholder();
-        }
-        let not_left = self.not(left);
-        self.logical_or(not_left, right)
+        self.checked("implies", Rule::Booleans, left, right, |builder, width| {
+            let not_left = builder.not(left);
+            builder.binary(BinaryOperator::LogicalOr, not_left, right, width)
+        })
     }
 
     /// The Boolean `left <-> right`, which for Booleans is `left == right`.
     pub fn equivalent(&mut self, left: Expr, right: Expr) -> Expr {
-        if !self.booleans("equivalent", left, right) {
-            return self.placeholder();
-        }
-        self.equal(left, right)
+        self.checked(
+            "equivalent",
+            Rule::Booleans,
+            left,
+            right,
+            |builder, width| builder.binary(BinaryOperator::Equal, left, right, width),
+        )
     }
 
     /// `then` if the Boolean `condition` is 1 and `otherwise` if it is 0. It is
@@ -590,7 +634,7 @@ impl ModelBuilder {
     /// (11.4.11).
     pub fn select(&mut self, condition: Expr, then: Expr, otherwise: Expr) -> Expr {
         let width = self.width(then);
-        let condition_fits = self.require("select", 0, condition, Width::BIT);
+        let condition_fits = self.require("select", 0, condition, Width::BOOLEAN);
         let otherwise_fits = self.require("select", 2, otherwise, width);
         if !(condition_fits && otherwise_fits) {
             return self.placeholder();
@@ -606,22 +650,53 @@ impl ModelBuilder {
     /// The Boolean that says whether `value` is in one of the unsigned `ranges`,
     /// which may be in any order. A range whose start is above its end is empty
     /// (11.4.13); the bounds of the others have to fit the width of `value`. Bounds
-    /// are compared unsigned, so a range of signed values that crosses 0 has to be
-    /// given as two ranges.
+    /// are compared unsigned; [`inside_signed`](Self::inside_signed) is for signed
+    /// operands.
     pub fn inside(&mut self, value: Expr, ranges: &[RangeInclusive<u64>]) -> Expr {
         let width = self.width(value);
         let too_large =
             |range: &RangeInclusive<u64>| !range.is_empty() && *range.end() > width.max_value();
         if let Some(position) = ranges.iter().position(too_large) {
             let value = *ranges[position].end();
-            return self.fail(
-                "inside",
-                position,
-                OperandError::DoesNotFit { value, width },
-            );
+            let problem = OperandError::DoesNotFit { value, width };
+            return self.fail("inside", position, problem);
         }
-        let ranges = join(ranges);
-        self.push(Node::Inside { value, ranges }, Width::BIT)
+        let ranges = join(ranges.iter().cloned());
+        self.push(Node::Inside { value, ranges }, Width::BOOLEAN)
+    }
+
+    /// [`inside`](Self::inside) with the value and the bounds read as two's
+    /// complement numbers (11.4.13 with signed operands).
+    pub fn inside_signed(&mut self, value: Expr, ranges: &[RangeInclusive<i64>]) -> Expr {
+        let width = self.width(value);
+        let mask = width.max_value();
+        let largest = (mask >> 1) as i64;
+        let numbers = -largest - 1..=largest;
+        for (position, range) in ranges.iter().enumerate() {
+            let mut bounds = [*range.start(), *range.end()].into_iter();
+            let outside = bounds.find(|bound| !numbers.contains(bound));
+            if let Some(value) = outside.filter(|_| !range.is_empty()) {
+                let problem = OperandError::DoesNotFitSigned { value, width };
+                return self.fail("inside_signed", position, problem);
+            }
+        }
+        let unsigned = ranges
+            .iter()
+            .filter(|range| !range.is_empty())
+            .flat_map(|range| {
+                let start = *range.start() as u64 & mask;
+                let end = *range.end() as u64 & mask;
+                // A range that crosses 0 is two ranges of bit patterns.
+                let crosses = *range.start() < 0 && *range.end() >= 0;
+                let parts = if crosses {
+                    [Some(start..=mask), Some(0..=end)]
+                } else {
+                    [Some(start..=end), None]
+                };
+                parts.into_iter().flatten()
+            });
+        let ranges = join(unsigned);
+        self.push(Node::Inside { value, ranges }, Width::BOOLEAN)
     }
 
     /// The entry at the unsigned `index`, which may have any width; undefined past
@@ -645,17 +720,19 @@ impl ModelBuilder {
     }
 
     /// The Boolean that says whether the operands, all of one width, are pairwise
-    /// different. Fewer than two operands are (18.5.4), except that a single
-    /// undefined one makes the result undefined.
+    /// different. It is 1 for fewer than two operands, whatever they are (18.5.4:
+    /// no effect).
     pub fn unique(&mut self, operands: &[Expr]) -> Expr {
-        let Some(&first) = operands.first() else {
-            return self.constant(Width::BIT, 1);
-        };
-        let width = self.width(first);
-        if !self.all_have_width("unique", operands, width) {
-            return self.placeholder();
+        if let Some(&first) = operands.first() {
+            let width = self.width(first);
+            if !self.all_have_width("unique", operands, width) {
+                return self.placeholder();
+            }
         }
-        self.push(Node::Unique(sorted(operands)), Width::BIT)
+        if operands.len() < 2 {
+            return self.constant(Width::BOOLEAN, 1);
+        }
+        self.push(Node::Unique(sorted(operands)), Width::BOOLEAN)
     }
 
     /// The sum of the operands modulo 2^width, each of which has that width. The
@@ -667,7 +744,6 @@ impl ModelBuilder {
         match *operands {
             [] => self.constant(width, 0),
             [only] => only,
-            [left, right] => self.add(left, right),
             _ => self.push(Node::Sum(sorted(operands)), width),
         }
     }
@@ -703,7 +779,7 @@ impl ModelBuilder {
 
     /// The expression returned by an operator that has recorded an error.
     fn placeholder(&mut self) -> Expr {
-        self.push(Node::Constant(0), Width::BIT)
+        self.push(Node::Constant(0), Width::BOOLEAN)
     }
 
     /// [`record`](Self::record) followed by [`placeholder`](Self::placeholder).
@@ -731,17 +807,27 @@ impl ModelBuilder {
         found == expected
     }
 
-    /// Whether the two operands have one width; records the error if not.
-    fn same_width(&mut self, name: &'static str, left: Expr, right: Expr) -> bool {
-        let width = self.width(left);
-        self.require(name, 1, right, width)
-    }
-
-    /// Whether both operands are Booleans; records the error if not.
-    fn booleans(&mut self, name: &'static str, left: Expr, right: Expr) -> bool {
-        let left_fits = self.require(name, 0, left, Width::BIT);
-        let right_fits = self.require(name, 1, right, Width::BIT);
-        left_fits && right_fits
+    /// Checks two operands against `rule` and returns what `build` makes of them,
+    /// given their width.
+    fn checked(
+        &mut self,
+        name: &'static str,
+        rule: Rule,
+        left: Expr,
+        right: Expr,
+        build: impl FnOnce(&mut Self, Width) -> Expr,
+    ) -> Expr {
+        let width = match rule {
+            Rule::SameWidth => self.width(left),
+            Rule::Booleans => Width::BOOLEAN,
+        };
+        let left_fits = self.require(name, 0, left, width);
+        let right_fits = self.require(name, 1, right, width);
+        if left_fits && right_fits {
+            build(self, width)
+        } else {
+            self.placeholder()
+        }
     }
 
     /// Whether every operand of a list has width `expected`; records the error if not.
@@ -756,19 +842,17 @@ impl ModelBuilder {
     /// builds the node.
     fn apply(&mut self, operator: BinaryOperator, left: Expr, right: Expr) -> Expr {
         use BinaryOperator::*;
-        let name = operator.name();
-        let fits = match operator {
-            LogicalAnd | LogicalOr => self.booleans(name, left, right),
-            _ => self.same_width(name, left, right),
+        let rule = match operator {
+            LogicalAnd | LogicalOr => Rule::Booleans,
+            _ => Rule::SameWidth,
         };
-        if !fits {
-            return self.placeholder();
-        }
-        let width = match operator {
-            Equal | Less | LessSigned => Width::BIT,
-            _ => self.width(left),
-        };
-        self.binary(operator, left, right, width)
+        self.checked(operator.name(), rule, left, right, |builder, width| {
+            let width = match operator {
+                Equal | Less | LessSigned => Width::BOOLEAN,
+                _ => width,
+            };
+            builder.binary(operator, left, right, width)
+        })
     }
 
     /// A shift, which has the width of the value shifted.
@@ -779,7 +863,7 @@ impl ModelBuilder {
 
     /// The node of a two-operand operator, with commutative operands in order.
     fn binary(&mut self, operator: BinaryOperator, left: Expr, right: Expr, width: Width) -> Expr {
-        let (left, right) = if operator.is_commutative() && right < left {
+        let (left, right) = if operator.is_commutative() && right.index() < left.index() {
             (right, left)
         } else {
             (left, right)
@@ -818,27 +902,21 @@ impl ModelBuilder {
 /// The operands in ascending order, duplicates kept.
 fn sorted(operands: &[Expr]) -> Box<[Expr]> {
     let mut sorted = Box::<[Expr]>::from(operands);
-    sorted.sort_unstable();
+    sorted.sort_unstable_by_key(|operand| operand.index());
     sorted
 }
 
 /// The values of `ranges` as nonempty ascending ranges that neither overlap nor
 /// touch, so that equal sets give equal lists.
-fn join(ranges: &[RangeInclusive<u64>]) -> Box<[RangeInclusive<u64>]> {
-    let mut sorted: Vec<(u64, u64)> = ranges
-        .iter()
-        .filter(|range| !range.is_empty())
-        .map(|range| (*range.start(), *range.end()))
-        .collect();
-    sorted.sort_unstable();
-    let mut joined: Vec<RangeInclusive<u64>> = Vec::with_capacity(sorted.len());
-    for (start, end) in sorted {
-        match joined.last_mut() {
-            Some(last) if start <= last.end().saturating_add(1) => {
-                *last = *last.start()..=end.max(*last.end());
-            }
-            _ => joined.push(start..=end),
+fn join(ranges: impl Iterator<Item = RangeInclusive<u64>>) -> Box<[RangeInclusive<u64>]> {
+    let mut joined: Vec<_> = ranges.filter(|range| !range.is_empty()).collect();
+    joined.sort_unstable_by_key(|range| *range.start());
+    joined.dedup_by(|next, last| {
+        let meets = *next.start() <= last.end().saturating_add(1);
+        if meets {
+            *last = *last.start()..=*last.end().max(next.end());
         }
-    }
+        meets
+    });
     joined.into_boxed_slice()
 }
