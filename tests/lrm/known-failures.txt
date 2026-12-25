@@ -449,7 +449,6 @@ bug "covergroups/embedded_this" #383 legal code rejected, and TODO: Functional c
 bug "covergroups/illegal_assign_in_derived_new" #504 illegal code accepted
 bug "coverpoint_value_bins/bins_array_in_list" #383 legal code rejected
 bug "coverpoint_value_bins/bins_function_state" #504 illegal code accepted
-bug "coverpoint_value_bins/open_array_duplicates" #662 `bins b[]` makes one bin for each repeat of a value
 bug "coverpoint_value_bins/set_name_visibility" #383 legal code rejected, and TODO: Functional coverage beyond constant integral bins sampled by one event
 bug "coverage_options/cross_option_struct_order" #383 legal code rejected
 bug "coverage_options/illegal_assign_weight_real" #504 illegal code accepted
@@ -653,8 +652,6 @@ bug "file_input/ungetc_next" #624 `$ungetc` returns the character instead of 0
 bug "memory_files/assoc_entry_unknown_key" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "memory_files/assoc_enum_index_gap" #797 `$readmem` misreads negative and unnamed indices of an associative array
 bug "memory_files/assoc_enum_index_unnamed" #797 `$readmem` misreads negative and unnamed indices of an associative array
-bug "memory_files/file_address_after_last" #798 `$readmem` ignores a later `@` once a run has reached the end of the memory
-bug "memory_files/question_mark_digit" #803 `$readmem` takes `?` in a data file as a z digit
 bug "memory_files/read_enum_out_of_range" #634 `$readmem` loads a value that is no member of an enum
 bug "memory_files/read_enum_unnamed" #634 `$readmem` loads a value that is no member of an enum
 bug "memory_files/read_enum_unknown" #634 `$readmem` loads a value that is no member of an enum

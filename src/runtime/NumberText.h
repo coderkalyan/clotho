@@ -67,10 +67,12 @@ public:
     enum Accepts : uint8_t {
         kDigits  = 0,
         kSign    = 1, // a leading + or -
-        kUnknown = 2, // x, z and ? digits; in decimal, one of them in place of the digits
+        kUnknown = 2, // x and z digits; in decimal, one of them in place of the digits
         // A `_` before the first digit, as in text that is converted (LRM Table 21-7,
         // 6.16.9) and not in source text (5.7.1).
         kLeadingUnderscore = 4,
+        // `?` as a z digit (LRM Table 21-7), excluded from $readmem files (21.4).
+        kQuestion = 8,
     };
 
     NumberReader(int base, uint8_t accepts, NumberPlanes planes)
@@ -86,7 +88,9 @@ public:
     // Table 21-7).
     static NumberReader conversion(char conv, NumberPlanes planes) {
         const int base = conv == 'd' ? 10 : conv == 'o' ? 8 : conv == 'b' ? 2 : 16;
-        return { base, static_cast<uint8_t>((base == 10 ? kSign | kUnknown : kUnknown) | kLeadingUnderscore), planes };
+        return { base,
+                 static_cast<uint8_t>((base == 10 ? kSign | kUnknown : kUnknown) | kLeadingUnderscore | kQuestion),
+                 planes };
     }
 
     // Read the number that the text [first, last) begins with, and return its end.
@@ -121,7 +125,7 @@ public:
             return true;
         }
         const bool x = c == 'x' || c == 'X';
-        const bool z = c == 'z' || c == 'Z' || c == '?';
+        const bool z = c == 'z' || c == 'Z' || (c == '?' && (accepts_ & kQuestion) != 0);
         if ((!x && !z) || (accepts_ & kUnknown) == 0) {
             return false;
         }
