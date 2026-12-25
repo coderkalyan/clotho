@@ -742,3 +742,105 @@ TEST_CASE("$strobe and $monitor print a %p argument when the value changes (LRM 
                               "'{X} '{X} '{'{1}} C\n'{X} '{2} '{'{1}} C\n'{X} '{2} '{'{1, 2}} C\n"
                               "'{X} '{2} '{'{1, 2}} C\nstrobe '{2}\n");
 }
+
+// LRM 21.2.1.6: "a null handle value shall print the word null".
+TEST_CASE("%p of null prints null") {
+    const std::string out = run_capture(R"(
+        module m;
+            bit c = 1;
+            chandle ch = null;
+            initial $display("%p %0p %p %p", null, null, c ? null : null, ch);
+        endmodule
+    )");
+    CHECK(out == "null null null null\n");
+}
+
+// LRM 6.24.1, 6.24.3, 21.2.1.6: %p prints the cast's type and value, not the operand's.
+TEST_CASE("%p honors explicit and bit-stream casts") {
+    const std::string out = run_capture(R"(
+        module m;
+            typedef bit [7:0] b8_t;
+            typedef byte ba_t[4];
+            typedef byte ba2_t[4];
+            typedef struct { byte a; byte b; } pair_t;
+            typedef struct { shortint x; } one_t;
+            typedef struct { byte a; byte b; byte c; byte d; } quad_t;
+            int iv[1] = '{32'h01020304};
+            pair_t p = '{8'h01, 8'h02};
+            ba_t b = '{1, 2, 3, 4};
+            initial begin
+                $display("%p %p %p %p %p", int'("a"), b8_t'("a"), "a", string'("a"), ba_t'(iv));
+                $display("%p %p %p %p", pair_t'(16'h0102), one_t'(p), ba_t'(quad_t'(32'h01020304)), ba2_t'(b));
+            end
+        endmodule
+    )");
+    CHECK(out == "97 97 \"a\" \"a\" '{1, 2, 3, 4}\n"
+                 "'{a:1, b:2} '{x:258} '{1, 2, 3, 4} '{1, 2, 3, 4}\n");
+}
+
+// LRM 21.2.1.7, 21.3.3, 21.2.1.1: constant %s and default formatting accept unpacked byte arrays.
+TEST_CASE("constant $sformatf formats unpacked byte arrays under %s") {
+    const std::string out = run_capture(R"(
+        module m;
+            localparam byte P[2] = '{"a", "c"};
+            localparam byte D[] = '{"x", "y"};
+            localparam byte Q[$] = '{"h", "i"};
+            localparam byte E[$] = {};
+            localparam byte Z[3] = '{0, "a", "c"};
+            localparam byte R[1:0] = '{"o", "k"};
+            localparam string L = "lit";
+            function automatic string fmt();
+                byte a[2] = '{"f", "n"};
+                return $sformatf("%s", a);
+            endfunction
+            localparam string SP = $sformatf("%s", P);
+            localparam string SD = $sformatf("%s", D);
+            localparam string SQ = $sformatf("%s", Q);
+            localparam string SE = $sformatf("%s", E);
+            localparam string SZ = $sformatf("%5s", Z);
+            localparam string SR = $sformatf("%s", R);
+            localparam string SF = fmt();
+            localparam string SL = $sformatf("%s", L);
+            initial begin
+                $display("[%s][%s][%s][%s][%s][%s][%s][%s]", SP, SD, SQ, SE, SZ, SR, SF, SL);
+                if ($sformatf("%s", P) == "ac")
+                    $display("eq");
+            end
+        endmodule
+    )");
+    CHECK(out == "[ac][xy][hi][][   ac][ok][fn][lit]\neq\n");
+}
+
+// LRM 21.2.1.6, 5.9, 10.10: constant %p matches run-time %p for strings, packed unions, and empty arrays.
+TEST_CASE("constant $sformatf %p escapes strings, prints packed unions as numbers, and prints empty arrays as {}") {
+    const std::string out = run_capture(R"(
+        module m;
+            typedef union packed { struct packed { bit [3:0] a, b; } s; bit [7:0] r; } u_t;
+            typedef int amap_t[string];
+            function automatic amap_t empty_map();
+                amap_t m;
+                return m;
+            endfunction
+            localparam string P = "a\"b\\c\n\t";
+            localparam u_t U = 8'h12;
+            localparam int Q[$] = {};
+            localparam int D[] = {};
+            localparam amap_t M = empty_map();
+            localparam int NQ[$] = '{1, 2};
+            localparam int A[string] = '{"k\"1": 5};
+            localparam string F1 = $sformatf("%p %p %p %p %p", P, U, Q, D, M);
+            localparam string F2 = $sformatf("%p %p %p", "x\"y", NQ, A);
+            initial begin
+                $display("%s", F1);
+                $display("%p %p %p %p %p", P, U, Q, D, M);
+                $display("%s", F2);
+                $display("%p %p %p", "x\"y", NQ, A);
+            end
+        endmodule
+    )");
+    CHECK(out == R"("a\"b\\c\n\t" 18 {} {} {}
+"a\"b\\c\n\t" 18 {} {} {}
+"x\"y" '{1, 2} '{"k\"1":5}
+"x\"y" '{1, 2} '{"k\"1":5}
+)");
+}

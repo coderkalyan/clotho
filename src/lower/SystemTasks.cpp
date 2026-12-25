@@ -2838,6 +2838,10 @@ std::optional<std::string_view> Lowerer::handle_p_name(const slang::ast::Type& c
     if (ct.isEvent()) {
         return "event";
     }
+    if (ct.isNull()) {
+        // A bare `null` literal is always null (LRM 21.2.1.6).
+        return "null";
+    }
     return std::nullopt;
 }
 
@@ -2943,17 +2947,51 @@ void Lowerer::append_print_desc(std::string& desc, const slang::ast::Type& sty) 
 }
 
 Lowerer::PrintArg Lowerer::lower_print_arg(const Expression& arg, hir::Builder& b) {
-    if (const Expression& src = unwrap_conversion(arg); src.kind == ExpressionKind::StringLiteral) {
+    // Strip only implicit conversions so an explicit cast keeps its own type
+    // (LRM 6.24.1, 6.24.3, 21.2.1.6).
+    const Expression& src = arg.unwrapImplicitConversions();
+    if (src.kind == ExpressionKind::StringLiteral) {
         // "A string data type or string literal shall print its value as a string
         // enclosed in quotes." A bare literal is an integral packed value (LRM 5.9).
         return { b.constant(string_value_ref(src.as<StringLiteral>().getValue()), loc(arg)),
                  module_.pool.string_type,
                  std::string(1, static_cast<char>(ir::PrintKind::String)) };
     }
+    if (arg.type->isNull()) {
+        // slang types the bare `null` literal as NullType, which lower_type rejects.
+        // Print it as a null handle word (LRM 21.2.1.6).
+        std::string desc;
+        append_print_desc(desc, *arg.type);
+        const ir::Ref i64 = make_int_type(64, false);
+        return { b.constant(module_.pool.put_int(i64, 0), loc(arg)), i64, std::move(desc) };
+    }
     const ir::Ref ty = lower_type(*arg.type);
     std::string   desc;
     append_print_desc(desc, *arg.type);
     if (is_agg_abi_ref(ty) || is_handle_ref(ty)) {
+        if (src.kind == ExpressionKind::Conversion) {
+            const auto& cv = src.as<ConversionExpression>();
+            if (cv.conversionKind == ConversionKind::BitstreamCast && is_agg_abi_ref(ty) && arg.type->isFixedSize() &&
+                cv.operand().type->isFixedSize()) {
+                const ir::SourceLoc l   = loc(arg);
+                const Expression*   cur = &cv.operand();
+                while (cur->kind == ExpressionKind::Conversion &&
+                       cur->as<ConversionExpression>().conversionKind == ConversionKind::BitstreamCast &&
+                       cur->type->isFixedSize() && cur->as<ConversionExpression>().operand().type->isFixedSize()) {
+                    cur = &cur->as<ConversionExpression>().operand();
+                }
+                const ir::Index raw =
+                  is_agg_bitstream_operand(*cur)
+                    ? serialize_agg_lvalue(lower_agg_eq_operand(*cur, b), lower_type(*cur->type), b, l)
+                    : lower_expr(*cur, b);
+                const ir::Place tmp = make_canonical_agg_temp(ty, b, l);
+                StreamUnpack    u{ .src = raw, .pos = static_cast<uint32_t>(arg.type->getBitstreamWidth()) };
+                unpack_stream_agg(tmp, ty, u, b, l);
+                return { tmp, ty, std::move(desc) };
+            }
+        }
+        // Any other cast is dropped, which is right between arrays of one element type: they print
+        // alike. A bit-stream cast to or from a dynamically sized type prints wrongly (#744).
         // An indexed slice of an unpacked array has no storage of its own (its first
         // position is a run-time value), so lower_array_operand copies it into a temp.
         return { lower_array_operand(unwrap_conversion(arg), b), ty, std::move(desc) };
