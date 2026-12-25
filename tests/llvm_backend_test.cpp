@@ -1673,6 +1673,34 @@ TEST_CASE("$random yields the deterministic signed-32 stream") {
           "-1992863214\n");
 }
 
+// Annex N's C code converts a real draw to a 32-bit integer, and a draw over the whole
+// range can exceed the largest one. This seed's first draw does.
+TEST_CASE("a seeded draw above the largest integer gives the largest integer") {
+    const std::string out = run_capture(R"(
+        module top;
+            integer s1 = -1271221770, s2 = -1271221770;
+            initial
+                $display("%0d %0d", $random(s1), $dist_uniform(s2, -2147483647, 2147483647));
+        endmodule
+    )");
+    CHECK(out == "2147483647 2147483647\n");
+}
+
+// The unseeded stream makes the same conversion. Its draw 3378266 is the first that
+// exceeds the largest integer.
+TEST_CASE("an unseeded $random above the largest integer gives the largest integer") {
+    const std::string out = run_capture(R"(
+        module top;
+            integer v;
+            initial begin
+                repeat (3378265) v = $random;
+                $display("%0d", $random);
+            end
+        endmodule
+    )");
+    CHECK(out == "2147483647\n");
+}
+
 // The unseeded global $random stream restarts from power-on for EVERY design, not
 // merely the first one in the process. rt_random mutates the seed in place
 // (runtime/Random.cpp) and nothing else writes it, so before the run-start seam

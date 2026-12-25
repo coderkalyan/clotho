@@ -102,14 +102,23 @@ double rng_uniform(uint32_t& seed) {
     return (b - a) * (c - 1.0) + a;
 }
 
+// Annex N's conversion of a real draw to an integer: truncate toward zero, and
+// one lower for any negative value, integral or not. A draw over the full int32
+// span can reach 2^31, which the Annex's C leaves undefined. It saturates, as
+// the other branches of rtl_dist_uniform keep their result within its bounds
+// (LRM 20.14.2).
+int32_t annex_floor(double r) {
+    const double value = r >= 0 ? r : r - 1;
+    return static_cast<int32_t>(std::clamp(value, -2147483648.0, 2147483647.0));
+}
+
 // One $random draw off `seed`: advance the generator (mutating `seed`) and take
 // rtl_dist_uniform's INT32_MIN/INT32_MAX branch — renormalize the uniform across
 // the full 32-bit span, then floor toward negative infinity.
 int32_t rng_draw(uint32_t& seed) {
     double r = (rng_uniform(seed) + 2147483648.0) / 4294967295.0;
     r        = r * 4294967296.0 - 2147483648.0;
-    const long i = r >= 0 ? static_cast<long>(r) : static_cast<long>(r - 1);
-    return static_cast<int32_t>(i);
+    return annex_floor(r);
 }
 
 } // namespace
@@ -150,12 +159,6 @@ double dist_uniform_real(int32_t* seed, int32_t start, int32_t end) {
     double unit = static_cast<double>(std::bit_cast<float>((state >> 9) | 0x3f800000u));
     unit        = unit + unit * epsilon;
     return (high - low) * (unit - 1.0) + low;
-}
-
-// Annex N's conversion of a real draw to an integer: truncate toward zero, and
-// one lower for any negative value, integral or not.
-int32_t annex_floor(double r) {
-    return r >= 0 ? static_cast<int32_t>(r) : static_cast<int32_t>(r - 1);
 }
 
 // $dist_uniform: an integer in [start, end] from one real draw. The draw's span
