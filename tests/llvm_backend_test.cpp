@@ -3587,6 +3587,45 @@ TEST_CASE("only a successful output moves a file's position") {
     std::remove(path);
 }
 
+// Table 21-6 opens "a" and "a+" at EOF, and "r+" at the start.
+TEST_CASE("$fopen leaves a file at the position its type says") {
+    struct Row {
+        const char* type;
+        const char* text; // of the file beforehand, or no file
+        const char* printed;
+    };
+    const char* path = "clotho_open_position_test.txt";
+    for (const Row& row : { Row{ "a", "abc", "3 -1\n" },
+                            Row{ "a", "", "0 -1\n" },
+                            Row{ "a", nullptr, "0 -1\n" },
+                            Row{ "a+", "abc", "3 -1\n" },
+                            Row{ "a+", "", "0 -1\n" },
+                            Row{ "a+", nullptr, "0 -1\n" },
+                            Row{ "r+", "abc", "0 97\n" },
+                            Row{ "r+", "", "0 -1\n" },
+                            Row{ "r+", nullptr, "-1 -1\n" } }) {
+        CAPTURE(row.type);
+        CAPTURE(row.printed);
+        std::remove(path);
+        if (row.text != nullptr) {
+            write_file(path, row.text);
+        }
+        const std::string src = std::string(R"(
+            module m;
+                integer fd;
+                initial begin
+                    fd = $fopen(")") +
+                                path + R"(", ")" + row.type + R"(");
+                    $write("%0d ", $ftell(fd));
+                    $display("%0d", $fgetc(fd));
+                end
+            endmodule
+        )";
+        CHECK(run_capture(src) == row.printed);
+    }
+    std::remove(path);
+}
+
 // LRM 21.3.4: only a file opened for reading can be read, so there is nothing to
 // push a character back onto.
 TEST_CASE("$ungetc fails on a file opened for writing only") {

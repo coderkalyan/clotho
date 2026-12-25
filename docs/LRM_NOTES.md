@@ -4104,6 +4104,9 @@ Ruled by the LRM judges (Inferred).
 - `$fopen` without a type truncates, and `w+` and `a+` files can be read: each appending row of the
 table says "Append", and update means "reading and writing". Against it, 21.3.4 allows reading
 "only if" the file was opened with an `r` or `r+` type.
+- A file opened with `a` or `a+` is at its end after `$fopen`, so `$ftell` gives its size and a
+read before a `$rewind` or `$fseek` gives EOF: Table 21-6 opens it "at EOF" (Inferred, not by
+the judges). Against it, C leaves the position of the first read open, and glibc starts at 0.
 - Text written to a byte array fills it from the left bound and zeroes the rest: an assignment sets
 its whole target. Against it, 5.9 names no fill value for arrays.
 - A dynamic array or queue of `byte` is a legal target and is resized to the text; an associative
