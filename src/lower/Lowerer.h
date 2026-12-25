@@ -5469,9 +5469,20 @@ private:
 
     bool may_share_storage(const Expression& a, const Expression& b);
 
-    // Whether evaluating `source` can read the storage `target` writes, which a concatenation
-    // or assignment pattern spreads over its operands. True where that cannot be told.
-    bool source_may_read(const Expression& source, const Expression& target);
+    // What a blocking store of a whole value writes, as the source can know it: the storage an
+    // expression or a variable names. Storage nothing can read yet, as a temporary's, needs no
+    // StoreDest: its stores call the builders directly.
+    using StoreDest = std::variant<const Expression*, const ValueSymbol*>;
+
+    // LRM 4.9.3, 10.4.1: a blocking assignment evaluates its source before it changes its
+    // target. Whether the store of `source` into `to` has to build the value aside first
+    // (evaluate_aside) and assign it from there. Every blocking store of a whole value into
+    // storage with a name asks this.
+    bool builds_aside(const StoreDest& to, const Expression& source);
+
+    // Whether evaluating `source` can read the storage of `to`, which a concatenation or
+    // assignment pattern spreads over its operands. True where that cannot be told.
+    bool source_may_read(const Expression& source, const StoreDest& to);
 
     // Whether `source` is stored into its target part by part, each part read as it goes. A
     // concatenation is not: a queue's is built aside, and no other target takes one.

@@ -1840,14 +1840,10 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         }
         return lower_pattern_assign(a.left(), a.right(), b, loc(a), when);
     }
-    // A blocking assignment evaluates its source before it changes its target (LRM 4.9.3,
-    // 10.4.1). A source stored part by part goes straight into the target where it cannot
-    // read it, and otherwise into a temporary that is assigned once.
-    if (const Expression& src = unwrap_conversion(a.right());
-        !a.isNonBlocking() && !a.isCompound() && a.timingControl == nullptr && builds_in_target(src) &&
+    if (!a.isNonBlocking() && !a.isCompound() && a.timingControl == nullptr &&
         (is_aggregate(*a.left().type) || is_unpacked_array(a.left()) || is_dyn_array(a.left()) ||
          is_queue(a.left()) || is_assoc(a.left())) &&
-        source_may_read(a.right(), a.left())) {
+        builds_aside(&a.left(), a.right())) {
         const AssignTarget target = bind_target(a.left(), b);
         const ir::Place    tmp    = evaluate_aside(a.right(), *a.left().type, b);
         write_target_from(target, tmp, *a.left().type, b, loc(a));
@@ -2191,8 +2187,7 @@ ir::Index Lowerer::lower_pattern_assign(const Expression& target,
                     "not supported");
     }
     ir::Place from = lower_lvalue(src, b, Access::Read);
-    // The targets are written one by one, each from the source as it then is.
-    if (when.at == hir::When::Now && source_may_read(src, target)) {
+    if (when.at == hir::When::Now && builds_aside(&target, src)) {
         const ir::Place tmp = make_canonical_agg_temp(rty, b, l);
         emit_agg_copy(tmp, from, rty, b, l);
         from = tmp;

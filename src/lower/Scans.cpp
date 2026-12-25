@@ -2658,10 +2658,18 @@ struct ReadScan : ASTVisitor<ReadScan<Shares>, VisitFlags::Expressions> {
 
 } // namespace
 
-bool Lowerer::source_may_read(const Expression& source, const Expression& target) {
+bool Lowerer::builds_aside(const StoreDest& to, const Expression& source) {
+    // The operands of a pattern target are written one by one.
+    const auto* target = std::get_if<const Expression*>(&to);
+    const bool  spread = target != nullptr && as_assignment_pattern(**target) != nullptr;
+    return (spread || builds_in_target(unwrap_conversion(source))) && source_may_read(source, to);
+}
+
+bool Lowerer::source_may_read(const Expression& source, const StoreDest& to) {
+    const Expression& target = *std::get<const Expression*>(to);
     const auto any_of = [&](std::span<const Expression* const> operands) {
         return std::ranges::any_of(
-          operands, [&](const Expression* op) { return source_may_read(source, unwrap_lvalue_elem(*op)); });
+          operands, [&](const Expression* op) { return source_may_read(source, &unwrap_lvalue_elem(*op)); });
     };
     if (const auto* pattern = as_assignment_pattern(target)) {
         return any_of(pattern->elements());
