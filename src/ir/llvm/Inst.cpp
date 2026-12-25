@@ -120,8 +120,7 @@ bool BodyEmitter::produces_string_temp(Index i) {
         case Inst::Tag::StrFromPacked:
         case Inst::Tag::Sformatf:
         case Inst::Tag::EnumName:
-        case Inst::Tag::ContainerFmtP:
-        case Inst::Tag::TaggedFmtP:
+        case Inst::Tag::FormatP:
         case Inst::Tag::StrRepl:
             return true;
         // `p.get_randstate()` renders a fresh string (LRM 9.7); every other
@@ -1020,68 +1019,12 @@ void BodyEmitter::lower_inst(Index i) {
                             vg,
                             ng,
                             lg,
-                            b_.getInt32(width),
-                            b_.getInt32(info.fmt_fallback),
-                            b_.getInt32(info.is_signed),
                             alloc_site_global(loc_text(i), "string") });
             return;
         }
-        case Inst::Tag::ContainerFmtP: {
-            const Guarded box = place(p.op_type.op, Access::Read);
-            b_.CreateCall(RUNTIME_FN(rt_container_format_p),
-                          { str_of(i),
-                            lv_handle_ptr(box, HandleUse::Read),
-                            b_.getInt32(is_queue_type(box.type) ? 1 : 0),
-                            design_.elem_scalar_global(box.type),
-                            alloc_site_global(loc_text(i), "string") });
+        case Inst::Tag::FormatP:
+            lower_format_p(i);
             return;
-        }
-        case Inst::Tag::TaggedFmtP: {
-            const auto  info = ir_->extra_data<TaggedFmtInfo>(p.op_extra.extra);
-            const Index val  = p.op_extra.op;
-            // The runtime picks the member by tag and formats it by that member's own
-            // sign (the table below), so the flat value's own is not consulted.
-            const uint32_t     unsigned_flat = 0;
-            llvm::Value* const arr           = build_rt_args({ &val, 1 }, { &unsigned_flat, 1 });
-
-            constexpr uint32_t stride = sizeof(TaggedFmtEntry) / sizeof(uint32_t);
-            llvm::Type* const  i32    = b_.getInt32Ty();
-            std::vector<llvm::Constant*> names, lens, widths, signs;
-            for (uint32_t w = static_cast<uint32_t>(info.members.start);
-                 w < static_cast<uint32_t>(info.members.end); w += stride) {
-                const auto e = ir_->extra_data<TaggedFmtEntry>(static_cast<ExtraIndex>(w));
-                names.push_back(b_.CreateGlobalString(ir_->extra_bytes(e.name_at, e.name_len)));
-                lens.push_back(llvm::ConstantInt::get(i32, e.name_len));
-                widths.push_back(llvm::ConstantInt::get(i32, e.width));
-                signs.push_back(llvm::ConstantInt::get(i32, e.is_signed));
-            }
-            const auto count = static_cast<uint32_t>(names.size());
-
-            auto* const nty = llvm::ArrayType::get(raw_ptr_ty(), count);
-            auto* const uty = llvm::ArrayType::get(i32, count);
-            auto* const ng  = new llvm::GlobalVariable(env_->llmod, nty, /*isConstant=*/true,
-                                                       llvm::GlobalValue::PrivateLinkage,
-                                                       llvm::ConstantArray::get(nty, names),
-                                                       "clotho.tagfmt.names");
-            auto* const lg  = new llvm::GlobalVariable(env_->llmod, uty, /*isConstant=*/true,
-                                                       llvm::GlobalValue::PrivateLinkage,
-                                                       llvm::ConstantArray::get(uty, lens),
-                                                       "clotho.tagfmt.lens");
-            auto* const wg  = new llvm::GlobalVariable(env_->llmod, uty, /*isConstant=*/true,
-                                                       llvm::GlobalValue::PrivateLinkage,
-                                                       llvm::ConstantArray::get(uty, widths),
-                                                       "clotho.tagfmt.widths");
-            auto* const sg  = new llvm::GlobalVariable(env_->llmod, uty, /*isConstant=*/true,
-                                                       llvm::GlobalValue::PrivateLinkage,
-                                                       llvm::ConstantArray::get(uty, signs),
-                                                       "clotho.tagfmt.signs");
-
-            b_.CreateCall(RUNTIME_FN(rt_tagged_format_p),
-                          { str_of(i), arr, b_.getInt32(info.width), b_.getInt32(info.tag_bits),
-                            b_.getInt32(count), ng, lg, wg, sg,
-                            alloc_site_global(loc_text(i), "string") });
-            return;
-        }
         case Inst::Tag::StrFromPacked: {
             // X bits read as 0 because the runtime reads must-bits only.
             const ValueType t   = type_of(p.unary);

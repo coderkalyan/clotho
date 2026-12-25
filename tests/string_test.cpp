@@ -1504,9 +1504,8 @@ TEST_CASE("runtime format reconciles a mismatched argument like the constant pat
 
 // %p of a SINGULAR value is defined as that value "as [it] would [print]
 // unformatted" (LRM 21.2.1.6's closing paragraph), which needs no aggregate
-// machinery -- so it works through a runtime format even though the frontend
-// cannot splice it away. The runtime's renderer must agree with the frontend's
-// expand_p_scalar: minimal decimal at the operand's own signedness, %g for a
+// machinery, so it works through a runtime format. It must print what a constant
+// format prints: minimal decimal at the operand's own signedness, %g for a
 // real, quotes around a string.
 //
 // A string LITERAL argument is a packed bit[N] (LRM 5.9), not a string, and with

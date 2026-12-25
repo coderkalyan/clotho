@@ -333,7 +333,9 @@ OPCODE(StrRepl,               "str_repl",                 Binary,      fx::none,
 OPCODE(StrSubstr,             "str_substr",               OpExtra,     fx::none,    ty::str,       StrSubstrInfo)
 // "" when no member matches (LRM 6.19.2).
 OPCODE(EnumName,              "enum_name",                OpExtra,     fx::none,    ty::str,       EnumNameInfo)
-OPCODE(ContainerFmtP,         "container_fmt_p",          OpType,      fx::none,    ty::str)
+// The `%p` text of a value (LRM 21.2.1.6). The op is the value itself, or the place of an
+// unpacked struct, an array or a container.
+OPCODE(FormatP,               "format_p",                 OpExtra,     fx::none,    ty::str,       FormatPInfo)
 // LRM 11.9 tag check: falls through or ends the run; an x/z tag matches nothing. Like CaseViol it
 // is synthesizable: the language's own simulation-time assertion with no hardware, and refusing it
 // would refuse every tagged union.
@@ -342,7 +344,6 @@ OPCODE(TaggedCheck,           "tagged_check",             OpExtra,     fx::hw,  
 // design's state. A kind whose sanitizer is off generates no code, but the instruction still
 // keeps the process that holds it from being fused or removed.
 OPCODE(ReportIf,              "report_if",                OpImm,       fx::hw,      ty::none)
-OPCODE(TaggedFmtP,            "tagged_fmt_p",             OpExtra,     fx::none,    ty::str,       TaggedFmtInfo)
 // Bytes MSB first, 0x00 bytes dropped.
 OPCODE(StrFromPacked,         "str_from_packed",          Unary,       fx::none,    ty::str)
 // Packs MSB first, right-justified to the target width.

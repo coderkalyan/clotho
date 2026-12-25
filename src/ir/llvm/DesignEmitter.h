@@ -8,6 +8,7 @@
 namespace clotho::ir::backend {
 
 class BodyEmitter;
+class PrintDescReader;
 
 class DesignEmitter : private EmitShared, private Emitter {
 public:
@@ -479,6 +480,14 @@ private:
                             std::vector<KeyField>& out);
 
     llvm::Constant* key_table(Ref type, bool is_signed = false, llvm::StructType* flat_slot = nullptr);
+
+    // -- %p (LRM 21.2.1.6) --
+
+    // The rt_print_type of a value stored as `type`, whose source type `desc` describes.
+    // `count` is the length of an array slice, whose `type` is that of the whole array.
+    llvm::Constant* print_type(const std::string& desc, Ref type, std::optional<uint64_t> count);
+    llvm::Constant* print_node(PrintDescReader& desc, Ref type, uint32_t width, std::optional<uint64_t> count);
+    llvm::Constant* print_constant(llvm::Constant* value, const char* name);
 
     uint32_t agg_buf_idx(Signal sig) const;
 

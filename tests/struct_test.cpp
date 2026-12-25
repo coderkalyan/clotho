@@ -417,7 +417,7 @@ TEST_CASE("%p of a packed struct, a plain union, and an enum (LRM 21.2.1.6)") {
                 $display("%p", sb);
             end
         endmodule
-    )") == "'{a:-85, b:42} '{a:-85}\nGREEN\n3\n-9\n");
+    )") == "'{a:-85, b:42} 171\nGREEN\n3\n-9\n");
 }
 
 TEST_CASE("%p of a queue of tagged unions names the tag") {

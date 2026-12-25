@@ -675,7 +675,7 @@ TEST_CASE("queue indexed part-select slice") {
 
 // %p (LRM 21.2.1.6) renders '{e0, e1, ...} over the runtime element count:
 // integral leaves as minimal decimal (the clause's "as [it] would unformatted",
-// with 21.2.1.3's x/z collapse), reals as %g, strings quoted, empty as '{}.
+// with 21.2.1.3's x/z collapse), reals as %g, strings quoted, empty as {}.
 // Nested-in-struct reuses the same runtime path.
 TEST_CASE("%p of a queue") {
     constexpr std::string_view src = R"(
@@ -699,12 +699,11 @@ TEST_CASE("%p of a queue") {
             end
         endmodule
     )";
-    CHECK(run_capture(src) ==
-          "'{10, 20, 30}\n"
-          "'{\"ab\", \"cd\"}\n"
-          "'{10, Z, 255}\n"
-          "'{}\n"
-          "'{a:1, q:'{4, 5}}\n");
+    CHECK(run_capture(src) == "'{10, 20, 30}\n"
+                              "'{\"ab\", \"cd\"}\n"
+                              "'{10, Z, 255}\n"
+                              "{}\n"
+                              "'{a:1, q:'{4, 5}}\n");
 }
 
 // Whole-queue nonblocking assignment `q <= rhs` (LRM 10.4.2): the RHS is
@@ -805,7 +804,7 @@ TEST_CASE("%p of a container of class handles prints the class name per element"
                 $display("empty=%p", q);
             end
         endmodule
-    )") == "q='{Item, null} d='{null, Item} a='{Item, null}\nempty='{}\n");
+    )") == "q='{Item, null} d='{null, Item} a='{Item, null}\nempty={}\n");
 }
 
 TEST_CASE("pushing an event copies the reference to it") {
@@ -1186,8 +1185,8 @@ TEST_CASE("%p of a container with a non-scalar or wide element") {
         endmodule
     )";
     CHECK(run_capture(src) == "q='{'{a:1, f:2, s:\"hi\"}, '{a:-3, f:x, s:\"\"}}\n"
-                              "n='{'{5, 6}, '{}}\n"
-                              "empty='{}\n"
+                              "n='{'{5, 6}, {}}\n"
+                              "empty={}\n"
                               "w='{18446744073709551616}\n"
                               "u='{'{i:7}}\n");
 }

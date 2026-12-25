@@ -1435,7 +1435,7 @@ TEST_CASE("%p of an associative array renders '{key:value} in key order") {
               end
             endmodule
         )");
-        CHECK(out == "'{}\n'{1:10, 2:20, 3:30}\n");
+        CHECK(out == "{}\n'{1:10, 2:20, 3:30}\n");
     }
     SUBCASE("string key, string value") {
         const std::string out = run_capture(R"(
@@ -1623,16 +1623,8 @@ TEST_CASE("assoc whole-array equality (P4a)") {
     }
 }
 
-// P4d: `%p` of an assoc renders each key by the
-// ordinary %p leaf rules (LRM 21.2.1.6), in sorted-key order. An unpacked
-// struct / fixed-array key has no plane value, and the pre-existing code
-// unconditionally tried to Load-and-format it through the SCALAR leaf path
-// (which assumes a packed value and crashed -- a slang assertion casting the
-// key's unpacked struct type as packed) instead of the aggregate lvalue path
-// `a[k]` itself already splits on (key_operand()). Fixed to make that same
-// split; a bare queue / dynamic-array / associative-array key (P2/P3) still
-// refuses %p cleanly, matching the pre-existing "container VALUE element"
-// limitation (expand_p_scalar's is_handle_ref guard) rather than crashing.
+// `%p` of an associative array prints each key as any other value, in the order of
+// the keys (LRM 21.2.1.6, 7.9).
 TEST_CASE("assoc %p rendering (P4d)") {
     SUBCASE("struct key: renders without crashing, in sorted-key order") {
         constexpr std::string_view src = R"(
@@ -1676,8 +1668,8 @@ TEST_CASE("assoc %p rendering (P4d)") {
                                   "'{C:4}\n"
                                   "'{'{b:1, m:'{10:20}}:5}\n");
     }
-    SUBCASE("a bare queue key refuses %p cleanly (no crash)") {
-        const LowerResult r = lower_text(R"(
+    SUBCASE("a queue key prints its elements") {
+        constexpr std::string_view src = R"(
             module m;
                 typedef int q_t[$];
                 int a [q_t];
@@ -1686,9 +1678,8 @@ TEST_CASE("assoc %p rendering (P4d)") {
                     $display("%p", a);
                 end
             endmodule
-        )");
-        CHECK_FALSE(r.ok);
-        CHECK(r.diagnostic_text().find("container or aggregate element") != std::string::npos);
+        )";
+        CHECK(run_capture(src) == "'{'{1, 2, 3}:5}\n");
     }
 }
 

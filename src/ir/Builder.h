@@ -412,11 +412,8 @@ public:
     };
     // e.name(): a new string value naming the enum member whose value equals
     // `val`. `members` is the value/source-name table in declaration order; the
-    // runtime byte-compares `val`'s must plane against each row. With
-    // `fmt_fallback` set, a value matching no member renders as a decimal leaf
-    // instead of "" — LRM 21.2.1.6's rule for `%p` of an enum, as against LRM
-    // 6.19.2's "" for `.name()`.
-    Index enum_name(Index val, std::span<const EnumNameRow> members, bool fmt_fallback, bool is_signed, SourceLoc loc);
+    // runtime byte-compares `val`'s planes against each row.
+    Index enum_name(Index val, std::span<const EnumNameRow> members, SourceLoc loc);
     // Guard a tagged-union member access against the union's current tag (LRM
     // 11.9). `tag` is the extracted tag value, `expected` the accessed member's
     // fieldIndex, `is_write` true for an assignment, `member` the accessed
@@ -429,21 +426,9 @@ public:
                        std::string_view                  member,
                        std::span<const std::string_view> names,
                        SourceLoc                         loc);
-    // One member of the tagged_fmt_p table: its source name, its own payload width
-    // in bits (0 for a `void` member), and whether that payload is signed.
-    struct TaggedFmtRow {
-        std::string_view name;
-        uint32_t         width;
-        bool             is_signed;
-    };
-    // %p of a tagged union (LRM 21.2.1.6): a new string value holding
-    // `tag:value` for whichever member `value`'s tag selects. `width` is the flat
-    // value's total width and `tag_bits` its high discriminant bits.
-    Index tagged_fmt_p(Index                          value,
-                       uint32_t                       width,
-                       uint32_t                       tag_bits,
-                       std::span<const TaggedFmtRow>  members,
-                       SourceLoc                      loc);
+    // The `%p` text of `value`, of type `type`, as a new string value; `desc` is the
+    // PrintKind byte string of its source type, and `exact` is FormatPInfo's.
+    Index format_p(const Operand& value, Ref type, std::string_view desc, bool exact, SourceLoc loc);
     // Packed cast of a string to target packed type `type`.
     Index str_to_packed(Index str, Ref type, SourceLoc loc);
 
@@ -636,10 +621,6 @@ public:
     // will meet a %t.
     Index sformat_dyn(Place dst, Index fmt_value, std::span<const FmtArg> args, uint64_t tick_scale, SourceLoc loc);
     Index sformatf_dyn(Index fmt_value, std::span<const FmtArg> args, uint64_t tick_scale, SourceLoc loc);
-    // %p of a queue / dynamic array: render `'{e0, e1, ...}` over the runtime
-    // element count. `handle` is the container place, `container_type` the
-    // interned Queue / DynArray type. Yields a new string value.
-    Index container_fmt_p(Place handle, Ref container_type, SourceLoc loc);
     // $ferror: write descriptor `fd`'s error message into the string at `dst`.
     // Yields the error code.
     Index ferror(Place dst, Index fd, SourceLoc loc);

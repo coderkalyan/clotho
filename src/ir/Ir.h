@@ -1582,16 +1582,8 @@ struct EnumNameEntry {
 struct EnumNameInfo {
     // The member rows, as back-to-back EnumNameEntry records.
     ExtraRun<EnumNameEntry> entries;
-    // 1 when a value matching no member renders as a decimal leaf rather than ""
-    // — LRM 21.2.1.6's rule for `%p` of an enum, against LRM 6.19.2's "" for
-    // `.name()`.
-    uint32_t fmt_fallback;
-    // Nonzero when the enum's base type is signed, so the decimal fallback prints
-    // a negative value with its sign.
-    uint32_t is_signed;
 
-    static constexpr auto fields =
-      std::tuple{ &EnumNameInfo::entries, &EnumNameInfo::fmt_fallback, &EnumNameInfo::is_signed };
+    static constexpr auto fields = std::tuple{ &EnumNameInfo::entries };
 };
 
 // One member of a tagged union's name table, in tag order (its slang
@@ -1637,39 +1629,36 @@ struct TaggedCheckInfo {
                                                &TaggedCheckInfo::names };
 };
 
-// One member of a tagged union's `%p` format table, in tag order.
-struct TaggedFmtEntry {
-    // First extra word of the packed member name bytes.
-    ExtraIndex name_at;
-    // Name length in bytes.
-    uint32_t name_len;
-    // The member's own payload width in bits, which is what LRM 21.2.1.6 prints
-    // ("the currently valid element") rather than the union's full payload region.
-    // Zero for a `void` member, whose tag prints with no `:value` at all.
-    uint32_t width;
-    // Nonzero when the member's type is signed, so its decimal payload prints with
-    // a sign (21.2.1.6 prints a singular element as it would print unformatted).
-    uint32_t is_signed;
-
-    static constexpr auto fields = std::tuple{ &TaggedFmtEntry::name_at,
-                                               &TaggedFmtEntry::name_len,
-                                               &TaggedFmtEntry::width,
-                                               &TaggedFmtEntry::is_signed };
+// What `format_p` knows of the source type of its operand, beyond the IR type: a byte
+// string holding one node per type, each a kind and then what the kind needs, its parts
+// last and in order. A name is a u32 length and the characters; every number is a
+// little-endian u32 unless it says otherwise.
+enum class PrintKind : uint8_t {
+    Integral,     // u8 signed
+    Real,         //
+    String,       //
+    Handle,       // name of what a handle that is not null refers to
+    Enum,         // u8 signed, count, then per enumerator its value and name
+    PackedStruct, // count, then per member: name, low bit, width, node
+    Tagged,       // tag bits, count, then per member: name, width (0: void), node
+    Struct,       // count, then per member: name, node
+    List,         // a fixed array, dynamic array or queue: the element's node
+    Assoc,        // the key's node, the value's node
 };
 
-// Extra payload for `tagged_fmt_p`: what the runtime needs to render a tagged
-// union as LRM 21.2.1.6's `tag:value`. The active member is only known at run
-// time, so unlike a struct this cannot be expanded to literal text at lower time.
-struct TaggedFmtInfo {
-    // Total width of the flat {tag, gap, payload} value.
-    uint32_t width;
-    // High discriminant bits; 0 for a single-member tagged union.
-    uint32_t tag_bits;
-    // One entry per member, in tag order, as back-to-back TaggedFmtEntry records.
-    ExtraRun<TaggedFmtEntry> members;
+// Extra payload for `format_p`.
+struct FormatPInfo {
+    // Of the operand. An array slice has the slice's own type here.
+    Ref type;
+    // The PrintKind byte string, packed at `desc` for `desc_len` bytes.
+    ExtraIndex desc;
+    uint32_t   desc_len;
+    // 1 for bytes that differ wherever the value does, which $monitor compares, in
+    // place of the text.
+    uint32_t exact;
 
     static constexpr auto fields =
-      std::tuple{ &TaggedFmtInfo::width, &TaggedFmtInfo::tag_bits, &TaggedFmtInfo::members };
+      std::tuple{ &FormatPInfo::type, &FormatPInfo::desc, &FormatPInfo::desc_len, &FormatPInfo::exact };
 };
 
 // Which 4-state bit values a CountBits op tallies (LRM 20.9 $countbits control

@@ -1626,28 +1626,6 @@ void rt_queue_move(rt_queue* dst, rt_queue* src, const rt_elem_ops* ops);
 void rt_queue_append_range(rt_queue* dst, const rt_queue* src, const rt_elem_ops* ops,
                            uint64_t bound, int64_t lo, int64_t hi, const rt_alloc_site* site);
 
-// Render a queue (is_queue != 0) or dynamic array as `%p` text `'{e0, ...}`
-// (LRM 21.2.1.6) into `out`. An integral element has at most 64 bits. `site`
-// locates the format for an allocation-failure report.
-void rt_container_format_p(rt_string*           out,
-                           const void*          handle,
-                           int32_t              is_queue,
-                           const rt_scalar*     elem,
-                           const rt_alloc_site* site);
-
-// Render a tagged union as `%p` assignment-pattern text (LRM 21.2.1.6: "In the
-// case of a tagged union, it shall print "tag:value" along with the currently
-// valid element") into `out`. `v` carries the whole flat {tag, gap, payload}
-// value's planes; `width` is its total width and `tag_bits` its high discriminant
-// bits. `names` / `name_lens` / `widths` / `signs` are the per-member table in tag
-// order, where a width of 0 marks a `void` member, printed as its tag with no
-// `:value`, and `signs` selects a signed decimal payload. A tag that is x/z or
-// names no member has no valid element to print, so the whole flat value renders
-// as one decimal leaf instead (docs/LRM_NOTES.md, note 32).
-void rt_tagged_format_p(rt_string* out, const rt_arg* v, uint32_t width, uint32_t tag_bits,
-                        uint32_t count, const char* const* names, const uint32_t* name_lens,
-                        const uint32_t* widths, const uint32_t* signs, const rt_alloc_site* site);
-
 // The same for a queue, whose positions are those of the ring's logical order.
 void rt_queue_reverse(rt_queue* h, const rt_elem_ops* ops);
 void rt_queue_sort(rt_queue*            h,
@@ -1733,6 +1711,67 @@ uint8_t* rt_key_encode_nested(const rt_key_field* f,
 // Writes the key whose bytes are `bytes` to the storage at `key`, which holds a value of the
 // key type already. `site` locates a failed allocation.
 void rt_key_decode(const rt_key_table* t, const uint8_t* bytes, uint32_t len, void* key, const rt_alloc_site* site);
+
+// -- `%p` (LRM 21.2.1.6) --
+//
+// What rt_format_p (runtime/Pattern.cpp) needs to know of a value's source type and of where
+// its parts are stored. The backend emits these as constants, one per type that is printed.
+typedef struct rt_print_type rt_print_type;
+
+enum {
+    rt_print_integral      = 0, // any packed value that prints as one number
+    rt_print_real          = 1, // a double, or a float where `width` is 32
+    rt_print_string        = 2, // an rt_string
+    rt_print_handle        = 3, // a word that is zero for null
+    rt_print_enum          = 4,
+    rt_print_packed_struct = 5, // and an unpacked union, as a struct of its first member
+    rt_print_tagged        = 6, // a tagged union
+    rt_print_struct        = 7, // an unpacked struct
+    rt_print_array         = 8, // a fixed-size unpacked array
+    rt_print_dynarr        = 9,
+    rt_print_queue         = 10,
+    rt_print_assoc         = 11,
+};
+
+typedef struct rt_print_member {
+    const char* name;
+    // rt_print_struct: the member's byte offset. rt_print_packed_struct: its low bit.
+    uint64_t             at;
+    const rt_print_type* type;  // null for a void member of a tagged union
+    const uint8_t*       value; // rt_print_enum: see rt_print_type::width
+} rt_print_member;
+
+struct rt_print_type {
+    uint32_t kind;
+    // Of a packed or real value. An enumerator's value is its 1 bits, its x or z bits and
+    // its z bits, each in the whole bytes of `width` bits.
+    uint32_t width;
+    uint32_t is_signed;
+    // Of a packed value in its own slot, as in rt_scalar.
+    uint32_t               four_state;
+    uint32_t               z_off;
+    uint32_t               tag_bits; // rt_print_tagged
+    uint64_t               count;    // members or enumerators; elements of a fixed array
+    uint64_t               stride;   // from one element of an array or container to the next
+    const rt_print_member* members;
+    const rt_print_type*   elem; // of an array or container
+    // rt_print_assoc. A struct, array or container key is decoded with `key_table` into a
+    // slot `key_ops` describes; otherwise both are null.
+    const rt_print_type* key;
+    const rt_key_table*  key_table;
+    const rt_elem_ops*   key_ops;
+    uint32_t             key_signed;
+    const char*          handle_name; // rt_print_handle
+};
+
+// Write the value stored at `value` to `out` as `%p` text or, if `exact`, as bytes that
+// differ wherever the value does, for $monitor to compare. `site` locates the format for an
+// allocation-failure report.
+void rt_format_p(rt_string*           out,
+                 const void*          value,
+                 const rt_print_type* type,
+                 uint32_t             exact,
+                 const rt_alloc_site* site);
 
 // -- SystemVerilog associative arrays --
 //
@@ -2023,14 +2062,16 @@ void rt_string_tolower(rt_string* dst, const rt_string* src, const rt_alloc_site
 // 1 bits, x or z bits and z bits, `vbytes` = 3 * ((width+7)/8) bytes in all, and
 // `values` is the `count` member values in that layout packed contiguously
 // (`vbytes` each); `names` / `lens` are the parallel name table. Byte-compared,
-// so x and z bits match only themselves at any width. With `fmt_fallback` set, a
-// value matching no member instead renders as a decimal leaf of `width` bits,
-// signed when `is_signed` — LRM §21.2.1.6's rule for `%p` of an enum ("according
-// to the base type"), against §6.19.2's "" for `.name()`.
+// so x and z bits match only themselves at any width.
 // `site` locates the name() call for an allocation-failure report.
-void rt_enum_name(rt_string* dst, const uint8_t* val, uint32_t vbytes, uint32_t count, const uint8_t* values,
-                  const char* const* names, const uint32_t* lens, uint32_t width, uint32_t fmt_fallback,
-                  uint32_t is_signed, const rt_alloc_site* site);
+void rt_enum_name(rt_string*           dst,
+                  const uint8_t*       val,
+                  uint32_t             vbytes,
+                  uint32_t             count,
+                  const uint8_t*       values,
+                  const char* const*   names,
+                  const uint32_t*      lens,
+                  const rt_alloc_site* site);
 
 // s[i] = c ($.putc()): a no-op when i is out of range or (c & 0xff) == 0 — a
 // string never contains a 0 byte (LRM §6.16.2).

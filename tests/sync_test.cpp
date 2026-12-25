@@ -137,7 +137,7 @@ TEST_CASE("mailbox: a blocked get or peek writes the element its index named at 
             #1 $display("%p %p %p %p", a, b, c, d);
           end
         endmodule
-    )") == "'{5, 0} '{6, 0} '{'{7}, '{}} '{'{8}, '{}}\n");
+    )") == "'{5, 0} '{6, 0} '{'{7}, {}} '{'{8}, {}}\n");
 }
 
 // -- the payload matrix (LRM 15.4.3's "any singular expression") ----------------

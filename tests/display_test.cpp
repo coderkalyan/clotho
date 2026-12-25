@@ -610,3 +610,100 @@ TEST_CASE("%p of a virtual interface through a class parameter (uvm_resource sha
     )");
     CHECK(out == "unset: null\nbound: some_if\nint:   42\n");
 }
+
+TEST_CASE("%p prints an element of any type the same way in every container (LRM 21.2.1.6)") {
+    // "An unpacked data type is traversed until reaching a singular data type."
+    constexpr std::string_view src = R"(
+        module m;
+            typedef enum {X, Y} e_t;
+            typedef struct packed { logic [3:0] a; logic b; } p_t;
+            typedef union tagged { p_t p; e_t e; void v; } u_t;
+            e_t q[$] = '{Y, X}, d[] = '{Y, e_t'(-1)}, f[2] = '{Y, X};
+            p_t s[$] = '{5'b10101};
+            p_t [1:0] w[$] = '{10'b1010100001};
+            union packed { struct packed {bit [3:0] a, b;} s; bit [7:0] r; } pu[$] = '{8'h12};
+            struct { e_t e[$]; p_t p; u_t u[2]; } st[1];
+            typedef int int2_t[2];
+            typedef int iq_t[$];
+            int m[e_t], by_array[int2_t], by_queue[iq_t];
+            p_t a[int];
+            initial begin
+                iq_t k = '{3, 4};
+                st[0].e = '{Y};
+                st[0].p = 5'b00011;
+                st[0].u[0] = tagged p 5'b10101;
+                st[0].u[1] = tagged e Y;
+                m[Y] = 3;
+                by_array['{1, 2}] = 5;
+                by_queue[k] = 6;
+                a[4] = 5'b10101;
+                $display("%p %p %p", q, d, f);
+                $display("%p %p %p", s, w, pu);
+                $display("%p", st);
+                $display("%p %p %p %p", m, a, by_array, by_queue);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "'{Y, X} '{Y, -1} '{Y, X}\n"
+                              "'{'{a:10, b:1}} '{673} '{18}\n"
+                              "'{'{e:'{Y}, p:'{a:1, b:1}, u:'{'{p:'{a:10, b:1}}, '{e:Y}}}}\n"
+                              "'{Y:3} '{4:'{a:10, b:1}} '{'{1, 2}:5} '{'{3, 4}:6}\n");
+}
+
+TEST_CASE("%p prints a string as a literal that holds it (LRM 21.2.1.6, 5.9)") {
+    constexpr std::string_view src = R"(
+        module m;
+            string s = "a\"b\\c\n1";
+            string q[$], f[1], k[string];
+            struct { string s; } st;
+            initial begin
+                q = '{s};
+                f[0] = s;
+                st.s = s;
+                k["k\"1"] = s;
+                $display("%p %p %p", s, q, f);
+                $display("%p %p", st, k);
+                $display("%p|%p|%0d", "50%d", "x\"y", 7);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == R"("a\"b\\c\n1" '{"a\"b\\c\n1"} '{"a\"b\\c\n1"}
+'{s:"a\"b\\c\n1"} '{"k\"1":"a\"b\\c\n1"}
+"50%d"|"x\"y"|7
+)");
+}
+
+TEST_CASE("%P is %p (LRM 21.2.1.1, Table 21-1)") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef enum {ON, OFF} sw_t;
+            struct { int a, b; } st = '{1, 2};
+            sw_t e = OFF;
+            initial $display("%P|%0P|%P|%%P|%0d", "abc", e, st, 7);
+        endmodule
+    )";
+    CHECK(run_capture(src) == "\"abc\"|OFF|'{a:1, b:2}|%P|7\n");
+}
+
+TEST_CASE("$strobe and $monitor print a %p argument when the value changes (LRM 21.2.2, 21.2.3)") {
+    // 4'b1x00 and 4'b1x01 both print X in decimal, and both changes are changes.
+    constexpr std::string_view src = R"(
+        module m;
+            logic [3:0] f[1];
+            logic [3:0] q[$];
+            initial begin
+                f[0] = 4'b1x00;
+                $monitor("%p %p", f, q);
+                #1 f[0] = 4'b1x01;
+                #1 q.push_back(4'b1x00);
+                #1 q[0] = 4'b1x01;
+                #1 q[0] = 2;
+                #1 f[0] = 1;
+                   $strobe("strobe %p", q);
+                   q.push_back(3);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "'{X} {}\n'{X} {}\n'{X} '{X}\n'{X} '{X}\n'{X} '{2}\n"
+                              "strobe '{2, 3}\n'{1} '{2, 3}\n");
+}
