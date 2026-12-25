@@ -72,7 +72,7 @@ the same rule. Every overflowing operation prints one run-time warning on stderr
 suppressed, naming the queue (when it is a design variable) and giving the element count
 it could not hold; Icarus Verilog also warns on each.
 
-Code: `src/runtime/Queue.cpp` (`q_apply_bound_ops`, `rt_queue_drop_tail`), `src/runtime/Containers.cpp` (`rt_queue_assign`, `rt_queue_assign_dynarr`), `src/runtime/Reports.cpp` (`rt_queue_overflow_report`). Tests: `tests/queue_test.cpp` ("a bounded queue keeps its first N+1 elements on every write path"), `tests/lrm/queues/bounded_push_back_overflow`, `tests/lrm/queues/bounded_push_front_overflow`, `tests/lrm/array_locator_methods/find_all`.
+Code: `src/runtime/Sequence.h` (`apply_bound`), `src/runtime/Queue.cpp` (`rt_queue_drop_tail`), `src/runtime/Containers.cpp` (`rt_queue_append_range`, `rt_queue_assign`, `rt_queue_assign_dynarr`), `src/runtime/Reports.cpp` (`rt_queue_overflow_report`). Tests: `tests/queue_test.cpp` ("a bounded queue keeps its first N+1 elements on every write path"), `tests/lrm/queues/bounded_push_back_overflow`, `tests/lrm/queues/bounded_push_front_overflow`, `tests/lrm/array_locator_methods/find_all`.
 
 ## 7. Unknown elements in `min` and `max` (7.12.1)
 
@@ -560,9 +560,9 @@ Code: `src/lower/Subroutines.cpp` (`declare_static_return`, `implicit_return_ref
 - an **input** port whose net the module drives itself (an `assign`, a gate output, a child's output port): the outer net sees that driver when coerced and does not when copied;
 - an **output** port whose outer net has other drivers (another assignment, gate or output port reaching the same bits, or the pull of a `tri0` / `tri1` / supply net), when the module **reads** its own net: it sees the resolved value when coerced and only its own drivers when copied. "The same bits" is decided as the driver tracking decides it: constant and genvar selects of a packed, multi-dimensional or unpacked-array net (an element, a part select, an indexed `+:` / `-:` select) are told apart per instance, so the instances of a generate loop that each drive their own slice of one net, as basejump_stl's `bsg_wormhole_concentrator_in` does with `.data_o(fifo_data_lo[i])`, do not count against each other. A net's continuous drivers cannot be indexed at run time (slang rejects it), so the whole-net fallback covers only a shape the tracking cannot place.
 
-A module that only drives its output net cannot tell, and any number of output ports driving one net is the multiple-driver case 23.3.3.2 permits, so those are accepted. A variable port is never coerced (23.3.3.2), and an unconnected port has no outer net. The message says which case it is and names `--allow-port-coercion`. A modport port is not copied: it names the interface's own item, "a local name for a hierarchical reference" (25.5). Of modport ports, only a net listed as `input` or `output` can meet these two cases.
+A module that only drives its output net cannot tell, and any number of output ports driving one net is the multiple-driver case 23.3.3.2 permits, so those are accepted. A variable port is never coerced (23.3.3.2), and an unconnected port has no outer net. The message says which case it is, and names `--allow-port-coercion` when the flag would coerce the port. A modport port is not copied: it names the interface's own item, "a local name for a hierarchical reference" (25.5). Of modport ports, only a net listed as `input` or `output` can meet these two cases.
 
-`--allow-port-coercion` coerces exactly those ports: the inner net takes the outer net's storage, as for an `inout` port, so every driver of both resolves together. It needs a port connected to a whole net of its own width; a variable, a select, a concatenation, an expression or another width is an error. slang's own `port-coercion` warnings ("coerced to 'inout'") are not shown, since they flag every net with a port driver beside another driver and claim a coercion that did not happen. iverilog always coerces, so it matches the flag and not the default.
+`--allow-port-coercion` coerces exactly those ports: the inner net takes the outer net's storage, as for an `inout` port, so every driver of both resolves together. It needs a port connected to a whole net of its own width; a variable, a select, a concatenation, an expression or another width is an error with or without the flag. slang's own `port-coercion` warnings ("coerced to 'inout'") are not shown, since they flag every net with a port driver beside another driver and claim a coercion that did not happen. iverilog always coerces, so it matches the flag and not the default.
 
 Code: `src/lower/Types.cpp` (`needs_port_coercion`, `build_inout_aliases`). Tests: `tests/xhier_test.cpp` ("an input port the module drives is refused unless coercion is allowed", "an output port read by its module while its net has other drivers is refused unless coercion is allowed", "ports whose coercion changes nothing are accepted by default").
 
@@ -1386,13 +1386,13 @@ literal without x or z bits is 2-state, so `1` is an `int`.
 
 Decided by the project owner. The types are slang's; `map` itself is not lowered (#63).
 
-## 82. A forking function in a `$strobe` or `$monitor` argument (13.4.4, 4.4.2.9)
+## 82. A scheduling function in a `$strobe` or `$monitor` argument (13.4.4, 4.4.2.9)
 
 The standard does not say when such an argument is evaluated. Clotho evaluates it in the Postponed
 region, where no thread of an initial or always procedure makes the call and no side effect is
-allowed, so calling a function that forks there is an error.
+allowed, so reaching a statement there that forks or schedules an event is an error.
 
-Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`check_spawn_roots`). Tests:
+Ruled by the LRM judges (Inferred). Code: `src/ir/Schedules.cpp` (`check_schedules`). Tests:
 `tests/fork_test.cpp`.
 
 ## 83. A forking function exported through DPI (13.4.4, 35.2.1, 35.7)
@@ -1402,7 +1402,7 @@ subroutine call creates no thread (9.5), so it is the thread that called the imp
 is legal when an initial or always procedure made that call. Clotho refuses the export as
 unsupported (#336).
 
-Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`check_spawn_roots`). Tests:
+Ruled by the LRM judges (Inferred). Code: `src/ir/Schedules.cpp` (`check_schedules`). Tests:
 `tests/fork_test.cpp`.
 
 ## 84. `force` of an element of an unpacked array variable (10.6.2)
@@ -1479,10 +1479,7 @@ The rest follows the text: an underscore may follow a digit and is ignored, and 
 that begins with no digits is 0, which includes `"inf"` and `"nan"`. Those two simulators
 stop at an underscore and accept both words.
 
-Not implemented for a constant expression, such as a `localparam`, which slang evaluates by
-other rules (#387).
-
-Decided by the project owner. Code: `src/runtime/Strings.cpp` (`parse_double`, `rt_string_atoreal`). Tests: `tests/string_test.cpp` ("atoreal reads the real number a string begins with", "atoreal ignores underscores after a digit").
+Decided by the project owner. Code: `src/runtime/Strings.cpp` (`parse_double`, `rt_string_atoreal`); for a constant expression, `patches/slang-string-ato-const.patch`. Tests: `tests/string_test.cpp` ("atoreal reads the real number a string begins with", "atoreal ignores underscores after a digit").
 
 ## 90. A condition with a 1 bit and x or z bits (12.4, 11.4.5)
 
@@ -3888,8 +3885,7 @@ value or array of values", and a queue of elements is an array of values. Deviat
 the locators (#65) and the reductions (#717) on associative arrays.
 - `item.index` can be asked only about dimension 1, and another dimension is an error, at run time
 if the number is not constant: a method visits the elements of one dimension, so it has one index.
-Against it, 7.12.4 numbers the higher dimensions. Deviation: a constant one is reported as
-unsupported (#738).
+Against it, 7.12.4 numbers the higher dimensions.
 - `q.min(, i)` is legal and `i` is unused: the syntax allows it, and only an iterator argument
 "without also specifying a with clause" is banned. Against it, the reason for that ban applies to
 `i` too. Deviation: Clotho rejects it (#383).
@@ -3904,7 +3900,7 @@ Ruled by the LRM judges (Inferred).
 
 - `unique`, `min` and `max` without `with` are illegal on class handles and unpacked structures:
 the clause may be omitted only "if the relational operators (<, >, ==) are defined" for the element
-type. No passage speaks against it. Deviation: Clotho accepts class handles (#736).
+type. No passage speaks against it.
 - `unique` and `unique_index` compare bit for bit, x and z included; each NaN is its own entry and
 0.0 and -0.0 are one. The result has one entry "for each of the expression values found", and x is
 a value. Against it, 7.12.1 names `==`, not `===`.
@@ -3980,7 +3976,8 @@ Ruled by the LRM judges (Inferred).
 
 - `%s` of zero prints nothing, and the zero bytes that pad a byte array on the right are not
 printed: `byte b[0:4]` holding `hi` prints `hi`, since "leading zeros are never printed" and 5.9
-pads that side of an array. Against it, the `$value$plusargs` example shows padding.
+pads that side of an array. Against it, the `$value$plusargs` example shows padding. A zero
+  element between two characters prints as a zero byte does in a packed value (note 33).
 - `%c` prints the low byte of its argument, `B` for `16'h4142`: a conversion to fewer bits drops the
 upper ones. Against it, no sentence covers nonzero upper bits.
 - A string literal that supplies the value of a `%s` is plain text: `$display("%s", "100%d")` prints
@@ -4268,7 +4265,7 @@ formats".
 - `precision_number` counts fractional digits, and a negative one is an error: the example calls 5
 "five fractional digits". Against it, the range is stated for it and `units_number` alike.
 - `$timeformat` takes four arguments or none: the syntax brackets them as one group. Against it, the
-table gives a default for each. Deviation: two are reported as unsupported (#829).
+table gives a default for each.
 - An out-of-range argument is an error, and that call changes nothing: units "shall be integers in
 the range from 2 to -15". Against it, the clause never says "error". Deviation: not checked (#576).
 - The default unit of `%t` is the global precision, whichever construct set it. Against it, the
@@ -4485,8 +4482,7 @@ number may be macros. Against it, the ban on split tokens could cover the contac
 - A formal named in another formal's default is not replaced: expansion "does not introduce new uses
 of the formal arguments". Against it, the sentence is about macro usages.
 - A comment counts as one space and its commas and parentheses separate nothing: `` `"a/**/b`" `` is
-`"a b"`. Against it, a comment "shall not become part of the substituted text". Deviation: no space
-is left (#824).
+`"a b"`. Against it, a comment "shall not become part of the substituted text".
 - A comma directly inside `[]` belongs to the argument, as in `m[i,j]`. Against it, the syntax box
 asks for an expression.
 - The `MACRO4` example of 22.5.1 has typing errors, two kinds of dash among them; the behaviour it
@@ -4498,7 +4494,7 @@ Ruled by the LRM judges (Inferred; a string literal between `` `" `` is Text).
 
 - `` `__LINE__ `` in macro text gives the line on which the usage ends, and in an argument its own
 line: text waits "until the macro is used", and lines count "as each line is read". Against it, the
-first line of the usage serves messages better. Deviation: the first line (#825).
+first line of the usage serves messages better.
 - The condition of `` `ifdef `` may stand on the next line: the directive runs to `` `endif ``.
 Against it, support for several lines is to be specified.
 - A `` `pragma `` ends at its newline: "compiler directives shall be all on one line". Against it,

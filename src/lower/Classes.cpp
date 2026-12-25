@@ -782,7 +782,8 @@ void Lowerer::compute_vtable(const slang::ast::ClassType& clt, ir::Ref class_ref
                            class_type_id(clt),
                            class_decl_id(clt),
                            std::move(iface_slots),
-                           std::move(iface_ids));
+                           std::move(iface_ids),
+                           clt.isAbstract);
     vslot_guard.committed = true;
 }
 

@@ -16,7 +16,12 @@ void BodyEmitter::lower_region(std::span<const Index> region) {
         const uint32_t outer_seq  = std::exchange(gen_seq_, 0);
         const BodyEmitter* const outer_body = std::exchange(design_.lowering_body_, this);
         try {
+            const bool guarded                      = member_.caller != CallerKind::Allowed || member_.checks_schedule;
+            const std::optional<llvm::Value*> outer = guarded ? emit_schedule_guard(i) : std::nullopt;
             lower_inst(i);
+            if (outer) {
+                b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, *outer });
+            }
         } catch (BackendError& e) {
             // Only fill an empty span so an inner instruction keeps its location.
             if (!e.span.valid()) {
@@ -1106,6 +1111,16 @@ void BodyEmitter::lower_inst(Index i) {
             b_.CreateCall(RUNTIME_FN(rt_string_to_packed), { str_of(p.op_type.op), buf, b_.getInt32(to.width) });
             llvm::Value* v = b_.CreateAlignedLoad(int_ty(to.width), buf, llvm::Align(1));
             set_value(i, known_plane(v, to.four_state));
+            return;
+        }
+        case Inst::Tag::StrAppendByte: {
+            const Guarded alv  = place(p.binary.l, Access::Create);
+            llvm::Value*  snap = str_chg_snapshot(alv);
+            b_.CreateCall(RUNTIME_FN(rt_string_append_byte),
+                          { lv_string_ptr(alv, StringUse::Write),
+                            b_.CreateZExt(must_of(p.binary.r), b_.getInt32Ty()),
+                            alloc_site_global(loc_text(i), "string") });
+            str_chg_after(alv, snap);
             return;
         }
         case Inst::Tag::StrAppendPacked: {
