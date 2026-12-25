@@ -1417,6 +1417,12 @@ private:
     llvm::Constant* null_site_global(const SourceText& at, NullKind kind);
 
     void emit_null_handle_check(llvm::Value* handle, Index at, NullKind kind = NullKind::Class);
+    // LRM 13.4.4, ahead of instruction `i` of a marked body. Names this thread for a call or a
+    // `fork` in a body that names one, returning the name to restore after it, if it did;
+    // and stops the run at a statement that schedules an event if the thread may not.
+    std::optional<llvm::Value*> emit_schedule_guard(Index i);
+    // The runtime's record of a thread of this kind (rt_caller), one per LLVM module.
+    llvm::GlobalVariable* caller_record(CallerKind kind);
 
     llvm::Constant* ref_site_global(const SourceText& at, std::string_view formal);
 
