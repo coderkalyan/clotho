@@ -64,8 +64,8 @@ pub(crate) fn evaluate(
     Some(result & width.max_value())
 }
 
-/// The result of a one-operand operator on the width and value of its operand. The
-/// caller cuts it to the width of the expression.
+/// The result of a one-operand operator on the width and value of its operand, before
+/// it is cut to the width of the expression.
 fn unary(operator: UnaryOperator, (width, value): (Width, Option<u64>)) -> Option<u64> {
     let value = value?;
     Some(match operator {
@@ -94,7 +94,6 @@ pub(crate) fn binary(
     // `width` is that of both operands, except for shifts and `concat`, where it is
     // that of the first one.
     Some(match operator {
-        Add => a.wrapping_add(b),
         Subtract => a.wrapping_sub(b),
         Multiply => a.wrapping_mul(b),
         DivideUnsigned => a.checked_div(b)?,
