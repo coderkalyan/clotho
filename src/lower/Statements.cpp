@@ -196,7 +196,7 @@ void Lowerer::lower_procedural_block(const ProceduralBlockSymbol& sym) {
 
     // A deferred assertion outside any procedure is "treated as if it were contained in
     // an always_comb procedure" (LRM 16.4.3). slang wraps it in a plain `always`, and
-    // the grammar admits no other immediate assertion there.
+    // rejects a simple immediate assertion there (Syntax 16-1).
     // `always_comb` / `always_latch` infer sensitivity from the body's reads
     // minus its writes (9.2.2.2.1, legal because of the single-writer rule).
     // `always @*` carries an ImplicitEvent timing wrapping the body, inferred

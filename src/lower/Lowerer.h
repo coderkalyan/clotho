@@ -4772,22 +4772,6 @@ private:
 
     IntraNbTiming lower_intra_nb_delay(const Expression& delay_expr, hir::Builder& b);
 
-    // A place a write changes, as for_each_written_place reports it.
-    struct WrittenPlace {
-        // How the walk reached the place: by its own name, or as a member behind a handle.
-        enum class Via : uint8_t { Name, ClassHandle, VirtualInterface };
-
-        const Expression&  expr;
-        const ValueSymbol& symbol;
-        Via                via;
-        // It is, or lies in, an element of a dynamic array, queue or associative array.
-        bool dynamic_element;
-    };
-
-    static void for_each_written_place(const Expression&                              target,
-                                       slang::function_ref<void(const WrittenPlace&)> fn,
-                                       bool                                           dynamic_element = false);
-
     void check_nba_target(const Expression& lhs);
 
     ir::Operand lower_assign(const AssignmentExpression& a, hir::Builder& b);

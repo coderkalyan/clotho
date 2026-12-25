@@ -1614,99 +1614,69 @@ bool Lowerer::intra_nb_delay_is_const_zero(const Expression& delay_expr) {
     return v && *v == 0;
 }
 
-// Calls `fn` for each place a write of `target` changes, through concatenations, streams,
-// patterns, conversions and selects. The walk ends at a handle: the property or interface
-// signal behind it is what is written, and the handle is only read.
-void Lowerer::for_each_written_place(const Expression&                              target,
-                                     slang::function_ref<void(const WrittenPlace&)> fn,
-                                     bool                                           dynamic_element) {
-    const auto walk    = [&](const Expression& e, bool dynamic) { for_each_written_place(e, fn, dynamic); };
-    const auto element = [&](const Expression& array) {
-        walk(array, dynamic_element || is_dyn_array(array) || is_queue(array) || is_assoc(array));
+// Refuses the nonblocking targets that are legal and have no storage for the update to
+// commit to: a property that lives in an object, and a local or formal of a subroutine.
+// slang rejects the illegal ones (LRM 6.21, 10.4.2).
+void Lowerer::check_nba_target(const Expression& lhs) {
+    // TODO: nonblocking assignment to a property that lives in an object. The aggregate
+    // NBA staging path shadows a signal's storage, but an object body is a heap block
+    // with no per-object shadow (docs/design/classes.md). A static property is a signal.
+    const auto check_property = [&](const Symbol& symbol) {
+        const auto* property = symbol.as_if<slang::ast::ClassPropertySymbol>();
+        if (property != nullptr && property->lifetime != slang::ast::VariableLifetime::Static) {
+            unsupported("nonblocking assignment to a class property is not supported");
+        }
     };
-    if (const auto* pat = as_assignment_pattern(target)) {
+    if (const auto* pat = as_assignment_pattern(lhs)) {
         for (const Expression* e : pat->elements()) {
-            walk(unwrap_lvalue_elem(*e), dynamic_element);
+            check_nba_target(unwrap_lvalue_elem(*e));
         }
         return;
     }
-    switch (target.kind) {
+    switch (lhs.kind) {
         case ExpressionKind::Concatenation:
-            for (const Expression* op : target.as<ConcatenationExpression>().operands()) {
-                walk(unwrap_lvalue_elem(*op), dynamic_element);
+            for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
+                check_nba_target(unwrap_lvalue_elem(*op));
             }
             return;
         case ExpressionKind::Streaming:
-            for (const auto& stream : target.as<StreamingConcatenationExpression>().streams()) {
-                // `with [...]` selects elements of the operand.
-                if (stream.withExpr != nullptr) {
-                    element(*stream.operand);
-                } else {
-                    walk(*stream.operand, dynamic_element);
-                }
+            for (const auto& stream : lhs.as<StreamingConcatenationExpression>().streams()) {
+                check_nba_target(*stream.operand);
             }
             return;
         case ExpressionKind::Conversion:
-            walk(target.as<ConversionExpression>().operand(), dynamic_element);
+            check_nba_target(lhs.as<ConversionExpression>().operand());
             return;
         case ExpressionKind::ElementSelect:
-            element(target.as<ElementSelectExpression>().value());
+            check_nba_target(lhs.as<ElementSelectExpression>().value());
             return;
         case ExpressionKind::RangeSelect:
-            element(target.as<RangeSelectExpression>().value());
+            check_nba_target(lhs.as<RangeSelectExpression>().value());
             return;
         case ExpressionKind::MemberAccess: {
-            const MemberAccessExpression& ma   = target.as<MemberAccessExpression>();
+            const MemberAccessExpression& ma   = lhs.as<MemberAccessExpression>();
             const slang::ast::Type&       base = ma.value().type->getCanonicalType();
-            if (!base.isClass() && !base.isVirtualInterface()) {
-                walk(ma.value(), dynamic_element);
-            } else if (const auto* member = ma.member.as_if<ValueSymbol>()) {
-                const auto via = base.isClass() ? WrittenPlace::Via::ClassHandle : WrittenPlace::Via::VirtualInterface;
-                fn({ target, *member, via, dynamic_element });
+            // Behind a handle the property or interface signal is written; the handle is
+            // only read.
+            if (base.isClass() || base.isVirtualInterface()) {
+                check_property(ma.member);
+            } else {
+                check_nba_target(ma.value());
             }
             return;
         }
         case ExpressionKind::NamedValue:
-        case ExpressionKind::HierarchicalValue:
-            fn({ target, target.as<ValueExpressionBase>().symbol, WrittenPlace::Via::Name, dynamic_element });
+        case ExpressionKind::HierarchicalValue: {
+            const ValueSymbol& symbol = lhs.as<ValueExpressionBase>().symbol;
+            check_property(symbol);
+            if (fn_ctx_ != nullptr && fn_ctx_->localmap.contains(&symbol)) {
+                // TODO: nonblocking assignment to a static subroutine local / formal argument.
+                unsupported("nonblocking assignment to a subroutine-local variable is not supported");
+            }
             return;
+        }
         default:
-            return;
-    }
-}
-
-// Rejects the target of a nonblocking assignment. LRM 6.21 and 10.4.2: "Automatic variables
-// and elements of dynamically sized array variables shall not be written with nonblocking ...
-// assignments". A class property is legal and not supported, and neither is a local or formal
-// of a subroutine, which has no storage for the update to commit to. Illegal wins over
-// unsupported, whichever operand comes first.
-void Lowerer::check_nba_target(const Expression& lhs) {
-    std::string_view gap;
-    for_each_written_place(lhs, [&](const WrittenPlace& p) {
-        if (p.dynamic_element) {
-            illegal("a nonblocking assignment to an element of a dynamically sized array variable is "
-                    "illegal (LRM 6.21, 10.4.2)");
-        }
-        const bool  property = p.symbol.kind == SymbolKind::ClassProperty;
-        const auto* var      = p.symbol.as_if<slang::ast::VariableSymbol>();
-        if (p.via == WrittenPlace::Via::Name && !property && var != nullptr &&
-            var->lifetime == slang::ast::VariableLifetime::Automatic &&
-            !var->flags.has(slang::ast::VariableFlags::RefStatic)) {
-            illegal("a nonblocking assignment to an automatic variable is illegal (LRM 6.21, 10.4.2)");
-        }
-        // TODO: nonblocking assignment to a property that lives in an object. The aggregate
-        // NBA staging path shadows a signal's storage, but an object body is a heap block
-        // with no per-object shadow (docs/design/classes.md). A static property is a signal
-        // and needs none.
-        if (property && p.symbol.as<slang::ast::ClassPropertySymbol>().lifetime != slang::ast::VariableLifetime::Static) {
-            gap = "nonblocking assignment to a class property is not supported";
-        } else if (p.via == WrittenPlace::Via::Name && fn_ctx_ != nullptr && fn_ctx_->localmap.contains(&p.symbol)) {
-            // TODO: nonblocking assignment to a static subroutine local / formal argument.
-            gap = "nonblocking assignment to a subroutine-local variable is not supported";
-        }
-    });
-    if (!gap.empty()) {
-        unsupported(std::string(gap));
+            internal_error("internal: a nonblocking assignment target of an unknown shape");
     }
 }
 

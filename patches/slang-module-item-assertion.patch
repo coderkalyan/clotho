@@ -1,0 +1,17 @@
+diff --git a/source/ast/statements/MiscStatements.cpp b/source/ast/statements/MiscStatements.cpp
+index c7e845763..776548e7d 100644
+--- a/source/ast/statements/MiscStatements.cpp
++++ b/source/ast/statements/MiscStatements.cpp
+@@ -243,7 +243,11 @@ Statement& ImmediateAssertionStatement::fromSyntax(Compilation& compilation,
+         // module-level assertion members, which are not valid for immediate assertions.
+         auto proc = context.getProceduralBlock();
+         bool inRealProcBlock = proc && !proc->isFromAssertion;
+-        if (!context.scope->isProceduralContext() && !inRealProcBlock) {
++        // A module item with a label is bound in the block the label names, which is a
++        // procedural context, so the item is told apart by its syntax ([16.3] Syntax 16-1).
++        bool isModuleItem = syntax.parent &&
++                            syntax.parent->kind == SyntaxKind::ImmediateAssertionMember;
++        if (isModuleItem || (!context.scope->isProceduralContext() && !inRealProcBlock)) {
+             context.addDiag(diag::ImmediateAssertNotInProc, syntax.sourceRange());
+             return badStmt(compilation, nullptr);
+         }
