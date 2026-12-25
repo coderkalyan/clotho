@@ -1,0 +1,14 @@
+nonblocking, made before the force: 50 10
+nonblocking, made during the force: 50 11
+nonblocking in an interface task, made before the force: 50 20
+nonblocking in an interface task, made during the force: 50 21
+nonblocking in a package class, made before the force: 50 30
+nonblocking in a package class, made during the force: 50 31
+blocking: 50 2
+blocking in an interface task: 50 3
+blocking in a package class: 50 4
+interface process: 50 6
+released and written: 5 6
+nonblocking, made before the assign: 60 1
+blocking, made during the assign: 60 7
+deassigned and written: 8 7

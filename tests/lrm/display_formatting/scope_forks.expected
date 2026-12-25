@@ -1,0 +1,4 @@
+nested top.a.outer.F1.F2.B
+join_none top.a.outer.FN
+nested top.b.outer.F1.F2.B
+join_none top.b.outer.FN

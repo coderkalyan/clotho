@@ -1,0 +1,6 @@
+associative array of strings 40
+fixed-size array of strings 48
+queue of queues 96
+queue of fixed-size arrays 128
+string index 96
+struct with string and queue 144

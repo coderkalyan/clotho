@@ -5,13 +5,9 @@ tier = 8
 tags = []
 
 [clotho]
-# FAILS TODAY, deliberately kept (expected is left unset: wrong output is a failure, not a refusal).
-# Clotho silently ignores `default disable iff (!presetn);` (LRM 16.15), so the checker's attempts
-# also run in the 4 reset ticks. It prints ticks=1661523 (model and Verilator: 1661519) and fell=300141
-# (model: 300140; an x->0 $fell at a reset tick); every other count matches. Minimal repro with the
-# observed counts: dis_repro.sv. sva_apb_explicit is the same bench with explicit disable iff.
+# The checker's attempts are disabled in reset by its `default disable iff (!presetn);` (LRM 16.15).
+# dis_repro.sv shows the rule alone; sva_apb_explicit is the same bench with the clause written out.
 files = ["apb_slave.sv", "apb_checker.sv", "tb_apb.sv"]
-note = "wrong output: default disable iff (LRM 16.15) is ignored; ticks=1661523 (expected 1661519), fell=300141 (expected 300140); see dis_repro.sv"
 
 [check]
 # The first line is the matched text (identical in every tool); the checker's line is required by a

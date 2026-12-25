@@ -17,6 +17,7 @@
 
 #include "Gc.h"
 #include "Runtime.h"
+#include "Scalar.h"
 
 #include <cassert>
 #include <cstdint>
@@ -24,9 +25,12 @@
 
 #if !defined(CLOTHO_BITCODE_IMAGE)
 #include "RuntimeInternal.h"
+#include "Sequence.h"
 
 using namespace rt_internal;
 #endif
+
+using rt_internal::load_bits;
 
 namespace {
 
@@ -92,18 +96,6 @@ void encode_words(Writer& w, const rt_key_field& f, const uint8_t* place) {
         n += places;
     }
     w.unknown |= xz & mask;
-}
-
-// Bits [at, at + bits) of the little-endian integer at `slot`, which is a whole number of
-// 8-byte words, for `bits` in 1 to 64.
-uint64_t load_bits(const uint8_t* slot, uint32_t at, uint32_t bits) {
-    const uint8_t* const p     = slot + at / 64 * 8;
-    const uint32_t       shift = at % 64;
-    uint64_t             v     = load<uint64_t>(p) >> shift;
-    if (shift + bits > 64) {
-        v |= load<uint64_t>(p + 8) << (64 - shift);
-    }
-    return v & (~uint64_t{ 0 } >> (64 - bits));
 }
 
 // The places of an integral field of any other width, 64 bits at a time from the top.
@@ -216,19 +208,14 @@ extern "C" uint8_t* rt_key_encode_nested(const rt_key_field* f,
         case rt_key_field_group:
             element(place);
             break;
-        case rt_key_field_dynarr: {
-            const auto* h = static_cast<const rt_dynarr*>(place);
-            count(h->len);
-            for (uint64_t i = 0; i < h->len; ++i) {
-                element(static_cast<const uint8_t*>(h->data) + i * f->ops->stride);
-            }
-            break;
-        }
+        case rt_key_field_dynarr:
         case rt_key_field_queue: {
-            const auto* h = static_cast<const rt_queue*>(place);
-            count(h->len);
-            for (uint64_t i = 0; i < h->len; ++i) {
-                element(static_cast<const uint8_t*>(h->base) + rt_queue_slot(h, i) * f->ops->stride);
+            const Sequence s = f->kind == rt_key_field_queue
+                                 ? sequence_of(static_cast<const rt_queue*>(place), f->ops->stride)
+                                 : sequence_of(static_cast<const rt_dynarr*>(place), f->ops->stride);
+            count(s.len);
+            for (uint64_t i = 0; i < s.len; ++i) {
+                element(s.at(i));
             }
             break;
         }

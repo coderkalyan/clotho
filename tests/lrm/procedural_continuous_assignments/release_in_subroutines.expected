@@ -1,0 +1,5 @@
+both forced: 1111 1111, with a delay 1111 1111
+first released: 0001 1111, with a delay 0001 1111
+second released: 0001 0110, with a delay 0001 0110
+net forced: 9
+net released by a class method: 5

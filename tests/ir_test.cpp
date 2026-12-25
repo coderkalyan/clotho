@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "Lower.h"
+#include "hir/Builder.h"
 #include "ir/Builder.h"
 #include "ir/InternPool.h"
 #include "ir/Ir.h"
@@ -768,17 +769,19 @@ TEST_CASE("--emit ir is linear in the class count") {
         return src;
     };
 
-    const std::string small = emit_ir(chain(10));
-    const std::string large = emit_ir(chain(20));
+    const std::string small  = emit_ir(chain(10));
+    const std::string medium = emit_ir(chain(20));
+    const std::string large  = emit_ir(chain(30));
 
-    // A concrete cap: twenty classes of three properties each cannot need 8 KB to
-    // describe. The old printer spent ~3 MB on this design.
-    CHECK(large.size() < 8 * 1024);
-    // And the growth is linear, not exponential: each added class costs one
-    // class-table line and one property mention in up to three others, which is a
-    // per-class constant. The same ten classes multiplied the old dump ~350-fold.
-    CHECK(large.size() > small.size());
-    CHECK(large.size() - small.size() < 10 * 128);
+    // A class costs its line in the class table, its methods and its virtual table,
+    // which do not depend on how many classes there are: the second ten cost what the
+    // first ten did, but for wider index numbers. Printed once per path, each ten
+    // multiplied the dump ~350-fold.
+    REQUIRE(medium.size() > small.size());
+    REQUIRE(large.size() > medium.size());
+    const size_t first  = medium.size() - small.size();
+    const size_t second = large.size() - medium.size();
+    CHECK(second < first + first / 4);
     // Nothing was elided to get there.
     CHECK(occurrences(large, "^") == 0);
 }
@@ -918,4 +921,16 @@ TEST_CASE("printer: an override mark prints on a line after its store") {
     b.mark_override(st, OverrideKind::ForceApply, s);
     const std::string text = toString(b.finish());
     CHECK(text.find("; override force_apply state=%0") != std::string::npos);
+}
+
+// A construct's end shows only as the width of a diagnostic's underline.
+TEST_CASE("hir: finish() keeps a construct's end on its instruction") {
+    Module               m;
+    clotho::hir::Builder b(m);
+    const Index          a   = b.constant(konst(m.pool, 1), SourceLoc{ 1 });
+    const Index          inv = b.unary(clotho::hir::Inst::Tag::Bnot, a, SourceLoc{ 2 });
+    b.set_end(inv, SourceLoc{ 3 });
+    const Ir ir = b.finish();
+    CHECK(ir.end(ir.root()[0]) == SourceLoc{ 0 });
+    CHECK(ir.end(ir.root()[1]) == SourceLoc{ 3 });
 }

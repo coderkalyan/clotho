@@ -7,12 +7,11 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <span>
 #include <string>
-#include <unistd.h>
 #include <vector>
 
+#include "Capture.h"
 #include "ir/Builder.h"
 #include "ir/Design.h"
 #include "ir/Jit.h"
@@ -25,25 +24,7 @@ namespace {
 constexpr SourceLoc kLoc{ 1 };
 
 std::string run_capture(Module& m) {
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-    run_jit(m);
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
+    return clotho::test::capture_stdout([&] { run_jit(m); });
 }
 
 Ref byte_type(InternPool& pool) {

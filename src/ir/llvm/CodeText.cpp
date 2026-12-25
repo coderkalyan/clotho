@@ -217,12 +217,6 @@ std::string CodeText::token(std::string_view tok, unsigned depth) {
         }
         const auto it = constants_.find(std::string(tok));
         if (it == constants_.end() || depth >= max_depth) {
-            // The element kernels a descriptor names are generated per module from the layout the
-            // descriptor is keyed by, and LLVM numbers them as they come: the number is no fact of
-            // an instance.
-            if (tok.starts_with("@clotho.elem.ops.copy.") || tok.starts_with("@clotho.elem.ops.destroy.")) {
-                return std::string(tok.substr(0, tok.rfind('.')));
-            }
             return std::string(tok);
         }
         const auto [held, fresh] = content_.try_emplace(it->first);

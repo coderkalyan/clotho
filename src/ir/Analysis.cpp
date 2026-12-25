@@ -1287,12 +1287,9 @@ struct ValueSweep {
                 case Inst::Tag::QueueDeleteIdx:
                 case Inst::Tag::QueueDeleteAll:
                 case Inst::Tag::DynArrayReverse:
-                case Inst::Tag::DynArraySort:
-                case Inst::Tag::DynArrayRsort:
                 case Inst::Tag::DynArrayShuffle:
                 case Inst::Tag::QueueReverse:
-                case Inst::Tag::QueueSort:
-                case Inst::Tag::QueueRsort:
+                case Inst::Tag::ContainerSort:
                 case Inst::Tag::QueueShuffle:
                     // size() is a definite int; the rest are void statements that
                     // permute or write the handle's buffer, not a plane slot.
@@ -1995,7 +1992,7 @@ std::vector<bool> vif_reachable(const Module& m) {
         const InstanceScope* s = work.back();
         work.pop_back();
         all.push_back(s);
-        if (std::ranges::contains(m.vif_scopes, s->id)) {
+        if (std::ranges::contains(m.vif_scopes, s->id, &VifScope::scope)) {
             defs.push_back(s->def_name);
         }
         for (const InstanceScope& c : s->children) {
@@ -2033,7 +2030,8 @@ std::vector<std::vector<Signal>> vif_member_sets(const Module& m) {
         const InstanceScope* s = work.back();
         work.pop_back();
         all.push_back(s);
-        if (std::ranges::contains(m.vif_scopes, s->id) && !std::ranges::contains(defs, std::string_view{ s->def_name })) {
+        if (std::ranges::contains(m.vif_scopes, s->id, &VifScope::scope) &&
+            !std::ranges::contains(defs, std::string_view{ s->def_name })) {
             defs.push_back(s->def_name);
         }
         for (const InstanceScope& c : s->children) {

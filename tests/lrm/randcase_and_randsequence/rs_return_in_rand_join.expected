@@ -1,0 +1,3 @@
+flag 0: a 100, tail 100, c 100, d 100
+flag 1: a 100, tail 0, c 0, d 100
+flag 2: a 100, tail 0, c 100, d 100

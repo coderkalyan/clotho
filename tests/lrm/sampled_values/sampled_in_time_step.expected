@@ -1,0 +1,4 @@
+at once: current=2 sampled=1
+after #0: current=2 sampled=1
+strobe: current=2 sampled=1
+next step: current=2 sampled=2

@@ -1,0 +1,5 @@
+only time 0
+beside 30 30 30.0 a=0
+beside 50 50 50.0 a=1
+inside 6 a=1
+inside 8 a=0

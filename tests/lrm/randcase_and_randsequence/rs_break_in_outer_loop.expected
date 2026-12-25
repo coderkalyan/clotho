@@ -1,0 +1,5 @@
+pass 0: a
+pass 0: next statement
+pass 1: a
+pass 1: next statement
+after the loop

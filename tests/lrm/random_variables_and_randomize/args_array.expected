@@ -1,0 +1,3 @@
+not rand: ok=1 60 61 62
+inactive element: ok=1 70 71 72
+modes 1 0 1

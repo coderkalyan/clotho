@@ -1,0 +1,28 @@
+outside bit 1
+inside bit 2
+outside struct member 3
+inside struct member 4
+outside nested string 5
+inside nested string 6
+outside queue in struct 7
+inside queue in struct 8
+outside fixed array 11
+inside fixed array 12
+outside real 13
+inside real 14
+outside shortreal 15
+inside shortreal 16
+outside string 17
+inside string 18
+outside queue 19
+inside queue 20
+outside dynamic array 21
+inside dynamic array 22
+outside associative array 23
+inside associative array 24
+outside queue of queues 25
+inside queue of queues 26
+outside handle set 27
+inside handle set 28
+outside handle cleared 29
+inside handle cleared 30

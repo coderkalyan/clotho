@@ -125,22 +125,15 @@ void BodyEmitter::lower_fork_inst(Index i) {
 
     // A capture is a GC box handle by value: no binding, no relocation epoch, no snapshot needed.
     const std::span<const Index> caps = ir_->region(fi.args);
-    std::vector<llvm::Value*>    argv;
-    argv.reserve(caps.size() + 4);
-    argv.push_back(nullptr); // the child's record, set per child (ramp below)
-    // The child seeds its own state at its ramp: a join_none/join_any child can outlive this frame.
-    argv.push_back(rng_slot_);
-    argv.push_back(wheel_);
-    // The spawning thread's block; the child links itself as a descendant (LRM 9.6.3).
-    argv.push_back(proc_arg());
-    // The calling thread's home region: inherited by the child (LRM 24.3.1).
-    argv.push_back(callee_home());
-    // Every child takes the captures as its formals, by one signature.
-    for (size_t k = 0; k < caps.size() && !kids.empty(); ++k) {
+    // The children have one signature, with the captures as formals. Each seeds its own random state
+    // at its ramp, as a join_none/join_any child can outlive this frame, links itself as a
+    // descendant of the process (LRM 9.6.3), and inherits the home region (LRM 24.3.1).
+    std::optional<CallArgs> call;
+    if (!kids.empty()) {
         const auto first = static_cast<FunctionId>(static_cast<uint32_t>(kids[0]));
-        push_scalar_arg(argv, value_of(caps[k]), mod_.function(first).param_types[k]);
+        call.emplace(begin_call(design_.signature(first), this_caller(), rec));
+        pass_actuals(*call, mod_.function(first).name, caps);
     }
-    argv.push_back(rec);
 
     // Ramp all siblings before running any when a targeted block is involved (LRM 9.6.2).
     const bool ramp_first =
@@ -148,9 +141,8 @@ void BodyEmitter::lower_fork_inst(Index i) {
     const std::string fork_where = trace_here();
     const auto        ramp       = [&](Index kid) {
         llvm::Function*           cf = design_.sym(design_.fn_decls_[static_cast<uint32_t>(kid)]);
-        std::vector<llvm::Value*> args = argv;
-        args[0] = callee_record(static_cast<FunctionId>(static_cast<uint32_t>(kid)));
-        llvm::Value* child = b_.CreateCall(cf->getFunctionType(), cf, args);
+        llvm::Value* const        record = callee_record(static_cast<FunctionId>(static_cast<uint32_t>(kid)));
+        llvm::Value*              child  = emit_call(*call, cf, record);
         emit_trace_spawn(b_, child, RT_TRACE_ORG_FORK, fork_where, in_coroutine_body() ? coro().handle : nullptr);
         if (trace_on() && design_.design_uses_disable_) {
             for (const uint32_t t : mod_.function(static_cast<FunctionId>(static_cast<uint32_t>(kid))).fork_targets) {
@@ -591,9 +583,9 @@ llvm::GlobalVariable* Emitter::proc_pcb_table() {
 
 llvm::Value* BodyEmitter::proc_index_value(uint32_t k) {
     const uint32_t pa = design_.sched_state_.proc_sched_anchor[k];
-    if (pa != SignalSlot::no_anchor && pa == own_anchor_ && own_ctx_ != nullptr && design_.anchors_[pa].record->count(RecordPart::ProcessIndex) != 0) {
-        Anchor& a = design_.anchors_[pa];
-        return ctx_field(a, RecordPart::ProcessIndex, design_.sched_state_.proc_sched_ord[k]);
+    if (pa != SignalSlot::no_anchor && pa == own_anchor_ && own_ctx_ != nullptr &&
+        design_.record_layout(pa).count(RecordPart::ProcessIndex) != 0) {
+        return ctx_field(pa, RecordPart::ProcessIndex, design_.sched_state_.proc_sched_ord[k]);
     }
     if (pa != SignalSlot::no_anchor) {
         design_.taint("names a process of another instance");
@@ -1613,8 +1605,7 @@ llvm::Value* BodyEmitter::disable_target_value(uint32_t t) {
         return b_.getInt32(t);
     }
     if (owner == own_anchor_ && own_ctx_ != nullptr) {
-        Anchor& a = design_.anchors_[owner];
-        return ctx_field(a, RecordPart::Disable, ordinal);
+        return ctx_field(owner, RecordPart::Disable, ordinal);
     }
     design_.taint("names a disable target of another instance");
     return b_.getInt32(t);

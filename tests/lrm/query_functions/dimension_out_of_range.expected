@@ -1,0 +1,5 @@
+3: left x right x low x
+3: high x increment x size x
+0: size x
+-1: size x
+2: size 8

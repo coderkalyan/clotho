@@ -1,0 +1,2 @@
+en=1 : a=St1 nmos=St1 rnmos=Pu1 tran=St1
+en=0 : a=Pu1 nmos=Pu1 rnmos=We1 tran=Pu1

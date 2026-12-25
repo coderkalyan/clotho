@@ -1,0 +1,6 @@
+second get blocked, uses: 1
+second get returned, uses: 2
+get through the base class, uses: 2
+key left: 0
+no constructor, key: 0
+no constructor, key after put: 1

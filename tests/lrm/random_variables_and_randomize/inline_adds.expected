@@ -1,0 +1,3 @@
+both ok=1 x=9
+next call ok=1 x=0
+contradiction ok=0 x=0

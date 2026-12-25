@@ -1,0 +1,3 @@
+copy 7
+with default 1
+without default 0

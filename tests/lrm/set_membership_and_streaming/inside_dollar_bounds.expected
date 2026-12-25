@@ -1,0 +1,4 @@
+signed -128 low 1 high 0
+signed 127 low 0 high 1
+unsigned 0 low 1 high 0
+unsigned 255 low 0 high 1

@@ -1,0 +1,5 @@
+index [Xbc]
+putc [XYc]
+append [XYcde]
+itoa [7]
+returned [7]

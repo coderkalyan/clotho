@@ -1,0 +1,4 @@
+t.a reg 1: 0:0 10:1 15:0
+t.e event: 5:- 15:-
+t.idle event:
+t.u.f event: 7:-

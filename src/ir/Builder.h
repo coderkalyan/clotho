@@ -1,8 +1,9 @@
 #pragma once
 
-// Process IR construction. `Builder` owns the growable build-time storage
-// (instruction columns + extra side-table) and produces an immutable `Ir` via
-// finish(). The builder is spent after finish().
+// Process IR construction. A Builder owns the growable build-time storage
+// (instruction columns + extra side-table) of one body. BasicBuilder is what the builders
+// of MIR (ir::Builder, below) and HIR (hir/Builder.h) share. Either produces an immutable
+// `Ir` via finish(), and is spent after it.
 //
 // Structured control flow: instructions accumulate into the current region.
 // open_region()/close_region() bracket a nested body (e.g. a cond branch);
@@ -29,6 +30,10 @@
 #include "TypeModel.h"
 #include "Typing.h"
 
+namespace clotho::hir {
+class Builder;
+} // namespace clotho::hir
+
 namespace clotho::ir {
 
 class Place;
@@ -53,7 +58,8 @@ public:
     friend constexpr bool operator==(Place, Place) = default;
 
 private:
-    friend class Builder;
+    template<class>
+    friend class BasicBuilder;
     friend constexpr Index place_as_value(const Operand& operand);
 
     explicit constexpr Place(Index i)
@@ -81,13 +87,12 @@ private:
     return *v;
 }
 
-class Builder {
+// A body of either IR while it grows (`I` is its Inst), with the emit functions of the
+// opcodes both have.
+template<class I>
+class BasicBuilder {
 public:
-    // A body of module `m`: its constants and types are interned in `m.pool`, and
-    // the signals and functions it names are `m`'s.
-    explicit Builder(Module& m)
-      : mod_(m)
-      , pool_(m.pool) {}
+    using Tag = typename I::Tag;
 
     // The type of the value instruction `i` produces (Typing.h), so the frontend
     // can see what it is about to combine rather than assume it. Derived from the
@@ -102,7 +107,6 @@ public:
 
     // -- Leaves --
     Index constant(Ref value, SourceLoc loc);
-    Index arg(uint32_t position, Ref type, SourceLoc loc);
     Place signal(Signal sig, SourceLoc loc);
     // A function-frame local slot; `index` selects the slot, `type` gives its storage
     // width / domain.
@@ -128,10 +132,10 @@ public:
 
     // -- Generic ops sharing a payload shape --
     // tag must be a unary-payload op that takes a value (bnot, lnot, red_*).
-    Index unary(Inst::Tag tag, Index op, SourceLoc loc);
+    Index unary(Tag tag, Index op, SourceLoc loc);
     // tag must be a binary-payload op that takes values (arithmetic, bitwise, shift,
     // compare, logical and/or).
-    Index binary(Inst::Tag tag, Index l, Index r, SourceLoc loc);
+    Index binary(Tag tag, Index l, Index r, SourceLoc loc);
 
     // Read the value at `place`. A string is not copied: the value is the variable's own
     // storage, so a later write to the variable changes what it reads.
@@ -141,10 +145,10 @@ public:
     // `place <= value`: the update is applied in the NBA region.
     Index store_nb(Place place, Index value, SourceLoc loc);
     // store or store_nb, as `tag` (Store or StoreNb) says.
-    Index store(Inst::Tag tag, Place place, Index value, SourceLoc loc);
+    Index store(Tag tag, Place place, Index value, SourceLoc loc);
     // A string method or stream target that writes the string at `dst` from `value`
     // (StrItoa, StrHextoa, StrOctoa, StrBintoa, StrRealtoa, StrAppendPacked).
-    Index str_write(Inst::Tag tag, Place dst, Index value, SourceLoc loc);
+    Index str_write(Tag tag, Place dst, Index value, SourceLoc loc);
 
     // Nonblocking intra-assignment delay `lvalue <= #delay value` (LRM 9.4.5):
     // sample `value` now, store it to `lvalue` after `delay` ticks.
@@ -159,12 +163,6 @@ public:
     // (LRM 9.4.5): sample `value` and `count` now, store to `lvalue` after `count`
     // occurrences of `trig`'s `edge`. `count` is a constant 1 for a plain `@e`.
     Index store_nb_event(Place lvalue, Index value, Index count, ExtraRun<IntraTrigger> trigs, SourceLoc loc);
-
-    // Nonblocking assignment `lvalue <= value` to a variable a force or procedural
-    // `assign` can own: the NBA region drops the update while `force_site`, or
-    // `assign_site` unless it is absent, is nonzero (LRM 10.6). Both are the places of the
-    // target's state signals (Signal, or IfaceSignal through a handle).
-    Index store_nb_gated(Place lvalue, Index value, Place force_site, std::optional<Place> assign_site, SourceLoc loc);
 
     // Record that the store `store` (as store() returns it) is one of the stores of
     // a force or a procedural `assign`, with the places the mark names (OverrideMark). A
@@ -218,7 +216,7 @@ public:
 
     // Emit a float conversion (ItoF / FtoI / FtoITrunc / FBitcast / FResize)
     // of `op` to `type`.
-    Index float_cvt(Inst::Tag tag, Index op, Ref type, SourceLoc loc);
+    Index float_cvt(Tag tag, Index op, Ref type, SourceLoc loc);
 
     // Emit a real math system function call (LRM §20.8.2).
     Index real_math(RealMathOp op, std::span<const Index> args, SourceLoc loc);
@@ -231,7 +229,7 @@ public:
     Index net_pull(Index op, uint32_t pull, SourceLoc loc);
     // Strengthless multi-driver resolution (LRM 6.6) of every driver value of a
     // net at once; `tag` is WireRes, WandRes or WorRes. See Inst::Tag::WireRes.
-    Index net_res(Inst::Tag tag, std::span<const Index> drivers, SourceLoc loc);
+    Index net_res(Tag tag, std::span<const Index> drivers, SourceLoc loc);
     // Drive-strength multi-driver resolution: fold `slots` (driver values) by
     // per-driver strength (`strengths`, packed strength0<<8 | strength1, parallel
     // to slots) into one 4-state net value. See Inst::Tag::StrengthRes.
@@ -305,8 +303,6 @@ public:
     Index dyn_array_copy_queue(Place dst, Place src, Ref array_type, SourceLoc loc);
     // arr.reverse() (LRM 7.12.2): reverse element order in place.
     Index dyn_array_reverse(Place arr, Ref array_type, SourceLoc loc);
-    // arr.sort() (`reversed` false) / arr.rsort() (`reversed` true): value order.
-    Index dyn_array_sort(Place arr, bool reversed, Ref array_type, SourceLoc loc);
     // arr.shuffle() (LRM 7.12.2): randomize element order via the process RNG.
     Index dyn_array_shuffle(Place arr, Ref array_type, SourceLoc loc);
     // Queue operations on the handle place `q` (LRM 7.10.2). size yields a value and
@@ -337,10 +333,11 @@ public:
     Index queue_append_range(Place dst, Place src, Index lo, Index hi, Ref queue_type, SourceLoc loc);
     // q.reverse() (LRM 7.12.2): reverse element order in place.
     Index queue_reverse(Place q, Ref queue_type, SourceLoc loc);
-    // q.sort() (`reversed` false) / q.rsort() (`reversed` true): value order.
-    Index queue_sort(Place q, bool reversed, Ref queue_type, SourceLoc loc);
     // q.shuffle() (LRM 7.12.2): randomize element order via the process RNG.
     Index queue_shuffle(Place q, Ref queue_type, SourceLoc loc);
+    // Sort a queue or dynamic array (LRM 7.12.2) by the dynamic array `keys`, or by its
+    // elements if there is none.
+    Index container_sort(Place handle, std::optional<Place> keys, bool descending, SourceLoc loc);
     // Associative-array operations on the handle place `a` (LRM 7.8/7.9).
     // `assoc_type` is the interned Assoc type (value element + key type). See
     // docs/design/containers.md.
@@ -792,39 +789,32 @@ public:
     // End the current region and return its instruction slice.
     ExtraSlice close_region();
 
-    // -- Partial-emission rollback --
-    // A record of every growable column's length, for discarding a self-contained
-    // run of emission that turned out to be unusable.
-    //
-    // This exists for error recovery in the frontend. A lowering guard throws from
-    // arbitrary depth, and most of the time that abandons a Builder local to one
-    // process, so the partial emission dies with it. But declaration and static
-    // class property initializers all share ONE pre-init Builder across every
-    // member of a scope, so a guard tripping inside one would otherwise leave its
-    // half-emitted instructions -- and, worse, any region it opened -- in a
-    // builder that later members keep writing to. `finish()` treats whatever
-    // remains in `scratch_` as the root region, so an unclosed region is not a
-    // crash: it silently absorbs its contents into the body. Rolling back is what
-    // keeps that from happening.
+    // Record the exclusive end of the source construct `i` came from, so a
+    // diagnostic can underline it rather than point at its first character.
+    // Sparse — see Ir::end. Recording one for an instruction that is shared
+    // (a folded constant) only widens an underline, never misdirects it.
+    void set_end(Index i, SourceLoc end) {
+        ends_.emplace(static_cast<uint32_t>(i), end);
+    }
+    void set_end(Place p, SourceLoc end) {
+        set_end(p.i_, end);
+    }
+
+protected:
+    // The place instruction `i` names, for hir::Builder::finish(), which holds a converted
+    // one as an index.
+    static Place place_at(Index i) {
+        return Place(i);
+    }
+
+    // The length of every growable column. hir::Builder offers these two, which are
+    // here so that they stay beside the columns they truncate.
     struct Mark {
         uint32_t insts;
         uint32_t extra;
         uint32_t scratch;
         uint32_t regions;
     };
-
-    // The tag and payload of an instruction already emitted, for a frontend that
-    // has to look back at an lvalue it built.
-    [[nodiscard]] Inst::Tag tag(Index i) const {
-        return tags_[static_cast<uint32_t>(i)];
-    }
-    [[nodiscard]] const Inst::Payload& payload(Index i) const {
-        return payloads_[static_cast<uint32_t>(i)];
-    }
-    // The instruction at the root of `p`'s select chain (lvalue_root).
-    [[nodiscard]] Index root(Place p) const {
-        return lvalue_root(*this, p.i_).root;
-    }
 
     [[nodiscard]] Mark mark() const {
         return { static_cast<uint32_t>(tags_.size()),
@@ -840,22 +830,12 @@ public:
     // business here.
     void rollback(Mark m);
 
-    // Record the exclusive end of the source construct `i` came from, so a
-    // diagnostic can underline it rather than point at its first character.
-    // Sparse — see Ir::end. Recording one for an instruction that is shared
-    // (a folded constant) only widens an underline, never misdirects it.
-    void set_end(Index i, SourceLoc end) {
-        ends_.emplace(static_cast<uint32_t>(i), end);
-    }
-    void set_end(Place p, SourceLoc end) {
-        set_end(p.i_, end);
-    }
+    // A body of module `m`: its constants and types are interned in `m.pool`, and
+    // the signals and functions it names are `m`'s.
+    explicit BasicBuilder(Module& m)
+      : mod_(m)
+      , pool_(m.pool) {}
 
-    // Freeze the built state into an Ir, sealing the root region. The builder is
-    // spent afterwards.
-    Ir finish();
-
-private:
     // Shared body of display / fdisplay: pack the format bytes, the value-arg
     // slice, and the DisplayInfo record into the extra buffer.
     ExtraIndex display_info(std::string_view fmt, bool newline, std::span<const FmtArg> args);
@@ -872,7 +852,7 @@ private:
         return i;
     }
 
-    Index emit(const Inst& inst, SourceLoc loc) {
+    Index emit(const I& inst, SourceLoc loc) {
         const auto index = static_cast<uint32_t>(tags_.size());
         tags_.push_back(inst.tag);
         payloads_.push_back(inst.payload);
@@ -944,9 +924,9 @@ private:
     // Intern pool backing constant / type references.
     InternPool& pool_;
     // Growable SoA instruction columns under construction.
-    std::vector<Inst::Tag>     tags_;
-    std::vector<Inst::Payload> payloads_;
-    std::vector<SourceLoc>     locs_;
+    std::vector<Tag>         tags_;
+    std::vector<InstPayload> payloads_;
+    std::vector<SourceLoc>   locs_;
     // Sparse construct ends, keyed by instruction index; see set_end.
     ankerl::unordered_dense::map<uint32_t, SourceLoc> ends_;
     // The marks of the stores of a force or a procedural `assign`, keyed by instruction
@@ -960,6 +940,33 @@ private:
     std::vector<size_t> region_starts_;
     // type_of's memo: the type of instruction k for k < types_.size().
     std::vector<ValueType> types_;
+};
+
+extern template class BasicBuilder<Inst>;
+
+// Builds a MIR body.
+class Builder : public BasicBuilder<Inst> {
+public:
+    explicit Builder(Module& m)
+      : BasicBuilder(m) {}
+
+    // The value of a formal. Only MIR has it: lowering reads the formal's Local.
+    Index arg(uint32_t position, Ref type, SourceLoc loc);
+
+    // Nonblocking assignment `lvalue <= value` to a variable a force or procedural
+    // `assign` can own: the NBA region drops the update while `force_site`, or
+    // `assign_site` unless it is absent, is nonzero (LRM 10.6). Both are the places of the
+    // target's state signals (Signal, or IfaceSignal through a handle).
+    Index store_nb_gated(Place lvalue, Index value, Place force_site, std::optional<Place> assign_site, SourceLoc loc);
+
+    using BasicBuilder::finish; // $finish
+    // Freeze the built state into an Ir, sealing the root region. The builder is
+    // spent afterwards.
+    Ir finish();
+
+private:
+    // Converts an HIR body into one of these.
+    friend class clotho::hir::Builder;
 };
 
 } // namespace clotho::ir

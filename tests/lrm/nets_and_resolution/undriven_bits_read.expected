@@ -1,0 +1,4 @@
+net declaration zz10
+one of two drivers 00x0
+blocking zz10
+nonblocking zz10

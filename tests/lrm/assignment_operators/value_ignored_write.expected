@@ -1,0 +1,5 @@
+string = b=0 s=ab
+string &= b=0 s=ab
+forced = y=3 v=5
+forced v++ y=5 v=5
+forced ++v y=6 v=5

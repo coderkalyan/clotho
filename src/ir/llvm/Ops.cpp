@@ -185,11 +185,13 @@ llvm::Value* BodyEmitter::store_mask(const LValueInfo& lv, uint32_t sw) {
 }
 
 llvm::Value* BodyEmitter::place_val(const LValueInfo& lv, llvm::Value* v_iw, uint32_t sw) {
-    llvm::Value* vW = cast(v_iw, sw, false);
     if (lv.masked()) {
-        return align_shl(vW, lv.bit_off, sw);
+        // A select wider than its vector may start below it, and then the bits
+        // that land inside come from above the vector's width in the value.
+        const uint32_t W = std::max(sw, lv.width);
+        return cast(align_shl(cast(v_iw, W, false), lv.bit_off, W), sw, false);
     }
-    return b_.CreateShl(vW, cast(lv.bit_off, sw, false));
+    return b_.CreateShl(cast(v_iw, sw, false), cast(lv.bit_off, sw, false));
 }
 
 llvm::Value* BodyEmitter::window_mask(const LValueInfo& lv, uint32_t sw) {

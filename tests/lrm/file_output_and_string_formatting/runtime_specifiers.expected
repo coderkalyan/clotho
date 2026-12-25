@@ -1,0 +1,4 @@
+integer [ 10|0a|012|00001010]
+uppercase [ 10|0a]
+text [A|text|  z]
+real [3.14|1.500000e+00|0.25]

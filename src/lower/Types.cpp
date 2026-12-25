@@ -145,12 +145,7 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
         // with a queue (guard_container_element).
         const ir::Ref er = lower_type(da->elementType);
         guard_container_element(da->elementType.getCanonicalType(), er, "dynamic array");
-        ir::Type t;
-        t.kind        = ir::Type::Kind::DynArray;
-        t.element     = er;
-        t.elem_signed = da->elementType.isSigned();
-
-        return module_.pool.put(ir::Item{ t });
+        return dyn_array_type(er, da->elementType.isSigned());
     }
     if (const auto* qt = ct.as_if<slang::ast::QueueType>()) {
         // Queue (LRM 7.10): a heap-backed rt_queue ring handle. Same element
@@ -686,7 +681,7 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
                               ir::Ref                     ty,
                               const slang::ast::Type&     sv_type,
                               const slang::ConstantValue& cv,
-                              ir::Builder&                b,
+                              hir::Builder&               b,
                               ir::SourceLoc               l) {
     // By value: interning a constant below can reallocate the pool's items.
     const ir::Type          t  = std::get<ir::Type>(module_.pool.get(ty));
@@ -1222,7 +1217,8 @@ using WriteMap = ankerl::unordered_dense::map<const ValueSymbol*, std::vector<co
 // reference is a read but for the root of an assignment target (a select's index and
 // a compound assignment's target are reads). An output port connection and a gate
 // output terminal are assignments too.
-struct NetUseScan : ASTVisitor<NetUseScan, VisitFlags::AllGood> {
+struct NetUseScan : ScopeConditionVisitor<NetUseScan> {
+    using ScopeConditionVisitor<NetUseScan>::handle;
     ankerl::unordered_dense::set<const ValueSymbol*>*                           reads  = nullptr;
     WriteMap*                                                                   writes = nullptr;
     ankerl::unordered_dense::map<const Expression*, const InstanceBodySymbol*>* in     = nullptr;
@@ -1605,6 +1601,35 @@ ir::Signal Lowerer::register_hidden_signal_in(ir::InstanceScope& node, ir::Signa
     return sig;
 }
 
+// The one hidden signal named `of`'s name plus `suffix`, holding storage the
+// compiler keeps beside `of`. It takes its unit and scope from `of`, so there are
+// as many of it as of `of`, whichever Lowerer of the design asks first.
+ir::Signal Lowerer::companion_signal(ir::Signal of, std::string_view suffix, ir::Ref type) {
+    const auto  id  = static_cast<uint32_t>(of);
+    std::string key = std::to_string(id) + std::string(suffix);
+    if (const auto it = owners_->companions.find(key); it != owners_->companions.end()) {
+        return it->second;
+    }
+    ir::SignalInfo info;
+    info.name = module_.signal(of).name + std::string(suffix);
+    info.loc  = module_.signal(of).loc;
+    info.type = type;
+    info.dir  = ir::SignalInfo::Direction::Internal;
+    // A declared signal of an instance has its unit through its scope; any other
+    // has it recorded.
+    const auto       scope = signal_scope_.find(id);
+    const ir::Owner  owner = scope != signal_scope_.end()
+                               ? ir::Owner{ .kind = ir::Owner::Kind::Scope, .index = scope->second }
+                               : owners_->attribution.signals.at(id);
+    const ir::Signal sig   = module_.add_signal(std::move(info));
+    own_signal(sig, owner);
+    if (owner.kind == ir::Owner::Kind::Scope) {
+        signal_scope_[static_cast<uint32_t>(sig)] = owner.index;
+    }
+    owners_->companions.emplace(std::move(key), sig);
+    return sig;
+}
+
 void Lowerer::own_signal(ir::Signal sig, ir::Owner owner) {
     std::vector<ir::Owner>& owners = owners_->attribution.signals;
     const auto              i      = static_cast<uint32_t>(sig);
@@ -1817,7 +1842,7 @@ ir::Signal Lowerer::const_table_signal(const ValueSymbol& vs) {
         if (!preinit_) {
             preinit_.emplace(module_);
         }
-        ir::Builder&        pb = *preinit_;
+        hir::Builder&       pb = *preinit_;
         const ir::SourceLoc pl = to_source_loc(vs.location);
         emit_const_seed(pb.signal(sig, pl), ty, vs.getType(), *cv, pb, pl);
     }
@@ -1945,7 +1970,7 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
         if (!preinit_) {
             preinit_.emplace(module_);
         }
-        ir::Builder&        pb = *preinit_;
+        hir::Builder&       pb = *preinit_;
         const ir::SourceLoc il = loc(*init);
         // A static property's initializer is class scope, not any method's
         // frame: LRM 8.11 permits `this` only inside a non-static method, so
@@ -1965,7 +1990,7 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
             // handle-aware path a module-level declaration initializer takes
             // (lower_var_initializer). A plain scalar Store would bit-blast the
             // container's handle instead.
-            emit_struct_store(pb.signal(sig, il), pty, *init, ir::Inst::Tag::Store, pb, il);
+            emit_struct_store(pb.signal(sig, il), pty, *init, hir::Inst::Tag::Store, pb, il);
         } else if (prop.getType().getCanonicalType().isString()) {
             // A string assigns as a whole handle, never through coerce: an integer
             // conversion rejects a string value outright. Mirrors emit_class_property_inits' string case.

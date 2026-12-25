@@ -1,0 +1,12 @@
+104 real: 1.5
+104 string: old
+104 structure: 1 1
+104 element: 1
+106 real: 2.5
+106 string: new
+106 structure: 2 2
+106 element: 2
+126 real: 2.5
+126 string: new
+126 structure: 2 2
+126 element: 2

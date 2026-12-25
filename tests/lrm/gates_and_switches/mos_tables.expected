@@ -1,0 +1,17 @@
+d c : pmos nmos rpmos rnmos
+0 0 : St0 HiZ Pu0 HiZ
+0 1 : HiZ St0 HiZ Pu0
+0 x : StL StL PuL PuL
+0 z : StL StL PuL PuL
+1 0 : St1 HiZ Pu1 HiZ
+1 1 : HiZ St1 HiZ Pu1
+1 x : StH StH PuH PuH
+1 z : StH StH PuH PuH
+x 0 : StX HiZ PuX HiZ
+x 1 : HiZ StX HiZ PuX
+x x : StX StX PuX PuX
+x z : StX StX PuX PuX
+z 0 : HiZ HiZ HiZ HiZ
+z 1 : HiZ HiZ HiZ HiZ
+z x : HiZ HiZ HiZ HiZ
+z z : HiZ HiZ HiZ HiZ

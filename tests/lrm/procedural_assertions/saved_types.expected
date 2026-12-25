@@ -1,0 +1,8 @@
+automatic string a
+automatic real 1.5
+automatic wide 10
+automatic struct 1
+const string c
+const real 2.5
+const wide 01
+const struct 2

@@ -1,0 +1,8 @@
+case
+eval 1
+eval 2
+took 2 or 3
+priority case
+eval 1
+eval 2
+took 2 or 3

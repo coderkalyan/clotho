@@ -1,0 +1,4 @@
+register on a net 03
+register on a variable 03
+combinational, x=10: 31
+combinational, x=ff: fe

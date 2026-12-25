@@ -1,0 +1,9 @@
+queue before size=0
+queue, wait by name t=1 1 2
+dynamic before size=0
+dynamic t=2 3 4 5
+associative before size=0
+associative t=3 6
+function t=4 7 8 9
+queue, wait by handle t=1
+other instance 0 0 0

@@ -1,0 +1,8 @@
+a neither          08
+b net signed       f8
+c port signed      f8
+d port, no net     f8
+e neither          08
+f variable signed  f8
+g port signed      f8
+h port, no net     f8

@@ -1,0 +1,2 @@
+case: pass 4 fail 2
+else: pass 3 fail 3

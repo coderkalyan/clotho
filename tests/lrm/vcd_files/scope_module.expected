@@ -1,0 +1,7 @@
+t module
+t.u1 module
+t.u2 module
+t.u1.Q reg 1: 0:1
+t.u1.q reg 1: 0:0
+t.u2.Q reg 1: 0:1
+t.u2.q reg 1: 0:0 5:1

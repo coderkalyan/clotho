@@ -1,0 +1,4 @@
+delete one: holds 20 then 99, queue 2: 10 30
+pop_front: holds 10 then 99, queue 2: 20 30
+pop_back: holds 30 then 99, queue 3: 10 20 7
+delete all: holds 10 then 99, queue 1: 7

@@ -1,0 +1,3 @@
+high so far: pass=0 fail=0 at=-1
+then low twice: pass=0 fail=1 at=3
+low only at the starting tick: pass=0 fail=1 at=0

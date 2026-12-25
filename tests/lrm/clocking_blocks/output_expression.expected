@@ -1,0 +1,5 @@
+net before 0zzzzzz1
+variable 5
+elements 0 c
+slice 11010001
+net after 01010zz1

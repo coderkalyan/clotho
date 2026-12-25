@@ -1,0 +1,3 @@
+start: 10 20 30 back 30 20 10
+changed: 5 10 25 30 back 30 25 10 5
+after deleting the current entry 1 index 10

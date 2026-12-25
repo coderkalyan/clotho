@@ -1,0 +1,9 @@
+IDLE: default 1 of 3
+IDLE: auto_bin_max 2 1 of 3
+BUSY: default 2 of 3
+BUSY: auto_bin_max 2 2 of 3
+7: default 2 of 3
+7: auto_bin_max 2 2 of 3
+DONE: default 3 of 3
+DONE: auto_bin_max 2 3 of 3
+coverage: 100.0

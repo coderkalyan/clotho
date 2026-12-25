@@ -1,0 +1,4 @@
+same object: == 1 != 0 === 1 !== 0
+equal contents: == 0 != 1 === 0 !== 1
+object and null: == 0 != 1 === 0 !== 1
+null handle and null: == 1 != 0 === 1 !== 0

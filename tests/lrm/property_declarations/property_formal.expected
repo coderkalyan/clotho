@@ -1,0 +1,4 @@
+Boolean  fail 001000
+sequence fail 001001
+property fail 000001
+default  fail 000001

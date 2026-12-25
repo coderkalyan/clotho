@@ -1,0 +1,5 @@
+descending: left 5 right 2 low 2 high 5 increment 1 size 4
+ascending: left 2 right 5 low 2 high 5 increment -1 size 4
+negative: left -3 right 1 low -3 high 1 increment -1 size 5
+size only: left 0 right 3 low 0 high 3 increment -1 size 4
+one element: left 7 right 7 low 7 high 7 increment 1 size 1

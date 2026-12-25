@@ -6,136 +6,18 @@
 
 // Dynamic arrays, queues and associative arrays.
 
+#include "Element.h"
+#include "Gc.h"
 #include "RuntimeInternal.h"
+#include "Scalar.h"
+#include "Sequence.h"
+#include "Sort.h"
+
+#include <type_traits>
 
 using namespace rt_internal;
 
 namespace {
-
-// -- Container element lifecycle (rt_elem_ops) --
-//
-// Generic recursion over the element descriptor. POD short-circuits to raw
-// byte moves, so the descriptor adds no cost to the plane-scalar fast paths.
-// Internal to the runtime — the backend inlines the element ops at call sites
-// and never emits a call to these, so they carry no C linkage. A queue does not use
-// them for its own elements: it calls the descriptor's generated kernels, as
-// Queue.cpp does.
-
-void rt_elem_init(const rt_elem_ops* o, void* p) {
-    if (o->kind == rt_elem_event) {
-        // LRM Table 6-7: an event's default value is a NEW event, so every element
-        // slot gets its own object. This is the one kind whose power-on image is
-        // not a constant, which is why init cannot be a blind copy of `proto`.
-        // The element form of the allocation, because `p` is usually in a buffer
-        // its container does not name yet.
-        auto h = rt_event_new_elem();
-        std::memcpy(p, &h, sizeof h);
-        return;
-    }
-    std::memcpy(p, o->proto, static_cast<size_t>(o->stride));
-    if (o->kind == rt_elem_aggregate) {
-        // The proto image covers every leaf whose power-on value is a constant; an
-        // event leaf is the one that is not, so construct the leaves afterwards.
-        // Re-initialising a string / container leaf here is a no-op copy of the same
-        // bytes the proto already supplied.
-        for (uint32_t i = 0; i < o->nleaves; ++i) {
-            rt_elem_init(o->leaves[i].ops, static_cast<uint8_t*>(p) + o->leaves[i].offset);
-        }
-    }
-}
-
-void rt_elem_deinit(const rt_elem_ops* o, void* p) {
-    switch (o->kind) {
-        case rt_elem_pod:
-            return;
-        case rt_elem_event:
-            // Nothing to release: the collector reclaims an event object once no
-            // handle names it (LRM 15.5.5.2).
-            return;
-        case rt_elem_string:
-            rt_string_deinit(static_cast<rt_string*>(p));
-            return;
-        case rt_elem_dynarr:
-            rt_dynarr_delete(static_cast<rt_dynarr*>(p), o->inner);
-            return;
-        case rt_elem_queue:
-            rt_queue_delete_all(static_cast<rt_queue*>(p), o->inner);
-            return;
-        case rt_elem_assoc:
-            rt_assoc_reset(static_cast<rt_assoc*>(p), o->inner);
-            return;
-        case rt_elem_aggregate:
-            for (uint32_t i = 0; i < o->nleaves; ++i) {
-                rt_elem_deinit(o->leaves[i].ops,
-                               static_cast<uint8_t*>(p) + o->leaves[i].offset);
-            }
-            return;
-        default:
-            return;
-    }
-}
-
-void rt_elem_copy(const rt_elem_ops* o, void* dst, const void* src, const rt_alloc_site* site) {
-    switch (o->kind) {
-        case rt_elem_pod:
-            std::memcpy(dst, src, static_cast<size_t>(o->stride));
-            return;
-        case rt_elem_event:
-            // Copying an event copies the HANDLE, so both elements name one sync
-            // object -- the merge LRM 15.5.5 specifies for `a = b`.
-            std::memcpy(dst, src, static_cast<size_t>(o->stride));
-            return;
-        case rt_elem_string:
-            rt_string_assign(static_cast<rt_string*>(dst), static_cast<const rt_string*>(src),
-                             site);
-            return;
-        case rt_elem_dynarr:
-            rt_dynarr_assign(static_cast<rt_dynarr*>(dst), static_cast<const rt_dynarr*>(src),
-                             o->inner, site);
-            return;
-        case rt_elem_queue:
-            rt_queue_assign(static_cast<rt_queue*>(dst), static_cast<const rt_queue*>(src),
-                            o->inner, o->bound, site);
-            return;
-        case rt_elem_assoc:
-            rt_assoc_assign(static_cast<rt_assoc*>(dst), static_cast<const rt_assoc*>(src),
-                            o->inner, site);
-            return;
-        case rt_elem_aggregate:
-            // Deep-assign every heap leaf (dst's owned buffers are reused per
-            // leaf), then raw-copy the POD gaps between the leaf slots. The gap
-            // walk relies on `leaves` being offset-sorted (backend invariant).
-            for (uint32_t i = 0; i < o->nleaves; ++i) {
-                rt_elem_copy(o->leaves[i].ops,
-                             static_cast<uint8_t*>(dst) + o->leaves[i].offset,
-                             static_cast<const uint8_t*>(src) + o->leaves[i].offset, site);
-            }
-            {
-                uint64_t pos = 0;
-                for (uint32_t i = 0; i <= o->nleaves; ++i) {
-                    const uint64_t end =
-                        i < o->nleaves ? o->leaves[i].offset : o->stride;
-                    if (end > pos) {
-                        std::memcpy(static_cast<uint8_t*>(dst) + pos,
-                                    static_cast<const uint8_t*>(src) + pos,
-                                    static_cast<size_t>(end - pos));
-                    }
-                    if (i < o->nleaves) {
-                        pos = o->leaves[i].offset + o->leaves[i].ops->stride;
-                    }
-                }
-            }
-            return;
-        default:
-            return;
-    }
-}
-
-// Whether elements need per-element construction / destruction (anything but
-// raw bytes).
-bool elem_managed(const rt_elem_ops* o) {
-    return o->kind != rt_elem_pod;
-}
 
 // Whether an element's power-on image is all zero bytes. True of every 2-state
 // element; false of a 4-state one (its x image sets the may plane) and of a
@@ -153,6 +35,138 @@ bool proto_is_zero(const rt_elem_ops* o) {
     return true;
 }
 
+// Whether default-constructing an element allocates from the collector: it makes a new
+// object for each event in it (LRM Table 6-7). The leaf table is flattened.
+bool elem_makes_events(const rt_elem_ops* o) {
+    if (o->kind == rt_elem_event) {
+        return true;
+    }
+    for (uint32_t i = 0; i < o->nleaves; ++i) {
+        if (o->leaves[i].ops->kind == rt_elem_event) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Default-constructs the elements [first, count) of `buf`, whose elements before `first`
+// are already constructed. Where constructing allocates from the collector, the rest is
+// zeroed and the buffer is a root until the last element is made.
+void elem_init_unpublished(const rt_elem_ops* o, uint8_t* buf, uint64_t first, uint64_t count) {
+    const bool rooted = first < count && elem_makes_events(o);
+    if (rooted) {
+        std::memset(buf + first * o->stride, 0, static_cast<size_t>((count - first) * o->stride));
+        rt_gc_build_begin(buf, count * o->stride);
+    }
+    for (uint64_t i = first; i < count; ++i) {
+        // elem_init, not a memcpy of the prototype: a managed element may need
+        // per-slot construction (an event element binds its own object).
+        elem_init(o, buf + i * o->stride);
+    }
+    if (rooted) {
+        rt_gc_build_end(buf);
+    }
+}
+
+// -- What dynamic arrays and queues have in common --
+//
+// A Sequence says where the elements are. What an operation does to the handle around them
+// (its buffer, its relocation epoch, a queue's bound) is written once for both handle types.
+
+// Copy the first `n` elements of `src` into the uninitialized buffer `out`, one after the
+// other.
+void copy_elements(uint8_t* out, Sequence src, uint64_t n, const rt_elem_ops* ops, const rt_alloc_site* site) {
+    if (!elem_managed(ops)) {
+        src.copy_bytes(out, 0, n);
+        return;
+    }
+    src.runs(0, n, [&](const uint8_t* first, uint64_t count) {
+        for (uint64_t i = 0; i < count; ++i) {
+            copy_element(ops, out, first + i * src.stride, site);
+            out += src.stride;
+        }
+    });
+}
+
+// Give the handle a buffer of exactly `n` elements. The one it had is not freed.
+void adopt(rt_dynarr* h, void* buf, uint64_t n) {
+    h->data = buf;
+    h->len  = n;
+}
+
+void adopt(rt_queue* h, void* buf, uint64_t n) {
+    h->base = buf;
+    h->head = 0;
+    h->len  = n;
+    h->cap  = n;
+}
+
+// Destroy the elements, free the buffer and leave the container empty. The epoch is
+// advanced, never zeroed, so none is reused within a run. An assignment, a move and a new[]
+// each come through here once, which is where the single bump they owe comes from.
+template<typename Handle>
+void clear(Handle* h, const rt_elem_ops* ops) {
+    const Sequence s = sequence_of(h, ops->stride);
+    if (elem_managed(ops)) {
+        for (uint64_t i = 0; i < s.len; ++i) {
+            destroy_element(ops, s.at(i));
+        }
+    }
+    buffer_free(s.base, s.cap * s.stride);
+    adopt(h, nullptr, 0);
+    ++h->epoch;
+}
+
+// How many of `len` source elements a container with max index `bound` keeps (0 is
+// unbounded); reports the overflow, one per assignment, when it drops any.
+uint64_t bounded_length(uint64_t len, uint64_t bound, const rt_alloc_site* site) {
+    if (bound == 0 || len <= bound + 1) {
+        return len;
+    }
+    rt_queue_overflow_report(site, bound, len, rt_diag_now());
+    return bound + 1;
+}
+
+// dst = src, a deep copy, for any two of the handle types.
+template<typename Dst, typename Src>
+void assign(Dst* dst, const Src* src, const rt_elem_ops* ops, uint64_t bound, const rt_alloc_site* site) {
+    if constexpr (std::is_same_v<Dst, Src>) {
+        if (dst == src) {
+            return;
+        }
+    }
+    clear(dst, ops);
+    if (src->len == 0) {
+        return;
+    }
+    const uint64_t n   = bounded_length(src->len, bound, site);
+    auto*          buf = static_cast<uint8_t*>(rt_alloc_elems_checked(n, ops->stride, site, rt_diag_now()));
+    copy_elements(buf, sequence_of(src, ops->stride), n, ops, site);
+    adopt(dst, buf, n);
+}
+
+void clear(rt_assoc* h, const rt_elem_ops* ops) {
+    rt_assoc_reset(h, ops);
+}
+
+// Hand what `src` owns to `dst`, which gives up what it had, and leave `src` empty. A
+// nonblocking assignment commits this way: its value was deep-copied into `src` in the
+// Active region, so the NBA region makes no second copy. Both containers changed, so both
+// epochs advance, `dst`'s in clear().
+template<typename Handle>
+void move_contents(Handle* dst, Handle* src, const rt_elem_ops* ops) {
+    if (dst == src) {
+        return;
+    }
+    clear(dst, ops);
+    const uint64_t dst_epoch = dst->epoch;
+    const uint64_t src_epoch = src->epoch;
+    *dst                     = *src;
+    dst->epoch               = dst_epoch;
+    *src                     = Handle{};
+    src->epoch               = src_epoch + 1;
+}
+
 } // namespace
 
 // -- Dynamic arrays (LRM 7.5) --
@@ -162,7 +176,7 @@ extern "C" void rt_dynarr_new(rt_dynarr* h, const rt_elem_ops* ops, int64_t n,
     if (n < 0) {
         rt_alloc_negative(n, site, rt_diag_now());
     }
-    rt_dynarr_delete(h, ops);
+    clear(h, ops);
     if (n == 0) {
         return;
     }
@@ -171,18 +185,12 @@ extern "C" void rt_dynarr_new(rt_dynarr* h, const rt_elem_ops* ops, int64_t n,
     // Scanning the prototype costs `stride` bytes against a fill of
     // `count * stride`, so it is worth it for every array but a singleton.
     if (!elem_managed(ops) && count > 1 && proto_is_zero(ops)) {
-        h->data = rt_zalloc_elems_checked(count, stride, site, rt_diag_now());
-        h->len  = count;
+        adopt(h, rt_zalloc_elems_checked(count, stride, site, rt_diag_now()), count);
         return;
     }
     auto* buf = static_cast<uint8_t*>(rt_alloc_elems_checked(count, stride, site, rt_diag_now()));
-    for (uint64_t i = 0; i < count; ++i) {
-        // rt_elem_init, not a memcpy of the prototype: a managed element may need
-        // per-slot construction (an event element binds its own object).
-        rt_elem_init(ops, buf + i * stride);
-    }
-    h->data = buf;
-    h->len  = count;
+    elem_init_unpublished(ops, buf, 0, count);
+    adopt(h, buf, count);
 }
 
 extern "C" void rt_dynarr_new_copy(rt_dynarr* h, const rt_elem_ops* ops, int64_t n,
@@ -203,108 +211,39 @@ extern "C" void rt_dynarr_new_copy(rt_dynarr* h, const rt_elem_ops* ops, int64_t
     uint8_t* buf = static_cast<uint8_t*>(
         zeroed ? rt_zalloc_elems_checked(count, stride, site, rt_diag_now())
                : rt_alloc_elems_checked(count, stride, site, rt_diag_now()));
-    if (!elem_managed(ops)) {
-        if (copy != 0) {
-            std::memcpy(buf, src->data, static_cast<size_t>(copy * stride));
-        }
-        if (!zeroed) {
-            for (uint64_t i = copy; i < count; ++i) {
-                std::memcpy(buf + i * stride, ops->proto, static_cast<size_t>(stride));
-            }
-        }
-    } else {
-        const auto* sdata = static_cast<const uint8_t*>(src->data);
-        for (uint64_t i = 0; i < count; ++i) {
-            rt_elem_init(ops, buf + i * stride);
-            if (i < copy) {
-                rt_elem_copy(ops, buf + i * stride, sdata + i * stride, site);
-            }
-        }
+    copy_elements(buf, sequence_of(src, stride), copy, ops, site);
+    if (!zeroed) {
+        elem_init_unpublished(ops, buf, copy, count);
     }
-    rt_dynarr_delete(h, ops);
-    h->data = buf;
-    h->len  = count;
+    clear(h, ops);
+    adopt(h, buf, count);
 }
 
 extern "C" void rt_dynarr_delete(rt_dynarr* h, const rt_elem_ops* ops) {
-    if (elem_managed(ops)) {
-        auto* data = static_cast<uint8_t*>(h->data);
-        for (uint64_t i = 0; i < h->len; ++i) {
-            rt_elem_deinit(ops, data + i * ops->stride);
-        }
-    }
-    buffer_free(h->data, h->len * ops->stride);
-    h->data = nullptr;
-    h->len  = 0;
-    // Advanced, never zeroed, so an epoch is never reused within a run. new,
-    // new_copy and assign each funnel through here exactly once, which is where
-    // their single bump comes from.
-    ++h->epoch;
+    clear(h, ops);
 }
 
 extern "C" void rt_dynarr_assign(rt_dynarr* dst, const rt_dynarr* src, const rt_elem_ops* ops,
                                  const rt_alloc_site* site) {
-    if (dst == src) {
-        return;
-    }
-    rt_dynarr_delete(dst, ops);
-    if (src->len == 0) {
-        return;
-    }
-    const uint64_t stride = ops->stride;
-    auto* buf = static_cast<uint8_t*>(
-        rt_alloc_elems_checked(src->len, stride, site, rt_diag_now()));
-    if (!elem_managed(ops)) {
-        std::memcpy(buf, src->data, static_cast<size_t>(src->len * stride));
-    } else {
-        const auto* sdata = static_cast<const uint8_t*>(src->data);
-        for (uint64_t i = 0; i < src->len; ++i) {
-            rt_elem_init(ops, buf + i * stride);
-            rt_elem_copy(ops, buf + i * stride, sdata + i * stride, site);
-        }
-    }
-    dst->data = buf;
-    dst->len  = src->len;
+    assign(dst, src, ops, /*bound=*/0, site);
 }
 
-// Move `src`'s buffer into `dst` (ownership transfer): destroy `dst`'s current
-// elements + buffer, take `src`'s, and leave `src` the empty array. Used by the
-// nonblocking-assignment commit -- the RHS was deep-copied into `src` in the
-// Active region, so the NBA region just hands that buffer to `dst` with no
-// second copy. A no-op when dst == src.
-extern "C" void rt_dynarr_move(rt_dynarr* dst, rt_dynarr* src, const rt_elem_ops* ops) {
-    if (dst == src) {
-        return;
-    }
-    // dst's epoch advances inside rt_dynarr_delete, which is the single bump
-    // this move owes it; src's is bumped here because it is left empty.
-    rt_dynarr_delete(dst, ops);
-    dst->data = src->data;
-    dst->len  = src->len;
-    src->data = nullptr;
-    src->len  = 0;
-    ++src->epoch;
+extern "C" void rt_dynarr_assign_queue(rt_dynarr*           dst,
+                                       const rt_queue*      src,
+                                       const rt_elem_ops*   ops,
+                                       const rt_alloc_site* site) {
+    assign(dst, src, ops, /*bound=*/0, site);
 }
+
+extern "C" void rt_dynarr_move(rt_dynarr* dst, rt_dynarr* src, const rt_elem_ops* ops) {
+    move_contents(dst, src, ops);
+}
+
 namespace {
 
 // -- Array ordering methods (LRM 7.12.2) --
 //
-// Element-agnostic reverse and value-keyed sort over `stride`-byte slots, shared
-// by the dynamic-array and queue entry points. reverse() moves whole slots and
-// works for any element; sort()/rsort() key on a scalar element value, restricted
-// by the frontend to a 2-state integral (width <= 64) or real element.
-
-// Sort-key kind for the ordering comparator; mirrors the backend descriptor
-// (ir/llvm/Containers.cpp dynarr_sort_desc). The 4-state kinds are separate rather than
-// a flag on the first two so that a 2-state element never tests a plane it does
-// not have: the comparator is chosen once per sort, outside the compare loop.
-enum : uint32_t {
-    sort_unsigned  = 0,
-    sort_signed    = 1,
-    sort_real      = 2,
-    sort_unsigned4 = 3,
-    sort_signed4   = 4
-};
+// They move whole slots and copy no element, so they work on an element of any type.
 
 // Swap two `stride`-byte element slots through a caller-provided scratch slot.
 void swap_slots(uint8_t* a, uint8_t* b, uint64_t stride, uint8_t* tmp) {
@@ -313,400 +252,169 @@ void swap_slots(uint8_t* a, uint8_t* b, uint64_t stride, uint8_t* tmp) {
     std::memcpy(b, tmp, static_cast<size_t>(stride));
 }
 
-// Reverse `n` contiguous `stride`-byte slots in place.
-void reverse_run(uint8_t* data, uint64_t n, uint64_t stride) {
-    if (n < 2) {
-        return;
-    }
-    std::vector<uint8_t> tmp(static_cast<size_t>(stride));
-    for (uint64_t i = 0, j = n - 1; i < j; ++i, --j) {
-        swap_slots(data + i * stride, data + j * stride, stride, tmp.data());
+void reverse_elements(Sequence s) {
+    std::vector<uint8_t> tmp(static_cast<size_t>(s.stride));
+    for (uint64_t i = 0, j = s.len - 1; i < j; ++i, --j) {
+        swap_slots(s.at(i), s.at(j), s.stride, tmp.data());
     }
 }
 
-// The low min(stride, 8) bytes of a slot as a raw 64-bit word (little-endian).
-uint64_t slot_word(const uint8_t* p, uint64_t stride) {
-    uint64_t v = 0;
-    std::memcpy(&v, p, stride < 8 ? static_cast<size_t>(stride) : 8);
-    return v;
+// Fisher-Yates. The LRM does not fix the permutation (18.13-class tool-private), only that
+// it draw from the process RNG; a modulo index reduction is sufficient.
+void shuffle_elements(Sequence s, uint64_t* rng) {
+    std::vector<uint8_t> tmp(static_cast<size_t>(s.stride));
+    for (uint64_t i = s.len - 1; i > 0; --i) {
+        const uint64_t j = xoshiro_next(rng) % (i + 1);
+        swap_slots(s.at(i), s.at(j), s.stride, tmp.data());
+    }
 }
 
-// Ascending `a < b` over one element slot for the element's compare kind.
-bool slot_less(const uint8_t* a, const uint8_t* b, uint64_t stride, uint32_t kind, uint32_t width) {
-    if (kind == sort_real) {
-        double da = 0.0;
-        double db = 0.0;
-        if (width == 32) {
-            // A shortreal slot holds a float; reading it as a double compared the
-            // element with its neighbour's bits.
-            float fa = 0.0F;
-            float fb = 0.0F;
-            std::memcpy(&fa, a, sizeof(float));
-            std::memcpy(&fb, b, sizeof(float));
-            da = fa;
-            db = fb;
-        } else {
-            std::memcpy(&da, a, sizeof(double));
-            std::memcpy(&db, b, sizeof(double));
+// The epoch of the container in the slot `p`, or null if the slot does not hold one.
+uint64_t* epoch_in(const rt_elem_ops* o, uint8_t* p) {
+    switch (o->kind) {
+        case rt_elem_dynarr:
+            return &reinterpret_cast<rt_dynarr*>(p)->epoch;
+        case rt_elem_queue:
+            return &reinterpret_cast<rt_queue*>(p)->epoch;
+        case rt_elem_assoc:
+            return &reinterpret_cast<rt_assoc*>(p)->epoch;
+        default:
+            return nullptr;
+    }
+}
+
+// Whether an element is a container or has one as a member.
+bool holds_container(const rt_elem_ops* ops) {
+    const auto is_container = [](uint32_t kind) {
+        return kind == rt_elem_dynarr || kind == rt_elem_queue || kind == rt_elem_assoc;
+    };
+    return is_container(ops->kind) ||
+           std::any_of(ops->leaves, ops->leaves + ops->nleaves, [&](const rt_elem_leaf& leaf) {
+               return is_container(leaf.ops->kind);
+           });
+}
+
+// Call `f` for the epoch of each container that is an element of `s` or a member of one.
+template<typename F>
+void each_inner_epoch(Sequence s, const rt_elem_ops* ops, F f) {
+    const auto visit = [&](const rt_elem_ops* o, uint8_t* p) {
+        if (uint64_t* const epoch = epoch_in(o, p)) {
+            f(epoch);
         }
-        // `<` is false whenever an operand is NaN, so a NaN is equivalent to every
-        // number and the relation is not a strict weak order: std::sort over it is
-        // undefined and mis-orders the numbers around a NaN. NaN is placed after
-        // every number, all NaNs equal (docs/LRM_NOTES.md, 7.12.2); rsort reverses
-        // the ascending result, so it puts NaN first.
-        return !std::isnan(da) && (std::isnan(db) || da < db);
-    }
-    uint64_t ua = slot_word(a, stride);
-    uint64_t ub = slot_word(b, stride);
-    if (width < 64) {
-        const uint64_t mask = (uint64_t{ 1 } << width) - 1;
-        ua &= mask;
-        ub &= mask;
-    }
-    if (kind == sort_signed) {
-        // Sign-extend the width-bit value so the compare is arithmetic.
-        const uint64_t sbit = uint64_t{ 1 } << (width - 1);
-        return static_cast<int64_t>((ua ^ sbit) - sbit) < static_cast<int64_t>((ub ^ sbit) - sbit);
-    }
-    return ua < ub;
-}
-
-// Whether `kind` orders 4-state slots (must/may planes) rather than flat values.
-bool sort_kind_four(uint32_t kind) {
-    return kind == sort_unsigned4 || kind == sort_signed4;
-}
-
-// One 4-state element slot decoded: the definite value (the must plane) and the
-// mask of bits that are x or z. A 4-state slot is `{ i(2W) must|may, iW z }` with
-// must in bits [0,W) and may in [W,2W) (ir/llvm/Plane.h), so `must ^ may` is
-// the unknown mask -- the same decode the element renderers do, and a bounded
-// (2W+7)/8-byte read inside the mm field. The z plane is never read: Z is encoded
-// as X in must/may with the z bit set alongside, and the ordering does not
-// distinguish x from z.
-struct FourSlot {
-    uint64_t must;
-    uint64_t unknown;
-};
-FourSlot slot_four(const uint8_t* p, uint32_t width) {
-    const uint64_t    mask = width < 64 ? (uint64_t{ 1 } << width) - 1 : ~uint64_t{ 0 };
-    unsigned __int128 f    = 0;
-    std::memcpy(&f, p, static_cast<size_t>((2 * width + 7) / 8));
-    const uint64_t must = static_cast<uint64_t>(f) & mask;
-    return { must, must ^ (static_cast<uint64_t>(f >> width) & mask) };
-}
-
-// Ascending three-way compare of two 4-state slots under clotho's total order
-// (docs/design/containers.md): a slot carrying ANY x or z bit is unknown, all
-// unknowns are mutually equal, and an unknown precedes every defined value.
-// Defined values compare numerically at the element's signedness. Returns < 0,
-// 0 or > 0. LRM 11.4.4's own answer -- x -- is not an ordering at all, so it
-// cannot be what a comparison sort consumes.
-int slot_cmp4(const uint8_t* a, const uint8_t* b, uint32_t kind, uint32_t width) {
-    const FourSlot fa = slot_four(a, width);
-    const FourSlot fb = slot_four(b, width);
-    const bool     ua = fa.unknown != 0;
-    const bool     ub = fb.unknown != 0;
-    if (ua || ub) {
-        return ua == ub ? 0 : (ua ? -1 : 1);
-    }
-    if (kind == sort_signed4) {
-        // Sign-extend the width-bit value so the compare is arithmetic.
-        const uint64_t sbit = uint64_t{ 1 } << (width - 1);
-        const int64_t  va   = static_cast<int64_t>((fa.must ^ sbit) - sbit);
-        const int64_t  vb   = static_cast<int64_t>((fb.must ^ sbit) - sbit);
-        return va < vb ? -1 : (vb < va ? 1 : 0);
-    }
-    return fa.must < fb.must ? -1 : (fb.must < fa.must ? 1 : 0);
-}
-
-// Sort `n` contiguous slots ascending; `rev` then flips to descending (rsort).
-//
-// This is the flat-value path only: the caller reached it because the element IS
-// the sort key (no `with` clause, and a 2-state integral of width <= 64 or a
-// real). Two invariants follow from that and hold ONLY here:
-//
-//   * Ties are unobservable -- equal keys mean byte-equal elements -- so an
-//     unstable std::sort suffices (LRM 7.12.2 does not require stability).
-//   * Ascending-then-reverse IS a descending sort, because reversing a tie group
-//     of indistinguishable elements changes nothing.
-//
-// A `with` clause breaks both: two DIFFERENT elements can share a key, so tie
-// order becomes observable and reversing an ascending sort would reverse each tie
-// group. That form is therefore not lowered here at all -- it is a stable merge
-// sort emitted as IR, which orders descending directly (lower_array_sort_iter,
-// src/lower/Sort.cpp). A 4-STATE element breaks both the same way and has its own
-// driver below; this function and its comparator are reached only by the two
-// kinds above, and pay nothing for the existence of the other path.
-void sort_run(uint8_t* data, uint64_t n, uint64_t stride, uint32_t kind, uint32_t width, uint32_t rev) {
-    if (n < 2) {
-        return;
-    }
-    std::vector<uint64_t> order(static_cast<size_t>(n));
-    for (uint64_t i = 0; i < n; ++i) {
-        order[i] = i;
-    }
-    std::sort(order.begin(), order.end(), [&](uint64_t x, uint64_t y) {
-        return slot_less(data + x * stride, data + y * stride, stride, kind, width);
-    });
-    std::vector<uint8_t> tmp(static_cast<size_t>(n * stride));
-    for (uint64_t i = 0; i < n; ++i) {
-        std::memcpy(tmp.data() + i * stride, data + order[i] * stride, static_cast<size_t>(stride));
-    }
-    std::memcpy(data, tmp.data(), static_cast<size_t>(n * stride));
-    if (rev != 0) {
-        reverse_run(data, n, stride);
-    }
-}
-
-// Sort `n` contiguous 4-state slots under clotho's ordering for unknowns
-// (slot_cmp4): `rev` orders descending. Neither of sort_run's two invariants
-// survives the unknowns, so this is a separate driver rather than a flag on it:
-//
-//   * Ties ARE observable -- `8'b1111_111x` and `8'b0000_000x` compare equal and
-//     are not byte-equal -- so the order must be stable. Tie-breaking on the
-//     original index is exactly that, and costs no storage: the index vector is
-//     already here.
-//   * Ascending-then-reverse is NOT a descending sort, because every unknown is
-//     one tie group and a reverse would flip it. So `rev` inverts the comparator
-//     instead, which keeps the tie-break ascending in both directions.
-void sort_run4(uint8_t* data, uint64_t n, uint64_t stride, uint32_t kind, uint32_t width, uint32_t rev) {
-    if (n < 2) {
-        return;
-    }
-    std::vector<uint64_t> order(static_cast<size_t>(n));
-    for (uint64_t i = 0; i < n; ++i) {
-        order[i] = i;
-    }
-    const bool desc = rev != 0;
-    std::sort(order.begin(), order.end(), [&](uint64_t x, uint64_t y) {
-        const int c = slot_cmp4(data + x * stride, data + y * stride, kind, width);
-        if (c != 0) {
-            return desc ? c > 0 : c < 0;
+    };
+    for (uint64_t i = 0; i < s.len; ++i) {
+        uint8_t* const slot = s.at(i);
+        visit(ops, slot);
+        for (uint32_t k = 0; k < ops->nleaves; ++k) {
+            visit(ops->leaves[k].ops, slot + ops->leaves[k].offset);
         }
-        return x < y;
-    });
-    std::vector<uint8_t> tmp(static_cast<size_t>(n * stride));
-    for (uint64_t i = 0; i < n; ++i) {
-        std::memcpy(tmp.data() + i * stride, data + order[i] * stride, static_cast<size_t>(stride));
     }
-    std::memcpy(data, tmp.data(), static_cast<size_t>(n * stride));
+}
+
+// Run `f` on the elements of a container it reorders. LRM 13.5.2 lists what makes a `ref` to an
+// element outdated, and an ordering method is not in the list, so the container's epoch stays.
+// The `ref` stays with the position, whatever element comes to it. One into a container inside
+// an element has the address of a buffer that is now at another position. Clotho cannot follow
+// it, so its next use has to stop the run: the epoch of each inner container advances past any
+// it can have had.
+template<typename Handle, typename F>
+void reorder(Handle* h, const rt_elem_ops* ops, F f) {
+    const Sequence s = sequence_of(h, ops->stride);
+    if (s.len < 2) {
+        return;
+    }
+    f(s);
+    if (!holds_container(ops)) {
+        return;
+    }
+    uint64_t newest = 0;
+    each_inner_epoch(s, ops, [&](const uint64_t* epoch) { newest = std::max(newest, *epoch); });
+    each_inner_epoch(s, ops, [&](uint64_t* epoch) { *epoch = newest + 1; });
+}
+
+template<typename Handle>
+void sort(Handle*              h,
+          const rt_elem_ops*   ops,
+          const rt_dynarr*     keys,
+          const rt_scalar*     key,
+          uint32_t             descending,
+          const rt_alloc_site* site) {
+    reorder(h, ops, [&](Sequence s) {
+        sort_elements(s, keys != nullptr ? sequence_of(keys, key->stride) : s, *key, descending != 0, site);
+    });
 }
 
 } // namespace
 
-// The three ordering entry points take the element descriptor rather than a
-// bare stride: they reindex the container, so each bumps the relocation epoch,
-// and `ops` keeps every container entry point on one signature shape. The
-// reverse_run / sort_run* / swap_slots helpers above stay on a bare stride --
-// they move slots and know nothing about epochs. Fewer than two elements is a
-// genuine no-op, so it reorders nothing and leaves the epoch alone.
 extern "C" void rt_dynarr_reverse(rt_dynarr* h, const rt_elem_ops* ops) {
-    if (h->len < 2) {
-        return;
-    }
-    reverse_run(static_cast<uint8_t*>(h->data), h->len, ops->stride);
-    ++h->epoch;
+    reorder(h, ops, reverse_elements);
 }
 
-extern "C" void rt_dynarr_sort(rt_dynarr* h, const rt_elem_ops* ops, uint32_t kind, uint32_t width,
-                               uint32_t rev) {
-    if (h->len < 2) {
-        return;
-    }
-    // Which driver is decided by the element's domain, once per call, next to the
-    // length test that was already here -- the comparators themselves stay
-    // domain-specific and test nothing.
-    if (sort_kind_four(kind)) {
-        sort_run4(static_cast<uint8_t*>(h->data), h->len, ops->stride, kind, width, rev);
-    } else {
-        sort_run(static_cast<uint8_t*>(h->data), h->len, ops->stride, kind, width, rev);
-    }
-    ++h->epoch;
+extern "C" void rt_dynarr_sort(rt_dynarr*           h,
+                               const rt_elem_ops*   ops,
+                               const rt_dynarr*     keys,
+                               const rt_scalar*     key,
+                               uint32_t             descending,
+                               const rt_alloc_site* site) {
+    sort(h, ops, keys, key, descending, site);
 }
 
 extern "C" void rt_dynarr_shuffle(rt_dynarr* h, const rt_elem_ops* ops, uint64_t* rng) {
-    if (h->len < 2) {
-        return;
-    }
-    const uint64_t       stride = ops->stride;
-    auto*                data   = static_cast<uint8_t*>(h->data);
-    std::vector<uint8_t> tmp(static_cast<size_t>(stride));
-    // Fisher-Yates. The LRM does not fix the permutation (18.13-class
-    // tool-private), only that it draw from the process RNG; a modulo index
-    // reduction is sufficient.
-    for (uint64_t i = h->len - 1; i > 0; --i) {
-        const uint64_t j = xoshiro_next(rng) % (i + 1);
-        swap_slots(data + i * stride, data + j * stride, stride, tmp.data());
-    }
-    ++h->epoch;
+    reorder(h, ops, [&](Sequence s) { shuffle_elements(s, rng); });
 }
-namespace {
 
 // -- Queues (LRM 7.10) --
 //
-// A queue is a growable ring buffer: `base` holds `cap` element slots, the `len`
-// live elements at physical positions (head + i) mod cap, computed by
-// rt_queue_slot. All indexing is via q_elem. The operations that change a queue
-// one element at a time (push, pop, insert, delete, append a range) and the ring's
-// growth live in Queue.cpp, which is also built as bitcode for the backend to link
-// into a design; what is here works on a whole queue. Both copy and destroy a
-// managed element through the descriptor's kernels (rt_elem_ops::copy / destroy).
-
-// Address of logical element `i` (0-based) in the ring. Requires cap > 0 and
-// i < cap.
-uint8_t* q_elem(const rt_queue* h, uint64_t stride, uint64_t i) {
-    return static_cast<uint8_t*>(h->base) + rt_queue_slot(h, i) * stride;
-}
-
-} // namespace
+// A queue is a growable ring buffer: `base` holds `cap` element slots, the first live
+// element at slot `head`. The operations that change a queue one element at a time (push,
+// pop, insert, delete, append a range) and the ring's growth live in Queue.cpp, which is
+// also built as bitcode for the backend to link into a design; what is here works on a
+// whole queue.
 
 extern "C" void rt_queue_delete_all(rt_queue* h, const rt_elem_ops* ops) {
-    if (ops->kind != rt_elem_pod) {
-        assert(ops->destroy != nullptr && "a managed queue element has a destroy kernel");
-        for (uint64_t i = 0; i < h->len; ++i) {
-            ops->destroy(q_elem(h, ops->stride, i));
-        }
-    }
-    buffer_free(h->base, h->cap * ops->stride);
-    h->base = nullptr;
-    h->head = 0;
-    h->len  = 0;
-    h->cap  = 0;
-    // Advanced, never zeroed, so an epoch is never reused within a run. assign,
-    // assign_dynarr and move each call this exactly once, which is where their
-    // single bump comes from.
-    ++h->epoch;
-}
-
-// How many of `len` source elements a queue with max index `bound` keeps (0 is
-// unbounded); reports the overflow, one per assignment, when it drops any.
-static uint64_t queue_assign_keep(uint64_t len, uint64_t bound, const rt_alloc_site* site) {
-    if (bound == 0 || len <= bound + 1) {
-        return len;
-    }
-    rt_queue_overflow_report(site, bound, len, rt_diag_now());
-    return bound + 1;
+    clear(h, ops);
 }
 
 extern "C" void rt_queue_assign(rt_queue* dst, const rt_queue* src, const rt_elem_ops* ops, uint64_t bound,
                                 const rt_alloc_site* site) {
-    if (dst == src) {
-        return;
-    }
-    rt_queue_delete_all(dst, ops);
-    if (src->len == 0) {
-        return;
-    }
-    const uint64_t stride = ops->stride;
-    const uint64_t keep   = queue_assign_keep(src->len, bound, site);
-    auto* buf = static_cast<uint8_t*>(
-        rt_alloc_elems_checked(keep, stride, site, rt_diag_now()));
-    if (!elem_managed(ops)) {
-        for (uint64_t i = 0; i < keep; ++i) {
-            std::memcpy(buf + i * stride, q_elem(src, stride, i), static_cast<size_t>(stride));
-        }
-    } else {
-        assert(ops->copy != nullptr && "a managed queue element has a copy kernel");
-        for (uint64_t i = 0; i < keep; ++i) {
-            ops->copy(buf + i * stride, q_elem(src, stride, i), site);
-        }
-    }
-    dst->base = buf;
-    dst->head = 0;
-    dst->len  = keep;
-    dst->cap  = keep;
+    assign(dst, src, ops, bound, site);
 }
 
-// Deep-copy a dynamic array into a queue (LRM 7.10 assignment compatibility):
-// `q = d`. The source is an rt_dynarr (contiguous {data,len}), NOT an rt_queue,
-// so it cannot go through rt_queue_assign, whose struct layout differs. An empty
-// source clears the queue to size 0.
 extern "C" void rt_queue_assign_dynarr(rt_queue* dst, const rt_dynarr* src, const rt_elem_ops* ops,
                                        uint64_t bound, const rt_alloc_site* site) {
-    // No dst == src guard, unlike every sibling assign: the operands are an
-    // rt_queue and an rt_dynarr: distinct handle types that can never name the
-    // same object, so the comparison could only ever be false. A comment costs
-    // less than a check that is dead by construction.
-    rt_queue_delete_all(dst, ops);
-    if (src->len == 0) {
-        return;
-    }
-    const uint64_t stride = ops->stride;
-    const uint64_t keep   = queue_assign_keep(src->len, bound, site);
-    const auto*    sdata  = static_cast<const uint8_t*>(src->data);
-    auto* buf = static_cast<uint8_t*>(
-        rt_alloc_elems_checked(keep, stride, site, rt_diag_now()));
-    if (!elem_managed(ops)) {
-        std::memcpy(buf, sdata, static_cast<size_t>(keep * stride));
-    } else {
-        assert(ops->copy != nullptr && "a managed queue element has a copy kernel");
-        for (uint64_t i = 0; i < keep; ++i) {
-            ops->copy(buf + i * stride, sdata + i * stride, site);
-        }
-    }
-    dst->base = buf;
-    dst->head = 0;
-    dst->len  = keep;
-    dst->cap  = keep;
+    assign(dst, src, ops, bound, site);
 }
 
-// Deep-copy a queue into a dynamic array (LRM 7.5.1 resizeable assignment):
-// `d = q`. The source is an rt_queue (ring-indexed {base,head,len,cap}), NOT
-// an rt_dynarr, so it cannot go through rt_dynarr_assign, whose struct layout
-// differs -- the mirror of rt_queue_assign_dynarr above. An empty source
-// clears the array to size 0. Always copies element-by-element (even for an
-// unmanaged/POD element): the source ring can wrap, so it has no single
-// contiguous run to bulk memcpy the way rt_dynarr_assign's dynarr source does.
-extern "C" void rt_dynarr_assign_queue(rt_dynarr* dst, const rt_queue* src,
-                                       const rt_elem_ops* ops, const rt_alloc_site* site) {
-    // No dst == src guard, unlike every sibling assign: the operands are an
-    // rt_dynarr and an rt_queue: distinct handle types that can never name the
-    // same object, so the comparison could only ever be false. A comment costs
-    // less than a check that is dead by construction.
-    rt_dynarr_delete(dst, ops);
-    if (src->len == 0) {
-        return;
-    }
-    const uint64_t stride = ops->stride;
-    auto* buf = static_cast<uint8_t*>(
-        rt_alloc_elems_checked(src->len, stride, site, rt_diag_now()));
-    if (!elem_managed(ops)) {
-        for (uint64_t i = 0; i < src->len; ++i) {
-            std::memcpy(buf + i * stride, q_elem(src, stride, i), stride);
-        }
-    } else {
-        for (uint64_t i = 0; i < src->len; ++i) {
-            rt_elem_init(ops, buf + i * stride);
-            rt_elem_copy(ops, buf + i * stride, q_elem(src, stride, i), site);
-        }
-    }
-    dst->data = buf;
-    dst->len  = src->len;
+extern "C" void rt_queue_move(rt_queue* dst, rt_queue* src, const rt_elem_ops* ops) {
+    move_contents(dst, src, ops);
 }
 
-// Render a queue / dynamic array as `%p` assignment-pattern text `'{e0, ...}`
-// (LRM 21.2.1.6) into `out`. `kind`: 0 integral, 1 real, 2 string element. An
-// integral element slot is `must | (may << width)` (an i(2*width) word) plus an
-// optional z plane at `z_off`; a 2-state slot is the bare value word. Element
-// width is <= 64 (the frontend guards wider). Integral leaves reuse render_arg
-// under `%0d` (minimal decimal, the element's signedness honoured) so the leaf
-// format matches a fixed-array `%p`: LRM 21.2.1.6 prints a singular element "as
-// [it] would unformatted", and 21.2.1.1 makes the unformatted default decimal.
-extern "C" void rt_container_format_p(rt_string* out, const void* handle, int32_t is_queue,
-                                      int32_t kind, uint32_t width, uint32_t is_signed,
-                                      uint32_t four_state, uint32_t has_z, uint32_t z_off,
-                                      uint64_t stride, const rt_alloc_site* site) {
-    uint64_t       count = 0;
-    const uint8_t* base  = nullptr; // dynamic-array element base (linear)
-    const rt_queue* q    = nullptr; // queue handle (ring indexing)
-    if (is_queue != 0) {
-        q     = static_cast<const rt_queue*>(handle);
-        count = q->len;
-    } else {
-        const auto* a = static_cast<const rt_dynarr*>(handle);
-        count         = a->len;
-        base          = static_cast<const uint8_t*>(a->data);
-    }
+extern "C" void rt_queue_reverse(rt_queue* h, const rt_elem_ops* ops) {
+    reorder(h, ops, reverse_elements);
+}
+
+extern "C" void rt_queue_sort(rt_queue*            h,
+                              const rt_elem_ops*   ops,
+                              const rt_dynarr*     keys,
+                              const rt_scalar*     key,
+                              uint32_t             descending,
+                              const rt_alloc_site* site) {
+    sort(h, ops, keys, key, descending, site);
+}
+
+extern "C" void rt_queue_shuffle(rt_queue* h, const rt_elem_ops* ops, uint64_t* rng) {
+    reorder(h, ops, [&](Sequence s) { shuffle_elements(s, rng); });
+}
+
+// LRM 21.2.1.6 prints a singular element "as [it] would unformatted", which LRM 21.2.1.1 makes
+// decimal, in the fewest digits.
+extern "C" void rt_container_format_p(rt_string*           out,
+                                      const void*          handle,
+                                      int32_t              is_queue,
+                                      const rt_scalar*     elem,
+                                      const rt_alloc_site* site) {
+    const Sequence elements = is_queue != 0 ? sequence_of(static_cast<const rt_queue*>(handle), elem->stride)
+                                            : sequence_of(static_cast<const rt_dynarr*>(handle), elem->stride);
 
     clotho::FormatSpec spec{};
     spec.ok        = true;
@@ -714,44 +422,28 @@ extern "C" void rt_container_format_p(rt_string* out, const void* handle, int32_
     spec.has_width = true; // width 0 => minimal digits (the %0d form)
 
     std::string s = "'{";
-    for (uint64_t i = 0; i < count; ++i) {
+    for (uint64_t i = 0; i < elements.len; ++i) {
         if (i != 0) {
             s += ", ";
         }
-        const uint8_t* slot = q != nullptr ? q_elem(q, stride, i) : base + i * stride;
-        if (kind == 2) {
+        const uint8_t* slot = elements.at(i);
+        if (elem->kind == rt_scalar_string) {
             const auto* es = reinterpret_cast<const rt_string*>(slot);
             s += '"';
             s.append(rt_string_data(es), static_cast<size_t>(rt_string_len(es)));
             s += '"';
             continue;
         }
-        if (kind == 1) {
-            double dv = 0;
-            std::memcpy(&dv, slot, sizeof(double));
+        if (elem->kind == rt_scalar_real) {
             char buf[32];
-            std::snprintf(buf, sizeof(buf), "%g", dv);
+            std::snprintf(buf, sizeof(buf), "%g", scalar_real(slot, *elem));
             s += buf;
             continue;
         }
-        // Integral: extract the must / xz / z planes for render_arg.
-        const uint64_t maskW = width >= 64 ? ~uint64_t{ 0 } : ((uint64_t{ 1 } << width) - 1);
-        uint64_t       must = 0, xz = 0, z = 0;
-        if (four_state != 0) {
-            unsigned __int128 f0 = 0;
-            std::memcpy(&f0, slot, static_cast<size_t>((2 * width + 7) / 8));
-            must = static_cast<uint64_t>(f0) & maskW;
-            const uint64_t may = static_cast<uint64_t>(f0 >> width) & maskW;
-            xz                 = must ^ may;
-            if (has_z != 0) {
-                std::memcpy(&z, slot + z_off, static_cast<size_t>((width + 7) / 8));
-                z &= maskW;
-            }
-        } else {
-            std::memcpy(&must, slot, static_cast<size_t>((width + 7) / 8));
-            must &= maskW;
-        }
-        const rt_arg a{ width, is_signed != 0 ? 1u : 0u, &must, &xz, &z };
+        assert(elem->width <= 64 && "the frontend prints a wider element itself");
+        const ScalarWord word = scalar_word(slot, *elem, 0);
+        const uint64_t   z    = elem->z_off != 0 ? load_slot_bits(slot + elem->z_off, elem->width, 0, elem->width) : 0;
+        const rt_arg     a{ elem->width, elem->is_signed, &word.value, &word.unknown, &z };
         render_arg(s, a, spec);
     }
     s += '}';
@@ -833,78 +525,6 @@ extern "C" void rt_tagged_format_p(rt_string* out, const rt_arg* v, uint32_t wid
         }
     }
     rt_string_assign_bytes(out, s.data(), static_cast<uint64_t>(s.size()), site);
-}
-
-// Move `src`'s buffer into `dst` (ownership transfer): destroy `dst`'s current
-// elements + buffer, take `src`'s, and leave `src` the empty queue. Used by the
-// nonblocking-assignment commit — the RHS was deep-copied into `src` in the
-// Active region, so the NBA region just hands that buffer to `dst` with no
-// second copy. A no-op when dst == src.
-extern "C" void rt_queue_move(rt_queue* dst, rt_queue* src, const rt_elem_ops* ops) {
-    if (dst == src) {
-        return;
-    }
-    // dst's epoch advances inside rt_queue_delete_all, which is the single bump
-    // this move owes it; src's is bumped here because it is left empty.
-    rt_queue_delete_all(dst, ops);
-    dst->base = src->base;
-    dst->head = src->head;
-    dst->len  = src->len;
-    dst->cap  = src->cap;
-    src->base = nullptr;
-    src->head = 0;
-    src->len  = 0;
-    src->cap  = 0;
-    ++src->epoch;
-}
-
-extern "C" void rt_queue_reverse(rt_queue* h, const rt_elem_ops* ops) {
-    if (h->len < 2) {
-        return;
-    }
-    const uint64_t       stride = ops->stride;
-    std::vector<uint8_t> tmp(static_cast<size_t>(stride));
-    for (uint64_t i = 0, j = h->len - 1; i < j; ++i, --j) {
-        swap_slots(q_elem(h, stride, i), q_elem(h, stride, j), stride, tmp.data());
-    }
-    ++h->epoch;
-}
-
-extern "C" void rt_queue_sort(rt_queue* h, const rt_elem_ops* ops, uint32_t kind, uint32_t width,
-                              uint32_t rev) {
-    if (h->len < 2) {
-        return;
-    }
-    const uint64_t stride = ops->stride;
-    const uint64_t n      = h->len;
-    // Gather the ring's logical order into a contiguous scratch, sort there, then
-    // scatter back into the same ring positions (head unchanged).
-    std::vector<uint8_t> buf(static_cast<size_t>(n * stride));
-    for (uint64_t i = 0; i < n; ++i) {
-        std::memcpy(buf.data() + i * stride, q_elem(h, stride, i), static_cast<size_t>(stride));
-    }
-    if (sort_kind_four(kind)) {
-        sort_run4(buf.data(), n, stride, kind, width, rev);
-    } else {
-        sort_run(buf.data(), n, stride, kind, width, rev);
-    }
-    for (uint64_t i = 0; i < n; ++i) {
-        std::memcpy(q_elem(h, stride, i), buf.data() + i * stride, static_cast<size_t>(stride));
-    }
-    ++h->epoch;
-}
-
-extern "C" void rt_queue_shuffle(rt_queue* h, const rt_elem_ops* ops, uint64_t* rng) {
-    if (h->len < 2) {
-        return;
-    }
-    const uint64_t       stride = ops->stride;
-    std::vector<uint8_t> tmp(static_cast<size_t>(stride));
-    for (uint64_t i = h->len - 1; i > 0; --i) {
-        const uint64_t j = xoshiro_next(rng) % (i + 1);
-        swap_slots(q_elem(h, stride, i), q_elem(h, stride, j), stride, tmp.data());
-    }
-    ++h->epoch;
 }
 
 namespace {
@@ -1140,10 +760,7 @@ AssocMap* assoc_new(const rt_alloc_site* site) {
 // Makes the empty `slot` an element that holds a copy of the one at `from`.
 void slot_copy_construct(SlotVec& slot, const rt_elem_ops* ops, const uint8_t* from, const rt_alloc_site* site) {
     slot.resize(static_cast<size_t>(ops->stride));
-    if (ops->kind != rt_elem_pod) {
-        rt_elem_init(ops, slot.data());
-    }
-    rt_elem_copy(ops, slot.data(), from, site);
+    copy_element(ops, slot.data(), from, site);
 }
 
 // Deinit every element value through the descriptor, then drop the map.
@@ -1153,10 +770,10 @@ void assoc_free(AssocMap* m, const rt_elem_ops* ops) {
     }
     if (ops->kind != rt_elem_pod) {
         for (auto& kv : m->entries) {
-            rt_elem_deinit(ops, kv.second.data());
+            destroy_element(ops, kv.second.data());
         }
         if (m->has_default) {
-            rt_elem_deinit(ops, m->default_slot.data());
+            destroy_element(ops, m->default_slot.data());
         }
     }
     // Matches assoc_new: the storage came from the checked allocator, so it is
@@ -1169,7 +786,7 @@ void assoc_free(AssocMap* m, const rt_elem_ops* ops) {
 void assoc_clear_entries(AssocMap* m, const rt_elem_ops* ops) {
     if (ops->kind != rt_elem_pod) {
         for (auto& kv : m->entries) {
-            rt_elem_deinit(ops, kv.second.data());
+            destroy_element(ops, kv.second.data());
         }
     }
     m->entries.clear();
@@ -1216,13 +833,18 @@ extern "C" void* rt_assoc_put_ptr(rt_assoc* h, const rt_elem_ops* ops, const uin
         // ref valid, and it does not touch the epoch.
         return it->second.data();
     }
-    auto& slot = m->entries[Key(key)];
+    // The entry holds its key while its element is built, so that a collection in the
+    // build finds what the key names; its slot stays empty until the element is whole,
+    // so that no collection walks a part of one.
+    auto&   slot = m->entries[Key(key)];
+    SlotVec built;
     if (m->default_given) {
-        slot_copy_construct(slot, ops, m->default_slot.data(), site);
+        slot_copy_construct(built, ops, m->default_slot.data(), site);
     } else {
-        slot.resize(static_cast<size_t>(ops->stride));
-        rt_elem_init(ops, slot.data());
+        built.resize(static_cast<size_t>(ops->stride));
+        elem_init_unpublished(ops, built.data(), 0, 1);
     }
+    slot = std::move(built);
     m->order_insert(static_cast<uint32_t>(m->entries.size() - 1));
     // Creating an entry changes num(), the first/next traversal order and which
     // keys resolve. Slot buffers are separately owned and do not move, so the
@@ -1241,7 +863,7 @@ extern "C" void* rt_assoc_default_ptr(rt_assoc* h, const rt_elem_ops* ops, int g
     }
     if (!m->has_default) {
         m->default_slot.resize(static_cast<size_t>(ops->stride));
-        rt_elem_init(ops, m->default_slot.data());
+        elem_init_unpublished(ops, m->default_slot.data(), 0, 1);
         m->has_default = true;
         // Creating the default changes what a read of an absent key resolves to.
         // Writing through the returned pointer afterwards does not, so only the
@@ -1275,7 +897,7 @@ extern "C" void rt_assoc_delete_key(rt_assoc* h, const rt_elem_ops* ops, const u
         return;
     }
     if (ops->kind != rt_elem_pod) {
-        rt_elem_deinit(ops, it->second.data());
+        destroy_element(ops, it->second.data());
     }
     m->order_erase(static_cast<uint32_t>(it - m->entries.begin()));
     m->entries.erase(it);
@@ -1368,7 +990,6 @@ extern "C" void rt_assoc_visit(const rt_assoc* h,
     }
     [[maybe_unused]] const size_t entries_before = m->entries.size();
     for (auto& kv : m->entries) {
-        assert(kv.second.data() != nullptr && "a live entry owns its element slot");
         visit(kv.second.data(), reinterpret_cast<const uint8_t*>(kv.first.data()),
               static_cast<uint32_t>(kv.first.size()), ctx);
     }
@@ -1468,21 +1089,8 @@ extern "C" void rt_assoc_assign(rt_assoc* dst, const rt_assoc* src, const rt_ele
     }
 }
 
-// Move `src`'s map into `dst` (ownership transfer): destroy `dst`'s entries and
-// pattern default, take `src`'s map, and leave `src` the empty array. Used by
-// the nonblocking-assignment commit -- the RHS was deep-copied into `src` in the
-// Active region, so the NBA region just hands that map over with no second copy.
-// A no-op when dst == src.
 extern "C" void rt_assoc_move(rt_assoc* dst, rt_assoc* src, const rt_elem_ops* ops) {
-    if (dst == src) {
-        return;
-    }
-    // dst's epoch advances inside rt_assoc_reset, which is the single bump this
-    // move owes it; src's is bumped here because it is left empty.
-    rt_assoc_reset(dst, ops);
-    dst->impl = src->impl;
-    src->impl = nullptr;
-    ++src->epoch;
+    move_contents(dst, src, ops);
 }
 
 namespace rt_internal {

@@ -1,10 +1,10 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
-#include <cstdio>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "ConfigMatrix.h"
 #include "Lower.h"
 #include "PosixIo.h"
@@ -14,50 +14,9 @@
 #include "runtime/Runtime.h"
 
 using namespace clotho;
+using test::run_capture;
 
 namespace {
-
-// JIT-run a design and return its stdout (the harness of class_test.cpp and
-// comb_fusion_test.cpp, unchanged). In-process rather than through
-// Subprocess.h, for two reasons: the child mode test_main.cpp implements takes
-// no configuration, so a subprocess run can select neither the stress cadence nor
-// a nursery size; and the collector's own counters are read back out of the
-// clotho_runtime this executable links, which only works if the design ran here.
-//
-// Every design in this file therefore ends by running out of events, never at
-// $finish. That is not stylistic: $finish longjmps out of live coroutine frames
-// (Subprocess.h, cooperative-finish.md:24-28) and a collector holding a frame
-// registry across that inherits the corruption directly -- abandoned frames are
-// never unlinked (garbage-collection.md). A $finish design here would be
-// testing the hazard, not the collector.
-std::string run_capture(std::string_view source, ir::SimulationConfig config) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module, nullptr, config);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[4096];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof buf, tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
 
 // One Immix block (Gc.h:36). The shipped default is 8 MiB
 // (SimConfig.h `gc_nursery_bytes`) and no design in this file allocates a tenth
@@ -4917,6 +4876,40 @@ TEST_CASE("gc: an event named only by its delayed nonblocking trigger survives u
     CHECK(st.collections > 0u);
 }
 
+// The collector wakes a process that waits for a weak reference to be cleared by pending an
+// event, on the chain that also holds the events `->>` triggers. Only its own may fire
+// before the NBA region: `->> #3 e` executed at 1 triggers e in the NBA region of time 4
+// (LRM 15.5.1), after the active and inactive regions of that time.
+TEST_CASE("gc: a collection does not trigger the events that wait for the NBA region") {
+    constexpr std::string_view src = R"(
+        module m;
+            class C; int x; endclass
+            C                   s;
+            weak_reference #(C) w;
+            event               e;
+            bit                 cleared;
+            initial begin
+                s = new;
+                w = new(s);
+                fork
+                    begin
+                        wait (w.get() == null);
+                        cleared = 1;
+                    end
+                join_none
+                #1 ->> #3 e;
+                s = null;
+                #3 $display("%0t active %b", $time, e.triggered);
+                #0 $display("%0t inactive %b", $time, e.triggered);
+            end
+            always @(e) $display("%0t triggered", $time);
+        endmodule
+    )";
+    check_cadences(src, "4 active 0\n4 inactive 0\n4 triggered\n");
+    const rt_gc_stats st = run_stats(src, "4 active 0\n4 inactive 0\n4 triggered\n", cadence_stress);
+    CHECK(st.weak_cleared > 0u);
+}
+
 // `->> @(posedge clk) e`: the subscription record names the object until the edge
 // comes, which pends it for that instant's NBA region.
 TEST_CASE("gc: an event named only by a detached subscription survives until its edge") {
@@ -5033,6 +5026,127 @@ TEST_CASE("gc: events held only as container elements and as an associative key 
     check_cadences(src, expected);
     const rt_gc_stats st = run_stats(src, expected, cadence_stress);
     CHECK(st.collections > 0u);
+}
+
+// Making a container's event elements allocates, so it can collect with some of them made
+// and the rest not. Each container here is old and gets enough events in one operation for
+// a collection to run partway (four budgets with no safepoint). Those made before it are
+// held only by the buffer being filled, and those made after it are young objects in an
+// old container, so the store has to be recorded after the last of them.
+// `find` runs after the array has been through more collections, before its elements are read.
+static void check_events_built(std::string_view decls,
+                               std::string_view build,
+                               std::string_view element,
+                               std::string_view find = "") {
+    std::string src = event_design(EventStore::Trigger, R"(
+            @DECLS@
+            function automatic void age();
+                fill(600);
+            endfunction
+            initial begin
+                int n;
+                n = 0;
+                repeat (3) begin
+                    #1;
+                    age();
+                end
+                @BUILD@
+                repeat (3) begin
+                    #1;
+                    age();
+                end
+                @FIND@
+                for (int i = 0; i < 4000; i++) begin
+                    -> @ELEMENT@;
+                    n += @ELEMENT@.triggered;
+                end
+                check();
+                $display("bad=%0d n=%0d", bad, n);
+            end
+    )");
+    const auto  put = [&](std::string_view token, std::string_view text) {
+        for (size_t at = src.find(token); at != std::string::npos; at = src.find(token)) {
+            src.replace(at, token.size(), text);
+        }
+    };
+    put("@DECLS@", decls);
+    put("@BUILD@", build);
+    put("@FIND@", find);
+    put("@ELEMENT@", element);
+    const std::string expected = "bad=0 n=4000\n";
+    check_cadences(src, expected);
+    const rt_gc_stats yg = run_stats(src, expected, cadence_ordinary, nursery_bytes_small, full_every_never);
+    CHECK(yg.emergency_collections > 0u);
+    CHECK(yg.full_collections <= 1u);
+}
+
+TEST_CASE("gc: events survive a collection in the middle of the operation that makes them") {
+    SUBCASE("new[n] of a state array") {
+        check_events_built("event d[];", "d = new[4000];", "d[i]");
+    }
+    SUBCASE("new[n] of a property of an old object") {
+        check_events_built("class Holder; event d[]; endclass Holder h = new;", "h.d = new[4000];", "h.d[i]");
+    }
+    SUBCASE("the elements new[n](src) adds to a copy") {
+        check_events_built("event d[];", "d = new[2]; d = new[4000](d);", "d[i]");
+    }
+    SUBCASE("a new associative array entry") {
+        // The member written is no event, so only making the entry records the array.
+        check_events_built(
+          "typedef struct { int x; event e[4000]; } batch_t; batch_t m[int];", "m[5].x = 1;", "m[5].e[i]");
+    }
+    // The entry's key names an object that nothing else does while the element is built.
+    SUBCASE("a new entry under a class handle only its key names") {
+        check_events_built(R"(
+            typedef event batch_t[4000];
+            class Key; int v; endclass
+            batch_t m[Key];
+            event   one;
+            Key     k;
+            function automatic Key fresh();
+                Key f;
+                f   = new;
+                f.v = 41;
+                return f;
+            endfunction)",
+                           "m[fresh()][0] = one;",
+                           "m[k][i]",
+                           "void'(m.first(k)); if (k.v != 41) bad++;");
+    }
+    SUBCASE("a new entry under a variable-length key that holds an event") {
+        check_events_built(R"(
+            typedef event batch_t[4000];
+            typedef struct { event e; string s; } key_t;
+            batch_t m[key_t];
+            event   one;
+            event   found[4000];
+            key_t   k;
+            function automatic event fresh();
+                event e;
+                return e;
+            endfunction)",
+                           "m['{fresh(), \"x\"}][0] = one;",
+                           "found[i]",
+                           "void'(m.first(k)); found = m[k]; -> k.e; if (!k.e.triggered) bad++;");
+    }
+}
+
+TEST_CASE("gc: event arrays built and dropped without time passing do not grow the heap") {
+    constexpr std::string_view src = R"(
+        module m;
+            initial begin
+                for (int i = 0; i < 200; i++) begin
+                    automatic event ev[];
+                    ev = new[2000];
+                end
+                $display("done");
+            end
+        endmodule
+    )";
+    const rt_gc_stats          st  = run_stats(src, "done\n", cadence_ordinary);
+    CHECK(st.objects_allocated >= 400000u);
+    CHECK(st.emergency_collections > 0u);
+    CHECK(st.heap_bytes <= 2ull * RT_GC_CHUNK_BYTES);
 }
 
 // An object has to be findable from the moment it exists, which is before its body
@@ -6555,4 +6669,30 @@ TEST_CASE("gc frames: a young collection reads the frames that ran and not the f
     const rt_gc_stats fl = run_stats(src, expected, cadence_ordinary, nursery_bytes_small, 1);
     CHECK(fl.young_collections == 0u);
     CHECK(fl.frames_read >= 300u);
+}
+
+// The clause of a sort runs once per element while the keys made so far and the elements are
+// only in containers (docs/design/containers.md, "Sorting").
+TEST_CASE("a sort whose clause allocates objects survives collection") {
+    constexpr std::string_view src = R"(
+        module m;
+            class node;
+                int id;
+                function new(int i); id = i; endfunction
+                function string name();
+                    node other = new(400 - id);
+                    return $sformatf("a name on the heap %03d", other.id);
+                endfunction
+            endclass
+            node q[$];
+            node n;
+            initial begin
+                for (int i = 0; i < 200; i++) begin n = new(i); q.push_back(n); end
+                q.sort() with (item.name());
+                $display("%s, %s, %0d", q[0].name(), q[199].name(), q.size());
+            end
+        endmodule
+    )";
+    check_cadences(src, "a name on the heap 201, a name on the heap 400, 200\n");
+    CHECK(run_stats(src, "a name on the heap 201, a name on the heap 400, 200\n", cadence_stress).collections > 0);
 }

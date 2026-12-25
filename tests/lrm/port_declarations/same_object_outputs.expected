@@ -1,0 +1,5 @@
+variable q=0100 r=0100 s=10
+net 1 1
+variable q=1101 r=1101 s=10
+net 0 0
+variable q=1011 r=1011 s=01

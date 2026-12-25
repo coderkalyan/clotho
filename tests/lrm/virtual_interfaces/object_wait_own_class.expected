@@ -1,0 +1,6 @@
+read while waiting a0 0000000001 b0 0000000002
+written while waiting a1 aa00000001 b1 bb00000002
+woke 3
+read a1 aa00000001 b1 bb00000002
+written a2 cc00000003 b2 dd00000004
+waited on 01 05

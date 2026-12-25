@@ -1,0 +1,7 @@
+pull1, empty: net 1111, variable 1111
+pull1, omitted: net 1111, variable 1111
+pull1, blank: net 1111
+default value, empty 1, omitted 0
+pull0, empty: net 0000, variable 0000
+pull0, end of list: variable 0000
+off: net zzzz, variable xxxx

@@ -1,0 +1,4 @@
+bits 32
+initial 0
+negative 1
+two-state 1

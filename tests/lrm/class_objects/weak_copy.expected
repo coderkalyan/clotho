@@ -1,0 +1,3 @@
+another object 1, same referent 1
+original cleared: original 1, copy 1
+copy of a cleared one is null 1

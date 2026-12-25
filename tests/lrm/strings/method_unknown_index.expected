@@ -1,0 +1,7 @@
+getc x 97
+index x 97
+index wide 97
+substr x [ab]
+putc x [Xbc]
+write x [Ybc]
+write wide [Zbc]

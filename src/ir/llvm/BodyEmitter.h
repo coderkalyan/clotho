@@ -10,6 +10,15 @@ namespace clotho::ir::backend {
 
 class BodyEmitter : private Emitter {
 public:
+    // The source of the instruction being lowered; invalid outside one.
+    [[nodiscard]] SourceSpan current_span() const override {
+        if (gen_inst_ == kNoGenInst) {
+            return {};
+        }
+        const auto i = static_cast<Index>(gen_inst_);
+        return SourceSpan{ ir_->loc(i), ir_->end(i) };
+    }
+
     explicit BodyEmitter(DesignEmitter& design, BodyKind kind = BodyKind::None)
       : Emitter(static_cast<EmitShared&>(design))
       , design_(design)
@@ -40,10 +49,6 @@ public:
     void build_event_delay_thunk();
 
     void build_enqueue_trampoline();
-
-    llvm::Function* elem_copy_kernel(const llvm::Constant* ops);
-
-    llvm::Function* elem_destroy_kernel(const llvm::Constant* ops);
 
     llvm::Constant* class_finalizer_fn(Ref class_ref);
 
@@ -105,19 +110,6 @@ private:
         return gc_mut_ptr_at(gc_mut_off(rt_types::field_index<M>), nm);
     }
     llvm::Value* gc_mut_ptr_at(uint32_t off, const char* nm);
-    void emit_elem_init(const llvm::Constant* ops, llvm::Value* p);
-    void emit_elem_copy(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site);
-    void emit_elem_copy_aggregate(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site);
-    void emit_elem_deinit(const llvm::Constant* ops, llvm::Value* p);
-    llvm::Value* elem_byte_ptr(llvm::Value* base, uint64_t offset);
-    llvm::Value* emit_leaf_loop(
-      const llvm::GlobalVariable* table,
-      uint32_t                    nleaves,
-      llvm::Value*                carried_init,
-      const std::function<llvm::Value*(llvm::Value* offset, llvm::Value* leaf_ops, llvm::Value* carried)>& body);
-    void emit_leaf_dispatch(const std::vector<const llvm::GlobalVariable*>&         types,
-                            llvm::Value*                                            leaf_ops,
-                            const std::function<void(const llvm::GlobalVariable*)>& arm);
     void emit_handle_assign(llvm::Value* dst, llvm::Value* src, Ref type,
                             const SourceText& at = SourceText{ .where = "<unknown>" }, std::string_view name = {});
     void emit_handle_delete(llvm::Value* handle, Ref type);
@@ -126,7 +118,9 @@ private:
 
     void notify_container_mutation(const LValueInfo& lv);
 
-    void service_signal_container_mutation(Signal sig);
+    // Wakes what waits for any change of `sig` if `changed`, an i1, holds. True is for a caller
+    // that has tested it, and for a container, whose contents are not compared.
+    void service_level_change(Signal sig, llvm::Value* changed);
 
     void fire_prop_notifier(const LValueInfo& lv, Edge edge);
 
@@ -175,13 +169,13 @@ private:
 
     llvm::Value* shadow_ptr(const SignalSlot& owner, uint32_t field);
 
-    llvm::Value* ctx_field(Anchor& a, RecordPart part, uint32_t k = 0);
+    llvm::Value* ctx_field(uint32_t anchor, RecordPart part, uint32_t k = 0);
 
-    llvm::Value* ctx_field_ptr(Anchor& a, RecordPart part, uint32_t k = 0);
+    llvm::Value* ctx_field_ptr(uint32_t anchor, RecordPart part, uint32_t k = 0);
 
     llvm::Value* record_ptr(const SignalSlot& s, llvm::Value* vif_ctx);
 
-    // The record may serve only signals of that anchor: a different anchor's ctx_ty is a
+    // The record may serve only signals of that anchor: a different anchor's record_ty is a
     // different layout, and GEP off the wrong record gives a plausible but wrong offset.
     class CtxOverride {
     public:
@@ -234,10 +228,6 @@ private:
 
     // -- Functions --
 
-    void push_scalar_arg(std::vector<llvm::Value*>& argv, Plane pl, Ref formal);
-
-    void push_scalar_out_arg(std::vector<llvm::Value*>& argv, const LValue& lv, Ref formal);
-
     // A caller that names the record of another instance by its symbol cannot be shared (taint).
     llvm::Value* callee_record(FunctionId fid);
 
@@ -247,7 +237,7 @@ private:
 
     void deinit_body_strings();
 
-    void emit_agg_copyin(const Function& f);
+    void emit_agg_copyin();
 
     // -- Bodies --
 
@@ -258,13 +248,17 @@ private:
 
     void arm_body_ctx();
 
-    void bind_ref_formals(const Function& f);
+    void bind_ref_formals();
 
-    void emit_copyin(const Function& f);
+    void emit_copyin();
 
     Plane formal_plane(uint32_t k);
 
-    void emit_copyout(const Function& f);
+    void emit_copyout();
+
+    // What a function and a task do alike: before the entry block, and once frame_ is allocated.
+    void begin_subroutine(FunctionId id);
+    void open_frame();
 
     llvm::Value* awaiter();
 
@@ -507,6 +501,14 @@ private:
 
     llvm::Value* nba_hold_active(const NbaHold& hold);
 
+    // Where the planes of a leaf are. `z` is null if its shape has none.
+    struct LeafPlanes {
+        llvm::Value* mm     = nullptr;
+        llvm::Value* z      = nullptr;
+        bool         packed = false; // in a record, so not aligned
+    };
+    LeafPlanes planes_at(const LeafShape& shape, llvm::Value* slot, bool packed = false);
+
     // The planes of a leaf before and after its commit.
     struct LeafChange {
         llvm::Value* old_mm = nullptr;
@@ -514,6 +516,16 @@ private:
         llvm::Value* old_z  = nullptr;
         llvm::Value* new_z  = nullptr;
     };
+    // Writes the bits of `staged` that `mask` selects, or all if it is null, to the leaf at `live`.
+    LeafChange update_leaf(const LeafShape& shape, const LeafPlanes& live, const LeafPlanes& staged, llvm::Value* mask);
+
+    llvm::Value* differs(const LeafChange& c);
+
+    llvm::Value* update_changes(const LeafShape&  shape,
+                                const LeafPlanes& live,
+                                const LeafPlanes& staged,
+                                llvm::Value*      mask_at);
+
     LeafChange commit_leaf(const SignalSlot& s, const BlockLeaf& written);
 
     void commit_struct(const BlockSig& bs);
@@ -560,9 +572,36 @@ private:
         llvm::Value* track = nullptr;
     };
 
-    // Append the wake thunk and context for ref actual `lv` to `argv` (design_ref_wake_ only).
-    // True when the callee wakes at each write, so the call must not service at its return.
-    bool push_ref_wake(std::vector<llvm::Value*>& argv, const Guarded& lv, Ref formal_type);
+    // What a subroutine is passed of the thread that calls it.
+    struct Caller {
+        llvm::Value* rng     = nullptr;
+        llvm::Value* wheel   = nullptr; // for a task
+        llvm::Value* process = nullptr;
+        llvm::Value* home    = nullptr;
+    };
+    // This body's.
+    Caller this_caller();
+
+    struct CallArgs {
+        const Signature&          sig;
+        std::vector<llvm::Value*> argv; // by parameter; emit_call wants each of them
+        // The places the callee may write, whose waiters service_call wakes when it has returned.
+        std::vector<std::pair<Guarded, ServiceSnapshot>> written;
+    };
+    // `resume` is Signature::caller of a task.
+    CallArgs begin_call(const Signature& sig, const Caller& caller, llvm::Value* resume = nullptr);
+    void     pass_value(CallArgs& call, const Formal& formal, Plane value);
+    void     pass_actuals(CallArgs& call, const std::string& callee, std::span<const Index> actuals);
+
+    // `record` is Signature::record. The same arguments can go to several callees.
+    llvm::CallInst* emit_call(CallArgs& call, llvm::Value* callee, llvm::Value* record);
+    // The planes a function returned (Passing::Value).
+    Plane call_result(const Signature& sig, llvm::Value* returned);
+    void  service_call(const CallArgs& call);
+
+    // Passes what wakes the waiters of the ref actual `lv`. True when the callee does so at
+    // each write, so the call must not at its return.
+    bool pass_wake(CallArgs& call, const Formal& formal, const Guarded& lv);
 
     llvm::Function* emit_ref_wake_thunk(const LValueInfo& lv);
     void emit_ref_wake_body(llvm::Function* th, const LValueInfo& lv, uint32_t anchor);
@@ -977,8 +1016,6 @@ private:
 
     void lower_dyn_array_reverse(Index i);
 
-    void lower_dyn_array_sort(Index i, bool reversed);
-
     void lower_dyn_array_shuffle(Index i);
 
     llvm::AllocaInst* entry_alloca(llvm::Type* ty, const llvm::Twine& name);
@@ -1022,7 +1059,7 @@ private:
 
     void lower_queue_reverse(Index i);
 
-    void lower_queue_sort(Index i, bool reversed);
+    void lower_container_sort(Index i);
 
     void lower_queue_shuffle(Index i);
 
@@ -1099,6 +1136,20 @@ private:
     }
 
     llvm::Value* agg_arg_ptr(const Guarded& lv, Ref type, ArgDir dir);
+
+    void stage_leaf(std::span<const RecordShape> shapes,
+                    const LValue&                lv,
+                    const Plane&                 rhs,
+                    llvm::Value*                 dest,
+                    llvm::Value*                 shape_no,
+                    llvm::Value*                 value,
+                    llvm::Value*                 mask);
+
+    llvm::Value* commit_staged_leaf(std::span<const RecordShape> shapes,
+                                    llvm::Value*                 dest,
+                                    llvm::Value*                 shape_no,
+                                    llvm::Value*                 value,
+                                    llvm::Value*                 mask);
 
     void emit_agg_nba(const LValue& lv, Plane rhs);
 
@@ -1414,9 +1465,17 @@ private:
 
     void store_scan_arg(Index i, llvm::Value* arg, const TaskDest& dst);
 
-    // LRM 21.3.3. A runtime format passes rt_string_data directly (NUL-terminated, borrowed for the call).
+    // The bytes of a constant string as the runtime takes them: a pointer and a length.
+    struct TextArg {
+        llvm::Value* ptr;
+        llvm::Value* len;
+    };
+    TextArg const_text(const std::string& text);
+
+    // LRM 21.3.3. A runtime format passes the string's own bytes, borrowed for the call.
     struct FormatArg {
         llvm::Value* fmt;
+        llvm::Value* len;
         llvm::Value* dyn;
     };
     FormatArg format_arg(Index i, Index fmt_value, ExtraIndex fmt, uint32_t fmt_len, TickScale scale);
@@ -1494,6 +1553,8 @@ private:
 
     llvm::Value* defer_gen_ptr();
 
+    // Null when the process never has a deferred report.
+    llvm::Value* defer_gen_ptr_of(uint32_t process);
     llvm::Value* defer_gen_ptr_for(uint32_t g);
 
     void emit_defer_gen_bump();
@@ -1542,8 +1603,7 @@ private:
 
     void lower_virtual_call_inst(Index i);
 
-    void lower_call_common(Index i, const Function& f, llvm::FunctionType* fnty,
-                           llvm::Value* callee, llvm::Value* record, ExtraSlice arg_slice);
+    void lower_call_common(Index i, FunctionId id, llvm::Value* callee, llvm::Value* record, ExtraSlice actuals);
 
     llvm::Value* dpi_spill_words(llvm::Value* plane, uint32_t nchunks);
     llvm::Value* dpi_load_words(llvm::Value* buf, uint32_t nchunks, uint32_t w);
@@ -2054,9 +2114,8 @@ private:
     llvm::Value* gen_slot_ = nullptr;
     // Whether that counter is this fork child's own (rt_gen_cell_alloc).
     bool owns_gen_cell_ = false;
-    // LLVM arg index of each formal (see param_indices) -- string formals make
-    // the stride non-uniform.
-    std::vector<uint32_t> param_llvm_index_;
+    // Of the subroutine, else null.
+    const Signature* sig_ = nullptr;
     // The subroutine's locals: one field of frame_ty_ each, in order.
     llvm::StructType*       frame_ty_ = nullptr;
     llvm::Value*            frame_    = nullptr;
@@ -2089,14 +2148,6 @@ private:
     static constexpr uint32_t kNoGenInst = UINT32_MAX;
     uint32_t                  gen_inst_  = kNoGenInst;
     uint32_t                  gen_seq_   = 0;
-
-    [[nodiscard]] SourceSpan current_span() const override {
-        if (gen_inst_ == kNoGenInst) {
-            return {};
-        }
-        const auto i = static_cast<Index>(gen_inst_);
-        return SourceSpan{ ir_->loc(i), ir_->end(i) };
-    }
 
     // -- The NBA blocks it opens --
 

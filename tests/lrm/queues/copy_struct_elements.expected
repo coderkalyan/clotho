@@ -1,0 +1,6 @@
+pushed and read: a b, 1 2
+written: s b, 1 30
+copied: a p, 1 2 20
+read: s t, 40 30
+copied, source deleted: a p, 1 2 20
+read, source deleted: s t, 40 30

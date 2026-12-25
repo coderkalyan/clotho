@@ -131,7 +131,7 @@ llvm::Constant* DesignEmitter::ramp_arg(uint32_t s) {
     if (sched_state_.sched[s].thunk || aid == SignalSlot::no_anchor) {
         return sym(state_global_);
     }
-    return ensure_ctx(anchors_[aid]);
+    return ensure_ctx(aid);
 }
 
 // LRM 24.3. Design-wide count of incomplete program `initial` procedures.
@@ -237,8 +237,7 @@ uint32_t DesignEmitter::program_exit_relation(FunctionId id, uint32_t anchor) co
 llvm::Value* BodyEmitter::program_inst_value(uint32_t inst) {
     const uint32_t pa = design_.program_inst_anchor(inst);
     if (pa != SignalSlot::no_anchor && pa == own_anchor_ && own_ctx_ != nullptr) {
-        Anchor& a = design_.anchors_[pa];
-        return ctx_field(a, RecordPart::Program);
+        return ctx_field(pa, RecordPart::Program);
     }
     if (pa != SignalSlot::no_anchor) {
         design_.taint("names a program instance of another instance");
@@ -426,9 +425,9 @@ void BodyEmitter::emit_main(const std::vector<llvm::Function*>& procs) {
     if (design_.shadow_global_ != nullptr && design_.shadow_base_gv_ != nullptr) {
         b_.CreateStore(design_.sym(design_.shadow_global_), design_.sym(design_.shadow_base_gv_));
     }
-    for (Anchor& a : design_.anchors_) {
-        if (a.shadow_base_gv != nullptr) {
-            b_.CreateStore(design_.sym(a.shadow_gv), design_.sym(a.shadow_base_gv));
+    for (const Shadow& shadow : design_.shadows_) {
+        if (shadow.base_gv != nullptr) {
+            b_.CreateStore(design_.sym(shadow.gv), design_.sym(shadow.base_gv));
         }
     }
 
@@ -454,6 +453,7 @@ void BodyEmitter::emit_main(const std::vector<llvm::Function*>& procs) {
 
     b_.CreateCall(RUNTIME_FN(rt_sim_run), { state, wheel, drain, finals });
 
+    runs_once_ = true;
     for (const SignalSlot& s : design_.slots_) {
         if (s.is_string) {
             emit_string_slot_op(s, RUNTIME_FN(rt_string_deinit));
@@ -1288,12 +1288,15 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
         b_.SetInsertPoint(run_bb);
         llvm::Value* record = entry_alloca(ptr_ty, "monitor.record");
         b_.CreateStore(llvm::ConstantPointerNull::get(ptr_ty), record);
-        // Must match declare_task's parameter list.
-        auto* rampty = llvm::FunctionType::get(
-          ptr_ty, { ptr_ty, ptr_ty, ptr_ty, ptr_ty, llvm::Type::getInt8Ty(ctx_), ptr_ty }, false);
-        std::vector<llvm::Value*> margv{ b_.CreateCall(RUNTIME_FN(rt_monitor_active_record), {}), design_.sym(design_.rng_global_), wheel,
-                                         llvm::ConstantPointerNull::get(ptr_ty), b_.getInt8(0), record };
-        llvm::Value* hdl = b_.CreateCall(rampty, ramp, margv);
+        const Signature sig    = plain_task_convention(mod_);
+        llvm::Value*    active = b_.CreateCall(RUNTIME_FN(rt_monitor_active_record), {});
+        CallArgs        call   = begin_call(sig,
+                                            { .rng     = design_.sym(design_.rng_global_),
+                                              .wheel   = wheel,
+                                              .process = llvm::ConstantPointerNull::get(ptr_ty),
+                                              .home    = b_.getInt8(0) },
+                                            record);
+        llvm::Value*    hdl    = emit_call(call, ramp, active);
         emit_trace_spawn(b_, hdl, RT_TRACE_ORG_MONITOR, "<$monitor>", nullptr);
         emit_trace_dispatch(b_, hdl, RT_TRACE_RUN_ONCE);
         b_.CreateCall(coro_intr(llvm::Intrinsic::coro_resume), { hdl });

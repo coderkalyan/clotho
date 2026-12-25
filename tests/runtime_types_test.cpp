@@ -22,11 +22,12 @@ constexpr const char* kLayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i
 TEST_CASE("a runtime function is declared with the LLVM type of its C declaration") {
     llvm::LLVMContext ctx;
     llvm::Module      mod("m", ctx);
-    // void rt_fwrite(int32_t, const char*, uint32_t, const rt_arg*)
+    // void rt_fwrite(int32_t, const char*, uint32_t, uint32_t, const rt_arg*)
     llvm::FunctionCallee f = rt_types::declare<&rt_fwrite>(mod, "rt_fwrite");
     auto* ptr                    = llvm::PointerType::getUnqual(ctx);
     auto* i32                    = llvm::Type::getInt32Ty(ctx);
-    CHECK(f.getFunctionType() == llvm::FunctionType::get(llvm::Type::getVoidTy(ctx), { i32, ptr, i32, ptr }, false));
+    CHECK(f.getFunctionType() ==
+          llvm::FunctionType::get(llvm::Type::getVoidTy(ctx), { i32, ptr, i32, i32, ptr }, false));
     // A second declaration is the same function, not a renamed copy.
     CHECK(rt_types::declare<&rt_fwrite>(mod, "rt_fwrite").getCallee() == f.getCallee());
     CHECK(mod.getFunction("rt_fwrite") == f.getCallee());

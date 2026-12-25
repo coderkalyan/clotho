@@ -69,8 +69,9 @@ int         svPutUserData(const svScope scope, void* userKey, void* userData);
 void*       svGetUserData(const svScope scope, void* userKey);
 
 // Open arrays (LRM 35.5.6.2). A formal with an unsized `[]` dimension arrives as
-// an svOpenArrayHandle whose bounds come from the actual at each call. The
-// dimension `d` is 1-based (d == 1 for a 1-D array — the only form supported).
+// an svOpenArrayHandle whose bounds come from the actual at each call. Dimension
+// `d` 0 is the packed part of an element, [width-1:0]; d == 1 is the unpacked
+// dimension (a 1-D array is the only form supported).
 int   svDimensions(const svOpenArrayHandle h);
 int   svSize(const svOpenArrayHandle h, int d);
 int   svLeft(const svOpenArrayHandle h, int d);
