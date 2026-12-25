@@ -3863,6 +3863,48 @@ TEST_CASE("$fflush(0) leaves other streams untouched while $fflush() flushes all
     std::remove(path);
 }
 
+// LRM 6.16: converting a literal or packed vector to string removes every "\0".
+TEST_CASE("file names with embedded NUL bytes drop them") {
+    const char* short_path = "clotho_nul_a";
+    const char* full_path  = "clotho_nul_ab.hex";
+    const char* out_path   = "clotho_nul_ab.out";
+    const char* mcd_path   = "clotho_nul_ab.mcd";
+    write_file(short_path, "11\n");
+    write_file(full_path, "22\n");
+    std::remove(out_path);
+    std::remove(mcd_path);
+    const std::string src = R"(
+        module m;
+            reg [7:0] m1 [0:0], m2 [0:0], m3 [0:0];
+            reg [143:0] pv = "clotho_nul_a\000b.hex";
+            string s;
+            int fd, mcd;
+            initial begin
+                $readmemh("clotho_nul_a\000b.hex", m1);
+                s = "clotho_nul_a\000b.hex";
+                $readmemh(s, m2);
+                $readmemh(pv, m3);
+                $display("%h %h %h", m1[0], m2[0], m3[0]);
+                fd = $fopen("clotho_nul_a\000b.hex", "r\000b");
+                void'($fgets(s, fd));
+                $fclose(fd);
+                $display("fopen %s", s);
+                $writememh("clotho_nul_a\000b.out", m1);
+                mcd = $fopen("clotho_nul_a\000b.mcd");
+                $fwrite(mcd, "ok");
+                $fclose(mcd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "22 22 22\nfopen 22\n\n");
+    CHECK(read_file(out_path).find("22") != std::string::npos);
+    CHECK(read_file(mcd_path) == "ok");
+    std::remove(short_path);
+    std::remove(full_path);
+    std::remove(out_path);
+    std::remove(mcd_path);
+}
+
 // $ferror reports a clear stream as code 0 (the message write-back path).
 TEST_CASE("$ferror on a clear stream returns 0") {
     const char* path = "clotho_ferror_test.txt";

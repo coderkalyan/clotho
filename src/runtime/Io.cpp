@@ -42,6 +42,12 @@ std::string read_ascii_arg(const char* buf, uint32_t len, int32_t forward) {
     return forward != 0 ? std::string(buf, len) : unpack_ascii(buf, len);
 }
 
+// Like read_ascii_arg, but drops every NUL byte from a packed-ASCII vector
+// (LRM 6.16: converting to string removes "\0").
+std::string read_string_arg(const char* buf, uint32_t len, int32_t forward) {
+    return forward != 0 ? std::string(buf, len) : unpack_string(buf, len);
+}
+
 // Apply `op(stream, index)` to every open stream `desc` names (LRM 21.3.1): with bit
 // 31 set the one FD of that index, else the channel of each set bit.
 template<typename Op>
@@ -426,7 +432,7 @@ extern "C" void* rt_strobe_pop() {
 
 extern "C" int32_t rt_fopen_mcd(const char* name_buf, uint32_t name_len, int32_t name_fwd) {
     io_ensure_init();
-    const std::string path = read_ascii_arg(name_buf, name_len, name_fwd);
+    const std::string path = read_string_arg(name_buf, name_len, name_fwd);
     // Claim the lowest free channel; bit 0 is the reserved standard output.
     for (int b = 1; b < 31; ++b) {
         if (mcd_channels[b].file == nullptr) {
@@ -447,8 +453,8 @@ extern "C" int32_t rt_fopen_mcd(const char* name_buf, uint32_t name_len, int32_t
 extern "C" int32_t rt_fopen_fd(const char* name_buf, uint32_t name_len, int32_t name_fwd,
                                const char* mode_buf, uint32_t mode_len, int32_t mode_fwd) {
     io_ensure_init();
-    const std::string path = read_ascii_arg(name_buf, name_len, name_fwd);
-    std::string mode = read_ascii_arg(mode_buf, mode_len, mode_fwd);
+    const std::string path = read_string_arg(name_buf, name_len, name_fwd);
+    std::string mode = read_string_arg(mode_buf, mode_len, mode_fwd);
     // Always binary. SystemVerilog file I/O is byte-oriented -- $fwrite emits the
     // bytes the format produced -- so a host that rewrites \n as \r\n on the way
     // out (Windows text mode) would make a design's output platform-dependent,
@@ -520,7 +526,7 @@ extern "C" int32_t rt_system(const char* cmd_buf, uint32_t cmd_len, int32_t cmd_
         // exists). LRM §20.17.1.
         return std::system(nullptr);
     }
-    const std::string cmd = read_ascii_arg(cmd_buf, cmd_len, cmd_fwd);
+    const std::string cmd = read_string_arg(cmd_buf, cmd_len, cmd_fwd);
     return std::system(cmd.c_str());
 }
 
@@ -2072,7 +2078,7 @@ extern "C" uint32_t rt_readmem(const char*    path_buf,
     // A string-object filename (path_forward) arrives as its bytes in natural
     // order; otherwise it is a right-justified packed-ASCII vector (byte 0 = last
     // character, high bytes zero padding), the same layout $fopen receives.
-    const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
+    const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_string(path_buf, path_len);
     const LoadArgs    args{ hex, has_start, has_finish, start, finish, width, task, path, site, bad_address };
 
     // LRM 21.4: with slice syntax, start and finish "shall fall within the bounds of the
@@ -2212,7 +2218,7 @@ extern "C" uint32_t rt_readmem_assoc(const char*          path_buf,
         return 0;
     }
     const std::string task = std::string(write ? "$writemem" : "$readmem") + (hex ? "h" : "b");
-    const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
+    const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_string(path_buf, path_len);
 
     RowOrder       order(inner, inner_dims);
     AssocWords     sink(handle,

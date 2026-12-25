@@ -866,4 +866,16 @@ std::string unpack_ascii(const char* buf, uint32_t len) {
     return s;
 }
 
+// Reconstruct a string from a right-justified packed-ASCII vector, dropping
+// all NUL bytes (LRM 6.16: converting to string removes "\0").
+std::string unpack_string(const char* buf, uint32_t len) {
+    std::string s;
+    for (uint32_t k = len; k-- > 0;) {
+        if (buf[k] != 0) {
+            s.push_back(static_cast<char>(buf[k]));
+        }
+    }
+    return s;
+}
+
 } // namespace rt_internal
