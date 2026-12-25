@@ -147,26 +147,46 @@ TEST_CASE("%m inside a named fork in a subroutine names the subroutine then the 
             end
         endmodule
     )") == "tk t.tk\ntask fork t.tsk.TF\ntk t.tk\ntask fork block t.tsk2.TF.B\n"
-           "function fork t.fn.FF\nmethod fork t.C.run.CF\n");
+           "function fork t.fn.FF\nmethod fork t.C::run.CF\n");
 }
 
 // A method is a scope of its class (LRM 21.2.1.5 names the subroutine invoking %m;
-// 8.3 makes the class a scope): `t.C.run`, as Icarus Verilog 13 prints it. The
-// defining class names a virtual method called through a base handle. Covers
-// static, constructor-adjacent randomize callbacks, a parameterized class, an
-// extern method, a nested class, a package class and a $unit class.
+// 8.3 makes the class a scope; 37.10 joins package, $unit and class scopes with
+// "::"): `t.C::run`. The defining class names a virtual method called through a base
+// handle. Covers static, constructor-adjacent randomize callbacks, a parameterized
+// class, an extern method, a nested class, a package class, a $unit class, and
+// constant `$sformatf("%m")` evaluated by slang.
 TEST_CASE("%m inside a class method names the class") {
     CHECK(run_capture(R"(
         package pk;
-            class P; function void run(); $display("pkg %m"); endfunction endclass
+            function automatic void f();
+                localparam string S = $sformatf("%m");
+                $display("pkg_fn %m %s", S);
+            endfunction
+            class P;
+                function void run();
+                    localparam string S = $sformatf("%m");
+                    $display("pkg %m %s", S);
+                endfunction
+            endclass
         endpackage
-        class U; function void run(); $display("unit %m"); endfunction endclass
+        function automatic void uf();
+            localparam string S = $sformatf("%m");
+            $display("unit_fn %m %s", S);
+        endfunction
+        class U;
+            function void run();
+                localparam string S = $sformatf("%m");
+                $display("unit %m %s", S);
+            endfunction
+        endclass
         module t;
             class B; virtual function void v(); $display("base %m"); endfunction endclass
             class C extends B;
                 rand int x;
                 function void run();
-                    $display("run %m");
+                    localparam string S = $sformatf("%m");
+                    $display("run %m %s", S);
                     begin : NB $display("block %m"); end
                     $display("sformatf %s", $sformatf("%m"));
                 endfunction
@@ -188,26 +208,74 @@ TEST_CASE("%m inside a class method names the class") {
                 pk::P p = new;
                 U u = new;
                 c.run(); c.tr(); C::s(); b.v(); c.e(); void'(c.randomize());
-                n.run(); q.run(); p.run(); u.run();
+                n.run(); q.run(); pk::f(); p.run(); uf(); u.run();
             end
         endmodule
-    )") == "run t.C.run\nblock t.C.run.NB\nsformatf t.C.run\nfork t.C.tr.F\nstatic t.C.s\n"
-           "derived t.C.v\nextern t.C.e\npre t.C.pre_randomize\npost t.C.post_randomize\n"
-           "nested t.C.N.run\nparam t.Q.run\npkg pk.P.run\nunit $unit.U.run\n");
+    )") == "run t.C::run t.C::run\nblock t.C::run.NB\nsformatf t.C::run\nfork t.C::tr.F\n"
+           "static t.C::s\nderived t.C::v\nextern t.C::e\npre t.C::pre_randomize\n"
+           "post t.C::post_randomize\nnested t.C::N::run\nparam t.Q::run\n"
+           "pkg_fn pk::f pk::f\npkg pk::P::run pk::P::run\n"
+           "unit_fn $unit::uf $unit::uf\nunit $unit::U::run $unit::U::run\n");
 }
 
-// A `%` in an instance's name is text, not a conversion: the name may be an escaped
-// identifier.
-TEST_CASE("%m prints the % of an escaped instance name literally") {
+// `%m` keeps the backslash and trailing space of escaped identifiers (including
+// keywords) and leaves valid simple identifiers bare (LRM 5.6.1, 23.6). Constant
+// `$sformatf("%m")` evaluated by slang must match. A `%` in an escaped name is
+// text, not a conversion.
+TEST_CASE("%m prints escaped names with backslash and space and keeps % literal") {
     CHECK(run_capture(R"(
         module leaf;
-            initial $display("in %m");
+            localparam string S = $sformatf("%m|");
+            initial $display("in %m|%s", S);
+        endmodule
+        module mid;
+            leaf u ();
         endmodule
         module top;
             leaf \u%d ();
             leaf \v%s ();
+            leaf \a+b ();
+            leaf \wire ();
+            leaf \cpu3 ();
+            mid \c*d ();
         endmodule
-    )") == "in top.u%d\nin top.v%s\n");
+    )") == "in top.\\u%d |top.\\u%d |\nin top.\\v%s |top.\\v%s |\n"
+           "in top.\\a+b |top.\\a+b |\nin top.\\wire |top.\\wire |\n"
+           "in top.cpu3|top.cpu3|\nin top.\\c*d .u|top.\\c*d .u|\n");
+}
+
+TEST_CASE("%m escapes generate blocks, subroutines, classes, packages and named blocks") {
+    CHECK(run_capture(R"(
+        package \p+k ;
+            function automatic void \f+n ();
+                $display("pk %m");
+            endfunction
+        endpackage
+        module leaf;
+            initial $display("arr %m");
+        endmodule
+        module top;
+            leaf \m+a [0:1] ();
+            if (1) begin : \g+1
+                initial begin : \b+1
+                    $display("blk %m");
+                end
+            end
+            for (genvar i = 0; i < 1; i++) begin : \wire
+                initial $display("gen %m");
+            end
+            class \c+1 ;
+                static function void \s+1 ();
+                    $display("cls %m");
+                endfunction
+            endclass
+            initial begin
+                \p+k ::\f+n ();
+                \c+1 ::\s+1 ();
+            end
+        endmodule
+    )") == "arr top.\\m+a [0]\narr top.\\m+a [1]\nblk top.\\g+1 .\\b+1 \n"
+           "gen top.\\wire [0]\npk \\p+k ::\\f+n \ncls top.\\c+1 ::\\s+1 \n");
 }
 
 // -- Rejections: everything unimplemented fails loudly at lower time --

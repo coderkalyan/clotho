@@ -1529,7 +1529,7 @@ llvm::GlobalVariable* DesignEmitter::inst_path_global(uint32_t anchor) {
     auto*              i64    = b_.getInt64Ty();
     auto*              pad_ty = llvm::ArrayType::get(i8, sizeof(rt_string) - sizeof(rt_string_heap) - 1);
     auto*              ty     = llvm::StructType::get(ctx_, { raw_ptr_ty(), i64, i64, pad_ty, i8 }, /*isPacked=*/true);
-    const std::string& path   = tree_[anchor].path;
+    const std::string& path   = tree_[anchor].escaped_path();
     llvm::Module&      root   = root_env_.llmod;
 
     llvm::Constant* text  = llvm::ConstantDataArray::getString(ctx_, path, /*AddNull=*/true);

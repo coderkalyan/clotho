@@ -603,15 +603,6 @@ bug "array_ordering_and_reduction/sort_slice" #720 an assignment to a queue slic
 bug "array_ordering_and_reduction/sum_in_always_comb" #383 legal code rejected
 bug "array_ordering_and_reduction/sum_real_with" #383 legal code rejected
 bug "display_formatting/real_c_flags" #383 legal code rejected
-bug "display_formatting/real_default_format" #807 a real with no format specification prints as `%#g`, not `%g`
-bug "display_formatting/scope_class_nested" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
-bug "display_formatting/scope_class_fork" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
-bug "display_formatting/scope_class" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
-bug "display_formatting/scope_class_parameterized" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
-bug "display_formatting/scope_compilation_unit" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
-bug "display_formatting/scope_escaped_name" #809 `%m` drops the backslash and space of escaped names
-bug "display_formatting/scope_percent_in_name" #809 `%m` drops the backslash and space of escaped names
-bug "display_formatting/scope_package" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
 bug "strobe_and_monitor/descriptor_read_at_call" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
 bug "strobe_and_monitor/fclose_keeps_other_files" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
 bug "strobe_and_monitor/fclose_cancels_fmonitor" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
@@ -632,10 +623,7 @@ bug "file_output_and_string_formatting/fopen_vector_arguments" #383 legal code r
 bug "file_output_and_string_formatting/output_byte_types" #383 legal code rejected
 bug "file_output_and_string_formatting/runtime_pattern_enum" #772 `%p` in a run-time format prints an enum or packed struct as a number
 bug "file_output_and_string_formatting/runtime_pattern_singular" #772 `%p` in a run-time format prints an enum or packed struct as a number
-bug "file_output_and_string_formatting/sformatf_too_few" #773 a wrong argument count for a run-time format is fatal or silent
 bug "file_output_and_string_formatting/sformat_to_enum" #504 illegal code accepted
-bug "file_output_and_string_formatting/sformat_too_many" #773 a wrong argument count for a run-time format is fatal or silent
-bug "file_output_and_string_formatting/sformat_too_few" #773 a wrong argument count for a run-time format is fatal or silent
 bug "file_input/byte_values" #624 `$ungetc` returns the character instead of 0
 bug "file_input/fread_range" #799 `$fread` with an x or z `start` loads from address 0
 bug "file_input/fread_struct_memory" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets, and #383 legal code rejected

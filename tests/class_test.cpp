@@ -1835,7 +1835,7 @@ TEST_CASE("%m in a package class method called from a module is the method's pat
             C c = new;
             initial c.who();
         endmodule
-    )") == "p.C.who\n");
+    )") == "p::C::who\n");
 }
 
 // LRM 8.7: after the base class constructor, each property of the class gets its initializer
