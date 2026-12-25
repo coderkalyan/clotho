@@ -144,7 +144,23 @@ private:
     enum class GcRootOp : uint8_t { Add, Remove };
     void emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base);
 
-    void emit_class_body_init(Ref class_ref, llvm::Value* body_ptr);
+    // `events_only`: the events alone, leaving the rest zero for emit_class_reset.
+    void emit_class_body_init(Ref class_ref, llvm::Value* body_ptr, bool events_only = false);
+
+    // Members [first, first + count) of the object at `body_ptr` to their power-on
+    // values, releasing what they own (LRM 8.7). Events keep the object they name.
+    void emit_class_reset(Ref class_ref, llvm::Value* body_ptr, uint32_t first, uint32_t count);
+
+    // emit_class_reset of one value, each leaf as types::leaf_reset says. A ref to an
+    // element of an emptied container stays valid (LRM 13.5.2).
+    void emit_value_reset(Ref type, llvm::Value* base, std::vector<llvm::Value*>& path, llvm::Type* root_ty);
+
+    bool is_rewritten(Ref type) const;
+
+    void emit_rewrite(std::span<const std::pair<llvm::Value*, Ref>> values,
+                      llvm::Value*                                  base,
+                      std::vector<llvm::Value*>&                    path,
+                      llvm::Type*                                   root_ty);
 
     void emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref type);
 
@@ -915,6 +931,10 @@ private:
 
     void emit_array_init(const SignalSlot& s);
 
+    // Whether a write of the whole aggregate at `lv` has waiters to tell, for which it must
+    // compare old and new (LRM 9.4.2).
+    bool write_wakes(const LValueInfo& lv) const;
+
     // The source resolves through its own guard (agg_read_ptr) as the copy forms it.
     void emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv, const SourceText& at);
 
@@ -1396,11 +1416,17 @@ private:
     void emit_bounds_reports(const LValueInfo& lv, bool is_write);
 
     // Mirrors `rt_null_site` and `rt_null_kind` in Runtime.h (LRM 8.4, 25.9).
-    enum class NullKind : int32_t { Class = 0, Iface = 1 };
+    enum class NullKind : int32_t { Class = 0, Iface = 1, Covergroup = 2 };
 
     llvm::Constant* null_site_global(const SourceText& at, NullKind kind);
 
     void emit_null_handle_check(llvm::Value* handle, Index at, NullKind kind = NullKind::Class);
+    // LRM 13.4.4, ahead of instruction `i` of a marked body. Names this thread for a call or a
+    // `fork` in a body that names one, returning the name to restore after it, if it did;
+    // and stops the run at a statement that schedules an event if the thread may not.
+    std::optional<llvm::Value*> emit_schedule_guard(Index i);
+    // The runtime's record of a thread of this kind (rt_caller), one per LLVM module.
+    llvm::GlobalVariable* caller_record(CallerKind kind);
 
     llvm::Constant* ref_site_global(const SourceText& at, std::string_view formal);
 
@@ -1609,16 +1635,28 @@ private:
 
     Plane dpi_vec_copyout(DpiCType ct, llvm::Value* scratch, uint32_t w);
 
-    struct OaMarshalBack {
-        bool              is_logic;
-        llvm::Value*      buf;     // svVecVal scratch the C wrote
-        llvm::Value*      storage; // `[N x slot]` design storage
-        llvm::StructType* slot;    // element slot type
+    // The svVecVal scratch C wrote for a fixed array, to be unpacked into its slots.
+    struct OaMarshal {
+        llvm::Value*      buf;
+        llvm::StructType* slot; // element slot type
         uint32_t          ew;
         uint32_t          n;
         uint32_t          nch;
-        uint32_t          has_z;
+        bool              has_z;
+        bool              is_logic;
     };
+
+    // An `output` / `inout` open-array actual, finished when C returns.
+    struct OaWriteBack {
+        LValue                      actual; // what C was handed: a variable or a temporary
+        llvm::Value*                data;   // its elements
+        llvm::Value*                bytes;  // their size, i64
+        std::optional<llvm::Value*> old{};  // a copy from before the call, when something waits
+        std::optional<OaMarshal>    marshal{};
+        uint32_t                    leaves = 0; // of a fixed array, for the waveform
+    };
+
+    OaWriteBack dpi_oa_written(const LValue& actual, llvm::Value* data, llvm::Value* bytes);
 
     llvm::Value* dpi_oa_buf_elem(llvm::Value* buf, uint32_t total, bool is_logic, llvm::Value* flat);
 
@@ -1628,16 +1666,15 @@ private:
     void emit_dpi_oa_unpack_ir(llvm::Value* buf, llvm::Value* storage, llvm::StructType* slot,
                                uint32_t n, uint32_t ew, uint32_t nch, bool has_z, bool is_logic);
 
-    Ref open_array_type_ref(Index a);
-
     llvm::Value* emit_svopen(llvm::Value* data, llvm::Value* left, llvm::Value* right,
                              llvm::Value* nelem, llvm::Value* elem_bytes, llvm::Value* ew,
                              llvm::Value* is_logic);
 
-    llvm::Value* build_dpi_dynarray_desc(const LValue& lv, Ref arr_ref, DpiCType elem_ct);
+    llvm::Value* build_dpi_dynarray_desc(const LValue& lv, DpiCType elem_ct, ArgDir dir,
+                                         std::vector<OaWriteBack>& backs);
 
     llvm::Value* build_dpi_open_array_desc(Index a, DpiCType elem_ct, ArgDir dir,
-                                           std::vector<OaMarshalBack>& backs);
+                                           std::vector<OaWriteBack>& backs);
 
     // Save/restore (not set/clear) because import tasks can nest.
     struct DpiCallerSave {
@@ -1826,13 +1863,24 @@ private:
 
     llvm::Value* container_len(llvm::Value* handle, Ref type);
 
-    std::pair<llvm::Value*, llvm::Value*> container_len_base(llvm::Value* handle, Ref type);
+    // What the handle of a queue or dynamic array says about where the elements are, as
+    // rt_internal::Sequence does in the runtime. Only a queue is a ring: the element at
+    // position i of a dynamic array is in slot i.
+    struct SequenceFields {
+        struct Ring {
+            llvm::Value* head;
+            llvm::Value* cap;
+        };
+        llvm::Value*        data = nullptr;
+        llvm::Value*        len  = nullptr;
+        std::optional<Ring> ring;
+    };
 
-    llvm::Value* queue_ring_slot(llvm::Value* head, llvm::Value* idx, llvm::Value* cap);
+    SequenceFields load_sequence(llvm::Value* handle, Ref type);
 
-    LValue container_elem_lvalue(llvm::Value* handle, llvm::Value* data, Ref type, const DynElem& e, llvm::Value* idx);
+    llvm::Value* sequence_slot(const SequenceFields& s, llvm::Value* idx);
 
-    LValue tmp_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::Value* idx);
+    LValue buffer_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::Value* slot);
 
     Plane emit_container_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode);
 
