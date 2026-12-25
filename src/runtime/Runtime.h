@@ -1559,8 +1559,8 @@ void rt_queue_grow(rt_queue* h, const rt_elem_ops* ops, uint64_t at, const void*
 
 // Destroy the elements of a bounded queue past its limit and keep the first
 // `bound + 1` (LRM 7.10.5: elements beyond the bound are discarded), then report the overflow at `site`
-// (rt_queue_overflow_report). Called only when `bound != 0 && h->len > bound + 1`, for
-// the same reason as rt_queue_grow: the engine tests that itself, and an overflow
+// (rt_queue_overflow_report). Called only when the queue exceeds its bound, for the same
+// reason as rt_queue_grow: apply_bound (Sequence.h) tests that itself, and an overflow
 // does not belong in the code a design inlines.
 void rt_queue_drop_tail(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, const rt_alloc_site* site);
 

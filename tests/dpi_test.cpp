@@ -116,6 +116,25 @@ void dpi_oa_inc_logic(const svOpenArrayHandle h) {
     }
 }
 
+// input + output: write the input's elements into the output in reverse order.
+void dpi_oa_reverse(const svOpenArrayHandle in, const svOpenArrayHandle out) {
+    const int n = svSize(in, 1);
+    for (int k = 0; k < n; ++k) {
+        *static_cast<int*>(svGetArrElemPtr1(out, svLow(out, 1) + k)) =
+          *static_cast<int*>(svGetArrElemPtr1(in, svHigh(in, 1) - k));
+    }
+}
+
+// inout: add one to each int element.
+void dpi_oa_increment(const svOpenArrayHandle h) {
+    for (int i = svLow(h, 1); i <= svHigh(h, 1); ++i) {
+        *static_cast<int*>(svGetArrElemPtr1(h, i)) += 1;
+    }
+}
+
+// inout: change nothing.
+void dpi_oa_keep(const svOpenArrayHandle) {}
+
 } // extern "C"
 
 namespace {
@@ -920,3 +939,111 @@ TEST_CASE("DPI archive: an export is called from an archive member") {
 }
 
 #endif // !defined(_WIN32)
+
+// LRM 35.6.1: the input is copied in and the output copied out, so one array passed as both
+// reads its old values, under whichever name it is passed the second time.
+TEST_CASE("DPI import: one array as input and output of an open-array call") {
+    constexpr std::string_view src = R"(
+        module sub(ref int r[4]);
+          import "DPI-C" function void dpi_oa_reverse(input int a[], output int b[]);
+          initial begin #2 dpi_oa_reverse(r, m.p); $display("%p", r); end
+        endmodule
+        interface ifc; int v[4] = '{1,2,3,4}; modport mp(ref v); endinterface
+        module viamp(ifc i, ifc.mp p);
+          import "DPI-C" function void dpi_oa_reverse(input int a[], output int b[]);
+          initial begin #3 dpi_oa_reverse(i.v, p.v); $display("%p", i.v); end
+        endmodule
+        module m;
+          import "DPI-C" function void dpi_oa_reverse(input int a[], output int b[]);
+          int q[4] = '{1,2,3,4}, p[4] = '{1,2,3,4};
+          sub u(p);
+          ifc i();
+          viamp c(i, i.mp);
+          initial begin #1 dpi_oa_reverse(q, q); $display("%p", q); end
+        endmodule)";
+    CHECK(run_capture(src) == "'{4, 3, 2, 1}\n'{4, 3, 2, 1}\n'{4, 3, 2, 1}\n");
+}
+
+// LRM 13.5, 4.9.7: an `inout` actual is read where it names at the call and written where it
+// names at the return (docs/LRM_NOTES.md).
+TEST_CASE("DPI import: an inout open array is copied out to the element named at the return") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function void dpi_oa_increment(inout int a[]);
+          int n;
+          function int nx(); nx = n; n++; endfunction
+          int d[][2];
+          initial begin
+            d = new[3];
+            d[1] = '{10, 10};
+            dpi_oa_increment(d[nx()]);
+            $display("%p n=%0d", d, n);
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "'{'{0, 0}, '{1, 1}, '{0, 0}} n=2\n");
+}
+
+// LRM 7.8.7: the copy-out is an assignment, which creates a missing entry even when the
+// value it assigns is the one a read of the missing entry gave.
+TEST_CASE("DPI import: an inout open array creates a missing associative entry") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function void dpi_oa_keep(inout int a[]);
+          int aa[string][];
+          initial begin
+            dpi_oa_keep(aa["k"]);
+            $display("%0d", aa.exists("k"));
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "1\n");
+}
+
+// LRM 35.6.2: waiters see value changes, so calls that change nothing settle.
+TEST_CASE("DPI import: an inout open array C leaves alone wakes nothing") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function void dpi_oa_keep(inout int a[]);
+          int d[] = new[1], e[] = new[1], x, y;
+          always_comb begin x = d[0]; dpi_oa_keep(e); end
+          always_comb begin y = e[0]; dpi_oa_keep(d); end
+          initial #1 $display("settled");
+        endmodule)";
+    CHECK(run_capture(src) == "settled\n");
+}
+
+// LRM 35.6.2, 6.8: an initializer's function can call an import that writes a variable with
+// waiters, before the processes that wait exist.
+TEST_CASE("DPI import: an open array written from a variable initializer") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function void dpi_oa_fill_sq(output int a[]);
+          int mem[4];
+          bit ok = init();
+          wire [31:0] w = mem[3];
+          function bit init(); dpi_oa_fill_sq(mem); return 1; endfunction
+          initial #1 $display("%0d %0d", ok, w);
+        endmodule)";
+    CHECK(run_capture(src) == "1 9\n");
+}
+
+// LRM 6.24, 35.6.1.1: a cast to a matching type changes nothing. Any other cast gives the
+// formal its own type and range, which is refused (#976) rather than ignored.
+TEST_CASE("DPI import: a cast around an open-array actual") {
+    constexpr std::string_view matching = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_sum_int(input int a[]);
+          typedef int T[4];
+          int a[4] = '{1,2,3,4};
+          initial $display("%0d", dpi_oa_sum_int(T'(a)));
+        endmodule)";
+    CHECK(run_capture(matching) == "10\n");
+    constexpr std::string_view ranged = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_sum_int(input int a[]);
+          typedef int T[10:13];
+          int a[4];
+          initial $display("%0d", dpi_oa_sum_int(T'(a)));
+        endmodule)";
+    CHECK(lower_fail(ranged).find("#976") != std::string::npos);
+}
+
