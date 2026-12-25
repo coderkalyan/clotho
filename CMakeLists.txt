@@ -503,6 +503,11 @@ FetchContent_Declare(
   # defaults instead, ignoring member defaults for locals and implicit return variables.
   # Not upstream.
   #
+  # slang-matching-type-struct-identity: LRM 6.22.1 d) and 25.9 keep structs and unions
+  # from separate declarations distinct. `Type::isSameElaboration` compared them field by
+  # field, which merged `virtual I#(a_t)` with `virtual I#(b_t)` and skipped elaboration
+  # checks on a second module instance. Not upstream.
+  #
   # slang-for-type-reference: Annex A footnote 18, a type reference in a variable
   # declaration needs `var`; slang did not ask for it in a `for` initializer. Not
   # upstream.

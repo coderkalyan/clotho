@@ -2447,7 +2447,7 @@ TEST_CASE("type argument relations are symmetric and agree with the type hash") 
     CHECK(specialization("t_vif", "t_vif_again"));
     CHECK(specialization("t_assoc", "t_vec_assoc"));
     CHECK_FALSE(specialization("t_struct_scalar", "t_struct_scalar2"));
-    CHECK(elaboration("t_struct_scalar", "t_struct_scalar2"));
+    CHECK_FALSE(elaboration("t_struct_scalar", "t_struct_scalar2"));
     CHECK_FALSE(elaboration("t_struct_scalar", "t_struct_vector"));
     CHECK_FALSE(elaboration("t_packed_scalar", "t_packed_vector"));
     {
@@ -2500,4 +2500,48 @@ TEST_CASE("an instance whose type argument can be told apart is checked") {
         )");
         CHECK_FALSE(r.ok);
     }
+}
+
+// LRM 6.22.1 d), 25.9, 20.10.1: two structs declared apart with the same fields do not
+// match, so virtual interfaces and module instances parameterized on them stay distinct.
+TEST_CASE("separately declared structs with identical fields stay distinct (LRM 6.22.1 d)") {
+    CHECK(run_capture(R"(
+        package p;
+            typedef struct { int a; } a_t;
+            typedef struct { int a; } b_t;
+        endpackage
+        interface I #(type T = int);
+            T v;
+        endinterface
+        module top;
+            I #(p::a_t) ia();
+            I #(p::b_t) ib();
+            virtual I #(p::a_t) va;
+            virtual I #(p::b_t) vb;
+            p::b_t w;
+            initial begin
+                ib.v.a = 42;
+                vb = ib;
+                w = vb.v;
+                $display("%0d %s", w.a, $typename(vb.v));
+            end
+        endmodule
+    )") == "42 struct{int a;}p::b_t\n");
+
+    const LowerResult r = lower_text(R"(
+        package p;
+            typedef struct { int a; } a_t;
+            typedef struct { int a; } b_t;
+        endpackage
+        module m #(parameter type T = int);
+            if (type(T) == type(p::b_t)) begin : g
+                $error("b_t is not allowed");
+            end
+        endmodule
+        module top;
+            m #(p::a_t) a();
+            m #(p::b_t) b();
+        endmodule
+    )");
+    CHECK_FALSE(r.ok);
 }
