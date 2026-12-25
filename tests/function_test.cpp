@@ -624,3 +624,15 @@ TEST_CASE("a select passed by ref is refused at the call") {
     CHECK(d.rendered.find(":7:5: error: ") != std::string::npos);
     CHECK(d.rendered.find("\n    poke(b[1:2]);\n    ^") != std::string::npos);
 }
+
+// LRM 13.4.1 and 13.5: a void function call is a statement, not an operand. The refusal
+// points at the argument.
+TEST_CASE("a void call used as a system task argument is refused at the argument") {
+    const LowerResult r = lower_text("module m;\n"
+                                     "  function void f(); endfunction\n"
+                                     "  initial $display(f());\n"
+                                     "endmodule\n");
+    const Diagnostic& d =
+      clotho::test::check_error(r, ErrorReason::Illegal, "void function call used as an expression");
+    CHECK(d.rendered.find(":3:20: error: ") != std::string::npos);
+}
