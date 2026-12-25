@@ -212,16 +212,19 @@ TEST_CASE("vcd: unnamed blocks with one variable name dump in distinct begin sco
     // 21.7.2.1 requires a scope_identifier, so an unnamed block (and the implicit
     // block of a for loop's declaration) is given unnamedblk<N>, N counting the
     // unnamed blocks of the enclosing scope in source order. The two `o` are
-    // different variables and a viewer must be able to tell them apart.
+    // different variables and a viewer must be able to tell them apart. An
+    // automatic variable is not dumped (21.7.5), so neither `t` nor the loop's `i`
+    // appears, and the loop's block, which holds nothing else, makes no scope.
     const std::string src = R"(
         module tb;
           int x;
           initial begin
-            int o;
+            static int o;
+            automatic int t = 3;
             o = 1;
           end
           initial begin
-            int o;
+            static int o;
             o = 2;
           end
           initial for (int i = 0; i < 2; i++) x = i + 40;
@@ -236,8 +239,7 @@ TEST_CASE("vcd: unnamed blocks with one variable name dump in distinct begin sco
     using Vars            = std::map<std::string, std::set<std::string>>;
     CHECK(scope_vars(vcd) == Vars{ { "module tb", { "reg 32 x" } },
                                    { "module tb/begin unnamedblk1", { "reg 32 o" } },
-                                   { "module tb/begin unnamedblk2", { "reg 32 o" } },
-                                   { "module tb/begin unnamedblk3", { "reg 32 i" } } });
+                                   { "module tb/begin unnamedblk2", { "reg 32 o" } } });
     CHECK(contains(body_of(vcd), "b1 "));
     CHECK(contains(body_of(vcd), "b10 "));
 }

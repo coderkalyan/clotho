@@ -738,13 +738,11 @@ bug "vcd_files/escaped_name" #833 VCD: an escaped identifier loses its backslash
 bug "vcd_files/event_merge" #832 VCD: a dumped event keeps the object it named at `$dumpvars`
 bug "vcd_files/map_enum" #766 VCD: every variable is typed reg or wire, whatever its declared type
 bug "vcd_files/map_integral" #766 VCD: every variable is typed reg or wire, whatever its declared type
-bug "vcd_files/map_shortreal" #834 VCD: real values are not written with `%.16g`
 bug "vcd_files/net_types" #766 VCD: every variable is typed reg or wire, whatever its declared type
-bug "vcd_files/no_automatic" #767 VCD: an automatic variable of a named block is dumped, and #766 VCD: every variable is typed reg or wire, whatever its declared type
+bug "vcd_files/no_automatic" #766 VCD: every variable is typed reg or wire, whatever its declared type
 bug "vcd_files/one_bit_vector" #836 VCD: a vector has no index range, and `[0:0]` is a scalar
-bug "vcd_files/package_scope" #837 VCD: package and `$unit` variables are not dumped
-bug "vcd_files/real_values" #834 VCD: real values are not written with `%.16g`
 bug "vcd_files/ref_argument" #766 VCD: every variable is typed reg or wire, whatever its declared type
+bug "vcd_files/reference_index" #836 VCD: a vector has no index range, and `[0:0]` is a scalar
 bug "vcd_files/scope_function" #766 VCD: every variable is typed reg or wire, whatever its declared type
 bug "vcd_files/scope_task" #766 VCD: every variable is typed reg or wire, whatever its declared type
 bug "vcd_files/undone_change" #839 VCD: a variable that changes and returns in a step is not written
@@ -2150,7 +2148,6 @@ refused "vcd_files/levels_two" #62 `$dumpvars` dumps only the whole design
 refused "vcd_files/nested_struct" TODO: Waveform dump of signals that are not packed vectors
 refused "vcd_files/net_trireg" #62 `$dumpvars` dumps only the whole design, and #766 VCD: every variable is typed reg or wire, whatever its declared type, and TODO: trireg nets
 refused "vcd_files/no_unmapped" #835 VCD: a `chandle` and an unpacked union are dumped as `reg`, and TODO: Waveform dump of signals that are not packed vectors
-refused "vcd_files/reference_index" #767 VCD: an automatic variable of a named block is dumped, and #836 VCD: a vector has no index range, and `[0:0]` is a scalar
 refused "vcd_files/several_calls" #62 `$dumpvars` dumps only the whole design
 refused "time_and_simulation_control/delay_step" #454 `#1step` as a delay
 refused "time_and_simulation_control/global_precision_unused_directive" #793 `$timeunit` and `$timeprecision` are not supported, and #827 the global precision ignores a `timescale no element follows
