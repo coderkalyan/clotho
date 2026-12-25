@@ -197,22 +197,132 @@ void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg*
 
 // One channel or FD: its stream, null when not open, and the errno its most recent
 // operation left, 0 for none (LRM 21.3.7).
+//
+// Every read, write and repositioning of `file` goes through this, because C
+// libraries differ in what they do on their own. C leaves a read after a write
+// undefined, and the reverse, without a call between them (C23 7.23.5.3); they
+// disagree on the position of a stream opened for append; and on pushed back
+// characters, which are therefore kept here rather than given to ungetc. The end of
+// file is kept here too, because C's indicator is also cleared by the calls made
+// only to change direction.
+//
+// The position is that of the next character read or written (LRM 21.3.5). Output
+// moves it, and so is a repositioning, which drops pushed back characters. $ungetc
+// is part of reading, so the change to output is the one place where a write drops
+// them. An operation the file's type does not allow changes nothing. A pipe has no
+// position, so its pushed back characters stay for the next read.
 struct Stream {
     std::FILE* file  = nullptr;
     int        error = 0;
     // Whether an operation failed since the last read, which may have left the stream's
     // error indicator set.
-    bool stale = false;
+    bool stale    = false;
+    bool readable = true;
+    bool writable = true;
+    bool append   = false; // all output goes to the end of the file (LRM 21.3.5)
+    bool eof      = false; // $feof: a read reached the end (LRM 21.3.8)
+    enum class Access : uint8_t { Positioned, Read, Wrote } last = Access::Positioned;
+    std::string pushed; // by $ungetc, the last one to be read first
 
     void record(int code) {
         error = code;
         stale = stale || code != 0;
     }
+
+    // The next character, or EOF.
+    int get() {
+        if (!readable) {
+            return std::fgetc(file); // fails
+        }
+        enter(Access::Read);
+        if (!pushed.empty()) {
+            const auto c = static_cast<unsigned char>(pushed.back());
+            pushed.pop_back();
+            return c;
+        }
+        const int c = std::fgetc(file);
+        eof         = eof || (c == EOF && std::feof(file) != 0);
+        return c;
+    }
+
+    // Changes between input and output, with the call C needs in between (C23
+    // 7.23.5.3). Output after input, or to an append file, first moves to where it
+    // goes; any other output is already there, and a move would take stdout, which
+    // two Streams and child processes write, back to where the library last saw it.
+    void enter(Access next) {
+        if (last == next) {
+            return;
+        }
+        if (next == Access::Wrote && (append || last == Access::Read)) {
+            reposition(0, append ? SEEK_END : SEEK_CUR); // fails on a pipe
+        } else if (next == Access::Read && last == Access::Wrote) {
+            std::fflush(file);
+        }
+        last = next;
+    }
+
+    void unget(int c) {
+        enter(Access::Read);
+        pushed.push_back(static_cast<char>(c));
+        std::clearerr(file); // no longer at the end of the file
+        eof = false;
+    }
+
+    // The offset of the next character: one less for each pushed back, and not below 0.
+    // Negative, with errno set, where the file has no position.
+    long tell() const {
+        const long pos = std::ftell(file);
+        return pos < 0 ? pos : std::max(pos - static_cast<long>(pushed.size()), 0L);
+    }
+
+    // As fseek, from the position tell() gives: $fseek and $rewind.
+    bool seek(long offset, int whence) {
+        if (!reposition(offset, whence)) {
+            return false;
+        }
+        eof = false;
+        return true;
+    }
+
+    // Moves the position. A success drops the pushed back characters.
+    bool reposition(long offset, int whence) {
+        if (whence == SEEK_CUR && !pushed.empty()) {
+            const long pos = tell();
+            if (pos < 0) {
+                return false;
+            }
+            offset += pos;
+            whence = SEEK_SET;
+        }
+        if (std::fseek(file, offset, whence) != 0) {
+            return false;
+        }
+        pushed.clear();
+        last = Access::Positioned;
+        return true;
+    }
+
+    // Writes at tell(), or at the end of a file opened for append; -> 0, or the errno.
+    int write(std::string_view out) {
+        if (out.empty()) {
+            return 0;
+        }
+        if (writable) {
+            enter(Access::Wrote);
+        }
+        return std::fwrite(out.data(), 1, out.size(), file) != out.size() ? errno : 0;
+    }
+
+    // -> 0, or the errno. There is nothing to write out on a stream that cannot be
+    // written or was last read, and C leaves flushing those undefined.
+    int flush() {
+        return writable && last != Access::Read && std::fflush(file) != 0 ? errno : 0;
+    }
 };
 
 // MCD channels indexed by bit position; [0] is the preopened standard output. A
 // one-argument $fopen claims the lowest free channel in [1, 30].
-inline std::array<Stream, 31> mcd_channels{};
+extern std::array<Stream, 31> mcd_channels;
 
 // FD streams indexed by (descriptor & ~kFdBit); [0]/[1]/[2] are stdin/stdout/
 // stderr. A closed slot is reused before the vector grows.
@@ -359,16 +469,20 @@ inline uint64_t xoshiro_next(uint64_t* s) {
 }
 
 // The single active $monitor (LRM 21.2.2): its body's ramp function pointer and
-// the record of the instance the body belongs to (its first argument), the enable
-// flag, and the image of the argument values at the last emit, for change
-// detection (monitor_key_image). `primed` is false until the first emit (or after
-// a re-arm), forcing that first print.
+// the record of the instance the body belongs to (its first argument), the monitor
+// flag (LRM 21.2.3, on at the beginning of simulation), and the image of the
+// argument values at the last display, for change detection (monitor_key_image).
+// `primed` is false until the first display of a list, forcing that first print.
+// `immediate` marks the display of the body $monitoron runs; `rebase` says that
+// display turned the flag on from off and so sets the baseline (rt_monitor_emit).
 struct MonitorState {
-    void*       ramp    = nullptr;
-    void*       record  = nullptr;
-    bool        enabled = false;
-    bool        has     = false;
-    bool        primed  = false;
+    void*       ramp      = nullptr;
+    void*       record    = nullptr;
+    bool        enabled   = true;
+    bool        has       = false;
+    bool        primed    = false;
+    bool        immediate = false;
+    bool        rebase    = false;
     std::string last;
 };
 extern MonitorState g_monitor;

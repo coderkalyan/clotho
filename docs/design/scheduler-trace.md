@@ -71,7 +71,7 @@ child's completion is a `child_done` and, at the one the join is due at,
 `wake(parent, child)` from the epilogue of `lower_task`; the parent's pass of the
 join is a `join`. `disable` and `kill` are `wake(a, force)` from
 `emit_node_force_wake`, reached from `Processes.cpp:lower_disable_list` and
-`lower_proc_kill`.
+`emit_proc_wake_marked`.
 
 ### What each speedup shows
 

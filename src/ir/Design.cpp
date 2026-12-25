@@ -672,6 +672,7 @@ private:
                     InstanceScope::Alias a{ .info = m_.signal(target), .target = target, .pos = 0 };
                     a.info.name = fi.prefix + bp.name;
                     a.info.loc  = SourceLoc{ 0 };
+                    a.info.vcd  = bp.vcd;
                     // A port belongs to the child's own scope, wherever the parent's
                     // signal it names is declared.
                     a.info.dump_scope.clear();

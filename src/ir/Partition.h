@@ -80,6 +80,8 @@ struct Attribution {
         std::string port;
         // The flat signal it aliases.
         Signal target{};
+        // What the port's declaration tells a dump (SignalInfo::vcd).
+        types::VcdDecl vcd;
     };
     std::vector<PortAlias> port_aliases;
     // A driver's store through an aliasing port (LRM 23.3.3, 6.6.1): the driving
