@@ -221,7 +221,7 @@ TEST_CASE("attempt: a queue element or method index that does not exist is an in
                   "3 1 0" }));
 }
 
-// LRM 7.4.5, 7.10.1, 7.10.2.2, 7.8.7: the writes that may name an element that is not there.
+// LRM 7.4.5, 7.10.2.2, 7.8.7: the writes that may name an element that is not there.
 TEST_CASE("attempt: a legal write of a missing element is no fault") {
     Body      t;
     const Ref q_ty = t.m.pool.put(Type{ .kind = Type::Kind::Queue, .element = t.i32 });
@@ -229,7 +229,6 @@ TEST_CASE("attempt: a legal write of a missing element is no fault") {
       t.m.pool.put(Type{ .kind = Type::Kind::Assoc, .element = t.i32, .fields_id = static_cast<uint32_t>(t.i32) });
     const Signal q = t.var(q_ty), a = t.var(map), y = t.var();
     t.b.queue_push(t.at(q), t.num(3), false, q_ty, kLoc);
-    const Index k_next = t.attempt([&] { t.b.store(t.b.elem_select(t.at(q), t.num(1), q_ty, kLoc), t.num(4), kLoc); });
     const Index k_past = t.attempt([&] { t.b.store(t.b.elem_select(t.at(q), t.num(5), q_ty, kLoc), t.num(4), kLoc); });
     const Index k_insert =
       t.attempt([&] { t.b.queue_insert(t.at(q), t.b.container_size(t.at(q), kLoc), t.num(7), q_ty, kLoc); });
@@ -237,9 +236,11 @@ TEST_CASE("attempt: a legal write of a missing element is no fault") {
         t.b.store(t.b.assoc_select(t.at(a), t.num(2), map, kLoc), t.num(9), kLoc);
         t.set(y, t.b.load(t.b.assoc_select(t.at(a), t.num(2), map, kLoc), kLoc));
     });
-    t.print({ k_next, k_past, k_insert, k_key });
+    t.print({ k_past, k_insert, k_key });
     t.print({ t.get(y), t.b.container_size(t.at(a), kLoc) });
-    CHECK(t.run() == lines({ kind(kNone) + " " + kind(kIndex) + " " + kind(kNone) + " " + kind(kNone), "9 1" }));
+    const auto element = [&](uint64_t n) { return t.b.load(t.b.elem_select(t.at(q), t.num(n), q_ty, kLoc), kLoc); };
+    t.print({ t.b.container_size(t.at(q), kLoc), element(0), element(1) });
+    CHECK(t.run() == lines({ kind(kIndex) + " " + kind(kNone) + " " + kind(kNone), "9 1", "2 3 7" }));
 }
 
 // LRM 7.4.5, 7.8.6, 11.5.1: an index or a select with x or z bits, one below the range, one
@@ -279,12 +280,50 @@ TEST_CASE("attempt: the kinds of invalid index") {
     for (const Index one : k) {
         t.print({ one });
     }
+    // LRM 7.10.2.2, 7.10.2.3, 7.8.6: nothing is inserted, deleted or allocated.
+    const Index methods[] = {
+        t.attempt([&] { t.b.queue_insert(t.at(q), t.get(x), t.num(9), q_ty, kLoc); }),
+        t.attempt([&] { t.b.queue_insert(t.at(q), partly(), t.num(9), q_ty, kLoc); }),
+        t.attempt([&] { t.b.queue_insert(t.at(q), minus(), t.num(9), q_ty, kLoc); }),
+        t.attempt([&] { t.b.queue_delete(t.at(q), t.get(x), q_ty, kLoc); }),
+        t.attempt([&] { t.b.queue_delete(t.at(q), partly(), q_ty, kLoc); }),
+        t.attempt([&] { t.b.queue_delete(t.at(q), minus(), q_ty, kLoc); }),
+        t.attempt([&] { t.b.store(t.b.assoc_select(t.at(m), t.get(x), l_map, kLoc), t.num(1), kLoc); }),
+    };
+    for (const Index one : methods) {
+        t.print({ one });
+    }
+    t.print({ t.b.container_size(t.at(q), kLoc),
+              t.b.load(t.b.elem_select(t.at(q), t.num(0), q_ty, kLoc), kLoc),
+              t.b.container_size(t.at(m), kLoc) });
     t.print({ t.get(v) });
     std::string expected;
     for (size_t n = 0; n < std::size(k); ++n) {
         expected += kind(kIndex) + "\n";
     }
-    CHECK(t.run() == expected + "0\n");
+    for (size_t n = 0; n < std::size(methods); ++n) {
+        expected += kind(kIndex) + "\n";
+    }
+    CHECK(t.run() == expected + "1 3 0\n0\n");
+}
+
+TEST_CASE("attempt: a dynamic array element that does not exist is an index fault") {
+    Body         t;
+    const Ref    d_ty = t.m.pool.put(Type{ .kind = Type::Kind::DynArray, .element = t.i32 });
+    const Signal d = t.var(d_ty), x = t.var(t.m.pool.int_type(32, true)), y = t.var();
+    const auto   at = [&](Index i) { return t.b.elem_select(t.at(d), i, d_ty, kLoc); };
+    t.b.dyn_array_new(t.at(d), t.num(2), std::nullopt, d_ty, kLoc);
+    t.set(y, t.num(5));
+    const Index k[] = {
+        t.attempt([&] { t.set(y, t.b.load(at(t.num(2)), kLoc)); }),
+        t.attempt([&] { t.set(y, t.b.load(at(t.get(x)), kLoc)); }),
+        t.attempt([&] { t.b.store(at(t.num(2)), t.num(9), kLoc); }),
+        t.attempt([&] { t.b.store(at(t.get(x)), t.num(9), kLoc); }),
+    };
+    t.print({ k[0], k[1], k[2], k[3] });
+    t.print(
+      { t.get(y), t.b.container_size(t.at(d), kLoc), t.b.load(at(t.num(0)), kLoc), t.b.load(at(t.num(1)), kLoc) });
+    CHECK(t.run() == lines({ kind(kIndex) + " " + kind(kIndex) + " " + kind(kIndex) + " " + kind(kIndex), "5 2 0 0" }));
 }
 
 // LRM 11.3.5: the errors of an operand that is not evaluated do not occur.

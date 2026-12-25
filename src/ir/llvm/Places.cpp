@@ -181,9 +181,7 @@ Guarded BodyEmitter::container_elem_place(const Guarded& box, Index at, const El
     }
     el.epoch_chain = box.epoch_chain;
     el.epoch_chain.push_back(b_.CreateStructGEP(handle_slot_ty(box.type), handle, handle_epoch_field(box.type)));
-    // Whether this select is what the instruction writes, the whole element of a queue.
-    const bool appends = is_queue_type(box.type) && written_place(*ir_, cur_inst_) == at;
-    return element_select(el, box, at, es.index, inrange, unknown, seq.len, appends);
+    return element_select(el, box, at, es.index, inrange, unknown, seq.len);
 }
 
 // The entry `key` of an associative array, or without a key the array's `'{default: v}` slot

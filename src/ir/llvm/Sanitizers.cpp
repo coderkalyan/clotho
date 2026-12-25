@@ -67,17 +67,9 @@ void BodyEmitter::add_elem_bounds_check(LValueInfo&       target,
                                         llvm::Value*      unknown,
                                         llvm::Value*      extent,
                                         int32_t           left,
-                                        int32_t           right,
-                                        bool              appends) {
+                                        int32_t           right) {
     // A place need not be loaded or stored to be used, so an `attempt` is left where it is formed.
-    // Writing `q[$+1]` is legal (LRM 7.10.1), so it is no fault.
-    const auto legal = [&]() -> llvm::Value* {
-        if (!appends) {
-            return inrange;
-        }
-        return b_.CreateOr(inrange, known_and(b_.CreateICmpEQ(bounds_index(idx_expr), extent), unknown));
-    };
-    if (check_attempt(FaultKind::Index, legal)) {
+    if (check_attempt(FaultKind::Index, [&] { return inrange; })) {
         return;
     }
     if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
@@ -125,41 +117,27 @@ llvm::Value* BodyEmitter::known_and(llvm::Value* ok, llvm::Value* unknown) {
     return b_.CreateAnd(ok, b_.CreateNot(unknown));
 }
 
-llvm::Value* BodyEmitter::queue_method_index(llvm::Value* index, Index idx_expr) {
-    llvm::Value* const unknown = any_unknown(idx_expr);
-    if (const auto* c = llvm::dyn_cast<llvm::ConstantInt>(unknown); c != nullptr && c->isZero()) {
-        return index;
-    }
-    return b_.CreateSelect(unknown, llvm::Constant::getAllOnesValue(index->getType()), index);
-}
-
 // LRM 6.16.2, 6.16.3.
 void BodyEmitter::emit_string_bounds_check(Index              at,
                                        llvm::Value*       str,
                                        Index              idx_expr,
                                        const std::string& name,
                                        bool               is_write) {
-    llvm::Value* len     = nullptr;
-    llvm::Value* index   = nullptr;
-    llvm::Value* unknown = nullptr;
+    llvm::Value* len   = nullptr;
+    llvm::Value* index = nullptr;
     check_index(
       is_write,
       [&] {
           len   = b_.CreateCall(RUNTIME_FN(rt_string_len), { str });
           index = bounds_index(idx_expr);
-          llvm::Value* const inrange =
-            b_.CreateAnd(b_.CreateICmpSGE(index, b_.getInt64(0)), b_.CreateICmpSLT(index, len));
-          // The index is the int it converts to, whose x and z bits are 0 (LRM 6.16.2, 6.16.3);
-          // `unknown` only words the report of one that is out of range.
-          unknown = any_unknown(idx_expr);
-          return inrange;
+          // The index is the `int` the frontend converted it to, which has no x or z bit.
+          return b_.CreateAnd(b_.CreateICmpSGE(index, b_.getInt64(0)), b_.CreateICmpSLT(index, len));
       },
       [&] {
           return BoundsCheck{
-              .index   = index,
-              .unknown = unknown,
-              .extent  = len,
-              .site    = bounds_site_global(loc_text(idx_expr), loc_text(at), name, BoundsWhat::Char, 0, 0),
+              .index  = index,
+              .extent = len,
+              .site   = bounds_site_global(loc_text(idx_expr), loc_text(at), name, BoundsWhat::Char, 0, 0),
           };
       });
 }
@@ -506,12 +484,14 @@ void BodyEmitter::emit_ref_epoch_check(const RefBinding& rb) {
 
     b_.SetInsertPoint(moved);
     llvm::Constant* const site = ref_site_global(loc_text(cur_inst_), rb.formal);
-    // rt_ref_check reports nothing where no level has moved, as a deeper chain can be here.
-    check_attempt(FaultKind::StaleRef, [&] {
+    // In an `attempt` body nothing is left for rt_ref_check to find.
+    const bool in_body = check_attempt(FaultKind::StaleRef, [&] {
         llvm::Value* const stale = b_.CreateCall(RUNTIME_FN(rt_ref_moved), { site, rb.chain, wheel_ });
         return b_.CreateICmpEQ(stale, b_.getInt32(0));
     });
-    b_.CreateCall(RUNTIME_FN(rt_ref_check), { site, rb.chain, wheel_ })->addFnAttr(llvm::Attribute::Cold);
+    if (!in_body) {
+        b_.CreateCall(RUNTIME_FN(rt_ref_check), { site, rb.chain, wheel_ })->addFnAttr(llvm::Attribute::Cold);
+    }
     b_.CreateBr(done);
 
     b_.SetInsertPoint(done);

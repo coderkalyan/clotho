@@ -1082,8 +1082,7 @@ private:
                            Index             idx_expr,
                            llvm::Value*      inrange,
                            llvm::Value*      unknown,
-                           llvm::Value*      extent,
-                           bool              appends);
+                           llvm::Value*      extent);
 
     void lower_queue_push(Index i, bool front);
 
@@ -1419,9 +1418,8 @@ private:
                                llvm::Value*      inrange,
                                llvm::Value*      unknown,
                                llvm::Value*      extent,
-                               int32_t           left    = 0,
-                               int32_t           right   = 0,
-                               bool              appends = false);
+                               int32_t           left  = 0,
+                               int32_t           right = 0);
 
     void add_select_bounds_check(LValueInfo& target, Index at, Index off_expr, const SelectVerdict& v,
                                  BoundsWhat what, uint32_t container_width, uint32_t sel_width);
@@ -2102,9 +2100,25 @@ private:
     // `ok`, and that the index has no x or z bit, which `unknown` says.
     llvm::Value* known_and(llvm::Value* ok, llvm::Value* unknown);
 
-    // The index a queue method hands the runtime: one with an x or z bit becomes -1, which is
-    // past any queue, so that the call has no effect (LRM 7.10.2.2, 7.10.2.3).
-    llvm::Value* queue_method_index(llvm::Value* index, Index idx_expr);
+    // Emits `call`, a queue method at the position `idx_expr` gives, so that it runs only where
+    // that has no x or z bit: with one the method has no effect (LRM 7.10.2.2, 7.10.2.3). The
+    // runtime refuses a position outside the queue.
+    template<class Call>
+    void when_position_known(Index idx_expr, Call&& call) {
+        llvm::Value* const unknown = any_unknown(idx_expr);
+        if (const auto* c = llvm::dyn_cast<llvm::ConstantInt>(unknown); c != nullptr && c->isZero()) {
+            call();
+            return;
+        }
+        auto* const fn   = b_.GetInsertBlock()->getParent();
+        auto* const then = llvm::BasicBlock::Create(ctx_, "position.known", fn);
+        auto* const cont = llvm::BasicBlock::Create(ctx_, "position.cont", fn);
+        b_.CreateCondBr(unknown, cont, then);
+        b_.SetInsertPoint(then);
+        call();
+        b_.CreateBr(cont);
+        b_.SetInsertPoint(cont);
+    }
 
     void lower_switch(Index i);
 

@@ -551,11 +551,10 @@ Guarded BodyEmitter::element_select(const LValue&     el,
                                     Index             idx_expr,
                                     llvm::Value*      inrange,
                                     llvm::Value*      unknown,
-                                    llvm::Value*      extent,
-                                    bool              appends) {
+                                    llvm::Value*      extent) {
     Guarded g(el);
     g.require(b_, inrange);
-    add_elem_bounds_check(g, at, named, idx_expr, inrange, unknown, extent, 0, 0, appends);
+    add_elem_bounds_check(g, at, named, idx_expr, inrange, unknown, extent);
     return g;
 }
 
@@ -672,7 +671,7 @@ void BodyEmitter::lower_queue_pop(Index i, bool front) {
 void BodyEmitter::lower_queue_insert(Index i) {
     const auto&   p     = ir_->payload(i).op_extra;
     const auto    qi     = ir_->extra_data<QueueInsertInfo>(p.extra);
-    llvm::Value*  idx    = queue_method_index(cast(must_of(qi.idx), 64, false), qi.idx);
+    llvm::Value*  idx    = cast(must_of(qi.idx), 64, true);
     const Guarded qlv    = place(p.op, Access::Create);
     const DynElem e      = design_.dynarr_elem(qlv.type);
     llvm::Value*  ops    = design_.elem_ops_global(qlv.type);
@@ -681,34 +680,48 @@ void BodyEmitter::lower_queue_insert(Index i) {
     // Inserting at `size` is an append, so `[0, size]` is legal.
     emit_queue_bounds_check(i, handle, qi.idx, qlv, /*allow_append=*/true);
     if (e.is_string) {
-        engine_call(
-          RUNTIME_FN(rt_queue_insert),
-          { handle, ops, bound, idx, str_of(qi.val), alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
+        when_position_known(qi.idx, [&] {
+            engine_call(RUNTIME_FN(rt_queue_insert),
+                        { handle,
+                          ops,
+                          bound,
+                          idx,
+                          str_of(qi.val),
+                          alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
+        });
         return;
     }
     if (e.is_agg || e.is_handle) {
         llvm::Value* src = e.is_agg ? agg_read_ptr(place(qi.val, Access::Read), e.elem_type)
                                     : container_ptr(place(qi.val, Access::Read), e.elem_type, HandleUse::Read);
-        engine_call(RUNTIME_FN(rt_queue_insert),
-                    { handle, ops, bound, idx, src, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
-        emit_gc_container_barrier(qlv);
+        when_position_known(qi.idx, [&] {
+            engine_call(
+              RUNTIME_FN(rt_queue_insert),
+              { handle, ops, bound, idx, src, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
+            emit_gc_container_barrier(qlv);
+        });
         return;
     }
     auto* scratch = entry_alloca(e.slot_ty, "q.elem");
     lower_store(elem_scratch_lvalue(scratch, e), value_of(qi.val));
-    engine_call(RUNTIME_FN(rt_queue_insert),
-                { handle, ops, bound, idx, scratch, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
-    emit_gc_container_barrier(qlv);
+    when_position_known(qi.idx, [&] {
+        engine_call(
+          RUNTIME_FN(rt_queue_insert),
+          { handle, ops, bound, idx, scratch, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
+        emit_gc_container_barrier(qlv);
+    });
 }
 
 void BodyEmitter::lower_queue_delete_idx(Index i) {
     const auto&   p      = ir_->payload(i).op_extra;
     const auto    qa     = ir_->extra_data<QueueArg>(p.extra);
-    llvm::Value*  idx    = queue_method_index(cast(must_of(qa.arg), 64, false), qa.arg);
+    llvm::Value*  idx    = cast(must_of(qa.arg), 64, true);
     const Guarded qlv    = place(p.op, Access::Existing);
     llvm::Value*  handle = lv_handle_ptr(qlv, HandleUse::Mutate);
     emit_queue_bounds_check(i, handle, qa.arg, qlv, /*allow_append=*/false);
-    engine_call(RUNTIME_FN(rt_queue_delete_idx), { handle, design_.elem_ops_global(qlv.type), idx });
+    when_position_known(qa.arg, [&] {
+        engine_call(RUNTIME_FN(rt_queue_delete_idx), { handle, design_.elem_ops_global(qlv.type), idx });
+    });
 }
 
 void BodyEmitter::lower_queue_append_range(Index i) {

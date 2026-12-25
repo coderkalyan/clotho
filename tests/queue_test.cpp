@@ -191,7 +191,6 @@ TEST_CASE("queue methods take an element of the same queue, of every kind of typ
           "ABABBBBBBB\nABABBBBBBB\nABABBBBBBB\nABABBBBBBB\nABABBBBBBB\nABABBBBBBB\nABABBBBBBB\n99 1\n");
 }
 
-// foreach iterates 0..size-1 (LRM 12.7.3).
 // An index with an x or z bit makes insert() and delete() have no effect (LRM 7.10.2.2,
 // 7.10.2.3).
 TEST_CASE("queue insert and delete with an unknown index do nothing") {
@@ -209,12 +208,52 @@ TEST_CASE("queue insert and delete with an unknown index do nothing") {
                 $display("%p", q);
                 i = 1;
                 q.insert(i, 9);
+                $display("%p", q);
+                i = 2;
                 q.delete(i);
                 $display("%p", q);
             end
-        endmodule)") == "'{1, 2, 3}\n'{1, 2, 3}\n'{1, 2, 3}\n");
+        endmodule)") == "'{1, 2, 3}\n'{1, 2, 3}\n'{1, 9, 2, 3}\n'{1, 9, 3}\n");
 }
 
+// The index is converted to `integer` before it is judged (LRM 7.10.2.2, 7.10.2.3, 10.7): a
+// narrow one keeps its sign, and x bits above bit 31 are dropped.
+TEST_CASE("queue insert and delete take their index as an integer") {
+    CHECK(run_capture(R"(
+        module m;
+            int          q[$];
+            byte         b = -1;
+            logic [63:0] w = {32'bx, 32'd1};
+            initial begin
+                for (int i = 0; i < 300; i++) q.push_back(i);
+                q.delete(b);
+                q.insert(b, 7);
+                $display("%0d %0d", q.size(), q[255]);
+                q = '{10, 20, 30};
+                q.insert(w, 6);
+                $display("%p", q);
+                q.delete(w);
+                $display("%p", q);
+            end
+        endmodule)") == "300 255\n'{10, 6, 20, 30}\n'{10, 20, 30}\n");
+}
+
+// A constant function is evaluated while the design is compiled, by the same rules.
+TEST_CASE("queue insert and delete with an unknown index do nothing in a constant function") {
+    CHECK(run_capture(R"(
+        module m;
+            function automatic int f();
+                int q[$] = '{1, 2, 3};
+                q.insert('x, 9);
+                q.delete('x);
+                return q.size() * 1000 + q[0] * 100 + q[1] * 10 + q[2];
+            endfunction
+            localparam int p = f();
+            initial $display("%0d", p);
+        endmodule)") == "3123\n");
+}
+
+// foreach iterates 0..size-1 (LRM 12.7.3).
 TEST_CASE("queue foreach") {
     constexpr std::string_view src = R"(
         module m;

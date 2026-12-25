@@ -550,7 +550,6 @@ bug "associative_arrays/xz_two_state_index" #730 warnings the LRM requires for i
 bug "associative_arrays/xz_write" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "associative_arrays/xz_write_forms" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "queues/method_insert_index_real" #383 legal code rejected
-bug "queues/method_insert_index_type" #383 legal code rejected, and #274 arguments of built-in calls do not follow the rules for subroutine arguments
 bug "queues/method_on_missing" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "queues/read_invalid_struct" #225 member initializers ignored in array elements
 bug "queues/ref_across_time" #118 a `ref` to a queue or array element stops the run when the container changes
