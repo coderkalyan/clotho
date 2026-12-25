@@ -70,7 +70,7 @@ impl BlockId {
 
 /// A constraint of a model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ConstraintId(usize);
+pub struct ConstraintId(pub(crate) usize);
 
 impl ConstraintId {
     /// The number of the constraint, from 0 in the order the constraints were made.
@@ -280,6 +280,29 @@ impl Node {
     }
 }
 
+impl Node {
+    /// The node with `map` applied to each operand.
+    pub(crate) fn map_operands(&self, map: impl Fn(Expr) -> Expr) -> Node {
+        let mut node = self.clone();
+        match &mut node {
+            Node::Variable(_) | Node::Constant(_) => {}
+            Node::Unary { operand, .. } => *operand = map(*operand),
+            Node::Binary { left, right, .. } => (*left, *right) = (map(*left), map(*right)),
+            Node::Select {
+                condition,
+                then,
+                otherwise,
+            } => (*condition, *then, *otherwise) = (map(*condition), map(*then), map(*otherwise)),
+            Node::Inside { value, .. } => *value = map(*value),
+            Node::Table { index, .. } => *index = map(*index),
+            Node::Unique(operands) | Node::Sum(operands) => {
+                operands.iter_mut().for_each(|each| *each = map(*each));
+            }
+        }
+        node
+    }
+}
+
 /// The first operator that a [`ModelBuilder`] was given a wrong operand for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -434,7 +457,8 @@ impl Model {
     }
 
     /// The Booleans that hold while a variable is random, each with the number of the
-    /// variable, in the order of the variables. They are not among the
+    /// variable, in the order of the variables. A variable of joined models can have
+    /// more than one. They are not among the
     /// [`constraints`](Self::constraints).
     pub(crate) fn declared(&self) -> &[(usize, Expr)] {
         &self.declared
@@ -642,6 +666,45 @@ impl ModelBuilder {
             Node::Unique(ref operands) => self.unique(operands),
             Node::Sum(ref operands) => self.sum(width, operands),
         }
+    }
+
+    /// Adds the blocks, constraints and declared values of `model` after those here.
+    /// Variable `n` of it becomes variable `same(n)` here, which has to have its
+    /// width, or else a new one. Returns the variable that each became.
+    pub(crate) fn append(
+        &mut self,
+        model: &Model,
+        mut same: impl FnMut(usize) -> Option<usize>,
+    ) -> Vec<usize> {
+        let first_block = self.model.blocks;
+        self.model.blocks += model.blocks;
+        let mut variables = Vec::with_capacity(model.variables.len());
+        let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes.len());
+        for (node, width) in &model.nodes {
+            let expr = if let Node::Variable(number) = *node {
+                let (number, expr) = match same(number) {
+                    Some(there) => (there, self.model.variables[there]),
+                    None => {
+                        let new = self.variable(*width);
+                        (new.number, new.expr)
+                    }
+                };
+                variables.push(number);
+                expr
+            } else {
+                self.rebuild(&node.map_operands(|expr| exprs[expr.index()]), *width)
+            };
+            exprs.push(expr);
+        }
+        let declared = model.declared.iter();
+        let declared = declared.map(|&(number, inside)| (variables[number], exprs[inside.index()]));
+        self.model.declared.extend(declared);
+        self.model.declared.sort_by_key(|&(number, _)| number);
+        let constraints = model.constraints.iter();
+        let constraints = constraints
+            .map(|&(expr, BlockId(block))| (exprs[expr.index()], BlockId(first_block + block)));
+        self.model.constraints.extend(constraints);
+        variables
     }
 
     /// A new block without constraints.

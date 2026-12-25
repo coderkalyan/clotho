@@ -5,7 +5,8 @@
 use std::ffi::{CString, c_char, c_void};
 use std::ptr;
 
-use crv::{Model, Request, SolveError, Solver, Value};
+use crv::{Link, Model, Part, SolveError, Solver, Value};
+use smallvec::SmallVec;
 
 use crate::{Handle, array, enter, free, give};
 
@@ -30,6 +31,43 @@ pub struct CrvValue {
     pub value: u64,
 }
 
+/// Makes a variable of a part the same as one of an earlier part, as an inline
+/// constraint refers to a variable of the object. Both have the same width.
+///
+/// The two are one variable: the constraints and the declared values of both parts
+/// apply to it, its value in the call is that of the earlier part, and what the later
+/// part's values say about it is ignored.
+#[repr(C)]
+pub struct CrvLink {
+    /// The number of the variable in the part that has the link.
+    pub variable: u32,
+    /// The number of the earlier part in the call, from 0.
+    pub part: u32,
+    /// The number of the variable in that part.
+    pub other: u32,
+}
+
+/// One of the models that a call solves together, with the call's values for it.
+#[repr(C)]
+pub struct CrvPart {
+    /// The number that crv_solver_add gave.
+    pub model: u32,
+    /// One element per variable, in the order they were made.
+    pub values: *const CrvValue,
+    /// The number of elements of `values`.
+    pub value_count: usize,
+    /// One element per block, in the order they were made; the constraints of a
+    /// block are in force if its element is not 0.
+    pub enabled: *const u8,
+    /// The number of elements of `enabled`.
+    pub enabled_count: usize,
+    /// The variables that are variables of earlier parts, at most one link for each,
+    /// in ascending order of `variable`.
+    pub links: *const CrvLink,
+    /// The number of elements of `links`.
+    pub link_count: usize,
+}
+
 /// How a call ended.
 #[repr(u32)]
 #[derive(Clone, Copy)]
@@ -52,11 +90,17 @@ pub enum CrvStatus {
 pub struct CrvResult {
     /// How the call ended.
     pub status: CrvStatus,
-    /// The number of the invalid constraint, for that status.
+    /// The number of the part with the invalid constraint, for that status.
+    pub part: u32,
+    /// The number of the invalid constraint in that part's model, for that status.
     pub constraint: u32,
-    /// If solved, one value per variable in the order they were made, valid until the
-    /// next call on the solver; null otherwise.
+    /// If solved, one value per variable of each part: those of the first part in the
+    /// order they were made, then those of the second, and so on. A linked variable
+    /// has the value of the one it is. Valid until the next call on the solver; null
+    /// otherwise.
     pub values: *const u64,
+    /// The number of elements of `values`.
+    pub value_count: usize,
 }
 
 impl CrvResult {
@@ -64,20 +108,34 @@ impl CrvResult {
     fn of(status: CrvStatus) -> CrvResult {
         CrvResult {
             status,
+            part: 0,
             constraint: 0,
             values: ptr::null(),
+            value_count: 0,
         }
     }
 }
 
-/// A solver of one model. One thread at a time may use it.
+/// A solver of the models it has been given. One thread at a time may use it.
 pub struct CrvSolver {
     solver: Solver,
-    /// The arguments of a call as `crv` takes them, kept to reuse the allocations.
+    /// The arguments of a call as `crv` takes them, the elements of all parts one
+    /// after the other, kept to reuse the allocations.
     values: Vec<Value>,
     enabled: Vec<bool>,
+    links: Vec<Link>,
+    /// The model and the number of values, flags and links of each part.
+    shapes: Vec<Shape>,
     /// The message of a panic, after which the solver is not used.
     panic: Option<CString>,
+}
+
+/// What [`CrvPart`] says apart from the elements.
+struct Shape {
+    model: u32,
+    values: usize,
+    enabled: usize,
+    links: usize,
 }
 
 impl Handle for CrvSolver {
@@ -86,25 +144,48 @@ impl Handle for CrvSolver {
     }
 }
 
-/// A solver for the model that crv_builder_finish gave these bytes for, or null if
-/// they are not those of a model.
-///
-/// # Safety
-///
-/// `bytes` points to `length` bytes.
+/// A solver without models, or null if the library failed.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crv_solver_new(bytes: *const u8, length: usize) -> *mut CrvSolver {
+pub extern "C" fn crv_solver_new() -> *mut CrvSolver {
     give(|| {
-        // SAFETY: the caller's guarantee.
-        let bytes = unsafe { array(bytes, length) };
-        let model = Model::from_bytes(bytes).ok()?;
         Some(CrvSolver {
-            solver: Solver::new(model),
+            solver: Solver::new(),
             values: Vec::new(),
             enabled: Vec::new(),
+            links: Vec::new(),
+            shapes: Vec::new(),
             panic: None,
         })
     })
+}
+
+/// Gives the solver the model that crv_builder_finish gave these bytes for, and writes
+/// its number, from 0 in the order of these calls. Returns false, and writes nothing,
+/// if the bytes are not those of a model or the solver cannot be used.
+///
+/// # Safety
+///
+/// `solver` is null or from crv_solver_new, not yet freed and not in use. `bytes`
+/// points to `length` bytes and `model` to memory for a number.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_solver_add(
+    solver: *mut CrvSolver,
+    bytes: *const u8,
+    length: usize,
+    model: *mut u32,
+) -> bool {
+    // SAFETY: the caller's guarantee about the solver, the bytes and the number.
+    let added = unsafe {
+        enter(solver, |handle| {
+            let Ok(made) = Model::from_bytes(array(bytes, length)) else {
+                return false;
+            };
+            let id = handle.solver.add(made);
+            model.write(u32::try_from(id.index()).expect("too many models"));
+            true
+        })
+    };
+    added.unwrap_or(false)
 }
 
 /// Frees a solver. Null is allowed.
@@ -136,26 +217,22 @@ pub unsafe extern "C" fn crv_solver_error(solver: *const CrvSolver) -> *const c_
     }
 }
 
-/// Draws values that satisfy the enabled constraints, all solutions equally likely.
-///
-/// `values` has one element per variable and `enabled` one per block, in the order
-/// they were made; the constraints of a block are in force if its element is not 0.
-/// Both are read before the first call of `next_random`.
-/// `next_random(random_state)` returns 64 uniform random bits. It must not unwind or
-/// use the solver.
+/// Draws values that satisfy the enabled constraints of all parts together, all
+/// solutions equally likely. The parts and their arrays are read before the first call
+/// of `next_random`, which returns 64 uniform random bits. It must not unwind or use
+/// the solver.
 ///
 /// # Safety
 ///
-/// `solver` is null or from crv_solver_new, not yet freed and not in use. `values` and
-/// `enabled` point to as many elements as their counts say. `next_random` may be
-/// called with `random_state`. `result` points to memory for a CrvResult.
+/// `solver` is null or from crv_solver_new, not yet freed and not in use. `parts`
+/// points to `part_count` parts, whose arrays have as many elements as their counts
+/// say. `next_random` may be called with `random_state`. `result` points to memory for
+/// a CrvResult.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_solver_solve(
     solver: *mut CrvSolver,
-    values: *const CrvValue,
-    value_count: usize,
-    enabled: *const u8,
-    enabled_count: usize,
+    parts: *const CrvPart,
+    part_count: usize,
     next_random: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
     random_state: *mut c_void,
     result: *mut CrvResult,
@@ -163,7 +240,7 @@ pub unsafe extern "C" fn crv_solver_solve(
     // SAFETY: the caller's guarantee about the solver, the arrays and the callback.
     let outcome = unsafe {
         enter(solver, |handle| {
-            handle.load(array(values, value_count), array(enabled, enabled_count));
+            handle.load(array(parts, part_count));
             let next_random = next_random.expect("no source of random bits");
             handle.solve(&mut move || next_random(random_state))
         })
@@ -175,36 +252,82 @@ pub unsafe extern "C" fn crv_solver_solve(
 
 impl CrvSolver {
     /// Converts the arguments of a call. Panics for a kind that is none.
-    fn load(&mut self, values: &[CrvValue], enabled: &[u8]) {
+    ///
+    /// # Safety
+    ///
+    /// The arrays of the parts have as many elements as their counts say.
+    unsafe fn load(&mut self, parts: &[CrvPart]) {
         const RANDOM: u32 = CrvValueKind::Random as u32;
         const KNOWN: u32 = CrvValueKind::Known as u32;
         const ERROR: u32 = CrvValueKind::Error as u32;
         self.values.clear();
-        self.values
-            .extend(values.iter().map(|value| match value.kind {
-                RANDOM => Value::Random,
-                KNOWN => Value::Known(value.value),
-                ERROR => Value::Error,
-                kind => panic!("{kind} is not a kind of value"),
-            }));
         self.enabled.clear();
-        self.enabled.extend(enabled.iter().map(|&flag| flag != 0));
+        self.links.clear();
+        self.shapes.clear();
+        for part in parts {
+            // SAFETY: the caller's guarantee.
+            let (values, enabled, links) = unsafe {
+                (
+                    array(part.values, part.value_count),
+                    array(part.enabled, part.enabled_count),
+                    array(part.links, part.link_count),
+                )
+            };
+            self.values
+                .extend(values.iter().map(|value| match value.kind {
+                    RANDOM => Value::Random,
+                    KNOWN => Value::Known(value.value),
+                    ERROR => Value::Error,
+                    kind => panic!("{kind} is not a kind of value"),
+                }));
+            self.enabled.extend(enabled.iter().map(|&flag| flag != 0));
+            self.links.extend(links.iter().map(|link| Link {
+                variable: link.variable as usize,
+                part: link.part as usize,
+                other: link.other as usize,
+            }));
+            self.shapes.push(Shape {
+                model: part.model,
+                values: values.len(),
+                enabled: enabled.len(),
+                links: links.len(),
+            });
+        }
     }
 
-    /// Solves for the arguments that were loaded. Panics if they do not fit the model.
+    /// Solves for the arguments that were loaded. Panics if they do not fit the
+    /// models.
     fn solve(&mut self, random: &mut impl FnMut() -> u64) -> CrvResult {
-        let request = Request {
-            values: &self.values,
-            enabled: &self.enabled,
-        };
-        match self.solver.solve(request, random) {
+        let (mut values, mut enabled) = (&self.values[..], &self.enabled[..]);
+        let mut links = &self.links[..];
+        // Up to this many parts, a call allocates nothing for them.
+        let mut parts = SmallVec::<[Part; 4]>::new();
+        for shape in &self.shapes {
+            let model = self.solver.model_id(shape.model);
+            let (own_values, rest) = values.split_at(shape.values);
+            values = rest;
+            let (own_enabled, rest) = enabled.split_at(shape.enabled);
+            enabled = rest;
+            let (own_links, rest) = links.split_at(shape.links);
+            links = rest;
+            parts.push(Part {
+                model: model.unwrap_or_else(|| panic!("no model has the number {}", shape.model)),
+                values: own_values,
+                enabled: own_enabled,
+                links: own_links,
+            });
+        }
+        match self.solver.solve(&parts, random) {
             Ok(Some(solution)) => CrvResult {
                 values: solution.as_ptr(),
+                value_count: solution.len(),
                 ..CrvResult::of(CrvStatus::Solved)
             },
             Ok(None) => CrvResult::of(CrvStatus::NoSolution),
-            Err(SolveError::InvalidConstraint(constraint)) => CrvResult {
-                // A model has fewer than 2^32 constraints, as its bytes store them.
+            Err(SolveError::InvalidConstraint { part, constraint }) => CrvResult {
+                // A call has fewer than 2^32 parts, and a model fewer constraints, as
+                // its bytes store them.
+                part: part as u32,
                 constraint: constraint.index() as u32,
                 ..CrvResult::of(CrvStatus::InvalidConstraint)
             },

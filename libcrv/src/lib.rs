@@ -33,12 +33,12 @@
 //! # Ok::<(), crv::ModelError>(())
 //! ```
 //!
-//! A [`Solver`] draws the values of one call, all solutions equally likely. Here
-//! `len` and `kind` are random and `max_len` is given:
+//! A [`Solver`] owns models and draws the values of one call, all solutions equally
+//! likely. Here `len` and `kind` are random and `max_len` is given:
 //!
 //! ```
 //! # use crv::{ModelBuilder, Width};
-//! use crv::{Request, Solver, Value};
+//! use crv::{Part, Solver, Value};
 //!
 //! # let byte = Width::new(8).unwrap();
 //! # let mut m = ModelBuilder::new();
@@ -56,7 +56,8 @@
 //! # m.constraint(c, c2);
 //! # let model = m.finish()?;
 //! // The model of the first example.
-//! let mut solver = Solver::new(model);
+//! let mut solver = Solver::new();
+//! let id = solver.add(model);
 //!
 //! // SplitMix64; any source of uniform 64-bit words does.
 //! let mut state = 1u64;
@@ -67,20 +68,27 @@
 //!     mixed ^ (mixed >> 31)
 //! };
 //!
-//! let request = Request {
+//! let part = Part {
+//!     model: id,
 //!     values: &[Value::Random, Value::Random, Value::Known(10)],
 //!     enabled: &[true],
+//!     links: &[],
 //! };
-//! let values = solver.solve(request, &mut random)?.expect("there are solutions");
+//! let values = solver.solve(&[part], &mut random)?.expect("there are solutions");
 //! let values = values.to_vec();
 //! assert_eq!(values[2], 10);
-//! assert!(solver.model().accepts(&values));
+//! assert!(solver.model(id).accepts(&values));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! A call can solve several models together, a [`Part`] for each, in which a variable
+//! can be one of an earlier part ([`Link`]): the constraints of `randomize() with`
+//! are a model of their own.
 
 mod bytes;
 mod draw;
 mod evaluate;
+mod join;
 mod model;
 mod narrow;
 mod random;
@@ -98,6 +106,6 @@ pub use model::{
     BlockId, ConstraintId, Expr, Model, ModelBuilder, ModelError, OperandError, Variable,
 };
 pub use random::RandomSource;
-pub use request::{Request, Value};
+pub use request::{Link, ModelId, Part, Value};
 pub use solver::{SolveError, Solver};
 pub use width::Width;

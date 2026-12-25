@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: MIT
+
+//! The models of the parts of a call as one model.
+
+use crate::model::{Model, ModelBuilder};
+use crate::request::{Link, Part};
+
+/// What joining the parts of a call gives. It depends only on the models and the links
+/// of the parts.
+#[derive(Clone, Debug)]
+pub(crate) struct Joined {
+    /// The variables are those of the parts in order, the linked ones left out, the
+    /// blocks and constraints those of the parts in order.
+    pub(crate) model: Model,
+    /// For each variable of each part, in order, its number in [`model`](Self::model).
+    /// New numbers come in ascending order.
+    pub(crate) variables: Vec<usize>,
+}
+
+/// Joins the `models` of the `parts`. Panics if a link is not as [`Link`] requires.
+pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
+    let mut builder = ModelBuilder::new();
+    let mut variables = Vec::new();
+    // Where the variables of each part start in `variables`.
+    let mut starts: Vec<usize> = Vec::with_capacity(parts.len());
+    for part in parts {
+        let model = &models[part.model.0];
+        check(models, &parts[..starts.len()], model, part.links);
+        let appended = builder.append(model, |variable| {
+            let at = part
+                .links
+                .binary_search_by_key(&variable, |link| link.variable);
+            let link = part.links[at.ok()?];
+            Some(variables[starts[link.part] + link.other])
+        });
+        starts.push(variables.len());
+        variables.extend(appended);
+    }
+    let model = builder.finish().expect("appending keeps widths");
+    Joined { model, variables }
+}
+
+/// Panics unless the `links` of a part with `model` after the parts `earlier` are as
+/// [`Part::links`] and [`Link`] require.
+fn check(models: &[Model], earlier: &[Part], model: &Model, links: &[Link]) {
+    let ascending = links
+        .windows(2)
+        .all(|two| two[0].variable < two[1].variable);
+    assert!(ascending, "links are not in ascending order of variable");
+    for &Link {
+        variable,
+        part,
+        other,
+    } in links
+    {
+        assert!(
+            part < earlier.len(),
+            "a link to part {part}, not an earlier one"
+        );
+        let target = &models[earlier[part].model.0];
+        let (from, to) = (model.variables(), target.variables());
+        assert!(
+            variable < from.len() && other < to.len(),
+            "a link from or to a variable that does not exist"
+        );
+        let (from, to) = (model.width(from[variable]), target.width(to[other]));
+        assert!(
+            from == to,
+            "a link between widths {} and {}",
+            from.bits(),
+            to.bits()
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests;
