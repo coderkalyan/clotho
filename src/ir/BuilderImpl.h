@@ -1204,6 +1204,14 @@ Index BasicBuilder<I>::read_mem(Index filename, Place target, ReadMemInfo info, 
 }
 
 template<class I>
+Index BasicBuilder<I>::write_mem(Index filename, Place target, ReadMemInfo info, SourceLoc loc) {
+    info.target            = target.i_;
+    const ExtraIndex extra = add_extra(info);
+
+    return emit({ Tag::WriteMem, InstPayload{ .op_extra = { filename, extra } } }, loc);
+}
+
+template<class I>
 Index BasicBuilder<I>::timeformat(Index            units,
                                   Index            precision,
                                   std::string_view suffix,

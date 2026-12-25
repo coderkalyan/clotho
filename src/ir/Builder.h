@@ -691,6 +691,8 @@ public:
     // $readmemh / $readmemb: load the file `filename` names into the array at
     // `target`, which `info` describes (ReadMemInfo; its `target` is set here).
     Index read_mem(Index filename, Place target, ReadMemInfo info, SourceLoc loc);
+    // $writememh / $writememb: write that array to the file.
+    Index write_mem(Index filename, Place target, ReadMemInfo info, SourceLoc loc);
     // $timeformat: set the %t format. `units`, `precision`, and `min_width` are
     // already-lowered value operands; `suffix` is a literal string appended after
     // the formatted number.

@@ -715,7 +715,6 @@ bug "file_input/ungetc_next" #624 `$ungetc` returns the character instead of 0
 bug "memory_files/assoc_entry_unknown_key" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "memory_files/assoc_enum_index_gap" #797 `$readmem` misreads negative and unnamed indices of an associative array
 bug "memory_files/assoc_enum_index_unnamed" #797 `$readmem` misreads negative and unnamed indices of an associative array
-bug "memory_files/assoc_negative_index" #797 `$readmem` misreads negative and unnamed indices of an associative array
 bug "memory_files/file_address_after_last" #798 `$readmem` ignores a later `@` once a run has reached the end of the memory
 bug "memory_files/question_mark_digit" #803 `$readmem` takes `?` in a data file as a z digit
 bug "memory_files/read_enum_out_of_range" #634 `$readmem` loads a value that is no member of an enum
@@ -2101,33 +2100,12 @@ refused "file_input/scan_width_real" #86 `%e`, `%f`, `%g` scan conversions and `
 refused "file_input/scan_z_words" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/sscanf_from_bytes" #145 `$sscanf` from an unpacked array of `byte` is refused
 refused "file_input/sscanf_into_source" #87 scan and plusargs tasks require a literal format or search string
-refused "memory_files/assoc_wildcard" #58 `$writememh` / `$writememb` are not implemented
 bug "memory_files/uneven_subarrays" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets
 bug "random_variables_and_randomize/interface_handle_inactive" #564 `rand_mode` acts on the object, not the handle
 bug "query_functions/dimensions_constant_enum" #816 array queries count a dimension for enum, packed struct or string elements
 bug "query_functions/dimensions_constant_string_illegal" #504 illegal code accepted
 bug "tasks_and_arguments/default_label_from_outside" #911 a default argument sees the labels of an enum declared in its own subroutine's header
 bug "tasks_and_arguments/default_own_label_illegal" #911 a default argument sees the labels of an enum declared in its own subroutine's header
-refused "memory_files/write_2state" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_assoc_index_kinds" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_assoc_enum_index" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_assoc_of_arrays" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_assoc_range" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_assoc" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_enum" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_binary" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_hex" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_multi" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_no_addresses" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_multi_range" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_overwrites" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_packed_dimensions" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_start_above_finish" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_slice" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_partial_top_digit" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_start_only" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_subarray" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_wide" #58 `$writememh` / `$writememb` are not implemented
 refused "vcd_files/array_argument" #62 `$dumpvars` dumps only the whole design
 refused "vcd_files/dumpfile_no_name" #831 `$dumpfile` without a file name is refused
 refused "vcd_files/levels_mixed" #62 `$dumpvars` dumps only the whole design

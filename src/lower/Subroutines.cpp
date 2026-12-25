@@ -147,7 +147,11 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         return;
     }
     if (name == "$readmemh" || name == "$readmemb") {
-        lower_readmem(call, name == "$readmemh", b);
+        lower_readmem(call, name == "$readmemh", /*write=*/false, b);
+        return;
+    }
+    if (name == "$writememh" || name == "$writememb") {
+        lower_readmem(call, name == "$writememh", /*write=*/true, b);
         return;
     }
     if (name == "$dumpfile") {

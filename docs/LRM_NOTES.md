@@ -1173,7 +1173,7 @@ is -1 for a `byte` index and `@1ff` is outside it: what `$writememh` writes must
 tasks take `start`, `finish` and `@` as 64-bit numbers, so the addresses of a wider index
 are its 64-bit values.
 
-Deviation: Clotho reads `@ff` as 255 and does not check that an address names a member (#797). A wildcard `[*]` index (7.8.1) is an unsigned one of 64 bits. As for
+Deviation: Clotho does not check that an address names a member (#797). A wildcard `[*]` index (7.8.1) is an unsigned one of 64 bits. As for
 a memory, a file of fewer words than a bounded range (`start` and `finish` both given) is warned
 of, and one of any length is not for an array whose range has no end.
 
@@ -1246,6 +1246,32 @@ keeps note 55 (a start outside reads nothing and warns). Reading before this: th
 on from the clipped address and loaded the words that fell inside.
 
 Code: `src/runtime/Io.cpp` (`rt_readmem`). Tests: `tests/llvm_backend_test.cpp` ("$readmem with a start or finish outside a whole memory loads nothing").
+
+## 971. The words and files of `$writememh` / `$writememb` (21.5)
+
+21.5 gives the syntax, has an existing file overwritten, and has the files "readable by $readmemb
+and $readmemh". The task reads the array `memory_name` selects, and `start` and `finish` choose
+addresses of it, in the order a load takes (21.4): `start` through `finish`, descending when
+`finish` is below, upward from a `start` alone, else the whole array from its lowest address.
+
+Ruled by the LRM judges (Inferred):
+
+- A `start` or `finish` outside the selected array (too large for a 64-bit address included), or
+  with an x or z bit, is a run-time error:
+  nothing is written and an existing file is left as it was (notes 69 and 73 for a load).
+- A slice partly outside its array has a word for each of its addresses, x (0 if 2-state) where
+  there is no element, as a read gives it (7.4.5, note 5). No error.
+- A row that does not exist (an invalid index, an absent entry) is written as a row of such words
+  (Table 7-1), and creates no entry. A dynamic array, queue or associative array that does not
+  exist or is empty leaves an empty file.
+
+An associative index that no 64-bit `@` address holds is left out, with a warning. A negative one
+is written in the width of the index (note 70). The addresses of an unsigned index order as
+unsigned numbers, and a `start` or `finish` its type has no value for is outside the array.
+
+Code: `src/runtime/Io.cpp` (`write_words`, `write_assoc_words`, `MemFile`). Tests:
+`tests/lrm/memory_files/write_*.sv`, `tests/llvm_backend_test.cpp` ("$writemem writes what a read
+of its array gives", "$writemem warns of an associative index that no address holds").
 
 ## 74. `next` and `prev` with an x or z index argument (7.9.6, 7.9.7, 7.8.4, 7.8.6)
 
@@ -4148,12 +4174,12 @@ Ruled by the LRM judges (Inferred; L and H, and the suppressed conversion, are T
 too wide for a 2-state integer is truncated: it is "an out of range value". Against it, "a given
 type" could include `byte`. Deviation: not checked (#634).
 - `$writememh` writes the numeric value of an enumerated element, which `$readmemh` takes back.
-Against it, "ordinal" usually means position. Deviation: not implemented (#58).
+Against it, "ordinal" usually means position.
 - A short file need not draw a warning unless the call gives both addresses, though it may: the
 example makes the "final check" only in that case. Against it, a default range is implied too.
 - Missing elements of an associative array are skipped on writing, each entry with its address:
 writing defaults would create elements on reading back. Against it, a missing element does read as
-a value. Deviation: not implemented (#58).
+a value.
 - `?` is not a digit of a data file: 21.4 lists x, z and the underscore. Against it, 5.7.1 makes
 `?` another z. Deviation: accepted (#803).
 - An underscore is allowed in an `@` address, and an x or z digit there is an error. Against it,
