@@ -409,3 +409,224 @@ TEST_CASE("process: a suspended process leaves await and wait fork when it is re
         endmodule
     )") == "a 11\nb 21\n");
 }
+
+// -- Where a killed or finished process stops (LRM 9.7, 20.2) -----------------------------
+
+// 9.7: "All such processes shall be terminated before kill() returns", at whatever depth of
+// calls the `kill` is, so nothing after it runs: in a method, a function called from another,
+// a task.
+TEST_CASE("process: a process that kills itself in a subroutine stops there") {
+    CHECK(run_capture(R"(
+        module t;
+          process p[4];
+          int x;
+          class B; virtual function void k(); endfunction endclass
+          class C extends B; virtual function void k(); p[0].kill(); $display("never"); endfunction endclass
+          function int g(); p[1].kill(); $display("never"); return 1; endfunction
+          function int f(); f = g() + 1; $display("never"); endfunction
+          task automatic inner(); #1; p[2].kill(); $display("never"); endtask
+          task automatic outer(); inner(); $display("never"); endtask
+          function void h(int i); p[i].kill(); endfunction
+          C d = new;
+          B c = d;
+          initial begin p[0] = process::self(); c.k(); $display("never"); end
+          initial begin p[1] = process::self(); x = f(); $display("never"); end
+          initial begin p[2] = process::self(); outer(); $display("never"); end
+          initial begin p[3] = process::self(); h(3); $display("never"); end
+          initial #2 foreach (p[i]) $display("%s x=%0d", p[i].status().name(), x);
+        endmodule
+    )") == "KILLED x=0\nKILLED x=0\nKILLED x=0\nKILLED x=0\n");
+}
+
+// 9.7: a descendant that kills an ancestor is one of the processes the kill ends. A sibling
+// that had not started does not start.
+TEST_CASE("process: a fork child that kills its parent stops, with its siblings") {
+    CHECK(run_capture(R"(
+        module t;
+          process p, q;
+          int n;
+          function void stop(); q.kill(); endfunction
+          initial begin
+            p = process::self();
+            fork
+              begin p.kill(); n++; end
+              begin #1 n++; end
+            join
+            n++;
+          end
+          initial begin
+            q = process::self();
+            fork begin fork begin #1 stop(); n++; end join n++; end join_none
+            #10 n++;
+          end
+          initial #20 $display("n=%0d %s %s", n, p.status().name(), q.status().name());
+        endmodule
+    )") == "n=0 KILLED KILLED\n");
+}
+
+// 9.7: the parent ended before its grandchild kills it: the kill ends the grandchild and the
+// grandchild's parent, and the ancestor stays FINISHED.
+TEST_CASE("process: a descendant that kills a finished ancestor stops") {
+    CHECK(run_capture(R"(
+        module t;
+          process p, c;
+          initial begin
+            fork begin
+              p = process::self();
+              fork begin
+                c = process::self();
+                fork begin #2 p.kill(); $display("never"); end join_none
+                #5 $display("never");
+              end join_none
+            end join_none
+            #10 $display("%s %s", p.status().name(), c.status().name());
+          end
+        endmodule
+    )") == "FINISHED KILLED\n");
+}
+
+// An `always` procedure whose sensitivity list would let it run without a thread of its own
+// ends when a function it calls kills it.
+TEST_CASE("process: a function kills the always procedure that called it") {
+    CHECK(run_capture(R"(
+        module t;
+          int a, n;
+          process h;
+          function void k(); h = process::self(); h.kill(); $display("never"); endfunction
+          always @(a) begin k(); n++; end
+          initial begin #1 a = 1; #1 a = 2; #1 $display("n=%0d %s", n, h.status().name()); end
+        endmodule
+    )") == "n=0 KILLED\n");
+}
+
+// 9.7 `kill` ends a process whatever it is blocked on: it reads KILLED at once, `await`
+// returns, and what it waited for does not run it.
+TEST_CASE("process: kill ends a process blocked on anything") {
+    CHECK(run_capture(R"(
+        module t;
+          bit clk, a;
+          always #5 clk = ~clk;
+          default clocking cb @(posedge clk); endclocking
+          event e, e1, e2;
+          mailbox #(int) empty = new, full = new(1);
+          semaphore s = new(0);
+          int v, woke;
+          process p[$], target;
+          task automatic sub(); @e; woke++; endtask
+          `define VICTIM(body) initial begin p.push_back(process::self()); body; woke++; end
+          initial begin target = process::self(); #100; end
+          `VICTIM(#20)
+          `VICTIM(@e)
+          `VICTIM(@(e1 or posedge a))
+          `VICTIM(wait (v == 1))
+          `VICTIM(wait (e.triggered))
+          `VICTIM(begin int x; empty.get(x); end)
+          `VICTIM(begin full.put(1); full.put(2); end)
+          `VICTIM(s.get())
+          `VICTIM(target.await())
+          `VICTIM(begin fork #20; join_none wait fork; end)
+          `VICTIM(fork #20; @e; join)
+          `VICTIM(fork #20; @e; join_any)
+          `VICTIM(sub())
+          `VICTIM(expect (@(posedge clk) a))
+          `VICTIM(expect (@(posedge clk) 1'b1 ##1 1'b1) $display("never"); else $display("never"))
+          `VICTIM(wait_order (e1, e2))
+          `VICTIM(##3)
+          `VICTIM(v = #20 2)
+          `VICTIM(begin v <= @e 3; @(v); end)
+          `VICTIM(p[$].suspend())
+          initial begin
+            int k;
+            #2 foreach (p[i]) p[i].kill();
+            foreach (p[i]) if (p[i].status() == process::KILLED) k++;
+            $display("killed %0d of %0d", k, p.size());
+            foreach (p[i]) p[i].await();
+            $display("awaited %0t", $time);
+            ->e; ->e1; ->e2; a = 1; v = 1; s.put(1);
+            empty.put(3);
+            begin int y; full.get(y); end
+            #30 ->e; ->e1; ->e2;
+            #30 $display("woke %0d", woke);
+            $finish(0);
+          end
+        endmodule
+    )") == "killed 20 of 20\nawaited 2\nwoke 0\n");
+}
+
+// 16.17, 9.7: the other processes' `expect`s are not touched by one that is killed.
+TEST_CASE("process: an expect of a killed process runs no action") {
+    CHECK(run_capture(R"(
+        module t;
+          bit clk;
+          always #5 clk = ~clk;
+          process p, q;
+          initial begin p = process::self(); expect (@(posedge clk) 1'b0); $display("never"); end
+          initial begin q = process::self(); expect (@(posedge clk) 1'b1 ##1 1'b1) $display("never"); end
+          initial begin expect (@(posedge clk) 1'b1 ##1 1'b1) $display("pass %0t", $time); end
+          initial begin #1 p.kill(); #6 q.kill(); #30 $display("%s %s", p.status().name(), q.status().name()); $finish(0); end
+        endmodule
+    )") == "pass 15\nKILLED KILLED\n");
+}
+
+// -- $finish in one process of several (LRM 20.2) ------------------------------------------
+
+// Nothing but `final` procedures runs after a `$finish`: not the parent of the child that
+// called it, its siblings, or a process waiting for it.
+TEST_CASE("process: a $finish in a fork child stops the parent and the waiters") {
+    CHECK(run_capture(R"(
+        module t;
+          initial begin
+            fork
+              $finish(0);
+              #1 $display("never: sibling");
+            join
+            $display("never: parent");
+          end
+          final $display("final");
+        endmodule
+    )") == "final\n");
+    CHECK(run_capture(R"(
+        module t;
+          process q;
+          function void stop(); $finish(0); endfunction
+          initial begin
+            fork begin q = process::self(); #5 stop(); $display("never"); end join
+            $display("never: parent");
+          end
+          initial begin #1 q.await(); $display("never: awaiter"); end
+          final $display("final at %0t", $time);
+        endmodule
+    )") == "final at 5\n");
+    CHECK(run_capture(R"(
+        module t;
+          function void stop(); $finish(0); endfunction
+          initial begin fork #5 stop(); join_none wait fork; $display("never"); end
+          final $display("final at %0t", $time);
+        endmodule
+    )") == "final at 5\n");
+    CHECK(run_capture(R"(
+        module t;
+          function void stop(); $finish(0); endfunction
+          initial begin fork #5 stop(); join_any $display("never"); end
+          final $display("final at %0t", $time);
+        endmodule
+    )") == "final at 5\n");
+}
+
+// 9.5, 9.7: each `always` procedure is a process of its own, also when it takes its handle
+// through a function; and an event expression may call such a function.
+TEST_CASE("process: always procedures that reach process::self through a call stay apart") {
+    CHECK(run_capture(R"(
+        module t;
+          int a, n, m, e;
+          process h, g;
+          function void k(); h = process::self(); endfunction
+          function void k2(); g = process::self(); endfunction
+          function automatic int j(int v); process s = process::self(); return v; endfunction
+          always @(a) begin k(); n++; end
+          always @(a) begin k2(); m++; end
+          always @(j(a)) e++;
+          initial begin #1 a = 1; #1 h.kill(); a = 2; #1 $display("%0d %0d %0d %0d", h == g, n, m, e); end
+        endmodule
+    )") == "0 1 2 2\n");
+}

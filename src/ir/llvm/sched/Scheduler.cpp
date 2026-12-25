@@ -209,8 +209,16 @@ void DesignEmitter::build_program_exit_owners() {
         }
     }
     const std::vector<bool> from_design = calls.reach(std::move(seeds), EdgeKind::Calls);
+    // LRM 35.8. C code can call an export in any thread, so a function reached from one has no
+    // single owner either. A task keeps the answer of its SystemVerilog calls (#1077).
+    std::vector<FunctionId> exports;
+    for (const DpiExport& ex : mod_.dpi_exports) {
+        exports.push_back(ex.func);
+    }
+    const std::vector<bool> from_c = calls.reach(std::move(exports), EdgeKind::Calls);
     for (size_t f = 0; f < nfn; ++f) {
-        if (from_design[f] && sched_state_.program_exit_owner[f] != kNoProgramInst) {
+        const bool outside = from_design[f] || (from_c[f] && !mod_.function(static_cast<FunctionId>(f)).is_task);
+        if (outside && sched_state_.program_exit_owner[f] != kNoProgramInst) {
             sched_state_.program_exit_owner[f] = kAmbiguousProgramInst;
         }
     }
@@ -264,11 +272,7 @@ void BodyEmitter::lower_program_exit(Index i) {
     }
     llvm::BasicBlock* exit = proc_abort_exit();
     if (exit == nullptr) {
-        // TODO: `$exit` inside a function (needs a caller poll like callee_may_finish).
-        throw BackendError{ ErrorReason::Unsupported,
-                            "`$exit` inside a function is not supported: the function has no "
-                            "abort exit, so its caller would keep running past the point "
-                            "LRM 24.7 ends the thread" };
+        internal_error("internal: `$exit` in a body no thread of a program runs");
     }
     if (pcb_ == nullptr) {
         internal_error("internal: `$exit` with no thread control block");

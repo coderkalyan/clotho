@@ -76,11 +76,11 @@ public:
     Counter gen_site(const Place& place, Index inst, uint32_t ordinal, const std::function<std::string()>& where);
 
 private:
-    feedback::Map                                                             map_;
-    std::vector<uint32_t>                                                     instances_; // by owner
-    ankerl::unordered_dense::map<const Ir*, Place>                            places_;
-    std::vector<std::optional<Counter>>                                       groups_;
-    std::map<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>, uint32_t>    gen_; // to the slot
+    feedback::Map                                                          map_;
+    std::vector<uint32_t>                                                  instances_; // by owner
+    ankerl::unordered_dense::map<const Ir*, Place>                         places_;
+    std::vector<std::optional<Counter>>                                    groups_;
+    std::map<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>, uint32_t> gen_; // to the slot
 };
 
 } // namespace clotho::ir

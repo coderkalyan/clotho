@@ -473,7 +473,13 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f,
         ++k;
     }
     // LRM 35.8. Only import tasks publish caller identity.
-    const DpiCallerSave saved = f.is_dpi_task ? dpi_publish_caller() : DpiCallerSave{};
+    DpiCallerSave saved = f.is_dpi_task ? dpi_publish_caller() : DpiCallerSave{};
+    // An imported function's C code can call an exported function, which needs the thread too.
+    llvm::Value* outer_proc = nullptr;
+    if (!f.is_dpi_task && design_.design_uses_process_ && !mod_.dpi_exports.empty()) {
+        outer_proc = b_.CreateLoad(raw_ptr_ty(), design_.dpi_caller_proc_gv(), "dpi.proc.save");
+        b_.CreateStore(proc_arg(), design_.dpi_caller_proc_gv());
+    }
     // LRM 35.5.3.
     llvm::Value* scope_prev = f.dpi_context ? b_.CreateCall(RUNTIME_FN(rt_svdpi_scope_enter),
                                                             { scope != nullptr ? scope : dpi_scope_value(ci.func) })
@@ -484,6 +490,8 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f,
     }
     if (f.is_dpi_task) {
         dpi_restore_caller(saved);
+    } else if (outer_proc != nullptr) {
+        b_.CreateStore(outer_proc, design_.dpi_caller_proc_gv());
     }
     for (const DpiOut& o : outs) {
         const Plane pl = is_dpi_vec(o.ct)
@@ -701,12 +709,13 @@ void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) 
         .process = llvm::ConstantPointerNull::get(ptr_ty),
         .home    = b_.getInt8(0), // LRM 24.3.1
     };
+    // An export runs in the thread that called the import, null when none did (LRM 35.8, 9.7).
+    if (design_.design_uses_process_) {
+        caller.process = b_.CreateLoad(ptr_ty, design_.dpi_caller_proc_gv(), "dpi.proc");
+    }
     if (ex.is_task) {
         caller.rng   = b_.CreateLoad(ptr_ty, design_.dpi_caller_rng_gv(), "dpi.rng");
         caller.wheel = design_.sym(design_.sched_state_.wheel_gv);
-        if (design_.design_uses_process_) {
-            caller.process = b_.CreateLoad(ptr_ty, design_.dpi_caller_proc_gv(), "dpi.proc");
-        }
         if (design_.queries_->design_uses_home_arg()) {
             caller.home = b_.CreateLoad(b_.getInt8Ty(), design_.dpi_caller_home_gv(), "dpi.home");
         }
