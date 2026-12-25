@@ -1045,7 +1045,7 @@ ir::FunctionId Lowerer::virtual_sig_id(const slang::ast::SubroutineSymbol& sub) 
 // `thisClass` (an implicit `this`), indistinguishable from a bare in-method call
 // at the AST level, so detect it syntactically from the callee name. `obj.method()`,
 // `this.method()` and a bare `method()` stay virtual.
-bool Lowerer::is_super_call(const slang::ast::CallExpression& call) {
+bool Lowerer::names_class_version(const slang::ast::CallExpression& call) {
     const slang::syntax::SyntaxNode* s = call.syntax;
     if (s == nullptr) {
         return false;

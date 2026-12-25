@@ -1972,7 +1972,7 @@ private:
 
     ir::FunctionId virtual_sig_id(const slang::ast::SubroutineSymbol& sub);
 
-    static bool is_super_call(const slang::ast::CallExpression& call);
+    static bool names_class_version(const slang::ast::CallExpression& call);
 
     static bool is_unpacked_array(const slang::ast::Expression& e);
 

@@ -2089,7 +2089,7 @@ std::optional<ir::Operand> Lowerer::lower_user_call(const CallExpression& call, 
         lower_task_call(call, sub, b, this_val);
         return std::nullopt;
     }
-    const bool is_virtual = this_val && is_user_virtual(sub) && !is_super_call(call);
+    const bool is_virtual = this_val && is_user_virtual(sub) && !names_class_version(call);
     // Resolve (and lazily lower) a direct callee up front — this also surfaces
     // formal-side guards (e.g. ref-arg restrictions) before arg marshaling. A
     // virtual call instead sources its callee from the vtable below, never
@@ -2156,7 +2156,7 @@ void Lowerer::lower_task_call(const CallExpression&    call,
     // virtual task's callee is slang's degenerate associated subroutine, which has
     // no body to lower — its prototype stub supplies the signature instead
     // (virtual_sig_id).
-    const bool is_virtual = this_val && is_user_virtual(sub) && !is_super_call(call);
+    const bool is_virtual = this_val && is_user_virtual(sub) && !names_class_version(call);
     // LRM 16.4.2: a wait inside the task is a flush point of the PROCESS that called it. The
     // backend threads the calling thread's report generation through the call (a published
     // global, read at the task's entry), and a task that waits flushes it where it resumes
