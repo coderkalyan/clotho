@@ -1286,33 +1286,55 @@ int32_t rt_test_plusargs(const char* s, uint32_t len);
 // 'bx.
 int32_t rt_value_plusargs(const char* prefix, uint32_t prefix_len, uint32_t conv, const rt_scan_arg* arg);
 
-// -- Deferred nonblocking writes to unpacked-array elements --
+// -- The log of nonblocking updates --
 //
-// A synchronous memory write `mem[i] <= rhs` cannot use the per-signal NBA shadow
-// (whole-signal, statically keyed), so each element write is deferred to the NBA
-// region. The runtime only owns per-array growable record buffers; the record
-// layout (destination pointer(s) + value [+ mask]) is defined and filled by the
-// backend, monomorphized on the element's width / z-ness. Each array-NBA signal
-// has a dense `idx`. The buffers are reused (count reset, capacity kept) across
-// timesteps, so steady-state pushes allocate nothing at any element width.
+// Nonblocking updates are performed in the order they were created, whatever they write
+// (LRM 4.6 b), 10.4.2), so they wait in one log. A record starts with rt_nba_rec; what follows
+// is laid out and filled by the backend and read only by the commit function of its kind. A
+// record never moves, and its size is a multiple of 8.
 
-// Reserve one `stride`-byte record slot in array `idx`'s buffer and return its
-// address for the backend to fill. The buffer grows geometrically; the returned
-// pointer is valid until the next slot call on the same idx.
-void* rt_nba_arr_slot(uint32_t idx, uint32_t stride);
+typedef struct rt_nba_rec {
+    const struct rt_nba_kind* kind;
+    void*                     owner; // the instance record the commit function works in, or null
+} rt_nba_rec;
 
-// Base pointer and record count of array `idx`'s buffer, read once in the NBA
-// region to drive the backend-emitted commit loop.
-void* rt_nba_arr_base(uint32_t idx);
-uint32_t rt_nba_arr_count(uint32_t idx);
+enum {
+    RT_NBA_NO_ROOTS  = 0,
+    RT_NBA_WORDS     = 1, // a class handle may be in any aligned word
+    RT_NBA_CONTAINER = 2, // a container is at `offset`
+};
 
-// Total records staged across all arrays this pass; the NBA region tests this to
-// decide whether an array commit is needed.
-uint32_t rt_nba_arr_any(void);
+typedef struct rt_nba_kind {
+    // Performs the updates from `rec` on that have this commit function and the owner of `rec` and
+    // lie before `end`, and returns the first record it did not perform, or `end`.
+    void* (*commit)(void* rec, void* end);
+    uint32_t                  size; // of a record
+    uint32_t                  leaf; // which of the kinds with this commit function it is
+    uint32_t                  roots;
+    uint32_t                  offset;
+    uint32_t                  container_kind;
+    const struct rt_elem_ops* ops;
+} rt_nba_kind;
 
-// Reset every array's record count to zero (buffers keep their capacity). Called
-// after the commit + wake pass.
-void rt_nba_arr_reset(void);
+// Records are appended at `at`; the chunk ends at `end`. Updates wait exactly if `at` is not `start`.
+typedef struct rt_nba_log_state {
+    uint8_t* at;
+    uint8_t* end;
+    uint8_t* start;
+} rt_nba_log_state;
+extern rt_nba_log_state rt_nba_log;
+
+// Room for a record of `size` bytes when the chunk has none left.
+void* rt_nba_grow(uint32_t size);
+
+// Performs the updates that waited when `at` was `to`. Those created meanwhile stay.
+void rt_nba_commit(void* to);
+
+// Calls `wake(owner)` once when the pass has performed its updates, however often it is asked to.
+void rt_nba_wake_later(void (*wake)(void* owner), void* owner);
+
+// Forgets all updates.
+void rt_nba_reset(void);
 
 // -- Container element lifecycle descriptors --
 //

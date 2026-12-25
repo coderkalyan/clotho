@@ -2379,6 +2379,9 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
         const ir::Place dst = b.signal(v, l);
         const ir::Index rhs = lower_expr(a.right(), b);
         b.mark_override(b.assign(dst, rhs, l), ir::OverrideKind::ForceApply, site_lv);
+        if (fn_ctx_ != nullptr && !fn_ctx_->formal_mirrors.empty()) {
+            sync_formal_mirrors(b, l);
+        }
         std::optional<ir::Place> reeval_state;
         add_pca_reeval(a, v, l, {}, ir::OverrideKind::ForceApply, reeval_state, [&](hir::Builder& rb) {
             return site_is(site, id, rb, l, &reeval_state);
@@ -2418,6 +2421,9 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
         b.open_region();
         const ir::ExtraSlice else_r = b.close_region();
         b.cond(pred, then_r, else_r, l);
+    }
+    if (fn_ctx_ != nullptr && !fn_ctx_->formal_mirrors.empty()) {
+        sync_formal_mirrors(b, l);
     }
     std::optional<ir::Place> reeval_state;
     add_pca_reeval(a,
