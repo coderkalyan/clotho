@@ -1250,7 +1250,6 @@ bug "virtual_interfaces/method_fork_join" #431 the fork acts on the wrong instan
 bug "virtual_interfaces/method_fork_none" #431 the fork acts on the wrong instance
 bug "virtual_interfaces/static_property_method" #432 the static property of the interface is not the one written
 refused "virtual_interfaces/name_write_wakes_handle" #490 a nonblocking write by hierarchical name in a task
-bug "virtual_interfaces/handle_string_wakes_name" #276 a write through a handle does not wake a waiter by name
 bug "virtual_interfaces/handle_delayed_element_wakes_name" #510 a timed write through a handle in shared code
 bug "virtual_interfaces/object_wait_own_class" #430 properties after a waited one are read at the wrong place
 bug "vcd_files/version_variable" #768 VCD: $version does not show the $dumpfile call
@@ -2247,3 +2246,18 @@ refused "array_locator_methods/index_second_dimension" #738 `item.index` of dime
 refused "array_ordering_and_reduction/index_dimension_two" #738 `item.index` of dimension 2 is reported as unsupported, not illegal
 refused "randcase_and_randsequence/rs_nested_task_variables" #569 a nested `randsequence` crashes the compiler
 refused "random_generation_and_stability/scope_no_arguments_plain" #570 `std::randomize()` without arguments
+bug "intra_assignment_timing/nba_order_released_variables" #923 released updates are performed variable by variable
+bug "intra_assignment_timing/nba_release_after_woken" #923 a released update is performed in the pass that released it
+bug "named_events/nb_trigger_order_edges" #923 the edge of an array element is seen after the whole pass
+bug "named_events/nb_trigger_order_updates" #923 `->>` triggers after all updates of the pass
+bug "nonblocking_assignments/nba_order_array_elements" #923 the edge of an array element is seen after the whole pass
+bug "nonblocking_assignments/nba_order_containers" #923 a change of size() is seen after the whole pass
+bug "nonblocking_assignments/nba_order_delayed_variables" #923 delayed updates are performed variable by variable
+bug "nonblocking_assignments/nba_order_kinds_interleaved" #923 the edge of a part of a variable is seen after the whole pass
+bug "nonblocking_assignments/nba_order_real_and_wide" #923 the edge of a select is seen after the whole pass
+bug "nonblocking_assignments/nba_order_select_control" #923 the edge of a select or an expression is seen after the whole pass
+bug "nonblocking_assignments/nba_order_struct_member" #923 the edge of a member is seen after the whole pass
+bug "nonblocking_assignments/nba_order_vector_parts" #923 the edge of a select is seen after the whole pass
+bug "nonblocking_assignments/nba_order_whole_aggregates" #923 the edge of a member or an element is seen after the whole pass
+bug "nonblocking_assignments/nba_order_written_twice" #923 the edge of an array element is seen after the whole pass
+refused "nonblocking_assignments/nba_order_class_property" TODO: Class property target

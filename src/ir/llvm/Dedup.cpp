@@ -399,6 +399,19 @@ std::string DesignEmitter::shared_code_differs(std::string_view what, SharedBody
             break;
         }
     }
+    if (rep.logged.size() != own.logged.size()) {
+        differs += std::format(
+          "  it makes {} kinds of log record, and the shared code {}\n", own.logged.size(), rep.logged.size());
+    }
+    for (size_t k = 0; k < rep.logged.size() && k < own.logged.size(); ++k) {
+        const CodeText theirs(rep.logged[k], module_helpers_);
+        const CodeText mine(own.logged[k].fn, module_helpers_);
+        if (theirs.joined() != mine.joined()) {
+            differs +=
+              std::format("  the commit function of log record kind {}: ", k) + CodeText::difference(theirs, mine);
+            break;
+        }
+    }
     if (rep.first_block_field != own.first_block_field) {
         differs += "  the record field that holds the first id of its NBA blocks differs from the one the shared "
                    "code reads\n";

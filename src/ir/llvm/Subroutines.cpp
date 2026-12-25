@@ -117,7 +117,7 @@ Emitter::LoweredBody DesignEmitter::lower_group(uint32_t g) {
     body.anchor = sched_state_.group_unit_anchor[g];
     const Recording recording(*this, body);
     body.fn = BodyEmitter(*this, BodyKind::Process).lower_group_body(sched_state_.groups[g]);
-    emit_block_commits(body);
+    emit_nba_commits(body);
     return body;
 }
 

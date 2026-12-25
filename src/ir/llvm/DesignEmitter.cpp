@@ -277,22 +277,6 @@ llvm::Value* BodyEmitter::id_value(Signal sig, IdFamily family, uint32_t id) {
     return b_.getInt32(id);
 }
 
-llvm::Value* BodyEmitter::arr_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Arr, design_.arr_idx(sig));
-}
-
-llvm::Value* BodyEmitter::agg_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Agg, design_.agg_buf_idx(sig));
-}
-
-llvm::Value* BodyEmitter::handle_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Handle, design_.handle_buf_idx(sig));
-}
-
-llvm::Value* BodyEmitter::str_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Str, design_.str_buf_idx(sig));
-}
-
 llvm::Value* BodyEmitter::intra_id_value(Signal sig) {
     return id_value(sig, IdFamily::Intra, design_.intra_idx(sig));
 }
@@ -353,6 +337,8 @@ DesignEmitter::SharedBody DesignEmitter::keep(LoweredBody body) {
         use(used_imports_[body.anchor].signals, body.binds);
         use(used_imports_[body.anchor].functions, body.fbinds);
     }
+    std::vector<llvm::Function*> logged(body.logged.size());
+    std::ranges::transform(body.logged, logged.begin(), &LogCommit::fn);
     return SharedBody{ .fn                = body.fn,
                        .anchor            = body.anchor,
                        .taint             = body.taint,
@@ -361,6 +347,7 @@ DesignEmitter::SharedBody DesignEmitter::keep(LoweredBody body) {
                        .first_block_field = body.first_block_field,
                        .binds             = std::move(body.binds),
                        .fbinds            = std::move(body.fbinds),
+                       .logged            = std::move(logged),
                        .text              = {} };
 }
 

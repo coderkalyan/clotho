@@ -6,11 +6,12 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
-#include <initializer_list>
 #include <filesystem>
+#include <initializer_list>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "Capture.h"
@@ -215,34 +216,69 @@ TEST_CASE("rt_readmem walks the words of a queue's ring from its head slot") {
     std::remove(path);
 }
 
-TEST_CASE("rt_nba_arr slot buffer: distinct slots, counts, reset keeps capacity") {
-    rt_nba_arr_reset();
-    const uint32_t stride = 16;
-    // Two arrays; reserve slots and confirm they are distinct, stride-spaced, and
-    // that the writes round-trip through base + i*stride. Each slot is written
-    // immediately after it is reserved: rt_nba_arr_slot may resize (and thus
-    // reallocate) the buffer, invalidating pointers from earlier calls, so the
-    // backend contract is write-then-advance — a later grow resize-copies the
-    // already-written records forward (runtime/Scheduler.cpp).
-    void* a0 = rt_nba_arr_slot(0, stride);
-    static_cast<uint64_t*>(a0)[0] = 0xAAAA;
-    void* a1 = rt_nba_arr_slot(0, stride);
-    static_cast<uint64_t*>(a1)[0] = 0xBBBB;
-    void* b0 = rt_nba_arr_slot(1, stride);
-    static_cast<uint64_t*>(b0)[0] = 0xCCCC;
-    CHECK(rt_nba_arr_count(0) == 2);
-    CHECK(rt_nba_arr_count(1) == 1);
-    CHECK(rt_nba_arr_any() == 3);
-    auto* base0 = static_cast<uint8_t*>(rt_nba_arr_base(0));
-    CHECK(*reinterpret_cast<uint64_t*>(base0 + 0 * stride) == 0xAAAA);
-    CHECK(*reinterpret_cast<uint64_t*>(base0 + 1 * stride) == 0xBBBB);
+namespace {
 
-    rt_nba_arr_reset();
-    CHECK(rt_nba_arr_count(0) == 0);
-    CHECK(rt_nba_arr_any() == 0);
-    // Capacity retained: a fresh slot reuses the same buffer address.
-    CHECK(rt_nba_arr_slot(0, stride) == base0);
-    rt_nba_arr_reset(); // leave no staged records for the next test
+struct LoggedUpdate {
+    rt_nba_rec header;
+    uint64_t   value;
+};
+
+std::vector<uint64_t> performed;
+uint64_t              appended_by_commit = 0;
+
+LoggedUpdate* log_update(const rt_nba_kind& kind, uint64_t value) {
+    if (static_cast<size_t>(rt_nba_log.end - rt_nba_log.at) >= kind.size) {
+        rt_nba_log.at += kind.size;
+    } else {
+        rt_nba_grow(kind.size);
+    }
+    auto* const u = reinterpret_cast<LoggedUpdate*>(rt_nba_log.at - kind.size);
+    *u            = { .header = { .kind = &kind, .owner = nullptr }, .value = value };
+    return u;
+}
+
+void* commit_one(void* rec, void*) {
+    const auto* u = static_cast<LoggedUpdate*>(rec);
+    performed.push_back(u->value);
+    if (appended_by_commit != 0) {
+        log_update(*u->header.kind, std::exchange(appended_by_commit, 0));
+    }
+    return static_cast<uint8_t*>(rec) + u->header.kind->size;
+}
+
+} // namespace
+
+TEST_CASE("the log performs updates in order, and those a commit adds with the next pass") {
+    // Two sizes, one larger than a chunk, so that records cross chunks at every kind of boundary.
+    const rt_nba_kind small{ .commit = commit_one, .size = sizeof(LoggedUpdate) };
+    const rt_nba_kind large{ .commit = commit_one, .size = 200'000 };
+    rt_nba_reset();
+    for (int pass = 0; pass < 3; ++pass) {
+        CAPTURE(pass);
+        performed.clear();
+        std::vector<uint64_t>      want;
+        std::vector<LoggedUpdate*> at;
+        for (uint64_t k = 1; k <= 20'000; ++k) {
+            at.push_back(log_update(k % 7'000 == 0 ? large : small, k));
+            want.push_back(k);
+        }
+        bool kept = true;
+        for (size_t k = 0; k < at.size(); ++k) {
+            kept = kept && at[k]->value == want[k]; // none moved
+        }
+        CHECK(kept);
+
+        appended_by_commit = 77;
+        rt_nba_commit(rt_nba_log.at);
+        CHECK(performed == want);
+        CHECK(rt_nba_log.at != rt_nba_log.start);
+
+        performed.clear();
+        rt_nba_commit(rt_nba_log.at);
+        CHECK(performed == std::vector<uint64_t>{ 77 });
+        CHECK(rt_nba_log.at == rt_nba_log.start);
+    }
+    rt_nba_reset();
 }
 
 namespace {

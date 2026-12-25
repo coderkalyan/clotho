@@ -379,7 +379,7 @@ private:
 
     void build_nba_state();
 
-    void emit_block_commits(LoweredBody& body);
+    void emit_nba_commits(LoweredBody& body);
 
     int32_t trigger_id(Signal sig, uint32_t edge) const;
 
@@ -435,8 +435,6 @@ private:
     bool intra_rec_rooted(const SignalSlot& s);
     uint32_t intra_agg_payload(const SignalSlot& s);
 
-    uint32_t arr_idx(Signal sig) const;
-
     void build_wheel_global();
 
     llvm::Constant* state_init_fields(llvm::StructType* ty,
@@ -472,18 +470,6 @@ private:
 
     llvm::Constant* key_table(Ref type, bool is_signed = false, llvm::StructType* flat_slot = nullptr);
 
-    uint32_t agg_buf_idx(Signal sig) const;
-
-    uint32_t handle_nba_slot(Signal sig) const;
-
-    uint32_t handle_buf_idx(Signal sig) const;
-
-    llvm::StructType* handle_rec_ty(Signal sig);
-
-    uint32_t str_nba_slot(Signal sig) const;
-
-    uint32_t str_buf_idx(Signal sig) const;
-
     // Whether a queue has records for a leaf, and whether one of them is for some bits only.
     struct LeafUse {
         bool held;
@@ -496,14 +482,6 @@ private:
                              std::vector<RecordShape>&                   out);
 
     void plan_leaf_shapes(Signal sig);
-
-    llvm::StructType* agg_rec_ty(const SignalSlot& s);
-
-    bool agg_rec_rooted(const SignalSlot& s);
-
-    uint32_t agg_rec_payload(const SignalSlot& s);
-
-    uint32_t agg_rec_ctx(const SignalSlot& s);
 
     // -- System tasks --
 
@@ -707,19 +685,13 @@ private:
     std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> ctx_blk_fills_;
 
     bool                                               design_uses_nb_events_ = false;
+    // Some body appends to the log of nonblocking updates.
+    bool uses_nba_log_ = false;
     // True when the design contains any `->> @(x) e`, so a signal wake also drains
     // the detached-subscription list for its (signal, edge).
     bool                                               design_uses_detached_events_ = false;
     bool design_uses_event_triggers_ = false;
     bool design_uses_intra_event_objs_ = false;
-
-    std::vector<Signal>     array_nba_sigs_;
-    std::vector<Signal>     agg_nba_sigs_;
-    std::vector<Signal>     handle_nba_sigs_;
-    // Container type of each handle_nba_sigs_ entry, parallel to it. Recorded from
-    // the op rather than re-derived from the signal; see the registration comment.
-    std::vector<Ref>        handle_nba_types_;
-    std::vector<Signal> string_nba_sigs_;
 
     std::vector<Signal>     intra_nba_sigs_;
 
@@ -731,8 +703,7 @@ private:
     uint32_t                            n_triggers_ = 0;
     // Not set by detached `->> @(x) e`.
     std::vector<std::array<bool, 3>> intra_trigger_edge_;
-    std::vector<BlockCommit>                    block_commits_;
-    ankerl::unordered_dense::map<uint32_t, NbaHold> arr_hold_;
+    std::vector<BlockCommit>         block_commits_;
 
     // A body whose code other instances of its unit may run.
     struct SharedBody {
@@ -742,6 +713,7 @@ private:
         uint32_t             block_lo, block_hi; // its blocks' ids
         uint32_t             first_block_field;
         std::vector<uint8_t> binds, fbinds;
+        std::vector<llvm::Function*> logged;             // LoweredBody::logged, their commits
         std::string          text;               // CodeText of fn, set by the first check
     };
 

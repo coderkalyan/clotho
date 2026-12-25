@@ -26,8 +26,8 @@ constexpr Extent cell_extent(Cell cell) {
 }
 
 // The kinds of design-wide number a signal can have. TrigPos + e is that of edge e.
-enum class IdFamily : uint32_t { Arr, Agg, Handle, Str, Intra, TrigPos, TrigNeg, TrigAny };
-inline constexpr uint32_t kIdFamilies = 8;
+enum class IdFamily : uint32_t { Intra, TrigPos, TrigNeg, TrigAny };
+inline constexpr uint32_t kIdFamilies = 4;
 inline constexpr uint32_t no_id       = ~0u;
 
 // What one signal needs in its port. Edges are by Edge.

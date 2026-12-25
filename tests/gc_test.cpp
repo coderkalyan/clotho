@@ -4414,7 +4414,7 @@ TEST_CASE("gc: a handle staged by a nonblocking assignment survives a collection
 // The previous case stages through constant indices, where a stale copy of the handle
 // left in a register or a frame slot can keep the object alive by accident. These stage
 // through runtime indices in a loop, so the only reference to each handle is the record
-// the nonblocking assignment queued (rt_nba_arr_slot): an array element, an aggregate leaf
+// the nonblocking assignment queued (rt_nba_log): an array element, an aggregate leaf
 // reached through a runtime index (the record pads its payload to a word boundary so the
 // scan sees it), and a whole queue (a container image in the record, walked through its
 // element descriptor). None of them is a root unless the queue is registered with the

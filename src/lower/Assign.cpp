@@ -1098,7 +1098,7 @@ void Lowerer::emit_agg_copy(ir::Place     lhs,
     }
     // A string leaf's nonblocking write needs no guard: it
     // stages an OWNED deep copy of the handle in the string NBA record range and
-    // moves it into the leaf in the NBA region (emit_string_whole_nba), the same
+    // moves it into the leaf in the NBA region (log_string), the same
     // machinery a whole-string `s <= t` uses — the record carries the leaf's
     // destination pointer, so a member or a fixed-array element works the same.
     // An INTRA-timed one does need a guard, and for the reason that machinery
@@ -1708,7 +1708,7 @@ void Lowerer::check_subroutine_nba_target(const Expression& lhs, bool through_ha
                 // whichever instance the handle names. That signal has ordinary
                 // module storage and stages through the deferred-record path like
                 // every other nonblocking write through a handle (DesignFacts::vif_nba
-                // marks the member, emit_array_nba stages it with the instance
+                // marks the member, log_bits stages it with the instance
                 // resolved now). The handle is only READ here, to choose the
                 // instance, so ITS storage class is not the assignment's target --
                 // walking past it reported whatever the handle happened to live in

@@ -19,8 +19,6 @@ std::optional<Signal> target_signal(const Ir& body, Index lv) {
 }
 
 NbaLeaf join(const NbaLeaf& a, const NbaLeaf& b) {
-    assert((a.route == NbaRoute::None || b.route == NbaRoute::None || a.route == b.route) &&
-           "the route follows from the leaf's type and whether a handle writes it");
     return { .route         = std::max(a.route, b.route),
              .partial       = a.partial || b.partial,
              .run_time_bits = a.run_time_bits || b.run_time_bits,
@@ -56,7 +54,14 @@ SelectShape select_shape(const Ir& body, Index lv) {
 
 NbaPlan::NbaPlan(const Module& m, const DesignFacts& facts)
   : leaves_(m)
-  , plan_(leaves_.size()) {
+  , plan_(leaves_.size())
+  , releasing_(m.signals().size(), false) {
+    for (const Process& p : m.processes()) {
+        collect_releasing(p.ir);
+    }
+    for (uint32_t f = 0; f < m.function_count(); ++f) {
+        collect_releasing(m.function(static_cast<FunctionId>(f)).ir);
+    }
     for (const Process& p : m.processes()) {
         scan(m, facts, p.ir);
     }
@@ -64,6 +69,20 @@ NbaPlan::NbaPlan(const Module& m, const DesignFacts& facts)
         scan(m, facts, m.function(static_cast<FunctionId>(f)).ir);
     }
     join_instances(m, facts);
+}
+
+void NbaPlan::collect_releasing(const Ir& body) {
+    for (size_t k = 0; k < body.inst_count(); ++k) {
+        const auto i = static_cast<Index>(k);
+        if (body.tag(i) == Inst::Tag::StoreNbEvent) {
+            for (const IntraTrigger& t : body.intra_trigs(body.payload(i).op_extra.extra)) {
+                releasing_[static_cast<uint32_t>(t.signal)] = true;
+            }
+        } else if (body.tag(i) == Inst::Tag::EventTriggerNbEvent) {
+            releasing_[static_cast<uint32_t>(body.extra_data<EventDetachInfo>(body.payload(i).op_extra.extra).signal)] =
+              true;
+        }
+    }
 }
 
 void NbaPlan::scan(const Module& m, const DesignFacts& facts, const Ir& body) {
@@ -90,8 +109,12 @@ void NbaPlan::scan(const Module& m, const DesignFacts& facts, const Ir& body) {
         const bool        bits  = types::storage_class(m.pool, place_type(m, nullptr, body, lv)) == types::StorageClass::Plane;
         // The elements of an array share a leaf, and so do the instances a handle can name.
         const bool one_address = !shape.element && !facts.vif_nba[static_cast<uint32_t>(*sig)];
+        const bool ordered     = releasing_[static_cast<uint32_t>(*sig)];
         NbaLeaf&   leaf        = plan_[range.first];
-        leaf = join(leaf, { bits && one_address ? NbaRoute::Shadow : NbaRoute::Record, shape.partial, shape.run_time_bits });
+        leaf                   = join(leaf,
+                                      { bits && one_address && !ordered ? NbaRoute::Shadow : NbaRoute::Record,
+                                        shape.partial,
+                                        shape.run_time_bits });
     }
 }
 
@@ -139,10 +162,6 @@ uint32_t NbaPlan::leaf_of(const Ir& body, Index lv) const {
     const std::optional<Signal> sig = target_signal(body, lv);
     assert(sig && "a nonblocking target lies in a signal");
     return leaves_.place(body, std::nullopt, lv).first - leaves_.signal(*sig).first;
-}
-
-bool NbaPlan::masks_records(Signal sig) const {
-    return std::ranges::any_of(of(sig), [](const NbaLeaf& l) { return l.route == NbaRoute::Record && l.partial; });
 }
 
 bool NbaPlan::masks_timed_records(Signal sig) const {

@@ -217,9 +217,9 @@ enum {
     // A block's shadow (lower_store_nb, S22).
     RT_TRACE_NBA_BLOCK = 0,
     // The record of an unpacked-array element or of a member written through a virtual
-    // interface (emit_array_nba).
+    // interface (log_bits).
     RT_TRACE_NBA_ARRAY = 1,
-    // The record of an aggregate leaf (emit_agg_nba).
+    // The record of an aggregate leaf (log_bits).
     RT_TRACE_NBA_AGG = 2,
     // A `<= #0` record, created when its statement executes.
     RT_TRACE_NBA_ZERO = 3,
@@ -252,7 +252,7 @@ enum {
     // write-back ($fgets, $sscanf, $fread, ...), a call's output or `ref` bracket at its return.
     RT_TRACE_CHG_STORE = 0,
     // The commit of an NBA: a block's shadow, an array element or interface member record, a
-    // timed record (emit_block_commit_body, emit_array_commit, emit_intra_commit).
+    // timed record (emit_block_commit_body, emit_log_commit_fn, emit_intra_commit).
     RT_TRACE_CHG_COMMIT = 1,
     // A store through the wide-select path, which compares the words around its offset.
     RT_TRACE_CHG_WINDOW = 2,

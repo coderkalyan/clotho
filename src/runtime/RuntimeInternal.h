@@ -514,6 +514,11 @@ extern std::vector<std::string> g_plusargs;
 
 size_t shortest_double(char* out, double d);
 
+// ---- The log of nonblocking updates (Scheduler.cpp) ----
+//
+// Calls `visit` on every record of the log, oldest first.
+void nba_log_visit(void (*visit)(rt_nba_rec* rec));
+
 // ---- Event objects the runtime keeps alive (Scheduler.cpp) ----
 //
 // Calls `visit` on every event handle held where the collector does not scan: the

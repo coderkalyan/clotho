@@ -1450,6 +1450,17 @@ void BodyEmitter::service_level_change(Signal sig, llvm::Value* changed) {
         t.level = true;
         emit_trace_change(RT_TRACE_CHG_LEVEL, sig, storage_ptr(design_.slot_of(sig)), t);
     }
+    const auto resume = [&] {
+        if (cont != nullptr) {
+            b_.CreateBr(cont);
+            b_.SetInsertPoint(cont);
+        }
+    };
+    if (design_.uniform(sig) && port_reachable(design_.slot_of(sig))) {
+        emit_bound_notify(sig, { .pos = b_.getFalse(), .neg = b_.getFalse(), .changed = b_.getTrue() }, nullptr);
+        resume();
+        return;
+    }
     if (design_.sched_state_.event_net_triggers) {
         b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
     }
@@ -1463,10 +1474,7 @@ void BodyEmitter::service_level_change(Signal sig, llvm::Value* changed) {
         emit_event_wake_list(vif_head_ptr(sig, e), { .kind = RT_TRACE_VIF, .sig = sig, .fact = e });
     }
     fire_event_trigger(sig, e);
-    if (cont != nullptr) {
-        b_.CreateBr(cont);
-        b_.SetInsertPoint(cont);
-    }
+    resume();
 }
 
 } // namespace clotho::ir::backend
