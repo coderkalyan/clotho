@@ -445,3 +445,27 @@ TEST_CASE("@* cannot be an intra-assignment event control (9.4.2.2)") {
         CHECK(std::ranges::count(r.diagnostics, Severity::Error, &Diagnostic::severity) == 1);
     }
 }
+
+// LRM 9.4.5 (and 15.5.1 for `->>`): a repeat count that is zero or less, x or z
+// leaves no repeat construct, so the trigger waits for no event. The signed -1
+// is not the large unsigned number.
+TEST_CASE("->> repeat of no count triggers in the current time step") {
+    CHECK(run_capture(R"(
+        module top;
+          bit clk;
+          event zero, negative, unknown;
+          initial @(zero) $display("zero t=%0t", $time);
+          initial @(negative) $display("negative t=%0t", $time);
+          initial @(unknown) $display("unknown t=%0t", $time);
+          initial begin
+            #1;
+            ->> repeat (0) @(posedge clk) zero;
+            #1;
+            ->> repeat (-1) @(posedge clk) negative;
+            #1;
+            ->> repeat (2'bx1) @(posedge clk) unknown;
+            #1 clk = 1;
+          end
+        endmodule
+    )") == "zero t=1\nnegative t=2\nunknown t=3\n");
+}

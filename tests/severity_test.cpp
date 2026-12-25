@@ -1007,3 +1007,18 @@ TEST_CASE("deferred assertion: inside a function, a task and a fork child") {
         CHECK_EQ(count_occ(c.err, "child"), 1u);
     }
 }
+
+// LRM 16.4.3: a deferred assertion outside a procedure is as if in an
+// always_comb, so it checks at time zero and again when its condition's operands
+// change, and time advances between.
+TEST_CASE("a module-level deferred assertion is checked like an always_comb") {
+    const Captured c = run_capture("module m;\n"
+                                   "  logic a = 0;\n"
+                                   "  assert #0 (a) else $error(\"low\");\n"
+                                   "  initial begin #1 a = 1; #1 a = 0; #1 $display(\"done\"); end\n"
+                                   "endmodule");
+    CHECK(c.out == "done\n");
+    CHECK(count_occ(c.err, "low") == 2);
+    CHECK(contains(c.err, "at 0 s: low"));
+    CHECK(contains(c.err, "at 2 s: low"));
+}
