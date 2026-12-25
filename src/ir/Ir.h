@@ -1703,8 +1703,8 @@ struct WaitEdge {
     // this names the instance whose waiter list the park goes onto. Same sentinel
     // and same defaulting rule as `handle`, with which it is mutually exclusive.
     VifValue inst = { static_cast<Index>(~uint32_t{ 0 }) };
-    // Nonzero: when `inst` is null the edge parks on nothing. Zero: `inst` is not null
-    // here, the lowering having reported it before the wait if it could be.
+    // Nonzero: when `inst` is null the edge parks on nothing. Zero: the park links through
+    // `inst` without testing it.
     uint32_t inst_nullable = 0;
 
     static constexpr auto fields =
