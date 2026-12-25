@@ -195,9 +195,9 @@ kill, all the children are created before any runs, so the walk marks the ones
 that have not started. A function called from code that no thread runs (a
 continuous assignment) is passed no control block and tests that first. A DPI
 export runs in the thread that called the import, whose control block the import
-call saves for it (LRM 35.8), and so does a `$exit` there end that thread's
-program. A process that reaches `process::self` or `disable fork` through a call
-is a coroutine.
+call saves for it (LRM 35.8), so a `$exit` there ends that thread's program. A
+process that reaches `process::self` or `disable fork` through a call is a
+coroutine.
 
 An `expect` parks on a waiter list like `await`'s. A thread that leaves it by
 abort takes itself off, and the monitor runs an action block only while the list
