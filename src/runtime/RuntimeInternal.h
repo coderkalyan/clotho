@@ -207,8 +207,10 @@ void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg*
 // only to change direction.
 //
 // The position is that of the next character read or written (LRM 21.3.5). Output
-// moves it, and so is a repositioning, which drops pushed back characters. An
-// operation the file's type does not allow changes nothing.
+// moves it, and so is a repositioning, which drops pushed back characters. $ungetc
+// is part of reading, so the change to output is the one place where a write drops
+// them. An operation the file's type does not allow changes nothing. A pipe has no
+// position, so its pushed back characters stay for the next read.
 struct Stream {
     std::FILE* file  = nullptr;
     int        error = 0;
@@ -232,21 +234,33 @@ struct Stream {
         if (!readable) {
             return std::fgetc(file); // fails
         }
+        enter(Access::Read);
         if (!pushed.empty()) {
             const auto c = static_cast<unsigned char>(pushed.back());
             pushed.pop_back();
             return c;
         }
-        if (last == Access::Wrote) {
-            std::fflush(file);
-        }
-        last        = Access::Read;
         const int c = std::fgetc(file);
         eof         = eof || (c == EOF && std::feof(file) != 0);
         return c;
     }
 
+    // Changes between input and output, with the call C needs in between (C23
+    // 7.23.5.3): before output, a move to where it goes.
+    void enter(Access next) {
+        if (last == next) {
+            return;
+        }
+        if (next == Access::Wrote) {
+            reposition(0, append ? SEEK_END : SEEK_CUR); // fails on a pipe
+        } else if (last == Access::Wrote) {
+            std::fflush(file);
+        }
+        last = next;
+    }
+
     void unget(int c) {
+        enter(Access::Read);
         pushed.push_back(static_cast<char>(c));
         std::clearerr(file); // no longer at the end of the file
         eof = false;
@@ -292,11 +306,7 @@ struct Stream {
             return 0;
         }
         if (writable) {
-            if (!pushed.empty() || last == Access::Read || (append && last != Access::Wrote)) {
-                // Fails on a pipe, which has no position to set.
-                reposition(0, append ? SEEK_END : SEEK_CUR);
-            }
-            last = Access::Wrote;
+            enter(Access::Wrote);
         }
         return std::fwrite(out.data(), 1, out.size(), file) != out.size() ? errno : 0;
     }

@@ -790,7 +790,7 @@ void rt_fclose(int32_t desc);
 int32_t rt_system(const char* cmd_buf, uint32_t cmd_len, int32_t cmd_fwd, int32_t has_arg);
 
 // The file read / positioning functions require an FD (a stream), not an MCD.
-// Each maps directly onto its C stdio analog.
+// Each behaves as its C stdio analog, on every platform (Stream, RuntimeInternal.h).
 
 // $fgetc(fd): read one byte, or -1 (EOF) on end of file / error.
 int32_t rt_fgetc(int32_t fd);

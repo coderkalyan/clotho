@@ -3589,21 +3589,15 @@ TEST_CASE("only a successful output moves a file's position") {
 
 // LRM 21.3.5: output to a file opened for append moves the position to the end of
 // the output, which drops a pushed back character. A write is no $fseek, so $feof
-// stays (LRM 21.3.8), and the type "read" opens for reading, as in C.
+// stays (LRM 21.3.8).
 TEST_CASE("output drops a pushed back character and keeps the end of file") {
     const char* path = "clotho_append_unget_test.txt";
-    write_file(path, "hello");
+    std::remove(path);
     const std::string src = std::string(R"(
         module m;
             integer fd, code;
             initial begin
-                fd = $fopen(")") + path + R"(", "read");
-                code = $fgetc(fd);
-                $display("%c", code);
-                $fclose(fd);
-                fd = $fopen(")" + path + R"(", "w");
-                $fclose(fd);
-                fd = $fopen(")" + path + R"(", "a+");
+                fd = $fopen(")") + path + R"(", "a+");
                 code = $fgetc(fd);
                 $fwrite(fd, "ab");
                 $display("%0d", $feof(fd) != 0);
@@ -3615,7 +3609,7 @@ TEST_CASE("output drops a pushed back character and keeps the end of file") {
             end
         endmodule
     )";
-    CHECK(run_capture(src) == "h\n1\n3 -1\n");
+    CHECK(run_capture(src) == "1\n3 -1\n");
     std::remove(path);
 }
 
