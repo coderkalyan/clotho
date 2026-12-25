@@ -64,18 +64,15 @@ struct SignalSlot {
     std::vector<uint64_t> undriven_mask;
     bool is_real = false;
     bool     is_array   = false;
-    uint32_t elem_count = 0;
-    // Its records in an array or struct queue carry a mask of the bits to write.
-    bool     rec_masked    = false;
+    uint32_t              elem_count    = 0;
     bool     intra_masked  = false;
     // LRM 10.4.2. Captures the resolved destination pointer and instance context at arm time.
     bool     intra_ptr     = false;
     // Above 1, each record tracks its registered trigger ids so the first trigger removes the rest.
     uint32_t intra_trigs   = 0;
     std::vector<ShadowLeaf> shadow; // by ascending leaf
-    // Of an aggregate, the shapes of the leaves that records of its plain and of its timed
-    // assignments hold. A record names its leaf's by the place in the list.
-    std::vector<RecordShape> rec_shapes;
+    // Of an aggregate, the shapes of the leaves that records of its timed assignments hold. A
+    // record names its leaf's by the place in the list.
     std::vector<RecordShape> intra_shapes;
     // The signal's fields of the shadow struct are contiguous.
     uint32_t sh_first = 0;

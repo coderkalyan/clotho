@@ -934,10 +934,8 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
     if (design_.sched_state_.re_inactive_gv != nullptr) {
         b_.CreateStore(b_.getInt32(0), design_.sym(design_.sched_state_.re_inactive_top_gv));
     }
-    // Clear residual array-NBA buffers left by a prior run in this process.
-    if (!design_.array_nba_sigs_.empty() || !design_.agg_nba_sigs_.empty() || !design_.handle_nba_sigs_.empty() ||
-        !design_.string_nba_sigs_.empty()) {
-        b_.CreateCall(RUNTIME_FN(rt_nba_arr_reset), {});
+    if (design_.uses_nba_log_) {
+        b_.CreateCall(RUNTIME_FN(rt_nba_reset), {});
     }
     // Reclaim residual intra-assignment records left by a prior run.
     if (!design_.intra_nba_sigs_.empty()) {
@@ -1006,9 +1004,8 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
         auto* const rec   = b_.CreateLoad(ptr_ty, b_.CreateStructGEP(wake_ty(), wake, 3));
         b_.CreateCall(thunk_fnty, entry, { wake, rec, wheel });
     };
-    const bool has_nba = !design_.array_nba_sigs_.empty() || !design_.agg_nba_sigs_.empty() || !design_.handle_nba_sigs_.empty() ||
-                         !design_.string_nba_sigs_.empty() || !design_.block_commits_.empty() || design_.design_uses_nb_events_ ||
-                         !design_.intra_nba_sigs_.empty();
+    const bool has_nba  = design_.uses_nba_log_ || !design_.block_commits_.empty() || design_.design_uses_nb_events_ ||
+                          !design_.intra_nba_sigs_.empty();
     auto*      ncheck  = has_nba ? llvm::BasicBlock::Create(ctx_, "nba.check", fn) : wcheck;
     auto*      ncommit = has_nba ? llvm::BasicBlock::Create(ctx_, "nba.commit", fn) : nullptr;
     auto* icheck   = has_inactive ? llvm::BasicBlock::Create(ctx_, "inactive.check", fn) : ncheck;
@@ -1126,7 +1123,7 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
         b_.CreateCondBr(any, ncommit, wcheck);
 
         b_.SetInsertPoint(ncommit);
-        emit_nba_commit(state, wheel, RT_TRACE_REG_NBA);
+        emit_nba_commit(wheel, RT_TRACE_REG_NBA);
         b_.CreateBr(active_in);
     }
 
@@ -1291,7 +1288,7 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
                 b_.CreateCondBr(emit_nba_any_staged(), rncommit, rdone);
 
                 b_.SetInsertPoint(rncommit);
-                emit_nba_commit(state, wheel, RT_TRACE_REG_RE_NBA);
+                emit_nba_commit(wheel, RT_TRACE_REG_RE_NBA);
                 b_.CreateBr(reactive_in);
             } else {
                 b_.CreateBr(rdone);

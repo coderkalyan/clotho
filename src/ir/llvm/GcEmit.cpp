@@ -534,38 +534,6 @@ void BodyEmitter::emit_gc_root_tables() {
                       { b_.CreateLoad(ptr, b_.CreateStructGEP(range_ty, row, 0)),
                         b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(range_ty, row, 1)) });
     });
-    emit_gc_nba_queues();
-}
-
-// NBA staging queues indexed as arrays, then aggregates, then whole containers.
-void BodyEmitter::emit_gc_nba_queues() {
-    const llvm::DataLayout& dl = env_->llmod.getDataLayout();
-    const auto stride_of = [&](llvm::StructType* rt) {
-        return b_.getInt32(static_cast<uint32_t>(dl.getTypeAllocSize(rt)));
-    };
-    for (const Signal sig : design_.array_nba_sigs_) {
-        const SignalSlot& s = design_.slot_of(sig);
-        if (design_.queries_->reaches_class_handle(s.ir_type)) {
-            b_.CreateCall(RUNTIME_FN(rt_gc_nba_words_add), { b_.getInt32(design_.arr_idx(sig)), stride_of(arr_rec_ty(s)) });
-        }
-    }
-    for (const Signal sig : design_.agg_nba_sigs_) {
-        const SignalSlot& s = design_.slot_of(sig);
-        if (design_.agg_rec_rooted(s)) {
-            b_.CreateCall(RUNTIME_FN(rt_gc_nba_words_add), { b_.getInt32(design_.agg_buf_idx(sig)), stride_of(design_.agg_rec_ty(s)) });
-        }
-    }
-    for (const Signal sig : design_.handle_nba_sigs_) {
-        const Ref type = design_.handle_nba_types_[design_.handle_nba_slot(sig)];
-        if (!design_.queries_->reaches_class_handle(type)) {
-            continue;
-        }
-        llvm::StructType* rt     = design_.handle_rec_ty(sig);
-        const uint32_t    offset = static_cast<uint32_t>(dl.getStructLayout(rt)->getElementOffset(1));
-        b_.CreateCall(RUNTIME_FN(rt_gc_nba_container_add),
-                      { b_.getInt32(design_.handle_buf_idx(sig)), stride_of(rt), b_.getInt32(offset),
-                        b_.getInt32(gc_container_kind(type)), design_.elem_ops_for(type) });
-    }
 }
 
 llvm::Constant* DesignEmitter::gc_roots_global(llvm::Constant*                 base,

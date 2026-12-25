@@ -420,6 +420,22 @@ void BodyEmitter::vcd_touch_array(Signal sig) {
     }
 }
 
+void BodyEmitter::vcd_touch_element(Signal sig, llvm::Value* element) {
+    if (!design_.signal_dumped(sig)) {
+        return;
+    }
+    const SignalSlot& s = design_.slot_of(sig);
+    emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
+        // Every element is its own dump var, numbered in storage order.
+        auto*        i64    = b_.getInt64Ty();
+        llvm::Value* offset = b_.CreateSub(b_.CreatePtrToInt(element, i64), b_.CreatePtrToInt(storage_ptr(s), i64));
+        llvm::Value* n      = b_.CreateExactUDiv(
+          offset, b_.getInt64(env_->llmod.getDataLayout().getTypeAllocSize(s.slot_ty).getFixedValue()));
+        return llvm::SmallVector<llvm::Value*, 2>{ b_.CreateAdd(
+          vcd_index_value(sig, design_.vcd_index_[static_cast<uint32_t>(sig)]), b_.CreateTrunc(n, b_.getInt32Ty())) };
+    });
+}
+
 void BodyEmitter::vcd_touch_event_obj(llvm::Value* obj) {
     if (!design_.design_uses_vcd_) {
         return;

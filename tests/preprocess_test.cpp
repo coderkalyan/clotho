@@ -444,3 +444,64 @@ endmodule
 )");
     CHECK(run_args({ top.string() }) == "text 9, arg 8\nnested 12, arg 11\ntext 13, arg 13\n");
 }
+
+TEST_CASE("`__LINE__ in a macro default argument expands to the last line of the usage") {
+    ScratchDir dir;
+    const auto top = dir.write("top.sv", R"(
+`define DEF(x = `__LINE__) x
+`define INNER `__LINE__
+`define DEF2(x = `INNER) x
+`define TWO(a, b = `__LINE__) $display("two %0d %0d", a, b)
+module t;
+  initial begin
+    $display("empty %0d", `DEF(
+    ));
+    $display("nested %0d", `DEF2(
+    ));
+    $display("actual %0d", `DEF(
+      `__LINE__
+    ));
+    `TWO(
+      1
+    );
+    `TWO(`__LINE__,
+    );
+  end
+endmodule
+)");
+    CHECK(run_args({ top.string() }) == "empty 9\nnested 11\nactual 13\ntwo 1 17\ntwo 18 19\n");
+}
+
+TEST_CASE("backslash line after a completed macro definition is not absorbed") {
+    // IEEE 1800-2023 22.5.1: the newline ends `define EMPTY, so a following backslash
+    // line is parsed outside the macro definition and reported as a misplaced macro
+    // operator instead of absorbing the rest of the file into EMPTY.
+    const LowerResult empty_then_bs = lower_text("`define EMPTY\n"
+                                                 "\\\n"
+                                                 "module m; initial $display(\"OK\"); endmodule\n");
+    CHECK(!empty_then_bs.ok);
+    CHECK(empty_then_bs.diagnostic_text().find("macro operators may only be used within a macro definition") !=
+          std::string::npos);
+    CHECK(empty_then_bs.diagnostic_text().find("no top-level modules") == std::string::npos);
+
+    const LowerResult define_after_bs = lower_text("`define EMPTY\n"
+                                                   "\\\n"
+                                                   "`define BAR 1\n"
+                                                   "module m; initial $display(\"%0d\", `BAR); endmodule\n");
+    CHECK(!define_after_bs.ok);
+    CHECK(define_after_bs.diagnostic_text().find("macro operators may only be used within a macro definition") !=
+          std::string::npos);
+    CHECK(define_after_bs.diagnostic_text().find("unknown macro") == std::string::npos);
+
+    // Real continuations at the end of a macro line still continue the definition.
+    CHECK(test::run_capture(R"(
+`define EMPTY_CONT \
+1
+`define TWOCONT \
+\
+4
+module m;
+  initial $display("%0d %0d", `EMPTY_CONT, `TWOCONT);
+endmodule
+)") == "1 4\n");
+}

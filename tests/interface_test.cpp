@@ -1082,3 +1082,217 @@ TEST_CASE("virtual interface: a subroutine of a nested interface instance is ref
     )")
             .find("a separate instance the handle does not name") != std::string::npos);
 }
+
+// LRM 13.4.1, 13.4.2, 25.9: a static interface function that calls itself
+// through a virtual interface shares its implicit return variable across calls.
+TEST_CASE("virtual interface: recursive static function shares its return variable") {
+    CHECK(run_capture(R"(
+        interface ifc;
+          function int f(int d, virtual ifc o);
+            f = d;
+            if (d > 0) void'(o.f(d - 1, o));
+          endfunction
+        endinterface
+        module top;
+          ifc a();
+          virtual ifc v = a;
+          initial $display("%0d", v.f(3, v));
+        endmodule
+    )") == "0\n");
+
+    // Indirect recursion through a helper function.
+    CHECK(run_capture(R"(
+        interface ifc;
+          function int helper(int d, virtual ifc o);
+            return o.f(d - 1, o);
+          endfunction
+          function int f(int d, virtual ifc o);
+            f = d;
+            if (d > 0) void'(helper(d, o));
+          endfunction
+        endinterface
+        module top;
+          ifc a();
+          virtual ifc v = a;
+          initial $display("%0d", v.f(3, v));
+        endmodule
+    )") == "0\n");
+
+    // Two instances and an array of instances: each instance shares only its own return variable.
+    CHECK(run_capture(R"(
+        interface ifc;
+          function int f(int d, virtual ifc next, virtual ifc back);
+            f = d;
+            if (d > 0) void'(next.f(d - 1, back, next));
+          endfunction
+          function int never(virtual ifc o);
+            never = 7;
+            if (0) void'(o.never(o));
+          endfunction
+        endinterface
+        module top;
+          ifc arr[2]();
+          virtual ifc va = arr[0], vb = arr[1];
+          initial $display("%0d %0d", va.f(3, vb, va), va.f(0, vb, va));
+        endmodule
+    )") == "1 0\n");
+}
+
+// LRM 23.3.1, 25.9: two top modules each calling through their own handle run
+// the subroutine on their own instances; slang attaches the shared placeholder
+// body to whichever top declared the virtual type first.
+TEST_CASE("virtual interface: calls through handles in two top modules") {
+    CHECK(run_capture(R"(
+        interface ifc;
+          int k = 0;
+          function void f(); k++; endfunction
+        endinterface
+        module t1;
+          ifc a();
+          virtual ifc v = a;
+          initial begin v.f(); $display("t1 %0d", a.k); end
+        endmodule
+        module t2;
+          ifc b();
+          virtual ifc v = b;
+          initial begin #1 v.f(); $display("t2 %0d", b.k); end
+        endmodule
+    )") == "t1 1\nt2 1\n");
+
+    // Two instances, an array of instances, a waiting task, a handle that changes
+    // during the call, a nested call, and a first top that only declares the handle type.
+    CHECK(run_capture(R"(
+        interface ifc;
+          int k = 0;
+          function void inc(int d); k += d; endfunction
+          task bump_and_wait(int d);
+            inc(d);
+            #2;
+            k += 10;
+          endtask
+        endinterface
+        module t1;
+          ifc a();
+          virtual ifc v = a;
+          initial begin #10 $display("t1 %0d", a.k); end
+        endmodule
+        module t2;
+          ifc b[2]();
+          virtual ifc v;
+          initial begin
+            v = b[0];
+            fork
+              v.bump_and_wait(1);
+              begin #1 v = b[1]; v.inc(3); end
+            join
+            #5 $display("t2 %0d %0d", b[0].k, b[1].k);
+          end
+        endmodule
+    )") == "t2 11 3\nt1 0\n");
+
+    // One top calls directly across a subroutine that never runs through a handle.
+    CHECK(run_capture(R"(
+        interface ifc;
+          int k = 0;
+          function void f(); k++; endfunction
+          function void never(); k += 99; endfunction
+        endinterface
+        module t1;
+          ifc a();
+          virtual ifc v = a;
+          initial begin v.f(); $display("t1 %0d", a.k); end
+        endmodule
+        module t2;
+          ifc b();
+          virtual ifc v = b;
+          initial begin #1 v.f(); if (0) v.never(); $display("t2 %0d", b.k); end
+        endmodule
+    )") == "t1 1\nt2 1\n");
+}
+
+// LRM 25.3, 25.9, 23.9: a virtual method of a class declared in an interface runs on
+// the instance that constructed the object, not the virtual interface placeholder.
+TEST_CASE("virtual interface: virtual method of a class declared in an interface") {
+    // Issue #1113.
+    CHECK(run_capture(R"(
+        interface ifc;
+          int id = 0;
+          class K; virtual function int g(); return id; endfunction endclass
+          K cur = new;
+        endinterface
+        module top;
+          ifc a();
+          virtual ifc v = a;
+          initial begin a.id = 7; $display("%0d", v.cur.g()); end
+        endmodule
+    )") == "7\n");
+
+    // Two instances, an array of instances, subclass override, and a task that waits
+    // while the handle changes.
+    CHECK(run_capture(R"(
+        interface ifc;
+          int id = 0;
+          class K;
+            virtual function int g(); return id; endfunction
+            virtual task show(); #2 $display("t %0d %m", id); endtask
+          endclass
+          class K2 extends K;
+            virtual function int g(); return id + 100; endfunction
+          endclass
+          K2 k2 = new;
+          K cur;
+          initial cur = k2;
+        endinterface
+        module top;
+          ifc arr[2]();
+          virtual ifc v;
+          initial begin
+            arr[0].id = 3;
+            arr[1].id = 8;
+            #1;
+            v = arr[0];
+            $display("g0 %0d", v.cur.g());
+            fork
+              v.cur.show();
+              begin #1 v = arr[1]; $display("g1 %0d", v.cur.g()); end
+            join
+          end
+        endmodule
+    )") == "g0 103\ng1 108\nt 3 top.arr[0].K::show\n");
+
+    // A class in an interface extending a base class declared outside it.
+    CHECK(run_capture(R"(
+        class B;
+          virtual function int g(); return 1; endfunction
+        endclass
+        interface ifc;
+          int id = 0;
+          class K extends B;
+            virtual function int g(); return id + 10; endfunction
+          endclass
+          K cur = new;
+        endinterface
+        module top;
+          ifc a();
+          virtual ifc v = a;
+          B bh;
+          initial begin a.id = 7; bh = v.cur; $display("%0d %0d", v.cur.g(), bh.g()); end
+        endmodule
+    )") == "17 17\n");
+
+    // Calling through a handle with a never-called virtual method that uses %m.
+    CHECK(run_capture(R"(
+        interface ifc;
+          class K;
+            virtual function void g(); $display("%m"); endfunction
+            virtual function void never(); $display("never %m"); endfunction
+          endclass
+          K cur = new;
+        endinterface
+        module top;
+          ifc a();
+          virtual ifc v = a;
+          initial v.cur.g();
+        endmodule
+    )") == "top.a.K::g\n");
+}

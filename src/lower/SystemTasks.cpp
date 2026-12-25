@@ -2546,7 +2546,9 @@ bool Lowerer::inside_instance() const {
     for (const Scope* s = scope_; s != nullptr; s = s->asSymbol().getParentScope()) {
         switch (s->asSymbol().kind) {
             case SymbolKind::InstanceBody:
-                return true;
+                // A virtual interface placeholder is never collected into owners_->scopes
+                // and has no instance record to read InstPath from (LRM 25.9).
+                return owners_->scopes.contains(s);
             case SymbolKind::Package:
             case SymbolKind::CompilationUnit:
                 return false;
