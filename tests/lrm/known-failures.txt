@@ -2139,17 +2139,7 @@ refused "file_input/sscanf_from_bytes" #145 `$sscanf` from an unpacked array of 
 refused "file_input/sscanf_into_source" #87 scan and plusargs tasks require a literal format or search string
 refused "memory_files/assoc_wildcard" #58 `$writememh` / `$writememb` are not implemented
 bug "memory_files/uneven_subarrays" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets
-bug "random_variables_and_randomize/args_inactive_unconstrained" #567 an inactive variable is not randomized
-bug "random_variables_and_randomize/hooks_direct_inherited" #563 the `super` hook is skipped
-bug "random_variables_and_randomize/hooks_direct_super" #563 the `super` hook is skipped
-bug "random_variables_and_randomize/hooks_extern" #563 the `super` hook is skipped
-bug "random_variables_and_randomize/interface_handle" #615 a `rand` handle of interface class type crashes the compiler
-bug "random_variables_and_randomize/interface_handle_hooks" #615 a `rand` handle of interface class type crashes the compiler
-bug "random_variables_and_randomize/interface_handle_null" #615 a `rand` handle of interface class type crashes the compiler
 bug "random_variables_and_randomize/interface_handle_inactive" #564 `rand_mode` acts on the object, not the handle
-bug "randcase_and_randsequence/rs_nested_block_variable" #569 a nested `randsequence` crashes the compiler
-bug "randcase_and_randsequence/rs_nested_production_argument" #569 a nested `randsequence` crashes the compiler
-bug "random_generation_and_stability/scope_no_arguments_in_method" #570 `std::randomize()` without arguments
 bug "query_functions/dimensions_constant_enum" #816 array queries count a dimension for enum, packed struct or string elements
 bug "query_functions/dimensions_constant_string_illegal" #504 illegal code accepted
 bug "tasks_and_arguments/default_label_from_outside" #911 a default argument sees the labels of an enum declared in its own subroutine's header
@@ -2234,5 +2224,3 @@ refused "dynamic_arrays/illegal_new_in_expression" #504 illegal code accepted
 refused "associative_arrays/alloc_struct_member" TODO: Associative-array literal with an aggregate value element
 refused "array_locator_methods/index_second_dimension" #738 `item.index` of dimension 2 is reported as unsupported, not illegal
 refused "array_ordering_and_reduction/index_dimension_two" #738 `item.index` of dimension 2 is reported as unsupported, not illegal
-refused "randcase_and_randsequence/rs_nested_task_variables" #569 a nested `randsequence` crashes the compiler
-refused "random_generation_and_stability/scope_no_arguments_plain" #570 `std::randomize()` without arguments
