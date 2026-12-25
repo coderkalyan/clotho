@@ -482,8 +482,7 @@ text, and so does iverilog.
 A real operand is rounded once, from its exact value, to the digits shown, ties away from zero:
 3.14.1 rounds delays only, and "The time precision does not cause rounding of these values"
 (20.3.1). Against it, 3.14.1 says "time values" are accurate to within the precision. Deviation:
-Clotho rounds it to a tick of the global precision first, and a tie in the last digit shown goes
-to even (#828). Ruled by the LRM judges (Inferred).
+Clotho rounds it to a tick of the global precision first. Ruled by the LRM judges (Inferred).
 
 A time whose tick count (the operand times the module's ticks per unit) does not
 fit 63 bits is shown as the largest count of its sign, +-(2**63 - 1) ticks, for an
@@ -4061,13 +4060,14 @@ Ruled by the LRM judges (Inferred).
 
 - `$monitoron` displays at once, and a later change in the same step displays again: it "shall
 produce a display immediately after it is invoked". Against it, "immediately" may only mean
-without waiting for a change. Deviation: it displays at the end of the step (#812).
+without waiting for a change.
 - `$monitoroff`, or a new `$monitor`, cancels the display already due for the step: only one list
 "can be active at any one time". Against it, the display was already due.
 - `$monitor` without arguments does nothing and leaves the active list running, and an early
 `$monitoron` only sets the flag: a list is set up by a call "with one or more arguments". Against
-it, `$display` without arguments prints a newline. Deviations: the call replaces the list (#811),
-and `$monitoroff` before the first `$monitor` is ignored (#625).
+it, `$display` without arguments prints a newline.
+- The flag is one for the simulation: a new `$monitor` leaves it as it is, and `$monitoroff` works
+before any list. 21.2.3 gives its value only at the beginning of simulation.
 - `$monitoron()`, `$monitoroff()` and `$dumpon()` mean the same as without parentheses: a system
 task call may have an empty list. Against it, the syntax of `$monitoron` shows none.
 
@@ -4256,7 +4256,6 @@ Ruled by the LRM judges (Inferred).
 
 - The digits that `%t` drops are rounded once, from the exact value, ties away from zero: 1.25 ns
 with one digit is `1.3 ns`. Times are exact until a delay is used. Against it, C's `%.1f` gives 1.2.
-Deviation: a tie goes to even (#828).
 - `%0t` prints without padding whatever `$timeformat` set: 16.3 shows its `%0t` printing "assert
 failed at time 10." under the default width of 20. Against it, the width is set "for all %t
 formats".
@@ -4285,7 +4284,7 @@ Against it, the VPI speaks of the instantiated design. Deviation: an unused dire
 precision". Against it, a delay is rounded to the module's precision, which would make it 0.
 Deviation: refused (#454).
 - `$printtimescale` prints the full hierarchical name, `top.c1`, as the example prints `b_dat.c1`.
-Against it, `<design_element_name>` could mean the module. Deviation: `$root` shows 1s / 1s (#792).
+Against it, `<design_element_name>` could mean the module.
 
 Ruled by the LRM judges (Inferred).
 

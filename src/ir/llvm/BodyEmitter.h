@@ -1338,6 +1338,8 @@ private:
 
     void lower_reactive_pend(Index i);
 
+    void lower_monitor_on();
+
     llvm::Value* expect_queue_ptr(uint32_t monitor);
 
     llvm::Value* expect_trace_id(uint32_t monitor);
