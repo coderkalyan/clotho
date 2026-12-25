@@ -73,7 +73,8 @@ DumpNode dump_package_tree(const Module& mod) {
     for (uint32_t i = 0; i < mod.signals().size(); ++i) {
         const Signal      sig{ i };
         const SignalInfo& info = mod.signal(sig);
-        if (info.dump_scope.empty() || info.dump_scope.front().kind != DumpScope::Kind::Package ||
+        if (!info.declared_static() || info.dump_scope.empty() ||
+            info.dump_scope.front().kind != DumpScope::Kind::Package ||
             types::vcd_form(mod.pool, info.type) != types::VcdForm::Value) {
             continue;
         }

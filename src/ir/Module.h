@@ -94,12 +94,19 @@ struct SignalInfo {
     // that it reaches the backend with it, whatever unit the signal lands in.
     uint32_t shared_notify = ~uint32_t{ 0 };
     // The block, function or task scopes the variable is declared in inside its
-    // instance, package or `$unit`, outermost first (empty: the instance's own
-    // scope; a package's or `$unit`'s variable that is not dumped is empty too).
-    // A whole-design dump nests the variable in them (LRM 21.7.2.1 scope_type,
-    // 21.7.5). The names are what the dump writes, so an unnamed block has one
-    // assigned.
+    // instance, package or `$unit`, outermost first. A whole-design dump nests
+    // the variable in them (LRM 21.7.2.1 scope_type, 21.7.5). The names are what
+    // the dump writes, so an unnamed block has one assigned. Empty for a variable
+    // of the instance's own scope, and for a package's or `$unit`'s that the dump
+    // neither writes nor warns of.
     std::vector<DumpScope> dump_scope;
+
+    // Whether this is a variable the source declares for a lifetime a dump can
+    // show: not an automatic one (LRM 21.7.5), and not one the compiler made,
+    // such as a function's implicit return variable, which has no location.
+    bool declared_static() const {
+        return !automatic && loc != SourceLoc{ 0 };
+    }
 
     bool operator==(const SignalInfo&) const = default;
 };

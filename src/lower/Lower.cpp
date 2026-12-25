@@ -331,7 +331,7 @@ void apply_severity_policy(slang::DiagnosticEngine& engine, DiagnosticPolicy pol
 void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vector<Diagnostic>& out) {
     for (const ir::Signal sig : sc.signals) {
         const ir::SignalInfo& info = m.signal(sig);
-        if (info.name.empty() || info.is_event || info.automatic || info.loc == ir::SourceLoc{ 0 }) {
+        if (info.name.empty() || info.is_event || !info.declared_static()) {
             continue;
         }
         // TODO: an unpacked struct / array of structs could dump as one $var per leaf.
@@ -360,7 +360,8 @@ void warn_package_structs(const ir::Module& m, std::vector<Diagnostic>& out) {
     size_t                count = 0;
     for (uint32_t i = 0; i < m.signals().size(); ++i) {
         const ir::SignalInfo& info = m.signal(static_cast<ir::Signal>(i));
-        if (info.dump_scope.empty() || info.dump_scope.front().kind != ir::DumpScope::Kind::Package ||
+        if (!info.declared_static() || info.dump_scope.empty() ||
+            info.dump_scope.front().kind != ir::DumpScope::Kind::Package ||
             ir::types::vcd_form(m.pool, info.type) != ir::types::VcdForm::UnpackedStruct) {
             continue;
         }
@@ -376,7 +377,7 @@ void warn_package_structs(const ir::Module& m, std::vector<Diagnostic>& out) {
     for (const ir::DumpScope& step : first->dump_scope) {
         name += step.name + ".";
     }
-    name += first->name;
+    name += first->name.substr(first->name.rfind('.') + 1);
     out.push_back(Diagnostic{ .severity = Severity::Warning,
                               .code     = "dump-package-struct",
                               .message  = "$dumpvars leaves out the unpacked structs of packages and $unit, " +
@@ -979,6 +980,18 @@ LowerResult lower_design(slang::ast::Compilation&                            com
     struct DumpvarsScan : slang::ast::ASTVisitor<DumpvarsScan, slang::ast::VisitFlags::AllGood> {
         bool found    = false;
         bool packages = false;
+        // slang keeps a body for an untaken generate branch and for a module
+        // nothing instantiates; a call there is not in the design.
+        void handle(const slang::ast::GenerateBlockSymbol& block) {
+            if (!block.isUninstantiated) {
+                visitDefault(block);
+            }
+        }
+        void handle(const slang::ast::InstanceSymbol& instance) {
+            if (!instance.body.flags.has(slang::ast::InstanceFlags::Uninstantiated)) {
+                visitDefault(instance);
+            }
+        }
         void handle(const slang::ast::CallExpression& call) {
             if (call.isSystemCall() && call.getSubroutineName() == "$dumpvars") {
                 found = true;

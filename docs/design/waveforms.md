@@ -188,7 +188,9 @@ runtime, which writes the header from it and sets up the marks and shadows.
   name for every scope, so an unnamed block becomes `unnamedblk1`,
   `unnamedblk2` and so on.
 - **Packages and `$unit`.** Their variables belong to no instance. Each package,
-  and `$unit`, is a `module` scope of its own after the top modules. A
+  and `$unit`, is a `module` scope of its own after the top modules. With
+  library files (`-v`, `-y`) there is more than one compilation unit: that of the
+  design's own files is `$unit`, and the libraries' are `$unit_1` and on. A
   `$dumpvars` that lists the top modules asks for them and what is below, so
   packages and `$unit` are dumped only when some call in the design lists no
   scope.
@@ -213,7 +215,8 @@ queue among its dumped variables is rejected at compile time. A package or
 a one-dimensional unpacked array of integral or real elements. Others are left
 out, since otherwise importing a package that has one would make a design
 impossible to dump. 21.7.5 gives an unpacked struct a form that Clotho does not
-write yet, so leaving one out is reported in a warning, once per compile.
+write yet, so leaving one out is reported in a warning, once per compile. The
+static variables of a package's or `$unit`'s classes are not dumped yet (#978).
 
 ## Performance
 

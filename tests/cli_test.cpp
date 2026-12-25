@@ -1115,6 +1115,21 @@ TEST_CASE("cli: -G overrides a type parameter of the top-level module") {
     }
 }
 
+TEST_CASE("cli: a library file does not rename the variables of the design's own `$unit`") {
+    // LRM 3.12.1: a -v file is a compilation unit of its own, and both units'
+    // variables are dumped. The one the design's own files make keeps the name.
+    const Scratch s;
+    s.write("top.sv",
+            "int g = 1;\n"
+            "module top; m a(); initial begin $dumpfile(\"d.vcd\"); $dumpvars; end endmodule\n");
+    s.write("lib.v", "int h = 2;\nmodule m; endmodule\n");
+    const Result r = s.run_in("run -Wno-unused top.sv -v lib.v");
+    REQUIRE_MESSAGE(r.code == 0, r.err);
+    const std::string vcd = clotho::test::detail::read_file(s.path("d.vcd"));
+    CHECK(std::regex_search(vcd, std::regex(R"(scope module \$unit \$end\n\$var reg 32 \S+ g \$end)")));
+    CHECK(std::regex_search(vcd, std::regex(R"(scope module \$unit_1 \$end\n\$var reg 32 \S+ h \$end)")));
+}
+
 TEST_CASE("cli: --libmap assigns sources to libraries and -L orders the lookup") {
     const Scratch s;
     s.write("la/leaf.sv", "module leaf; initial $display(\"leaf from la\"); endmodule\n");
