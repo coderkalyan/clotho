@@ -77,8 +77,7 @@ void DesignEmitter::plan_feedback() {
             for (uint32_t i = 0; i < ir.inst_count() && !leave; ++i) {
                 const auto      idx = static_cast<Index>(i);
                 const Inst::Tag t   = ir.tag(idx);
-                leave               = t == Inst::Tag::Finish || t == Inst::Tag::DisableAbort || t == Inst::Tag::Ret ||
-                                      t == Inst::Tag::RetVoid || may_end_run(ir, idx);
+                leave               = ends_body(t) || may_end_run(ir, idx);
             }
             if (leave) {
                 break;
