@@ -22,18 +22,16 @@
 namespace crv {
 
 // An expression of the Builder that returned it.
-struct Expr {
-  std::uint32_t number;
-};
+using Expr = CrvExpr;
+// The position of the variable's value in a call, and the variable as an operand.
+using Variable = CrvVariable;
 
-struct Variable {
-  // The position of its value in the values of a call, from 0.
+// A group of constraints; its number is the position of its flag in a call.
+struct BlockId {
   std::uint32_t index;
-  // The variable as an operand.
-  Expr expr;
 };
 
-// A constraint; its number is the position of its flag in a call.
+// A constraint, as an invalid one is reported.
 struct ConstraintId {
   std::uint32_t index;
 };
@@ -76,29 +74,44 @@ struct Free {
   void operator()(CrvSolver *solver) const { crv_solver_free(solver); }
 };
 
-static_assert(sizeof(Expr) == sizeof(std::uint32_t) && std::is_standard_layout_v<Expr>);
-inline const std::uint32_t *numbers(std::span<const Expr> operands) {
-  return reinterpret_cast<const std::uint32_t *>(operands.data());
+// No `default`, so that a compiler reports a status that is missing here.
+inline Status status(CrvStatus status) {
+  switch (status) {
+  case CRV_STATUS_SOLVED:
+    return Status::Solved;
+  case CRV_STATUS_NO_SOLUTION:
+    return Status::NoSolution;
+  case CRV_STATUS_INVALID_CONSTRAINT:
+    return Status::InvalidConstraint;
+  case CRV_STATUS_LIMIT_REACHED:
+    return Status::LimitReached;
+  case CRV_STATUS_INTERNAL_ERROR:
+    break;
+  }
+  return Status::InternalError;
 }
 
 } // namespace detail
 
-// Makes a model. A wrong operand does not stop it: finish reports the first error.
+// Makes a model. A wrong operand does not stop it: finish reports the first error,
+// and error() tells after which call it arose.
 class Builder {
 public:
   Builder() : handle_(crv_builder_new()) {}
 
   Variable variable(std::uint32_t width) {
-    return wrap(crv_builder_variable(get(), width));
+    return crv_builder_variable(get(), width);
   }
   Variable variable_in(std::uint32_t width, std::span<const Range> ranges) {
-    return wrap(crv_builder_variable_in(get(), width, ranges.data(), ranges.size()));
+    return crv_builder_variable_in(get(), width, ranges.data(), ranges.size());
   }
   Expr constant(std::uint32_t width, std::uint64_t value) {
-    return {crv_builder_constant(get(), width, value)};
+    return crv_builder_constant(get(), width, value);
   }
-  ConstraintId constraint(Expr condition) {
-    return {crv_builder_constraint(get(), condition.number)};
+  BlockId block() { return {crv_builder_block(get())}; }
+  // `condition` has to hold while the block is enabled.
+  ConstraintId constraint(BlockId block, Expr condition) {
+    return {crv_builder_constraint(get(), block.index, condition)};
   }
 
   Expr not_(Expr value) { return unary(CRV_UNARY_NOT, value); }
@@ -154,30 +167,29 @@ public:
   }
 
   Expr select(Expr condition, Expr then, Expr otherwise) {
-    return {crv_builder_select(get(), condition.number, then.number,
-                               otherwise.number)};
+    return crv_builder_select(get(), condition, then, otherwise);
   }
   Expr inside(Expr value, std::span<const Range> ranges) {
-    return {crv_builder_inside(get(), value.number, ranges.data(), ranges.size())};
+    return crv_builder_inside(get(), value, ranges.data(), ranges.size());
   }
   Expr inside_signed(Expr value, std::span<const SignedRange> ranges) {
-    return {crv_builder_inside_signed(get(), value.number, ranges.data(),
-                                      ranges.size())};
+    return crv_builder_inside_signed(get(), value, ranges.data(), ranges.size());
   }
   Expr table(Expr index, std::uint32_t width, std::span<const std::uint64_t> entries) {
-    return {crv_builder_table(get(), index.number, width, entries.data(),
-                              entries.size())};
+    return crv_builder_table(get(), index, width, entries.data(), entries.size());
   }
   Expr count_ones(Expr value, std::uint32_t width) {
-    return {crv_builder_count_ones(get(), value.number, width)};
+    return crv_builder_count_ones(get(), value, width);
   }
   Expr unique(std::span<const Expr> operands) {
-    return {crv_builder_unique(get(), detail::numbers(operands), operands.size())};
+    return crv_builder_unique(get(), operands.data(), operands.size());
   }
   Expr sum(std::uint32_t width, std::span<const Expr> operands) {
-    return {
-        crv_builder_sum(get(), width, detail::numbers(operands), operands.size())};
+    return crv_builder_sum(get(), width, operands.data(), operands.size());
   }
+
+  // The first error, or null. The text is valid until finish.
+  const char *error() const { return crv_builder_error(handle_.get()); }
 
   // Leaves the builder empty.
   Finished finish() {
@@ -195,17 +207,12 @@ public:
 
 private:
   CrvBuilder *get() { return handle_.get(); }
-  static Variable wrap(CrvVariable variable) {
-    return {variable.index, {variable.expr}};
-  }
-  Expr unary(CrvUnary op, Expr value) {
-    return {crv_builder_unary(get(), op, value.number)};
-  }
+  Expr unary(CrvUnary op, Expr value) { return crv_builder_unary(get(), op, value); }
   Expr binary(CrvBinary op, Expr left, Expr right) {
-    return {crv_builder_binary(get(), op, left.number, right.number)};
+    return crv_builder_binary(get(), op, left, right);
   }
   Expr resize(CrvResize op, Expr value, std::uint32_t width) {
-    return {crv_builder_resize(get(), op, value.number, width)};
+    return crv_builder_resize(get(), op, value, width);
   }
 
   std::unique_ptr<CrvBuilder, detail::Free> handle_;
@@ -223,12 +230,15 @@ public:
     return Solver(handle);
   }
 
-  // `random` returns 64 uniform random bits. It must not use the solver.
+  // `values` has one element per variable and `enabled` one per block. `random`
+  // returns 64 uniform random bits. It must not use the solver, and an exception
+  // from it ends the program.
   template <class Random>
   SolveResult solve(std::span<const Value> values,
                     std::span<const std::uint8_t> enabled, Random &&random) {
     using Source = std::remove_reference_t<Random>;
-    auto next = [](void *state) -> std::uint64_t {
+    // `noexcept`: an exception must not unwind through the library.
+    auto next = [](void *state) noexcept -> std::uint64_t {
       return (*static_cast<Source *>(state))();
     };
     void *state = const_cast<void *>(static_cast<const void *>(std::addressof(random)));
@@ -239,11 +249,11 @@ public:
     if (result.values != nullptr) {
       solution = {result.values, values.size()};
     }
-    return {static_cast<Status>(result.status), {result.constraint}, solution};
+    return {detail::status(result.status), {result.constraint}, solution};
   }
 
-  // Why the solver can only be destroyed, or null if it can be used.
-  const char *panic_message() const { return crv_solver_panic_message(handle_.get()); }
+  // Why the solver cannot be used, or null if it can.
+  const char *error() const { return crv_solver_error(handle_.get()); }
 
 private:
   explicit Solver(CrvSolver *handle) : handle_(handle) {}

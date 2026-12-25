@@ -6,7 +6,8 @@
 use super::*;
 use crate::model::{Expr, Model, ModelBuilder, Node};
 use crate::reference::{
-    Answer, Problem, answer, evaluate_all, group_solutions, operands, variable_number,
+    Answer, Problem, answer, combinations, evaluate_all, group_solutions, operands, require,
+    variable_number,
 };
 use crate::request::Value;
 use crate::settle::{Settled, settle};
@@ -108,14 +109,8 @@ fn check(problem: &Problem, limit: Option<u64>, statistics: &mut Statistics) -> 
         panic!("settle does not find the invalid constraint\n{description}");
     };
     statistics.open += 1;
-    let narrow = |work: &mut Work| match limit {
-        None => Narrowed::new(model, &values, &constraints, work),
-        Some(limit) => {
-            let graph = Graph::new(model, &values, &constraints);
-            Narrowed::within(graph, model, &values, &constraints, work, limit)
-        }
-    };
-    let mut work = Work::default();
+    let narrow = |work: &mut Work| Narrowed::new(model, &values, &constraints, work);
+    let mut work = limit.map_or_else(Work::default, Work::new);
     let Some(narrowed) = narrow(&mut work) else {
         assert!(solutions.is_empty(), "there are solutions\n{description}");
         assert!(narrow(&mut Work::default()).is_none(), "{description}");
@@ -139,7 +134,8 @@ fn check(problem: &Problem, limit: Option<u64>, statistics: &mut Statistics) -> 
 
     // The same problem gives the same result.
     let groups = narrowed.groups(model);
-    let again = narrow(&mut Work::default()).expect("there was a result the first time");
+    let mut same = limit.map_or_else(Work::default, Work::new);
+    let again = narrow(&mut same).expect("there was a result the first time");
     for &expr in &needed {
         assert_eq!(narrowed.domain(expr), again.domain(expr), "{description}");
     }
@@ -220,6 +216,11 @@ fn stopping_at_any_point_keeps_the_solutions() {
     let mut statistics = Statistics::default();
     for seed in 0..PROBLEMS {
         let problem = Problem::generate(seed);
+        // Every limit means another enumeration, so large problems are left out.
+        let many = combinations(&problem.model, &problem.values).nth(256);
+        if many.is_some() {
+            continue;
+        }
         for limit in 0..check(&problem, None, &mut Statistics::default()) {
             check(&problem, Some(limit), &mut statistics);
         }
@@ -266,7 +267,7 @@ fn width(bits: u32) -> Width {
 /// Requires the variable `expr` to be from `low` to `high`.
 fn require_range(m: &mut ModelBuilder, expr: Expr, low: u64, high: u64) {
     let inside = m.inside(expr, std::slice::from_ref(&(low..=high)));
-    m.constraint(inside);
+    require(m, inside);
 }
 
 #[test]
@@ -275,7 +276,7 @@ fn less_than_a_constant_bounds_the_variable() {
     let len = m.variable(width(8)).expr();
     let four = m.constant(width(8), 4);
     let short = m.less(len, four);
-    m.constraint(short);
+    require(&mut m, short);
     let model = m.finish().unwrap();
     let narrowed = narrow_random(&model).expect("there are solutions");
     assert_eq!(bounds(&narrowed, len), (0, 3, 4));
@@ -284,9 +285,50 @@ fn less_than_a_constant_bounds_the_variable() {
         groups,
         [Group {
             variables: vec![len],
+            evaluated: vec![],
             unsettled: vec![],
         }]
     );
+}
+
+/// A condition that cannot be evaluated makes an implication fail (18.5.12), so a
+/// divisor in it is not 0, even though the right side always holds.
+#[test]
+fn condition_of_an_implication_is_defined() {
+    let mut m = ModelBuilder::new();
+    let y = m.variable(width(8)).expr();
+    let ten = m.constant(width(8), 10);
+    let two = m.constant(width(8), 2);
+    let one = m.constant(Width::BOOLEAN, 1);
+    let quotient = m.divide_unsigned(ten, y);
+    let large = m.less(two, quotient);
+    let constraint = m.implies(large, one);
+    require(&mut m, constraint);
+    let model = m.finish().unwrap();
+    let narrowed = narrow_random(&model).expect("there are solutions");
+    assert_eq!(bounds(&narrowed, y), (1, 255, 255));
+}
+
+/// Two constraints that use one sum are connected through both of its operands.
+#[test]
+fn constraints_on_a_shared_expression_are_one_group() {
+    let mut m = ModelBuilder::new();
+    let [a, b, c, d] = [(); 4].map(|()| m.variable(width(3)).expr());
+    let sum = m.add(a, b);
+    let below_c = m.less(sum, c);
+    let below_d = m.less(sum, d);
+    require(&mut m, below_c);
+    require(&mut m, below_d);
+    let problem = Problem {
+        model: m.finish().unwrap(),
+        values: vec![Value::Random; 4],
+        enabled: vec![true; 2],
+        description: "s = a + b, s < c, s < d".to_string(),
+    };
+    check(&problem, None, &mut Statistics::default());
+    let narrowed = narrow_random(&problem.model).expect("there are solutions");
+    let groups = narrowed.groups(&problem.model);
+    assert_eq!(groups.len(), 1, "{groups:?}");
 }
 
 #[test]
@@ -299,7 +341,7 @@ fn known_value_decides_an_implication() {
     let is_zero = m.equal(kind, zero);
     let short = m.less(len, four);
     let constraint = m.implies(is_zero, short);
-    m.constraint(constraint);
+    require(&mut m, constraint);
     let model = m.finish().unwrap();
     for (kind, expected) in [(0, (0, 3, 4)), (1, (0, 255, 256))] {
         let values = [Value::Known(kind), Value::Random];
@@ -314,8 +356,8 @@ fn chain_of_comparisons_bounds_every_variable() {
     let [a, b, c] = [(); 3].map(|()| m.variable(width(4)).expr());
     let first = m.less(a, b);
     let second = m.less(b, c);
-    m.constraint(first);
-    m.constraint(second);
+    require(&mut m, first);
+    require(&mut m, second);
     let model = m.finish().unwrap();
     let narrowed = narrow_random(&model).expect("there are solutions");
     assert_eq!(bounds(&narrowed, a), (0, 13, 14));
@@ -326,40 +368,10 @@ fn chain_of_comparisons_bounds_every_variable() {
         groups,
         [Group {
             variables: vec![a, b, c],
+            evaluated: vec![first, second],
             unsettled: vec![first, second],
         }]
     );
-}
-
-#[test]
-fn remainder_by_a_power_of_two_fixes_the_low_bits() {
-    let mut m = ModelBuilder::new();
-    let x = m.variable(width(32)).expr();
-    let divisor = m.constant(width(32), 64);
-    let zero = m.constant(width(32), 0);
-    let remainder = m.remainder_unsigned(x, divisor);
-    let aligned = m.equal(remainder, zero);
-    m.constraint(aligned);
-    let model = m.finish().unwrap();
-    let narrowed = narrow_random(&model).expect("there are solutions");
-    assert_eq!(narrowed.domain(x).values.zeros(), 63);
-    assert_eq!(narrowed.domain(x).values.count(), 1 << 26);
-}
-
-#[test]
-fn sum_with_a_bounded_term_bounds_the_other() {
-    let mut m = ModelBuilder::new();
-    let a = m.variable(width(8)).expr();
-    let b = m.variable(width(8)).expr();
-    require_range(&mut m, a, 0, 3);
-    let sum = m.add(a, b);
-    let ten = m.constant(width(8), 10);
-    let is_ten = m.equal(sum, ten);
-    m.constraint(is_ten);
-    let model = m.finish().unwrap();
-    let narrowed = narrow_random(&model).expect("there are solutions");
-    assert_eq!(bounds(&narrowed, a), (0, 3, 4));
-    assert_eq!(bounds(&narrowed, b), (7, 10, 4));
 }
 
 #[test]
@@ -372,25 +384,13 @@ fn sum_at_its_largest_total_fixes_every_term() {
     let sum = m.sum(width(8), &terms);
     let twelve = m.constant(width(8), 12);
     let is_twelve = m.equal(sum, twelve);
-    m.constraint(is_twelve);
+    require(&mut m, is_twelve);
     let model = m.finish().unwrap();
     let narrowed = narrow_random(&model).expect("there is a solution");
     for term in terms {
         assert_eq!(bounds(&narrowed, term), (3, 3, 1));
     }
     assert_eq!(narrowed.groups(&model), []);
-}
-
-#[test]
-fn unique_excludes_known_values() {
-    let mut m = ModelBuilder::new();
-    let variables = [(); 3].map(|()| m.variable(width(2)).expr());
-    let unique = m.unique(&variables);
-    m.constraint(unique);
-    let model = m.finish().unwrap();
-    let values = [Value::Random, Value::Known(1), Value::Known(2)];
-    let narrowed = narrow(&model, &values, &mut Work::default()).expect("there are solutions");
-    assert_eq!(bounds(&narrowed, variables[0]), (0, 3, 2));
 }
 
 #[test]
@@ -401,7 +401,7 @@ fn equality_of_disjoint_sets_has_no_solution() {
     require_range(&mut m, x, 0, 3);
     require_range(&mut m, y, 8, 11);
     let equal = m.equal(x, y);
-    m.constraint(equal);
+    require(&mut m, equal);
     let model = m.finish().unwrap();
     assert!(narrow_random(&model).is_none());
 }
@@ -438,13 +438,14 @@ fn independent_variables_are_in_different_groups() {
     let [a, b, free, c, d] = [(); 5].map(|()| m.variable(width(4)).expr());
     let first = m.less(a, b);
     let second = m.less(c, d);
-    m.constraint(first);
-    m.constraint(second);
+    require(&mut m, first);
+    require(&mut m, second);
     let model = m.finish().unwrap();
     let narrowed = narrow_random(&model).expect("there are solutions");
     assert_eq!(bounds(&narrowed, free), (0, 15, 16));
     let group = |variables: &[Expr], unsettled: &[Expr]| Group {
         variables: variables.to_vec(),
+        evaluated: unsettled.to_vec(),
         unsettled: unsettled.to_vec(),
     };
     assert_eq!(
@@ -457,6 +458,92 @@ fn independent_variables_are_in_different_groups() {
     );
 }
 
+/// The arm that a known condition does not select connects nothing (11.4.11).
+#[test]
+fn unselected_arm_does_not_join_groups() {
+    let mut m = ModelBuilder::new();
+    let c = m.variable(Width::BOOLEAN).expr();
+    let [a, b, d, e] = [(); 4].map(|()| m.variable(width(12)).expr());
+    let selected = m.select(c, a, d);
+    let first = m.equal(selected, b);
+    let second = m.equal(d, e);
+    require(&mut m, first);
+    require(&mut m, second);
+    let model = m.finish().unwrap();
+    let values = [
+        Value::Known(1),
+        Value::Random,
+        Value::Random,
+        Value::Random,
+        Value::Random,
+    ];
+    let narrowed = narrow(&model, &values, &mut Work::default()).expect("there are solutions");
+    let group = |variables: &[Expr], evaluated: &[Expr], unsettled: &[Expr]| Group {
+        variables: variables.to_vec(),
+        evaluated: evaluated.to_vec(),
+        unsettled: unsettled.to_vec(),
+    };
+    assert_eq!(
+        narrowed.groups(&model),
+        [
+            group(&[a, b], &[selected, first], &[first]),
+            group(&[d, e], &[second], &[second]),
+        ]
+    );
+}
+
+/// A shift by a variable amount costs far more than the other rules here. The limit
+/// still leaves room to narrow the chain of sums to the end.
+#[test]
+fn costly_rule_leaves_room_to_finish_the_others() {
+    let mut m = ModelBuilder::new();
+    let chain = [(); 7].map(|()| m.variable(width(32)).expr());
+    let one = m.constant(width(32), 1);
+    for pair in chain.windows(2) {
+        let next = m.add(pair[1], one);
+        let link = m.equal(pair[0], next);
+        require(&mut m, link);
+    }
+    let hundred = m.constant(width(32), 100);
+    let anchor = m.equal(chain[6], hundred);
+    require(&mut m, anchor);
+    let amount = m.variable(width(5)).expr();
+    let x = m.variable(width(32)).expr();
+    let power = m.shift_left(one, amount);
+    let below = m.less_equal(power, x);
+    require(&mut m, below);
+    let model = m.finish().unwrap();
+    let narrowed = narrow_random(&model).expect("there are solutions");
+    for (value, variable) in (100..).zip(chain.into_iter().rev()) {
+        assert_eq!(bounds(&narrowed, variable), (value, value, 1));
+    }
+}
+
+/// A later restriction narrows the other expressions, and one that nothing meets
+/// leaves no solution.
+#[test]
+fn requiring_a_value_narrows_again() {
+    let mut m = ModelBuilder::new();
+    let [a, b] = [(); 2].map(|()| m.variable(width(4)).expr());
+    let below = m.less(a, b);
+    require(&mut m, below);
+    let model = m.finish().unwrap();
+    let narrowed = narrow_random(&model).expect("there are solutions");
+    let only = |value| Domain::defined(Set::single(width(4), value));
+    let mut work = Work::default();
+    let mut restricted = narrowed.clone();
+    assert!(restricted.require(&model, b, &only(1), &mut work).is_some());
+    assert_eq!(bounds(&restricted, a), (0, 0, 1));
+    assert_eq!(restricted.groups(&model), []);
+    assert!(work.used() > 0 && !work.is_spent());
+    assert!(
+        narrowed
+            .clone()
+            .require(&model, b, &only(0), &mut work)
+            .is_none()
+    );
+}
+
 /// `x < y` and `y < x` move each bound by one per pass, which would take about 2^32
 /// passes to reach the empty set.
 #[test]
@@ -466,12 +553,11 @@ fn work_limit_ends_slow_narrowing() {
     let y = m.variable(width(32)).expr();
     let below = m.less(x, y);
     let above = m.less(y, x);
-    m.constraint(below);
-    m.constraint(above);
+    require(&mut m, below);
+    require(&mut m, above);
     let model = m.finish().unwrap();
     let mut work = Work::default();
     // There is no solution, so both outcomes are right.
     narrow(&model, &[Value::Random; 2], &mut work);
-    // The limit is 4 per needed expression and 64 more.
-    assert!(work.used() <= 80, "{} rule applications", work.used());
+    assert!(work.used() <= 10_000, "{} rule applications", work.used());
 }

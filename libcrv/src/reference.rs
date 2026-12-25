@@ -160,9 +160,9 @@ pub(crate) fn combinations(model: &Model, values: &[Value]) -> impl Iterator<Ite
     let bits: u32 = random.iter().map(|(_, width)| width.bits()).sum();
     assert!(bits <= MAX_RANDOM_BITS, "{bits} random bits are too many");
     // The expressions that say a random variable has one of its declared values.
-    let declared: Vec<Expr> = random
-        .iter()
-        .filter_map(|&(number, _)| model.declared(number))
+    let declared: Vec<Expr> = (model.declared().iter())
+        .filter(|&&(number, _)| values[number] == Value::Random)
+        .map(|&(_, inside)| inside)
         .collect();
     let combinations = (0..1u64 << bits).map(move |code| {
         let mut combination = fixed.clone();
@@ -185,11 +185,11 @@ pub(crate) fn combinations(model: &Model, values: &[Value]) -> impl Iterator<Ite
 /// The answer to `request`.
 pub(crate) fn answer(model: &Model, request: Request) -> Answer {
     let flags = request.enabled.len();
-    assert_eq!(flags, model.constraints().count(), "wrong number of flags");
-    // A disabled constraint is not considered at all (18.9).
+    assert_eq!(flags, model.blocks(), "wrong number of flags");
+    // The constraints of a disabled block are not considered at all (18.9).
     let in_force: Vec<(ConstraintId, Expr)> = model
         .constraints()
-        .filter(|(id, _)| request.enabled[id.index()])
+        .filter(|&(id, _)| request.enabled[model.block(id).index()])
         .collect();
     let invalid = in_force
         .iter()
@@ -321,20 +321,32 @@ impl Problem {
             random: SplitMix64(seed),
             builder: ModelBuilder::new(),
             variables: Vec::new(),
+            made: Vec::new(),
         };
         for _ in 0..3 + generator.random.below(3) {
             let variable = generator.variable();
             generator.variables.push(variable);
         }
-        let constraints = 1 + generator.random.below(3);
-        for _ in 0..constraints {
+        // Drawn from their own stream, so that how the constraints are put in blocks
+        // does not change what they are.
+        let mut grouping = SplitMix64(!seed);
+        let blocks: Vec<_> = (0..3).map(|_| generator.builder.block()).collect();
+        for number in 0..1 + generator.random.below(3) {
             let constraint = generator.constraint();
-            generator.builder.constraint(constraint);
+            // Mostly a block of its own, and now and then an earlier one.
+            let block = match grouping.below(3) {
+                0 => grouping.below(number + 1),
+                _ => number,
+            };
+            generator
+                .builder
+                .constraint(blocks[block as usize], constraint);
         }
         let Generator {
             mut random,
             builder,
             variables,
+            ..
         } = generator;
         let model = builder.finish().expect("the generator respects widths");
         let values: Vec<Value> = variables
@@ -345,15 +357,18 @@ impl Problem {
                 _ => Value::Random,
             })
             .collect();
-        let enabled: Vec<bool> = (0..constraints).map(|_| random.below(10) != 0).collect();
+        let enabled: Vec<bool> = blocks.iter().map(|_| random.below(10) != 0).collect();
         let mut description = format!("problem {seed}\n");
         for (number, (node, width)) in model.nodes().iter().enumerate() {
             let bits = width.bits();
             writeln!(description, "  {number}, {bits} bits: {node:?}").unwrap();
         }
-        let constraints: Vec<_> = model.constraints().map(|(_, expr)| expr).collect();
+        let constraints: Vec<_> = model
+            .constraints()
+            .map(|(id, expr)| (expr, model.block(id)))
+            .collect();
         writeln!(description, "  constraints: {constraints:?}").unwrap();
-        let declared: Vec<_> = (0..variables.len()).map(|n| model.declared(n)).collect();
+        let declared = model.declared();
         writeln!(description, "  declared: {declared:?}").unwrap();
         writeln!(description, "  values: {values:?}").unwrap();
         writeln!(description, "  enabled: {enabled:?}").unwrap();
@@ -374,11 +389,20 @@ impl Problem {
     }
 }
 
+/// Requires `expr` in a block of its own, so that a test has one flag per
+/// constraint.
+pub(crate) fn require(builder: &mut ModelBuilder, expr: Expr) -> ConstraintId {
+    let block = builder.block();
+    builder.constraint(block, expr)
+}
+
 /// Makes the expressions of a [`Problem`].
 struct Generator {
     random: SplitMix64,
     builder: ModelBuilder,
     variables: Vec<Expr>,
+    /// The operators made so far, to be used again.
+    made: Vec<Expr>,
 }
 
 impl Generator {
@@ -405,8 +429,23 @@ impl Generator {
         variable.expr()
     }
 
-    /// A Boolean to require: a comparison, an implication or a connective.
+    /// A Boolean to require: in three cases of five one that can determine a
+    /// variable, and otherwise a comparison, an implication or a connective.
     fn constraint(&mut self) -> Expr {
+        if self.random.below(5) < 3 {
+            let equation = self.equation();
+            return match self.random.below(6) {
+                0 => {
+                    let condition = self.boolean(1);
+                    self.builder.implies(condition, equation)
+                }
+                1 => {
+                    let other = self.boolean(1);
+                    self.builder.logical_or(equation, other)
+                }
+                _ => equation,
+            };
+        }
         match self.random.below(6) {
             0..=2 => self.comparison(2),
             3 => {
@@ -417,19 +456,134 @@ impl Generator {
         }
     }
 
+    /// `invertible == expression`, where the left side determines a variable in it
+    /// from the other operands, as a solver may use to compute that variable.
+    fn equation(&mut self) -> Expr {
+        let number = self.random.below(self.variables.len() as u64) as usize;
+        let bits = u64::from(self.builder.width(self.variables[number]).bits());
+        // Sometimes wider than the variable, which then is extended.
+        let width = width(bits + self.random.below(6).saturating_sub(3));
+        let left = self.invertible(width, 2);
+        let right = if self.random.below(3) == 0 {
+            self.invertible(width, 1)
+        } else {
+            self.holder(width)
+        };
+        let equation = self.builder.equal(left, right);
+        self.made.push(equation);
+        equation
+    }
+
+    /// An expression of width `width` with a path down to a variable along which each
+    /// operator gives different results for different values of the next operand.
+    fn invertible(&mut self, width: Width, depth: u32) -> Expr {
+        if depth == 0 || self.random.below(3) == 0 {
+            return self.holder(width);
+        }
+        let depth = depth - 1;
+        let bits = u64::from(width.bits());
+        let operator = self.random.below(7);
+        if operator == 5 && bits > 1 {
+            // The path goes through either part of a concatenation.
+            let low = 1 + self.random.below(bits - 1);
+            let (high, low) = (self::width(bits - low), self::width(low));
+            let (high, low) = if self.random.below(2) == 0 {
+                (self.invertible(high, depth), self.expression(low, 1))
+            } else {
+                (self.expression(high, 1), self.invertible(low, depth))
+            };
+            return self.builder.concat(high, low);
+        }
+        let next = self.invertible(width, depth);
+        let expr = match operator {
+            0 => self.builder.not(next),
+            1 => {
+                let other = self.expression(width, 1);
+                if self.random.below(2) == 0 {
+                    self.builder.subtract(next, other)
+                } else {
+                    self.builder.subtract(other, next)
+                }
+            }
+            2 => {
+                let other = self.expression(width, 1);
+                self.builder.xor(next, other)
+            }
+            3 => {
+                let mut terms = vec![next];
+                for _ in 0..1 + self.random.below(2) {
+                    // A repeated term is not determined by the sum.
+                    let term = if self.random.below(4) == 0 {
+                        next
+                    } else {
+                        self.expression(width, 1)
+                    };
+                    terms.push(term);
+                }
+                self.builder.sum(width, &terms)
+            }
+            4 => {
+                // Mostly an odd factor, which is what makes a product invertible.
+                let mut factor = self.random.below(width.max_value() + 1);
+                if self.random.below(4) != 0 {
+                    factor |= 1;
+                }
+                let factor = self.builder.constant(width, factor);
+                self.builder.multiply(next, factor)
+            }
+            5 => self.builder.not(next),
+            _ => {
+                let chosen = self.random.below(2);
+                let condition = self.builder.constant(Width::BOOLEAN, chosen);
+                let other = self.expression(width, 1);
+                if chosen == 1 {
+                    self.builder.select(condition, next, other)
+                } else {
+                    self.builder.select(condition, other, next)
+                }
+            }
+        };
+        self.made.push(expr);
+        expr
+    }
+
+    /// A variable of at most `width`, extended to it, or a leaf if there is none.
+    fn holder(&mut self, width: Width) -> Expr {
+        let builder = &self.builder;
+        let fitting: Vec<Expr> = self
+            .variables
+            .iter()
+            .copied()
+            .filter(|&variable| builder.width(variable) <= width)
+            .collect();
+        if fitting.is_empty() {
+            return self.leaf(width);
+        }
+        let variable = fitting[self.random.below(fitting.len() as u64) as usize];
+        if self.builder.width(variable) == width {
+            variable
+        } else if self.random.below(2) == 0 {
+            self.builder.zero_extend(variable, width)
+        } else {
+            self.builder.sign_extend(variable, width)
+        }
+    }
+
     /// A comparison of two expressions of depth up to `depth`.
     fn comparison(&mut self, depth: u32) -> Expr {
         let width = self.width();
         let (left, right) = (self.expression(width, depth), self.expression(width, depth));
         let builder = &mut self.builder;
-        match self.random.below(6) {
+        let comparison = match self.random.below(6) {
             0 => builder.equal(left, right),
             1 => builder.not_equal(left, right),
             2 => builder.less(left, right),
             3 => builder.less_equal(left, right),
             4 => builder.less_signed(left, right),
             _ => builder.less_equal_signed(left, right),
-        }
+        };
+        self.made.push(comparison);
+        comparison
     }
 
     /// An operator on Booleans of depth up to `depth`.
@@ -496,8 +650,36 @@ impl Generator {
         }
     }
 
-    /// An expression of width `width` and depth up to `depth`.
+    /// In about one case in eight, an expression of width `width` made before, so
+    /// that problems share subexpressions within and between constraints.
+    fn earlier(&mut self, width: Width) -> Option<Expr> {
+        if self.random.below(8) != 0 {
+            return None;
+        }
+        let builder = &self.builder;
+        let fitting: Vec<Expr> = self
+            .made
+            .iter()
+            .copied()
+            .filter(|&expr| builder.width(expr) == width)
+            .collect();
+        let count = fitting.len() as u64;
+        (count > 0).then(|| fitting[self.random.below(count) as usize])
+    }
+
+    /// An expression of width `width` and depth up to `depth`, which may have been
+    /// made before and then can be deeper.
     fn expression(&mut self, width: Width, depth: u32) -> Expr {
+        if let Some(expr) = self.earlier(width) {
+            return expr;
+        }
+        let expr = self.new_expression(width, depth);
+        self.made.push(expr);
+        expr
+    }
+
+    /// An [`expression`](Self::expression) with a new operator or leaf at the top.
+    fn new_expression(&mut self, width: Width, depth: u32) -> Expr {
         if depth == 0 || self.random.below(3) == 0 {
             return self.leaf(width);
         }

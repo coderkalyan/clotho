@@ -7,7 +7,7 @@ use std::ptr;
 
 use crv::{Model, Request, SolveError, Solver, Value};
 
-use crate::{array, guard};
+use crate::{Handle, array, enter, free, give};
 
 /// What a call says about a variable.
 #[repr(u32)]
@@ -43,7 +43,7 @@ pub enum CrvStatus {
     /// No solution was found within the limit of work, and none was ruled out.
     LimitReached,
     /// The arguments do not fit the model, or the library failed. The solver can then
-    /// only be freed; crv_solver_panic_message says what happened.
+    /// only be freed; crv_solver_error says what happened.
     InternalError,
 }
 
@@ -80,6 +80,12 @@ pub struct CrvSolver {
     panic: Option<CString>,
 }
 
+impl Handle for CrvSolver {
+    fn panic(&mut self) -> &mut Option<CString> {
+        &mut self.panic
+    }
+}
+
 /// A solver for the model that crv_builder_finish gave these bytes for, or null if
 /// they are not those of a model.
 ///
@@ -88,18 +94,17 @@ pub struct CrvSolver {
 /// `bytes` points to `length` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_solver_new(bytes: *const u8, length: usize) -> *mut CrvSolver {
-    let solver = guard(|| {
+    give(|| {
         // SAFETY: the caller's guarantee.
         let bytes = unsafe { array(bytes, length) };
         let model = Model::from_bytes(bytes).ok()?;
-        Some(Box::new(CrvSolver {
+        Some(CrvSolver {
             solver: Solver::new(model),
             values: Vec::new(),
             enabled: Vec::new(),
             panic: None,
-        }))
-    });
-    solver.ok().flatten().map_or(ptr::null_mut(), Box::into_raw)
+        })
+    })
 }
 
 /// Frees a solver. Null is allowed.
@@ -109,32 +114,33 @@ pub unsafe extern "C" fn crv_solver_new(bytes: *const u8, length: usize) -> *mut
 /// `solver` is null or from crv_solver_new, not yet freed and not in use.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_solver_free(solver: *mut CrvSolver) {
-    if !solver.is_null() {
-        // SAFETY: the pointer is from `Box::into_raw`, and the caller frees it once.
-        let owned = unsafe { Box::from_raw(solver) };
-        // There is nobody to report a panic to.
-        let _ = guard(|| drop(owned));
-    }
+    // SAFETY: the caller's guarantee.
+    unsafe { free(solver) }
 }
 
-/// Why the solver can only be freed, or null if it can be used. The text is valid
-/// until the solver is freed.
+/// Why the solver cannot be used, or null if it can. The text is valid until the
+/// solver is freed.
 ///
 /// # Safety
 ///
 /// `solver` is null or from crv_solver_new, not yet freed and not in use.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crv_solver_panic_message(solver: *const CrvSolver) -> *const c_char {
+pub unsafe extern "C" fn crv_solver_error(solver: *const CrvSolver) -> *const c_char {
     // SAFETY: the caller's guarantee.
-    let solver = unsafe { solver.as_ref() };
-    let message = solver.and_then(|solver| solver.panic.as_deref());
-    message.map_or(ptr::null(), |message| message.as_ptr())
+    match unsafe { solver.as_ref() } {
+        None => c"there is no solver".as_ptr(),
+        Some(solver) => solver
+            .panic
+            .as_ref()
+            .map_or(ptr::null(), |text| text.as_ptr()),
+    }
 }
 
 /// Draws values that satisfy the enabled constraints, all solutions equally likely.
 ///
-/// `values` has one element per variable and `enabled` one per constraint, in the
-/// order they were made; a constraint is in force if its element is not 0.
+/// `values` has one element per variable and `enabled` one per block, in the order
+/// they were made; the constraints of a block are in force if its element is not 0.
+/// Both are read before the first call of `next_random`.
 /// `next_random(random_state)` returns 64 uniform random bits. It must not unwind or
 /// use the solver.
 ///
@@ -154,38 +160,22 @@ pub unsafe extern "C" fn crv_solver_solve(
     random_state: *mut c_void,
     result: *mut CrvResult,
 ) {
-    let failed = CrvResult::of(CrvStatus::InternalError);
-    // SAFETY: the caller's guarantee.
-    let outcome = match unsafe { solver.as_mut() } {
-        Some(handle) if handle.panic.is_none() => guard(|| {
-            // SAFETY: the caller's guarantee about the arrays.
-            let (values, enabled) =
-                unsafe { (array(values, value_count), array(enabled, enabled_count)) };
+    // SAFETY: the caller's guarantee about the solver, the arrays and the callback.
+    let outcome = unsafe {
+        enter(solver, |handle| {
+            handle.load(array(values, value_count), array(enabled, enabled_count));
             let next_random = next_random.expect("no source of random bits");
-            // SAFETY: the caller allows this call.
-            let mut random = move || unsafe { next_random(random_state) };
-            handle.solve(values, enabled, &mut random)
+            handle.solve(&mut move || next_random(random_state))
         })
-        .unwrap_or_else(|message| {
-            // A C string ends at its first 0.
-            let message = message.replace('\0', " ");
-            handle.panic = CString::new(message).ok();
-            failed
-        }),
-        _ => failed,
     };
+    let outcome = outcome.unwrap_or(CrvResult::of(CrvStatus::InternalError));
     // SAFETY: the caller gives memory for the result, which may be uninitialized.
     unsafe { result.write(outcome) };
 }
 
 impl CrvSolver {
-    /// Converts the arguments and solves. Panics if they do not fit the model.
-    fn solve(
-        &mut self,
-        values: &[CrvValue],
-        enabled: &[u8],
-        random: &mut impl FnMut() -> u64,
-    ) -> CrvResult {
+    /// Converts the arguments of a call. Panics for a kind that is none.
+    fn load(&mut self, values: &[CrvValue], enabled: &[u8]) {
         const RANDOM: u32 = CrvValueKind::Random as u32;
         const KNOWN: u32 = CrvValueKind::Known as u32;
         const ERROR: u32 = CrvValueKind::Error as u32;
@@ -199,6 +189,10 @@ impl CrvSolver {
             }));
         self.enabled.clear();
         self.enabled.extend(enabled.iter().map(|&flag| flag != 0));
+    }
+
+    /// Solves for the arguments that were loaded. Panics if they do not fit the model.
+    fn solve(&mut self, random: &mut impl FnMut() -> u64) -> CrvResult {
         let request = Request {
             values: &self.values,
             enabled: &self.enabled,
@@ -215,7 +209,6 @@ impl CrvSolver {
                 ..CrvResult::of(CrvStatus::InvalidConstraint)
             },
             Err(SolveError::LimitReached) => CrvResult::of(CrvStatus::LimitReached),
-            Err(error) => panic!("{error}"),
         }
     }
 }

@@ -3,7 +3,8 @@
 //! Models as bytes.
 //!
 //! The bytes are [`FORMAT`], the number of expressions, the expressions in the order
-//! they were made, and the constraints. Integers are little-endian, and a list is its
+//! they were made, the declarations of variables, the number of blocks, and the
+//! constraints with their blocks. Integers are little-endian, and a list is its
 //! length followed by its elements.
 //!
 //! Reading makes the model again with a [`ModelBuilder`] and requires each call to
@@ -12,9 +13,9 @@
 
 use std::error::Error;
 use std::fmt;
-use std::ops::RangeInclusive;
 
 use crate::model::{BinaryOperator, Expr, Model, ModelBuilder, Node, UnaryOperator};
+use crate::set::Range;
 use crate::width::Width;
 
 /// The number of the format, which changes whenever the meaning of the bytes does.
@@ -22,47 +23,14 @@ const FORMAT: u32 = 1;
 
 // What the first byte of an expression says it is. Its width is the second.
 const VARIABLE: u8 = 0;
-/// A variable with declared values, together with the Boolean that says it has one.
-const VARIABLE_IN: u8 = 1;
-const CONSTANT: u8 = 2;
-const UNARY: u8 = 3;
-const BINARY: u8 = 4;
-const SELECT: u8 = 5;
-const INSIDE: u8 = 6;
-const TABLE: u8 = 7;
-const UNIQUE: u8 = 8;
-const SUM: u8 = 9;
-
-/// Every unary operator, at the position of its byte.
-const UNARY_OPERATORS: [UnaryOperator; 5] = {
-    use UnaryOperator::*;
-    [Not, ZeroExtend, SignExtend, Truncate, CountOnes]
-};
-
-/// Every binary operator, at the position of its byte.
-const BINARY_OPERATORS: [BinaryOperator; 18] = {
-    use BinaryOperator::*;
-    [
-        Subtract,
-        Multiply,
-        DivideUnsigned,
-        RemainderUnsigned,
-        DivideSigned,
-        RemainderSigned,
-        And,
-        Or,
-        Xor,
-        ShiftLeft,
-        ShiftRight,
-        ShiftRightSigned,
-        Concat,
-        Equal,
-        Less,
-        LessSigned,
-        LogicalAnd,
-        LogicalOr,
-    ]
-};
+const CONSTANT: u8 = 1;
+const UNARY: u8 = 2;
+const BINARY: u8 = 3;
+const SELECT: u8 = 4;
+const INSIDE: u8 = 5;
+const TABLE: u8 = 6;
+const UNIQUE: u8 = 7;
+const SUM: u8 = 8;
 
 /// The bytes given to [`Model::from_bytes`] are not those of a model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,14 +52,8 @@ impl Model {
         let mut out = Vec::new();
         put_u32(&mut out, FORMAT);
         put_length(&mut out, self.nodes().len());
-        let mut nodes = self.nodes().iter();
-        while let Some((node, width)) = nodes.next() {
-            let declared = match *node {
-                Node::Variable(number) => self.declared(number),
-                _ => None,
-            };
+        for (node, width) in self.nodes() {
             let tag = match node {
-                Node::Variable(_) if declared.is_some() => VARIABLE_IN,
                 Node::Variable(_) => VARIABLE,
                 Node::Constant(_) => CONSTANT,
                 Node::Unary { .. } => UNARY,
@@ -105,16 +67,7 @@ impl Model {
             // A width is at most 64.
             out.extend([tag, width.bits() as u8]);
             match node {
-                Node::Variable(_) => {
-                    if let Some(declared) = declared {
-                        let Node::Inside { ranges, .. } = self.node(declared) else {
-                            unreachable!("declared values are an `inside`");
-                        };
-                        put_ranges(&mut out, ranges);
-                        // The builder makes it right after the variable.
-                        nodes.next();
-                    }
-                }
+                Node::Variable(_) => {}
                 Node::Constant(value) => put_u64(&mut out, *value),
                 Node::Unary { operator, operand } => {
                     out.push(*operator as u8);
@@ -157,8 +110,17 @@ impl Model {
                 }
             }
         }
+        put_length(&mut out, self.declared().len());
+        for &(number, inside) in self.declared() {
+            // There are no more variables than expressions.
+            put_u32(&mut out, number as u32);
+            put_expr(&mut out, inside);
+        }
+        put_length(&mut out, self.blocks());
         put_length(&mut out, self.constraints().count());
-        for (_, expr) in self.constraints() {
+        for (id, expr) in self.constraints() {
+            // A block has a number below that of blocks.
+            put_u32(&mut out, self.block(id).index() as u32);
             put_expr(&mut out, expr);
         }
         out
@@ -169,15 +131,21 @@ impl Model {
     pub fn from_bytes(bytes: &[u8]) -> Result<Model, InvalidBytes> {
         let mut input = Reader(bytes);
         require(input.u32()? == FORMAT)?;
-        let count = input.u32()? as usize;
+        let count = input.u32()?;
         let mut builder = ModelBuilder::new();
-        while builder.model().nodes().len() < count {
+        for _ in 0..count {
             input.expression(&mut builder)?;
         }
-        require(builder.model().nodes().len() == count)?;
         for _ in 0..input.u32()? {
+            let number = input.u32()? as usize;
+            let inside = input.operand(&builder)?;
+            require(builder.declare(number, inside))?;
+        }
+        builder.add_blocks(input.u32()? as usize);
+        for _ in 0..input.u32()? {
+            let block = builder.block_id(input.u32()?).ok_or(InvalidBytes)?;
             let expr = input.operand(&builder)?;
-            builder.constraint(expr);
+            builder.constraint(block, expr);
         }
         require(input.0.is_empty())?;
         builder.finish().map_err(|_| InvalidBytes)
@@ -203,11 +171,11 @@ fn put_expr(out: &mut Vec<u8>, expr: Expr) {
     put_u32(out, expr.number());
 }
 
-fn put_ranges(out: &mut Vec<u8>, ranges: &[RangeInclusive<u64>]) {
+fn put_ranges(out: &mut Vec<u8>, ranges: &[Range]) {
     put_length(out, ranges.len());
     for range in ranges {
-        put_u64(out, *range.start());
-        put_u64(out, *range.end());
+        put_u64(out, range.low);
+        put_u64(out, range.high);
     }
 }
 
@@ -248,8 +216,11 @@ impl Reader<'_> {
         (0..length).map(|_| element(self)).collect()
     }
 
-    fn ranges(&mut self) -> Result<Box<[RangeInclusive<u64>]>, InvalidBytes> {
-        self.list(|input| Ok(input.u64()?..=input.u64()?))
+    fn ranges(&mut self) -> Result<Box<[Range]>, InvalidBytes> {
+        self.list(|input| {
+            let (low, high) = (input.u64()?, input.u64()?);
+            Ok(Range { low, high })
+        })
     }
 
     /// An expression that the builder already has.
@@ -262,26 +233,18 @@ impl Reader<'_> {
         let tag = self.u8()?;
         let width = Width::new(self.u8()?.into()).ok_or(InvalidBytes)?;
         let start = builder.model().nodes().len();
-        let number = builder.model().variables().len();
         let node = match tag {
-            VARIABLE => Node::Variable(number),
-            VARIABLE_IN => {
-                let ranges = self.ranges()?;
-                let value = builder.variable_in(width, &ranges).expr();
-                let inside = Node::Inside { value, ranges };
-                let made = [(Node::Variable(number), width), (inside, Width::BOOLEAN)];
-                return require(builder.model().nodes()[start..] == made);
-            }
+            VARIABLE => Node::Variable(builder.model().variables().len()),
             CONSTANT => Node::Constant(self.u64()?),
             UNARY => {
-                let operator = *UNARY_OPERATORS
+                let operator = *UnaryOperator::ALL
                     .get(usize::from(self.u8()?))
                     .ok_or(InvalidBytes)?;
                 let operand = self.operand(builder)?;
                 Node::Unary { operator, operand }
             }
             BINARY => {
-                let operator = *BINARY_OPERATORS
+                let operator = *BinaryOperator::ALL
                     .get(usize::from(self.u8()?))
                     .ok_or(InvalidBytes)?;
                 let left = self.operand(builder)?;
@@ -309,8 +272,8 @@ impl Reader<'_> {
             SUM => Node::Sum(self.list(|input| input.operand(builder))?),
             _ => return Err(InvalidBytes),
         };
-        builder.rebuild(&node, width);
-        require(builder.model().nodes()[start..] == [(node, width)])
+        let expr = builder.rebuild(&node, width);
+        require(expr.index() == start && builder.model().nodes()[start..] == [(node, width)])
     }
 }
 

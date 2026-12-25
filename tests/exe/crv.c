@@ -28,7 +28,7 @@ static int check(CrvSolver* solver) {
     if (result.status != CRV_STATUS_INTERNAL_ERROR) {
         return 3;
     }
-    const char* message = crv_solver_panic_message(solver);
+    const char* message = crv_solver_error(solver);
     return message != NULL && strstr(message, "wrong number of values") != NULL ? 0 : 4;
 }
 
@@ -36,8 +36,9 @@ static int check(CrvSolver* solver) {
 int c_crv_check(void) {
     CrvBuilder*       builder = crv_builder_new();
     const CrvVariable x       = crv_builder_variable(builder, 8);
-    const uint32_t    four    = crv_builder_constant(builder, 8, 4);
-    crv_builder_constraint(builder, crv_builder_binary(builder, CRV_BINARY_LESS, x.expr, four));
+    const CrvExpr     four    = crv_builder_constant(builder, 8, 4);
+    const uint32_t    block   = crv_builder_block(builder);
+    crv_builder_constraint(builder, block, crv_builder_binary(builder, CRV_BINARY_LESS, x.expr, four));
     CrvBytes   model  = { NULL, 0 };
     const bool made   = crv_builder_finish(builder, &model);
     CrvSolver* solver = made ? crv_solver_new(model.data, model.length) : NULL;

@@ -15,8 +15,9 @@ TEST_CASE("libcrv solves constraints and reports that there is no solution") {
     const crv::Expr len     = m.variable(8).expr;
     const crv::Expr kind    = m.variable(2).expr;
     const crv::Expr max_len = m.variable(8).expr;
-    m.constraint(m.implies(m.equal(kind, m.constant(2, 0)), m.less(len, m.constant(8, 4))));
-    m.constraint(m.less_equal(len, max_len));
+    const crv::BlockId c = m.block();
+    m.constraint(c, m.implies(m.equal(kind, m.constant(2, 0)), m.less(len, m.constant(8, 4))));
+    m.constraint(c, m.less_equal(len, max_len));
     const crv::Finished finished = m.finish();
     REQUIRE(finished.model.has_value());
     std::optional<crv::Solver> solver = crv::Solver::make(*finished.model);
@@ -29,7 +30,7 @@ TEST_CASE("libcrv solves constraints and reports that there is no solution") {
         mixed               = (mixed ^ (mixed >> 27)) * 0x94d049bb133111ebu;
         return mixed ^ (mixed >> 31);
     };
-    const std::array<std::uint8_t, 2> enabled{ 1, 1 };
+    const std::array<std::uint8_t, 1> enabled{ 1 };
     std::array<crv::Value, 3>         values{ crv::random_value, crv::random_value, crv::known(10) };
     for (int call = 0; call < 100; ++call) {
         const crv::SolveResult result = solver->solve(values, enabled, random);
