@@ -257,9 +257,12 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                     a,
     // the old value is there to compare against. Any other write goes straight to the actual.
     const bool staged = copy_out && write_wakes(g);
     if (staged) {
-        auto* copy = entry_alloca(design_.agg_storage_ty(g.type), "dpi.oa.image");
-        align_storage(copy);
-        emit_agg_bytes_copy(copy, storage, storage_.extent(g.type), nullptr);
+        // The copy is as large as the array, too large for the stack of a function.
+        const Extent extent = storage_.extent(g.type);
+        assert(extent.align <= alignof(std::max_align_t) && "malloc aligns the copy");
+        auto         alloc = rt_fn("malloc", raw_ptr_ty(), { b_.getInt64Ty() });
+        llvm::Value* copy  = b_.CreateCall(alloc, { b_.getInt64(extent.bytes) }, "dpi.oa.image");
+        emit_agg_bytes_copy(copy, storage, extent, nullptr);
         storage = copy;
     }
     llvm::Value* marshalled = nullptr; // what C writes, when not `storage` itself
@@ -479,6 +482,10 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f)
                 vcd_touch_lvalue(lv, o.n);
             }
         });
+        if (o.staged) {
+            auto  release = rt_fn("free", b_.getVoidTy(), { raw_ptr_ty() });
+            b_.CreateCall(release, { o.image });
+        }
     }
     if (f.dpi_ret_ctype == DpiCType::String) {
         b_.CreateCall(RUNTIME_FN(rt_dpi_str_out),
