@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <ranges>
 
@@ -202,6 +203,34 @@ CallGraph::CallGraph(const Module& mod)
         scan(p.ir);
         end_body();
     }
+    build_reverse();
+}
+
+void CallGraph::build_reverse() {
+    const size_t nfn = mod_.function_count();
+    // Files what `each` yields, as (key, value) pairs, in two passes over it.
+    const auto group = [](auto& out, size_t keys, const auto& each) {
+        out.first.assign(keys + 1, 0);
+        each([&](size_t key, const auto&) { ++out.first[key + 1]; });
+        std::partial_sum(out.first.begin(), out.first.end(), out.first.begin());
+        out.values.resize(out.first.back());
+        std::vector<uint32_t> at(out.first.begin(), out.first.end() - 1);
+        each([&](size_t key, const auto& value) { out.values[at[key]++] = value; });
+    };
+    group(callers_, sets_.size(), [&](const auto& file) {
+        for (size_t f = 0; f < nfn; ++f) {
+            for (const CallSite& site : body_sites(f)) {
+                file(site.set, Caller{ static_cast<uint32_t>(f), site.kind });
+            }
+        }
+    });
+    group(member_of_, nfn, [&](const auto& file) {
+        for (uint32_t s = 0; s < sets_.size(); ++s) {
+            for (uint32_t k = 0; k < sets_[s].count; ++k) {
+                file(static_cast<size_t>(targets_[sets_[s].first + k]), s);
+            }
+        }
+    });
 }
 
 size_t CallGraph::body_of(const Process& p) const {
@@ -278,25 +307,7 @@ std::vector<bool> CallGraph::reached_by(std::span<const FunctionId> seeds, EdgeK
 }
 
 std::vector<FunctionId> CallGraph::reaching(std::span<const FunctionId> seeds, EdgeKind mask) const {
-    const size_t nfn = mod_.function_count();
-    // Per set a call in `mask` uses, the functions that make such a call, and per function
-    // the sets it is in.
-    std::vector<std::vector<uint32_t>> callers(sets_.size());
-    std::vector<std::vector<uint32_t>> member_of(nfn);
-    for (size_t f = 0; f < nfn; ++f) {
-        for (const CallSite& site : body_sites(f)) {
-            if (!intersects(site.kind, mask)) {
-                continue;
-            }
-            if (callers[site.set].empty()) {
-                for (const FunctionId to : targets(site)) {
-                    member_of[static_cast<size_t>(to)].push_back(site.set);
-                }
-            }
-            callers[site.set].push_back(static_cast<uint32_t>(f));
-        }
-    }
-
+    const size_t            nfn = mod_.function_count();
     std::vector<bool>       expanded(sets_.size(), false);
     std::vector<FunctionId> found(nfn, kNoFunction);
     std::vector<uint32_t>   work;
@@ -312,11 +323,13 @@ std::vector<FunctionId> CallGraph::reaching(std::span<const FunctionId> seeds, E
     while (!work.empty()) {
         const uint32_t f = work.back();
         work.pop_back();
-        for (const uint32_t s : member_of[f]) {
+        for (const uint32_t s : member_of_.at(f)) {
             if (!expanded[s]) {
                 expanded[s] = true;
-                for (const uint32_t caller : callers[s]) {
-                    visit(caller, found[f]);
+                for (const Caller& caller : callers_.at(s)) {
+                    if (intersects(caller.kind, mask)) {
+                        visit(caller.function, found[f]);
+                    }
                 }
             }
         }

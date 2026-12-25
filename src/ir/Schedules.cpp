@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <array>
-#include <functional>
 #include <optional>
 #include <span>
 #include <vector>
@@ -19,80 +18,112 @@ namespace clotho::ir {
 
 namespace {
 
-// Which functions reach a statement matching a predicate on every path, a call of one being
-// certain to when every body it can run is.
+// Whether `i` itself can keep a caller of its body from going on: it ends the run, ends the
+// thread, or disables a block that may be the caller's.
+bool stops_caller(const Ir& ir, Index i) {
+    switch (ir.tag(i)) {
+        case Inst::Tag::Finish:
+        case Inst::Tag::ProgramExit:
+        case Inst::Tag::DisableRemote:
+            return true;
+        case Inst::Tag::ProcCtl: {
+            const ProcOp op = ir.extra_data<ProcCtlInfo>(ir.payload(i).extra).op;
+            return op == ProcOp::Kill || op == ProcOp::Suspend;
+        }
+        default:
+            return false;
+    }
+}
+
+// What a certain call or statement is decided from: the edges a call is followed over, and
+// the functions that stops_caller says may not come back.
+struct Reaching {
+    const CallGraph&         calls;
+    EdgeKind                 followed;
+    const std::vector<bool>& may_not_return;
+
+    // The part of a body that runs however the run goes: its top-level statements up to the
+    // first that can leave it or end the run. Nothing in a nested region is part of it.
+    // Calls `call` on each call site there, and returns the first statement there that
+    // `direct` matches.
+    template<class Direct, class Call>
+    std::optional<Index> sure_part(const Ir&                 ir,
+                                   std::span<const CallSite> sites,
+                                   const Direct&             direct,
+                                   Call                      call) const {
+        const auto sites_at = [&](Index i) { return std::ranges::equal_range(sites, i, {}, &CallSite::at); };
+        const auto leaves   = [&](Index i) {
+            if (tag_info(ir.tag(i)).leaves_body || stops_caller(ir, i)) {
+                return true;
+            }
+            return tag_info(ir.tag(i)).calls && std::ranges::any_of(sites_at(i), [&](const CallSite& s) {
+                       return intersects(s.kind, followed) && std::ranges::any_of(calls.targets(s), [&](FunctionId t) {
+                                  return may_not_return[static_cast<uint32_t>(t)];
+                              });
+                   });
+        };
+        uint32_t next = 0;
+        for (const Index i : ir.root()) {
+            // The nested regions of a statement come before it.
+            for (; next < static_cast<uint32_t>(i); ++next) {
+                if (leaves(static_cast<Index>(next))) {
+                    return std::nullopt;
+                }
+            }
+            next = static_cast<uint32_t>(i) + 1;
+            if (direct(ir, i)) {
+                return i;
+            }
+            if (tag_info(ir.tag(i)).calls) {
+                for (const CallSite& s : sites_at(i)) {
+                    if (intersects(s.kind, followed)) {
+                        call(s);
+                    }
+                }
+            }
+            if (leaves(i)) {
+                return std::nullopt;
+            }
+        }
+        return std::nullopt;
+    }
+};
+
+// Which calls are certain to reach a statement matching a predicate: a function is when the
+// sure part of its body holds one or a call that is, and a call when every body it can run is.
 class Certain {
 public:
-    using Direct = std::function<bool(const Ir&, Index)>;
-
-    Certain(const Module&            m,
-            const CallGraph&         calls,
-            EdgeKind                 followed,
-            const Direct&            direct,
-            const std::vector<bool>& may)
-      : followed_(followed)
-      , direct_(direct)
-      , function_(m.function_count(), SourceLoc{ 0 })
-      , set_(calls.set_count(), SourceLoc{ 0 }) {
-        // Per set a body calls, how many of its members are yet to be certain, and the
-        // functions that call it; per function, the sets it is in.
-        const auto                         nfn = static_cast<uint32_t>(m.function_count());
-        std::vector<uint32_t>              waiting(calls.set_count(), 0);
-        std::vector<std::vector<uint32_t>> callers(calls.set_count());
-        std::vector<std::vector<uint32_t>> member_of(nfn);
-        std::vector<bool>                  met(calls.set_count(), false);
-        const auto                         meet = [&](const CallSite& s) {
-            if (!intersects(s.kind, followed) || met[s.set]) {
-                return;
-            }
-            met[s.set]                           = true;
-            const std::span<const FunctionId> to = calls.targets(s);
-            waiting[s.set]                       = static_cast<uint32_t>(to.size());
-            for (const FunctionId t : to) {
-                member_of[static_cast<uint32_t>(t)].push_back(s.set);
-            }
-        };
+    template<class Direct>
+    Certain(const Module& m, const Reaching& reaching, const Direct& direct, const std::vector<bool>& may)
+      : set_(reaching.calls.set_count(), SourceLoc{ 0 }) {
+        const CallGraph&                   calls = reaching.calls;
+        const auto                         nfn   = static_cast<uint32_t>(m.function_count());
+        std::vector<SourceLoc>             function(nfn, SourceLoc{ 0 });
+        std::vector<std::vector<uint32_t>> callers(calls.set_count()); // by a sure call
+        std::vector<uint32_t>              work;
         for (uint32_t f = 0; f < nfn; ++f) {
-            for (const CallSite& s : calls.sites(static_cast<FunctionId>(f))) {
-                meet(s);
-                if (intersects(s.kind, followed)) {
-                    callers[s.set].push_back(f);
-                }
+            if (!may[f]) {
+                continue;
             }
-        }
-        for (const Process& p : m.processes()) {
-            std::ranges::for_each(calls.sites(p), meet);
-        }
-        // Only a function that may reach one is walked, and again when a set it calls
-        // becomes certain. Each becomes certain once, so this ends.
-        std::vector<uint32_t> work;
-        std::vector<bool>     queued(nfn, false);
-        for (uint32_t f = 0; f < nfn; ++f) {
-            if (may[f]) {
+            const auto id = static_cast<FunctionId>(f);
+            const Ir&  ir = m.function(id).ir;
+            if (const std::optional<Index> at = reaching.sure_part(
+                  ir, calls.sites(id), direct, [&](const CallSite& s) { callers[s.set].push_back(f); })) {
+                function[f] = ir.loc(*at);
                 work.push_back(f);
-                queued[f] = true;
             }
         }
+        std::vector<size_t> found(calls.set_count(), 0); // members of a set that are certain
         for (size_t k = 0; k < work.size(); ++k) {
-            const uint32_t f = work[k];
-            queued[f]        = false;
-            if (function_[f] != SourceLoc{ 0 }) {
-                continue;
-            }
-            const Ir&  ir = m.function(static_cast<FunctionId>(f)).ir;
-            const Walk w  = walk(ir, calls.sites(static_cast<FunctionId>(f)), ir.root());
-            if (!w.certain) {
-                continue;
-            }
-            function_[f] = w.site;
-            for (const uint32_t s : member_of[f]) {
-                if (--waiting[s] != 0) {
+            const SourceLoc site = function[work[k]];
+            for (const uint32_t s : calls.sets_of(static_cast<FunctionId>(work[k]))) {
+                if (++found[s] != calls.set_size(s)) {
                     continue;
                 }
-                set_[s] = w.site;
+                set_[s] = site;
                 for (const uint32_t c : callers[s]) {
-                    if (!queued[c] && function_[c] == SourceLoc{ 0 }) {
-                        queued[c] = true;
+                    if (function[c] == SourceLoc{ 0 }) {
+                        function[c] = site;
                         work.push_back(c);
                     }
                 }
@@ -105,133 +136,7 @@ public:
         return set_[s.set];
     }
 
-    // The statement `ir`, whose call sites are `sites`, is certain to reach itself, without
-    // a call, or SourceLoc{0}.
-    SourceLoc own(const Ir& ir) const {
-        const Walk w = walk(ir, {}, ir.root());
-        return w.certain ? w.site : SourceLoc{ 0 };
-    }
-
 private:
-    struct Walk {
-        bool      certain     = false; // every path reaches one before it leaves
-        bool      leaves      = false; // some path may leave the body first
-        bool      leaves_loop = false; // some path may `break` or `continue` first
-        SourceLoc site        = SourceLoc{ 0 };
-
-        void take_exits(const Walk& other) {
-            leaves      = leaves || other.leaves;
-            leaves_loop = leaves_loop || other.leaves_loop;
-        }
-    };
-
-    // Two regions of which one runs.
-    static Walk both(Walk a, const Walk& b) {
-        a.certain = a.certain && b.certain;
-        a.take_exits(b);
-        return a;
-    }
-
-    Walk walk(const Ir& ir, std::span<const CallSite> sites, std::span<const Index> region) const {
-        Walk out;
-        for (const Index i : region) {
-            // Reached on every path through the region so far.
-            const bool sure  = !out.leaves && !out.leaves_loop;
-            const auto reach = [&](SourceLoc site) {
-                out.certain = true;
-                out.site    = site;
-                return out;
-            };
-            if (sure && direct_(ir, i)) {
-                return reach(ir.loc(i));
-            }
-            const Inst::Payload& p = ir.payload(i);
-            switch (ir.tag(i)) {
-                case Inst::Tag::Call:
-                case Inst::Tag::TaskCall:
-                case Inst::Tag::CallVirtual:
-                case Inst::Tag::TaskCallVirtual:
-                    for (auto s = std::ranges::lower_bound(sites, i, {}, &CallSite::at); s != sites.end() && s->at == i;
-                         ++s) {
-                        if (sure && intersects(s->kind, followed_) && call(*s) != SourceLoc{ 0 }) {
-                            return reach(call(*s));
-                        }
-                    }
-                    break;
-                case Inst::Tag::Ret:
-                case Inst::Tag::Finish:
-                case Inst::Tag::Disable:
-                case Inst::Tag::DisableRemote:
-                case Inst::Tag::DisableAbort:
-                    out.leaves = true;
-                    break;
-                case Inst::Tag::Break:
-                case Inst::Tag::Continue:
-                    out.leaves_loop = true;
-                    break;
-                case Inst::Tag::Cond: {
-                    const auto r   = ir.extra_data<Regions>(p.op_extra.extra);
-                    const Walk arm = both(walk(ir, sites, ir.region(r.then_)), walk(ir, sites, ir.region(r.else_)));
-                    if (sure && arm.certain) {
-                        return reach(arm.site);
-                    }
-                    out.take_exits(arm);
-                    break;
-                }
-                case Inst::Tag::SelectLazy: {
-                    const auto r   = ir.extra_data<SelectLazy>(p.op_extra.extra);
-                    const Walk arm = both(walk(ir, sites, ir.region(r.then_)), walk(ir, sites, ir.region(r.else_)));
-                    if (sure && arm.certain) {
-                        return reach(arm.site);
-                    }
-                    out.take_exits(arm);
-                    break;
-                }
-                case Inst::Tag::Switch: {
-                    // The default counts as an arm, and an empty one reaches nothing.
-                    const auto     info      = ir.extra_data<SwitchInfo>(p.op_extra.extra);
-                    Walk           arms      = walk(ir, sites, ir.region(info.default_));
-                    constexpr auto kArmWords = sizeof(SwitchArm) / sizeof(uint32_t);
-                    for (size_t k = 0; k < ir.region(info.arms).size(); k += kArmWords) {
-                        const auto at = static_cast<ExtraIndex>(static_cast<size_t>(info.arms.start) + k);
-                        arms          = both(arms, walk(ir, sites, ir.region(ir.extra_data<SwitchArm>(at).body)));
-                    }
-                    if (sure && arms.certain) {
-                        return reach(arms.site);
-                    }
-                    out.take_exits(arms);
-                    break;
-                }
-                case Inst::Tag::NamedBlock: {
-                    const Walk body = walk(ir, sites, ir.region(ir.extra_data<BlockInfo>(p.extra).body));
-                    if (sure && body.certain) {
-                        return reach(body.site);
-                    }
-                    out.take_exits(body);
-                    break;
-                }
-                case Inst::Tag::Loop: {
-                    const auto info = ir.extra_data<LoopInfo>(p.extra);
-                    // The test runs at least once, or first the body does (`do`); the
-                    // body of any other loop may never run.
-                    const Walk first = walk(ir, sites, ir.region(info.bottom_test != 0 ? info.body : info.cond));
-                    if (sure && first.certain) {
-                        return reach(first.site);
-                    }
-                    out.leaves = out.leaves || first.leaves || walk(ir, sites, ir.region(info.body)).leaves ||
-                                 walk(ir, sites, ir.region(info.step)).leaves;
-                    break;
-                }
-                default:
-                    break;
-            }
-        }
-        return out;
-    }
-
-    EdgeKind               followed_;
-    Direct                 direct_;
-    std::vector<SourceLoc> function_;
     std::vector<SourceLoc> set_;
 };
 
@@ -288,12 +193,11 @@ const CallerDesc& describe(CallerKind kind) {
 //
 // The offending pair is (scheduling body, calling context) and neither half can see the
 // other -- a function is lowered once and knows nothing of its callers -- so it is answered
-// here, once, over the whole lowered call graph. A call that reaches a scheduling statement
-// whatever path it takes is a compile-time error at the call. One that only may is accepted,
-// and marked for the backend to stop the run at the statement if it is reached.
-
-// The one pass over LRM 13.4.4: report every certain violation, and mark in `m` every body
-// that the run must check.
+// here, once, over the whole lowered call graph. A call that is certain to reach a
+// scheduling statement is a compile-time error: it stands in the sure part of its body
+// (Reaching::sure_part), and every body it can run has such a statement or such a call in
+// the sure part of its own. Any other that may is accepted, and marked for the backend to
+// stop the run at the statement if it is reached.
 //
 // Exporting through DPI a subroutine that forks is refused whatever calls it: LRM 13.4.4
 // judges the thread that makes a call, and C called from an initial procedure carries that
@@ -303,10 +207,9 @@ const CallerDesc& describe(CallerKind kind) {
 // in it is judged.
 std::vector<ScheduleViolation> check_schedules(Module& m) {
     std::vector<ScheduleViolation> out;
-    const bool                     classes_complete = !m.incomplete();
-    const EdgeKind followed = classes_complete ? EdgeKind::Direct | EdgeKind::VirtualAll : EdgeKind::Direct;
+    const EdgeKind followed = m.incomplete() ? EdgeKind::Direct : EdgeKind::Direct | EdgeKind::VirtualAll;
     // A call of any kind, and what C code entered from one can call.
-    const EdgeKind reaching  = followed | EdgeKind::ForkChild | EdgeKind::DpiExport;
+    const EdgeKind entering  = followed | EdgeKind::ForkChild | EdgeKind::DpiExport;
     const auto     is_fork   = [](const Ir& ir, Index i) { return ir.tag(i) == Inst::Tag::Fork; };
     const auto     schedules = [&](const Ir& ir, Index i) { return schedules_event(m, ir, i); };
     const auto     first_at  = [](const Ir& ir, const auto& pred) -> std::optional<Index> {
@@ -322,13 +225,18 @@ std::vector<ScheduleViolation> check_schedules(Module& m) {
     // schedule, and only the `fork` a process writes itself is left.
     std::vector<FunctionId> events;
     std::vector<FunctionId> forks;
+    std::vector<FunctionId> stops;
     for (uint32_t f = 0; f < m.function_count(); ++f) {
-        const Ir& ir = m.function(static_cast<FunctionId>(f)).ir;
+        const auto id = static_cast<FunctionId>(f);
+        const Ir&  ir = m.function(id).ir;
         if (first_at(ir, schedules)) {
-            events.push_back(static_cast<FunctionId>(f));
+            events.push_back(id);
             if (first_at(ir, is_fork)) {
-                forks.push_back(static_cast<FunctionId>(f));
+                forks.push_back(id);
             }
+        }
+        if (first_at(ir, stops_caller)) {
+            stops.push_back(id);
         }
     }
     const bool forking_process = std::ranges::any_of(m.processes(), [&](const Process& p) {
@@ -339,35 +247,52 @@ std::vector<ScheduleViolation> check_schedules(Module& m) {
     }
 
     const CallGraph         calls{ m };
-    const std::vector<bool> may_event = calls.reached_by(events, reaching);
-    const std::vector<bool> may_fork  = calls.reached_by(forks, reaching);
-    const Certain           certain_event(m, calls, followed, schedules, may_event);
-    const Certain           certain_fork(m, calls, followed, is_fork, may_fork);
+    const std::vector<bool> may_event      = calls.reached_by(events, entering);
+    const std::vector<bool> may_fork       = calls.reached_by(forks, entering);
+    const std::vector<bool> may_not_return = calls.reached_by(stops, followed | EdgeKind::DpiExport);
+    const Reaching          reaching{ calls, followed, may_not_return };
+    const Certain           certain_event(m, reaching, schedules, may_event);
+    const Certain           certain_fork(m, reaching, is_fork, may_fork);
     // Forbidden bodies' callees, from which the statements to check are reached.
     std::vector<FunctionId> entered;
+    // Per target set, whether a body in it may reach one; set at the first call that asks.
+    std::vector<std::optional<bool>> event_sets(calls.set_count());
+    std::vector<std::optional<bool>> fork_sets(calls.set_count());
 
     // Judges the calls of one forbidden body: reports the first that is certain to
     // schedule, else says whether one may, and notes what it enters.
-    const auto judge = [&](std::span<const CallSite> sites, CallerKind kind, bool& refused) {
-        const bool               forks_only = describe(kind).forks_only;
-        const Certain&           certain    = forks_only ? certain_fork : certain_event;
-        const std::vector<bool>& may        = forks_only ? may_fork : may_event;
-        bool                     any        = false;
+    const auto judge = [&](const Ir& ir, std::span<const CallSite> sites, CallerKind kind, bool& refused) {
+        const bool     forks_only = describe(kind).forks_only;
+        const Certain& certain    = forks_only ? certain_fork : certain_event;
+        reaching.sure_part(
+          ir,
+          sites,
+          [](const Ir&, Index) { return false; },
+          [&](const CallSite& s) {
+              if (!refused && certain.call(s) != SourceLoc{ 0 }) {
+                  out.push_back({ kind, s.loc, certain.call(s) });
+                  refused = true;
+              }
+          });
+        bool any = false;
+        if (refused) {
+            return any;
+        }
         for (const CallSite& s : sites) {
             if (!intersects(s.kind, followed)) {
                 continue;
             }
-            if (certain.call(s) != SourceLoc{ 0 }) {
-                out.push_back({ kind, s.loc, certain.call(s) });
-                refused = true;
-                return false;
-            }
-            for (const FunctionId t : calls.targets(s)) {
-                if (may[static_cast<uint32_t>(t)]) {
-                    any = true;
-                    entered.push_back(t);
+            std::optional<bool>& known = (forks_only ? fork_sets : event_sets)[s.set];
+            if (!known) {
+                known = false;
+                for (const FunctionId t : calls.targets(s)) {
+                    if ((forks_only ? may_fork : may_event)[static_cast<uint32_t>(t)]) {
+                        known = true;
+                        entered.push_back(t);
+                    }
                 }
             }
+            any = any || *known;
         }
         return any;
     };
@@ -382,13 +307,14 @@ std::vector<ScheduleViolation> check_schedules(Module& m) {
         // calls, and the synthesized processes store nonblocking.
         const bool writes_fork = first_at(p.ir, is_fork).has_value();
         if (writes_fork) {
-            if (const SourceLoc site = certain_fork.own(p.ir); site != SourceLoc{ 0 }) {
-                out.push_back({ kind, site, site });
+            if (const std::optional<Index> at =
+                  reaching.sure_part(p.ir, calls.sites(p), is_fork, [](const CallSite&) {})) {
+                out.push_back({ kind, p.ir.loc(*at), p.ir.loc(*at) });
                 continue;
             }
         }
         bool       refused = false;
-        const bool may     = judge(calls.sites(p), kind, refused);
+        const bool may     = judge(p.ir, calls.sites(p), kind, refused);
         if (!refused && (may || writes_fork)) {
             m.set_process_names_caller(k);
             if (writes_fork) {
@@ -411,8 +337,9 @@ std::vector<ScheduleViolation> check_schedules(Module& m) {
                 continue;
             }
             judged[static_cast<uint32_t>(body)] = true;
-            bool refused                        = false;
-            if (judge(calls.sites(body), CallerKind::Postponed, refused)) {
+            const Function& fn                  = m.function(body);
+            bool            refused             = false;
+            if (judge(fn.ir, calls.sites(body), fn.caller_kind, refused)) {
                 m.set_function_names_caller(body);
             }
         }
@@ -424,7 +351,7 @@ std::vector<ScheduleViolation> check_schedules(Module& m) {
         deferred_bodies(calls.sites(static_cast<FunctionId>(f)));
     }
 
-    const std::vector<bool> run = calls.reach(std::move(entered), reaching);
+    const std::vector<bool> run = calls.reach(std::move(entered), entering);
     for (const FunctionId f : events) {
         if (run[static_cast<uint32_t>(f)]) {
             m.set_function_checks_schedule(f);

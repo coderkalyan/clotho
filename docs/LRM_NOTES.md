@@ -1366,8 +1366,7 @@ The standard does not say when such an argument is evaluated. Clotho evaluates i
 region, where no thread of an initial or always procedure makes the call and no side effect is
 allowed, so reaching a statement there that forks or schedules an event is an error.
 
-Ruled by the LRM judges (Inferred). Code: `src/ir/Schedules.cpp` (`caller_of`),
-`src/lower/Lower.cpp` (`check_spawn_roots`). Tests:
+Ruled by the LRM judges (Inferred). Code: `src/ir/Schedules.cpp` (`check_schedules`). Tests:
 `tests/fork_test.cpp`.
 
 ## 83. A forking function exported through DPI (13.4.4, 35.2.1, 35.7)
@@ -1377,7 +1376,7 @@ subroutine call creates no thread (9.5), so it is the thread that called the imp
 is legal when an initial or always procedure made that call. Clotho refuses the export as
 unsupported (#336).
 
-Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`check_spawn_roots`). Tests:
+Ruled by the LRM judges (Inferred). Code: `src/ir/Schedules.cpp` (`check_schedules`). Tests:
 `tests/fork_test.cpp`.
 
 ## 84. `force` of an element of an unpacked array variable (10.6.2)

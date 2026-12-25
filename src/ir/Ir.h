@@ -1955,12 +1955,10 @@ inline constexpr TagInfo arms{ .blocks_thunk = true, .arms_wake = true, .suspend
 inline constexpr TagInfo call{ .calls = true };
 // A task enable.
 inline constexpr TagInfo enable{ .blocks_thunk = true, .suspends = true, .calls = true };
-// Leaves the body: a return, a disable or $finish.
+// Leaves the body: a return, a disable, $finish or $exit.
 inline constexpr TagInfo leaves{ .leaves_body = true };
 // A return, which is also hardware.
 inline constexpr TagInfo returns{ .synthesizable = true, .leaves_body = true };
-// May kill the process that runs it.
-inline constexpr TagInfo control{ .blocks_thunk = true, .leaves_body = true };
 } // namespace fx
 
 // How the type of the value an opcode produces follows from its operands and payload; compute_type

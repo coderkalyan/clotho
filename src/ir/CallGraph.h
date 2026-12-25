@@ -71,6 +71,14 @@ public:
 
     // What a site can run.
     std::span<const FunctionId> targets(const CallSite& site) const;
+    size_t                      set_size(uint32_t set) const {
+        return sets_[set].count;
+    }
+
+    // The sets that hold `f`, once for each time they do.
+    std::span<const uint32_t> sets_of(FunctionId f) const {
+        return member_of_.at(static_cast<size_t>(f));
+    }
 
     // Appends the targets of the body's edges in `mask`: instruction order, duplicates kept.
     void callees(FunctionId from, EdgeKind mask, std::vector<FunctionId>& out) const;
@@ -87,6 +95,25 @@ public:
     std::vector<FunctionId> reaching(std::span<const FunctionId> seeds, EdgeKind mask) const;
 
 private:
+    // Per key, the values filed under it.
+    template<class T>
+    struct Grouped {
+        std::vector<uint32_t> first; // per key, its first value; one past the last key ends the list
+        std::vector<T>        values;
+
+        std::span<const T> at(size_t key) const {
+            return std::span{ values }.subspan(first[key], first[key + 1] - first[key]);
+        }
+    };
+
+    // A function with a site of a set.
+    struct Caller {
+        uint32_t function;
+        EdgeKind kind;
+    };
+
+    void build_reverse();
+
     // A slice of targets_.
     struct Set {
         uint32_t first;
@@ -103,6 +130,10 @@ private:
     std::vector<Set>        sets_;
     std::vector<FunctionId> targets_;
     std::vector<uint32_t>   first_; // per body, its first site; one past the last body ends the list
+
+    // The graph read backwards. Nothing calls a process.
+    Grouped<Caller>   callers_;   // per set
+    Grouped<uint32_t> member_of_; // per function, the sets
 };
 
 } // namespace clotho::ir

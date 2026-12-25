@@ -483,7 +483,7 @@ OPCODE(RandcNext,             "randc_next",               OpExtra,     fx::none,
 // All block thunk elision: each needs the calling thread's control block, which a thunk group does
 // not have.
 OPCODE(ProcQuery,             "proc_query",               Extra,       fx::blocks,  ty::custom,    ProcCtlInfo)
-OPCODE(ProcCtl,               "proc_ctl",                 Extra,       fx::control, ty::none,      ProcCtlInfo)
+OPCODE(ProcCtl,               "proc_ctl",                 Extra,       fx::blocks,  ty::none,      ProcCtlInfo)
 // `await` and `wait fork` (LRM 9.6.1).
 OPCODE(ProcWait,              "proc_wait",                Extra,       fx::arms,    ty::none,      ProcCtlInfo)
 
@@ -501,7 +501,7 @@ OPCODE(ClassImplements,       "class_implements",         OpType,      fx::none,
 // `$exit`: ends the `initial` procedures of the program instance the CALLING THREAD originates in,
 // so the owner is a property of the body, not of the lexical site. Does not block thunk elision: a
 // thunk body is an `always`, design code, where the call does nothing.
-OPCODE(ProgramExit,           "program_exit",             None,        fx::none,    ty::none)
+OPCODE(ProgramExit,           "program_exit",             None,        fx::leaves,  ty::none)
 
 // -- Functional coverage (LRM 19) --
 // Testbench code by construction, so both block thunk elision.

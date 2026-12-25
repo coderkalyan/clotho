@@ -457,7 +457,6 @@ FetchContent_Declare(
   # and hex floats as reals. What `atoreal` accepts is docs/LRM_NOTES.md, note 89. Not
   # upstream.
   #
-  #
   # slang-array-query-non-array: IEEE 1800-2023 20.7 makes `$dimensions` 0 "for any
   # other type" (a real, a class handle, ...) and the other query functions 'x on such
   # an argument, which slang rejected. A scalar is a simple bit vector [0:0], with one
