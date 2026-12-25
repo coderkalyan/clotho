@@ -7,6 +7,8 @@
 
 namespace clotho::ir::backend {
 
+class BodyEmitter;
+
 class DesignEmitter : private EmitShared, private Emitter {
 public:
     // `facts` are what analyze() found of `mod`, whose types say which storage has a z word
@@ -46,6 +48,12 @@ public:
 
 private:
     friend class BodyEmitter;
+
+    // The body being lowered, so an internal error raised here on its behalf names its
+    // instruction. Null between bodies.
+    const BodyEmitter* lowering_body_ = nullptr;
+
+    [[nodiscard]] SourceSpan current_span() const override;
 
     void build_sched_flags();
 

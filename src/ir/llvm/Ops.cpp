@@ -389,7 +389,7 @@ Plane BodyEmitter::lower_net_res(Index i) {
             rmay  = b_.CreateOr(d1, b_.CreateOr(dx, dz));
             break;
         default:
-            throw BackendError{ ErrorReason::Internal, "internal: lower_net_res: not a resolution tag" };
+            internal_error("internal: lower_net_res: not a resolution tag");
     }
     return packed(rmust, rmay, dz);
 }
@@ -467,7 +467,7 @@ Plane Emitter::real_plane(llvm::Value* fp) {
 
 llvm::Value* Emitter::fp_of(Plane a) {
     if (a.fp == nullptr) {
-        throw BackendError{ ErrorReason::Internal, "internal: real op on a non-real value" };
+        internal_error("internal: real op on a non-real value");
     }
     return a.fp;
 }
@@ -691,7 +691,7 @@ Plane BodyEmitter::lower_real_math_unary(Index i) {
         case O::Hypot:
             break;
     }
-    throw BackendError{ ErrorReason::Internal, "internal: two-operand routine on RealMathUnary" };
+    internal_error("internal: two-operand routine on RealMathUnary");
 }
 
 Plane BodyEmitter::lower_real_math_binary(Index i) {
@@ -708,7 +708,7 @@ Plane BodyEmitter::lower_real_math_binary(Index i) {
         case O::Hypot:
             return real_plane(libm_call("hypot", x, y));
         default:
-            throw BackendError{ ErrorReason::Internal, "internal: one-operand routine on RealMathBinary" };
+            internal_error("internal: one-operand routine on RealMathBinary");
     }
 }
 

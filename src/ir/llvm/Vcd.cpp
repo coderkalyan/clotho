@@ -98,7 +98,7 @@ uint32_t vcd_scope_kind(DumpScope::Kind kind) {
         case DumpScope::Kind::Package:
             return RT_VCD_SCOPE_MODULE; // LRM 21.7.2.1 has no scope_type for a package
     }
-    throw BackendError{ ErrorReason::Internal, "internal: unknown dump scope kind" };
+    llvm_unreachable("internal: unknown dump scope kind");
 }
 
 } // namespace
@@ -693,7 +693,7 @@ void BodyEmitter::lower_dump_control(DumpCtl ctl) {
             b_.CreateCall(RUNTIME_FN(rt_vcd_dumpflush), {});
             return;
     }
-    throw BackendError{ ErrorReason::Internal, "internal: unknown dump control" };
+    internal_error("internal: unknown dump control");
 }
 
 } // namespace clotho::ir::backend
