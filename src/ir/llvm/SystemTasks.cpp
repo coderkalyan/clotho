@@ -511,7 +511,7 @@ void BodyEmitter::lower_cover_query(Index i) {
     const auto args = ir_->region(info.args);
     const auto handle = [&]() -> llvm::Value* {
         if (args.empty()) {
-            throw BackendError{ ErrorReason::Internal, "internal: cover_query with no handle operand" };
+            internal_error("internal: cover_query with no handle operand");
         }
         return cast(must_of(args[0]), 64, false);
     };
@@ -520,8 +520,7 @@ void BodyEmitter::lower_cover_query(Index i) {
     switch (info.op) {
         case CoverOp::New: {
             if (args.empty() || args.size() > 2) {
-                throw BackendError{ ErrorReason::Internal,
-                                    "internal: cover_query new takes a context and at most an instance path" };
+                internal_error("internal: cover_query new takes a context and at most an instance path");
             }
             const std::string text = ir_->extra_bytes(info.text, info.text_len);
             llvm::Value* path = args.size() == 2 ? str_of(args[1])
@@ -587,14 +586,14 @@ void BodyEmitter::lower_cover_query(Index i) {
             return;
         case CoverOp::OptGet:
             if (args.size() != 2) {
-                throw BackendError{ ErrorReason::Internal, "internal: cover_query opt_get takes an option id" };
+                internal_error("internal: cover_query opt_get takes an option id");
             }
             set_value(i, two_val(b_.CreateCall(RUNTIME_FN(rt_cover_opt_get),
                                                { handle(), b_.getInt32(info.point), cast(must_of(args[1]), 32, false) })));
             return;
         case CoverOp::OptGetStr:
             if (args.size() != 2) {
-                throw BackendError{ ErrorReason::Internal, "internal: cover_query opt_get_str takes an option id" };
+                internal_error("internal: cover_query opt_get_str takes an option id");
             }
             b_.CreateCall(RUNTIME_FN(rt_cover_opt_get_str),
                           { str_of(i), handle(), b_.getInt32(info.point), cast(must_of(args[1]), 32, false),
@@ -602,7 +601,7 @@ void BodyEmitter::lower_cover_query(Index i) {
             return;
         case CoverOp::TypeOptGet:
             if (args.size() != 1) {
-                throw BackendError{ ErrorReason::Internal, "internal: cover_query type_opt_get takes an option id" };
+                internal_error("internal: cover_query type_opt_get takes an option id");
             }
             set_value(i, two_val(b_.CreateCall(RUNTIME_FN(rt_cover_type_opt_get),
                                                { cover_type_value(info.type_idx), b_.getInt32(info.point),
@@ -610,8 +609,7 @@ void BodyEmitter::lower_cover_query(Index i) {
             return;
         case CoverOp::TypeOptGetStr:
             if (args.size() != 1) {
-                throw BackendError{ ErrorReason::Internal,
-                                    "internal: cover_query type_opt_get_str takes an option id" };
+                internal_error("internal: cover_query type_opt_get_str takes an option id");
             }
             b_.CreateCall(RUNTIME_FN(rt_cover_type_opt_get_str),
                           { str_of(i), cover_type_value(info.type_idx), b_.getInt32(info.point),
@@ -621,7 +619,7 @@ void BodyEmitter::lower_cover_query(Index i) {
             set_value(i, real_plane(b_.CreateCall(RUNTIME_FN(rt_cover_design_coverage), {})));
             return;
         default:
-            throw BackendError{ ErrorReason::Internal, "internal: non-query op on a cover_query" };
+            internal_error("internal: non-query op on a cover_query");
     }
 }
 
@@ -629,7 +627,7 @@ void BodyEmitter::lower_cover_ctl(Index i) {
     const auto info = ir_->extra_data<CoverInfo>(ir_->payload(i).extra);
     const auto args = ir_->region(info.args);
     if (args.empty()) {
-        throw BackendError{ ErrorReason::Internal, "internal: cover_ctl with no handle operand" };
+        internal_error("internal: cover_ctl with no handle operand");
     }
     llvm::Value* h = cast(must_of(args[0]), 64, false);
     switch (info.op) {
@@ -638,7 +636,7 @@ void BodyEmitter::lower_cover_ctl(Index i) {
             return;
         case CoverOp::Hit: {
             if (args.size() != 3) {
-                throw BackendError{ ErrorReason::Internal, "internal: cover_ctl hit takes a value and an x mask" };
+                internal_error("internal: cover_ctl hit takes a value and an x mask");
             }
             // LRM 19.5.3. Unknown-bit mask excludes x/z from automatic bins.
             b_.CreateCall(RUNTIME_FN(rt_cover_hit),
@@ -648,30 +646,28 @@ void BodyEmitter::lower_cover_ctl(Index i) {
         }
         case CoverOp::Start:
             if (args.size() != 2) {
-                throw BackendError{ ErrorReason::Internal, "internal: cover_ctl start takes an enable" };
+                internal_error("internal: cover_ctl start takes an enable");
             }
             b_.CreateCall(RUNTIME_FN(rt_cover_start),
                           { h, cast(must_of(args[1]), 32, false) });
             return;
         case CoverOp::StartPoint:
             if (args.size() != 2) {
-                throw BackendError{ ErrorReason::Internal, "internal: cover_ctl start_point takes an enable" };
+                internal_error("internal: cover_ctl start_point takes an enable");
             }
             b_.CreateCall(RUNTIME_FN(rt_cover_start_point),
                           { h, b_.getInt32(info.point), cast(must_of(args[1]), 32, false) });
             return;
         case CoverOp::OptSet:
             if (args.size() != 3) {
-                throw BackendError{ ErrorReason::Internal,
-                                    "internal: cover_ctl opt_set takes an option id and a value" };
+                internal_error("internal: cover_ctl opt_set takes an option id and a value");
             }
             b_.CreateCall(RUNTIME_FN(rt_cover_opt_set),
                           { h, b_.getInt32(info.point), cast(must_of(args[1]), 32, false), cast(must_of(args[2]), 64, true) });
             return;
         case CoverOp::OptSetStr: {
             if (args.size() != 3) {
-                throw BackendError{ ErrorReason::Internal,
-                                    "internal: cover_ctl opt_set_str takes an option id and a string" };
+                internal_error("internal: cover_ctl opt_set_str takes an option id and a string");
             }
             const AsciiArg s = spill_ascii_arg(args[2], "cover.opt");
             b_.CreateCall(RUNTIME_FN(rt_cover_opt_set_str),
@@ -681,8 +677,7 @@ void BodyEmitter::lower_cover_ctl(Index i) {
         }
         case CoverOp::TypeOptSet:
             if (args.size() != 2) {
-                throw BackendError{ ErrorReason::Internal,
-                                    "internal: cover_ctl type_opt_set takes an option id and a value" };
+                internal_error("internal: cover_ctl type_opt_set takes an option id and a value");
             }
             b_.CreateCall(RUNTIME_FN(rt_cover_type_opt_set),
                           { cover_type_value(info.type_idx), b_.getInt32(info.point),
@@ -690,8 +685,7 @@ void BodyEmitter::lower_cover_ctl(Index i) {
             return;
         case CoverOp::TypeOptSetStr: {
             if (args.size() != 2) {
-                throw BackendError{ ErrorReason::Internal,
-                                    "internal: cover_ctl type_opt_set_str takes an option id and a string" };
+                internal_error("internal: cover_ctl type_opt_set_str takes an option id and a string");
             }
             const AsciiArg s = spill_ascii_arg(args[1], "cover.type_opt");
             b_.CreateCall(RUNTIME_FN(rt_cover_type_opt_set_str),
@@ -701,7 +695,7 @@ void BodyEmitter::lower_cover_ctl(Index i) {
         }
         case CoverOp::SetName: {
             if (args.size() != 2) {
-                throw BackendError{ ErrorReason::Internal, "internal: cover_ctl set_inst_name takes a string" };
+                internal_error("internal: cover_ctl set_inst_name takes a string");
             }
             const AsciiArg s = spill_ascii_arg(args[1], "cover.name");
             b_.CreateCall(RUNTIME_FN(rt_cover_set_inst_name),
@@ -709,7 +703,7 @@ void BodyEmitter::lower_cover_ctl(Index i) {
             return;
         }
         default:
-            throw BackendError{ ErrorReason::Internal, "internal: non-statement op on a cover_ctl" };
+            internal_error("internal: non-statement op on a cover_ctl");
     }
 }
 
@@ -1001,8 +995,7 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
     const bool assoc     = named_ty.kind == Type::Kind::Assoc;
     const bool container = queue || assoc || named_ty.kind == Type::Kind::DynArray;
     if (slice != kMemSliceNone && (slice == kMemSliceQueue) != queue) {
-        throw BackendError{ ErrorReason::Internal,
-                            "internal: a slice of a queue is a queue slice, and no other slice is" };
+        internal_error("internal: a slice of a queue is a queue slice, and no other slice is");
     }
 
     const bool        flat = !container && !g.is_agg;
@@ -1045,8 +1038,7 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
     if (assoc) {
         const AssocKeyInfo key = assoc_key_info(named);
         if (key.is_string || key.is_agg) {
-            throw BackendError{ ErrorReason::Internal,
-                                "internal: the index of an associative array a memory load fills is not integral" };
+            internal_error("internal: the index of an associative array a memory load fills is not integral");
         }
         const FieldLayout& planes = layout_of(slot_ty);
         MemTarget          t;
@@ -1546,7 +1538,7 @@ llvm::FunctionCallee Emitter::dist_callee(uint32_t fn) {
         case DistOp::Erlang:
             return RUNTIME_FN(rt_dist_erlang);
     }
-    throw BackendError{ ErrorReason::Internal, "internal: unknown dist op" };
+    internal_error("internal: unknown dist op");
 }
 
 } // namespace clotho::ir::backend

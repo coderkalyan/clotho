@@ -219,8 +219,8 @@ bug "modports/inout_net_resolves" #545 drivers through a modport
 bug "virtual_interfaces/assign_follows_handle" #383 legal code rejected
 bug "virtual_interfaces/force_follows_handle" #383 legal code rejected
 bug "virtual_interfaces/force_release" #494 legal code rejected
-bug "virtual_interfaces/illegal_assertion_procedural" TODO: Assertion item declared inside a clocking block, and #586
-bug "virtual_interfaces/illegal_assertion_property" TODO: Assertion item declared inside a clocking block, and #586
+refused "virtual_interfaces/illegal_assertion_procedural" TODO: Assertion item declared inside a clocking block, and #586
+refused "virtual_interfaces/illegal_assertion_property" TODO: Assertion item declared inside a clocking block, and #586
 bug "virtual_interfaces/illegal_modport_compare" #504 illegal code accepted
 bug "virtual_interfaces/illegal_param_value_type" #504 illegal code accepted
 bug "virtual_interfaces/modport_from_handle" #383 legal code rejected
@@ -311,12 +311,12 @@ bug "concurrent_statements/cover_sequence_empty_match" #383 legal code rejected,
 bug "concurrent_statements/cover_property_vacuous_success" #526 the pass action does not run when an assertion succeeds vacuously
 bug "concurrent_statements/cover_sequence_multiplicity" #528 `cover sequence` reports only the first match of an attempt
 bug "concurrent_statements/expect_next_clocking_event" #671 `expect` starts on a clock tick that is already under way
-bug "concurrent_statements/expect_concurrent_calls" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
-bug "concurrent_statements/expect_automatic_argument" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
+refused "concurrent_statements/expect_concurrent_calls" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
+refused "concurrent_statements/expect_automatic_argument" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
 bug "concurrent_statements/illegal_cover_sequence_of_property" #504 illegal code accepted
 bug "concurrent_statements/pending_at_end" #665 an assertion still undecided at `$finish` runs its fail action
 bug "concurrent_statements/vacuity_abort" #673 an attempt accepted by `accept_on` counts as a nonvacuous success
-bug "concurrent_statements/expect_wide_automatic" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
+refused "concurrent_statements/expect_wide_automatic" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
 bug "concurrent_statements/vacuity_always_range" #652 a `|->` with a ranged antecedent reports its pass one tick late
 bug "procedural_assertions/action_writes_automatic_illegal" #504 illegal code accepted
 bug "procedural_assertions/action_const_cast" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
@@ -352,8 +352,8 @@ bug "procedural_assertions/reactive_glitch" #515 a procedural concurrent asserti
 bug "procedural_assertions/saved_per_attempt" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
 bug "procedural_assertions/static_loop_variable" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
 bug "assertion_clock_and_disable/clock_from_sequence" #679 a clock written under `not` stops with an internal error
-bug "assertion_clock_and_disable/clocking_block_outside_unclocked" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
-bug "assertion_clock_and_disable/clocking_input_equivalence" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "assertion_clock_and_disable/clocking_block_outside_unclocked" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "assertion_clock_and_disable/clocking_input_equivalence" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
 bug "assertion_clock_and_disable/clocking_input_skew" #504 illegal code accepted
 bug "assertion_clock_and_disable/default_clocking_nested_module" #383 legal code rejected
 bug "assertion_clock_and_disable/default_clocking_leads_multiclock" #680 a clock after `##1` replaces the default clock of the whole assertion, and TODO: Sequence automaton beyond one clock and no data
@@ -403,7 +403,7 @@ bug "sequence_operators/repetition_open_range" #528 `cover sequence` reports onl
 bug "sequence_operators/repetition_unbounded_range" #528 `cover sequence` reports only the first match of an attempt
 bug "sequence_declarations/bool_aggregate" #383 legal code rejected
 bug "sequence_declarations/automatic_actual" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
-bug "sequence_declarations/declared_in_clocking_block" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "sequence_declarations/declared_in_clocking_block" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
 bug "sequence_declarations/default_scope" #646 a sequence formal's default reads another formal, not the outer name
 bug "sequence_declarations/event_formal_comma" #383 legal code rejected, and TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
 bug "sequence_declarations/illegal_cycle_actual" #504 illegal code accepted
@@ -412,7 +412,7 @@ bug "sequence_declarations/illegal_formal_chandle" #504 illegal code accepted
 bug "sequence_declarations/optional_syntax" #383 legal code rejected
 bug "sequence_declarations/typed_cast_context" #645 a sequence or property actual is not cast before it replaces the formal
 bug "sequence_declarations/untyped_self_determined" #645 a sequence or property actual is not cast before it replaces the formal
-bug "property_declarations/declared_in_clocking_block" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "property_declarations/declared_in_clocking_block" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
 bug "property_declarations/recursion_after_other_advances" #383 legal code rejected, and TODO: Sequence automaton beyond one clock and no data
 bug "property_declarations/undecided_at_finish" #665 an assertion still undecided at `$finish` runs its fail action
 bug "property_declarations/declared_outside_modules" #648 asserting two package variables of one name crashes the compiler

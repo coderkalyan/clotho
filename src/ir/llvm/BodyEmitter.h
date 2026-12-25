@@ -10,6 +10,15 @@ namespace clotho::ir::backend {
 
 class BodyEmitter : private Emitter {
 public:
+    // The source of the instruction being lowered; invalid outside one.
+    [[nodiscard]] SourceSpan current_span() const override {
+        if (gen_inst_ == kNoGenInst) {
+            return {};
+        }
+        const auto i = static_cast<Index>(gen_inst_);
+        return SourceSpan{ ir_->loc(i), ir_->end(i) };
+    }
+
     explicit BodyEmitter(DesignEmitter& design, BodyKind kind = BodyKind::None)
       : Emitter(static_cast<EmitShared&>(design))
       , design_(design)
