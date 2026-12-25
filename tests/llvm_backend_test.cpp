@@ -4198,6 +4198,41 @@ TEST_CASE("$fread into an integral variable ignores start and count") {
     std::remove(path);
 }
 
+// LRM 21.3.4.4: $fread(mem, fd, , count) leaves start omitted and begins at the lowest address.
+TEST_CASE("$fread accepts omitted start and count arguments") {
+    const char* path = "clotho_fread_empty_args_test.bin";
+    write_file(path, std::string("ABCDEFGH", 8));
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, a, b, c, d, e;
+            logic [7:0] up [0:3];
+            logic [7:0] off [5:2];
+            logic [7:0] dyn [];
+            logic [7:0] aa [int];
+            initial begin
+                up = '{default: "."};
+                off = '{default: "."};
+                dyn = new[3];
+                dyn = '{default: "."};
+                fd = $fopen(")") + path + R"(", "rb");
+                a = $fread(up, fd, , 1);
+                b = $fread(off, fd, , 2);
+                c = $fread(dyn, fd, , 1);
+                d = $fread(aa, fd, , 1);
+                e = $fread(up, fd, 2, );
+                $display("%0d %c%c%c%c | %0d %c%c%c%c | %0d %c%c%c | %0d %c | %0d",
+                         a, up[0], up[1], up[2], up[3],
+                         b, off[2], off[3], off[4], off[5],
+                         c, dyn[0], dyn[1], dyn[2],
+                         d, aa[0], e);
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 A.FG | 2 BC.. | 1 D.. | 1 E | 2\n");
+    std::remove(path);
+}
+
 // -- Z elision --
 //
 // Signals the may-z analysis proves z-free store no z word (%logic.nz.W slots);
