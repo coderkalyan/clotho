@@ -18,9 +18,6 @@
 //!   answer takes. A ⊥ is no part of a match (see [`tight`]), so only a tail
 //!   of ⊤ adds any, and `horizon` and `longest` bound how much of it can
 //!   matter.
-//! - The rules apply to the empty word as to any other. F.5.3.1 states them
-//!   for a nonempty w, but its `nexttime` rule and F.5.3.2 reach the empty
-//!   word.
 
 use std::ops::Range;
 
@@ -67,6 +64,11 @@ impl<Z: Clone> Word<Z> {
     /// |w| = 0.
     fn is_empty(&self) -> bool {
         self.letters.is_empty() && self.tail.is_none()
+    }
+
+    /// |w| > 1.
+    fn has_next(&self) -> bool {
+        self.letters.len() > 1 || self.tail.is_some()
     }
 
     /// The indices 0 ≤ i < |w| that a rule quantifying over them has to try.
@@ -172,8 +174,12 @@ pub enum TopLevel {
 ///
 /// Weak and strong satisfaction by a finite word (F.5.3.2) are neutral
 /// satisfaction by that word followed by ⊤^ω and by ⊥^ω.
+///
+/// `w` is nonempty: F.5.3.1 gives a property no meaning on the empty word, and
+/// this panics on one.
 #[must_use]
 pub fn neutral<Z: Valuation + Clone>(w: &Word<Z>, p: &Property) -> bool {
+    assert!(!w.is_empty(), "{p:?} on the empty word");
     match p {
         // w̄ ⊭ P.
         Property::Not(p) => !neutral(&w.dual(), p),
@@ -187,8 +193,10 @@ pub fn neutral<Z: Valuation + Clone>(w: &Word<Z>, p: &Property) -> bool {
             .all(|j| neutral(&w.suffix(j), p)),
         Property::Or(p1, p2) => neutral(w, p1) || neutral(w, p2),
         Property::And(p1, p2) => neutral(w, p1) && neutral(w, p2),
-        // |w| = 0 or w^{1..} ⊨ P.
-        Property::Nexttime(p) => w.is_empty() || neutral(&w.suffix(1), p),
+        // |w| ≤ 1 or w^{1..} ⊨ P. F.5.3.1 prints |w| = 0, which asks for P on
+        // the empty word, outside its own domain. 16.12.10 and the rewrite of
+        // F.5.1.2 make `nexttime P` true when there is no further tick.
+        Property::Nexttime(p) => !w.has_next() || neutral(&w.suffix(1), p),
         // P2 from some j and P1 from every i < j, or P1 from every i.
         Property::Until(p1, p2) => {
             let p1_from = |i| neutral(&w.suffix(i), p1);

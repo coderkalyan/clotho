@@ -2,8 +2,8 @@
 
 //! Neutral satisfaction against F.5.3.1. Each expected set of words is worked
 //! out from the rule it cites and stated as a plain predicate on the letters,
-//! then checked on every word up to a length: alone, followed by ⊤^ω, and
-//! followed by ⊥^ω.
+//! then checked on every nonempty word up to a length: alone, followed by
+//! ⊤^ω, and followed by ⊥^ω.
 
 mod common;
 
@@ -18,7 +18,7 @@ use sva_model::{TopLevel, Word, disabled, neutral, passes, tight};
 
 type W = Word<Bits>;
 
-/// Every word of at most `max_len` letters, alone and before each tail.
+/// Every nonempty word of at most `max_len` letters before the tail, if any.
 fn all_words(props: u32, max_len: usize) -> Vec<W> {
     let tails = [None, Some(Tail::Top), Some(Tail::Bottom)];
     words(props, max_len)
@@ -29,6 +29,7 @@ fn all_words(props: u32, max_len: usize) -> Vec<W> {
                 tail,
             })
         })
+        .filter(|w| !ended(w, 0))
         .collect()
 }
 
@@ -124,7 +125,7 @@ fn weak_needs_every_prefix_to_extend_to_a_match() {
     // w^{0,j}⊤^ω has a prefix that matches unless one of the letters of
     // w^{0,j} already rules the match out.
     check(&weak(a_then_b()), 4, |w| {
-        (ended(w, 0) || sat_at(w, 0, A)) && (ended(w, 1) || sat_at(w, 1, B))
+        sat_at(w, 0, A) && (ended(w, 1) || sat_at(w, 1, B))
     });
 }
 
@@ -170,8 +171,16 @@ fn a_finite_word_holds_strongly_holds_is_pending_or_fails() {
     // 16.12.2: strong(R) wants a match, and weak(R) wants no prefix that
     // shows there cannot be one. A word that ends first leaves the one
     // pending and the other holding.
-    assert_eq!(answers(&[], &strong), PENDING);
-    assert_eq!(answers(&[], &weak), HOLDS);
+    // The empty word has no neutral satisfaction (F.5.3.1), only the other
+    // two.
+    for p in [&strong, &weak] {
+        let empty = |tail| Word {
+            letters: Vec::<Letter<Bits>>::new(),
+            tail: Some(tail),
+        };
+        assert!(neutral(&empty(Tail::Top), p));
+        assert!(!neutral(&empty(Tail::Bottom), p));
+    }
     assert_eq!(answers(&[a], &strong), PENDING);
     assert_eq!(answers(&[a], &weak), HOLDS);
 
@@ -206,7 +215,7 @@ fn not_of_a_boolean_is_the_negated_boolean() {
         for form in [strong, weak] {
             let not_b = not(form(Seq::Bool(b.clone())));
             let negated = form(Seq::Bool(negated.clone()));
-            for w in all_words(2, 3).iter().filter(|w| !ended(w, 0)) {
+            for w in &all_words(2, 3) {
                 assert_eq!(neutral(w, &not_b), neutral(w, &negated), "{b:?} on {w:?}");
             }
         }
@@ -220,9 +229,11 @@ fn or_and_and_combine_their_operands_on_one_word() {
     let or = Property::Or(Box::new(p1()), Box::new(p2()));
     let and = Property::And(Box::new(p1()), Box::new(p2()));
     check(&or, 4, |w| {
-        sat_at(w, 0, A) || ended(w, 0) || sat_at(w, 1, B)
+        sat_at(w, 0, A) || ended(w, 1) || sat_at(w, 1, B)
     });
-    check(&and, 4, |w| sat_at(w, 0, A) && sat_at(w, 1, B));
+    check(&and, 4, |w| {
+        sat_at(w, 0, A) && (ended(w, 1) || sat_at(w, 1, B))
+    });
 }
 
 #[test]
@@ -245,13 +256,23 @@ fn implication_starts_the_consequent_on_the_last_letter_of_the_match() {
 }
 
 #[test]
-fn nexttime_holds_on_the_empty_word_and_otherwise_drops_a_letter() {
+fn nexttime_holds_with_no_next_letter_and_otherwise_drops_a_letter() {
+    // 16.12.10. The operands differ on the empty word, and none is asked
+    // about it.
     check(&nexttime(strong(prop(A))), 4, |w| {
-        ended(w, 0) || sat_at(w, 1, A)
+        ended(w, 1) || sat_at(w, 1, A)
     });
-    // The empty word that follows a last letter satisfies weak(a).
     check(&nexttime(weak(prop(A))), 4, |w| {
         ended(w, 1) || sat_at(w, 1, A)
+    });
+    check(&nexttime(not(weak(prop(A)))), 4, |w| {
+        ended(w, 1) || !dual_sat_at(w, 1, A)
+    });
+    // s_nexttime P is not nexttime not P (F.3.4), false with no next letter.
+    let s_nexttime = |p| not(nexttime(not(p)));
+    check(&s_nexttime(weak(prop(A))), 4, |w| sat_at(w, 1, A));
+    check(&s_nexttime(not(strong(prop(A)))), 4, |w| {
+        !ended(w, 1) && !dual_sat_at(w, 1, A)
     });
 }
 
