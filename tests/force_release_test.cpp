@@ -464,34 +464,276 @@ TEST_CASE("force: a variable an output port copies into takes the force, and the
     CHECK(run_capture_finish(release_only) == "0 chg v=0\n10 chg v=1\n12 chg v=z\n18 s v=z\n20 chg v=1\n21 s v=1\n");
 }
 
-// LRM 10.6.2: releasing a bit or part of a forced range frees only those bits, the
-// rest stay forced. A force site is released as a unit, so executing a release
-// that overlaps an ACTIVE site without covering all of it stops the run with a
-// diagnostic, instead of releasing all of it (or none: `force bus = ..; release
-// bus[0];` read 1111 where iverilog 13 prints 1110). A release that covers the
-// site, misses it or meets a site that is not forced at that moment is exact, as
-// before: the overlap below is a force that happens after the release.
-TEST_CASE("release of part of an active forced range stops the run") {
-    const test::DesignRun run = test::run_design_captured(R"(
-        module m;
-            logic [3:0] in = 4'b0;
-            wire [3:0] bus = in;
-            initial begin
-                #1 force bus[3:2] = 2'b11;
-                #1 release bus[3:2];
-                $display("ok %b", bus);
-                #1 force bus[2:1] = 2'b11;
-                #1 release bus[2:1];
-                $display("again %b", bus);
-                #1 force bus = 4'b1111;
-                #1 release bus[0];
-                $display("not reached %b", bus);
-                $finish;
-            end
-        endmodule)");
-    CHECK(run.out == "ok 0000\nagain 0000\n");
-    CHECK(test::design_exit_code(run) != 0);
-    CHECK(run.err.find("release of part of an active force is not supported") != std::string::npos);
+// LRM 10.6.2, 11.5.1: a chain of constant selects refers to fixed bits of a net,
+// through packed dimensions, members and ranges of either direction.
+TEST_CASE("force: a chain of constant selects of a net forces and releases the bits it names") {
+    CHECK(run_capture_finish(R"(
+module top;
+  typedef struct packed {logic [3:0] hi; logic [3:0] lo;} pair_t;
+  typedef struct packed {logic [3:0] op; pair_t arg; logic [3:0] tail;} ins_t;
+  typedef union packed {logic [7:0] b; pair_t p;} u_t;
+  wire [1:0][1:0][3:0] m;
+  wire ins_t n;
+  wire u_t u;
+  wire pair_t [1:0] a;
+  wire [0:1][0:3] b;
+  wire [4:11] c;
+  wire [0:3][3:0] q;
+  assign m = 16'h0;
+  assign n = 16'h0;
+  assign u = 8'h0;
+  assign a = 16'h0;
+  assign b = 8'h0;
+  assign c = 8'h0;
+  assign q = 16'h0;
+  initial begin
+    force m[1][0][2] = 1'b1;
+    force m[0][1] = 4'ha;
+    force n.arg.hi[1] = 1'b1;
+    force n.arg[0] = 1'b1;
+    force u.p.hi[2:1] = 2'b11;
+    force a[1].lo[3] = 1'b1;
+    force b[1][0] = 1'b1;
+    force c[4 +: 3] = 3'b001;
+    force c[11 -: 2] = 2'b10;
+    force q[2 +: 2] = 8'h5a;
+    #1 $display("%h %h %h %h %h %h %h", m, n, u, a, b, c, q);
+    release m[1][0];
+    release n.arg;
+    release u.b[6];
+    release a[1];
+    release c[4:6];
+    release q[2];
+    $display("%h %h %h %h %h %h %h", m, n, u, a, b, c, q);
+    $finish;
+  end
+endmodule
+)") == "04a0 0210 60 0800 08 22 005a\n00a0 0000 20 0000 08 02 000a\n");
+}
+
+// LRM 10.6.2: a force takes the bits it names from the forces before it, and a
+// release frees the bits it names, which take their drivers' value; the rest stay
+// forced and keep following their right-hand side.
+TEST_CASE("force: overlapping forces and releases of parts of them act on each bit") {
+    CHECK(run_capture_finish(R"(
+module top;
+  logic [7:0] x = 8'hff;
+  logic [3:0] y = 4'h0;
+  logic [199:0] d = '0;
+  wire [7:0] w;
+  wire [199:0] z;
+  assign w = 8'h00;
+  assign z = d;
+  initial begin
+    force w = x;
+    #1 $display("%h", w);
+    force w[5:2] = y;
+    #1 $display("%h", w);
+    x = 8'h55;
+    y = 4'h6;
+    #1 $display("%h", w);
+    release w[3:0];
+    $display("%h", w);
+    x = 8'haa;
+    y = 4'h9;
+    #1 $display("%h", w);
+    release w[7:6];
+    $display("%h", w);
+    force z = '1;
+    release z[131:4];
+    #1 $display("%h", z);
+    d = {100{2'b10}};
+    #1 $display("%h", z);
+    release z[199:100];
+    #1 $display("%h", z);
+    $finish;
+  end
+endmodule
+)") == "ff\nc3\n59\n50\na0\n20\n"
+       "fffffffffffffffff00000000000000000000000000000000f\n"
+       "fffffffffffffffffaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaf\n"
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaf\n");
+}
+
+// LRM 11.5.1: a write outside the range of a select's base has no effect, so of
+// a force reaching past a net, or past an element of one, only the bits that
+// exist are forced, with the bits of the value that belong to them.
+TEST_CASE("force: only the bits of a net select that exist are forced") {
+    CHECK(run_capture_finish(R"(
+module top;
+  int calls = 0;
+  function logic [1:0] f();
+    calls++;
+    return 2'b11;
+  endfunction
+  wire [7:0] hi, lo, off;
+  wire [0:7] up;
+  wire [1:0][7:0] p;
+  wire [3:0] a [2];
+  assign hi = 8'hff;
+  assign lo = 8'hff;
+  assign off = 8'hff;
+  assign up = 8'hff;
+  assign p = 16'h0;
+  initial begin
+    force hi[9:6] = 4'b0001;
+    force lo[1:-2] = 4'b0110;
+    force up[6:9] = 4'b0110;
+    force p[0][9:6] = 4'hf;
+    force off[9:8] = f();
+    force p[2] = {4{f()}};
+    force off[1'bx] = 1'b0;
+    force a[2] = {2{f()}};
+    release off[9:8];
+    release a[2];
+    #1 $display("%h %h %h %h %h %b %b %0d", hi, lo, off, up, p, a[0], a[1], calls);
+    release hi[7:6];
+    release lo[3:-4];
+    release up;
+    release p[0];
+    $display("%h %h %h %h", hi, lo, up, p);
+    $finish;
+  end
+endmodule
+)") == "7f fd ff fd 00c0 zzzz zzzz 3\nff ff ff 0000\n");
+}
+
+// LRM 10.6.2: bits, parts and members of the elements of an unpacked net, and of
+// a net of an unpacked struct, while its drivers keep driving the rest: an
+// assignment, a declaration's, the ports of an instance and of an array of them.
+TEST_CASE("force: a part of an unpacked net is forced over its drivers") {
+    CHECK(run_capture_finish(R"(
+module drv(output [7:0] o, input [7:0] i);
+  assign o = i;
+endmodule
+module top;
+  typedef struct packed {logic [3:0] hi; logic [3:0] lo;} pair_t;
+  typedef struct {logic [7:0] a; logic [7:0] b;} us_t;
+  logic [7:0] d = 8'h00;
+  wire [7:0] v [2];
+  wire pair_t p [0:1];
+  wire us_t s;
+  wire [7:0] m [2][3];
+  wire [7:0] o [3];
+  assign v[0] = d;
+  assign v[1] = d;
+  assign p[0] = d;
+  assign p[1] = d;
+  assign s.a = d;
+  drv u (s.b, d);
+  drv us [2] (o[0:1], d);
+  drv u2 (o[2], d);
+  task show;
+    $display("%h %h %h %h %h %h | %h %h %h", v[0], v[1], p[0], p[1], s.a, s.b, o[0], o[1], o[2]);
+  endtask
+  always @(v[0]) $display("v0 %h", v[0]);
+  initial begin
+    #1 force v[0][7:6] = 2'b01;
+    force v[1][3] = 1'b1;
+    force p[1].hi[1] = 1'b1;
+    force s.a[1] = 1'b1;
+    force m[1][2][4] = 1'b1;
+    force o[1][7:4] = 4'hf;
+    force o[2] = 8'h99;
+    #1 show;
+    $display("%b %b %b", m[1][2], m[1][1], m[0][2]);
+    d = 8'h05;
+    #1 show;
+    release v[1];
+    release p[1].hi;
+    release s.a;
+    release o;
+    #1 show;
+    $finish;
+  end
+endmodule
+)") == "v0 00\nv0 40\n"
+       "40 08 00 20 02 00 | 00 f0 99\n"
+       "zzz1zzzz zzzzzzzz zzzzzzzz\n"
+       "v0 45\n"
+       "45 0d 05 25 07 05 | 05 f5 99\n"
+       "45 05 05 05 05 05 | 05 05 05\n");
+}
+
+// The resolver of an unpacked net builds the net's whole value, which for a large
+// one the stack does not hold.
+TEST_CASE("force: a bit of a large unpacked net") {
+    CHECK(run_capture_finish(R"(
+module top;
+  logic [31:0] d = 5;
+  wire [31:0] s [600000];
+  assign s[3] = d;
+  initial begin
+    force s[1][7] = 1'b1;
+    #1 d = 6;
+    #1 $display("%h %b", s[3], s[1]);
+    $finish;
+  end
+endmodule
+)") == "00000006 zzzzzzzzzzzzzzzzzzzzzzzz1zzzzzzz\n");
+}
+
+// LRM 10.6.2, 10.3.3: with a net delay or a delayed driver, the bits a release
+// frees take their drivers' value and the others stay forced.
+TEST_CASE("force: a release of part of a forced net with a delay") {
+    CHECK(run_capture_finish(R"(
+module top;
+  logic [7:0] d = 8'h00;
+  wire [7:0] #5 w = d;
+  wire [7:0] #5 n;
+  assign n = d;
+  initial begin
+    #10 force w[3:0] = 4'hf;
+    force n[3:0] = 4'hf;
+    $display("%h %h", w, n);
+    #1 d = 8'h55;
+    #10 $display("%h %h", w, n);
+    d = 8'haa;
+    #1 release w[1:0];
+    release n[1:0];
+    $display("%h %h", w, n);
+    #10 $display("%h %h", w, n);
+    release w;
+    release n;
+    $display("%h %h", w, n);
+    $finish;
+  end
+endmodule
+)") == "0f 0f\n5f 5f\n5d 5e\nae ae\naa aa\n");
+}
+
+// LRM 10.6.2, 23.3.3: a force of, and an output port onto, a 2-state member of a
+// 4-state net.
+TEST_CASE("force: a 2-state member of a net takes a force and a port") {
+    CHECK(run_capture_finish(R"(
+module src (output logic o, input logic i);
+  assign o = i;
+endmodule
+module top;
+  logic [1:0] d = 2'b00;
+  logic a = 1'b1;
+  wire struct packed {bit b; logic l;} s, t;
+  wire struct packed {bit [3:0] b; logic [3:0] l;} r;
+  assign s = d;
+  assign r = 8'h00;
+  src u (.o(t.b), .i(a));
+  initial begin
+    #1 $display("%b %b", t, t.b);
+    force s.b = 1'b1;
+    force r.b = 5;
+    #1 $display("%b %h", s, r);
+    d = 2'b01;
+    a = 1'b0;
+    #1 $display("%b %b", s, t);
+    release s.b;
+    force t.b = 1'b1;
+    #1 $display("%b %b", s, t);
+    release t.b;
+    $display("%b", t);
+    $finish;
+  end
+endmodule
+)") == "1z 1\n10 50\n11 0z\n01 1z\n0z\n");
 }
 
 // `force a = '{..}` of a whole unpacked net array registered a force site as wide as

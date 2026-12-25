@@ -2252,7 +2252,7 @@ public:
 // What the scheduler trace needs to know about a store that belongs to a force or a
 // procedural `assign` (LRM 10.6; docs/design/scheduler-trace.md, rule R14). The state
 // of an override lives in hidden signals the frontend lowers (a variable's `<var>$force_site`
-// and `<var>$assign_site`, the `active` flag of a net's force site), and the value it gives
+// and `<var>$assign_site`, the mask of a net's forced bits), and the value it gives
 // is stored by plain stores, so the backend cannot tell the stores that begin, end and apply
 // an override from any other store. The frontend marks them, by instruction index in a
 // sparse table of the body (Ir::override_mark), the way a construct's end is recorded.
@@ -2266,31 +2266,30 @@ public:
 enum class OverrideKind : uint8_t {
     // The store writes the state signal that is its lvalue: a variable's `force_site` (a
     // `force` site's id, zero for `release`), its `assign_site` (an `assign` site's id, zero
-    // for `deassign`), or the `active` flag of one force site of a net (1, zero for `release`).
+    // for `deassign`), or the mask of the forced bits of a net, from a force or a release.
     ForceState,
     AssignState,
     SiteState,
     // The store gives its lvalue the value the override holds: the statement that began it,
     // or the process that re-evaluates its right-hand side while it stays in force. A
     // ForceApply and an AssignApply target a variable and name the layer's state signal in
-    // `state`; a SiteApply is the force statement's immediate store of its value into the net,
-    // names the site's `active` flag in `state` and the signal that holds its forced value in
-    // `shadow`.
+    // `state`.
     ForceApply,
     AssignApply,
-    SiteApply,
-    // The store is the net resolver's one store of a net that has force sites: the fold of
-    // its drivers with every active site laid over it.
+    // The store is the net resolver's one store of a net that has force sites: the value
+    // of its drivers with the forced bits laid over it. A store, which names the mask of
+    // those bits in `state` and the signal that holds their value in `shadow`, or the
+    // copy of a whole unpacked net, which names neither.
     Resolve,
 };
 
 struct OverrideMark {
     OverrideKind kind = OverrideKind::ForceState;
-    // The lvalue of a state signal, an instruction before the store: ForceApply, AssignApply
-    // and SiteApply. kNoIndex for the other kinds.
+    // The lvalue of a state signal, an instruction before the store: ForceApply and
+    // AssignApply, and Resolve's mask. kNoIndex for the other kinds.
     Index state = kNoIndex;
     // The lvalue of the signal that holds the forced value, an instruction before the store:
-    // SiteApply. kNoIndex for the other kinds.
+    // Resolve. kNoIndex for the other kinds.
     Index shadow = kNoIndex;
 
     bool operator==(const OverrideMark&) const = default;
