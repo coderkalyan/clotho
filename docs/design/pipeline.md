@@ -165,11 +165,20 @@ instead, which takes longer to compile and produces faster code.
 
 With **`clotho run`**, the machine code is loaded into the running `clotho` process and
 called there. With **`clotho build`**, it is written to object files and linked with the
-runtime library into an executable, which doesn't need Clotho to run
-(`executables.md`).
+runtime library into an executable, which doesn't need Clotho to run.
 
-Both start the simulation through the same function of the runtime, and the generated code
-is the same, so a design behaves the same either way.
+Building an executable needs no compiler or linker on the machine. Clotho contains the
+LLVM linker, the runtime library and the startup files that a C compiler would add. The
+runtime in an executable is compiled separately from the one in Clotho, in a way that
+doesn't need a C++ library. The result depends only on the system's C library, which has to
+be at least as new as the one Clotho was built for.
+
+The two also compile for different processors. `clotho run` uses every instruction the
+machine has. An executable may be copied to another machine, so `clotho build` compiles for
+an older one by default: x86-64-v2, Apple M1 or generic Armv8-A. `--cpu` selects another.
+
+Both start the simulation through the same function of the runtime, so a design behaves the
+same either way.
 
 The *runtime* (`src/runtime/`) is a C++ library with the parts of the simulator that don't
 depend on the design: formatting and file access, strings and containers, the garbage

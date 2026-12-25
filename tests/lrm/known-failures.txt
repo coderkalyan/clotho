@@ -304,7 +304,6 @@ bug "interface_classes/return_extending_interface" #383 legal code rejected
 bug "random_variables_and_randomize/args_unconstrained" #383 legal code rejected
 bug "random_variables_and_randomize/hooks_inactive_object" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/hooks_rand_mode" #564 `rand_mode` acts on the object, not the handle
-bug "random_variables_and_randomize/hooks_super" #563 the `super` hook is skipped
 bug "random_variables_and_randomize/hooks_shared_object" #568 hooks run in the wrong order or recurse
 bug "random_variables_and_randomize/illegal_rand_mode_query_array" #566 a query of a whole array is accepted
 bug "random_variables_and_randomize/object_handle_inactive" #564 `rand_mode` acts on the object, not the handle, and TODO: Constraint blocks, and TODO: Inline constraints
@@ -318,7 +317,6 @@ bug "random_generation_and_stability/static_process_per_instance" #571 no initia
 bug "random_generation_and_stability/static_object" #571 no initialization RNG per instance
 bug "randcase_and_randsequence/rc_no_items" #504 illegal code accepted
 bug "randcase_and_randsequence/rc_sum_wraps_to_zero" #684 a sum of zero takes no branch
-bug "randcase_and_randsequence/rs_break_nested" #569 a nested `randsequence` crashes the compiler
 bug "randcase_and_randsequence/rs_case_evaluation" #686 items after the match are not evaluated
 bug "randcase_and_randsequence/rs_rand_join_out_of_range" #504 illegal code accepted
 bug "randcase_and_randsequence/rs_value_in_expressions" #383 legal code rejected
@@ -1263,8 +1261,8 @@ refused "interface_classes/randomize_classes_and_instances" TODO: Constraint blo
 refused "interface_classes/randomize_inline_scope" TODO: Constraint blocks, and TODO: Inline constraints
 refused "interface_classes/randomize_inline_state" TODO: Constraint blocks, and TODO: Inline constraints
 refused "interface_classes/randomize_object_modes" TODO: Constraint blocks, and TODO: constraint_mode()
-refused "random_variables_and_randomize/args_array" #567 an inactive variable is not randomized, and TODO: Inline constraints, and TODO: randomize(x) naming a non-rand property, and TODO: rand_mode() on a subelement
-refused "random_variables_and_randomize/args_override_rand_mode" #567 an inactive variable is not randomized, and TODO: Inline constraints
+refused "random_variables_and_randomize/args_array" TODO: Inline constraints, and TODO: randomize(x) naming a non-rand property, and TODO: rand_mode() on a subelement
+refused "random_variables_and_randomize/args_override_rand_mode" TODO: Inline constraints
 refused "random_variables_and_randomize/args_enum" TODO: randomize(x) naming a non-rand property, and TODO: Inline constraints
 refused "random_variables_and_randomize/args_object" TODO: Constraint blocks, and TODO: randomize(x) naming a non-rand property
 refused "random_variables_and_randomize/args_set" TODO: Constraint blocks, and TODO: randomize(x) naming a non-rand property
@@ -1351,7 +1349,7 @@ refused "random_generation_and_stability/scope_fixed_array" TODO: Inline constra
 refused "random_generation_and_stability/scope_four_state" TODO: Inline constraints
 refused "random_generation_and_stability/scope_in_class_method" TODO: Constraint blocks, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_in_expression" TODO: Inline constraints
-refused "random_generation_and_stability/scope_no_arguments" #570 `std::randomize()` without arguments, and TODO: Inline constraints
+refused "random_generation_and_stability/scope_no_arguments" TODO: Inline constraints
 refused "random_generation_and_stability/scope_omitted_parentheses" TODO: Constraint solver and the random-variable model
 refused "random_generation_and_stability/scope_real" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_related_variables" TODO: Inline constraints
@@ -2133,17 +2131,7 @@ refused "file_input/sscanf_from_bytes" #145 `$sscanf` from an unpacked array of 
 refused "file_input/sscanf_into_source" #87 scan and plusargs tasks require a literal format or search string
 refused "memory_files/assoc_wildcard" #58 `$writememh` / `$writememb` are not implemented
 bug "memory_files/uneven_subarrays" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets
-bug "random_variables_and_randomize/args_inactive_unconstrained" #567 an inactive variable is not randomized
-bug "random_variables_and_randomize/hooks_direct_inherited" #563 the `super` hook is skipped
-bug "random_variables_and_randomize/hooks_direct_super" #563 the `super` hook is skipped
-bug "random_variables_and_randomize/hooks_extern" #563 the `super` hook is skipped
-bug "random_variables_and_randomize/interface_handle" #615 a `rand` handle of interface class type crashes the compiler
-bug "random_variables_and_randomize/interface_handle_hooks" #615 a `rand` handle of interface class type crashes the compiler
-bug "random_variables_and_randomize/interface_handle_null" #615 a `rand` handle of interface class type crashes the compiler
 bug "random_variables_and_randomize/interface_handle_inactive" #564 `rand_mode` acts on the object, not the handle
-bug "randcase_and_randsequence/rs_nested_block_variable" #569 a nested `randsequence` crashes the compiler
-bug "randcase_and_randsequence/rs_nested_production_argument" #569 a nested `randsequence` crashes the compiler
-bug "random_generation_and_stability/scope_no_arguments_in_method" #570 `std::randomize()` without arguments
 bug "query_functions/dimensions_constant_enum" #816 array queries count a dimension for enum, packed struct or string elements
 bug "query_functions/dimensions_constant_real" #359 array query functions reject a `real` operand
 bug "query_functions/dimensions_constant_scalar" #781 `$dimensions` of a 1-bit scalar is 0
@@ -2230,5 +2218,3 @@ refused "dynamic_arrays/illegal_new_in_expression" #504 illegal code accepted
 refused "associative_arrays/alloc_struct_member" TODO: Associative-array literal with an aggregate value element
 refused "array_locator_methods/index_second_dimension" #738 `item.index` of dimension 2 is reported as unsupported, not illegal
 refused "array_ordering_and_reduction/index_dimension_two" #738 `item.index` of dimension 2 is reported as unsupported, not illegal
-refused "randcase_and_randsequence/rs_nested_task_variables" #569 a nested `randsequence` crashes the compiler
-refused "random_generation_and_stability/scope_no_arguments_plain" #570 `std::randomize()` without arguments

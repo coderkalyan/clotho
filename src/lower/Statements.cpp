@@ -780,10 +780,12 @@ void Lowerer::lower_fork(const BlockStatement& blk, hir::Builder& b) {
         // A process body's other variables are module signals, which a child
         // reaches as the body does.
         d.locals = &no_locals;
-        for (const ValueSymbol* sym : proc_fork_refs_) {
-            if (proc_fork_boxes_.contains(sym)) {
-                boxed_syms.insert(sym);
-            }
+    }
+    // A process body's captured automatics are in boxes of the process, which a
+    // fork in one of its randsequence productions takes as the body's own do.
+    for (const ValueSymbol* sym : proc_fork_refs_) {
+        if (proc_fork_boxes_.contains(sym)) {
+            boxed_syms.insert(sym);
         }
     }
     d.boxed = &boxed_syms;
@@ -813,10 +815,11 @@ void Lowerer::lower_fork(const BlockStatement& blk, hir::Builder& b) {
         const char* enclosing = fn_ctx_->is_task ? "task" : "function";
         // Every capture rides a GC box: made at body entry for a formal or the
         // return variable, at its declaration for an automatic the body declares,
-        // in the driver for a `rand join` operand's formal. A frame symbol with none
-        // is one nothing boxes.
+        // in the driver for a `rand join` operand's formal, or, seen from a
+        // randsequence production, at the declaration in the process body. A
+        // symbol with none is one nothing boxes.
         for (const ValueSymbol* sym : captures) {
-            if (!fn_ctx_->boxed.contains(sym)) {
+            if (!fn_ctx_->boxed.contains(sym) && !proc_fork_boxes_.contains(sym)) {
                 internal_error("internal: " + std::string(kind_name) + " child that reads the enclosing " + enclosing +
                                "'s '" + std::string(sym->name) + "' has no capture box");
             }

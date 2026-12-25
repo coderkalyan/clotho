@@ -808,9 +808,14 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
     const ir::Ref       u64  = make_int_type(64, false);
     const auto          args = call.arguments();
     if (sub.name == "pre_randomize" || sub.name == "post_randomize") {
-        // The synthesized default is empty (a user override is not BuiltIn and
-        // never reaches here), so an explicit call — typically
-        // `super.pre_randomize()` — has nothing to run.
+        // The synthesized default is empty. Through a class handle it reaches
+        // here only when no class up the chain declares a hook
+        // (called_subroutine), so there is nothing to run but the receiver.
+        // Through an interface class handle the implementing class's hook is
+        // not reached (#696).
+        if (call.thisClass() != nullptr) {
+            (void)lower_expr(*call.thisClass(), b);
+        }
         return std::nullopt;
     }
     if (sub.name == "srandom" || sub.name == "rand_mode") {
