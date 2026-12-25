@@ -202,9 +202,13 @@ The rest follows from that:
   Such a write records the target instance when it executes, which is also what
   LRM 10.4.2 requires (the target is evaluated when the statement runs, so
   reassigning the handle afterwards moves nothing).
-- A subroutine of the interface called through a handle is compiled once per
-  definition, with the handle passed as a hidden first argument, as `this` is for
-  a class method.
+- A subroutine of the interface called through a handle is the instance's own, the
+  one a call by instance name runs, and the handle is the record it is passed. So
+  everything in it that belongs to an instance (`%m`, `fork`, `disable`, a
+  covergroup, a DPI scope) needs nothing of its own. Every instance of the type
+  gets its body of each subroutine that some handle call names. Where the
+  instances share their code the call is direct; otherwise the callee is loaded
+  from the record.
 - An event control over an expression of several members (`@(vif.a & vif.b)`) is
   a sampled wait, not a hidden net: a net would read the handle once, at time 0,
   before the testbench has assigned it.

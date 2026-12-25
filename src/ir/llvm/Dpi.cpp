@@ -410,7 +410,7 @@ void BodyEmitter::dpi_restore_caller(const DpiCallerSave& saved) {
 }
 
 // LRM 35.
-void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f) {
+void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f, llvm::Value* scope) {
     if (ir_->region(ci.args).size() != f.param_types.size()) {
         internal_error(std::format("internal: DPI call to '{}' passes {} arguments for {} formals",
                                    f.name,
@@ -481,8 +481,9 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f)
         b_.CreateStore(proc_arg(), design_.dpi_caller_proc_gv());
     }
     // LRM 35.5.3.
-    llvm::Value* scope_prev =
-      f.dpi_context ? b_.CreateCall(RUNTIME_FN(rt_svdpi_scope_enter), { dpi_scope_value(ci.func) }) : nullptr;
+    llvm::Value* scope_prev = f.dpi_context ? b_.CreateCall(RUNTIME_FN(rt_svdpi_scope_enter),
+                                                            { scope != nullptr ? scope : dpi_scope_value(ci.func) })
+                                            : nullptr;
     llvm::Value* r = b_.CreateCall(cf->getFunctionType(), cf, argv);
     if (scope_prev != nullptr) {
         b_.CreateCall(RUNTIME_FN(rt_svdpi_scope_leave), { scope_prev });

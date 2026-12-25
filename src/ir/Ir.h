@@ -698,9 +698,15 @@ struct TaskCallInfo {
 // virtual call, which resolves through the receiver's vtable slot instead.
 inline constexpr uint32_t kNoIface = UINT32_MAX;
 
-// Extra payload for `CallVirtual` (LRM 8.20): a dynamically-dispatched virtual
-// method call. Resolved via the object's vtable at run time rather than a static
-// FunctionId.
+// VirtualCallInfo::iface_index of a call of an interface's subroutine through a virtual
+// interface handle (LRM 25.9).
+inline constexpr uint32_t kViaHandle = UINT32_MAX - 1;
+
+// Extra payload for `CallVirtual` and `TaskCallVirtual`: a call whose body is chosen at
+// run time. A class method is found in the object's vtable (LRM 8.20). A call through a
+// virtual interface handle runs the body of the instance the handle names (LRM 25.9):
+// `slot` indexes Module::vif_methods, `func` only gives the signature and never runs, and
+// the handle is args[0] but no formal.
 struct VirtualCallInfo {
     // The statically-resolved method (the one slang bound by the handle's static
     // type). Every override shares its signature and return type (LRM 8.20), so it
@@ -726,6 +732,19 @@ struct VirtualCallInfo {
                                                &VirtualCallInfo::iface_index,
                                                &VirtualCallInfo::class_ref,
                                                &VirtualCallInfo::args };
+
+    bool via_handle() const {
+        return iface_index == kViaHandle;
+    }
+
+    // The operands of the formals of `func`, in formal order.
+    ExtraRun<Index> actuals() const {
+        ExtraRun<Index> formals = args;
+        if (via_handle()) {
+            formals.start = static_cast<ExtraIndex>(static_cast<uint32_t>(formals.start) + 1);
+        }
+        return formals;
+    }
 };
 
 // Join discipline of a fork block (LRM 9.3.2). V1 implements Join only.
@@ -2221,7 +2240,7 @@ enum class HandleFamily : uint8_t {
     Signal,
     // Signal that names only a layout: some instance's member, standing for
     // that member of whichever instance a virtual interface handle supplies
-    // (IfaceMember::signal, Function::ctx_member; LRM 25.9).
+    // (IfaceMember::signal; LRM 25.9).
     Layout,
     // FunctionId: callees, fork children, deferred bodies.
     Function,

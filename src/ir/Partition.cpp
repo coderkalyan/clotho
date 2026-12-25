@@ -510,10 +510,16 @@ private:
                 }
                 flush = p.local;
             }
+            std::string name = t < a_.disable_target_names.size() ? a_.disable_target_names[t] : "";
+            // A target no body declares (a task that nothing calls) is the glue unit's, where
+            // the instances' targets of one name must stay apart.
+            if (target_unit_[t] == kNone) {
+                name += "#" + std::to_string(t);
+            }
             unit.disable_targets.push_back(UnitDisableTarget{
               .is_task    = t < m_.disable_target_is_task.size() && m_.disable_target_is_task[t] != 0,
               .flush_proc = flush,
-              .name       = t < a_.disable_target_names.size() ? a_.disable_target_names[t] : "",
+              .name       = std::move(name),
             });
         }
     }
@@ -749,10 +755,6 @@ private:
             Localizer       loc(*this, u);
             Function        copy = signature_of(src);
             copy.ir              = src.ir.rebased(loc);
-            if (src.takes_iface_ctx) {
-                copy.ctx_member =
-                  static_cast<Signal>(loc.map(HandleFamily::Layout, static_cast<uint32_t>(src.ctx_member)));
-            }
             if (src.disable_target != kNoDisableTarget) {
                 copy.disable_target = loc.map(HandleFamily::DisableTarget, src.disable_target);
             }
@@ -842,6 +844,14 @@ private:
         d_.weak_classes.assign(m_.weak_classes().begin(), m_.weak_classes().end());
         for (const VifScope& v : m_.vif_scopes) {
             d_.vif_units.push_back({ .unit = UnitId{ unit_of_scope(v.scope) }, .type = v.type });
+        }
+        for (const std::vector<FunctionId>& targets : m_.vif_methods) {
+            std::vector<UnitFunctionRef>& method = d_.vif_methods.emplace_back();
+            method.reserve(targets.size());
+            for (const FunctionId f : targets) {
+                const Slot& s = fn_[static_cast<uint32_t>(f)];
+                method.push_back({ .unit = UnitId{ s.unit }, .fn = static_cast<FunctionId>(s.local) });
+            }
         }
     }
 
@@ -974,6 +984,18 @@ private:
             }
         }
         d_.vif_units = std::move(vif);
+        // The instances of a merged unit share one entry.
+        for (std::vector<UnitFunctionRef>& method : d_.vif_methods) {
+            std::vector<UnitFunctionRef> merged;
+            for (const UnitFunctionRef& ref : method) {
+                const UnitFunctionRef c{ .unit = to(ref.unit), .fn = ref.fn };
+                if (std::ranges::none_of(merged,
+                                         [&](const UnitFunctionRef& m) { return m.unit == c.unit && m.fn == c.fn; })) {
+                    merged.push_back(c);
+                }
+            }
+            method = std::move(merged);
+        }
         d_.units     = std::move(kept);
     }
 

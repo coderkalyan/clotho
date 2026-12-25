@@ -15,7 +15,7 @@ namespace clotho::ir {
 
 // A set of edge kinds is the bitwise or of its members.
 enum class EdgeKind : uint8_t {
-    Direct      = 1 << 0, // Call, TaskCall
+    Direct      = 1 << 0, // Call, TaskCall; a call through a virtual interface, every body it can run
     VirtualHead = 1 << 1, // CallVirtual, TaskCallVirtual: VirtualCallInfo::func only
     VirtualAll  = 1 << 2, // every override the receiver's static class can dispatch to (LRM 8.20, 8.26)
     ForkChild   = 1 << 3, // Fork

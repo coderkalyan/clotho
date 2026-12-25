@@ -418,8 +418,9 @@ const slang::ast::Symbol* Lowerer::symbol_at_path(const slang::ast::Scope& body,
 // from its own map, which never saw this instance.
 void Lowerer::register_iface_instance(const slang::ast::InstanceBodySymbol& body, uint32_t scope) {
     VifInstance rec;
-    rec.body  = &body;
-    rec.scope = scope;
+    rec.body    = &body;
+    rec.scope   = scope;
+    rec.lowerer = this;
     collect_iface_members(body, rec, /*top_level=*/true);
     // A clocking block's storage is not a body member: its event and its
     // clockvars live in the block's own scope. collect_clocking_block has
@@ -865,6 +866,16 @@ void Lowerer::lower_top(const InstanceSymbol& top, std::string_view prefix) {
     finalize_sva_history();
     finalize_preinit(top_scope_.id);
     finalize_preponed();
+}
+
+void Lowerer::finish_top() {
+    // What the bodies lowered since lower_top left to flush.
+    if (globals_ != nullptr && globals_ != this) {
+        globals_->finalize_preinit(ir::Process::no_scope);
+    }
+    finalize_sva_history();
+    finalize_preinit(top_scope_.id);
+    finalize_preponed();
     module_.add_top(std::move(top_scope_));
 }
 
@@ -1221,13 +1232,15 @@ void Lowerer::lower_members(const Scope&       scope,
                     recover([&] { check_defparam_type(m.as<DefParamSymbol>()); });
                 break;
             // Subroutines lower on demand at call sites, except that an interface's
-            // statics are declared with the instance: a virtual interface handle
-            // reaches the body of ONE instance for all of them and addresses what it
-            // touches by that instance's layout, so every instance of the interface
-            // must hold the same signals, whichever of its subroutines were called.
+            // statics are declared with the instance: the instances a virtual
+            // interface handle can name share one layout, so each must hold the same
+            // signals, whichever of its subroutines were called.
             case SymbolKind::Subroutine:
-                if ((pass == Pass::Collect || emit) && is_iface_body_subroutine(m.as<SubroutineSymbol>())) {
+                if ((pass == Pass::Collect || emit) && interface_of(m.as<SubroutineSymbol>()) != nullptr) {
                     recover([&] { declare_interface_statics(m.as<SubroutineSymbol>(), pass == Pass::Collect); });
+                    if (pass == Pass::Collect) {
+                        scan_disable_targets(m);
+                    }
                 }
                 // A `context` import registers its scope (LRM 35.5.3, H.9.3:
                 // svGetScopeFromName finds "an arbitrary function declaration"), called

@@ -366,10 +366,18 @@ DesignQueries::BodyActivations DesignQueries::body_activations() const {
                     edges.push_back({ from, static_cast<uint32_t>(ir.extra_data<CallInfo>(p.extra).func) });
                     break;
                 case Inst::Tag::TaskCallVirtual:
-                case Inst::Tag::CallVirtual:
-                    edges.push_back({ from, static_cast<uint32_t>(ir.extra_data<VirtualCallInfo>(p.extra).func) });
+                case Inst::Tag::CallVirtual: {
+                    const VirtualCallInfo vci = ir.extra_data<VirtualCallInfo>(p.extra);
+                    if (vci.via_handle()) {
+                        for (const FunctionId f : mod_.vif_methods[vci.slot]) {
+                            edges.push_back({ from, static_cast<uint32_t>(f) });
+                        }
+                        break;
+                    }
+                    edges.push_back({ from, static_cast<uint32_t>(vci.func) });
                     imprecise = true;
                     break;
+                }
                 case Inst::Tag::Fork: {
                     // Only `join` waits for its children, so only its children are bounded.
                     const auto& info = ir.extra_data<ForkInfo>(p.extra);
@@ -479,9 +487,18 @@ bool DesignQueries::ir_may_hold_gc_ref(const Ir& ir) {
             case Inst::Tag::HandleDeref:
             case Inst::Tag::ClassIsA:
             case Inst::Tag::ClassImplements:
-            case Inst::Tag::CallVirtual:
-            case Inst::Tag::TaskCallVirtual:
                 return true;
+            case Inst::Tag::CallVirtual:
+            case Inst::Tag::TaskCallVirtual: {
+                // A dispatch can pick a class method, whose `this` is a handle. A call through
+                // an interface handle passes none, and hands one on only as its result.
+                const VirtualCallInfo vci = ir.extra_data<VirtualCallInfo>(p.extra);
+                const Ref             ret = mod_.function(vci.func).return_type;
+                if (!vci.via_handle() || (ret != mod_.pool.void_type && reaches_class_handle(ret))) {
+                    return true;
+                }
+                break;
+            }
             case Inst::Tag::Signal:
                 if (reaches_class_handle(mod_.signal(p.signal).type)) {
                     return true;

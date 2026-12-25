@@ -10,6 +10,7 @@
 // heap-held and the Module non-movable, so a Module is the owning root,
 // typically held behind a unique_ptr by the front-end.
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -750,13 +751,6 @@ struct Function {
     // Storage type of every frame local, indexed by the Local handle's index:
     // the parameter copies, the return variable, and body-local declarations.
     std::vector<Ref> local_types;
-    // Set for a subroutine reached through a VIRTUAL INTERFACE handle (LRM 25.9):
-    // formal 0 is the handle, and the whole body addresses signals through the
-    // instance it names rather than the one the body was lowered against.
-    // `ctx_member` is any signal of that interface -- it names the definition whose
-    // layout the instance record must describe for the substitution to be sound.
-    bool   takes_iface_ctx = false;
-    Signal ctx_member{ 0 };
     // As Process's, for a body the runtime runs with no thread of its own ($strobe and
     // $monitor arguments). Any other function runs on its caller's: Allowed.
     CallerKind caller_kind  = CallerKind::Allowed;
@@ -1135,6 +1129,11 @@ public:
     // correspond by name and not by position. A signal the compiler numbers within its instance can
     // be stored differently from the others of its set.
     std::vector<std::vector<Signal>> vif_members;
+    // The subroutines that calls through a handle name (LRM 25.9), one set for each
+    // subroutine of each type of handle: the body of every instance of that type. A call
+    // through a handle (VirtualCallInfo::via_handle) runs the one whose instance the handle
+    // names.
+    std::vector<std::vector<FunctionId>> vif_methods;
     // Per flat signal, 1 when it is the storage a child's port is bound to
     // (Import::Kind::Port: a bound value port, an inout): code of the child's unit
     // reaches it through a binding in every instance, so it takes one shape and
@@ -1401,6 +1400,19 @@ public:
     // occupying a slot.
     [[nodiscard]] std::span<const ClassDesc> class_descs() const {
         return class_descs_;
+    }
+
+    // Visits every function a dispatch can run: those in the class method tables and the
+    // targets of calls through virtual interfaces.
+    template<class F>
+    void for_each_dispatched(F&& visit) const {
+        for (const ClassDesc& cd : class_descs_) {
+            std::ranges::for_each(cd.slots, visit);
+            std::ranges::for_each(cd.iface_slots, visit);
+        }
+        for (const std::vector<FunctionId>& targets : vif_methods) {
+            std::ranges::for_each(targets, visit);
+        }
     }
 
     // Record the object-body field index of one change-notifier event of a class

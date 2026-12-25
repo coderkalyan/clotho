@@ -869,9 +869,12 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         globals.lower_globals(comp, root);
 
         std::optional<LowerError> port_needs_flag;
+        std::vector<std::unique_ptr<Lowerer>> tops;
+        tops.reserve(root.topInstances.size());
         for (const InstanceSymbol* top : root.topInstances) {
             const std::string prefix = single ? std::string() : std::string(top->name) + ".";
-            Lowerer           lw(*module, *result.sources, tick_fs, allow_system);
+            Lowerer&          lw =
+              *tops.emplace_back(std::make_unique<Lowerer>(*module, *result.sources, tick_fs, allow_system));
             lw.set_allow_port_coercion(allow_port_coercion);
             lw.set_merge_ports(!as_written && !partial);
             lw.seed_signals(globals.sigmap());
@@ -895,12 +898,16 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             // multiplicity, through the shared `globals` delegation in function_id --
             // so only the first top collects them.
             lw.collect_dpi_exports(comp, /*collect_globals=*/top == root.topInstances.front());
-            const std::span<const Diagnostic> recovered = lw.recovered_diags();
+        }
+        Lowerer::build_vif_targets(vif_defs);
+        for (const std::unique_ptr<Lowerer>& lw : tops) {
+            lw->finish_top();
+            const std::span<const Diagnostic> recovered = lw->recovered_diags();
             result.diagnostics.insert(result.diagnostics.end(), recovered.begin(), recovered.end());
-            poisoned  = poisoned || lw.poisoned();
-            dumps_vcd = dumps_vcd || lw.dumps_vcd();
+            poisoned  = poisoned || lw->poisoned();
+            dumps_vcd = dumps_vcd || lw->dumps_vcd();
             if (!port_needs_flag) {
-                port_needs_flag = lw.port_needs_flag();
+                port_needs_flag = lw->port_needs_flag();
             }
         }
         if (port_needs_flag) {

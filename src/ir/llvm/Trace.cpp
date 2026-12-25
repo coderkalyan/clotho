@@ -612,6 +612,9 @@ BodyEmitter::TraceNba BodyEmitter::trace_nba_of(const LValue& lv, Plane rhs, boo
     }
     t.on    = true;
     t.flags = gated ? RT_TRACE_NBA_GATED : 0;
+    // A write through a handle names the member, whatever the code binds of the instance whose
+    // signal stands for it.
+    const CtxOverride ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
     t.name  = lv.is_signal ? trace_signal_name(lv.sig) : nullptr;
     t.dst0  = lv_mm_ptr(lv);
     constexpr uint32_t max_bits = 1024;

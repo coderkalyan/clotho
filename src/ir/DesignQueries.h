@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -150,8 +151,8 @@ public:
         return { .finish = may_finish(id), .kill = may_kill(id) };
     }
 
-    // The same for instruction `i`, which does neither if it is no call. A virtual call can reach any
-    // override.
+    // The same for instruction `i`, which does neither if it is no call. A virtual method call can
+    // reach any override, a call through a virtual interface the body of any instance.
     Stops call_stops(const Ir& ir, Index i) const {
         switch (ir.tag(i)) {
             case Inst::Tag::Call:
@@ -159,8 +160,18 @@ public:
             case Inst::Tag::TaskCall:
                 return stops_of(ir.extra_data<TaskCallInfo>(ir.payload(i).extra).func);
             case Inst::Tag::CallVirtual:
-            case Inst::Tag::TaskCallVirtual:
-                return { .finish = any_fn_may_finish(), .kill = any_fn_may_kill() };
+            case Inst::Tag::TaskCallVirtual: {
+                const VirtualCallInfo vci = ir.extra_data<VirtualCallInfo>(ir.payload(i).extra);
+                if (!vci.via_handle()) {
+                    return { .finish = any_fn_may_finish(), .kill = any_fn_may_kill() };
+                }
+                Stops any_body;
+                for (const FunctionId f : mod_.vif_methods[vci.slot]) {
+                    any_body.finish |= may_finish(f);
+                    any_body.kill |= may_kill(f);
+                }
+                return any_body;
+            }
             default:
                 return {};
         }

@@ -333,9 +333,6 @@ void remove_unread_processes(Design& design) {
             if (f.import != kLocal) {
                 continue;
             }
-            if (f.fn.takes_iface_ctx) {
-                mark(static_cast<uint32_t>(f.fn.ctx_member));
-            }
             // A function may be called from anywhere; everything it names is
             // read, stores included.
             scanner.scan(f.fn.ir, uses);

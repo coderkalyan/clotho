@@ -979,7 +979,6 @@ void BodyEmitter::open_frame() {
     build_dynarr_temps();
     build_agg_elem_temps();
     emit_copyin();
-    arm_body_ctx();
 }
 
 // Lower a function body. Every exit goes through one epilogue: `fn.copyout` copies
@@ -1041,20 +1040,6 @@ void BodyEmitter::emit_agg_copyin() {
             emit_agg_storage_copy(frame_field(k), fn_->getArg(formal.first), formal.type);
         }
     }
-}
-
-// LRM 25.9. A subroutine called through a virtual interface runs against the record it is passed.
-void BodyEmitter::arm_body_ctx() {
-    if (!cur_fn_->takes_iface_ctx) {
-        return;
-    }
-    const SignalSlot& s = design_.slot_of(cur_fn_->ctx_member);
-    // Read the handle from its frame Local, not the raw packed ABI parameter.
-    llvm::Value* handle =
-      b_.CreateLoad(int_ty(64), frame_field(0), "vif.ctx");
-    emit_null_handle_check(handle, Index{ 0 }, NullKind::Iface);
-    ctx_override_        = b_.CreateIntToPtr(handle, raw_ptr_ty());
-    ctx_override_anchor_ = s.anchor;
 }
 
 void BodyEmitter::lower_task(FunctionId id) {
@@ -1544,11 +1529,55 @@ llvm::Value* BodyEmitter::load_vtable_callee(const VirtualCallInfo& vci, Index a
     return b_.CreateLoad(raw_ptr_ty(), slot);
 }
 
+llvm::Value* BodyEmitter::load_iface_method(llvm::Value* record, uint32_t method) {
+    const uint32_t anchor = design_.subroutine_anchor(mod_.function(mod_.vif_methods[method].front()));
+    const uint32_t field = design_.record_layout(anchor).field(RecordPart::IfaceMethod, design_.method_fields_[method]);
+    return b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(design_.record_ty(anchor), record, field));
+}
+
+std::pair<llvm::Value*, llvm::Value*> BodyEmitter::dispatched_callee(const VirtualCallInfo& vci, Index at) {
+    if (!vci.via_handle()) {
+        llvm::Value* const callee = load_vtable_callee(vci, at);
+        return { callee, design_.dispatch_record() };
+    }
+    // LRM 25.9. The handle is the record of the instance, which the body takes as a direct
+    // call of it does.
+    llvm::Value* const handle = must_of(ir_->region(vci.args)[0]);
+    emit_null_handle_check(handle, at, NullKind::Iface);
+    llvm::Value* const record = b_.CreateIntToPtr(handle, raw_ptr_ty());
+
+    const std::vector<FunctionId>& targets = mod_.vif_methods[vci.slot];
+    const auto                     body    = [&](FunctionId f) { return design_.fn_decls_[static_cast<uint32_t>(f)]; };
+    // With no instance the handle is null, and the call is never reached.
+    llvm::Function* const first = body(targets.empty() ? vci.func : targets.front());
+    // Instances that share their code are called directly.
+    if (std::ranges::all_of(targets, [&](FunctionId f) { return body(f) == first; })) {
+        return { design_.sym(first), record };
+    }
+    return { load_iface_method(record, vci.slot), record };
+}
+
 void BodyEmitter::lower_virtual_call_inst(Index i) {
     const auto vci = ir_->extra_data<VirtualCallInfo>(ir_->payload(i).extra);
-    // Every override has the signature of vci.func.
-    llvm::Value* const callee = load_vtable_callee(vci, i);
-    lower_call_common(i, vci.func, callee, design_.dispatch_record(), vci.args);
+    if (vci.via_handle() && !mod_.vif_methods[vci.slot].empty()) {
+        const FunctionId first = mod_.vif_methods[vci.slot].front();
+        const Function&  f     = mod_.function(first);
+        if (f.is_dpi) {
+            // One C function serves every instance; only a context import is told which.
+            llvm::Value* const handle = must_of(ir_->region(vci.args)[0]);
+            emit_null_handle_check(handle, i, NullKind::Iface);
+            llvm::Value* const scope =
+              f.dpi_context ? b_.CreatePtrToInt(load_iface_method(b_.CreateIntToPtr(handle, raw_ptr_ty()), vci.slot),
+                                                b_.getInt32Ty())
+                            : nullptr;
+            lower_dpi_call(i, CallInfo{ first, vci.actuals() }, f, scope);
+            emit_stop_check(design_.queries_->call_stops(*ir_, i));
+            return;
+        }
+    }
+    // Every body it can run has the signature of vci.func.
+    const auto [callee, record] = dispatched_callee(vci, i);
+    lower_call_common(i, vci.func, callee, record, vci.actuals());
     emit_stop_check(design_.queries_->call_stops(*ir_, i));
 }
 
@@ -1614,14 +1643,17 @@ bool BodyEmitter::task_call_opens_frame(const Function& tf, std::span<const Inde
 // LRM 13.3.
 void BodyEmitter::lower_task_call_inst(Index i) {
     const bool          virt = ir_->tag(i) == Inst::Tag::TaskCallVirtual;
-    const FunctionId    fid  = virt ? ir_->extra_data<VirtualCallInfo>(ir_->payload(i).extra).func
-                                    : ir_->extra_data<TaskCallInfo>(ir_->payload(i).extra).func;
-    const ExtraSlice    argslice = virt ? ir_->extra_data<VirtualCallInfo>(ir_->payload(i).extra).args
-                                        : ir_->extra_data<TaskCallInfo>(ir_->payload(i).extra).args;
+    const auto          vci      = virt ? ir_->extra_data<VirtualCallInfo>(ir_->payload(i).extra) : VirtualCallInfo{};
+    const FunctionId    fid      = virt ? vci.func : ir_->extra_data<TaskCallInfo>(ir_->payload(i).extra).func;
+    const ExtraSlice    argslice = virt ? vci.actuals() : ir_->extra_data<TaskCallInfo>(ir_->payload(i).extra).args;
     const Function&     tf       = mod_.function(fid);
-    llvm::Value*        cf =
-        virt ? load_vtable_callee(ir_->extra_data<VirtualCallInfo>(ir_->payload(i).extra), i)
-             : static_cast<llvm::Value*>(design_.sym(design_.fn_decls_[static_cast<uint32_t>(fid)]));
+    llvm::Value*        cf       = nullptr;
+    llvm::Value*        owner    = nullptr;
+    if (virt) {
+        std::tie(cf, owner) = dispatched_callee(vci, i);
+    } else {
+        cf = design_.sym(design_.fn_decls_[static_cast<uint32_t>(fid)]);
+    }
     auto*           ptr_ty = llvm::PointerType::getUnqual(ctx_);
     auto*           null   = llvm::ConstantPointerNull::get(ptr_ty);
 
@@ -1631,8 +1663,10 @@ void BodyEmitter::lower_task_call_inst(Index i) {
 
     const std::span<const Index> args = ir_->region(argslice);
     // TODO: a task writing a ref signal across #delay wakes waiters only once at completion.
-    llvm::Value* const owner = virt ? design_.dispatch_record() : callee_record(fid);
-    CallArgs           call  = begin_call(design_.signature(fid), this_caller(), record);
+    if (!virt) {
+        owner = callee_record(fid);
+    }
+    CallArgs call = begin_call(design_.signature(fid), this_caller(), record);
     pass_actuals(call, tf.name, args);
 
     // The callee may store a handle into this frame while this coroutine is parked in the call.

@@ -145,7 +145,7 @@ private:
             case Inst::Tag::CallVirtual:
             case Inst::Tag::TaskCallVirtual: {
                 const auto info = body_.extra_data<VirtualCallInfo>(p.extra);
-                call(info.func, info.args, /*known=*/false);
+                call(info.func, info.actuals(), /*known=*/false);
                 break;
             }
             // A copy between containers copies the bytes of the elements.
@@ -331,14 +331,7 @@ void open_unseen_calls(const Module& m, Storage& storage) {
     for (const DpiExport& e : m.dpi_exports) {
         open_interface(m, storage, e.func);
     }
-    for (const ClassDesc& cd : m.class_descs()) {
-        for (const FunctionId f : cd.slots) {
-            open_interface(m, storage, f);
-        }
-        for (const FunctionId f : cd.iface_slots) {
-            open_interface(m, storage, f);
-        }
-    }
+    m.for_each_dispatched([&](FunctionId f) { open_interface(m, storage, f); });
 }
 
 // What a virtual call or a fork runs is one of several functions, which must have one signature.

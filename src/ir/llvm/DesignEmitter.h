@@ -622,6 +622,8 @@ private:
     // The root thunk of each vtable entry that belongs to an instance, by FunctionId
     // (vtable_entry).
     ankerl::unordered_dense::map<uint32_t, llvm::Function*> vtable_thunks_;
+    // For each of Module::vif_methods, which of its RecordPart::IfaceMethod fields holds it.
+    std::vector<uint32_t>                                   method_fields_;
     StateTypes                                              state_tys_;
     std::vector<llvm::GlobalVariable*>                      state_gvs_; // by instance
     // The NBA shadow struct (valid iff non-null) and its standalone global.

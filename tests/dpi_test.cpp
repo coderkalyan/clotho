@@ -1203,6 +1203,31 @@ TEST_CASE("DPI archive: an import resolves from an archive member") {
     CHECK(run_capture(src, linking(CLOTHO_DPI_SCOPE_ARCHIVE)) == "top\n");
 }
 
+// LRM 25.9, 35.5.3. The context of an import is the instance of the interface that declares it,
+// which through a virtual interface is the one the handle refers to, whether a subroutine of
+// the interface calls the import or the handle names the import itself.
+TEST_CASE("DPI scope: a context import called through a virtual interface runs in the handle's instance") {
+    constexpr std::string_view src = R"(
+        interface ifc;
+          export "DPI-C" function who;
+          import "DPI-C" context function string c_here();
+          import "DPI-C" context function int c_who_here();
+          int id = 0;
+          function int who(); return id; endfunction
+          function void show(); $display("%s %0d", c_here(), c_who_here()); endfunction
+        endinterface
+        module top;
+          ifc a(); ifc b();
+          virtual ifc v;
+          initial begin
+            a.id = 1; b.id = 2;
+            v = b; v.show(); $display("%s %0d", v.c_here(), v.c_who_here());
+            v = a; v.show(); $display("%s %0d", v.c_here(), v.c_who_here());
+          end
+        endmodule)";
+    CHECK(run_capture(src, linking(CLOTHO_DPI_SCOPE_OBJECT)) == "top.b 2\ntop.b 2\ntop.a 1\ntop.a 1\n");
+}
+
 TEST_CASE("DPI archive: an export is called from an archive member") {
     constexpr std::string_view src = R"(
         module m;

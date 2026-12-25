@@ -540,10 +540,6 @@ private:
                 copy.ir       = src.ir.rebased(mapper);
                 copy.scope    = fi.scope;
                 copy.unit_key = unit_keys_[static_cast<uint32_t>(fi.unit)];
-                if (src.takes_iface_ctx) {
-                    copy.ctx_member =
-                      static_cast<Signal>(mapper.map(HandleFamily::Layout, static_cast<uint32_t>(src.ctx_member)));
-                }
                 if (src.disable_target != kNoDisableTarget) {
                     copy.disable_target = mapper.map(HandleFamily::DisableTarget, src.disable_target);
                 }
@@ -784,6 +780,14 @@ private:
         for (const WeakClass& w : d_.weak_classes) {
             m_.set_weak_class(w.class_ref, w.referent_field);
         }
+        for (const std::vector<UnitFunctionRef>& method : d_.vif_methods) {
+            std::vector<FunctionId>& targets = m_.vif_methods.emplace_back();
+            for (const UnitFunctionRef& ref : method) {
+                for (const uint32_t ii : instances_of_[static_cast<uint32_t>(ref.unit)]) {
+                    targets.push_back(insts_[ii].functions[static_cast<uint32_t>(ref.fn)]);
+                }
+            }
+        }
         std::map<MemberName, size_t> members;
         for (const Design::VifUnit& u : d_.vif_units) {
             for (const uint32_t ii : instances_of_[static_cast<uint32_t>(u.unit)]) {
@@ -868,8 +872,6 @@ Function signature_of(const Function& f) {
         .param_types         = f.param_types,
         .arg_dirs            = f.arg_dirs,
         .local_types         = f.local_types,
-        .takes_iface_ctx     = f.takes_iface_ctx,
-        .ctx_member          = f.ctx_member,
         .is_task             = f.is_task,
         .is_fork_child       = f.is_fork_child,
         .disable_target      = f.disable_target,

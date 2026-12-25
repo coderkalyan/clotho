@@ -360,7 +360,9 @@ private:
             case Inst::PayloadKind::CallVirtual: {
                 const auto vci = ir_.extra_data<VirtualCallInfo>(p.extra);
                 os_ << "vfn" << static_cast<uint32_t>(vci.func);
-                if (vci.iface_index != kNoIface) {
+                if (vci.via_handle()) {
+                    os_ << "@vif" << vci.slot;
+                } else if (vci.iface_index != kNoIface) {
                     os_ << "@iface" << vci.iface_index;
                 } else {
                     os_ << "@slot" << vci.slot;
@@ -1039,9 +1041,6 @@ void render_signature(const InternPool& pool, const Function& f, std::ostream& o
             render_type(pool, f.local_types[l], os);
         }
         os << "]";
-    }
-    if (f.takes_iface_ctx) {
-        os << ", iface context s" << static_cast<uint32_t>(f.ctx_member);
     }
     if (f.disable_target != kNoDisableTarget) {
         os << ", disable target " << f.disable_target;
