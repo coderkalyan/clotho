@@ -1704,32 +1704,5 @@ ir::Index Lowerer::lower_cover_option_write(const AssignmentExpression& a, const
     b.cover_ctl(text ? ir::CoverOp::OptSetStr : ir::CoverOp::OptSet, { { h, which(id), v } }, idx, r.point, l);
     return v;
 }
-// Peel implicit conversions only, so an explicit cast keeps its own type (LRM 19.5.7).
-const Expression& peel_implicit(const Expression& e, bool integral_or_real_only) {
-    const Expression* cur = &e;
-    while (const auto* conv = cur->as_if<slang::ast::ConversionExpression>()) {
-        if (!conv->isImplicit()) {
-            break;
-        }
-        if (integral_or_real_only) {
-            const slang::ast::Type& from = conv->operand().type->getCanonicalType();
-            if (!from.isIntegral() && !from.isFloating()) {
-                break;
-            }
-        }
-        cur = &conv->operand();
-    }
-    return *cur;
-}
-
-// Return `r` when valid, otherwise keep `fallback` so a synthetic AST node
-// never blanks out the enclosing definition item's diagnostic location.
-slang::SourceRange valid_range(slang::SourceRange r, slang::SourceRange fallback) {
-    return r.start() ? r : fallback;
-}
-
-slang::SourceRange loc_range(slang::SourceLocation loc, slang::SourceRange fallback) {
-    return loc ? slang::SourceRange{ loc, loc } : fallback;
-}
 
 } // namespace clotho::lower
