@@ -888,6 +888,43 @@ TEST_CASE("fork: a certain nonblocking assignment or trigger from a continuous a
     }
 }
 
+// LRM 9.2.3: a final block holds only what a function may, so a nonblocking assignment or a
+// trigger written in it is refused as one in a function called from it is: at compile time at
+// its statement when certain, else at run time.
+TEST_CASE("fork: a nonblocking assignment or trigger in a final block is judged like one in a function") {
+    for (const char* statement : { "c <= 1;", "->> e;" }) {
+        CAPTURE(statement);
+        const LowerResult direct =
+          lower_text("module t; int c; event e; final begin " + std::string(statement) + " end endmodule");
+        const Diagnostic& d = clotho::test::check_error(direct, ErrorReason::Illegal, "is in a `final` block");
+        CHECK(d.rendered.find("source:1:") != std::string::npos);
+    }
+    const LowerResult via_function =
+      lower_text("module t; int c; function automatic void g(); c <= 1; endfunction final g(); endmodule");
+    clotho::test::check_error(via_function, ErrorReason::Illegal, "is called from a `final` block");
+}
+
+TEST_CASE("fork: a final block's nonblocking assignment that is not reached runs") {
+    const std::string out = run_capture(R"(
+        module t;
+          int c = 0;
+          final begin if (c) c <= 1; $display("final c=%0d", c); end
+        endmodule
+    )");
+    CHECK(out == "final c=0\n");
+}
+
+TEST_CASE("fork: a final block's nonblocking assignment reached at run time stops the run") {
+    const auto run = clotho::test::run_design_captured(R"(module t;
+  int c = 0;
+  final begin if (c == 0) c <= 1; $display("not reached"); end
+endmodule
+)");
+    CHECK(clotho::test::design_exit_code(run) != 0);
+    CHECK(run.out.empty());
+    CHECK(run.err.find("reached in a function called from a `final` block") != std::string::npos);
+}
+
 // C called from an initial procedure carries that thread into an export (LRM 13.4.4,
 // 35.2.1), so refusing a forking export is a gap. TODO(#336)
 TEST_CASE("fork: a forking function exported through DPI is unsupported") {

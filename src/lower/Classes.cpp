@@ -1038,12 +1038,13 @@ ir::FunctionId Lowerer::virtual_sig_id(const slang::ast::SubroutineSymbol& sub) 
     return pure_stub_id(*proto);
 }
 
-// True if `call` is a `super.method(...)` call (LRM 8.20): a super call binds
-// STATICALLY to the base method, bypassing virtual dispatch. slang lowers it
-// with a null `thisClass` (an implicit `this`), indistinguishable from a bare
-// in-method call at the AST level, so detect it syntactically: the callee name
-// is a scoped name whose left-most component is the `super` handle.
-bool Lowerer::is_super_call(const slang::ast::CallExpression& call) {
+// True if `call` names one class's version of the method, which binds STATICALLY
+// to that method and bypasses virtual dispatch (LRM 8.20): `super.method()`
+// (LRM 8.15) and `Class::method()` (LRM 8.23). slang lowers either with a null
+// `thisClass` (an implicit `this`), indistinguishable from a bare in-method call
+// at the AST level, so detect it syntactically from the callee name. `obj.method()`,
+// `this.method()` and a bare `method()` stay virtual.
+bool Lowerer::names_class_version(const slang::ast::CallExpression& call) {
     const slang::syntax::SyntaxNode* s = call.syntax;
     if (s == nullptr) {
         return false;
@@ -1051,10 +1052,19 @@ bool Lowerer::is_super_call(const slang::ast::CallExpression& call) {
     if (s->kind == slang::syntax::SyntaxKind::InvocationExpression) {
         s = s->as<slang::syntax::InvocationExpressionSyntax>().left;
     }
-    while (s != nullptr && s->kind == slang::syntax::SyntaxKind::ScopedName) {
-        s = s->as<slang::syntax::ScopedNameSyntax>().left;
+    if (s == nullptr || s->kind != slang::syntax::SyntaxKind::ScopedName) {
+        return false;
     }
-    return s != nullptr && s->kind == slang::syntax::SyntaxKind::SuperHandle;
+    const auto& scoped = s->as<slang::syntax::ScopedNameSyntax>();
+    if (scoped.separator.kind == slang::parsing::TokenKind::DoubleColon) {
+        return true;
+    }
+    // `this.super.method` is `super.method` too.
+    const slang::syntax::SyntaxNode* qualifier = scoped.left;
+    if (qualifier != nullptr && qualifier->kind == slang::syntax::SyntaxKind::ScopedName) {
+        qualifier = qualifier->as<slang::syntax::ScopedNameSyntax>().right;
+    }
+    return qualifier != nullptr && qualifier->kind == slang::syntax::SyntaxKind::SuperHandle;
 }
 
 // Lower a class `new` expression (LRM 8.7): allocate + power-on the object body
