@@ -1629,10 +1629,11 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
     }
 
     const sva::Request request{
-        .property = body,
-        .disable  = disable,
-        .clock    = clocking,
-        .kind     = kind,
+        .property       = body,
+        .disable        = disable,
+        .clock          = clocking,
+        .kind           = kind,
+        .cover_sequence = cover_matches,
     };
     sva::Result lowered = sva::lower(request);
     if (!lowered.ok) {

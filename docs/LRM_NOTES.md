@@ -4569,3 +4569,13 @@ as a variable: not a constant, a net or a value. `(c ? x : y).sort()` is illegal
 Inferred. Code: `patches/slang-modifiable-method-objects.patch`. Tests:
 `tests/array_ordering_test.cpp` ("a method cannot change a constant, a net or the value of an
 operator").
+
+## 266. Where a sequence must be able to match (16.12.22, 16.12.9, 16.14.3)
+
+A sequence that admits no match is illegal as a property and as the left operand of `|->`, `|=>`,
+`#-#` and `#=#`; the last two are defined by the implications (16.12.9). `cover sequence` uses its
+sequence as neither, so such a sequence is legal there, although 16.14.3 counts its matches as
+if it were an antecedent.
+
+Inferred. Code: `src/Sva.cpp`. Tests: `tests/sva_test.cpp` ("a sequence that can never match is
+neither a property nor an antecedent").
