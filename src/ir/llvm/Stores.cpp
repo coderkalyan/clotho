@@ -843,77 +843,87 @@ namespace {
 enum LogField : uint32_t { log_kind, log_owner, log_dest, log_value, log_mask };
 } // namespace
 
-llvm::StructType* Emitter::log_rec_ty(const LogCommit& log) {
+llvm::StructType* Emitter::log_rec_ty(const LogLeaf& leaf) {
     auto*                    ptr = raw_ptr_ty();
     std::vector<llvm::Type*> f{ ptr, ptr, ptr };
-    switch (log.value) {
-        case LogCommit::Value::Bits:
-            f.push_back(log.shape.slot_ty);
+    switch (leaf.value) {
+        case LogLeaf::Value::Bits:
+            f.push_back(leaf.shape.slot_ty);
             break;
-        case LogCommit::Value::String:
+        case LogLeaf::Value::String:
             f.push_back(str_slot_ty());
             break;
-        case LogCommit::Value::Container:
-            f.push_back(handle_slot_ty(log.type));
+        case LogLeaf::Value::Container:
+            f.push_back(handle_slot_ty(leaf.type));
             break;
     }
-    if (log.masked) {
-        f.push_back(int_ty(log.shape.width));
+    if (leaf.masked) {
+        f.push_back(int_ty(leaf.shape.width));
     }
     return llvm::StructType::get(ctx_, f);
 }
 
-uint32_t Emitter::log_rec_size(const LogCommit& log) {
-    return static_cast<uint32_t>(llvm::alignTo(env_->llmod.getDataLayout().getTypeAllocSize(log_rec_ty(log)), 8));
+uint32_t Emitter::log_rec_size(const LogLeaf& leaf) {
+    return static_cast<uint32_t>(llvm::alignTo(env_->llmod.getDataLayout().getTypeAllocSize(log_rec_ty(leaf)), 8));
 }
 
-// The commit of `log`'s records, declared at the body's first write of the kind.
-Emitter::LogCommit BodyEmitter::log_commit(LogCommit log) {
-    std::vector<LogCommit>& logged = design_.recording().logged;
-    if (const auto at = std::ranges::find_if(logged, [&](const LogCommit& l) { return l.same_records(log); });
-        at != logged.end()) {
+// `leaf` with its kind, both of which the commit of the body's writes to `lv` learns of here.
+Emitter::LogLeaf BodyEmitter::log_leaf(const LValueInfo& lv, LogLeaf leaf, const NbaHold& hold) {
+    std::vector<LogCommit>& logged    = design_.recording().logged;
+    const bool              by_handle = written_by_handle(lv);
+    auto                    log       = std::ranges::find_if(
+      logged, [&](const LogCommit& l) { return l.sig == lv.sig && l.by_handle == by_handle && l.hold == hold; });
+    if (log == logged.end()) {
+        auto* ptr = raw_ptr_ty();
+        auto* fn  = llvm::Function::Create(
+          llvm::FunctionType::get(ptr, { ptr, ptr }, false), llvm::Function::InternalLinkage, "nba.log", env_->llmod);
+        design_.uses_nba_log_ = true;
+        log                   = logged.insert(
+          logged.end(),
+          LogCommit{
+            .sig = lv.sig, .by_handle = by_handle, .hold = hold, .anchor = own_anchor_, .fn = fn, .leaves = {} });
+    }
+    if (const auto at = std::ranges::find_if(log->leaves, [&](const LogLeaf& l) { return l.same_records(leaf); });
+        at != log->leaves.end()) {
         return *at;
     }
-    auto* ptr = raw_ptr_ty();
-    log.fn    = llvm::Function::Create(
-      llvm::FunctionType::get(ptr, { ptr, ptr }, false), llvm::Function::InternalLinkage, "nba.log", env_->llmod);
-    const bool rooted = design_.queries_->reaches_class_handle(
-      log.value == LogCommit::Value::Container ? log.type : design_.slot_of(log.sig).ir_type);
-    const bool                   container = rooted && log.value == LogCommit::Value::Container;
-    const uint32_t               roots     = !rooted || log.value == LogCommit::Value::String ? RT_NBA_NO_ROOTS
-                                             : container                                      ? RT_NBA_CONTAINER
-                                                                                              : RT_NBA_WORDS;
-    const llvm::DataLayout&      dl        = env_->llmod.getDataLayout();
-    auto*                        ty        = rt_mirror_literal<rt_nba_kind>();
+    using Value      = LogLeaf::Value;
+    const bool owns  = leaf.value == Value::Container;
+    const bool roots = leaf.value != Value::String &&
+                       design_.queries_->reaches_class_handle(owns ? leaf.type : design_.slot_of(lv.sig).ir_type);
+    auto*      ty    = rt_mirror_literal<rt_nba_kind>();
     std::vector<llvm::Constant*> f(ty->getNumElements());
     for (uint32_t k = 0; k < f.size(); ++k) {
         f[k] = llvm::Constant::getNullValue(ty->getElementType(k));
     }
-    f[rt_types::field_index<&rt_nba_kind::commit>] = log.fn;
-    f[rt_types::field_index<&rt_nba_kind::size>]   = b_.getInt32(log_rec_size(log));
-    f[rt_types::field_index<&rt_nba_kind::roots>]  = b_.getInt32(roots);
-    if (container) {
+    f[rt_types::field_index<&rt_nba_kind::commit>] = log->fn;
+    f[rt_types::field_index<&rt_nba_kind::size>]   = b_.getInt32(log_rec_size(leaf));
+    f[rt_types::field_index<&rt_nba_kind::leaf>]   = b_.getInt32(static_cast<uint32_t>(log->leaves.size()));
+    f[rt_types::field_index<&rt_nba_kind::roots>]  = b_.getInt32(!roots ? RT_NBA_NO_ROOTS
+                                                                 : owns ? RT_NBA_CONTAINER
+                                                                        : RT_NBA_WORDS);
+    if (roots && owns) {
+        const llvm::StructLayout* layout = env_->llmod.getDataLayout().getStructLayout(log_rec_ty(leaf));
         f[rt_types::field_index<&rt_nba_kind::offset>] =
-          b_.getInt32(static_cast<uint32_t>(dl.getStructLayout(log_rec_ty(log))->getElementOffset(log_value)));
-        f[rt_types::field_index<&rt_nba_kind::container_kind>] = b_.getInt32(gc_container_kind(log.type));
-        f[rt_types::field_index<&rt_nba_kind::ops>]            = design_.elem_ops_for(log.type);
+          b_.getInt32(static_cast<uint32_t>(layout->getElementOffset(log_value)));
+        f[rt_types::field_index<&rt_nba_kind::container_kind>] = b_.getInt32(gc_container_kind(leaf.type));
+        f[rt_types::field_index<&rt_nba_kind::ops>]            = design_.elem_ops_for(leaf.type);
     }
-    log.kind              = new llvm::GlobalVariable(env_->llmod,
-                                                     ty,
-                                                     /*isConstant=*/true,
-                                                     llvm::GlobalValue::PrivateLinkage,
-                                                     llvm::ConstantStruct::get(ty, f),
-                                                     "nba.kind");
-    design_.uses_nba_log_ = true;
-    logged.push_back(std::move(log));
-    return logged.back();
+    leaf.kind = new llvm::GlobalVariable(env_->llmod,
+                                         ty,
+                                         /*isConstant=*/true,
+                                         llvm::GlobalValue::PrivateLinkage,
+                                         llvm::ConstantStruct::get(ty, f),
+                                         "nba.kind");
+    log->leaves.push_back(leaf);
+    return leaf;
 }
 
 // A record at the end of the log for a write to `lv`, whose storage is at `dest`.
-llvm::Value* BodyEmitter::log_append(const LogCommit& log, const LValueInfo& lv, llvm::Value* dest) {
+llvm::Value* BodyEmitter::log_append(const LogLeaf& leaf, const LValueInfo& lv, llvm::Value* dest) {
     auto*          ptr  = raw_ptr_ty();
     auto*          i64  = b_.getInt64Ty();
-    const uint32_t size = log_rec_size(log);
+    const uint32_t size = log_rec_size(leaf);
     llvm::Value*   atp  = nba_log_field<&rt_nba_log_state::at>();
     llvm::Value*   at   = b_.CreateLoad(ptr, atp);
     llvm::Value*   end  = b_.CreateLoad(ptr, nba_log_field<&rt_nba_log_state::end>());
@@ -937,14 +947,14 @@ llvm::Value* BodyEmitter::log_append(const LogCommit& log, const LValueInfo& lv,
 
     // The instance the write reached, or the one whose code this is.
     llvm::Value* owner = llvm::ConstantPointerNull::get(ptr);
-    if (log.by_handle) {
+    if (written_by_handle(lv)) {
         owner = record_ptr(design_.slot_of(lv.sig), lv.vif_ctx);
     } else if (own_anchor_ != SignalSlot::no_anchor) {
         assert(own_ctx_ != nullptr && "code of an instance has its record");
         owner = own_ctx_;
     }
-    auto* rt = log_rec_ty(log);
-    b_.CreateStore(log.kind, b_.CreateStructGEP(rt, rec, log_kind));
+    auto* rt = log_rec_ty(leaf);
+    b_.CreateStore(leaf.kind, b_.CreateStructGEP(rt, rec, log_kind));
     b_.CreateStore(owner, b_.CreateStructGEP(rt, rec, log_owner));
     b_.CreateStore(dest, b_.CreateStructGEP(rt, rec, log_dest));
     return rec;
@@ -960,13 +970,8 @@ void BodyEmitter::log_bits(const LValue& lv, Plane rhs, const NbaHold& hold) {
     emit_trace_nba(
       nullptr, trace_nba_of(lv, rhs, hold.force != NbaHold::no_hold), s.is_agg ? RT_TRACE_NBA_AGG : RT_TRACE_NBA_ARRAY);
     const uint32_t  W   = lv.store_width;
-    const LogCommit log = log_commit({ .sig       = lv.sig,
-                                       .value     = LogCommit::Value::Bits,
-                                       .shape     = { lv.slot_ty, W, lv.four_state, lv.has_z },
-                                       .masked    = lv.wide_dyn || !selects_whole(lv),
-                                       .by_handle = written_by_handle(lv),
-                                       .hold      = hold,
-                                       .anchor    = own_anchor_ });
+    const LogLeaf   leaf = log_leaf(
+      lv, { .shape = { lv.slot_ty, W, lv.four_state, lv.has_z }, .masked = lv.wide_dyn || !selects_whole(lv) }, hold);
     // Evaluated before the record is made.
     Plane        in   = rhs;
     llvm::Value* mask = nullptr;
@@ -975,11 +980,11 @@ void BodyEmitter::log_bits(const LValue& lv, Plane rhs, const NbaHold& hold) {
           lv.four_state
             ? packed(place_val(lv, must_of(rhs, true), W), place_val(lv, may_of(rhs, true), W), place_val(lv, rhs.z, W))
             : two_val(place_val(lv, must_of(rhs, false), W));
-        mask = log.masked ? store_mask(lv, W) : nullptr;
+        mask = leaf.masked ? store_mask(lv, W) : nullptr;
     }
-    auto*            rt  = log_rec_ty(log);
-    llvm::Value*     rec = log_append(log, lv, slot_ptr(lv));
-    const LeafPlanes to  = planes_at(log.shape, b_.CreateStructGEP(rt, rec, log_value), /*packed=*/true);
+    auto*            rt  = log_rec_ty(leaf);
+    llvm::Value*     rec = log_append(leaf, lv, slot_ptr(lv));
+    const LeafPlanes to  = planes_at(leaf.shape, b_.CreateStructGEP(rt, rec, log_value), /*packed=*/true);
     if (lv.wide_dyn) {
         // LRM 11.5.1. Only the bits under the mask are read back.
         llvm::Value* mask_at = b_.CreateStructGEP(rt, rec, log_mask);
@@ -999,10 +1004,9 @@ void BodyEmitter::log_bits(const LValue& lv, Plane rhs, const NbaHold& hold) {
 
 // The record owns the value until its commit moves it (LRM 4.9.4: sampled now, updated later).
 void BodyEmitter::log_string(const LValue& lv, Index rhs) {
-    const LogCommit log = log_commit(
-      { .sig = lv.sig, .value = LogCommit::Value::String, .by_handle = written_by_handle(lv), .anchor = own_anchor_ });
-    llvm::Value* rec    = log_append(log, lv, lv_string_ptr(lv, StringUse::Place));
-    llvm::Value* staged = b_.CreateStructGEP(log_rec_ty(log), rec, log_value);
+    const LogLeaf leaf   = log_leaf(lv, { .value = LogLeaf::Value::String }, {});
+    llvm::Value*  rec    = log_append(leaf, lv, lv_string_ptr(lv, StringUse::Place));
+    llvm::Value*  staged = b_.CreateStructGEP(log_rec_ty(leaf), rec, log_value);
     emit_str_init(staged);
     b_.CreateCall(RUNTIME_FN(rt_string_assign),
                   { staged, str_of(rhs), alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });
@@ -1013,13 +1017,9 @@ void BodyEmitter::log_container(Index i) {
     const Guarded dlv = place(p.l, Access::Create);
     assert(dlv.gc_owner == nullptr && "a whole-container NBA targets a signal");
     emit_gc_container_barrier(dlv);
-    const LogCommit log    = log_commit({ .sig       = dlv.sig,
-                                          .value     = LogCommit::Value::Container,
-                                          .type      = dlv.type,
-                                          .by_handle = written_by_handle(dlv),
-                                          .anchor    = own_anchor_ });
-    llvm::Value*    rec    = log_append(log, dlv, lv_handle_ptr(dlv, HandleUse::Place));
-    llvm::Value*    staged = b_.CreateStructGEP(log_rec_ty(log), rec, log_value);
+    const LogLeaf leaf   = log_leaf(dlv, { .value = LogLeaf::Value::Container, .type = dlv.type }, {});
+    llvm::Value*  rec    = log_append(leaf, dlv, lv_handle_ptr(dlv, HandleUse::Place));
+    llvm::Value*  staged = b_.CreateStructGEP(log_rec_ty(leaf), rec, log_value);
     b_.CreateMemSet(staged, b_.getInt8(0), b_.getInt64(storage_.extent(dlv.type).bytes), llvm::MaybeAlign{ 1 });
     emit_handle_assign(staged,
                        container_ptr(place(p.r, Access::Read), dlv.type, HandleUse::Read),
@@ -1028,19 +1028,23 @@ void BodyEmitter::log_container(Index i) {
                        queue_site_name(dlv));
 }
 
-// Performs a run of updates: void* (rec, end), as rt_nba_kind::commit. Lowered with the code that
-// appends the records and shared by the same instances, it reaches the variable and its force state
-// through that code's bindings, or in the instance a handle named.
+// Performs a run of updates, as rt_nba_kind::commit. Lowered with the code that appends the records
+// and shared by the same instances, it reaches the variable and its force state through that code's
+// bindings, or in the instance a handle named.
 void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
     auto*             ptr    = raw_ptr_ty();
+    auto*             i32    = b_.getInt32Ty();
     llvm::Function*   fn     = log.fn;
     const SignalSlot& s      = design_.slot_of(log.sig);
-    auto*             rt     = log_rec_ty(log);
     const bool        waited = design_.signal_has_waiters(log.sig);
-    // Its edges are of one value (LRM 9.4.2), so each update of it is an event of its own.
-    const bool   scalar = log.value == LogCommit::Value::Bits && !s.is_agg && !s.is_array;
-    llvm::Value* first  = fn->getArg(0);
-    llvm::Value* end    = fn->getArg(1);
+    const bool        one    = log.leaves.size() == 1;
+    // An edge is of one value (LRM 9.4.2), so each update of a packed variable is an event of its own.
+    const bool   scalar  = log.leaves.front().value == LogLeaf::Value::Bits && !s.is_agg && !s.is_array;
+    auto*        head_ty = rt_mirror_literal<rt_nba_rec>();
+    auto*        kind_ty = rt_mirror_literal<rt_nba_kind>();
+    const auto   head    = [&](llvm::Value* rec, uint32_t field) { return b_.CreateStructGEP(head_ty, rec, field); };
+    llvm::Value* first   = fn->getArg(0);
+    llvm::Value* end     = fn->getArg(1);
 
     fn_         = fn;
     state_      = design_.sym(design_.state_global_);
@@ -1050,7 +1054,7 @@ void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
     auto* peek  = llvm::BasicBlock::Create(ctx_, "log.peek", fn);
     auto* done  = llvm::BasicBlock::Create(ctx_, "log.done", fn);
     b_.SetInsertPoint(entry);
-    llvm::Value*               owner = b_.CreateLoad(ptr, b_.CreateStructGEP(rt, first, log_owner), "owner");
+    llvm::Value*               owner = b_.CreateLoad(ptr, head(first, log_owner), "owner");
     std::optional<CtxOverride> named;
     if (log.by_handle) {
         named.emplace(*this, owner, s.anchor);
@@ -1065,59 +1069,91 @@ void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
     auto* any = b_.CreatePHI(b_.getInt1Ty(), 2, "any");
     rec->addIncoming(first, entry);
     any->addIncoming(b_.getFalse(), entry);
+    llvm::Value* kind = one ? nullptr : b_.CreateLoad(ptr, head(rec, log_kind));
     std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> changes;
     if (log.hold.force != NbaHold::no_hold) {
         // LRM 10.6.2: a force or procedural assign active now overrides the update.
-        auto* free = llvm::BasicBlock::Create(ctx_, "log.free", fn);
-        b_.CreateCondBr(nba_hold_active(log.hold), next, free);
+        auto*        free = llvm::BasicBlock::Create(ctx_, "log.free", fn);
+        llvm::Value* held = nba_hold_active(log.hold);
         changes.emplace_back(any, b_.GetInsertBlock());
+        b_.CreateCondBr(held, next, free);
         b_.SetInsertPoint(free);
     }
-    llvm::Value* dest    = b_.CreateLoad(ptr, b_.CreateStructGEP(rt, rec, log_dest));
-    llvm::Value* value   = b_.CreateStructGEP(rt, rec, log_value);
-    llvm::Value* mask_at = log.masked ? b_.CreateStructGEP(rt, rec, log_mask) : nullptr;
-    llvm::Value* changed = b_.getTrue();
-    switch (log.value) {
-        case LogCommit::Value::Bits: {
-            const LeafPlanes live   = planes_at(log.shape, dest);
-            const LeafPlanes staged = planes_at(log.shape, value, /*packed=*/true);
-            if (!scalar) {
-                changed = update_changes(log.shape, live, staged, mask_at);
+    // Performs the update and ends its block with whether any so far changed the variable.
+    const auto update = [&](const LogLeaf& leaf) {
+        auto*        rt      = log_rec_ty(leaf);
+        llvm::Value* dest    = b_.CreateLoad(ptr, b_.CreateStructGEP(rt, rec, log_dest));
+        llvm::Value* value   = b_.CreateStructGEP(rt, rec, log_value);
+        llvm::Value* mask_at = leaf.masked ? b_.CreateStructGEP(rt, rec, log_mask) : nullptr;
+        llvm::Value* changed = b_.getTrue();
+        switch (leaf.value) {
+            case LogLeaf::Value::Bits: {
+                const LeafPlanes live   = planes_at(leaf.shape, dest);
+                const LeafPlanes staged = planes_at(leaf.shape, value, /*packed=*/true);
+                if (!scalar) {
+                    changed = update_changes(leaf.shape, live, staged, mask_at);
+                    break;
+                }
+                llvm::Value*     mask = mask_at == nullptr
+                                          ? nullptr
+                                          : b_.CreateAlignedLoad(int_ty(leaf.shape.width), mask_at, llvm::Align{ 1 });
+                const LeafChange c    = update_leaf(leaf.shape, live, staged, mask);
+                service_wait_queue(log.sig, c.old_mm, c.new_mm, c.old_z, c.new_z, RT_TRACE_CHG_COMMIT);
+                vcd_touch_signal(log.sig);
                 break;
             }
-            const LeafChange c = update_leaf(
-              log.shape,
-              live,
-              staged,
-              mask_at == nullptr ? nullptr : b_.CreateAlignedLoad(int_ty(log.shape.width), mask_at, llvm::Align{ 1 }));
-            service_wait_queue(log.sig, c.old_mm, c.new_mm, c.old_z, c.new_z, RT_TRACE_CHG_COMMIT);
-            vcd_touch_signal(log.sig);
-            break;
+            case LogLeaf::Value::String:
+                if (waited) {
+                    changed =
+                      b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_string_cmp), { dest, value }), b_.getInt32(0));
+                }
+                b_.CreateCall(RUNTIME_FN(rt_string_move), { dest, value });
+                break;
+            case LogLeaf::Value::Container:
+                emit_handle_move(dest, value, leaf.type);
+                break;
         }
-        case LogCommit::Value::String:
-            if (waited) {
-                changed = b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_string_cmp), { dest, value }), b_.getInt32(0));
-            }
-            b_.CreateCall(RUNTIME_FN(rt_string_move), { dest, value });
-            break;
-        case LogCommit::Value::Container:
-            emit_handle_move(dest, value, log.type);
-            break;
+        changes.emplace_back(scalar ? any : b_.CreateOr(any, changed), b_.GetInsertBlock());
+        b_.CreateBr(next);
+    };
+    llvm::Value* size = nullptr;
+    if (one) {
+        update(log.leaves.front());
+        size = b_.getInt32(log_rec_size(log.leaves.front()));
+    } else {
+        auto* bad = llvm::BasicBlock::Create(ctx_, "log.bad", fn);
+        auto* sw  = b_.CreateSwitch(
+          b_.CreateLoad(i32, b_.CreateStructGEP(kind_ty, kind, rt_types::field_index<&rt_nba_kind::leaf>)),
+          bad,
+          static_cast<unsigned>(log.leaves.size()));
+        b_.SetInsertPoint(bad);
+        b_.CreateUnreachable();
+        for (uint32_t k = 0; k < log.leaves.size(); ++k) {
+            auto* arm = llvm::BasicBlock::Create(ctx_, "log.leaf", fn, next);
+            sw->addCase(b_.getInt32(k), arm);
+            b_.SetInsertPoint(arm);
+            update(log.leaves[k]);
+        }
     }
-    changes.emplace_back(scalar ? any : b_.CreateOr(any, changed), b_.GetInsertBlock());
-    b_.CreateBr(next);
 
     b_.SetInsertPoint(next);
     auto* so_far = b_.CreatePHI(b_.getInt1Ty(), static_cast<unsigned>(changes.size()));
     for (const auto& [v, from] : changes) {
         so_far->addIncoming(v, from);
     }
-    llvm::Value* after = b_.CreateConstInBoundsGEP1_32(b_.getInt8Ty(), rec, log_rec_size(log));
+    if (!one) {
+        size = b_.CreateLoad(i32, b_.CreateStructGEP(kind_ty, kind, rt_types::field_index<&rt_nba_kind::size>));
+    }
+    llvm::Value* after = b_.CreateInBoundsGEP(b_.getInt8Ty(), rec, b_.CreateZExt(size, b_.getInt64Ty()));
     b_.CreateCondBr(b_.CreateICmpEQ(after, end), done, peek);
     b_.SetInsertPoint(peek);
-    llvm::Value* same =
-      b_.CreateAnd(b_.CreateICmpEQ(b_.CreateLoad(ptr, b_.CreateStructGEP(rt, after, log_kind)), log.kind),
-                   b_.CreateICmpEQ(b_.CreateLoad(ptr, b_.CreateStructGEP(rt, after, log_owner)), owner));
+    llvm::Value* its_kind = b_.CreateLoad(ptr, head(after, log_kind));
+    llvm::Value* ours =
+      one
+        ? b_.CreateICmpEQ(its_kind, log.leaves.front().kind)
+        : b_.CreateICmpEQ(
+            b_.CreateLoad(ptr, b_.CreateStructGEP(kind_ty, its_kind, rt_types::field_index<&rt_nba_kind::commit>)), fn);
+    llvm::Value* same = b_.CreateAnd(ours, b_.CreateICmpEQ(b_.CreateLoad(ptr, head(after, log_owner)), owner));
     rec->addIncoming(after, peek);
     any->addIncoming(so_far, peek);
     b_.CreateCondBr(same, body, done);

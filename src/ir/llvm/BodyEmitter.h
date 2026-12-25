@@ -27,8 +27,8 @@ public:
 
     void emit_block_commit_fn(BlockCommit& block, const std::string& name);
 
-    LogCommit    log_commit(LogCommit log);
-    llvm::Value* log_append(const LogCommit& log, const LValueInfo& lv, llvm::Value* dest);
+    LogLeaf      log_leaf(const LValueInfo& lv, LogLeaf leaf, const NbaHold& hold);
+    llvm::Value* log_append(const LogLeaf& leaf, const LValueInfo& lv, llvm::Value* dest);
     bool         written_by_handle(const LValueInfo& lv);
     void         log_bits(const LValue& lv, Plane rhs, const NbaHold& hold);
     void         log_string(const LValue& lv, Index rhs);

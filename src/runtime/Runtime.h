@@ -1236,10 +1236,11 @@ enum {
 };
 
 typedef struct rt_nba_kind {
-    // Performs the updates from `rec` on that have its kind and owner and lie before `end`, and
-    // returns the first record it did not perform, or `end`.
+    // Performs the updates from `rec` on that have this commit function and the owner of `rec` and
+    // lie before `end`, and returns the first record it did not perform, or `end`.
     void* (*commit)(void* rec, void* end);
     uint32_t                  size; // of a record
+    uint32_t                  leaf; // which of the kinds with this commit function it is
     uint32_t                  roots;
     uint32_t                  offset;
     uint32_t                  container_kind;
