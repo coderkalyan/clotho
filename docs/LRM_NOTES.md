@@ -4104,6 +4104,9 @@ Ruled by the LRM judges (Inferred).
 - `$fopen` without a type truncates, and `w+` and `a+` files can be read: each appending row of the
 table says "Append", and update means "reading and writing". Against it, 21.3.4 allows reading
 "only if" the file was opened with an `r` or `r+` type.
+- A file opened with `a` or `a+` is at its end after `$fopen`, so `$ftell` gives its size and a
+read before a `$rewind` or `$fseek` gives EOF: Table 21-6 opens it "at EOF" (Inferred, not by
+the judges). Against it, C leaves the position of the first read open, and glibc starts at 0.
 - Text written to a byte array fills it from the left bound and zeroes the rest: an assignment sets
 its whole target. Against it, 5.9 names no fill value for arrays.
 - A dynamic array or queue of `byte` is a legal target and is resized to the text; an associative
@@ -4141,7 +4144,7 @@ too.
 failed `$fopen`. Against it, "the most recent file I/O operation" is unqualified. Deviation:
 some failures are not recorded (#298).
 - `$ftell` is one less after `$ungetc`, and stays 0 at the start: it gives where the next operation
-reads. Against it, "The file itself is unchanged". Deviation: it gives -1 at the start (#800).
+reads. Against it, "The file itself is unchanged".
 - `$fseek` with an operation other than 0, 1 or 2 returns -1 and does not move. Against it, no
 sentence calls it an error.
 

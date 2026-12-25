@@ -1575,6 +1575,24 @@ TEST_CASE("cli: a source file given where the command goes suggests run") {
     }
 }
 
+// Channel 0 and the STDOUT descriptor write the same stream, and stderr shares its
+// file under `2>&1`: each must add to the file (LRM 21.3.1).
+TEST_CASE("cli: output to the standard streams of one file does not overwrite") {
+    const Scratch s;
+    s.write("t.sv",
+            "module m;\n"
+            "  initial begin\n"
+            "    $fdisplay(1, \"one\");\n"
+            "    $fdisplay(32'h8000_0002, \"stderr text\");\n"
+            "    $fdisplay(32'h8000_0001, \"two\");\n"
+            "  end\n"
+            "endmodule\n");
+    const std::string cmd =
+      std::format("\"{}\" run \"{}\" > \"{}\" 2>&1", CLOTHO_EXE, s.path("t.sv").string(), s.path("log").string());
+    CHECK(std::system(cmd.c_str()) == 0);
+    CHECK(clotho::test::detail::read_file(s.path("log")) == "stderr text\none\ntwo\n");
+}
+
 TEST_CASE("cli: build writes an executable named after the top module by default") {
     const Scratch s;
     s.write("design.sv", kParamDesign);
