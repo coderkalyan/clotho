@@ -14,6 +14,7 @@ using namespace rt_internal;
 
 namespace rt_internal {
 
+std::array<Stream, 31>   mcd_channels;
 std::vector<Stream>      fd_streams;
 MonitorState             g_monitor;
 std::vector<void*>       g_strobe_queue;
@@ -107,7 +108,7 @@ Stream* op_stream(int32_t fd) {
     return nullptr;
 }
 
-// One read operation on `fd`, `read(f)`, with its outcome recorded; `none` when `fd`
+// One read operation on `fd`, `read(stream)`, with its outcome recorded; `none` when `fd`
 // names no stream. A failed read sets errno, so one that leaves it 0 needs no look at
 // the stream, which is a locked call.
 template<typename T, typename Read>
@@ -123,17 +124,12 @@ T read_op(int32_t fd, T none, Read read) {
         s->stale = false;
     }
     errno            = 0;
-    const T   result = read(s->file);
+    const T   result = read(*s);
     const int code   = errno;
     // Reads that stopped at end of file did not fail.
     const bool failed = code != 0 && std::ferror(s->file) != 0 && std::feof(s->file) == 0;
     s->record(failed ? code : 0);
     return result;
-}
-
-// Write `out` to one stream; -> the errno of a failure, or 0.
-int write_error(std::FILE* f, const std::string& out) {
-    return std::fwrite(out.data(), 1, out.size(), f) != out.size() ? errno : 0;
 }
 
 // Store `count` bytes right-justified into a packed vector's planes: byte 0 (LSB)
@@ -305,7 +301,7 @@ void write_word_planes_wide(uint8_t* mm, uint8_t* z, uint32_t width, uint64_t* m
 // Write already-rendered bytes to a descriptor: an FD's stream, or every set
 // channel of an MCD (LRM §21.3.4).
 void write_raw(int32_t desc, const std::string& out) {
-    for_each_stream(desc, [&](Stream& s, uint32_t) { s.record(write_error(s.file, out)); });
+    for_each_stream(desc, [&](Stream& s, uint32_t) { s.record(s.write(out)); });
 }
 
 } // namespace
@@ -320,23 +316,31 @@ extern "C" void rt_fwrite(int32_t desc, const char* fmt, uint32_t fmt_len, uint3
 }
 
 extern "C" void rt_monitor_set(void* ramp, void* record) {
-    g_monitor.ramp    = ramp;
-    g_monitor.record  = record;
-    g_monitor.enabled = true;
-    g_monitor.has     = true;
-    g_monitor.primed  = false; // print at the first settled instant
+    g_monitor.ramp   = ramp;
+    g_monitor.record = record;
+    g_monitor.has    = true;
+    g_monitor.primed = false; // print at the first settled instant
     g_monitor.last.clear();
 }
 
-extern "C" void rt_monitor_enable(int32_t on) {
+// The monitor flag is one for the whole simulation (LRM 21.2.3): a new $monitor
+// does not change it, and $monitoroff before the first $monitor still turns it off.
+extern "C" void rt_monitor_off() {
+    g_monitor.enabled = false;
+}
+
+// $monitoron turns the flag on and, when a list is set up, returns its body for
+// the caller to run at once, so the display is immediate (LRM 21.2.3). A call
+// that turns the flag on from off also makes that display the baseline of the
+// end-of-step check, so the values are not displayed again in the same step.
+extern "C" void* rt_monitor_on() {
+    g_monitor.rebase  = !g_monitor.enabled;
+    g_monitor.enabled = true;
     if (!g_monitor.has) {
-        return;
+        return nullptr;
     }
-    g_monitor.enabled = (on != 0);
-    if (on != 0) {
-        g_monitor.primed = false; // $monitoron reprints the current values
-        g_monitor.last.clear();
-    }
+    g_monitor.immediate = true;
+    return g_monitor.ramp;
 }
 
 extern "C" void* rt_monitor_active_ramp() {
@@ -384,16 +388,24 @@ std::string monitor_key_image(uint32_t argc, const rt_arg* argv) {
 } // namespace
 
 // $monitor's print (LRM 21.2.2): a monitor prints when an argument other than
-// $time, $stime or $realtime changes value, and once when it is armed or
-// re-enabled (`primed`). Change is a change of value, not of rendered text.
+// $time, $stime or $realtime changes value, and once when it is armed (`primed`).
+// Change is a change of value, not of rendered text. The display of $monitoron
+// (`immediate`) prints whatever the values are.
 extern "C" void rt_monitor_emit(int32_t desc, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_arg* argv) {
     io_ensure_init();
     std::string key = monitor_key_image(argc, argv);
-    if (g_monitor.primed && key == g_monitor.last) {
-        return;
+    if (std::exchange(g_monitor.immediate, false)) {
+        if (g_monitor.rebase) {
+            g_monitor.primed = true;
+            g_monitor.last   = std::move(key);
+        }
+    } else {
+        if (g_monitor.primed && key == g_monitor.last) {
+            return;
+        }
+        g_monitor.primed = true;
+        g_monitor.last   = std::move(key);
     }
-    g_monitor.primed = true;
-    g_monitor.last   = std::move(key);
     std::string out;
     render(out, { fmt, fmt_len }, argc, argv);
     write_raw(desc, out);
@@ -452,6 +464,17 @@ extern "C" int32_t rt_fopen_fd(const char* name_buf, uint32_t name_len, int32_t 
         return 0;
     }
     zero_fd_error = 0;
+    // As the C library reads a type: by its first letter, and "+" for update.
+    const bool   update = mode.find('+') != std::string::npos;
+    const bool   append = mode.front() == 'a';
+    const Stream stream{ .file     = f,
+                         .readable = update || mode.front() == 'r',
+                         .writable = update || mode.front() != 'r',
+                         .append   = append };
+    // LRM Table 21-6 opens for append "at EOF"; C libraries differ in where they start.
+    if (append) {
+        std::fseek(f, 0, SEEK_END);
+    }
     // Reuse a slot emptied by $fclose before growing the table; indices 0..2 are
     // the reserved standard streams.
     uint32_t idx = 3;
@@ -459,9 +482,9 @@ extern "C" int32_t rt_fopen_fd(const char* name_buf, uint32_t name_len, int32_t 
         ++idx;
     }
     if (idx == fd_streams.size()) {
-        fd_streams.push_back({ f });
+        fd_streams.push_back(stream);
     } else {
-        fd_streams[idx] = { f };
+        fd_streams[idx] = stream;
     }
     return kFdBit | static_cast<int32_t>(idx);
 }
@@ -503,7 +526,7 @@ extern "C" int32_t rt_system(const char* cmd_buf, uint32_t cmd_len, int32_t cmd_
 
 extern "C" int32_t rt_fgetc(int32_t fd) {
     io_ensure_init();
-    return read_op(fd, -1, [](std::FILE* f) { return std::fgetc(f); });
+    return read_op(fd, -1, [](Stream& s) { return s.get(); });
 }
 
 extern "C" int32_t rt_ungetc(int32_t c, int32_t fd) {
@@ -512,15 +535,19 @@ extern "C" int32_t rt_ungetc(int32_t c, int32_t fd) {
     if (s == nullptr) {
         return -1;
     }
-    const int result = std::ungetc(c, s->file);
-    s->record(result == EOF ? EINVAL : 0); // ungetc sets no errno
-    return result;
+    if (!s->readable || c == EOF) {
+        s->record(s->readable ? EINVAL : EBADF);
+        return -1;
+    }
+    s->unget(c);
+    s->record(0);
+    return static_cast<unsigned char>(c);
 }
 
 extern "C" int32_t rt_feof(int32_t fd) {
     io_ensure_init();
     const Stream* const s = fd_stream(fd);
-    return (s == nullptr || std::feof(s->file) != 0) ? 1 : 0;
+    return (s == nullptr || s->eof) ? 1 : 0;
 }
 
 extern "C" int32_t rt_ftell(int32_t fd) {
@@ -529,7 +556,7 @@ extern "C" int32_t rt_ftell(int32_t fd) {
     if (s == nullptr) {
         return -1;
     }
-    const long pos = std::ftell(s->file);
+    const long pos = s->tell();
     s->record(pos < 0 ? errno : 0);
     return static_cast<int32_t>(pos);
 }
@@ -555,7 +582,7 @@ extern "C" int32_t rt_fseek(int32_t fd, int32_t offset, int32_t operation) {
             s->record(EINVAL);
             return -1;
     }
-    const bool failed = std::fseek(s->file, offset, whence) != 0;
+    const bool failed = !s->seek(offset, whence);
     s->record(failed ? errno : 0);
     return failed ? -1 : 0;
 }
@@ -572,9 +599,9 @@ extern "C" int32_t rt_fgets(uint8_t* mm, uint8_t* z, uint32_t width, int32_t fd,
     // §21.3.4).
     std::vector<uint8_t> line;
     line.reserve(capacity);
-    read_op(fd, 0, [&](std::FILE* f) {
+    read_op(fd, 0, [&](Stream& s) {
         while (line.size() < capacity) {
-            const int c = std::fgetc(f);
+            const int c = s.get();
             if (c == EOF) {
                 break;
             }
@@ -631,9 +658,9 @@ extern "C" void rt_sformat_str(rt_string*           dst,
 extern "C" int32_t rt_fgets_str(rt_string* dst, int32_t fd, uint32_t limit, const rt_alloc_site* site) {
     io_ensure_init();
     std::string line;
-    read_op(fd, 0, [&](std::FILE* f) {
+    read_op(fd, 0, [&](Stream& s) {
         while (limit == 0 || line.size() < limit) {
-            const int c = std::fgetc(f);
+            const int c = s.get();
             if (c == EOF) {
                 break;
             }
@@ -689,14 +716,14 @@ namespace {
 // A character source for the scan engine: a file ($fscanf) or an in-memory buffer
 // ($sscanf), with one character of pushback.
 struct ScanSource {
-    std::FILE*     f   = nullptr;
-    const uint8_t* buf = nullptr;
-    size_t         len = 0;
-    size_t         pos = 0;
+    Stream*        file = nullptr;
+    const uint8_t* buf  = nullptr;
+    size_t         len  = 0;
+    size_t         pos  = 0;
 
     int get() {
-        if (f != nullptr) {
-            return std::fgetc(f);
+        if (file != nullptr) {
+            return file->get();
         }
         return pos < len ? buf[pos++] : EOF;
     }
@@ -704,15 +731,15 @@ struct ScanSource {
         if (c == EOF) {
             return;
         }
-        if (f != nullptr) {
-            std::ungetc(c, f);
+        if (file != nullptr) {
+            file->unget(c);
         } else if (pos > 0) {
             --pos;
         }
     }
     // A null character is white space for $sscanf alone (LRM 21.3.4.3).
     bool is_ws(int c) const {
-        return scan_ws(c) || (c == 0 && f == nullptr);
+        return scan_ws(c) || (c == 0 && file == nullptr);
     }
 };
 
@@ -926,9 +953,9 @@ int32_t scan_run(ScanSource& src, std::string_view fmt, uint32_t argc, const rt_
 
 extern "C" int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_scan_arg* args) {
     io_ensure_init();
-    return read_op(fd, -1, [&](std::FILE* f) {
+    return read_op(fd, -1, [&](Stream& s) {
         ScanSource src;
-        src.f = f;
+        src.file = &s;
         return scan_run(src, { fmt, fmt_len }, argc, args);
     });
 }
@@ -972,7 +999,7 @@ rt_timeformat_set(int32_t units, int32_t precision, const char* suffix, uint32_t
 
 extern "C" void rt_fflush(int32_t desc) {
     io_ensure_init();
-    const auto flush = [](Stream& s, uint32_t) { s.record(std::fflush(s.file) != 0 ? errno : 0); };
+    const auto flush = [](Stream& s, uint32_t) { s.record(s.flush()); };
     if (desc != 0) {
         for_each_stream(desc, flush);
         return;
@@ -1885,7 +1912,7 @@ void write_assoc_words(AssocWords& sink, RowOrder& order, const LoadArgs& a) {
 template<typename Sink>
 int32_t read_words(Sink&         sink,
                    RowOrder&     order,
-                   std::FILE*    f,
+                   Stream&       f,
                    bool          has_start,
                    bool          has_count,
                    int64_t       start,
@@ -1922,7 +1949,7 @@ int32_t read_words(Sink&         sink,
             std::fill(val.begin(), val.end(), 0);
             uint32_t nb = 0;
             while (nb < elem_bytes) {
-                const int c = std::fgetc(f);
+                const int c = f.get();
                 if (c == EOF) {
                     break;
                 }
@@ -2115,7 +2142,7 @@ extern "C" int32_t rt_fread(int32_t        fd,
     // number of bytes read. A `start` outside the declared range reads nothing,
     // returns 0 and warns (docs/LRM_NOTES.md 55); `site` / `now` locate that warning.
     io_ensure_init();
-    return read_op(fd, 0, [&](std::FILE* f) -> int32_t {
+    return read_op(fd, 0, [&](Stream& f) -> int32_t {
         if (word_count <= 0) {
             return 0;
         }
@@ -2228,7 +2255,7 @@ extern "C" int32_t rt_fread_assoc(int32_t              fd,
                                   const rt_alloc_site* alloc,
                                   const rt_loc*        site) {
     io_ensure_init();
-    return read_op(fd, 0, [&](std::FILE* f) -> int32_t {
+    return read_op(fd, 0, [&](Stream& f) -> int32_t {
         if ((flags & 32u) != 0) {
             return 0;
         }

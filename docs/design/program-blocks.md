@@ -65,31 +65,28 @@ policy.
 ## Per-program termination and `$exit` (24.3, 24.7)
 
 - Each program *instance* has a live-`initial` counter
-  (`clotho.program_inst_live`) and a static control-block root
-  (`clotho.program_root`, a tree node and never a thread), partitioned by
+  (`clotho.program_inst_live`), and its `initial`s are those of one
   `ir::Process::scope` (`build_program_instances`). Program instances are not
   deduplicated as modules are (a program `initial` names its instance by a
   constant), so the instance index is a compile-time constant in each body.
 - Every program body leaves through `program.end` (`emit_program_end`),
-  including one aborted by `disable`/`process::kill`: it hands live
-  descendants to the instance root (`rt_proc_adopt`, since a statically
-  created process has no parent to re-parent to), decrements the instance
-  counter and, at zero, kills the root's subtree (`lower_proc_kill`,
-  `with_self=false`); then decrements the design-wide `clotho.program_live`
-  and, at zero, performs the implicit `$finish`. Rooting at the node keeps the
-  kill walk off the ending `initial` (it would publish KILLED, not FINISHED)
-  and keeps `wait fork`/`disable fork` inside an `initial` seeing only that
-  thread's descendants. The design-wide counter counts `initial`s only, which
-  is sound because every descendant has already been terminated by then.
-  `$finish` is deliberately not counted.
+  including one aborted by `disable`/`process::kill`: it decrements the
+  instance counter and, at zero, kills what the instance's `initial`s forked
+  (`emit_program_kill`, `with_self=false`, so the ending `initial` reads
+  FINISHED rather than KILLED); then decrements the design-wide
+  `clotho.program_live` and, at zero, performs the implicit `$finish`. A static
+  process's control block keeps its children after it ends, so the walk from
+  each `initial` reaches everything it forked. The design-wide counter counts
+  `initial`s only, which is sound because every descendant has already been
+  terminated by then. `$finish` is deliberately not counted.
 - `$exit` is `Inst::Tag::ProgramExit` with no payload (appended at the enum's
   end). 24.7 scopes it by the originating thread, so the owner is a property of
   the body: a program `initial` owns its instance; a fork child, task or
   function takes `build_program_exit_owners`' per-`FunctionId` closure; any
   non-`initial` process owns none, and `$exit` there is ignored per 24.7,
   with a `program-exit-ignored` warning where a design process contains it
-  lexically. It marks every `initial` of the instance (`with_self`) plus the
-  root and aborts the caller; each marked `initial` reaches `program.end`
+  lexically. It marks every `initial` of the instance (`with_self`) with what
+  they forked and aborts the caller; each marked `initial` reaches `program.end`
   through the ordinary abort path, so each procedure is counted once.
 - A thread marked before it has ever run still executes its head
   segment, because `pcb->acts` is linked in the body, not the ramp. Fixed for
