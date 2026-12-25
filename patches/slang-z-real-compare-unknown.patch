@@ -1,0 +1,203 @@
+diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
+index 9e46d24..be71c32 100644
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -7,6 +7,8 @@
+ //------------------------------------------------------------------------------
+ #include "slang/ast/expressions/OperatorExpressions.h"
+ 
++#include <cmath>
++
+ #include "slang/ast/ASTSerializer.h"
+ #include "slang/ast/Bitstream.h"
+ #include "slang/ast/Compilation.h"
+@@ -1320,6 +1322,103 @@ bool BinaryExpression::isEquivalentImpl(const BinaryExpression& rhs) const {
+     return op == rhs.op && left().isEquivalentTo(rhs.left()) && right().isEquivalentTo(rhs.right());
+ }
+ 
++static const Expression* unwrapImplicitIntToFloat(const Expression& expr) {
++    if (expr.kind == ExpressionKind::Conversion && expr.type->isFloating()) {
++        auto& cv = expr.as<ConversionExpression>();
++        if (cv.isImplicit() && cv.operand().type->isIntegral() &&
++            cv.operand().type->isFourState()) {
++            return &cv.operand();
++        }
++    }
++    return nullptr;
++}
++
++static BinaryOperator flipRelOp(BinaryOperator op) {
++    switch (op) {
++        case BinaryOperator::LessThan:
++            return BinaryOperator::GreaterThan;
++        case BinaryOperator::LessThanEqual:
++            return BinaryOperator::GreaterThanEqual;
++        case BinaryOperator::GreaterThan:
++            return BinaryOperator::LessThan;
++        case BinaryOperator::GreaterThanEqual:
++            return BinaryOperator::LessThanEqual;
++        default:
++            return op;
++    }
++}
++
++static bool isRealCmpOp(BinaryOperator op) {
++    switch (op) {
++        case BinaryOperator::Equality:
++        case BinaryOperator::Inequality:
++        case BinaryOperator::LessThan:
++        case BinaryOperator::LessThanEqual:
++        case BinaryOperator::GreaterThan:
++        case BinaryOperator::GreaterThanEqual:
++            return true;
++        default:
++            return false;
++    }
++}
++
++static logic_t evalRealIntCompare(BinaryOperator op, const ConstantValue& fv, const SVInt& iv) {
++    const bool isShort = fv.isShortReal();
++    const double f = isShort ? double(fv.shortReal()) : double(fv.real());
++    if (!iv.hasUnknown()) {
++        if (isShort) {
++            float sf = fv.shortReal();
++            float si = iv.toFloat();
++            switch (op) {
++                case BinaryOperator::Equality:
++                    return logic_t(sf == si);
++                case BinaryOperator::Inequality:
++                    return logic_t(sf != si);
++                case BinaryOperator::LessThan:
++                    return logic_t(sf < si);
++                case BinaryOperator::LessThanEqual:
++                    return logic_t(sf <= si);
++                case BinaryOperator::GreaterThan:
++                    return logic_t(sf > si);
++                case BinaryOperator::GreaterThanEqual:
++                    return logic_t(sf >= si);
++                default:
++                    SLANG_UNREACHABLE;
++            }
++        }
++        double d = iv.toDouble();
++        switch (op) {
++            case BinaryOperator::Equality:
++                return logic_t(f == d);
++            case BinaryOperator::Inequality:
++                return logic_t(f != d);
++            case BinaryOperator::LessThan:
++                return logic_t(f < d);
++            case BinaryOperator::LessThanEqual:
++                return logic_t(f <= d);
++            case BinaryOperator::GreaterThan:
++                return logic_t(f > d);
++            case BinaryOperator::GreaterThanEqual:
++                return logic_t(f >= d);
++            default:
++                SLANG_UNREACHABLE;
++        }
++    }
++    // IEEE 1800-2023 11.4.4: any x/z bit yields 1'bx for relational operators.
++    if (op != BinaryOperator::Equality && op != BinaryOperator::Inequality)
++        return logic_t::x;
++    // IEEE 1800-2023 11.4.5 (inferred ruling): == / != is 1'bx only if some
++    // assignment of the unknown bits equals the floating value.
++    if (!std::isfinite(f))
++        return logic_t(op == BinaryOperator::Inequality);
++    SVInt fInt = SVInt::fromDouble(iv.getBitWidth(), f, iv.isSigned(), /* round */ false);
++    bool exact = !fInt.hasUnknown() &&
++                 (isShort ? double(fInt.toFloat()) == f : fInt.toDouble() == f);
++    if (exact && bool(condWildcardEqual(fInt, iv)))
++        return logic_t::x;
++    return logic_t(op == BinaryOperator::Inequality);
++}
++
+ ConstantValue BinaryExpression::evalImpl(EvalContext& context) const {
+     if (left().kind == ExpressionKind::TypeReference &&
+         right().kind == ExpressionKind::TypeReference) {
+@@ -1332,6 +1431,25 @@ ConstantValue BinaryExpression::evalImpl(EvalContext& context) const {
+         return SVInt(1, val, false);
+     }
+ 
++    if (isRealCmpOp(op) && (left().type->isFloating() || right().type->isFloating())) {
++        const Expression* li = unwrapImplicitIntToFloat(left());
++        const Expression* ri = unwrapImplicitIntToFloat(right());
++        if (li && !ri) {
++            ConstantValue cvl = li->eval(context);
++            ConstantValue cvr = right().eval(context);
++            if (!cvl || !cvr)
++                return nullptr;
++            return SVInt(evalRealIntCompare(flipRelOp(op), cvr, cvl.integer()));
++        }
++        if (ri && !li) {
++            ConstantValue cvl = left().eval(context);
++            ConstantValue cvr = ri->eval(context);
++            if (!cvl || !cvr)
++                return nullptr;
++            return SVInt(evalRealIntCompare(op, cvl, cvr.integer()));
++        }
++    }
++
+     ConstantValue cvl = left().eval(context);
+     if (!cvl)
+         return nullptr;
+@@ -1774,11 +1892,18 @@ static logic_t checkInsideMatch(const ConstantValue& cvl, const ConstantValue& c
+     if (cvl.isInteger() && cvr.isInteger())
+         return condWildcardEqual(cvl.integer(), cvr.integer());
+ 
++    if ((cvl.isReal() || cvl.isShortReal()) && cvr.isInteger())
++        return evalRealIntCompare(BinaryOperator::Equality, cvl, cvr.integer());
++
++    if (cvl.isInteger() && (cvr.isReal() || cvr.isShortReal()))
++        return evalRealIntCompare(BinaryOperator::Equality, cvr, cvl.integer());
++
+     return logic_t(cvl == cvr);
+ }
+ 
+ ConstantValue InsideExpression::evalImpl(EvalContext& context) const {
+-    ConstantValue cvl = left().eval(context);
++    const Expression* selInt = unwrapImplicitIntToFloat(left());
++    ConstantValue cvl = (selInt ? *selInt : left()).eval(context);
+     if (!cvl)
+         return nullptr;
+ 
+@@ -1793,7 +1918,8 @@ ConstantValue InsideExpression::evalImpl(EvalContext& context) const {
+             result = (logic_t)cvr.integer();
+         }
+         else {
+-            ConstantValue cvr = elem->eval(context);
++            const Expression* elemInt = unwrapImplicitIntToFloat(*elem);
++            ConstantValue cvr = (elemInt ? *elemInt : *elem).eval(context);
+             if (!cvr)
+                 return nullptr;
+ 
+@@ -2608,8 +2734,12 @@ bool ValueRangeExpression::isEquivalentImpl(const ValueRangeExpression& rhs) con
+ 
+ ConstantValue ValueRangeExpression::checkInside(EvalContext& context,
+                                                 const ConstantValue& val) const {
+-    ConstantValue cvl = left().eval(context);
+-    ConstantValue cvr = right().eval(context);
++    const Expression* leftInt =
++        rangeKind == ValueRangeKind::Simple ? unwrapImplicitIntToFloat(left()) : nullptr;
++    const Expression* rightInt =
++        rangeKind == ValueRangeKind::Simple ? unwrapImplicitIntToFloat(right()) : nullptr;
++    ConstantValue cvl = (leftInt ? *leftInt : left()).eval(context);
++    ConstantValue cvr = (rightInt ? *rightInt : right()).eval(context);
+     if (!cvl || !cvr)
+         return nullptr;
+ 
+@@ -2665,11 +2795,12 @@ ConstantValue ValueRangeExpression::checkInside(EvalContext& context,
+     }
+ 
+     // A tolerance range keeps A's own type, so it can differ from val's type.
++    // A real compared with a 4-state integer preserves x/z bits (11.4.4, 11.4.5).
+     auto cmpBound = [](BinaryOperator op, const ConstantValue& lhs, const ConstantValue& rhs) {
+         if ((lhs.isReal() || lhs.isShortReal()) && rhs.isInteger())
+-            return OpInfo::eval(op, lhs.convertToReal(), rhs.convertToReal());
++            return ConstantValue(SVInt(evalRealIntCompare(op, lhs, rhs.integer())));
+         if (lhs.isInteger() && (rhs.isReal() || rhs.isShortReal()))
+-            return OpInfo::eval(op, lhs.convertToReal(), rhs.convertToReal());
++            return ConstantValue(SVInt(evalRealIntCompare(flipRelOp(op), rhs, lhs.integer())));
+         if ((lhs.isReal() && rhs.isShortReal()) || (lhs.isShortReal() && rhs.isReal()))
+             return OpInfo::eval(op, lhs.convertToReal(), rhs.convertToReal());
+         return OpInfo::eval(op, lhs, rhs);

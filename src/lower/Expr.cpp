@@ -719,6 +719,82 @@ ir::Index Lowerer::lower_real_binary(const BinaryExpression& bin, ir::Index lhs,
     }
 }
 
+namespace {
+
+const Expression* unwrap_implicit_int_to_float(const Expression& e) {
+    if (e.kind == ExpressionKind::Conversion && e.type->isFloating()) {
+        const auto& cv = e.as<ConversionExpression>();
+        if (cv.isImplicit() && cv.operand().type->isIntegral() && cv.operand().type->isFourState()) {
+            return &cv.operand();
+        }
+    }
+    return nullptr;
+}
+
+hir::Inst::Tag flip_float_cmp(hir::Inst::Tag tag) {
+    using T = hir::Inst::Tag;
+    switch (tag) {
+        case T::FLt: return T::FGt;
+        case T::FLe: return T::FGe;
+        case T::FGt: return T::FLt;
+        case T::FGe: return T::FLe;
+        default:     return tag;
+    }
+}
+
+std::optional<hir::Inst::Tag> float_cmp_tag(slang::ast::BinaryOperator op) {
+    using B = slang::ast::BinaryOperator;
+    using T = hir::Inst::Tag;
+    switch (op) {
+        case B::Equality:         return T::FEq;
+        case B::Inequality:       return T::FNe;
+        case B::LessThan:         return T::FLt;
+        case B::LessThanEqual:    return T::FLe;
+        case B::GreaterThan:      return T::FGt;
+        case B::GreaterThanEqual: return T::FGe;
+        default:                  return std::nullopt;
+    }
+}
+
+} // namespace
+
+// Compare a floating value with a 4-state integral operand (LRM 11.4.4, 11.4.5,
+// inferred ruling in docs/LRM_NOTES.md note 98). Relational operators return
+// 1'bx if any integral bit is x or z; == and != return 1'bx only if some
+// assignment of the unknown bits equals the floating value (so 1.5 == 4'b000x
+// is 0 and 1.0 == 4'b000x is x).
+ir::Index Lowerer::lower_real_int_cmp(hir::Inst::Tag tag,
+                                      ir::Index      fv,
+                                      ir::Ref        fty,
+                                      ir::Index      iv,
+                                      bool           int_signed,
+                                      hir::Builder&  b,
+                                      ir::SourceLoc  l) {
+    using T                 = hir::Inst::Tag;
+    const ir::ValueType ity = b.type_of(iv);
+    if (!ity.four_state) {
+        const ir::Index iv_f = b.float_cvt(int_signed ? T::SItoF : T::UItoF, iv, fty, l);
+        return b.binary(tag, fv, iv_f, l);
+    }
+    const ir::Ref   log1  = make_int_type(1, true);
+    const ir::Index x_bit = b.constant(svint_to_ref(slang::SVInt::createFillX(1, false), log1), l);
+    const ir::Index unk   = b.binary(T::CaseEq, b.unary(T::RedXor, iv, l), x_bit, l);
+    const ir::Index iv_f  = b.float_cvt(int_signed ? T::SItoF : T::UItoF, iv, fty, l);
+    const ir::Index cmp   = b.convert(b.binary(tag, fv, iv_f, l), log1, false, l);
+    if (tag != T::FEq && tag != T::FNe) {
+        return b.select(unk, x_bit, cmp, l);
+    }
+    const ir::Ref   i_2s     = make_int_type(ity.width, false);
+    const ir::Ref   i_4s     = make_int_type(ity.width, true);
+    const ir::Index f_int    = b.float_cvt(T::FtoITrunc, fv, i_2s, l);
+    const ir::Index f_rt     = b.float_cvt(int_signed ? T::SItoF : T::UItoF, f_int, fty, l);
+    const ir::Index exact    = b.binary(T::FEq, f_rt, fv, l);
+    const ir::Index matches  = b.binary(T::WildEq, b.convert(f_int, i_4s, false, l), iv, l);
+    const ir::Index def_bit  = b.constant(module_.pool.put_int(log1, tag == T::FNe ? 1 : 0), l);
+    const ir::Index when_unk = b.select(exact, b.select(matches, x_bit, def_bit, l), def_bit, l);
+    return b.select(unk, when_unk, cmp, l);
+}
+
 ir::Index Lowerer::lower_binary(const BinaryExpression& bin, hir::Builder& b) {
     using B = slang::ast::BinaryOperator;
     using T = hir::Inst::Tag;
@@ -784,6 +860,27 @@ ir::Index Lowerer::lower_binary(const BinaryExpression& bin, hir::Builder& b) {
           bin.right().as<TypeReferenceExpression>().targetType);
         const bool result = (bin.op == B::Equality || bin.op == B::CaseEquality) ? matches : !matches;
         return b.constant(module_.pool.put_int(make_int_type(1, false), result ? 1 : 0), loc(bin));
+    }
+
+    if (bin.left().type->isFloating() || bin.right().type->isFloating()) {
+        if (const auto cmp = float_cmp_tag(bin.op)) {
+            const Expression* li = unwrap_implicit_int_to_float(bin.left());
+            const Expression* ri = unwrap_implicit_int_to_float(bin.right());
+            if (li && !ri) {
+                const ir::SourceLoc l   = loc(bin);
+                const ir::Ref       fty = lower_type(*bin.right().type);
+                const ir::Index     iv  = lower_expr(*li, b);
+                const ir::Index     fv  = lower_expr(bin.right(), b);
+                return lower_real_int_cmp(flip_float_cmp(*cmp), fv, fty, iv, li->type->isSigned(), b, l);
+            }
+            if (ri && !li) {
+                const ir::SourceLoc l   = loc(bin);
+                const ir::Ref       fty = lower_type(*bin.left().type);
+                const ir::Index     fv  = lower_expr(bin.left(), b);
+                const ir::Index     iv  = lower_expr(*ri, b);
+                return lower_real_int_cmp(*cmp, fv, fty, iv, ri->type->isSigned(), b, l);
+            }
+        }
     }
 
     const ir::SourceLoc l   = loc(bin);
@@ -906,11 +1003,26 @@ ir::Index Lowerer::inside_leaf_eq(ir::Index               sel,
                                   ir::Ref                 ty,
                                   bool                    real,
                                   hir::Builder&           b,
-                                  ir::SourceLoc           l) {
+                                  ir::SourceLoc           l,
+                                  std::optional<bool>     sel_int_signed) {
     if (vt.isString()) {
         return b.binary(hir::Inst::Tag::Eq, sel, val, l);
     }
     if (real) {
+        if (sel_int_signed) {
+            if (vt.isFloating()) {
+                return lower_real_int_cmp(
+                  hir::Inst::Tag::FEq, coerce(val, vt, ty, b, l), ty, sel, *sel_int_signed, b, l);
+            }
+            const ir::ValueType st   = b.type_of(sel);
+            const ir::ValueType vt2  = b.type_of(val);
+            const bool          both = *sel_int_signed && vt.isSigned();
+            const ir::Ref       cty  = make_int_type(std::max(st.width, vt2.width), st.four_state || vt2.four_state);
+            return b.binary(hir::Inst::Tag::Eq, b.convert(sel, cty, both, l), b.convert(val, cty, both, l), l);
+        }
+        if (vt.isIntegral() && vt.isFourState()) {
+            return lower_real_int_cmp(hir::Inst::Tag::FEq, sel, ty, val, vt.isSigned(), b, l);
+        }
         return b.binary(hir::Inst::Tag::FEq, sel, coerce(val, vt, ty, b, l), l);
     }
     return b.binary(hir::Inst::Tag::WildEq, sel, b.convert(val, ty, false, l), l);
@@ -927,7 +1039,8 @@ ir::Index Lowerer::inside_fixed_array_pred(ir::Place               base,
                                            ir::Ref                 ty,
                                            bool                    real,
                                            hir::Builder&           b,
-                                           ir::SourceLoc           l) {
+                                           ir::SourceLoc           l,
+                                           std::optional<bool>     sel_int_signed) {
     using T                      = hir::Inst::Tag;
     const ir::Ref           aty  = lower_type(arr);
     const ir::Type          at   = std::get<ir::Type>(module_.pool.get(aty));
@@ -944,8 +1057,8 @@ ir::Index Lowerer::inside_fixed_array_pred(ir::Place               base,
         const ir::Index idx =
           b.constant(module_.pool.put_int(i32, static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
         const ir::Place elv = b.elem_select(base, idx, aty, l);
-        const ir::Index one = nest ? inside_fixed_array_pred(elv, et, sel, ty, real, b, l)
-                                   : inside_leaf_eq(sel, b.load(elv, l), et, ty, real, b, l);
+        const ir::Index one = nest ? inside_fixed_array_pred(elv, et, sel, ty, real, b, l, sel_int_signed)
+                                   : inside_leaf_eq(sel, b.load(elv, l), et, ty, real, b, l, sel_int_signed);
         acc                 = k == 0 ? one : b.binary(T::Lor, acc, one, l);
     }
     return acc;
@@ -955,12 +1068,13 @@ ir::Index Lowerer::inside_fixed_array_pred(ir::Place               base,
 // element count is a runtime value, so it walks (`q.size()` snapshotted like a
 // foreach bound) and folds into a cell. LRM 11.4.13's own example is a queue
 // member: `ex inside {1, 2, array}` with `int array[$] = '{3,4,5}`.
-ir::Index Lowerer::inside_container_pred(const Expression& m,
-                                         ir::Index         sel,
-                                         ir::Ref           ty,
-                                         bool              real,
-                                         hir::Builder&     b,
-                                         ir::SourceLoc     l) {
+ir::Index Lowerer::inside_container_pred(const Expression&   m,
+                                         ir::Index           sel,
+                                         ir::Ref             ty,
+                                         bool                real,
+                                         hir::Builder&       b,
+                                         ir::SourceLoc       l,
+                                         std::optional<bool> sel_int_signed) {
     using T                    = hir::Inst::Tag;
     const slang::ast::Type& et = *m.type->getArrayElementType();
     if (et.getCanonicalType().isUnpackedArray() || is_agg_abi_type(et.getCanonicalType())) {
@@ -1003,7 +1117,7 @@ ir::Index Lowerer::inside_container_pred(const Expression& m,
     const ir::Index elem     = b.load(b.elem_select(arr, b.load(idx.lv(b, l), l), aty, l), l);
     const ir::Place hit_slot = hit.lv(b, l);
     const ir::Index seen     = b.load(hit.lv(b, l), l);
-    const ir::Index match    = inside_leaf_eq(sel, elem, et, ty, real, b, l);
+    const ir::Index match    = inside_leaf_eq(sel, elem, et, ty, real, b, l, sel_int_signed);
     const ir::Index hit_any  = b.binary(T::Lor, seen, match, l);
     b.assign(hit_slot, hit_any, l);
     const ir::ExtraSlice body = b.close_region();
@@ -1029,12 +1143,13 @@ ir::Index Lowerer::inside_container_pred(const Expression& m,
 // comparisons are side-effect-free and the order of evaluation is
 // nondeterministic (11.4.13), so the full OR reduction gives the same answer,
 // x propagation included.
-ir::Index Lowerer::inside_assoc_pred(const Expression& m,
-                                     ir::Index         sel,
-                                     ir::Ref           ty,
-                                     bool              real,
-                                     hir::Builder&     b,
-                                     ir::SourceLoc     l) {
+ir::Index Lowerer::inside_assoc_pred(const Expression&   m,
+                                     ir::Index           sel,
+                                     ir::Ref             ty,
+                                     bool                real,
+                                     hir::Builder&       b,
+                                     ir::SourceLoc       l,
+                                     std::optional<bool> sel_int_signed) {
     using T                    = hir::Inst::Tag;
     using Step                 = hir::Builder::AssocStep;
     const slang::ast::Type& et = *m.type->getArrayElementType();
@@ -1070,7 +1185,7 @@ ir::Index Lowerer::inside_assoc_pred(const Expression& m,
     const ir::Index elem     = b.load(b.assoc_select(arr, read(key.lv(b, l), kr, b, l), aty, l), l);
     const ir::Place hit_slot = hit.lv(b, l);
     const ir::Index seen     = b.load(hit.lv(b, l), l);
-    const ir::Index match    = inside_leaf_eq(sel, elem, et, ty, real, b, l);
+    const ir::Index match    = inside_leaf_eq(sel, elem, et, ty, real, b, l, sel_int_signed);
     b.assign(hit_slot, b.binary(T::Lor, seen, match, l), l);
     const ir::ExtraSlice body = b.close_region();
 
@@ -1179,21 +1294,82 @@ Lowerer::InsideBounds Lowerer::inside_range_bounds(const ValueRangeExpression& v
 // range's bounds are A -/+ the tolerance in either order, the "swapping" of
 // 11.4.13 being the choice of which one the selector is compared against first;
 // done as two conjunctions so a real needs no select.
-ir::Index Lowerer::inside_real_range_pred(const ValueRangeExpression& vr, ir::Index sel, ir::Ref rty, hir::Builder& b) {
+ir::Index Lowerer::inside_real_range_pred(const ValueRangeExpression& vr,
+                                          ir::Index                   sel,
+                                          ir::Ref                     rty,
+                                          hir::Builder&               b,
+                                          std::optional<bool>         sel_int_signed) {
     using T               = hir::Inst::Tag;
     const ir::SourceLoc l = loc(vr);
     const Expression&   a = vr.left();
+    const auto          int_vs_int_cmp = [&](hir::Inst::Tag ftag,
+                                    ir::Index      lhs,
+                                    bool           ls,
+                                    ir::Index      rhs,
+                                    bool           rs) -> ir::Index {
+        const ir::ValueType lt   = b.type_of(lhs);
+        const ir::ValueType rt   = b.type_of(rhs);
+        const bool          both = ls && rs;
+        const uint32_t      w    = std::max(lt.width, rt.width);
+        const bool          four = lt.four_state || rt.four_state;
+        const ir::Ref       cty  = make_int_type(w, four);
+        const ir::Index     lc   = b.convert(lhs, cty, both, l);
+        const ir::Index     rc   = b.convert(rhs, cty, both, l);
+        if (ftag == T::FGe) {
+            return b.binary(both ? T::SGe : T::UGe, lc, rc, l);
+        }
+        return b.binary(both ? T::SLe : T::ULe, lc, rc, l);
+    };
     if (vr.rangeKind == ValueRangeKind::Simple) {
         std::optional<ir::Index> above;
         std::optional<ir::Index> below;
+        std::optional<ir::Index> lo_f;
+        std::optional<ir::Index> hi_f;
+        std::optional<ir::Index> lo_iv;
+        std::optional<ir::Index> hi_iv;
+        bool                     lo_signed = false;
+        bool                     hi_signed = false;
         if (!is_unbounded_bound(a)) {
-            above = b.binary(T::FGe, sel, coerce(lower_expr(a, b), *a.type, rty, b, loc(a)), l);
+            if (const Expression* li = unwrap_implicit_int_to_float(a)) {
+                lo_iv     = lower_expr(*li, b);
+                lo_signed = li->type->isSigned();
+                above     = sel_int_signed ? int_vs_int_cmp(T::FGe, sel, *sel_int_signed, *lo_iv, lo_signed)
+                                           : lower_real_int_cmp(T::FGe, sel, rty, *lo_iv, lo_signed, b, l);
+            } else {
+                lo_f  = coerce(lower_expr(a, b), *a.type, rty, b, loc(a));
+                above = sel_int_signed ? lower_real_int_cmp(T::FLe, *lo_f, rty, sel, *sel_int_signed, b, l)
+                                       : b.binary(T::FGe, sel, *lo_f, l);
+            }
         }
         if (!is_unbounded_bound(vr.right())) {
-            below = b.binary(T::FLe, sel, coerce(lower_expr(vr.right(), b), *vr.right().type, rty, b, loc(vr.right())), l);
+            if (const Expression* ri = unwrap_implicit_int_to_float(vr.right())) {
+                hi_iv     = lower_expr(*ri, b);
+                hi_signed = ri->type->isSigned();
+                below     = sel_int_signed ? int_vs_int_cmp(T::FLe, sel, *sel_int_signed, *hi_iv, hi_signed)
+                                           : lower_real_int_cmp(T::FLe, sel, rty, *hi_iv, hi_signed, b, l);
+            } else {
+                hi_f  = coerce(lower_expr(vr.right(), b), *vr.right().type, rty, b, loc(vr.right()));
+                below = sel_int_signed ? lower_real_int_cmp(T::FGe, *hi_f, rty, sel, *sel_int_signed, b, l)
+                                       : b.binary(T::FLe, sel, *hi_f, l);
+            }
         }
         if (above && below) {
-            return b.binary(T::Land, *above, *below, l);
+            ir::Index in = b.binary(T::Land, *above, *below, l);
+            // LRM 11.4.13 (note 102): a reversed range is empty even for an x/z selector.
+            if (sel_int_signed || lo_iv || hi_iv) {
+                ir::Index ordered;
+                if (lo_f && hi_f) {
+                    ordered = b.binary(T::FLe, *lo_f, *hi_f, l);
+                } else if (lo_iv && hi_iv) {
+                    ordered = int_vs_int_cmp(T::FLe, *lo_iv, lo_signed, *hi_iv, hi_signed);
+                } else if (lo_f && hi_iv) {
+                    ordered = lower_real_int_cmp(T::FLe, *lo_f, rty, *hi_iv, hi_signed, b, l);
+                } else {
+                    ordered = lower_real_int_cmp(T::FGe, *hi_f, rty, *lo_iv, lo_signed, b, l);
+                }
+                in = b.binary(T::Land, in, ordered, l);
+            }
+            return in;
         }
         if (!above && !below) {
             // slang rejects a range with `$` at both ends (ValueRangeUnbounded).
@@ -1209,9 +1385,14 @@ ir::Index Lowerer::inside_real_range_pred(const ValueRangeExpression& vr, ir::In
         const ir::Ref      a_ty     = lower_type(*a.type);
         const bool         a_signed = a.type->isSigned();
         const InsideBounds bounds   = inside_range_bounds(vr, a_ty, a_signed, b);
-        const ir::Index    lo       = coerce(bounds.lo, *a.type, rty, b, loc(a));
-        const ir::Index    hi       = coerce(bounds.hi, *a.type, rty, b, loc(bx));
-        return b.binary(T::Land, b.binary(T::FGe, sel, lo, l), b.binary(T::FLe, sel, hi, l), l);
+        if (sel_int_signed) {
+            const ir::Index ge = int_vs_int_cmp(T::FGe, sel, *sel_int_signed, bounds.lo, a_signed);
+            const ir::Index le = int_vs_int_cmp(T::FLe, sel, *sel_int_signed, bounds.hi, a_signed);
+            return b.binary(T::Land, ge, le, l);
+        }
+        const ir::Index ge = lower_real_int_cmp(T::FGe, sel, rty, bounds.lo, a_signed, b, l);
+        const ir::Index le = lower_real_int_cmp(T::FLe, sel, rty, bounds.hi, a_signed, b, l);
+        return b.binary(T::Land, ge, le, l);
     }
     const ir::Ref   a_ty = lower_type(*a.type);
     const ir::Index base = lower_expr(a, b);
@@ -1229,6 +1410,19 @@ ir::Index Lowerer::inside_real_range_pred(const ValueRangeExpression& vr, ir::In
     }
     const ir::Index lo0 = coerce(b.binary(T::FSub, base, tol, l), *a.type, rty, b, l);
     const ir::Index hi0 = coerce(b.binary(T::FAdd, base, tol, l), *a.type, rty, b, l);
+    if (sel_int_signed) {
+        const ir::Index fwd = b.binary(
+          T::Land,
+          b.binary(T::Land, lower_real_int_cmp(T::FLe, lo0, rty, sel, *sel_int_signed, b, l),
+                   lower_real_int_cmp(T::FGe, hi0, rty, sel, *sel_int_signed, b, l), l),
+          b.binary(T::FLe, lo0, hi0, l), l);
+        const ir::Index rev = b.binary(
+          T::Land,
+          b.binary(T::Land, lower_real_int_cmp(T::FLe, hi0, rty, sel, *sel_int_signed, b, l),
+                   lower_real_int_cmp(T::FGe, lo0, rty, sel, *sel_int_signed, b, l), l),
+          b.binary(T::FLe, hi0, lo0, l), l);
+        return b.binary(T::Lor, fwd, rev, l);
+    }
     const ir::Index fwd = b.binary(T::Land, b.binary(T::FGe, sel, lo0, l), b.binary(T::FLe, sel, hi0, l), l);
     const ir::Index rev = b.binary(T::Land, b.binary(T::FGe, sel, hi0, l), b.binary(T::FLe, sel, lo0, l), l);
 
@@ -1254,14 +1448,19 @@ ir::Index Lowerer::lower_inside(const InsideExpression& e, hir::Builder& b) {
     const ir::SourceLoc l = loc(e);
     // An unpacked-array member: traversed down to its singular elements
     // (11.4.13). `ty` and `real` only matter to a non-string element.
-    const auto array_member = [&](const Expression& m, ir::Index sel, ir::Ref ty, bool real) {
+    const auto array_member = [&](const Expression&   m,
+                                  ir::Index           sel,
+                                  ir::Ref             ty,
+                                  bool                real,
+                                  std::optional<bool> sel_int_signed = std::nullopt) {
         if (is_assoc(m)) {
-            return inside_assoc_pred(m, sel, ty, real, b, l);
+            return inside_assoc_pred(m, sel, ty, real, b, l, sel_int_signed);
         }
 
         return is_unpacked_array(m)
-                 ? inside_fixed_array_pred(lower_lvalue(m, b, Access::Read), *m.type, sel, ty, real, b, l)
-                 : inside_container_pred(m, sel, ty, real, b, l);
+                 ? inside_fixed_array_pred(lower_lvalue(m, b, Access::Read), *m.type, sel, ty, real, b, l,
+                                           sel_int_signed)
+                 : inside_container_pred(m, sel, ty, real, b, l, sel_int_signed);
     };
     if (is_string_expr(e.left())) {
         // A string set (LRM 11.4.13; uvm_reg_field::needs_update is
@@ -1312,10 +1511,17 @@ ir::Index Lowerer::lower_inside(const InsideExpression& e, hir::Builder& b) {
     }
     // A real set compares at `real`: a shortreal widens exactly (LRM 6.12.2),
     // and 11.4.13's relational range test is defined for reals (Table 11-1).
-    const bool      real = e.left().type->isFloating();
-    const ir::Ref   ty   = real ? module_.pool.real_type : lower_type(*e.left().type);
-    const ir::Index sel =
-      real ? coerce(lower_expr(e.left(), b), *e.left().type, ty, b, l) : lower_expr(e.left(), b);
+    const bool          real    = e.left().type->isFloating();
+    const Expression*   sel_int = real ? unwrap_implicit_int_to_float(e.left()) : nullptr;
+    const ir::Ref       ty      = real ? module_.pool.real_type : lower_type(*e.left().type);
+    std::optional<bool> sel_int_signed;
+    ir::Index           sel;
+    if (sel_int) {
+        sel_int_signed = sel_int->type->isSigned();
+        sel            = lower_expr(*sel_int, b);
+    } else {
+        sel = real ? coerce(lower_expr(e.left(), b), *e.left().type, ty, b, l) : lower_expr(e.left(), b);
+    }
 
     std::vector<ir::Index> values;
     std::vector<ir::Index> ranges;
@@ -1330,7 +1536,7 @@ ir::Index Lowerer::lower_inside(const InsideExpression& e, hir::Builder& b) {
         if (m->kind == ExpressionKind::ValueRange) {
             const auto& vr = m->as<ValueRangeExpression>();
             if (real) {
-                fold(inside_real_range_pred(vr, sel, ty, b));
+                fold(inside_real_range_pred(vr, sel, ty, b, sel_int_signed));
                 continue;
             }
             const InsideBounds bounds = inside_range_bounds(vr, ty, e.left().type->isSigned(), b);
@@ -1339,11 +1545,13 @@ ir::Index Lowerer::lower_inside(const InsideExpression& e, hir::Builder& b) {
             continue;
         }
         if (m->type->getCanonicalType().isUnpackedArray()) {
-            fold(array_member(*m, sel, ty, real));
+            fold(array_member(*m, sel, ty, real, sel_int_signed));
             continue;
         }
         if (real) {
-            fold(inside_leaf_eq(sel, lower_expr(*m, b), *m->type, ty, real, b, l));
+            const Expression* mi = unwrap_implicit_int_to_float(*m);
+            const Expression& me = mi ? *mi : *m;
+            fold(inside_leaf_eq(sel, lower_expr(me, b), *me.type, ty, real, b, l, sel_int_signed));
             continue;
         }
         values.push_back(b.convert(lower_expr(*m, b), ty, e.left().type->isSigned(), loc(*m)));
