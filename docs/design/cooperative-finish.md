@@ -25,6 +25,11 @@ disagrees is a bug unless the decision here is changed first.
   in that block is dead (LRM 20.2 — simulation ends), so it stays
   `unreachable` and prunes as before. A process/task coroutine body branches
   to its cleanup, returns, runs `coro.end` and frees its own frame.
+- After a `$finish` only `final` procedures run. A thread that ends while the run
+  is finishing therefore wakes nobody who would run user code: not a parent at a
+  `join` or `wait fork`, nor an `await`. Their frames stay parked for teardown. A
+  task still wakes its caller, which tests the flag and leaves. A fork child run
+  inline that finished the run stops its parent the same way.
 - Only **may-finish** call sites are tested after the call (branch to the
   caller's epilogue; a function's return value is poison, nothing reads it).
   A function/task is may-finish if its IR contains `Finish` (or `$fatal`, or

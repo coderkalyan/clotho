@@ -195,14 +195,12 @@ milestones its shapes fall in:
   - [ ] **Event control on a `real` expression** — `@(x.r)` and other `real`-typed member,
     select or expression operands are refused; only integral operands lower.
 - [~] **Abort of a call chain suspended in, or owned by, another frame** (9.6.2, 24.7; M1, M4)
-  — a suspended callee cannot be unwound from outside, and a function has no abort exit.
+  — a suspended callee cannot be unwound from outside.
   - [ ] **`disable` of a target that can suspend in a callee** (9.6.2) — a target parked in a
     time-consuming task call or an `expect` cannot be aborted. A block or task whose body calls
     a subroutine that forks is refused too: nothing records that the children belong to it.
   - [ ] **`$exit` in a subroutine no single program instance owns** (24.7) — the exiting
     program must come from the calling thread.
-  - [ ] **`$exit` inside a function** (24.7) — a function has no abort exit for its caller to
-    poll.
 - [~] **Deferred immediate assertion reports** (16.4; M3) — a pending report is a queued
   message with no identity, no thread and no region of its own.
   - [ ] **Subroutine-call action block** — a user task or void function as the action is
