@@ -31,7 +31,7 @@ void DesignEmitter::classify_intra_target(const NbaTarget& t) {
     // A member some handle writes: the destination is whichever instance the
     // handle named, so the record carries the pointer and the context rather
     // than re-deriving a static address (LRM 10.4.2).
-    s.intra_ptr = s.intra_ptr || (s.vif_rec && !types::is_aggregate(mod_.pool, ty));
+    s.intra_ptr = s.intra_ptr || s.vif_rec;
     if (std::find(intra_nba_sigs_.begin(), intra_nba_sigs_.end(), t.sig) == intra_nba_sigs_.end()) {
         intra_nba_sigs_.push_back(t.sig);
     }
@@ -669,9 +669,7 @@ uint32_t DesignEmitter::intra_idx(Signal sig) const {
 uint32_t DesignEmitter::intra_list(Signal sig) const {
     const uint32_t shared = id_val_[static_cast<uint32_t>(sig)][static_cast<uint32_t>(IdFamily::Intra)];
 
-    const SignalSlot& s = slot_of(sig);
-
-    return s.intra_ptr && !s.is_array && shared != no_id ? shared : intra_idx(sig);
+    return slot_of(sig).intra_ptr && shared != no_id ? shared : intra_idx(sig);
 }
 
 bool DesignEmitter::is_intra_target(Signal sig) const {
@@ -705,6 +703,9 @@ llvm::StructType* DesignEmitter::intra_rec_ty(const SignalSlot& s) {
         }
         if (s.intra_trigs > 1) {
             f.push_back(llvm::ArrayType::get(i32, s.intra_trigs)); // see below
+        }
+        if (s.intra_ptr) {
+            f.push_back(ptr);
         }
         return llvm::StructType::get(ctx_, f);
     }
@@ -745,6 +746,10 @@ uint32_t Emitter::intra_rec_z_ptr(const SignalSlot& s) const {
 
 uint32_t Emitter::intra_rec_ctx(const SignalSlot& s) const {
     return intra_rec_mm_ptr(s) + (s.has_z ? 2 : 1);
+}
+
+uint32_t DesignEmitter::intra_rec_agg_ctx(const SignalSlot& s) {
+    return intra_rec_trigs(s) + (s.intra_trigs > 1 ? 1 : 0);
 }
 
 uint32_t DesignEmitter::intra_rec_trigs(const SignalSlot& s) {
@@ -1441,6 +1446,10 @@ void BodyEmitter::fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::Stru
                b_.CreateStructGEP(rt, rec, kIntraAggShape),
                b_.CreateStructGEP(rt, rec, payload),
                s.intra_masked ? b_.CreateStructGEP(rt, rec, payload + 1) : nullptr);
+    if (s.intra_ptr) {
+        b_.CreateAlignedStore(
+          record_ptr(s, lv.vif_ctx), b_.CreateStructGEP(rt, rec, design_.intra_rec_agg_ctx(s)), llvm::Align{ 1 });
+    }
 }
 
 // LRM 7.4.5 / 11.5.1: caller opens the guard; no record for an out-of-bounds index.
@@ -1691,15 +1700,21 @@ void BodyEmitter::emit_intra_commit(Signal sig) {
                              .packed = true };
     llvm::Value*     mask_at = s.intra_masked ? b_.CreateStructGEP(rt, recp, intra_rec_mask(s)) : nullptr;
     llvm::Value*     changed = any;
+    // A member a handle writes wakes and dumps per record, in the record's instance.
+    const auto rec_ctx = [&] { return b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, intra_rec_ctx(s)), a1); };
     if (s.is_array) {
-        changed = b_.CreateOr(any, update_changes(s.shape(), dest, staged, mask_at));
+        llvm::Value* differs = update_changes(s.shape(), dest, staged, mask_at);
+        changed              = b_.CreateOr(any, differs);
+        if (s.intra_ptr) {
+            CtxOverride ov(*this, rec_ctx(), s.anchor);
+            service_level_change(sig, differs);
+            vcd_touch_array(sig);
+        }
     } else {
         const LeafChange c =
           update_leaf(s.shape(), dest, staged, mask_at == nullptr ? nullptr : b_.CreateAlignedLoad(zty, mask_at, a1));
-        // Per-record wake for a vif member (records may land in different instances).
         if (s.intra_ptr) {
-            llvm::Value* rec_ctx = b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, intra_rec_ctx(s)), a1);
-            CtxOverride  ov(*this, rec_ctx, s.anchor);
+            CtxOverride ov(*this, rec_ctx(), s.anchor);
             service_wait_queue(sig, c.old_mm, c.new_mm, c.old_z, c.new_z, RT_TRACE_CHG_COMMIT);
             vcd_touch_signal(sig);
         }
@@ -1762,7 +1777,9 @@ void BodyEmitter::emit_intra_agg_commit(Signal sig) {
     b_.CreateCondBr(b_.CreateICmpULT(k, n), body, after);
 
     b_.SetInsertPoint(body);
-    llvm::Value*   recp    = b_.CreateLoad(ptr, b_.CreateInBoundsGEP(ptr, base, k));
+    // A wake inside this loop can push onto the list; re-read base per record.
+    llvm::Value*   rec_base = s.intra_ptr ? b_.CreateCall(RUNTIME_FN(rt_intra_ready_base), { b_.getInt32(idx) }) : base;
+    llvm::Value*   recp     = b_.CreateLoad(ptr, b_.CreateInBoundsGEP(ptr, rec_base, k));
     llvm::Value*   dest    = b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, kIntraAggDest), a1);
     llvm::Value*   shape   = b_.CreateAlignedLoad(i32, b_.CreateStructGEP(rt, recp, kIntraAggShape), a1);
     const uint32_t payload = design_.intra_agg_payload(s);
@@ -1771,12 +1788,18 @@ void BodyEmitter::emit_intra_agg_commit(Signal sig) {
                                                 shape,
                                                 b_.CreateStructGEP(rt, recp, payload),
                                                 s.intra_masked ? b_.CreateStructGEP(rt, recp, payload + 1) : nullptr);
+    if (s.intra_ptr) {
+        llvm::Value* rec_ctx =
+          b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, design_.intra_rec_agg_ctx(s)), a1);
+        CtxOverride ov(*this, rec_ctx, s.anchor);
+        service_level_change(sig, changed);
+    }
     any->addIncoming(b_.CreateOr(any, changed), b_.GetInsertBlock());
     k->addIncoming(b_.CreateAdd(k, b_.getInt32(1)), b_.GetInsertBlock());
     b_.CreateBr(head);
 
     b_.SetInsertPoint(after);
-    if (design_.signal_has_waiters(sig)) {
+    if (!s.intra_ptr && design_.signal_has_waiters(sig)) {
         service_level_change(sig, any);
     }
     b_.CreateCall(design_.intra_rec_rooted(s) ? RUNTIME_FN(rt_intra_release_rooted) : RUNTIME_FN(rt_intra_release), { b_.getInt32(idx), n });

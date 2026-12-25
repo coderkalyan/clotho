@@ -494,3 +494,56 @@ TEST_CASE("delayed nonblocking writes by name and through a handle keep their or
         endmodule
     )") == "0 2 1\n0 4 3\n0 8 7\n0 6\n");
 }
+
+// The same for an array element, a struct member and a whole struct, which also wake the
+// processes that wait by name, from whichever side they are written.
+TEST_CASE("delayed nonblocking writes of members by name and through a handle keep their order") {
+    CHECK(run_capture(R"(
+        typedef struct { int f; int g; } pair_t;
+        interface bus;
+          int m [2];
+          pair_t s, q;
+          event e;
+          task put(int k); m[0] <= #1 k; s.f <= #1 k; q <= #1 '{k, k}; endtask
+          task put_at(int k); m[1] <= @(e) k; s.g <= @(e) k; endtask
+        endinterface
+        module top;
+          bus a(); bus b();
+          virtual bus v = b;
+          int y;
+          always_comb y = b.m[0] + b.s.f;
+          initial forever @(b.m[0]) $display("m0 %0d", b.m[0]);
+          initial forever @(b.s.f) $display("f %0d", b.s.f);
+          initial begin
+            v.put(1); v.m[0] <= #1 2; v.s.f <= #1 2; v.q <= #1 '{2, 2};
+            #2 $display("%0d %0d %0d %0d, %0d", b.m[0], b.s.f, b.q.f, y, a.m[0] + a.s.f);
+            b.put(3); b.m[0] <= #1 4; v.s.f <= #1 4;
+            #2 $display("%0d %0d %0d %0d", b.m[0], b.s.f, b.q.f, y);
+            v.put_at(5); v.m[1] <= @(b.e) 6; b.s.g <= @(b.e) 6;
+            #1 -> b.e;
+            #1 $display("%0d %0d, %0d %0d", b.m[1], b.s.g, a.m[1], a.s.g);
+          end
+        endmodule
+    )") == "m0 2\nf 2\n2 2 2 4, 0\nm0 4\nf 4\n4 4 3 8\n6 6, 0 0\n");
+}
+
+// LRM 10.3.3, 25.9. A delayed continuous assignment in one instance is unaffected by delayed
+// writes of another instance through a handle.
+TEST_CASE("a delayed continuous assignment beside delayed writes through a handle") {
+    CHECK(run_capture(R"(
+        interface bus; logic [7:0] x; endinterface
+        module drv(bus p, input logic [7:0] k); assign #2 p.x = k; endmodule
+        module top;
+          bus a(); bus c(); bus d();
+          virtual bus v = a;
+          logic [7:0] k1 = 0, k2 = 0;
+          drv u(c, k1); drv w(d, k2);
+          initial begin
+            v.x <= #1 9;
+            #5 k1 = 3;
+            #1 k2 = 4;
+            #5 $display("%0d %0d %0d", a.x, c.x, d.x);
+          end
+        endmodule
+    )") == "9 3 4\n");
+}
