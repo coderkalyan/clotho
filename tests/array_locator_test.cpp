@@ -255,3 +255,38 @@ TEST_CASE("unique and unique_index need a key with relational operators (LRM 7.1
     expect_fail("module m; typedef int e_t[$]; e_t a[$], r[$];\n initial r = a.unique(x) with (x); endmodule",
                 "needs a `with` clause");
 }
+
+// LRM 7.12.1 and 8.4: min, max, unique and unique_index require relational operators (<, >, ==),
+// which are not defined for class handles, chandles or events.
+TEST_CASE("unique and unique_index reject types without relational operators (LRM 7.12.1)") {
+    for (const char* decl : { "class c; int id; endclass c h[2];",
+                              "class c; int id; endclass c h[];",
+                              "class c; int id; endclass c h[$];",
+                              "chandle h[2];",
+                              "event h[2];" }) {
+        for (const char* call : { "h.unique()", "h.unique_index()", "h.unique(x) with (x)" }) {
+            CAPTURE(decl);
+            CAPTURE(call);
+            const LowerResult r =
+              lower_text(std::string("module m; ") + decl + " initial void'(" + call + "); endmodule");
+            CHECK_FALSE(r.ok);
+            CHECK_MESSAGE(r.diagnostic_text().find("unsupported-construct") == std::string::npos, r.diagnostic_text());
+        }
+    }
+    CHECK_FALSE(lower_text("module m; class c; endclass c h[2]; initial void'(h.min()); endmodule").ok);
+    CHECK_FALSE(lower_text("module m; class c; endclass c h[2]; initial void'(h.max()); endmodule").ok);
+    CHECK(run_capture(R"(
+        module m;
+            class c; int id; function new(int x); id = x; endfunction endclass
+            c h[3];
+            c r[$];
+            c f[$];
+            initial begin
+                h[0] = new(1); h[1] = new(2); h[2] = new(1);
+                r = h.unique(x) with (x.id);
+                f = h.find(x) with (x);
+                $display("%0d %0d", r.size(), f.size());
+            end
+        endmodule
+    )") == "2 3\n");
+}
