@@ -60,6 +60,26 @@ TEST_CASE("$cast between an integral type and a string needs a string of the typ
            "24-bit to string: 1 ABC\n");
 }
 
+TEST_CASE("$cast of a string to an enum fails, even when its bits are a member (LRM 6.22.5, 6.24.2)") {
+    // Oracle: LRM-derived. No casting rule converts a string to an enum, so the types are cast
+    // incompatible (6.22.5) and the function-form $cast answers 0. The string's bits are the member
+    // P, and the destination keeps Q.
+    CHECK(run_capture(R"(
+        module m;
+            typedef enum bit [31:0] {P = 32'h41424344, Q = 32'h1} pe_t;
+            pe_t pe;
+            string s;
+            int ok;
+            initial begin
+                pe = Q;
+                s = "ABCD";
+                ok = $cast(pe, s);
+                $display("%0d %h", ok, pe);
+            end
+        endmodule
+    )") == "0 00000001\n");
+}
+
 TEST_CASE("string concatenation and replication, including self-append") {
     constexpr std::string_view src = R"(
         module m;
