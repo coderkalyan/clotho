@@ -931,6 +931,10 @@ private:
 
     void emit_array_init(const SignalSlot& s);
 
+    // Whether a write of the whole aggregate at `lv` has waiters to tell, for which it must
+    // compare old and new (LRM 9.4.2).
+    bool write_wakes(const LValueInfo& lv) const;
+
     // The source resolves through its own guard (agg_read_ptr) as the copy forms it.
     void emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv, const SourceText& at);
 
@@ -1631,16 +1635,28 @@ private:
 
     Plane dpi_vec_copyout(DpiCType ct, llvm::Value* scratch, uint32_t w);
 
-    struct OaMarshalBack {
-        bool              is_logic;
-        llvm::Value*      buf;     // svVecVal scratch the C wrote
-        llvm::Value*      storage; // `[N x slot]` design storage
-        llvm::StructType* slot;    // element slot type
+    // The svVecVal scratch C wrote for a fixed array, to be unpacked into its slots.
+    struct OaMarshal {
+        llvm::Value*      buf;
+        llvm::StructType* slot; // element slot type
         uint32_t          ew;
         uint32_t          n;
         uint32_t          nch;
-        uint32_t          has_z;
+        bool              has_z;
+        bool              is_logic;
     };
+
+    // An `output` / `inout` open-array actual, finished when C returns.
+    struct OaWriteBack {
+        LValue                      actual; // what C was handed: a variable or a temporary
+        llvm::Value*                data;   // its elements
+        llvm::Value*                bytes;  // their size, i64
+        std::optional<llvm::Value*> old{};  // a copy from before the call, when something waits
+        std::optional<OaMarshal>    marshal{};
+        uint32_t                    leaves = 0; // of a fixed array, for the waveform
+    };
+
+    OaWriteBack dpi_oa_written(const LValue& actual, llvm::Value* data, llvm::Value* bytes);
 
     llvm::Value* dpi_oa_buf_elem(llvm::Value* buf, uint32_t total, bool is_logic, llvm::Value* flat);
 
@@ -1650,16 +1666,15 @@ private:
     void emit_dpi_oa_unpack_ir(llvm::Value* buf, llvm::Value* storage, llvm::StructType* slot,
                                uint32_t n, uint32_t ew, uint32_t nch, bool has_z, bool is_logic);
 
-    Ref open_array_type_ref(Index a);
-
     llvm::Value* emit_svopen(llvm::Value* data, llvm::Value* left, llvm::Value* right,
                              llvm::Value* nelem, llvm::Value* elem_bytes, llvm::Value* ew,
                              llvm::Value* is_logic);
 
-    llvm::Value* build_dpi_dynarray_desc(const LValue& lv, Ref arr_ref, DpiCType elem_ct);
+    llvm::Value* build_dpi_dynarray_desc(const LValue& lv, DpiCType elem_ct, ArgDir dir,
+                                         std::vector<OaWriteBack>& backs);
 
     llvm::Value* build_dpi_open_array_desc(Index a, DpiCType elem_ct, ArgDir dir,
-                                           std::vector<OaMarshalBack>& backs);
+                                           std::vector<OaWriteBack>& backs);
 
     // Save/restore (not set/clear) because import tasks can nest.
     struct DpiCallerSave {
