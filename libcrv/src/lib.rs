@@ -82,6 +82,7 @@ mod bytes;
 mod dist;
 mod draw;
 mod evaluate;
+mod linked;
 mod model;
 mod narrow;
 mod random;

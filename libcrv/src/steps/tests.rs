@@ -71,6 +71,7 @@ fn check_step(
             heights: &[],
             choices: &[],
             approximate: false,
+            unchosen: None,
             choose: decisions,
             work: Work::default(),
             buffer: &mut buffer,

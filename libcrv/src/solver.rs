@@ -70,6 +70,11 @@ pub struct Solution<'a> {
     pub values: &'a [u64],
     /// Whether the values may be drawn with other probabilities than the variable
     /// orderings and distributions ask for. They are legal in any case.
+    ///
+    /// Distributions that are taken one after the other, being too large to fit
+    /// together, set it only if an item of a later one that was possible by itself was
+    /// excluded by the earlier choices. Within an item, values can then be uneven
+    /// without it.
     pub approximate: bool,
 }
 
@@ -187,6 +192,7 @@ impl Solver {
             heights: &heights,
             choices: &choices,
             approximate: approximate || rounded,
+            unchosen: None,
             choose: Uniform::new(random),
             work,
             buffer: &mut self.buffer,

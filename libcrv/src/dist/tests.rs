@@ -593,40 +593,6 @@ fn weights_of_0_alone_leave_no_value() {
     assert_eq!(result.map(|values| values.is_some()), Ok(false));
 }
 
-/// Two distributions on variables that constrain each other are taken one after the
-/// other, which the call says.
-#[test]
-fn linked_distributions_are_legal_and_approximate() {
-    let mut p = problem();
-    let x = p.variable(2);
-    let y = p.variable(2);
-    let items = [
-        p.item(x, 0, 0, 3, Per::Value),
-        p.item(x, 1, 3, 1, Per::Value),
-    ];
-    p.dist(None, x, &items);
-    let items = [
-        p.item(y, 0, 0, 1, Per::Value),
-        p.item(y, 1, 3, 1, Per::Value),
-    ];
-    p.dist(None, y, &items);
-    let ordered = p.m.less_equal(x, y);
-    p.constraint(ordered);
-    let mut solver = Solver::new(p.m.finish().unwrap());
-    let mut generator = SplitMix64(5);
-    let mut random = move || generator.next();
-    let request = Request {
-        values: &[Value::Random; 2],
-        enabled: &[true],
-    };
-    for _ in 0..100 {
-        let solution = solver.solve(request, &mut random).unwrap().unwrap();
-        assert!(solution.approximate);
-        let values = solution.to_vec();
-        assert!(solver.model().accepts(&values));
-    }
-}
-
 /// Every index below the sum is taken by the position whose share it is in.
 #[test]
 fn an_item_is_chosen_by_weight() {

@@ -44,7 +44,7 @@ pub(crate) struct Choice {
     pub(crate) random_variables: Vec<usize>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Item {
     /// The values, ascending and disjoint; never empty.
     pub(crate) ranges: Vec<Range>,
