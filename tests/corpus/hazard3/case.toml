@@ -35,6 +35,7 @@ file = "hazard3.vcd"
 
 # Approved by the maintainer, 2026-12-18.
 [vcd.unmatched]
+"tb_hazard3.cpu.core.csr_u.update_nonconst.update_nonconst" = "a function's return variable: Icarus dumps none; it is a variable of the function (13.4.1), and $dumpvars dumps all the variables (21.7.1.2)"
 "tb_hazard3.mem[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
 "tb_hazard3.cpu.core.regs.real_dualport_reset.mem[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
 "tb_hazard3.cpu.core.csr_u.have_irq_ctrl.irq_ctrl.eirq_priority_u.req_stratified[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
