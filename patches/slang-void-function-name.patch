@@ -1,0 +1,35 @@
+diff --git a/source/ast/ElabVisitors.h b/source/ast/ElabVisitors.h
+index 75fcab739..2260ca0a0 100644
+--- a/source/ast/ElabVisitors.h
++++ b/source/ast/ElabVisitors.h
+@@ -11,6 +11,7 @@
+ #include "slang/ast/EvalContext.h"
+ #include "slang/diagnostics/CompilationDiags.h"
+ #include "slang/diagnostics/DeclarationsDiags.h"
++#include "slang/diagnostics/LookupDiags.h"
+ #include "slang/util/TimeTrace.h"
+ 
+ namespace slang::ast {
+@@ -356,6 +357,22 @@ struct DiagnosticVisitor : public ASTVisitor<DiagnosticVisitor> {
+         if (!handleDefault(symbol))
+             return;
+ 
++        // IEEE 1800-2023 13.4.1: "It shall also be illegal to declare another object
++        // with the same name as the function inside the function scope." A nonvoid
++        // function's implicit return variable makes that a redefinition by itself; a
++        // void function has none, and neither has a prototype (a pure virtual
++        // method), whose formals this covers. A DPI import is left alone: it declares a
++        // C function, with no body and no scope of SystemVerilog objects, and 35.5.4
++        // has its formal names only for binding by name.
++        if (symbol.subroutineKind == SubroutineKind::Function && !symbol.returnValVar &&
++            !symbol.flags.has(MethodFlags::DPIImport) && !symbol.name.empty()) {
++            if (auto member = symbol.find(symbol.name)) {
++                auto& diag = symbol.addDiag(diag::Redefinition, member->location);
++                diag << symbol.name;
++                diag.addNote(diag::NoteDeclarationHere, symbol.location);
++            }
++        }
++
+         if (symbol.flags.has(MethodFlags::DPIImport))
+             dpiImports.push_back(&symbol);
+     }
