@@ -155,14 +155,17 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         return;
     }
     if (name == "$dumpfile") {
-        // $dumpfile(name) (LRM §21.7.1.1): set the output path.
+        // $dumpfile(name) (LRM §21.7.1.1): set the output path. Without one, the
+        // path is "dump.vcd", the default the clause gives.
+        if (call.arguments().size() > 1) {
+            illegal("$dumpfile takes at most one filename argument (LRM 21.7.1.1, Syntax 21-14)");
+        }
+        const ir::SourceLoc l = loc(call);
         if (call.arguments().empty()) {
-            unsupported("$dumpfile without a filename is not supported (LRM 21.7.1.1 defaults it to \"dump.vcd\")");
+            b.dump_file(b.constant(string_value_ref("dump.vcd"), l), l);
+            return;
         }
-        if (call.arguments().size() != 1) {
-            illegal("$dumpfile requires one filename argument (LRM 21.7.1.1, Syntax 21-14)");
-        }
-        b.dump_file(lower_expr(*call.arguments()[0], b), loc(call));
+        b.dump_file(lower_expr(*call.arguments()[0], b), l);
         return;
     }
     if (name == "$dumpvars") {
@@ -1847,7 +1850,7 @@ ir::Signal Lowerer::declare_static_return(const SubroutineSymbol& sub) {
     const std::optional<Home> home = home_of(sub.getParentScope());
     ir::SignalInfo            info;
     info.name            = subroutine_static_prefix(home, &sub) + std::string(rv.name);
-    info.dump_scope      = dump_scope_of(&sub, rv.getType());
+    describe_declaration(info, rv, &sub);
     info.type            = lower_type(rv.getType());
     info.dir             = ir::SignalInfo::Direction::Internal;
     const ir::Signal sig = register_declared_signal(home, std::move(info));
@@ -1893,7 +1896,7 @@ std::optional<ir::Signal> Lowerer::declare_static_formal(const SubroutineSymbol&
     ir::SignalInfo            info;
     info.name            = subroutine_static_prefix(home, &sub) + std::string(fa.name);
     info.loc             = to_source_loc(fa.location);
-    info.dump_scope      = dump_scope_of(&sub, fa.getType());
+    describe_declaration(info, fa, &sub);
     info.type            = lower_type(fa.getType());
     info.dir             = ir::SignalInfo::Direction::Internal;
     const ir::Signal sig = register_declared_signal(home, std::move(info));

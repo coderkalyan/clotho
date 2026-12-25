@@ -265,8 +265,9 @@ processes), and changes none of them.
   table, the group percentage equals the weighted average the report prints,
   and the 62.5%-not-40% case is a negative assertion. Bin names are pinned
   through the report, their only observable.
-- An enum's auto bins are read off the coverage expression with conversions
-  peeled (slang binds it against the integral base type).
+- A declared coverpoint type or an explicit cast decides first; with neither,
+  an enum's auto bins are read off the coverage expression with implicit
+  conversions peeled (slang binds it against the integral base type).
 
 ## LRM decisions recorded
 

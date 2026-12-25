@@ -1318,6 +1318,25 @@ const ValueSymbol* Lowerer::program_clock_signal(const Expression& e) {
     return scan.hit;
 }
 
+// Whether a skew's delay is an explicit `#0` (LRM 14.3: "either a time literal or a constant
+// expression that evaluates to a non-negative integer value"). A time literal is zero when its
+// value is; the value slang gives it is in the scope's time units, and it is real, so `#1.5`
+// without a unit is not a time literal and is refused. An integer constant is zero when all its
+// bits are known and 0; an x or z bit or a negative value is not a non-negative integer, so it is
+// refused as illegal. A nonzero delay returns false and the caller refuses it as unsupported.
+bool Lowerer::skew_delay_is_zero(const Expression& delay) {
+    if (delay.kind == ExpressionKind::TimeLiteral) {
+        return delay.as<TimeLiteral>().getValue() == 0;
+    }
+    const slang::ConstantValue cv = fold_const(delay, Fold::Required);
+    if (!cv.isInteger() || cv.integer().hasUnknown() || (cv.integer().isSigned() && cv.integer().isNegative())) {
+        cur_range_ = delay.sourceRange;
+        illegal("a clocking skew delay must be a time literal or a constant that evaluates to a non-negative "
+                "integer (LRM 14.3)");
+    }
+    return cv.integer().as<uint64_t>() == 0u;
+}
+
 // Whether this input clockvar's effective skew is an explicit `#0`. LRM 14.4's
 // built-in default is `#1step`, a block-level `default input` item overrides
 // that, and the item's own skew overrides both; slang folds neither fallback
@@ -1336,8 +1355,7 @@ bool Lowerer::zero_input_skew(const ClockingBlockSymbol& cb, const ClockVarSymbo
     if (skew.delay->kind == TimingControlKind::OneStepDelay) {
         return false;
     }
-    if (skew.delay->kind == TimingControlKind::Delay &&
-        const_uint(skew.delay->as<DelayControl>().expr, "a clocking skew delay (LRM 14.4)") == 0) {
+    if (skew.delay->kind == TimingControlKind::Delay && skew_delay_is_zero(skew.delay->as<DelayControl>().expr)) {
         return true;
     }
     // TODO: a nonzero input skew other than `#1step`. The value sampled is the
@@ -1360,8 +1378,7 @@ void Lowerer::check_output_skew(const ClockingBlockSymbol& cb, const ClockVarSym
         // drives on the named edge of the clocking signal instead.
         unsupported("an edge-based clocking skew is not supported");
     }
-    if (skew.delay->kind == TimingControlKind::Delay &&
-        const_uint(skew.delay->as<DelayControl>().expr, "a clocking skew delay (LRM 14.4)") == 0) {
+    if (skew.delay->kind == TimingControlKind::Delay && skew_delay_is_zero(skew.delay->as<DelayControl>().expr)) {
         return;
     }
     // TODO: a nonzero output skew, which drives in the Re-NBA region of a FUTURE
@@ -1398,6 +1415,16 @@ void Lowerer::collect_clocking_block(const ClockingBlockSymbol& cb) {
                     "scheduler to iterate back around the outer loop through Observed), so it would "
                     "sample a full time slot late -- clock it from a design signal, which is what LRM "
                     "24.4 asks for anyway");
+    }
+
+    // A block's `default` skews are checked whether or not a clockvar takes them: LRM 14.3 gives
+    // their delay the same rule, and zero_input_skew and check_output_skew reach a default only
+    // through a clockvar. The value is not needed here; the call refuses an illegal delay.
+    for (const ClockingSkew& skew : { cb.getDefaultInputSkew(), cb.getDefaultOutputSkew() }) {
+        if (skew.hasValue() && skew.edge == slang::ast::EdgeKind::None &&
+            skew.delay->kind == TimingControlKind::Delay) {
+            skew_delay_is_zero(skew.delay->as<DelayControl>().expr);
+        }
     }
 
     ClockingBlockState st;

@@ -528,17 +528,6 @@ llvm::Value* BodyEmitter::emit_abort_pending() {
     return any;
 }
 
-void BodyEmitter::emit_wait_abort_exit(llvm::BasicBlock* leave) {
-    llvm::Value* pend = emit_abort_pending();
-    if (pend == nullptr) {
-        return;
-    }
-    auto* fn   = b_.GetInsertBlock()->getParent();
-    auto* cont = llvm::BasicBlock::Create(ctx_, "proc.wait.alive", fn);
-    b_.CreateCondBr(pend, leave, cont);
-    b_.SetInsertPoint(cont);
-}
-
 // -- Process control (the `process` class, LRM 9.7) --
 // A thread's control block. Native storage; not traced.
 llvm::StructType* Emitter::pcb_ty() {
@@ -596,26 +585,6 @@ llvm::Value* BodyEmitter::proc_index_value(uint32_t k) {
 llvm::Value* BodyEmitter::proc_pcb_slot(uint32_t proc_index) {
     auto* gv = proc_pcb_table();
     return b_.CreateInBoundsGEP(decls_.proc_pcb_arr_ty, design_.sym(gv), { b_.getInt32(0), proc_index_value(proc_index) });
-}
-
-// Termination root for each program instance (LRM 24.3). Every program `initial` hands its
-// children here on exit, so rt_proc_adopt's subtree is exactly the set LRM 24.3 names for the
-// implicit $finish. Parentless `initial`s stay off the kill walk so they end normally.
-llvm::Value* BodyEmitter::program_root_pcb(llvm::Value* inst) {
-    if (decls_.program_root_gv == nullptr) {
-        const auto n               = std::max<size_t>(design_.sched_state_.program_inst_procs.size(), 1);
-        auto*      ty              = llvm::ArrayType::get(pcb_ty(), n);
-        auto*      one             = pcb_image(RT_PROC_FINISHED | RT_PROC_STATIC);
-        decls_.program_root_arr_ty = ty;
-        decls_.program_root_gv =
-          new llvm::GlobalVariable(root_env_.llmod,
-                                   ty,
-                                   false,
-                                   llvm::GlobalValue::InternalLinkage,
-                                   llvm::ConstantArray::get(ty, std::vector<llvm::Constant*>(n, one)),
-                                   "clotho.program_root");
-    }
-    return b_.CreateInBoundsGEP(decls_.program_root_arr_ty, design_.sym(decls_.program_root_gv), { b_.getInt32(0), inst });
 }
 
 // Move this thread's state from `from` to `to` (LRM 9.7). Conditional, not unconditional: an
@@ -754,6 +723,9 @@ void BodyEmitter::emit_proc_wake_waiters(llvm::Value* head, llvm::Value* who) {
     llvm::Value* next = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, n, kNodeNext));
     llvm::Value* hdl  = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, n, kNodeHandle));
     llvm::Value* flag = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, n, kNodeFlag));
+    // Off the list: the waiter reads this, and does not touch `who`'s block again, which may
+    // be another thread's by the time it runs.
+    b_.CreateStore(null, b_.CreateStructGEP(nty, n, kNodeOwner));
     b_.CreateCondBr(b_.CreateICmpEQ(b_.CreateLoad(sched_word_ty(), flag), b_.getInt64(0)), wake, step);
 
     b_.SetInsertPoint(wake);
@@ -768,7 +740,7 @@ void BodyEmitter::emit_proc_wake_waiters(llvm::Value* head, llvm::Value* who) {
     b_.SetInsertPoint(done);
 }
 
-// End the calling thread: publish final state, re-parent children, wake awaiters.
+// End the calling thread: publish final state, wake `await`ers and a parent in `wait fork`.
 void BodyEmitter::emit_proc_complete() {
     if (pcb_ == nullptr) {
         return;
@@ -924,16 +896,13 @@ void BodyEmitter::emit_polls_with_suspend() {
     }
 }
 
-// Mark and wake the subtree for kill/disable fork (LRM 9.7, 9.6.3). The calling thread takes
-// its own abort exit directly; a thread in the suspension loop is pushed (like `resume` does).
-void BodyEmitter::lower_proc_kill(llvm::Value* target, bool with_self, bool branch_on_self) {
+// Wake the threads `chain` marked, each once, so that each reaches its poll (LRM 9.7, 9.6.3).
+// A thread in the suspension loop is pushed (like `resume` does); the calling thread is skipped.
+void BodyEmitter::emit_proc_wake_marked(llvm::Value* chain) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* nty  = design_.disable_node_ty();
     auto* null = llvm::ConstantPointerNull::get(ptr);
     auto* fn   = b_.GetInsertBlock()->getParent();
-
-    llvm::Value* chain =
-      b_.CreateCall(RUNTIME_FN(rt_proc_mark_kill), { target, b_.getInt32(with_self ? 1 : 0) });
 
     auto* walk = llvm::BasicBlock::Create(ctx_, "kill.walk", fn);
     auto* body = llvm::BasicBlock::Create(ctx_, "kill.node", fn);
@@ -982,10 +951,15 @@ void BodyEmitter::lower_proc_kill(llvm::Value* target, bool with_self, bool bran
     p->addIncoming(next, step);
 
     b_.SetInsertPoint(done);
-    // Did this kill name the calling thread? Then abort here: nothing else will
-    // resume us to notice the mark.
-    if (with_self && branch_on_self && pcb_ != nullptr && proc_abort_exit() != nullptr) {
-        auto* cont = llvm::BasicBlock::Create(ctx_, "kill.other", fn);
+}
+
+// `kill` and `disable fork`. The calling thread, when `target` names it, takes its own abort
+// exit: nothing else will resume it to notice the mark.
+void BodyEmitter::lower_proc_kill(llvm::Value* target, bool with_self) {
+    emit_proc_wake_marked(
+      b_.CreateCall(RUNTIME_FN(rt_proc_mark_kill), { target, b_.getInt32(with_self ? 1 : 0) }));
+    if (with_self && pcb_ != nullptr && proc_abort_exit() != nullptr) {
+        auto* cont = llvm::BasicBlock::Create(ctx_, "kill.other", b_.GetInsertBlock()->getParent());
         b_.CreateCondBr(b_.CreateICmpEQ(target, pcb_), leave_blocks(0, proc_abort_exit()), cont);
         b_.SetInsertPoint(cont);
     }
@@ -1139,7 +1113,31 @@ void BodyEmitter::emit_proc_resume(llvm::Value* pcb) {
     b_.SetInsertPoint(skip);
 }
 
-// `wait fork` (LRM 9.6.1): park until every descendant of this thread has completed.
+// The end of a park by `await` or `wait fork`. `detached` says the waker took the node off, so
+// what was waited for has happened. A wake that left it on is a `kill` or a `disable`, which
+// leaves here after `drop` takes the node off (parking again would never end), or is stale.
+void BodyEmitter::emit_proc_wait_woken(llvm::Value*               detached,
+                                       llvm::function_ref<void()> drop,
+                                       llvm::BasicBlock*          park,
+                                       llvm::BasicBlock*          done) {
+    auto* fn    = b_.GetInsertBlock()->getParent();
+    auto* early = llvm::BasicBlock::Create(ctx_, "proc.wait.early", fn);
+    b_.CreateCondBr(detached, done, early);
+    b_.SetInsertPoint(early);
+    llvm::Value* pend = emit_abort_pending();
+    if (pend == nullptr) {
+        b_.CreateBr(park);
+        return;
+    }
+    auto* leave = llvm::BasicBlock::Create(ctx_, "proc.wait.abort", fn);
+    b_.CreateCondBr(pend, leave, park);
+    b_.SetInsertPoint(leave);
+    drop();
+    b_.CreateBr(done);
+}
+
+// `wait fork` (LRM 9.6.1): park until every immediate child of this thread has completed. The
+// node is in this thread's `fork_waiter`, which the last child's completion takes.
 void BodyEmitter::lower_wait_fork() {
     if (pcb_ == nullptr || !coro_.has_value()) {
         internal_error("internal: `wait fork` with no calling thread");
@@ -1151,39 +1149,26 @@ void BodyEmitter::lower_wait_fork() {
     auto* fn   = b_.GetInsertBlock()->getParent();
 
     llvm::Value* node = proc_wait_node();
-    auto*        test = llvm::BasicBlock::Create(ctx_, "waitfork.test", fn);
+    auto*        arm  = llvm::BasicBlock::Create(ctx_, "waitfork.arm", fn);
     auto*        park = llvm::BasicBlock::Create(ctx_, "waitfork.park", fn);
     auto*        done = llvm::BasicBlock::Create(ctx_, "waitfork.done", fn);
-    b_.CreateBr(test);
+    llvm::Value* kids = b_.CreateLoad(i32, pcb_field<&rt_proc::live_children>(pcb_));
+    b_.CreateCondBr(b_.CreateICmpEQ(kids, b_.getInt32(0)), done, arm);
 
-    b_.SetInsertPoint(test);
-    llvm::Value* kid = b_.CreateLoad(ptr, pcb_field<&rt_proc::first_child>(pcb_));
-    b_.CreateCondBr(b_.CreateICmpEQ(kid, null), done, park);
-
-    b_.SetInsertPoint(park);
-    llvm::Value* ctlp = pcb_field<&rt_proc::ctl>(pcb_);
-    b_.CreateStore(b_.CreateOr(b_.CreateLoad(i32, ctlp), b_.getInt32(RT_PROC_WAIT_FORK)), ctlp);
-    llvm::Value* headp = pcb_field<&rt_proc::waiters>(pcb_);
-    llvm::Value* old   = b_.CreateLoad(ptr, headp);
+    b_.SetInsertPoint(arm);
+    llvm::Value* slot = pcb_field<&rt_proc::fork_waiter>(pcb_);
     b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(nty, node, kNodeHandle));
     b_.CreateStore(sched_ptr_, b_.CreateStructGEP(nty, node, kNodeFlag));
-    b_.CreateStore(null, b_.CreateStructGEP(nty, node, kNodePrev));
-    b_.CreateStore(old, b_.CreateStructGEP(nty, node, kNodeNext));
-    b_.CreateStore(pcb_, b_.CreateStructGEP(nty, node, kNodeOwner));
-    auto* fix   = llvm::BasicBlock::Create(ctx_, "waitfork.link.fix", fn);
-    auto* armed = llvm::BasicBlock::Create(ctx_, "waitfork.armed", fn);
-    b_.CreateCondBr(b_.CreateICmpNE(old, null), fix, armed);
-    b_.SetInsertPoint(fix);
-    b_.CreateStore(node, b_.CreateStructGEP(nty, old, kNodePrev));
-    b_.CreateBr(armed);
-    b_.SetInsertPoint(armed);
-    b_.CreateStore(node, headp);
+    b_.CreateStore(null, b_.CreateStructGEP(nty, node, kNodeNext));
+    b_.CreateStore(node, slot);
+    b_.CreateBr(park);
+
+    b_.SetInsertPoint(park);
     emit_arm_wake_word();
     emit_suspend("waitfork.resume", { .kind = RT_TRACE_CTL_WAIT_FORK, .rec = pcb_ });
-    emit_proc_unlink_node(node);
-    // Killed while parked: leave the barrier immediately. Re-testing would re-park.
-    emit_wait_abort_exit(done);
-    b_.CreateBr(test);
+    // The block is this thread's own, so it is still this thread's.
+    emit_proc_wait_woken(b_.CreateICmpEQ(b_.CreateLoad(ptr, slot), null),
+                         [&] { b_.CreateStore(null, slot); }, park, done);
 
     b_.SetInsertPoint(done);
 }
@@ -1280,20 +1265,17 @@ void BodyEmitter::lower_proc_wait(Index i) {
     }
 
     llvm::Value* node = proc_wait_node();
-    auto*        test = llvm::BasicBlock::Create(ctx_, "await.test", fn);
+    auto*        link = llvm::BasicBlock::Create(ctx_, "await.link", fn);
     auto*        park = llvm::BasicBlock::Create(ctx_, "await.park", fn);
     auto*        done = llvm::BasicBlock::Create(ctx_, "await.over", fn);
-    b_.CreateBr(test);
-
-    b_.SetInsertPoint(test);
     llvm::Value* state =
       b_.CreateAnd(b_.CreateLoad(i32, pcb_field<&rt_proc::ctl>(pcb)), b_.getInt32(RT_PROC_STATE_MASK));
     // FINISHED (0) or KILLED (4) both mean "completed" for await's purposes.
     llvm::Value* over = b_.CreateOr(b_.CreateICmpEQ(state, b_.getInt32(RT_PROC_FINISHED)),
                                     b_.CreateICmpEQ(state, b_.getInt32(RT_PROC_KILLED)));
-    b_.CreateCondBr(over, done, park);
+    b_.CreateCondBr(over, done, link);
 
-    b_.SetInsertPoint(park);
+    b_.SetInsertPoint(link);
     llvm::Value* headp = pcb_field<&rt_proc::waiters>(pcb);
     llvm::Value* old   = b_.CreateLoad(ptr, headp);
     b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(nty, node, kNodeHandle));
@@ -1309,14 +1291,14 @@ void BodyEmitter::lower_proc_wait(Index i) {
     b_.CreateBr(armed);
     b_.SetInsertPoint(armed);
     b_.CreateStore(node, headp);
+    b_.CreateBr(park);
+
+    b_.SetInsertPoint(park);
     // Arm the wake word: parked here this thread is in no other queue.
     emit_arm_wake_word();
     emit_suspend("await.resume", { .kind = RT_TRACE_CTL_AWAIT, .rec = pcb });
-    // Unlink on resume: the waker does not unlink, keeping multi-waiter lists correct.
-    emit_proc_unlink_node(node);
-    // Killed while awaiting: leave now; re-testing would re-park.
-    emit_wait_abort_exit(done);
-    b_.CreateBr(test);
+    llvm::Value* owner = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, node, kNodeOwner));
+    emit_proc_wait_woken(b_.CreateICmpEQ(owner, null), [&] { emit_proc_unlink_node(node); }, park, done);
 
     b_.SetInsertPoint(done);
 }

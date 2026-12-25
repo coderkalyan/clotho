@@ -850,9 +850,8 @@ void Lowerer::register_global_scope_signals(const Scope& scope) {
         info.name     = std::string(vs.name);
         info.loc      = to_source_loc(vs.location);
         info.type     = lower_type(vs.getType());
-        info.is_event = vs.getType().isEvent();
         info.dir      = ir::SignalInfo::Direction::Internal;
-        info.dump_scope = dump_scope_of(&scope, vs.getType());
+        describe_declaration(info, vs, &scope);
 
         sigmap_[&vs] = register_signal(std::move(info));
     }
@@ -1003,8 +1002,14 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         // The child holds no storage for the port; partition binds it to the
         // parent's signal (ir::Attribution::port_aliases).
         const uint32_t scope = cur_scope_id();
-        owners_->attribution.port_aliases.push_back(
-          { .scope = scope, .port = std::string(p.internalSymbol->name), .target = target });
+        if (p.internalSymbol->kind == SymbolKind::Net &&
+            p.internalSymbol->as<NetSymbol>().netType.netKind == NetType::Interconnect) {
+            interconnect_ports_.push_back(owners_->attribution.port_aliases.size());
+        }
+        owners_->attribution.port_aliases.push_back({ .scope  = scope,
+                                                      .port   = std::string(p.internalSymbol->name),
+                                                      .target = target,
+                                                      .vcd    = vcd_decl_of(p.internalSymbol->as<ValueSymbol>()) });
         alias_ports_[scope].try_emplace(static_cast<uint32_t>(target), std::string(p.internalSymbol->name));
         if (p.internalSymbol->kind == SymbolKind::Net) {
             alias_syms_.try_emplace(p.internalSymbol, AliasSymbol{ scope, std::string(p.internalSymbol->name) });
@@ -1049,8 +1054,10 @@ void Lowerer::bind_value_port(const InstanceSymbol& inst, const PortConnection& 
         bound_value_ports_.insert(&p);
     }
     inout_alias_[p.internalSymbol] = target;
-    owners_->attribution.port_aliases.push_back(
-      { .scope = cur_scope_id(), .port = std::string(p.internalSymbol->name), .target = target });
+    owners_->attribution.port_aliases.push_back({ .scope  = cur_scope_id(),
+                                                  .port   = std::string(p.internalSymbol->name),
+                                                  .target = target,
+                                                  .vcd    = vcd_decl_of(p.internalSymbol->as<ValueSymbol>()) });
 }
 
 // Whether input or output port `p` of `inst`'s definition holds no storage of
@@ -1502,9 +1509,8 @@ void Lowerer::collect_scope_signals(
                 }
                 info.name       = prefix + std::string(vs.name);
                 info.loc        = to_source_loc(vs.location);
-                info.dump_scope = dump_scope_of(&scope, vs.getType());
+                describe_declaration(info, vs, &scope);
                 info.type       = lower_type(vs.getType());
-                info.is_event   = vs.getType().isEvent();
                 info.dir        = ir::SignalInfo::Direction::Internal;
                 if (port_dir != nullptr) {
                     const auto found = port_dir->find(&m);
@@ -1707,16 +1713,9 @@ ir::Signal Lowerer::declare_local(const ValueSymbol& vs) {
     ir::SignalInfo info;
     info.name       = prefix_ + std::string(vs.name);
     info.loc        = to_source_loc(vs.location);
-    info.dump_scope = dump_scope_of(vs.getParentScope(), vs.getType());
+    describe_declaration(info, vs, vs.getParentScope());
     info.type       = lower_type(vs.getType());
-    // Every site that registers a *declared variable* must derive is_event from
-    // the type: the backend allocates an event's trigger-timestamp global only
-    // for a signal carrying the flag, so a cleared flag on an event makes
-    // `-> e` / `e.triggered` store through a null global. A block-local
-    // `event e;` reaches exactly here (declare_storage routes fn_ctx_ == null
-    // here), so omitting it crashed the backend rather than failing loudly.
-    info.is_event = vs.getType().isEvent();
-    info.dir      = ir::SignalInfo::Direction::Internal;
+    info.dir        = ir::SignalInfo::Direction::Internal;
     if (const auto* var = vs.as_if<VariableSymbol>()) {
         info.automatic = var->lifetime == slang::ast::VariableLifetime::Automatic;
     }
@@ -1750,6 +1749,121 @@ std::string unit_scope_name(slang::ast::Compilation& comp, const Symbol& unit) {
 
 } // namespace
 
+// The var_type of a net of `kind`, or `of_data` for a user-defined nettype, which
+// VCD has no var_type for.
+static ir::types::VcdVarType net_var_type(NetType::NetKind kind, ir::types::VcdVarType of_data) {
+    using Var = ir::types::VcdVarType;
+    switch (kind) {
+        case NetType::Wire:
+        case NetType::UWire: // 21.7.2.3
+            return Var::Wire;
+        case NetType::Tri:
+            return Var::Tri;
+        case NetType::Tri0:
+            return Var::Tri0;
+        case NetType::Tri1:
+            return Var::Tri1;
+        case NetType::TriAnd:
+            return Var::Triand;
+        case NetType::TriOr:
+            return Var::Trior;
+        case NetType::TriReg:
+            return Var::Trireg;
+        case NetType::WAnd:
+            return Var::Wand;
+        case NetType::WOr:
+            return Var::Wor;
+        case NetType::Supply0:
+            return Var::Supply0;
+        case NetType::Supply1:
+            return Var::Supply1;
+        case NetType::Interconnect:
+        case NetType::UserDefined:
+        case NetType::Unknown:
+            break;
+    }
+    return of_data;
+}
+
+void Lowerer::describe_interconnect_ports() {
+    for (const size_t i : interconnect_ports_) {
+        ir::Attribution::PortAlias& pa  = owners_->attribution.port_aliases[i];
+        const auto                  sim = sim_nets_.find(static_cast<uint32_t>(pa.target));
+        if (sim != sim_nets_.end()) {
+            pa.vcd.var_type = net_var_type(sim->second.type->netKind, pa.vcd.var_type);
+        }
+    }
+}
+
+// Table 21-11 and 21.7.5. An unpacked array is described by its element, as it is
+// dumped element by element. A type that is refused or left out by its IR type
+// (vcd_form) takes the default.
+ir::types::VcdDecl Lowerer::vcd_decl_of(const ValueSymbol& sym) {
+    using Var                 = ir::types::VcdVarType;
+    const slang::ast::Type* t = &sym.getType().getCanonicalType();
+    while (t->isUnpackedArray()) {
+        t = &t->getArrayElementType()->getCanonicalType();
+    }
+    // An enum is dumped as its base type, which is int unless the declaration
+    // names one.
+    if (t->kind == SymbolKind::EnumType) {
+        t = &t->as<slang::ast::EnumType>().baseType.getCanonicalType();
+    }
+
+    ir::types::VcdDecl      out;
+    out.name                         = std::string(sym.name);
+    const slang::ast::Type& declared = sym.getType().getCanonicalType();
+    if (declared.kind == SymbolKind::FixedSizeUnpackedArrayType) {
+        const slang::ConstantRange range = declared.getFixedRange();
+        out.elem_left                    = range.left;
+        out.elem_right                   = range.right;
+    }
+    if (t->isCHandle() || t->isCovergroup() || t->isUnpackedUnion()) {
+        out.var_type = Var::None;
+    } else if (t->isEvent()) {
+        out.var_type = Var::Event;
+    } else if (t->isFloating()) {
+        out.var_type =
+          t->as<slang::ast::FloatingType>().floatKind == slang::ast::FloatingType::RealTime ? Var::Realtime : Var::Real;
+    } else if (t->kind == SymbolKind::PredefinedIntegerType) {
+        const auto kind = t->as<slang::ast::PredefinedIntegerType>().integerKind;
+        if (kind == slang::ast::PredefinedIntegerType::Int || kind == slang::ast::PredefinedIntegerType::Integer) {
+            out.var_type = Var::Integer;
+        } else if (kind == slang::ast::PredefinedIntegerType::Time) {
+            out.var_type = Var::Time;
+        }
+    }
+    if (sym.kind == SymbolKind::Net && out.var_type != Var::None) {
+        out.var_type = net_var_type(sym.as<NetSymbol>().netType.netKind, out.var_type);
+    }
+
+    // The range a vector was declared with; other packed shapes, one with several
+    // dimensions among them, are [width-1:0]. A var_type that says its width
+    // has none.
+    if (!t->isIntegral() || t->kind == SymbolKind::ScalarType || out.var_type == Var::Integer ||
+        out.var_type == Var::Time || out.var_type == Var::None) {
+        return out;
+    }
+    out.is_vector = true;
+    out.msb       = static_cast<int32_t>(t->getBitWidth()) - 1;
+    if (t->kind == SymbolKind::PackedArrayType) {
+        const auto& array = t->as<slang::ast::PackedArrayType>();
+        if (array.elementType.getCanonicalType().kind == SymbolKind::ScalarType) {
+            out.msb = array.range.left;
+            out.lsb = array.range.right;
+        }
+    }
+    return out;
+}
+
+void Lowerer::describe_declaration(ir::SignalInfo& info, const ValueSymbol& sym, const Scope* decl) {
+    // The backend allocates an event's trigger timestamp only for a signal with
+    // this flag, so `-> e` on an event without it stores through null.
+    info.is_event   = sym.getType().isEvent();
+    info.vcd        = vcd_decl_of(sym);
+    info.dump_scope = dump_scope_of(decl, sym.getType(), info.vcd.var_type);
+}
+
 // The dump scopes of a variable declared in `decl` (SignalInfo::dump_scope): each
 // begin-end or fork-join block, function, task and generate block between it and
 // its instance, package or `$unit`, and that package or `$unit` itself. LRM
@@ -1759,11 +1873,12 @@ std::string unit_scope_name(slang::ast::Compilation& comp, const Symbol& unit) {
 // has no class.
 //
 // A package's or `$unit`'s variable gets no scopes, which leaves it out of the
-// dump, when no $dumpvars asks for the packages or `type` is not one the dump
-// writes: an integral, real or event variable, or an unpacked array of one
-// dimension of integral or real elements. Refusing the others, as for a module's
-// variable, would refuse a design for importing a package that has one.
-std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope* decl, const slang::ast::Type& type) {
+// dump, when no $dumpvars asks for the packages or the dump does not write it
+// (types::vcd_form is not Value). Refusing a type with no VCD form, as for a
+// module's variable, would refuse a design for importing a package that has one.
+std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope*            decl,
+                                                  const slang::ast::Type& type,
+                                                  ir::types::VcdVarType   declared) {
     using Kind = ir::DumpScope::Kind;
     std::vector<ir::DumpScope> path;
     for (const Scope* s = decl; s != nullptr; s = s->asSymbol().getParentScope()) {
@@ -1795,19 +1910,10 @@ std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope* decl, const slang
             if (!design_dumps_packages_) {
                 return {};
             }
-            const slang::ast::Type& canonical = type.getCanonicalType();
-            const slang::ast::Type* leaf      = &canonical;
-            while (leaf->isUnpackedArray()) {
-                leaf = &leaf->getArrayElementType()->getCanonicalType();
-            }
-            // The IR type writes these three as integers, so only the declared
-            // type tells them from vectors.
-            const bool opaque = leaf->isCHandle() || leaf->isCovergroup() || leaf->isUnpackedUnion();
-            const bool value =
-              !opaque && ir::types::vcd_form(module_.pool, lower_type(type)) == ir::types::VcdForm::Value;
-            // An unpacked struct keeps its scope, so that warn_package_structs
-            // finds it (Lower.cpp).
-            if (!value && !canonical.isUnpackedStruct()) {
+            // An unpacked struct, or an array of them, keeps its scope so that
+            // warn_package_structs finds it (Lower.cpp).
+            const ir::types::VcdForm form = ir::types::vcd_form(module_.pool, lower_type(type), declared);
+            if (form != ir::types::VcdForm::Value && form != ir::types::VcdForm::UnpackedStruct) {
                 return {};
             }
             std::string name =
@@ -1973,9 +2079,8 @@ ir::Signal Lowerer::declare_static_local(const ValueSymbol& vs) {
     ir::SignalInfo            info;
     info.name            = subroutine_static_prefix(home, vs.getParentScope()) + std::string(vs.name);
     info.loc             = to_source_loc(vs.location);
-    info.dump_scope      = dump_scope_of(vs.getParentScope(), vs.getType());
+    describe_declaration(info, vs, vs.getParentScope());
     info.type            = lower_type(vs.getType());
-    info.is_event        = vs.getType().isEvent(); // see declare_local
     info.dir             = ir::SignalInfo::Direction::Internal;
     const ir::Signal sig = register_declared_signal(home, std::move(info));
     sigmap_[&vs]         = sig;
@@ -2036,8 +2141,8 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
     info.name            = (home ? home->instance_prefix : prefix_) + cls + std::string(prop.name);
     info.loc             = to_source_loc(prop.location);
     info.type            = pty;
-    info.is_event        = prop.getType().isEvent(); // see declare_local
     info.dir             = ir::SignalInfo::Direction::Internal;
+    describe_declaration(info, prop, prop.getParentScope());
     const ir::Signal sig = register_declared_signal(home, std::move(info));
     sigmap_[&prop]       = sig;
 

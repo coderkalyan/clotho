@@ -324,7 +324,9 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
                 // A parameterized class's value parameter accessed via an instance
                 // (`obj.param`, LRM 8.5): a compile-time constant of the
                 // specialization, independent of the object. slang cannot fold
-                // `obj.param` (obj is a runtime handle), so fold it here.
+                // `obj.param` (obj is a runtime handle), so fold it here. The handle is
+                // still evaluated for its side effects (LRM 11.3.5).
+                (void)lower_expr(ma.value(), b);
                 return b.constant(lower_param_constant(*param, *ma.type), l);
             }
             const ir::Index v = b.load(lower_member_lvalue(ma, b, l, Access::Read), l);
@@ -2213,11 +2215,18 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             // task's output actual has. Unwrap to the target.
             return lower_lvalue(expr.as<AssignmentExpression>().left(), b, access);
         case ExpressionKind::NamedValue:
-        case ExpressionKind::HierarchicalValue:
+        case ExpressionKind::HierarchicalValue: {
+            const ValueSymbol& sym = expr.as<ValueExpressionBase>().symbol;
+            if (sym.kind == SymbolKind::ClassProperty) {
+                if (const auto opt = try_lower_cover_option_lvalue(expr, b, access, l)) {
+                    return *opt;
+                }
+            }
             // A hierarchical lvalue (`top.u1.sig = …`, LRM 23.6) writes the
             // target instance's signal; the resolved symbol goes through the
             // ordinary signal path (selects below recurse to this base).
-            return value_lvalue(expr.as<ValueExpressionBase>().symbol, b, l);
+            return value_lvalue(sym, b, l);
+        }
         case ExpressionKind::ElementSelect: {
             const ElementSelectExpression& es   = expr.as<ElementSelectExpression>();
             const ir::Place                base = lower_lvalue(es.value(), b, access);
@@ -2234,8 +2243,15 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             const ir::Place              base = lower_lvalue(rs.value(), b, access);
             return lower_range_select(rs, base, b, l);
         }
-        case ExpressionKind::MemberAccess:
-            return lower_member_lvalue(expr.as<MemberAccessExpression>(), b, l, access);
+        case ExpressionKind::MemberAccess: {
+            const MemberAccessExpression& ma = expr.as<MemberAccessExpression>();
+            if (ma.member.kind == SymbolKind::ClassProperty) {
+                if (const auto opt = try_lower_cover_option_lvalue(expr, b, access, l)) {
+                    return *opt;
+                }
+            }
+            return lower_member_lvalue(ma, b, l, access);
+        }
         case ExpressionKind::Call:
             // A dynamic-array / queue-returning call is an lvalue: its result
             // handle (allocated by the backend) is read by an assignment /

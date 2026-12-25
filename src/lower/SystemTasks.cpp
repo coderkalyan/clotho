@@ -347,6 +347,27 @@ void Lowerer::lower_timeformat(const CallExpression& call, hir::Builder& b) {
     b.timeformat(units, precision, suffix_value, min_width, l);
 }
 
+// The time scale of one global precision, 10^exponent seconds, in slang's form: 1, 10
+// or 100 of the coarsest unit not above it. The exponent is in -15..2 (the range of a
+// timeprecision), so one of the six units always applies.
+static slang::TimeScaleValue precision_time_scale(int32_t exponent) {
+    constexpr std::pair<int32_t, slang::TimeUnit> kUnits[] = {
+        { 0, slang::TimeUnit::Seconds },       { -3, slang::TimeUnit::Milliseconds },
+        { -6, slang::TimeUnit::Microseconds }, { -9, slang::TimeUnit::Nanoseconds },
+        { -12, slang::TimeUnit::Picoseconds }, { -15, slang::TimeUnit::Femtoseconds },
+    };
+    // The first unit at or below the exponent leaves 0, 1 or 2 steps of ten.
+    constexpr slang::TimeScaleMagnitude kSteps[] = { slang::TimeScaleMagnitude::One,
+                                                     slang::TimeScaleMagnitude::Ten,
+                                                     slang::TimeScaleMagnitude::Hundred };
+    for (const auto& [unit_exp, unit] : kUnits) {
+        if (unit_exp <= exponent) {
+            return slang::TimeScaleValue(unit, kSteps[exponent - unit_exp]);
+        }
+    }
+    return slang::TimeScaleValue(slang::TimeUnit::Femtoseconds, slang::TimeScaleMagnitude::One);
+}
+
 // $printtimescale [hier]: print "Time scale of (<path>) is <unit> / <prec>"
 // for a scope (LRM §21.3.1.2). With no argument the scope is the calling
 // module, whose path is read at run time like %m's; the timescale is a
@@ -382,14 +403,16 @@ void Lowerer::lower_printtimescale(const CallExpression& call, hir::Builder& b) 
                 ts   = effective_time_scale(sym.as<CompilationUnitSymbol>(), tick_fs_ != 0);
                 path = ScopeName{ .text = sym.getHierarchicalPath() };
                 break;
-            case SymbolKind::Root:
-                // $root declares no timescale of its own, so it reports the
-                // simulator default. Its path text is spelled out because
-                // slang's path formatter escapes the leading '$' of the root
-                // symbol's name into "\$root ".
-                ts   = scope_->getCompilation().getDefaultTimeScale();
-                path = ScopeName{ .text = "$root" };
+            case SymbolKind::Root: {
+                // $root shows the simulation time unit, which is the global time
+                // precision, as both unit and precision (LRM 20.4.2, 3.14.3). Its
+                // path text is spelled out because slang's path formatter escapes
+                // the leading '$' of the root symbol's name into "\$root ".
+                const slang::TimeScaleValue precision = precision_time_scale(module_.timeformat_units);
+                ts                                    = slang::TimeScale(precision, precision);
+                path                                  = ScopeName{ .text = "$root" };
                 break;
+            }
             default:
                 internal_error("internal: $printtimescale argument must name a module instance, $unit or $root");
         }
@@ -888,6 +911,7 @@ std::string Lowerer::format_typename(const slang::ast::Type& type) {
     printer.options.anonymousTypeStyle = slang::ast::TypePrintingOptions::SystemName;
     printer.options.elideScopeNames = false;
     printer.options.skipScopedTypeNames = false;
+    printer.options.typenameStyle       = true;
     printer.append(type);
     return printer.toString();
 }
@@ -1908,20 +1932,18 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
         return lower_array_query(call, b, l);
     }
 
-    // $isunbounded (LRM 20.6.1): 1 if the operand is the unbounded literal
+    // $isunbounded (LRM 20.6.3): 1 if the operand is the unbounded literal
     // `$` or a parameter whose value is `$`, else 0. slang leaves the
     // argument unevaluated and answers from its type / the referenced
     // ParameterSymbol's value, so the call always folds to a 1-bit constant.
-    // The sole non-integer result is a hierarchical operand, which slang
-    // refuses to constant-evaluate.
     if (name == "$isunbounded") {
         const slang::ConstantValue cv = fold_const(call, Fold::Required);
         if (cv.isInteger()) {
             return b.constant(svint_to_ref(cv.integer(), lower_type(*call.type)), l);
         }
-        // TODO: $isunbounded of a hierarchical reference (LRM 20.6.1). Needs a
-        // constant-evaluation context that resolves across instances.
-        unsupported("$isunbounded of a hierarchical reference is not supported");
+        throw LowerError{ ErrorReason::Illegal,
+                          "argument to $isunbounded must be a parameter name (LRM 20.6.3)",
+                          to_source_span(call.arguments()[0]->sourceRange) };
     }
 
     // $typename (LRM 20.6.1): the operand's resolved type name as a string
@@ -3539,6 +3561,12 @@ void Lowerer::lower_strobe(const CallExpression& call, hir::Builder& b, char def
 // (runtime change-detection, rt_monitor_emit). A new
 // $monitor replaces the previous; $monitoron/$monitoroff enable/disable.
 void Lowerer::lower_monitor(const CallExpression& call, hir::Builder& b, char default_conv, bool fd_arg) {
+    // LRM 21.2.3: a list is set up by a call "with one or more arguments". A call
+    // without any (for $fmonitor, without one after the descriptor) leaves the
+    // active list as it is.
+    if (call.arguments().size() == (fd_arg ? 1u : 0u)) {
+        return;
+    }
     const ir::FunctionId fid =
       build_deferred_body(call.arguments(), default_conv, loc(call), fd_arg, /*monitor=*/true);
     b.monitor_set(fid, loc(call));
