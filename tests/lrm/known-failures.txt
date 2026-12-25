@@ -130,7 +130,7 @@ bug "nonblocking_assignments/nba_class_new" #486 illegal code accepted
 bug "nonblocking_assignments/nba_dynamic_array_new" #486 illegal code accepted
 bug "nonblocking_assignments/nba_every_update_performed" #344 only the last update of a time step is seen
 bug "procedural_continuous_assignments/assign_struct_member" #494 legal code rejected
-bug "procedural_continuous_assignments/force_array_element" #337 legal target rejected
+bug "procedural_continuous_assignments/force_array_element" #494 legal target rejected
 bug "procedural_continuous_assignments/force_mixed_members" #494 legal code rejected
 bug "procedural_continuous_assignments/force_nettype_net" #494 legal code rejected, and TODO: User-defined nettypes
 bug "procedural_continuous_assignments/force_variable_index" #494 legal code rejected
@@ -614,7 +614,7 @@ bug "queues/method_insert_invalid" #401 `insert` and `delete` at an x or z index
 bug "queues/method_on_missing" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "queues/read_invalid_struct" #225 member initializers ignored in array elements
 bug "queues/ref_across_time" #118 a `ref` to a queue or array element stops the run when the container changes
-bug "queues/ref_assigned_itself" #721 assigning a queue to itself does not outdate references, and #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_assigned_itself" #118 assigning a queue to itself does not outdate references, and #118 a `ref` to a queue or array element stops the run when the container changes
 bug "queues/ref_assigned" #118 a `ref` to a queue or array element stops the run when the container changes
 bug "queues/ref_bounded_overflow" #118 a `ref` to a queue or array element stops the run when the container changes
 bug "queues/ref_growth" #118 a `ref` to a queue or array element stops the run when the container changes
@@ -764,7 +764,6 @@ bug "math_and_bit_functions/bit_vector_associative" #784 `$countones` and `$coun
 bug "math_and_bit_functions/bit_vector_class" #784 `$countones` and `$countbits` do not count the bits of aggregate operands, and #475 the handle is streamed
 bug "math_and_bit_functions/bit_vector_dynamic" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 bug "math_and_bit_functions/discarded_without_cast" #843 no warning for a discarded system function result
-bug "math_and_bit_functions/random_upper_limit" #822 `$random` gives -2147483648 where the draw exceeds the largest integer
 bug "math_and_bit_functions/rtoi_out_of_range" #754 infinity and NaN convert to numbers, not x
 bug "math_and_bit_functions/bit_vector_string" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 bug "compiler_directives/argument_expanded_late" #786 macro arguments are expanded before substitution
@@ -1880,7 +1879,7 @@ refused "deferred_assertions/static_like_always_comb" TODO: Deferred immediate a
 refused "deferred_assertions/system_task_args_captured" TODO: Deferred immediate assertion reports
 refused "deferred_assertions/value_args_by_type" TODO: Deferred immediate assertion reports
 refused "deferred_assertions/task_action_with_delay" TODO: Deferred immediate assertion reports
-refused "literal_constants/string_to_resizable_byte_array" #753 a string literal cannot be assigned to a byte queue or dynamic array
+refused "literal_constants/string_to_resizable_byte_array" #365 a string literal cannot be assigned to a byte queue or dynamic array
 refused "strings/illegal_character_nonblocking" TODO: Nonblocking assignment to a string character
 refused "structures/array_slice" TODO: Struct-element array slice
 refused "structures/default_type_beside_union" TODO: Unpacked union with a non-integral member
@@ -1915,7 +1914,7 @@ refused "assignment_patterns/illegal_inout_port" #504 illegal code accepted
 refused "assignment_patterns/lhs_queue_source" #349 an assignment pattern cannot be assigned from a queue or dynamic array, and TODO: Assignment-pattern lvalue over a container, handle or non-variable source
 refused "assignment_patterns/lhs_typed" TODO: Assignment-pattern lvalue over a container, handle or non-variable source
 refused "type_compatibility_and_casting/bitstream_dynamic" #744 a bit-stream cast between two aggregate types is refused or crashes, and TODO: Bit-stream casting
-refused "type_compatibility_and_casting/bitstream_descending" #727 a cast between a packed value and an unpacked array is refused
+refused "type_compatibility_and_casting/bitstream_descending" #744 a cast between a packed value and an unpacked array is refused
 refused "type_compatibility_and_casting/bitstream_assoc" TODO: Bit-stream casting
 refused "type_compatibility_and_casting/bitstream_string_source" TODO: Bit-stream casting
 refused "type_compatibility_and_casting/bitstream_string" #744 a bit-stream cast between two aggregate types is refused or crashes
@@ -1944,7 +1943,7 @@ refused "array_assignment_and_arguments/arg_ref_resize" #724 a concatenation is 
 refused "array_assignment_and_arguments/assign_size_mismatch" TODO: Dynamic array or queue assigned to a fixed-size array
 refused "array_assignment_and_arguments/assign_to_fixed" TODO: Dynamic array or queue assigned to a fixed-size array
 refused "array_assignment_and_arguments/assign_wakes_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value
-refused "array_assignment_and_arguments/cast_packed_unpacked" #727 a cast between a packed value and an unpacked array is refused
+refused "array_assignment_and_arguments/cast_packed_unpacked" #744 a cast between a packed value and an unpacked array is refused
 refused "array_assignment_and_arguments/concat_assoc_item" TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/concat_bounded_queue" TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/concat_cast" TODO: Whole-array or slice assignment from a concatenation or streaming result
