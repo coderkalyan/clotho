@@ -1098,12 +1098,13 @@ target_compile_definitions(clotho_cli PRIVATE
   CLOTHO_LLVM_VERSION="${LLVM_PACKAGE_VERSION}"
 )
 
-# The runtime an executable links (docs/design/executables.md): the same sources
+# The runtime an executable links: the same sources
 # as clotho_runtime plus the executable's main, compiled against libc++'s headers
 # so that nothing is left for a C++ library to supply -- no exceptions, no RTTI,
 # no extern templates, no hardening checks, {fmt} header-only without locales,
 # and operator new/delete from ExeSupport.cpp. An executable links this, the C
-# library and compiler-rt, and no C++ library.
+# library and compiler-rt, and no C++ library: Clotho would have to carry one built
+# for each platform, while the headers are the same for all.
 find_path(CLOTHO_LIBCXX_INCLUDE_DIR __config
   PATHS ${LLVM_INCLUDE_DIRS} "${LLVM_LIBRARY_DIRS}/../include" /usr/include
   PATH_SUFFIXES c++/v1
@@ -1195,7 +1196,7 @@ target_compile_options(clotho_runtime_exe PRIVATE
   $<$<AND:$<CONFIG:Debug>,$<BOOL:${MSVC}>>:/O2>
 )
 
-# What `clotho build` links an executable with (docs/design/executables.md): lld,
+# What `clotho build` links an executable with: lld,
 # run in-process, and the files every executable needs, embedded in clotho so
 # that building one needs no compiler, linker or C library development files.
 # The files are this build's own: its executable runtime, compiler-rt's
@@ -1761,7 +1762,7 @@ if(NOT WIN32)
 endif()
 
 # What `clotho build` links into an executable is not sanitized: the executable
-# carries no sanitizer runtime (docs/design/executables.md), so instrumented code
+# carries no sanitizer runtime, so instrumented code
 # there could neither link nor load. The compiler that builds it is sanitized.
 if(CLOTHO_SANITIZE)
   foreach(target clotho_runtime_exe clotho_exe_dpi_object clotho_exe_dpi_shared clotho_dpi_shadow
