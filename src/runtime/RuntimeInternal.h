@@ -359,16 +359,20 @@ inline uint64_t xoshiro_next(uint64_t* s) {
 }
 
 // The single active $monitor (LRM 21.2.2): its body's ramp function pointer and
-// the record of the instance the body belongs to (its first argument), the enable
-// flag, and the image of the argument values at the last emit, for change
-// detection (monitor_key_image). `primed` is false until the first emit (or after
-// a re-arm), forcing that first print.
+// the record of the instance the body belongs to (its first argument), the monitor
+// flag (LRM 21.2.3, on at the beginning of simulation), and the image of the
+// argument values at the last display, for change detection (monitor_key_image).
+// `primed` is false until the first display of a list, forcing that first print.
+// `immediate` marks the display of the body $monitoron runs; `rebase` says that
+// display turned the flag on from off and so sets the baseline (rt_monitor_emit).
 struct MonitorState {
-    void*       ramp    = nullptr;
-    void*       record  = nullptr;
-    bool        enabled = false;
-    bool        has     = false;
-    bool        primed  = false;
+    void*       ramp      = nullptr;
+    void*       record    = nullptr;
+    bool        enabled   = true;
+    bool        has       = false;
+    bool        primed    = false;
+    bool        immediate = false;
+    bool        rebase    = false;
     std::string last;
 };
 extern MonitorState g_monitor;
