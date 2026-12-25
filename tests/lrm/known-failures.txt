@@ -1965,12 +1965,6 @@ refused "vcd_files/net_trireg" #62 `$dumpvars` dumps only the whole design, and 
 refused "vcd_files/no_unmapped" TODO: Waveform dump of signals that are not packed vectors
 refused "vcd_files/several_calls" #62 `$dumpvars` dumps only the whole design
 refused "time_and_simulation_control/delay_step" #454 `#1step` as a delay
-refused "time_and_simulation_control/global_precision_unused_directive" #793 `$timeunit` and `$timeprecision` are not supported, and #827 the global precision ignores a `timescale no element follows
-refused "time_and_simulation_control/timeunit_function_argument" #793 `$timeunit` and `$timeprecision` are not supported
-refused "time_and_simulation_control/timeunit_function_package" #793 `$timeunit` and `$timeprecision` are not supported
-refused "time_and_simulation_control/timeunit_function_root" #793 `$timeunit` and `$timeprecision` are not supported
-refused "time_and_simulation_control/timeunit_function_unit_scope" #793 `$timeunit` and `$timeprecision` are not supported
-refused "time_and_simulation_control/timeunit_function_values" #793 `$timeunit` and `$timeprecision` are not supported
 refused "query_functions/bits_class_declared" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "query_functions/bits_class" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "query_functions/bits_implementing_class" TODO: Non-integral leaf or element in a streamed aggregate or container
