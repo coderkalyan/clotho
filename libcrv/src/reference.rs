@@ -498,19 +498,30 @@ impl Generator {
         Some(self.builder.unique(&operands))
     }
 
-    /// A sum of zero extensions of 2 to 5 variables, wide enough that it cannot wrap
-    /// unless a term is repeated or is not such an extension, compared with a
-    /// constant.
+    /// A sum of extensions of 2 to 5 variables, compared with a constant. In half of
+    /// these the variables are zero extended, and the sum is wide enough that it
+    /// cannot wrap unless a term is repeated or is not such an extension. In the
+    /// other half they are sign extended and compared signed, as sums of `byte` are
+    /// (11.4.3.1).
     fn total(&mut self) -> Expr {
         let variables = self.choose(self.variables.clone(), 2, 5);
         let builder = &self.builder;
         let widths = variables.iter().map(|&v| builder.width(v));
         let width = width(3 + u64::from(widths.map(Width::bits).max().expect("a variable")));
-        let mut largest = 0;
+        let signed = self.random.below(2) == 0;
+        // The least and the largest total of the extensions.
+        let (mut smallest, mut largest) = (0, 0);
         let mut terms = Vec::with_capacity(variables.len() + 1);
         for variable in variables {
-            largest += self.builder.width(variable).max_value();
-            terms.push(self.builder.zero_extend(variable, width));
+            let values = self.builder.width(variable).max_value();
+            terms.push(if signed {
+                smallest += values / 2 + 1;
+                largest += values / 2;
+                self.builder.sign_extend(variable, width)
+            } else {
+                largest += values;
+                self.builder.zero_extend(variable, width)
+            });
         }
         match self.random.below(8) {
             0 => {
@@ -524,10 +535,17 @@ impl Generator {
         }
         let total = self.builder.sum(width, &terms);
         self.made.push(total);
-        let bound = self.random.below(largest + 1);
+        // Two's complement if the sum is signed.
+        let bound = self
+            .random
+            .below(smallest + largest + 1)
+            .wrapping_sub(smallest);
+        let bound = bound & width.max_value();
         let constant = self.builder.constant(width, bound);
         match self.random.below(4) {
             0 => self.builder.equal(total, constant),
+            1 if signed => self.builder.less_signed(total, constant),
+            2 if signed => self.builder.less_signed(constant, total),
             1 => self.builder.less(total, constant),
             2 => self.builder.less(constant, total),
             _ => {
