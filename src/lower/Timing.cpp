@@ -336,14 +336,9 @@ ir::Index Lowerer::prop_notifier_handle(const Expression&                      e
         handle         = lower_expr(ma.value(), b);
         cls            = lower_type(*ma.value().type);
         span           = to_source_span(ma.value().sourceRange);
-    } else if (ctor_this_) {
-        // A property default initializer: `this` is the object being built. Same
-        // precedence as value_lvalue's, and for the same reason.
-        handle = ctor_this_->handle;
-        cls    = ctor_this_->cls;
-    } else if (fn_ctx_ != nullptr && fn_ctx_->has_this) {
-        handle = this_handle(b, l);
-        cls    = fn_ctx_->this_class;
+    } else if (const std::optional<ThisObject> object = current_object(b, l)) {
+        handle = object->handle;
+        cls    = object->cls;
     } else {
         unsupported("a bare class property in an event control needs an enclosing method");
     }
@@ -585,6 +580,7 @@ ir::Signal Lowerer::synth_event_net(const Expression& e) {
     std::vector<ir::WaitEvent> events = continuous_events(e);
     add_callee_wait_events(e, events);
     add_process(ir::Process{ .activation    = ir::Activation::Always,
+                             .caller_kind   = ir::CallerKind::EventControl,
                              .wait_events   = std::move(events),
                              .self_start    = true,
                              .reactive_home = in_program_,
@@ -1465,6 +1461,7 @@ void Lowerer::collect_clocking_block(const ClockingBlockSymbol& cb) {
             var.drives     = true;
             var.drive_val  = declare_temp(type, "clocking_drv");
             var.drive_pend = declare_temp(mask_type(1), "clocking_pend");
+            module_.mark_clocking_pend(var.drive_pend);
             st.has_drives  = true;
         }
         st.vars.push_back(var);
@@ -1536,7 +1533,8 @@ void Lowerer::lower_clocking_block(const ClockingBlockSymbol& cb) {
     const ir::ExtraSlice else_r = b.close_region(); // empty
     b.cond(fired, then_r, else_r, l);
 
-    add_process(ir::Process{ .activation = ir::Activation::Observed,
+    add_process(ir::Process{ .activation  = ir::Activation::Observed,
+                             .caller_kind = ir::CallerKind::Observed,
                              // Not a subscription: an Observed process is resumed once per
                              // time slot, never woken by a net event. Kept as the record of
                              // which event steps this block, which is what the edge
@@ -1604,11 +1602,12 @@ void Lowerer::lower_clocking_drives(const ClockingBlockSymbol& cb) {
     const ir::ExtraSlice else_r = b.close_region(); // empty
     b.cond(fired, then_r, else_r, l);
 
-    add_process(ir::Process{ .activation = ir::Activation::ReNba,
-                             .self_start = false,
-                             .span       = ir::SourceSpan{ l, l },
-                             .ir         = b.finish(),
-                             .scope      = cur_scope_id() });
+    add_process(ir::Process{ .activation  = ir::Activation::ReNba,
+                             .caller_kind = ir::CallerKind::ClockDrive,
+                             .self_start  = false,
+                             .span        = ir::SourceSpan{ l, l },
+                             .ir          = b.finish(),
+                             .scope       = cur_scope_id() });
 }
 
 // The `default clocking` in scope (LRM 14.12), which is what a cycle delay
