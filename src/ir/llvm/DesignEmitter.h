@@ -34,7 +34,7 @@ public:
 
     std::vector<std::unique_ptr<llvm::Module>> take_unit_modules();
     feedback::Map take_feedback() {
-        return std::move(feedback_);
+        return feedback_gvs_.empty() ? feedback::Map{} : feedback_->take_map();
     }
 
     std::vector<SwapEntry> take_swap_entries() {
@@ -345,7 +345,7 @@ private:
     // -- Branch feedback --
 
     // Run before any body lowers.
-    void plan_feedback();
+    void build_feedback();
 
     // Grow each owner's counter array to hold the GenSites lowering added.
     void finalize_feedback();
@@ -533,10 +533,6 @@ private:
 
     llvm::Value* pend_record_slot();
 
-    bool callee_may_finish(FunctionId id) const;
-
-    bool virtual_call_may_finish() const;
-
     // -- Value-change dump (VCD, LRM §21.7) --
 
     // LRM 16.4.2. Null where nothing can flush.
@@ -662,25 +658,15 @@ private:
     // The per-instruction claims of each body the x/z audit checks, keyed by the
     // body (Process::ir / Function::ir); filled only with SimulationConfig::xz_audit.
     ankerl::unordered_dense::map<const Ir*, const ValueBits*> audit_bits_;
-    // Branch feedback: the map plan_feedback lays out, each owner's counter array
-    // (parallel to feedback_.owners), and the owner and body of each lowered Ir.
-    struct FeedbackBody {
-        uint32_t owner = 0;
-        uint32_t body  = 0;
-    };
-    feedback::Map                                         feedback_;
-    std::vector<llvm::GlobalVariable*>                    feedback_gvs_;
-    ankerl::unordered_dense::map<const Ir*, FeedbackBody> feedback_of_;
-    // Each lowered Ir's body as its sites name it (`!{owner symbol, kind, ordinal}`),
-    // with any feedback on, and a saved profile's weights (`config_.feedback_use`).
-    ankerl::unordered_dense::map<const Ir*, llvm::MDNode*> site_body_of_;
-    feedback::Weights                                      profile_;
+    // With any feedback on.
+    std::optional<FeedbackPlan> feedback_;
+    // The counters of each owner; empty when a run is not counted.
+    std::vector<llvm::GlobalVariable*> feedback_gvs_;
+    // Those of a saved profile (`config_.feedback_use`).
+    feedback::Weights profile_;
     // Each unit entry of a group of one row (emit_sched_entries), sorted.
     std::vector<SwapEntry> swap_entries_;
     stability::Layout      stability_;
-    std::vector<FeedbackCounter> group_fb_;
-    // Each owner's GenSites by (body, inst, ordinal) -> index in its Body::gen.
-    std::vector<std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t>> gen_of_;
     bool design_uses_strobe_   = false;
     bool design_uses_monitor_  = false;
     bool design_uses_observed_ = false;

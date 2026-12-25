@@ -431,6 +431,97 @@ void collect_method_overrides(const slang::ast::Compilation& comp,
                               const slang::ast::RootSymbol&  root,
                               MethodOverrides&               out);
 
+// A handle as the wait can evaluate it where it parks: an expression of the waiting
+// code's frame, or the waiter's own object, followed by properties to load from it. A null
+// handle on the way parks on nothing.
+struct HandleRef {
+    struct Step {
+        const slang::ast::ClassPropertySymbol* prop = nullptr;
+        // The class the property is loaded through.
+        const slang::ast::Type* object = nullptr;
+        bool                    operator==(const Step&) const = default;
+    };
+    const Expression* base      = nullptr;
+    bool              from_this = false;
+    std::vector<Step> path;
+    // For a handle of a class object a method runs on: its class, when not that of `base`.
+    const slang::ast::Type* type = nullptr;
+
+    bool known() const {
+        return base != nullptr || from_this;
+    }
+    bool operator==(const HandleRef&) const = default;
+};
+
+// A member of a virtual interface that a process waits on (LRM 25.9).
+struct VifRead {
+    // The handle whose instance is waited on. Unknown: the wait cannot evaluate the
+    // handle, so the member is waited on in every instance of the interface.
+    HandleRef                 handle;
+    const slang::ast::Symbol* member = nullptr;
+    // Read in the body of a called function.
+    bool in_callee = false;
+    // Named by itself, in a function of the interface the handle holds.
+    bool bare = false;
+    // The process writes nothing the handle expression reads, so the handle it evaluates
+    // to after the body is the one the body read through
+    // (SensitivityCollector::mark_stable_handles).
+    bool stable_handle = false;
+    // Read only in an initializer or a `with` clause of the process's own body.
+    bool inner = false;
+};
+
+// The instance body `sym` is declared in, or null when it is local to a subroutine or a
+// block of statements, or declared outside every instance.
+const slang::ast::InstanceBodySymbol* declaring_body(const slang::ast::Symbol& sym);
+
+// Add `read` unless a park on `reads` already covers it.
+void add_vif_read(std::vector<VifRead>& reads, const VifRead& read);
+
+// Where a walk for what a process reads is: in the waiting expression or process body
+// itself, or in the body of a function it calls. Both walks that follow calls
+// (SensitivityCollector, CalleeReadScan) take from here which instance a member of a
+// virtual interface is waited on in (resolve). An extra wake is harmless to a `wait` or
+// `@`, which test their expression again.
+struct CalleeScope {
+    // An inferred sensitivity, whose park is outside the scope of the body's locals.
+    bool inferred  = false;
+    bool in_callee = false;
+    // Inside a function of an interface called as `handle.f()`: the body whose members
+    // the function names by themselves, and the handle.
+    const slang::ast::InstanceBodySymbol* iface = nullptr;
+    HandleRef                             handle;
+    // The object a method runs on.
+    HandleRef self;
+    // The formals the callee does not assign, each with its actual.
+    std::vector<std::pair<const slang::ast::Symbol*, HandleRef>> bound;
+    // The subroutines being walked, to end recursion.
+    std::vector<const SubroutineSymbol*> active;
+
+    // The scope of the body of `sub`, which `call` runs.
+    CalleeScope enter(const CallExpression& call, const SubroutineSymbol& sub) const;
+    // The handle `e`, an expression of this scope, as the wait can evaluate it.
+    HandleRef resolve(const Expression& e) const;
+    // The read of `ma`, a member through a virtual interface; nullopt for a member that
+    // never changes or is an event.
+    std::optional<VifRead> member(const MemberAccessExpression& ma) const;
+    // The read of `sym`, when it is a member of `iface` named by itself.
+    std::optional<VifRead> bare_member(const slang::ast::Symbol& sym) const;
+    // Whether walking a body in this scope reads what walking it in `other` does.
+    bool same_reads(const CalleeScope& other) const {
+        return iface == other.iface && handle == other.handle && self == other.self && bound == other.bound;
+    }
+
+private:
+    const Expression* evaluable(const Expression& h) const;
+};
+
+// The bodies a walk has entered, each in the scope it was walked in.
+using EnteredBodies = std::vector<std::pair<const SubroutineSymbol*, CalleeScope>>;
+// Add the pair unless one with the same reads is there, after widening `scope` for a body
+// already walked in many.
+bool enter_body(EnteredBodies& entered, const SubroutineSymbol& sub, CalleeScope& scope);
+
 // What an `@` or `wait` expression depends on through the subroutines it calls. LRM
 // 9.4.2: "Changing the value of object data members, aggregate elements, or the size
 // of a dynamically sized array referenced by a method or function shall cause the
@@ -450,6 +541,8 @@ struct CalleeReads {
     // Every other value a callee body names: a static property, a module or package
     // variable. Those that are signals are waited on as signals.
     std::vector<const slang::ast::ValueSymbol*> values;
+    // Members read through a virtual interface, in the expression itself and in callees.
+    std::vector<VifRead> vif;
     // The expression calls a method on an object, at its top or in a callee. Such an
     // expression cannot be evaluated outside the process that waits on it.
     bool method_call = false;
@@ -458,13 +551,13 @@ struct CalleeReads {
 struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGood> {
     CalleeReads*           out       = nullptr;
     const MethodOverrides* overrides = nullptr;
-    // 0 in the expression itself, one more in each callee body.
-    uint32_t depth = 0;
-    // Bodies walked, so that one is walked once and recursion ends.
-    ankerl::unordered_dense::set<const SubroutineSymbol*>   entered;
+    CalleeScope scope;
+    // Bodies walked, so that one is walked once for each handle its interface's members
+    // are read through, and recursion ends.
+    EnteredBodies                                           entered;
     ankerl::unordered_dense::set<const slang::ast::Symbol*> seen;
 
-    void enter(const SubroutineSymbol& sub);
+    void enter(const SubroutineSymbol& sub, const CalleeScope& inner);
     void take(const slang::ast::Symbol& sym);
 
     void handle(const CallExpression& call);
@@ -472,6 +565,10 @@ struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGo
     void handle(const slang::ast::HierarchicalValueExpression& e);
     void handle(const MemberAccessExpression& ma);
     void handle(const VariableDeclStatement& d);
+    void handle(const slang::ast::AssignmentExpression& a);
+    void handle(const slang::ast::UnaryExpression& u);
+    // Members of interfaces the walked code writes.
+    ankerl::unordered_dense::set<const slang::ast::Symbol*> written;
 };
 
 CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides);
@@ -647,11 +744,7 @@ enum class SensitivityMode : uint8_t {
     ImplicitEvent,
 };
 
-// Whether two reads of a member through a handle name the same storage whatever the
-// handle holds: the same member through the same handle variable. Any other pair of
-// handle expressions (`vifs[i].a`, `get().a`) counts as two, which costs at most a
-// second park; counting `v0.a` and `v1.a` as one parked on one instance only.
-bool same_member_read(const MemberAccessExpression& a, const MemberAccessExpression& b);
+
 
 // What an inferred sensitivity reads that is not a signal of the module: members
 // of a virtual interface (LRM 25.9, a signal of whichever instance the handle names)
@@ -659,16 +752,7 @@ bool same_member_read(const MemberAccessExpression& a, const MemberAccessExpress
 // static subscription cannot name either, so a body that reads one waits in its own
 // code (Lowerer::emit_inferred_park).
 struct HandleReads {
-    struct Vif {
-        const MemberAccessExpression* read;
-        // The process writes nothing the handle expression reads, so the handle it
-        // evaluates to after the body is the one the body read through
-        // (SensitivityCollector::mark_stable_handles).
-        bool stable_handle = false;
-        // Read only in an initializer or a `with` clause.
-        bool inner = false;
-    };
-    std::vector<Vif>               vif;
+    std::vector<VifRead>           vif;
     std::vector<const Expression*> props;
 
     bool any() const {
@@ -707,11 +791,17 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
     ankerl::unordered_dense::set<const slang::ast::Symbol*> call_written;
     bool                                                    calls_task = false;
     void                                                    note_call_writes(const CallExpression& c);
+    // The body being walked: the process's own, or a callee's.
+    CalleeScope scope{ .inferred = true };
     // User functions already descended into, so a function called from several
-    // sites (or a recursive one) is walked at most once.
-    ankerl::unordered_dense::set<const SubroutineSymbol*> entered;
+    // sites (or a recursive one) is walked at most once for each handle.
+    EnteredBodies entered;
     // Members read through a handle; see HandleReads.
     HandleReads handles;
+    // Members of an interface that a function of it assigns by their own names.
+    std::vector<VifRead> written_bare;
+    // Members of interfaces written, through a handle or by name.
+    ankerl::unordered_dense::set<const slang::ast::Symbol*> written_vif;
 
     // Creates a STATIC class property's module-signal storage and returns it
     // (Lowerer::declare_static_prop). That storage is minted LAZILY -- at the first
@@ -739,11 +829,11 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
     // Walking a declaration initializer or a `with` clause. The class properties read
     // there wait for mark_stable_handles, and the functions entered from there are noted
     // apart (entered_inner).
-    bool                                                  in_inner_expression = false;
-    std::vector<const Expression*>                        inner_props;
-    ankerl::unordered_dense::set<const SubroutineSymbol*> entered_inner;
+    bool                           in_inner_expression = false;
+    std::vector<const Expression*> inner_props;
+    EnteredBodies                  entered_inner;
 
-    // Set HandleReads::Vif::stable_handle, once the whole body has been walked.
+    // Set VifRead::stable_handle, once the whole body has been walked.
     void mark_stable_handles();
 
     void record_read(const ValueSymbol& sym);
@@ -751,6 +841,8 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
     void mark_written(const ValueSymbol& sym);
 
     void record_write(const Expression& lhs);
+
+    void read_value(const Expression& e, const ValueSymbol& sym);
 
     void handle(const NamedValueExpression& nv);
 
@@ -1495,8 +1587,26 @@ public:
                                                 std::string_view                      what);
 
     std::optional<ir::Signal> vif_rep_lookup(const slang::ast::Symbol& m, const slang::ast::InstanceBodySymbol& placeholder);
+    // The signal of member `m` in one elaborated instance, at `path` in its body.
+    std::optional<ir::Signal> vif_instance_signal(const VifInstance&           inst,
+                                                  const slang::ast::Symbol&    m,
+                                                  const std::vector<uint32_t>& path);
+    std::optional<ir::Signal> vif_read_rep(const VifRead& read);
+    ir::Index lower_handle_ref(const HandleRef& handle, hir::Builder& b, ir::SourceLoc l);
+    // The waits of `read` in an inferred sensitivity or a wait: its member in the
+    // instance the handle holds (`recorded`, when the test took it), or in every
+    // instance of the interface. `nullable`: a null handle parks on nothing.
+    void push_vif_edges(const VifRead&             read,
+                        std::optional<ir::Index>   recorded,
+                        bool                       nullable,
+                        hir::Builder&              b,
+                        ir::SourceLoc              l,
+                        std::vector<ir::WaitEdge>& edges);
+    // The signals `read` may mean, for a process whose waits are signals alone.
+    void add_vif_signals(const VifRead& read, std::vector<ir::WaitEvent>& out);
 
-    std::optional<ir::Signal> vif_member_rep_quiet(const MemberAccessExpression& ma);
+    std::optional<ir::Signal> vif_member_rep_quiet(const slang::ast::Symbol&             member,
+                                                   const slang::ast::InstanceBodySymbol* named);
 
     void lower_top(const InstanceSymbol& top, std::string_view prefix);
 
@@ -3048,7 +3158,6 @@ private:
     // empty event list is complete rather than malformed (lower_event_wait).
     bool wait_dead_ = false;
 
-    static std::vector<const MemberAccessExpression*> vif_member_reads(const Expression& e);
 
     ir::Signal event_signal(const Expression& e);
 
@@ -3063,7 +3172,7 @@ private:
         // subroutines it calls name.
         std::vector<ir::WaitEvent> reads;
         // Members read through a virtual interface handle.
-        std::vector<const MemberAccessExpression*> vif_reads;
+        std::vector<VifRead> vif_reads;
         // Class properties the expression names, by kind.
         ClassPropReadScan props;
         // Fork-captured automatics it names, each in a box with a notifier.
@@ -3077,9 +3186,20 @@ private:
 
     ExprWaitDeps expr_wait_deps(const Expression& e);
 
-    void add_callee_wait_events(const Expression& e, std::vector<ir::WaitEvent>& reads);
+    struct ParkReads;
 
-    void push_wait_edges(const ExprWaitDeps& deps, hir::Builder& b, ir::SourceLoc l, std::vector<ir::WaitEdge>& edges);
+
+    // `vif` takes the members read through virtual interfaces; without it their signals in
+    // every instance they may mean join `reads`.
+    void add_callee_wait_events(const Expression&           e,
+                                std::vector<ir::WaitEvent>& reads,
+                                std::vector<VifRead>*       vif = nullptr);
+
+    void push_wait_edges(const ExprWaitDeps&        deps,
+                         const ParkReads&           park,
+                         hir::Builder&              b,
+                         ir::SourceLoc              l,
+                         std::vector<ir::WaitEdge>& edges);
 
     // Whether the event expression `e` is waited on by sampling it: it reads heap state
     // (event_expr_reads_heap, or a fork-captured automatic) and something can wake the
@@ -4091,6 +4211,35 @@ private:
     };
 
     TempCell make_temp_cell(ir::Ref type, std::string_view role);
+
+    // What the park of a wait takes from the test before it (plan_park_reads).
+    struct ParkRead {
+        // The expression of the test whose value is taken.
+        const Expression* at = nullptr;
+        // Set when `at` is a handle of class `cls`: the park takes the change notifier in
+        // field `field` of the object, and otherwise the value itself.
+        ir::Ref  cls   = ir::Ref::Invalid;
+        uint32_t field = 0;
+        TempCell cell;
+        // The test's lowering reached `at`, so the cell is written.
+        bool taken = false;
+    };
+    struct ParkReads {
+        std::vector<ParkRead> reads;
+        // The body the test is being lowered into.
+        const hir::Builder* body = nullptr;
+    };
+    // Set while a wait's test is lowered.
+    ParkReads* park_reads_ = nullptr;
+
+    ParkReads plan_park_reads(const ExprWaitDeps& deps);
+    void      clear_park_reads(const ParkReads& park, hir::Builder& b, ir::SourceLoc l);
+    void      record_park_read(const Expression& e, ir::Index value, hir::Builder& b);
+    // The value taken from `at`, or nullopt when the park has to evaluate it.
+    std::optional<ir::Index> parked_read(const ParkReads&  park,
+                                         const Expression* at,
+                                         hir::Builder&     b,
+                                         ir::SourceLoc     l);
 
     // The user loops around the statement being lowered, within this body.
     struct LoopState {

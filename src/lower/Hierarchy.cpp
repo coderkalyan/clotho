@@ -614,60 +614,171 @@ std::optional<ir::Signal> Lowerer::vif_member_signal(const slang::ast::Symbol&  
     return std::nullopt;
 }
 
+// The signal of `inst`, an instance of the type of `m`'s body, that stands for `m`, at
+// `path` in the body (member_ordinal_path). Nullopt when it has none.
+std::optional<ir::Signal> Lowerer::vif_instance_signal(const VifInstance&           inst,
+                                                      const slang::ast::Symbol&    m,
+                                                      const std::vector<uint32_t>& path) {
+    // Top-level members resolve by name; anything deeper (a generate block's
+    // signal) by its position, which is identical across instances of one
+    // definition and needs no path rendering.
+    if (path.size() == 1) {
+        if (const auto it = inst.members.find(std::string(m.name)); it != inst.members.end()) {
+            return it->second;
+        }
+    } else if (!path.empty()) {
+        if (const slang::ast::Symbol* rep = symbol_at_path(*inst.body, path)) {
+            if (const auto* vs = rep->as_if<slang::ast::ValueSymbol>()) {
+                if (const auto it = inst.syms.find(vs); it != inst.syms.end()) {
+                    return it->second;
+                }
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 // The representative of `m`, a member of `placeholder`: the first elaborated
 // instance of that type that has it. Nullopt when none does; the caller says why.
 std::optional<ir::Signal> Lowerer::vif_rep_lookup(const slang::ast::Symbol&             m,
                                                   const slang::ast::InstanceBodySymbol& placeholder) {
     const std::vector<uint32_t> path = member_ordinal_path(m, placeholder);
     for (const VifInstance& inst : vif_defs_->insts) {
-        if (!inst.body->hasSameType(placeholder)) {
-            continue;
+        if (inst.body->hasSameType(placeholder)) {
+            return vif_instance_signal(inst, m, path);
         }
-        // Top-level members resolve by name; anything deeper (a generate block's
-        // signal) by its position, which is identical across instances of one
-        // definition and needs no path rendering.
-        if (path.size() == 1) {
-            if (const auto it = inst.members.find(std::string(m.name)); it != inst.members.end()) {
-                return it->second;
-            }
-        } else if (!path.empty()) {
-            if (const slang::ast::Symbol* rep = symbol_at_path(*inst.body, path)) {
-                if (const auto* vs = rep->as_if<slang::ast::ValueSymbol>()) {
-                    if (const auto it = inst.syms.find(vs); it != inst.syms.end()) {
-                        return it->second;
-                    }
-                }
-            }
-        }
-        break;
     }
     return std::nullopt;
 }
 
-// The representative of the member a `vif.m` lvalue writes, without the
-// diagnostics vif_member_signal gives: the write's own lowering reports a member
-// it cannot reach. Nullopt for a clocking-block drive, which is no variable write.
-std::optional<ir::Signal> Lowerer::vif_member_rep_quiet(const MemberAccessExpression& ma) {
-    const slang::ast::Symbol* m = &ma.member;
+// The representative of `member` without the diagnostics vif_member_signal gives, for a
+// use whose own lowering reports a member it cannot reach: the lvalue of a `vif.m`
+// write, and a read in a called function. Nullopt for a clocking-block drive, which is no
+// variable write, and for a member of another body than `named`, when one is given.
+std::optional<ir::Signal> Lowerer::vif_member_rep_quiet(const slang::ast::Symbol&             member,
+                                                        const slang::ast::InstanceBodySymbol* named) {
+    const slang::ast::Symbol* m = &member;
     if (const auto* mp = m->as_if<slang::ast::ModportPortSymbol>()) {
         m = mp->internalSymbol;
     }
     if (m == nullptr || m->as_if<slang::ast::ClockVarSymbol>() != nullptr) {
         return std::nullopt;
     }
-    const slang::ast::Scope* owner = m->getParentScope();
-    while (owner != nullptr && owner->asSymbol().kind != SymbolKind::InstanceBody) {
-        owner = owner->asSymbol().getParentScope();
-    }
-    if (owner == nullptr) {
+    const slang::ast::InstanceBodySymbol* placeholder = declaring_body(*m);
+    if (placeholder == nullptr || (named != nullptr && !named->hasSameType(*placeholder))) {
         return std::nullopt;
     }
-    const auto&                           placeholder = owner->asSymbol().as<slang::ast::InstanceBodySymbol>();
-    const slang::ast::InstanceBodySymbol* named       = vif_named_body(ma.value());
-    if (named != nullptr && !named->hasSameType(placeholder)) {
-        return std::nullopt;
+    return vif_rep_lookup(*m, *placeholder);
+}
+
+// The representative of the member `read` names. A read in the process's own code has
+// vif_member_signal's diagnostics; one in a callee is reported where the callee lowers.
+std::optional<ir::Signal> Lowerer::vif_read_rep(const VifRead& read) {
+    const slang::ast::InstanceBodySymbol* named =
+      read.handle.base != nullptr && read.handle.path.empty() ? vif_named_body(*read.handle.base) : nullptr;
+    if (!read.in_callee || read.member->kind == SymbolKind::ClockVar) {
+        return vif_member_signal(*read.member, named, "'" + std::string(read.member->name) + "'");
     }
-    return vif_rep_lookup(*m, placeholder);
+    return vif_member_rep_quiet(*read.member, named);
+}
+
+// The body that declares the member `read` names: the one whose instances a wait on every
+// instance covers.
+static const slang::ast::InstanceBodySymbol* vif_member_body(const slang::ast::Symbol& member) {
+    if (const auto* mp = member.as_if<slang::ast::ModportPortSymbol>()) {
+        return mp->internalSymbol != nullptr ? declaring_body(*mp->internalSymbol) : nullptr;
+    }
+    if (const auto* cv = member.as_if<slang::ast::ClockVarSymbol>()) {
+        // A clockvar is declared in its clocking block, which declaring_body passes.
+        return declaring_body(*cv);
+    }
+    return declaring_body(member);
+}
+
+// The value of `handle` where the wait parks, null when a handle on the way is. The cells
+// are cleared again, so the wait holds no object.
+ir::Index Lowerer::lower_handle_ref(const HandleRef& handle, hir::Builder& b, ir::SourceLoc l) {
+    ir::Index value{};
+    if (handle.base != nullptr) {
+        value = lower_expr(*handle.base, b);
+    } else if (const std::optional<ThisObject> object = current_object(b, l)) {
+        value = object->handle;
+    } else {
+        internal_error("internal: a wait on the object of a method outside one");
+    }
+    const ir::Index zero = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l);
+    for (const HandleRef::Step& step : handle.path) {
+        const ir::Ref  cls  = lower_type(*step.object);
+        const TempCell cell = make_temp_cell(lower_type(step.prop->getType()), "park_handle");
+        b.assign(cell.lv(b, l), zero, l);
+        const ir::Index live = b.binary(hir::Inst::Tag::Ne, value, zero, l);
+        b.open_region();
+        b.assign(cell.lv(b, l), b.load(class_member_lvalue(value, *step.prop, cls, b, l), l), l);
+        const ir::ExtraSlice present = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice absent = b.close_region();
+        b.cond(live, present, absent, l);
+        value = b.load(cell.lv(b, l), l);
+        b.assign(cell.lv(b, l), zero, l);
+    }
+    return value;
+}
+
+void Lowerer::push_vif_edges(const VifRead&             read,
+                             std::optional<ir::Index>   recorded,
+                             bool                       nullable,
+                             hir::Builder&              b,
+                             ir::SourceLoc              l,
+                             std::vector<ir::WaitEdge>& edges) {
+    const std::optional<ir::Signal> rep  = vif_read_rep(read);
+    const auto                      edge = [&](ir::Index inst, bool may_be_null) {
+        edges.push_back(ir::WaitEdge{ *rep,
+                                      static_cast<uint32_t>(ir::Edge::Any),
+                                      ir::kNoWaitHandle,
+                                      { inst },
+                                      static_cast<uint32_t>(may_be_null) });
+    };
+    if (read.handle.known()) {
+        const ir::Index inst = recorded ? *recorded : lower_handle_ref(read.handle, b, l);
+        if (rep) {
+            edge(inst, nullable || !read.handle.path.empty());
+        }
+        return;
+    }
+    if (!rep) {
+        return;
+    }
+    // Every instance of one definition lays its members out alike, so the representative
+    // serves them all; the instance is what picks the waiter list.
+    const slang::ast::InstanceBodySymbol& body = *vif_member_body(*read.member);
+    for (const VifInstance& inst : vif_defs_->insts) {
+        if (inst.body->hasSameType(body)) {
+            edge(b.iface_ref(inst.scope, l), false);
+        }
+    }
+}
+
+// TODO: an instance under a later top is not in the list yet, here and in push_vif_edges
+// (docs/TODO.md).
+void Lowerer::add_vif_signals(const VifRead& read, std::vector<ir::WaitEvent>& out) {
+    const slang::ast::Symbol* m = read.member;
+    if (const auto* mp = m->as_if<slang::ast::ModportPortSymbol>()) {
+        m = mp->internalSymbol;
+    }
+    const slang::ast::InstanceBodySymbol* body = m != nullptr ? declaring_body(*m) : nullptr;
+    if (body == nullptr || m->kind == SymbolKind::ClockVar) {
+        return;
+    }
+    const std::vector<uint32_t> path = member_ordinal_path(*m, *body);
+    for (const VifInstance& inst : vif_defs_->insts) {
+        if (!inst.body->hasSameType(*body)) {
+            continue;
+        }
+        if (const std::optional<ir::Signal> sig = vif_instance_signal(inst, *m, path);
+            sig && std::ranges::none_of(out, [&](const ir::WaitEvent& w) { return w.signal == *sig; })) {
+            out.push_back(ir::WaitEvent{ .signal = *sig, .edge = ir::Edge::Any });
+        }
+    }
 }
 
 // Lower one top instance and its whole hierarchy. Declaration initializers become
