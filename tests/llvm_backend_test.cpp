@@ -3988,6 +3988,24 @@ TEST_CASE("$sscanf skips white space before a % in the format") {
     )") == "1 7\n1 7\n1 7\n0 0\n-1 0\n");
 }
 
+// LRM 21.3.4.3 a): white space is blanks, tabs, newlines and formfeeds. A vertical tab is none of
+// them, so it is a character of the field.
+TEST_CASE("$sscanf does not skip a vertical tab as white space") {
+    CHECK(run_capture(R"(
+        module m;
+            integer n, i;
+            reg [23:0] s;
+            initial begin
+                i = 7; n = $sscanf("\v5", "%d", i);    $display("%0d %0d", n, i);
+                i = 7; n = $sscanf("\f5", "%d", i);    $display("%0d %0d", n, i);
+                i = 7; n = $sscanf("\t\n 5", "%d", i); $display("%0d %0d", n, i);
+                i = 7; n = $sscanf(" \v5", "%d", i);   $display("%0d %0d", n, i);
+                n = $sscanf("\vab", "%s", s);          $display("%0d %h", n, s);
+            end
+        endmodule
+    )") == "0 7\n1 5\n1 5\n0 7\n1 0b6162\n");
+}
+
 // The offending character is left unread (LRM 21.3.4.3), and a null in a file is no white space.
 TEST_CASE("$fscanf leaves the character after a number and reads a null into a token") {
     const char* path = "clotho_fscanf_rest_test.txt";

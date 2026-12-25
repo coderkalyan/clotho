@@ -645,7 +645,6 @@ bug "file_input/fread_struct_memory" #91 `$fread` / `$readmemb` / `$readmemh` re
 bug "file_input/fread_struct" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets, and #383 legal code rejected
 bug "file_input/fread_union" #383 legal code rejected
 bug "file_input/scan_invalid_queue_element" #730 warnings the LRM requires for invalid container indices are off or missing
-bug "file_input/scan_vertical_tab" #801 `$sscanf` and `$fscanf` skip a vertical tab as white space
 bug "file_input/scan_xz_padding" #802 `$sscanf` and `$fscanf` pad a leading x or z digit with zeros
 bug "file_input/ungetc_at_eof" #624 `$ungetc` returns the character instead of 0
 bug "file_input/two_descriptors" #624 `$ungetc` returns the character instead of 0
