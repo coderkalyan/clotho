@@ -727,7 +727,7 @@ bug "vcd_files/version_literal" #768 VCD: $version does not show the $dumpfile c
 bug "vcd_files/verilog_types" #766 VCD: every variable is typed reg or wire, whatever its declared type
 bug "time_and_simulation_control/finish_out_of_range" #826 `$finish` ignores a non-constant argument and accepts values above 2
 bug "time_and_simulation_control/finish_statistics" #826 `$finish` ignores a non-constant argument and accepts values above 2
-bug "time_and_simulation_control/printtimescale_root_unit" #792 `$printtimescale($root)` prints 1s / 1s
+bug "time_and_simulation_control/printtimescale_root_unit" #827 the global precision ignores a `timescale no element follows
 bug "time_and_simulation_control/timeformat_out_of_range" #576 `$timeformat` accepts units and precision numbers outside the legal range
 bug "time_and_simulation_control/timeunit_function_constant" #383 legal code rejected
 bug "query_functions/bits_class_nested" #383 legal code rejected, and TODO: Non-integral leaf or element in a streamed aggregate or container

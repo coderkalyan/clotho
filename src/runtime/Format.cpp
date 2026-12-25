@@ -15,7 +15,7 @@ namespace rt_internal {
 TimeFormat timeformat;
 
 // The decimal digits of `v`, without leading zeros ("0" for zero).
-std::string decimal_digits(unsigned __int128 v) {
+static std::string decimal_digits(unsigned __int128 v) {
     std::string s;
     do {
         s.insert(s.begin(), static_cast<char>('0' + static_cast<int>(v % 10)));
