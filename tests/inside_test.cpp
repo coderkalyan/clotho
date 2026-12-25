@@ -124,3 +124,32 @@ TEST_CASE("inside: tolerance range keeps the type of A") {
           "narrow_in 1 1\n"
           "int_sel 0 0\n");
 }
+
+// LRM 11.4.13 (note 102): a reversed range [lo:hi] with lo > hi is empty and
+// yields 0 even when the left operand contains x or z.
+TEST_CASE("inside: a reversed range yields 0 for an unknown operand") {
+    const std::string out = run_capture(R"(
+        module m;
+          logic [3:0] u = 4'b00x1, lo = 4'd9, hi = 4'd1;
+          logic signed [3:0] s = 4'sb00x1, slo = 4'sb0010, shi = 4'sb1110;
+          logic [79:0] w = 80'bx, wlo = 80'd9, whi = 80'd1;
+          localparam logic C_REV = 4'b00x1 inside {[4'd9:4'd1]};
+          localparam logic C_SIGNED_REV = 4'sb00x1 inside {[4'sb0010:4'sb1110]};
+          localparam logic C_ORD = 4'b00x1 inside {[4'd1:4'd9]};
+          localparam logic C_UNK_LO = 4'd3 inside {[4'bxxxx:4'd5]};
+          localparam logic C_UNK_LO_FALSE = 4'd7 inside {[4'bxxxx:4'd5]};
+          initial begin
+            $display("%b %b %b %b %b %b",
+              u inside {[lo:hi]}, C_REV,
+              s inside {[slo:shi]}, C_SIGNED_REV,
+              w inside {[wlo:whi]},
+              u inside {[4'd9:4'd1], [4'd0:4'd15]});
+            $display("%b %b %b %b %b %b",
+              u inside {[hi:lo]}, C_ORD,
+              4'd3 inside {[4'bxxxx:4'd5]}, C_UNK_LO,
+              4'd7 inside {[4'bxxxx:4'd5]}, C_UNK_LO_FALSE);
+          end
+        endmodule
+    )");
+    CHECK(out == "0 0 0 0 0 1\nx x x x 0 0\n");
+}

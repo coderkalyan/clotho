@@ -52,7 +52,6 @@ bug "selects_and_concatenation/lsp_parameter_index" #451 whole variables in the 
 bug "selects_and_concatenation/lsp_variable_last" #451 whole variables in the sensitivity
 bug "selects_and_concatenation/string_repl_constant" #383 legal code rejected
 bug "set_membership_and_streaming/inside_member_width" #473 one sign and width for the whole set
-bug "set_membership_and_streaming/inside_range_empty" #472 x instead of 0 for a reversed range
 bug "set_membership_and_streaming/inside_range_mixed_sign" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/inside_sign_per_member" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/stream_cast_operand" #383 legal code rejected

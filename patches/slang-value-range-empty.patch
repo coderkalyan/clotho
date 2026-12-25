@@ -1,0 +1,27 @@
+diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
+index 79fabca..d064337 100644
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -2673,6 +2673,11 @@ ConstantValue ValueRangeExpression::checkInside(EvalContext& context,
+     };
+ 
+     // If a side is unbounded, that comparison is just always true.
++    const bool checkOrdered =
++        rangeKind == ValueRangeKind::Simple && !cvl.isUnbounded() && !cvr.isUnbounded();
++    ConstantValue ordered = checkOrdered ? cmpBound(BinaryOperator::LessThanEqual, cvl, cvr)
++                                         : ConstantValue(SVInt(1));
++
+     if (cvl.isUnbounded())
+         cvl = SVInt(1);
+     else
+@@ -2683,7 +2688,9 @@ ConstantValue ValueRangeExpression::checkInside(EvalContext& context,
+     else
+         cvr = cmpBound(BinaryOperator::LessThanEqual, val, cvr);
+ 
+-    return OpInfo::eval(BinaryOperator::LogicalAnd, cvl, cvr);
++    ConstantValue in = OpInfo::eval(BinaryOperator::LogicalAnd, cvl, cvr);
++    // IEEE 1800-2023 11.4.13 (note 102): a reversed range is empty even when val has x/z.
++    return checkOrdered ? OpInfo::eval(BinaryOperator::LogicalAnd, in, ordered) : in;
+ }
+ 
+ void ValueRangeExpression::serializeTo(ASTSerializer& serializer) const {
