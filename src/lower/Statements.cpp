@@ -803,7 +803,7 @@ void Lowerer::lower_fork(const BlockStatement& blk, hir::Builder& b) {
         // anything a task may). The other two kinds cannot reach here through the
         // front end; `is_task` is the real discriminator, so the fail stays.
         //
-        // Which CALLERS may reach a spawning function is a whole-call-graph
+        // Which CALLERS may reach a function that schedules an event is a whole-call-graph
         // question and is checked once, after lowering (ir/Schedules.h).
         if (!fn_ctx_->is_task && kind != ir::ForkKind::JoinNone) {
             internal_error("internal: " + std::string(kind_name) +

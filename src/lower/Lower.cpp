@@ -390,8 +390,8 @@ void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vect
 // An error at `at`, where `kind` calls a function that schedules an event at `site` (or does
 // so itself, when the two are one).
 void report_violation(const ir::ScheduleViolation& v, std::vector<Diagnostic>& out) {
-    const auto [kind, at, site] = v;
-    if (kind == ir::CallerKind::Unset) {
+    const auto [reason, kind, at, site] = v;
+    if (reason == ir::ScheduleViolation::ForkingExport) {
         out.push_back(LowerError{ ErrorReason::Unsupported,
                                   "exporting through DPI a subroutine that forks a process is not supported: "
                                   "an export runs with no thread the process could belong to",

@@ -43,17 +43,17 @@ struct Reaching {
     const std::vector<bool>& may_not_return;
 
     // The part of a body that runs however the run goes: its top-level statements up to the
-    // first that can leave it or end the run. Nothing in a nested region is part of it.
-    // Calls `call` on each call site there, and returns the first statement there that
-    // `direct` matches.
-    template<class Direct, class Call>
+    // first that can leave it, suspend it or end the run. Nothing in a nested region is part of it.
+    // Calls `site` on each site there, a `$strobe`'s included, and returns the first
+    // statement there that `direct` matches.
+    template<class Direct, class Site>
     std::optional<Index> sure_part(const Ir&                 ir,
                                    std::span<const CallSite> sites,
                                    const Direct&             direct,
-                                   Call                      call) const {
+                                   Site                      site) const {
         const auto sites_at = [&](Index i) { return std::ranges::equal_range(sites, i, {}, &CallSite::at); };
         const auto leaves   = [&](Index i) {
-            if (tag_info(ir.tag(i)).leaves_body || stops_caller(ir, i)) {
+            if (tag_info(ir.tag(i)).leaves_body || tag_info(ir.tag(i)).suspends || stops_caller(ir, i)) {
                 return true;
             }
             return tag_info(ir.tag(i)).calls && std::ranges::any_of(sites_at(i), [&](const CallSite& s) {
@@ -74,12 +74,8 @@ struct Reaching {
             if (direct(ir, i)) {
                 return i;
             }
-            if (tag_info(ir.tag(i)).calls) {
-                for (const CallSite& s : sites_at(i)) {
-                    if (intersects(s.kind, followed)) {
-                        call(s);
-                    }
-                }
+            for (const CallSite& s : sites_at(i)) {
+                site(s);
             }
             if (leaves(i)) {
                 return std::nullopt;
@@ -107,8 +103,12 @@ public:
             }
             const auto id = static_cast<FunctionId>(f);
             const Ir&  ir = m.function(id).ir;
-            if (const std::optional<Index> at = reaching.sure_part(
-                  ir, calls.sites(id), direct, [&](const CallSite& s) { callers[s.set].push_back(f); })) {
+            const auto sure_call = [&](const CallSite& s) {
+                if (intersects(s.kind, reaching.followed)) {
+                    callers[s.set].push_back(f);
+                }
+            };
+            if (const std::optional<Index> at = reaching.sure_part(ir, calls.sites(id), direct, sure_call)) {
                 function[f] = ir.loc(*at);
                 work.push_back(f);
             }
@@ -168,6 +168,11 @@ bool schedules_event(const Module& m, const Ir& ir, Index i) {
     }
 }
 
+bool forbidden_in(const Module& m, const Ir& ir, Index i, bool in_function) {
+    // A process's other stores are its own, not a function's.
+    return in_function ? schedules_event(m, ir, i) : ir.tag(i) == Inst::Tag::Fork;
+}
+
 const CallerDesc& describe(CallerKind kind) {
     static constexpr std::array<CallerDesc, 10> kDescs{ {
       { "a body of no process", false },
@@ -212,6 +217,7 @@ std::vector<ScheduleViolation> check_schedules(Module& m) {
     const EdgeKind entering  = followed | EdgeKind::ForkChild | EdgeKind::DpiExport;
     const auto     is_fork   = [](const Ir& ir, Index i) { return ir.tag(i) == Inst::Tag::Fork; };
     const auto     schedules = [&](const Ir& ir, Index i) { return schedules_event(m, ir, i); };
+    const auto     in_process = [&](const Ir& ir, Index i) { return forbidden_in(m, ir, i, /*in_function=*/false); };
     const auto     first_at  = [](const Ir& ir, const auto& pred) -> std::optional<Index> {
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
             if (pred(ir, static_cast<Index>(k))) {
@@ -240,7 +246,7 @@ std::vector<ScheduleViolation> check_schedules(Module& m) {
         }
     }
     const bool forking_process = std::ranges::any_of(m.processes(), [&](const Process& p) {
-        return p.caller_kind != CallerKind::Allowed && first_at(p.ir, is_fork).has_value();
+        return p.caller_kind != CallerKind::Allowed && first_at(p.ir, in_process).has_value();
     });
     if (events.empty() && !forking_process) {
         return out;
@@ -261,19 +267,18 @@ std::vector<ScheduleViolation> check_schedules(Module& m) {
 
     // Judges the calls of one forbidden body: reports the first that is certain to
     // schedule, else says whether one may, and notes what it enters.
-    const auto judge = [&](const Ir& ir, std::span<const CallSite> sites, CallerKind kind, bool& refused) {
+    const auto judge = [&](const Ir& ir, std::span<const CallSite> sites, CallerKind kind, bool runs, bool& refused) {
         const bool     forks_only = describe(kind).forks_only;
         const Certain& certain    = forks_only ? certain_fork : certain_event;
-        reaching.sure_part(
-          ir,
-          sites,
-          [](const Ir&, Index) { return false; },
-          [&](const CallSite& s) {
-              if (!refused && certain.call(s) != SourceLoc{ 0 }) {
-                  out.push_back({ kind, s.loc, certain.call(s) });
-                  refused = true;
-              }
-          });
+        const auto     sure_call  = [&](const CallSite& s) {
+            if (!refused && intersects(s.kind, followed) && certain.call(s) != SourceLoc{ 0 }) {
+                out.push_back({ ScheduleViolation::CertainCall, kind, s.loc, certain.call(s) });
+                refused = true;
+            }
+        };
+        if (runs) {
+            reaching.sure_part(ir, sites, [](const Ir&, Index) { return false; }, sure_call);
+        }
         bool any = false;
         if (refused) {
             return any;
@@ -305,21 +310,34 @@ std::vector<ScheduleViolation> check_schedules(Module& m) {
         }
         // A `final` block can hold a `fork` of its own. Its other statements are not
         // calls, and the synthesized processes store nonblocking.
-        const bool writes_fork = first_at(p.ir, is_fork).has_value();
+        const bool writes_fork = first_at(p.ir, in_process).has_value();
         if (writes_fork) {
             if (const std::optional<Index> at =
-                  reaching.sure_part(p.ir, calls.sites(p), is_fork, [](const CallSite&) {})) {
-                out.push_back({ kind, p.ir.loc(*at), p.ir.loc(*at) });
+                  reaching.sure_part(p.ir, calls.sites(p), in_process, [](const CallSite&) {})) {
+                out.push_back({ ScheduleViolation::CertainCall, kind, p.ir.loc(*at), p.ir.loc(*at) });
                 continue;
             }
         }
         bool       refused = false;
-        const bool may     = judge(p.ir, calls.sites(p), kind, refused);
+        const bool may     = judge(p.ir, calls.sites(p), kind, /*runs=*/true, refused);
         if (!refused && (may || writes_fork)) {
             m.set_process_names_caller(k);
             if (writes_fork) {
                 m.set_process_checks_schedule(k);
             }
+        }
+    }
+    // The $strobe / $monitor bodies that are certain to be asked for: from the sure part of a
+    // procedure that waits for nothing before it starts.
+    std::vector<bool> asked(m.function_count(), false);
+    for (const Process& p : m.processes()) {
+        if (p.caller_kind == CallerKind::Allowed && p.wait_events.empty()) {
+            const auto pend = [&](const CallSite& s) {
+                if (intersects(s.kind, EdgeKind::Strobe | EdgeKind::Monitor)) {
+                    asked[static_cast<uint32_t>(calls.targets(s).front())] = true;
+                }
+            };
+            reaching.sure_part(p.ir, calls.sites(p), [](const Ir&, Index) { return false; }, pend);
         }
     }
     // Bodies that are not processes and have no calling thread at all. A $strobe /
@@ -339,7 +357,7 @@ std::vector<ScheduleViolation> check_schedules(Module& m) {
             judged[static_cast<uint32_t>(body)] = true;
             const Function& fn                  = m.function(body);
             bool            refused             = false;
-            if (judge(fn.ir, calls.sites(body), fn.caller_kind, refused)) {
+            if (judge(fn.ir, calls.sites(body), fn.caller_kind, asked[static_cast<uint32_t>(body)], refused)) {
                 m.set_function_names_caller(body);
             }
         }
@@ -358,13 +376,16 @@ std::vector<ScheduleViolation> check_schedules(Module& m) {
         }
     }
 
+    // Only the static target of a virtual call is followed: a fork in an override runs on
+    // its C caller's thread as it should, so following it would refuse designs that run
+    // (#336).
     const std::vector<FunctionId> export_forks = calls.reaching(forks, EdgeKind::Direct | EdgeKind::VirtualHead);
     for (const DpiExport& ex : m.dpi_exports) {
         const FunctionId seed = export_forks[static_cast<uint32_t>(ex.func)];
         if (seed != kNoFunction) {
             const Ir&       ir   = m.function(seed).ir;
             const SourceLoc site = ir.loc(*first_at(ir, is_fork));
-            out.push_back({ CallerKind::Unset, site, site });
+            out.push_back({ ScheduleViolation::ForkingExport, CallerKind::Unset, site, site });
         }
     }
     return out;

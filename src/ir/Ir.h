@@ -1881,7 +1881,7 @@ static_assert(std::is_trivially_copyable_v<InstPayload>);
 // being flattened into a lie here. z-absorption is not here either: the value sweep
 // (Analysis.cpp) already switches on every tag to say how each op propagates z.
 //
-// Five independent questions: none is the inverse of another. Where false is the
+// Independent questions: none is the inverse of another. Where false is the
 // refusing answer (`pure`, `synthesizable`) a new opcode should keep it until shown
 // otherwise.
 struct TagInfo {

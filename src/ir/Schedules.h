@@ -23,6 +23,10 @@ namespace clotho::ir {
 // 175).
 bool schedules_event(const Module& m, const Ir& ir, Index i);
 
+// Whether a thread that may not schedule is stopped at instruction `i`: in a function it
+// calls, at any statement schedules_event names; in its own body, only at a `fork`.
+bool forbidden_in(const Module& m, const Ir& ir, Index i, bool in_function);
+
 struct CallerDesc {
     const char* name; // "a continuous assignment"
     // Only a `fork` is an error: whether 13.4.4 forbids the rest there is open (#351).
@@ -33,9 +37,13 @@ const CallerDesc& describe(CallerKind kind);
 
 // A call, or a statement, that breaks LRM 13.4.4 however the run goes.
 struct ScheduleViolation {
-    // The thread that makes it. Unset: a subroutine that forks is exported through DPI,
-    // which Clotho does not support (#336).
-    CallerKind kind;
+    enum Reason : uint8_t {
+        CertainCall,   // a thread that may not schedule is certain to
+        ForkingExport, // a subroutine that forks is exported through DPI, unsupported (#336)
+    };
+
+    Reason     reason;
+    CallerKind kind; // the thread that makes the call; Unset for an export
     SourceLoc  at;   // the call
     SourceLoc  site; // the statement that schedules, `at` itself when the thread writes it
 };

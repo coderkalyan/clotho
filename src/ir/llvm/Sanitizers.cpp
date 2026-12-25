@@ -246,8 +246,7 @@ std::optional<llvm::Value*> BodyEmitter::emit_schedule_guard(Index i) {
     if (member_.caller != CallerKind::Allowed && (fork || tag_info(t).calls)) {
         outer = b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, caller_record(member_.caller) });
     }
-    // A process's other stores are its own, not a function's: only its `fork` is judged.
-    if (member_.checks_schedule && (cur_fn_ != nullptr ? schedules_event(mod_, *ir_, i) : fork)) {
+    if (member_.checks_schedule && forbidden_in(mod_, *ir_, i, /*in_function=*/cur_fn_ != nullptr)) {
         b_.CreateCall(RUNTIME_FN(rt_schedule_check), { wheel_, loc_global(loc_text(i)), b_.getInt32(fork ? 1 : 0) });
     }
     return outer;
