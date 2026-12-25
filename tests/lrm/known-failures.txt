@@ -274,10 +274,7 @@ bug "randcase_and_randsequence/rc_unknown_bit" #683 unknown bits are cleared one
 bug "randcase_and_randsequence/rs_weight_sum" #685 the sum of the weights wraps
 bug "immediate_assertions/elab_info_in_package" #504 illegal code accepted
 bug "immediate_assertions/else_after_cover_in_if" #383 legal code rejected
-bug "immediate_assertions/fatal_constant_finish_number" #678 `$fatal` accepts any first argument as its finish number
 bug "immediate_assertions/fatal_empty_parentheses" #678 `$fatal` accepts any first argument as its finish number
-bug "immediate_assertions/fatal_finish_number_3" #678 `$fatal` accepts any first argument as its finish number
-bug "immediate_assertions/fatal_message_first" #678 `$fatal` accepts any first argument as its finish number
 bug "concurrent_statements/action_clocks_assertion" TODO: Iteration from the reactive region set back through Observed
 bug "concurrent_statements/assert_null_fail_statement" #669 `else ;` still prints the default assertion error
 bug "concurrent_statements/assert_vacuous_success" #526 the pass action does not run when an assertion succeeds vacuously
