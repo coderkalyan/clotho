@@ -31,22 +31,71 @@
 //! assert!(!model.accepts(&[5, 0, 10]));
 //! # Ok::<(), crv::ModelError>(())
 //! ```
+//!
+//! A [`Solver`] draws the values of one call, all solutions equally likely. Here
+//! `len` and `kind` are random and `max_len` is given:
+//!
+//! ```
+//! # use crv::{ModelBuilder, Width};
+//! use crv::{Request, Solver, Value};
+//!
+//! # let byte = Width::new(8).unwrap();
+//! # let mut m = ModelBuilder::new();
+//! # let len = m.variable(byte).expr();
+//! # let kind = m.variable(Width::new(2).unwrap()).expr();
+//! # let max_len = m.variable(byte).expr();
+//! # let zero = m.constant(Width::new(2).unwrap(), 0);
+//! # let four = m.constant(byte, 4);
+//! # let is_zero = m.equal(kind, zero);
+//! # let short = m.less(len, four);
+//! # let c1 = m.implies(is_zero, short);
+//! # m.constraint(c1);
+//! # let c2 = m.less_equal(len, max_len);
+//! # m.constraint(c2);
+//! # let model = m.finish()?;
+//! // The model of the first example.
+//! let mut solver = Solver::new(model);
+//!
+//! // SplitMix64; any source of uniform 64-bit words does.
+//! let mut state = 1u64;
+//! let mut random = move || {
+//!     state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+//!     let mixed = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+//!     let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+//!     mixed ^ (mixed >> 31)
+//! };
+//!
+//! let request = Request {
+//!     values: &[Value::Random, Value::Random, Value::Known(10)],
+//!     enabled: &[true, true],
+//! };
+//! let values = solver.solve(request, &mut random)?.expect("there are solutions");
+//! let values = values.to_vec();
+//! assert_eq!(values[2], 10);
+//! assert!(solver.model().accepts(&values));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
+mod draw;
 mod evaluate;
 mod model;
-#[expect(dead_code, reason = "used by drawing")]
 mod narrow;
+mod random;
 #[cfg(test)]
 mod reference;
 mod request;
-#[cfg_attr(not(test), expect(dead_code, reason = "used by drawing"))]
 mod rules;
-#[cfg_attr(not(test), expect(dead_code, reason = "used by drawing"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "solving does not use every operation")
+)]
 mod set;
-#[cfg_attr(not(test), expect(dead_code, reason = "used by drawing"))]
 mod settle;
+mod solver;
 mod width;
 
 pub use model::{ConstraintId, Expr, Model, ModelBuilder, ModelError, OperandError, Variable};
+pub use random::RandomSource;
 pub use request::{Request, Value};
+pub use solver::{SolveError, Solver};
 pub use width::Width;

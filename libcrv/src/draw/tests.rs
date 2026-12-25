@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: MIT
+
+//! The exact distribution of one try of a [`Plan`]: every decision it can make is
+//! walked, and every solution of the group has to come out with the probability
+//! `1 / U` and nothing else may come out (18.5.9).
+
+use std::collections::BTreeMap;
+
+use super::*;
+use crate::model::{Model, ModelBuilder};
+use crate::narrow::{Group, Narrowed, Work};
+use crate::random::Choose;
+use crate::reference::{Problem, group_solutions};
+use crate::request::{Request, Value};
+use crate::settle::{Settled, settle};
+use crate::width::Width;
+
+/// The most leaves a tree may have to be walked.
+const MAX_LEAVES: usize = 100_000;
+
+/// A [`Choose`] that replays a list of decisions and takes 0 beyond its end.
+#[derive(Default)]
+struct Decisions {
+    /// Each decision with the number of choices it had.
+    path: Vec<(u64, u128)>,
+    /// The number of decisions made in this try.
+    made: usize,
+}
+
+impl Choose for Decisions {
+    fn below(&mut self, count: u128) -> u64 {
+        if self.made == self.path.len() {
+            self.path.push((0, count));
+        }
+        let (choice, expected) = self.path[self.made];
+        assert_eq!(count, expected, "the same decisions gave another count");
+        self.made += 1;
+        choice
+    }
+}
+
+impl Decisions {
+    /// Moves to the next leaf of the tree, depth first. `false` after the last one.
+    fn advance(&mut self) -> bool {
+        self.made = 0;
+        while let Some((choice, count)) = self.path.pop() {
+            if u128::from(choice) + 1 < count {
+                self.path.push((choice + 1, count));
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// An exact fraction in lowest terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Fraction(u128, u128);
+
+impl Fraction {
+    fn new(numerator: u128, denominator: u128) -> Fraction {
+        let (mut a, mut b) = (numerator, denominator);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        Fraction(numerator / a, denominator / a)
+    }
+
+    fn add(self, other: Fraction) -> Fraction {
+        let common = Fraction::new(self.1, other.1);
+        // `common` is `self.1 / other.1` in lowest terms.
+        let denominator = self.1.checked_mul(common.1).expect("a small denominator");
+        Fraction::new(self.0 * common.1 + other.0 * common.0, denominator)
+    }
+}
+
+/// What a whole tree gives.
+struct Tree {
+    /// The total probability of each result of a successful try.
+    results: BTreeMap<Vec<u64>, Fraction>,
+    miss: Fraction,
+    leaves: usize,
+}
+
+/// Walks every way a try can go. `None` if there are more than [`MAX_LEAVES`].
+fn walk(mut attempt: impl FnMut(&mut Decisions) -> Option<Vec<u64>>) -> Option<Tree> {
+    let mut decisions = Decisions::default();
+    let mut tree = Tree {
+        results: BTreeMap::new(),
+        miss: Fraction(0, 1),
+        leaves: 0,
+    };
+    loop {
+        let result = attempt(&mut decisions);
+        assert_eq!(
+            decisions.made,
+            decisions.path.len(),
+            "the same decisions led to a shorter try"
+        );
+        tree.leaves += 1;
+        if tree.leaves > MAX_LEAVES {
+            return None;
+        }
+        let ways = decisions.path.iter().map(|&(_, count)| count).product();
+        let probability = Fraction(1, ways);
+        match result {
+            Some(values) => {
+                let total = tree.results.entry(values).or_insert(Fraction(0, 1));
+                *total = total.add(probability);
+            }
+            None => tree.miss = tree.miss.add(probability),
+        }
+        if !decisions.advance() {
+            return Some(tree);
+        }
+    }
+}
+
+/// Whether exactly the `solutions`, which are ascending, come out, each with the
+/// probability `1 / bound`, and a try misses otherwise.
+fn check_tree(tree: &Tree, solutions: &[Vec<u64>], bound: u128) -> Result<(), String> {
+    let results: Vec<&Vec<u64>> = tree.results.keys().collect();
+    if !results.iter().copied().eq(solutions) {
+        return Err(format!("came out: {results:?}, solutions: {solutions:?}"));
+    }
+    let each = Fraction::new(1, bound);
+    if let Some((values, probability)) = tree.results.iter().find(|&(_, &p)| p != each) {
+        return Err(format!(
+            "{values:?} has probability {probability:?}, not {each:?}"
+        ));
+    }
+    let misses = bound - solutions.len() as u128;
+    let expected = Fraction::new(misses, bound);
+    if tree.miss != expected {
+        return Err(format!(
+            "a try misses with {:?}, not {expected:?}",
+            tree.miss
+        ));
+    }
+    Ok(())
+}
+
+/// One call, narrowed. `None` if settling or narrowing finds no solution, or a
+/// constraint is invalid.
+fn narrow(model: &Model, request: Request) -> Option<Narrowed> {
+    let Ok(Settled::Open {
+        values,
+        constraints,
+    }) = settle(model, request)
+    else {
+        return None;
+    };
+    Narrowed::new(model, &values, &constraints, &mut Work::default())
+}
+
+/// Checks every try of the plan for `group`, and returns the number of leaves, or
+/// `None` if the tree is too large to walk.
+fn check_group(
+    model: &Model,
+    narrowed: &Narrowed,
+    group: &Group,
+    description: &str,
+) -> Option<usize> {
+    let mut plan = Plan::new(model, narrowed, group);
+    assert_eq!(plan.variables(), group.variables, "{description}");
+    let bound = plan.bound().filter(|&bound| bound <= MAX_LEAVES as u128)?;
+    let solutions = group_solutions(model, narrowed, group);
+    let tree = walk(|decisions| {
+        plan.attempt(decisions)
+            .then(|| plan.values().collect::<Vec<_>>())
+    })?;
+    if let Err(problem) = check_tree(&tree, &solutions, bound) {
+        panic!("{problem}\n{group:?}\n{description}");
+    }
+    Some(tree.leaves)
+}
+
+#[test]
+fn every_solution_of_a_group_is_equally_likely() {
+    const PROBLEMS: u64 = 1000;
+    let (mut checked, mut with_checks, mut skipped, mut largest) = (0, 0, 0, 0);
+    for seed in 0..PROBLEMS {
+        let problem = Problem::generate(seed);
+        let Some(narrowed) = narrow(&problem.model, problem.request()) else {
+            continue;
+        };
+        for group in narrowed.groups(&problem.model) {
+            match check_group(&problem.model, &narrowed, &group, &problem.description) {
+                Some(leaves) => {
+                    checked += 1;
+                    with_checks += u32::from(!group.unsettled.is_empty());
+                    largest = largest.max(leaves);
+                }
+                None => skipped += 1,
+            }
+        }
+    }
+    println!(
+        "{checked} groups checked, {with_checks} of them with something to check, \
+         {skipped} too large; the largest tree has {largest} leaves"
+    );
+    assert!(with_checks > 0);
+}
+
+/// A set cannot hold these declared values exactly, so a try has to check them.
+#[test]
+fn declared_values_in_many_ranges_are_equally_likely() {
+    let mut ranges: Vec<_> = (0..100).map(|half| 2 * half..=2 * half).collect();
+    ranges.extend([201..=201, 231..=231, 255..=255]);
+    let mut m = ModelBuilder::new();
+    m.variable_in(Width::new(8).unwrap(), &ranges);
+    let model = m.finish().unwrap();
+    let request = Request {
+        values: &[Value::Random],
+        enabled: &[],
+    };
+    let narrowed = narrow(&model, request).expect("there are solutions");
+    let groups = narrowed.groups(&model);
+    assert_eq!(groups.len(), 1);
+    assert!(check_group(&model, &narrowed, &groups[0], "declared values").is_some());
+}
+
+/// Passes on to [`Decisions`] with one fault.
+struct Faulty<'a> {
+    decisions: &'a mut Decisions,
+    fault: Fault,
+    first: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    /// The largest choice is never taken.
+    OneChoiceTooFew,
+    /// The largest choice is taken twice as often as the others.
+    LastChoiceTwiceAsLikely,
+    /// The first decision of a try is not made again.
+    FirstNotRedrawn,
+}
+
+impl Choose for Faulty<'_> {
+    fn below(&mut self, count: u128) -> u64 {
+        let first = std::mem::replace(&mut self.first, false);
+        match self.fault {
+            Fault::OneChoiceTooFew if count > 1 => self.decisions.below(count - 1),
+            Fault::LastChoiceTwiceAsLikely => {
+                let choice = self.decisions.below(count + 1);
+                choice.min(u64::try_from(count - 1).expect("a choice"))
+            }
+            Fault::FirstNotRedrawn if first => 0,
+            _ => self.decisions.below(count),
+        }
+    }
+}
+
+/// The exact check rejects faulty draws.
+#[test]
+fn the_exact_check_finds_faults() {
+    let width = Width::new(3).unwrap();
+    let mut m = ModelBuilder::new();
+    let [a, b, c] = [(); 3].map(|()| m.variable(width).expr());
+    let first = m.less(a, b);
+    let second = m.less(b, c);
+    m.constraint(first);
+    m.constraint(second);
+    let model = m.finish().unwrap();
+    let request = Request {
+        values: &[Value::Random; 3],
+        enabled: &[true, true],
+    };
+    let narrowed = narrow(&model, request).expect("there are solutions");
+    let groups = narrowed.groups(&model);
+    let [group] = groups.as_slice() else {
+        panic!("one group, not {groups:?}");
+    };
+    let solutions = group_solutions(&model, &narrowed, group);
+    let mut plan = Plan::new(&model, &narrowed, group);
+    let bound = plan.bound().expect("a small group");
+    for fault in [
+        Fault::OneChoiceTooFew,
+        Fault::LastChoiceTwiceAsLikely,
+        Fault::FirstNotRedrawn,
+    ] {
+        let tree = walk(|decisions| {
+            let mut faulty = Faulty {
+                decisions,
+                fault,
+                first: true,
+            };
+            plan.attempt(&mut faulty)
+                .then(|| plan.values().collect::<Vec<_>>())
+        })
+        .expect("a small tree");
+        assert!(check_tree(&tree, &solutions, bound).is_err(), "{fault:?}");
+    }
+    // A plan that leaves out the check of one node.
+    let mut unchecked = group.clone();
+    unchecked.unsettled.pop();
+    let mut plan = Plan::new(&model, &narrowed, &unchecked);
+    let tree = walk(|decisions| {
+        plan.attempt(decisions)
+            .then(|| plan.values().collect::<Vec<_>>())
+    })
+    .expect("a small tree");
+    assert!(check_tree(&tree, &solutions, bound).is_err());
+}
