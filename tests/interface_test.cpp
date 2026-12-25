@@ -620,3 +620,24 @@ TEST_CASE("virtual interface: an initializer behind a guard reached through a nu
     )");
     CHECK(out == "42\n");
 }
+
+// An inferred sensitivity list is no evaluation: a handle's index that has an effect takes
+// it as often as the body evaluates it (LRM 7.9, 9.2.2.2.1).
+TEST_CASE("virtual interface: an initializer's handle index takes its effect once") {
+    const std::string out = run_capture(R"(
+        interface ifc; int a; endinterface
+        module top;
+            ifc i0();
+            virtual ifc vs[5];
+            int aa[int], k, go;
+            initial begin
+                foreach (vs[i]) vs[i] = i0;
+                for (int i = 1; i < 5; i++) aa[i] = i;
+                #1 go = 1;
+                #1 $display("%0d", k);
+            end
+            always_comb if (go != 0) begin automatic int t = vs[aa.next(k)].a; end
+        endmodule
+    )");
+    CHECK(out == "1\n");
+}

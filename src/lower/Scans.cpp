@@ -1597,24 +1597,10 @@ static bool names_local(const Expression& e) {
     return scan.found || names_automatic_variable(e);
 }
 
-// Whether evaluating `e` reaches through a class handle or a virtual interface.
-static bool dereferences(const Expression& e) {
-    struct Scan : slang::ast::ASTVisitor<Scan, slang::ast::VisitFlags::AllGood> {
-        bool found = false;
-        void handle(const MemberAccessExpression& ma) {
-            found =
-              found || instance_class_prop(ma) != nullptr || ma.value().type->getCanonicalType().isVirtualInterface();
-            visitDefault(ma);
-        }
-    };
-    Scan scan;
-    e.visit(scan);
-    return scan.found;
-}
-
 void SensitivityCollector::mark_stable_handles() {
-    // Whether a handle expression reads only what the process leaves alone. A call of a
-    // subroutine can read anything, so it does not count as that.
+    // Whether a handle expression reads only what the process leaves alone, and gives the
+    // same again. A call can read anything or have an effect, so it does not count as that,
+    // and neither does an assignment.
     struct Scan : slang::ast::ASTVisitor<Scan, slang::ast::VisitFlags::AllGood> {
         SensitivityCollector* c      = nullptr;
         bool                  stable = true;
@@ -1639,9 +1625,16 @@ void SensitivityCollector::mark_stable_handles() {
             stable = stable && !c->written_members.contains(&ma.member);
             visitDefault(ma);
         }
-        void handle(const CallExpression& call) {
-            stable = stable && call.isSystemCall();
-            visitDefault(call);
+        void handle(const CallExpression&) {
+            stable = false;
+        }
+        void handle(const AssignmentExpression&) {
+            stable = false;
+        }
+        void handle(const UnaryExpression& u) {
+            stable = stable && u.op != UnaryOperator::Preincrement && u.op != UnaryOperator::Postincrement &&
+                     u.op != UnaryOperator::Predecrement && u.op != UnaryOperator::Postdecrement;
+            visitDefault(u);
         }
     };
     const auto stable = [this](const Expression& handle) {
@@ -1670,11 +1663,11 @@ void SensitivityCollector::mark_stable_handles() {
 // property joins it in `always @*` the same way, and adds nothing at all to an
 // `always_comb`, handle included. In an initializer or a `with` clause, a handle is named
 // only if the park can evaluate it: it holds nothing local to the process, whose scope the
-// park is outside, and reaching it dereferences no object or interface, which the body
-// may never have done.
+// park is outside, and evaluating it has no effect and cannot fail (is_speculation_safe),
+// since the body may never have evaluated it.
 void SensitivityCollector::handle(const MemberAccessExpression& ma) {
     const auto unnameable = [this](const Expression& h) {
-        return in_inner_expression && (names_local(h) || dereferences(h));
+        return in_inner_expression && (names_local(h) || !is_speculation_safe(h));
     };
     if (ma.value().type->getCanonicalType().isVirtualInterface()) {
         if (!ma.type->isEvent() && !unnameable(ma.value())) {
