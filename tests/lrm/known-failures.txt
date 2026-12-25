@@ -652,7 +652,7 @@ bug "queues/write_invalid_high" #730 warnings the LRM requires for invalid conta
 bug "queues/write_invalid_struct" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "queues/write_invalid_wide" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "queues/write_invalid_unknown" #730 warnings the LRM requires for invalid container indices are off or missing
-bug "array_locator_methods/continuous_assignment" #383 legal code rejected, and #719 variables read only in an array method's `with` clause are not waited on
+bug "array_locator_methods/continuous_assignment" #383 legal code rejected
 bug "array_locator_methods/constant_function" #735 a constant function's index locators return positions, not indices
 bug "array_locator_methods/handle_unique_without_with" #736 `unique`, `min` and `max` without `with` are accepted on class handles
 bug "array_locator_methods/index_name_without_with" #383 legal code rejected
@@ -663,7 +663,7 @@ bug "array_ordering_and_reduction/reduce_empty" #737 `product` and `and` of an e
 bug "array_ordering_and_reduction/reduce_one_element" #740 a reduction of a one-element array does not return the element
 bug "array_ordering_and_reduction/sort_key_index" #718 `item.index` on a string element stops with an internal error
 bug "array_ordering_and_reduction/sort_slice" #720 an assignment to a queue slice is silently dropped
-bug "array_ordering_and_reduction/sum_in_always_comb" #719 variables read only in an array method's `with` clause are not waited on
+bug "array_ordering_and_reduction/sum_in_always_comb" #383 legal code rejected
 bug "array_ordering_and_reduction/sum_real_with" #383 legal code rejected
 bug "display_formatting/pattern_empty" #804 `%p` prints an empty array as `'{}` instead of `{}`
 bug "display_formatting/pattern_literal" #769 `%P` misprints or crashes on literals, enums and structs
