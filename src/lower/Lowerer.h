@@ -5434,7 +5434,9 @@ private:
 
     static bool is_array_lvalue_shape(const Expression& e);
 
-    bool array_copy_may_overlap(const Expression& dst, const Expression& src);
+    static bool selects_property(const Expression& e);
+
+    bool may_share_storage(const Expression& a, const Expression& b);
 
     ir::Place array_copy_source(const Expression& dst,
                                 const Expression& src,
@@ -6516,11 +6518,13 @@ private:
 
     // One output / inout argument's copy-back record: the caller temp holding the
     // formal's value, the actual to assign it to at completion, and the formal's type.
-    // The actual is bound before the call, so its indices are evaluated once (LRM 13.5).
     struct CopyOutArg {
         ir::Place               temp;
-        AssignTarget            target;
+        const Expression*       actual;
         const slang::ast::Type* formal_ty;
+        // default_arg_this_ where the actual was built: a default one is evaluated in the
+        // scope of the subroutine's declaration then and now (LRM 13.5.3).
+        std::optional<CtorThis> default_this;
         bool                    only_if_changed = false; // a container, assigned if it differs
     };
 
@@ -6537,13 +6541,19 @@ private:
 
     bool place_in_container_payload(const Expression& e);
 
-    bool passes_own_storage(const Expression& actual, slang::ast::ArgumentDirection dir, ir::Ref formal_ty);
+    bool passes_own_storage(std::span<const FormalArgumentSymbol* const> formals,
+                            std::span<const Expression* const>           actuals,
+                            size_t                                       i,
+                            const Expression&                            actual,
+                            ir::Ref                                      formal_ty);
 
     static const Expression& argument_source(const Expression& actual);
 
-    bool dpi_writes_in_place(std::span<const FormalArgumentSymbol* const> formals,
-                             std::span<const Expression* const>           actuals,
-                             size_t                                       i);
+    static bool is_dpi_import(const FormalArgumentSymbol& formal);
+
+    bool import_may_take_storage(std::span<const FormalArgumentSymbol* const> formals,
+                                 std::span<const Expression* const>           actuals,
+                                 size_t                                       i);
 
     void emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 

@@ -172,9 +172,9 @@ changes first.
   passed as an ordinary argument, through a temporary and an assignment on
   return. The backend only describes storage and marshals elements.
 - C is handed the actual itself only where no temporary could be told apart
-  (`dpi_writes_in_place`): the import is not `context`, the actual is a whole
-  variable, and no other argument can be the same storage while one of the two
-  is written. If something waits on such an `output` / `inout` actual, its
+  (`import_may_take_storage`): the import is not `context`, the actual is a
+  whole variable, and no other argument can share its storage while one of the
+  two is written. If something waits on such an `output` / `inout` actual, its
   value from before the call is kept to compare with, and waiters are woken on
   a change.
 - A named-scalar element is zero-copy; a packed element

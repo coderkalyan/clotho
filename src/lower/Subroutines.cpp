@@ -2366,8 +2366,10 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
         const slang::ast::Type* formal_ty = &formals[i]->getType();
         // A DPI open-array formal is an ordinary formal of its actual's type (LRM 35.6.1.1):
         // the backend describes the storage it is handed to C.
-        const bool open = formal_ty->getCanonicalType().as_if<slang::ast::DPIOpenArrayType>() != nullptr;
-        if (open) {
+        // An SV subroutine copies its formals in and out itself; for a DPI import the
+        // caller does (LRM 35.6.1).
+        const bool caller_copies = is_dpi_import(*formals[i]);
+        if (formal_ty->getCanonicalType().as_if<slang::ast::DPIOpenArrayType>()) {
             const Expression* actual = actuals[i];
             if (actual->kind == ExpressionKind::Assignment) {
                 actual = &actual->as<AssignmentExpression>().left();
@@ -2389,9 +2391,9 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 unsupported("an indexed slice of a dynamic array, or one with a run-time base, is not "
                             "supported as a DPI open-array actual (#583)");
             }
-            const slang::ast::Type* element = src.type->getArrayElementType();
-            if (element != nullptr && !element->isIntegral()) {
-                unsupported("a cast of an array of aggregates as a DPI open-array actual is not supported");
+            // What is left under a cast may be no array of the formal's elements.
+            if (!src.type->isUnpackedArray() || !src.type->getArrayElementType()->isIntegral()) {
+                unsupported("this cast as a DPI open-array actual is not supported (#976)");
             }
             formal_ty = src.type;
         }
@@ -2404,12 +2406,6 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             continue;
         }
         const ir::Ref pty = lower_type(*formal_ty);
-        if (open && dpi_writes_in_place(formals, actuals, i)) {
-            const Expression& src = argument_source(*actuals[i]);
-            args.push_back(lower_lvalue(src, b, dir == slang::ast::ArgumentDirection::In ? Access::Read
-                                                                                          : Access::Write));
-            continue;
-        }
         if (is_agg_abi_ref(pty)) {
             // An unpacked aggregate actual passes by pointer (LRM 13.5.1 copies at
             // the boundary; the callee copies the pointee into its frame Local).
@@ -2444,7 +2440,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 }
                 const ir::Place temp = make_canonical_agg_temp(pty, b, l);
                 args.push_back(temp);
-                outs.push_back(CopyOutArg{ temp, bind_target(src, b), formal_ty });
+                outs.push_back(CopyOutArg{ temp, &src, formal_ty, default_arg_this_ });
                 continue;
             }
             // A slice is a legal whole-array actual (LRM 7.4.5): same element
@@ -2467,15 +2463,12 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 args.push_back(agg_input_actual(src, pty, b, l));
                 continue;
             }
-            if (passes_own_storage(src, dir, pty)) {
-                args.push_back(lower_lvalue(src, b, Access::Read));
+            if (passes_own_storage(formals, actuals, i, src, pty)) {
+                args.push_back(lower_lvalue(
+                  src, b, dir == slang::ast::ArgumentDirection::In ? Access::Read : Access::Write));
                 continue;
             }
             const ir::Place temp = make_canonical_agg_temp(pty, b, l);
-            std::optional<AssignTarget> target;
-            if (dir != slang::ast::ArgumentDirection::In) {
-                target = bind_target(src, b);
-            }
             if (dir != slang::ast::ArgumentDirection::Out) {
                 // An indexed slice fills the temp position-wise (it has no
                 // anchored lvalue to copy from); anything else copies whole.
@@ -2486,13 +2479,11 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                                             b,
                                             l);
                 } else {
-                    const ir::Place from =
-                      target ? std::get<ir::Place>(target->storage) : lower_lvalue(src, b, Access::Read);
-                    emit_agg_copy(temp, from, pty, b, l);
+                    emit_agg_copy(temp, lower_lvalue(src, b, Access::Read), pty, b, l);
                 }
             }
-            if (target) {
-                outs.push_back(CopyOutArg{ temp, *target, formal_ty });
+            if (dir != slang::ast::ArgumentDirection::In) {
+                outs.push_back(CopyOutArg{ temp, &src, formal_ty, default_arg_this_ });
             }
             args.push_back(temp);
             continue;
@@ -2525,30 +2516,28 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 continue;
             }
             if (dir == slang::ast::ArgumentDirection::In) {
-                // A DPI import copies nothing in itself, so what it is not handed in place
-                // is copied here.
-                if (is_handle_expr(src) && (open || !passes_own_storage(src, dir, pty))) {
+                if (is_handle_expr(src) && !passes_own_storage(formals, actuals, i, src, pty)) {
                     const ir::Place temp = make_arg_temp(pty, b, l);
                     b.container_copy(temp, lower_lvalue(src, b, Access::Read), l);
                     args.push_back(temp);
                     continue;
                 }
-                args.push_back(lower_lvalue(*actual, b, Access::Read));
+                // C is handed the variable under any conversion: its type is the formal's.
+                args.push_back(lower_lvalue(caller_copies ? src : *actual, b, Access::Read));
                 continue;
             }
-            if (open || !passes_own_storage(src, dir, pty)) {
+            if (!passes_own_storage(formals, actuals, i, src, pty)) {
                 const ir::Ref src_ty = lower_type(*src.type);
                 // Hand the callee a temp of its formal's type and assign the temp to
                 // the actual after the call (LRM 13.5: copy-out is an assignment).
-                const ir::Place    temp   = make_arg_temp(pty, b, l);
-                const AssignTarget target = bind_target(src, b);
+                const ir::Place temp = make_arg_temp(pty, b, l);
                 if (dir == slang::ast::ArgumentDirection::InOut) {
-                    b.container_copy(temp, std::get<ir::Place>(target.storage), l);
+                    b.container_copy(temp, lower_lvalue(src, b, Access::Read), l);
                 }
                 args.push_back(temp);
                 // LRM 35.6.2: C's array is assigned on return, and waiters see a change.
                 // TODO: #448, an assignment of an equal array wakes them.
-                outs.push_back(CopyOutArg{ temp, target, formal_ty, open });
+                outs.push_back(CopyOutArg{ temp, &src, formal_ty, default_arg_this_, caller_copies });
                 continue;
             }
             args.push_back(lower_lvalue(src, b, Access::Write));
@@ -2578,16 +2567,16 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             // `coerce` (a plane resize) nor a plain `assign` performs.
             illegal("an output/inout string argument requires a string actual (LRM 6.16)");
         }
-        const ir::Place    temp   = make_arg_temp(pty, b, l);
-        const AssignTarget target = bind_target(*actual, b);
+        const ir::Place temp = make_arg_temp(pty, b, l);
         if (dir == slang::ast::ArgumentDirection::InOut) {
             // Copy-in: temp = (parameter type) actual. A string handle passes with
             // no resize (the write deep-copies it), like the In case above.
-            const ir::Index value = narrow_to_declared(read_target(target, b, l), *actual->type, b, l);
-            b.assign(temp, is_string_ref(pty) ? value : coerce(value, *actual->type, pty, b, l), l);
+            const ir::Index in = is_string_ref(pty) ? lower_expr(*actual, b)
+                                                    : coerce(lower_expr(*actual, b), *actual->type, pty, b, l);
+            b.assign(temp, in, l);
         }
         args.push_back(temp);
-        outs.push_back(CopyOutArg{ temp, target, &formals[i]->getType() });
+        outs.push_back(CopyOutArg{ temp, actual, &formals[i]->getType(), default_arg_this_ });
     }
     return args;
 }
@@ -2625,21 +2614,25 @@ ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, hir::Bui
     return temp;
 }
 
-// The expression an argument's storage is named by: slang wraps an output / inout actual
-// in an assignment, and any actual in conversions.
+// The expression that names an argument's storage: slang wraps an output / inout actual in
+// an assignment, and any actual in conversions.
 const Expression& Lowerer::argument_source(const Expression& actual) {
     return unwrap_conversion(actual.kind == ExpressionKind::Assignment ? actual.as<AssignmentExpression>().left()
                                                                        : actual);
 }
 
-// Whether a DPI import is handed the storage of open-array actual `i` itself. C copies
-// nothing in or out (LRM 35.6.1), so it may only where no temporary could be told apart:
-// the import cannot call back into the design (LRM 35.5.3), the actual is a whole variable
-// that is no `ref` formal, and no other argument can be the same storage while one of the
-// two is written.
-bool Lowerer::dpi_writes_in_place(std::span<const FormalArgumentSymbol* const> formals,
-                                  std::span<const Expression* const>           actuals,
-                                  size_t                                       i) {
+bool Lowerer::is_dpi_import(const FormalArgumentSymbol& formal) {
+    const auto* sub = formal.getParentScope()->asSymbol().as_if<slang::ast::SubroutineSymbol>();
+    return sub != nullptr && sub->flags.has(MethodFlags::DPIImport);
+}
+
+// Whether C may be handed actual `i` itself, where the caller would otherwise copy it: only
+// if nothing can tell the two apart. The import cannot call back into the design (LRM
+// 35.5.3), the actual is a whole variable that is no `ref` formal, and no other argument can
+// share its storage while one of the two is written.
+bool Lowerer::import_may_take_storage(std::span<const FormalArgumentSymbol* const> formals,
+                                      std::span<const Expression* const>           actuals,
+                                      size_t                                       i) {
     const auto& sub = formals[i]->getParentScope()->asSymbol().as<slang::ast::SubroutineSymbol>();
     if (sub.flags.has(MethodFlags::DPIContext)) {
         return false;
@@ -2648,12 +2641,8 @@ bool Lowerer::dpi_writes_in_place(std::span<const FormalArgumentSymbol* const> f
     if (src.kind != ExpressionKind::NamedValue && src.kind != ExpressionKind::HierarchicalValue) {
         return false;
     }
-    const auto is_ref = [](const ValueSymbol& v) {
-        return v.kind == SymbolKind::FormalArgument &&
-               v.as<FormalArgumentSymbol>().direction == slang::ast::ArgumentDirection::Ref;
-    };
     const ValueSymbol& variable = src.as<ValueExpressionBase>().symbol;
-    if (variable.kind == SymbolKind::ClassProperty || is_ref(variable)) {
+    if (variable.kind == SymbolKind::ClassProperty || SpeculationScan::is_ref_formal(variable)) {
         return false;
     }
     const bool writes = formals[i]->direction != slang::ast::ArgumentDirection::In;
@@ -2661,34 +2650,33 @@ bool Lowerer::dpi_writes_in_place(std::span<const FormalArgumentSymbol* const> f
         const bool other_open =
           formals[j]->getType().getCanonicalType().as_if<slang::ast::DPIOpenArrayType>() != nullptr;
         const bool other_writes = formals[j]->direction != slang::ast::ArgumentDirection::In;
-        if (j == i || !((writes && (other_writes || other_open)) || (other_open && other_writes))) {
-            continue;
-        }
-        const Expression&  other = argument_source(*actuals[j]);
-        const ValueSymbol* root  = lvalue_root(other);
-        if (root == nullptr || root == &variable || is_ref(*root) || vif_member_access(other) != nullptr) {
+        if (j != i && ((writes && (other_writes || other_open)) || (other_open && other_writes)) &&
+            may_share_storage(src, argument_source(*actuals[j]))) {
             return false;
         }
     }
     return true;
 }
 
-// Assign each output / inout temp to its actual after the call (LRM 13.5).
+// Assign each output / inout temp to the variable its actual names at the return (LRM 13.5,
+// 4.9.7), so an `inout` actual's indices are evaluated at the call and again here.
 void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, hir::Builder& b, ir::SourceLoc l) {
     for (const CopyOutArg& oc : outs) {
+        const Restore<std::optional<CtorThis>> scope(default_arg_this_, oc.default_this);
+        const AssignTarget                     target = bind_target(*oc.actual, b);
         if (!oc.only_if_changed) {
-            write_target_from(oc.target, oc.temp, *oc.formal_ty, b, l);
+            write_target_from(target, oc.temp, *oc.formal_ty, b, l);
             continue;
         }
         const ir::Index same = b.agg_eq(oc.temp,
-                                        std::get<ir::Place>(oc.target.storage),
+                                        std::get<ir::Place>(target.storage),
                                         lower_type(*oc.formal_ty),
                                         ir::AggEqMode::Case,
                                         l);
         b.open_region();
         const ir::ExtraSlice nothing = b.close_region();
         b.open_region();
-        write_target_from(oc.target, oc.temp, *oc.formal_ty, b, l);
+        write_target_from(target, oc.temp, *oc.formal_ty, b, l);
         const ir::ExtraSlice assign = b.close_region();
         b.cond(same, nothing, assign, l);
     }
@@ -2717,8 +2705,10 @@ bool Lowerer::place_in_container_payload(const Expression& e) {
     }
 }
 
-// Whether a subroutine is handed the storage of an aggregate or container actual itself,
-// rather than a temporary of its formal's type.
+// Whether a subroutine is handed the storage of aggregate or container actual `i` itself,
+// rather than a temporary of its formal's type. A DPI import copies nothing in or out, so C
+// is handed an actual only where a copy could not be told apart from it
+// (import_may_take_storage).
 //
 // An aggregate callee copies its formal in from the pointer it is given, so an `input` of
 // canonical aggregate storage (a type that holds a struct) goes by its own pointer. A flat
@@ -2735,8 +2725,15 @@ bool Lowerer::place_in_container_payload(const Expression& e) {
 //     the two handles are different records.
 //   - An actual inside another container's payload (`qq[0]`, `sq[i].q`): a task
 //     can suspend, and the payload can have moved by the time it returns.
-bool Lowerer::passes_own_storage(const Expression& actual, slang::ast::ArgumentDirection dir, ir::Ref formal_ty) {
-    const bool in = dir == slang::ast::ArgumentDirection::In;
+bool Lowerer::passes_own_storage(std::span<const FormalArgumentSymbol* const> formals,
+                                 std::span<const Expression* const>           actuals,
+                                 size_t                                       i,
+                                 const Expression&                            actual,
+                                 ir::Ref                                      formal_ty) {
+    if (is_dpi_import(*formals[i])) {
+        return import_may_take_storage(formals, actuals, i);
+    }
+    const bool in = formals[i]->direction == slang::ast::ArgumentDirection::In;
     if (!is_handle_ref(formal_ty)) {
         return in && contains_struct_ref(formal_ty);
     }
