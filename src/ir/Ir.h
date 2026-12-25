@@ -842,6 +842,7 @@ enum class CoverOp : uint32_t {
     OptGet,    // an integer option -> 64-bit signed
     OptGetStr, // a string option (comment, name) -> string
     // CoverCtl.
+    Check,      // a method or option access through a handle: null is a located fatal (LRM 8.4)
     Hit,        // one coverpoint's sampled value: match bins and count
     Start,      // h.start() / h.stop()
     StartPoint, // h.cp.start() / h.cp.stop()
@@ -924,6 +925,7 @@ constexpr bool cover_op_names_type(CoverOp op) {
         case CoverOp::PointCovered:
         case CoverOp::PointTotal:
         case CoverOp::DesignCoverage:
+        case CoverOp::Check:
         case CoverOp::Hit:
         case CoverOp::Start:
         case CoverOp::StartPoint:
@@ -1221,6 +1223,14 @@ struct ExpectInfo {
     MonitorId monitor{};
 
     static constexpr auto fields = std::tuple{ &ExpectInfo::monitor };
+};
+
+// Extra payload for `class_reset`: members [first, first + count) of the class body.
+struct ClassResetInfo {
+    uint32_t first;
+    uint32_t count;
+
+    static constexpr auto fields = std::tuple{ &ClassResetInfo::first, &ClassResetInfo::count };
 };
 
 // Extra payload for `randc_next`: the state of one `randc` property's cycle (LRM
