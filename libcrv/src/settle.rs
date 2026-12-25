@@ -11,19 +11,10 @@
 //! - [`Value::Random`]: it depends on random variables. It can still turn out to be
 //!   undefined for some of their values, such as a random divisor of 0.
 //!
-//! The errors follow the guard rules of 18.5.12 and Figure 18-3, in which ERROR
-//! takes precedence over RANDOM: `random || error` is an error, although some values
-//! of the random variables would make the left side true. In Examples 1 and 2 of
-//! that clause, Case 2, a null handle in one term of a disjunction is an error
-//! "irrespective of the other conditions", including the terms on random variables.
-//! Only a known operand that decides the result (0 for `&&`, 1 for `||`) hides an
-//! error.
-//!
-//! A division or remainder by a known 0 is an error even if the dividend is random,
-//! because the error follows from the values of the call alone (18.3, 18.5.12).
+//! [`evaluate_state`] has the rules for operators.
 
-use crate::evaluate::evaluate;
-use crate::model::{BinaryOperator, ConstraintId, Expr, Model, Node};
+use crate::evaluate::evaluate_state;
+use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::request::{Request, Value};
 
 /// What the values of a call leave to be solved.
@@ -56,8 +47,10 @@ pub(crate) fn settle(model: &Model, request: Request) -> Result<Settled, Invalid
     let values = values(model, request.values);
     let mut constraints = Vec::new();
     let mut is_false = false;
-    let enabled = model.constraints().zip(request.enabled);
-    for ((id, expr), _) in enabled.filter(|&(_, &enabled)| enabled) {
+    let enabled = model
+        .constraints()
+        .filter(|&(id, _)| request.enabled[model.block(id).index()]);
+    for (id, expr) in enabled {
         match values[expr.index()] {
             Value::Error => return Err(InvalidConstraint(id)),
             Value::Known(0) => is_false = true,
@@ -65,9 +58,9 @@ pub(crate) fn settle(model: &Model, request: Request) -> Result<Settled, Invalid
             Value::Random => constraints.push(expr),
         }
     }
-    let random = request.values.iter().enumerate();
-    let random = random.filter(|&(_, &value)| value == Value::Random);
-    constraints.extend(random.filter_map(|(number, _)| model.declared(number)));
+    let declared = model.declared().iter();
+    let random = declared.filter(|&&(number, _)| request.values[number] == Value::Random);
+    constraints.extend(random.map(|&(_, inside)| inside));
     Ok(if is_false {
         Settled::NoSolution
     } else {
@@ -79,7 +72,7 @@ pub(crate) fn settle(model: &Model, request: Request) -> Result<Settled, Invalid
 }
 
 /// Panics unless there is one value per variable, each known value fits its variable,
-/// and there is one flag per constraint.
+/// and there is one flag per block.
 fn check(model: &Model, request: Request) {
     let variables = model.variables();
     assert_eq!(
@@ -95,7 +88,7 @@ fn check(model: &Model, request: Request) {
     }
     assert_eq!(
         request.enabled.len(),
-        model.constraints().count(),
+        model.blocks(),
         "wrong number of enable flags"
     );
 }
@@ -107,63 +100,13 @@ fn values(model: &Model, variables: &[Value]) -> Vec<Value> {
         let value = match node {
             Node::Variable(number) => variables[*number],
             _ => {
-                let operand = |expr: Expr| {
-                    let known = match values[expr.index()] {
-                        Value::Known(value) => Some(value),
-                        Value::Random | Value::Error => None,
-                    };
-                    (model.width(expr), known)
-                };
-                // Variables are handled above, so `evaluate` needs none. It has a
-                // result without all operands only where the known ones decide it.
-                match evaluate(node, *width, &[], operand) {
-                    Some(value) => Value::Known(value),
-                    None => undecided(node, &values),
-                }
+                let operand = |expr: Expr| (model.width(expr), values[expr.index()]);
+                evaluate_state(node, *width, operand)
             }
         };
         values.push(value);
     }
     values
-}
-
-/// The value of an operator whose known operands do not decide a result.
-fn undecided(node: &Node, values: &[Value]) -> Value {
-    // With a known condition only the selected operand counts (11.4.11), so an error
-    // in the other one is hidden.
-    if let Node::Select {
-        condition,
-        then,
-        otherwise,
-    } = node
-        && let Value::Known(condition) = values[condition.index()]
-    {
-        let selected = if condition == 1 { then } else { otherwise };
-        return values[selected.index()];
-    }
-    if let Node::Binary {
-        operator, right, ..
-    } = node
-        && matches!(
-            operator,
-            BinaryOperator::DivideUnsigned
-                | BinaryOperator::RemainderUnsigned
-                | BinaryOperator::DivideSigned
-                | BinaryOperator::RemainderSigned
-        )
-        && values[right.index()] == Value::Known(0)
-    {
-        return Value::Error;
-    }
-    let any = |wanted| node.operands().any(|expr| values[expr.index()] == wanted);
-    // An error wins over a random operand (Figure 18-3). If there is neither, all
-    // operands are known and the operator is undefined for them, which is an error
-    // too (11.4.3, 18.5.12).
-    if !any(Value::Error) && any(Value::Random) {
-        Value::Random
-    } else {
-        Value::Error
-    }
 }
 
 #[cfg(test)]

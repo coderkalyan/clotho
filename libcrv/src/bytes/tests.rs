@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use super::*;
-use crate::reference::{Problem, SplitMix64};
+use crate::reference::{Problem, SplitMix64, require};
 use crate::request::{Request, Value};
 use crate::solver::Solver;
 
@@ -18,12 +18,10 @@ fn assert_round_trip(model: &Model, description: &str) {
     let read = Model::from_bytes(&bytes).expect(description);
     assert_eq!(read.nodes(), model.nodes(), "{description}");
     assert_eq!(read.variables(), model.variables(), "{description}");
-    for number in 0..model.variables().len() {
-        assert_eq!(
-            read.declared(number),
-            model.declared(number),
-            "{description}"
-        );
+    assert_eq!(read.declared(), model.declared(), "{description}");
+    assert_eq!(read.blocks(), model.blocks(), "{description}");
+    for (id, _) in model.constraints() {
+        assert_eq!(read.block(id), model.block(id), "{description}");
     }
     assert!(read.constraints().eq(model.constraints()), "{description}");
     assert_eq!(read.to_bytes(), bytes, "{description}");
@@ -52,7 +50,7 @@ fn every_kind() -> Model {
     let sum = m.sum(width(64), &[wide, entry, ones]);
     let below = m.less_equal(sum, max);
     for constraint in [inside, unique, below, below] {
-        m.constraint(constraint);
+        require(&mut m, constraint);
     }
     m.finish().unwrap()
 }
@@ -78,8 +76,8 @@ fn models_come_back_from_their_bytes() {
             }
         }
     }
-    assert_eq!(unary.len(), UNARY_OPERATORS.len());
-    assert_eq!(binary.len(), BINARY_OPERATORS.len());
+    assert_eq!(unary.len(), UnaryOperator::ALL.len());
+    assert_eq!(binary.len(), BinaryOperator::ALL.len());
 }
 
 #[test]
@@ -109,7 +107,7 @@ fn every_one_byte_change_is_an_error_or_a_model() {
     let either = m.logical_or(below, differ);
     let member = m.inside(sum, &[0..=1, 3..=3]);
     let chosen = m.select(either, member, below);
-    m.constraint(chosen);
+    require(&mut m, chosen);
     let mut bytes = m.finish().unwrap().to_bytes();
 
     let mut generator = SplitMix64(0);
@@ -124,7 +122,11 @@ fn every_one_byte_change_is_an_error_or_a_model() {
             };
             assert_eq!(model.to_bytes(), bytes, "byte {position} ^ {change}");
             let values = vec![Value::Random; model.variables().len()];
-            let enabled = vec![true; model.constraints().count()];
+            // A changed byte can ask for billions of empty blocks, one flag each.
+            if model.blocks() > 1000 {
+                continue;
+            }
+            let enabled = vec![true; model.blocks()];
             let request = Request {
                 values: &values,
                 enabled: &enabled,

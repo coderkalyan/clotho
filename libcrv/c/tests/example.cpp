@@ -51,8 +51,12 @@ void example_and_statuses() {
   const Expr kind = m.variable(2).expr;
   const Expr max_len = m.variable(8).expr;
   const Expr short_len = m.less(len, m.constant(8, 4));
-  CHECK(m.constraint(m.implies(m.equal(kind, m.constant(2, 0)), short_len)).index == 0);
-  CHECK(m.constraint(m.less_equal(len, max_len)).index == 1);
+  const crv::BlockId when_short = m.block();
+  const crv::BlockId bounded = m.block();
+  const Expr implication = m.implies(m.equal(kind, m.constant(2, 0)), short_len);
+  CHECK(m.constraint(when_short, implication).index == 0);
+  CHECK(m.constraint(bounded, m.less_equal(len, max_len)).index == 1);
+  CHECK(m.error() == nullptr);
   crv::Solver solver = solver_for(m);
 
   Random random;
@@ -77,14 +81,39 @@ void example_and_statuses() {
   const crv::SolveResult invalid = solver.solve(values, enabled, random);
   CHECK(invalid.status == Status::InvalidConstraint);
   CHECK(invalid.constraint.index == 1 && invalid.values.empty());
-  CHECK(solver.panic_message() == nullptr);
+  CHECK(solver.error() == nullptr);
 
   // Arguments that do not fit the model, after which the solver stays unusable.
   const std::array<crv::Value, 1> too_few{crv::random_value};
   CHECK(solver.solve(too_few, enabled, random).status == Status::InternalError);
-  CHECK(std::strstr(solver.panic_message(), "wrong number of values") != nullptr);
+  CHECK(std::strstr(solver.error(), "wrong number of values") != nullptr);
   values = {crv::random_value, crv::random_value, crv::known(10)};
   CHECK(solver.solve(values, enabled, random).status == Status::InternalError);
+
+  // A moved-from solver says so.
+  const crv::Solver moved = std::move(solver);
+  CHECK(solver.solve(values, enabled, random).status == Status::InternalError);
+  CHECK(std::strcmp(solver.error(), "there is no solver") == 0);
+}
+
+// The source may change the arguments, which are read before it is first called.
+void arguments_are_copied() {
+  Builder m;
+  const Expr x = m.variable(8).expr;
+  const Expr limit = m.variable(8).expr;
+  m.constraint(m.block(), m.less(x, limit));
+  crv::Solver solver = solver_for(m);
+  std::array<crv::Value, 2> values{crv::random_value, crv::known(4)};
+  std::array<std::uint8_t, 1> enabled{1};
+  Random words;
+  auto random = [&] {
+    values = {crv::known(9), crv::known(0)};
+    enabled = {0};
+    return words();
+  };
+  const crv::SolveResult result = solver.solve(values, enabled, random);
+  CHECK(result.status == Status::Solved);
+  CHECK(result.values[0] < 4 && result.values[1] == 4);
 }
 
 void limit_reached() {
@@ -93,7 +122,7 @@ void limit_reached() {
   const Expr y = m.variable(64).expr;
   // One y for each odd x, so draws almost never hit a solution.
   const Expr target = m.constant(64, 1073741789ull * 1073741827ull);
-  m.constraint(m.equal(m.multiply(x, y), target));
+  m.constraint(m.block(), m.equal(m.multiply(x, y), target));
   crv::Solver solver = solver_for(m);
   Random random;
   const std::array<crv::Value, 2> values{crv::random_value, crv::random_value};
@@ -176,7 +205,7 @@ void operators() {
     const Expr a = m.variable(row.a_width).expr;
     const Expr b = m.variable(row.b_width).expr;
     const Expr result = m.variable(row.width).expr;
-    m.constraint(m.equal(row.apply(m, a, b), result));
+    m.constraint(m.block(), m.equal(row.apply(m, a, b), result));
     crv::Solver solver = solver_for(m);
     const std::array<crv::Value, 3> values{crv::known(row.a), crv::known(row.b),
                                            crv::random_value};
@@ -211,35 +240,61 @@ void errors() {
   Builder m;
   const Expr narrow = m.variable(4).expr;
   const Expr wide = m.variable(8).expr;
+  CHECK(m.error() == nullptr);
   m.add(narrow, wide);
+  // The error is there after the call that made it, and later ones do not replace it.
+  const std::string mismatch = "`add`, operand 1: width 8 where 4 is required";
+  CHECK(m.error() == mismatch);
   m.variable(65);
-  CHECK(first_error(m) == "`add`, operand 1: width 8 where 4 is required");
+  CHECK(m.error() == mismatch);
+  CHECK(first_error(m) == mismatch);
 
   // finish left the builder empty, so it can be used again.
+  CHECK(m.error() == nullptr);
   const Expr bad = m.variable(65).expr;
-  m.constraint(m.equal(bad, m.constant(4, 100)));
-  CHECK(first_error(m) == "width 65 is not from 1 to 64");
+  m.constraint(m.block(), m.equal(bad, m.constant(4, 100)));
+  CHECK(first_error(m) == "`variable`: width 65 is not from 1 to 64");
 
-  m.constraint(Expr{7});
-  CHECK(first_error(m) == "no expression has the number 7");
+  m.constraint(m.block(), Expr{7});
+  CHECK(first_error(m) == "`constraint`, operand 0: no expression has the number 7");
+
+  m.constraint(crv::BlockId{2}, m.constant(1, 1));
+  CHECK(first_error(m) == "`constraint`: no block has the number 2");
 
   CrvBuilder *raw = crv_builder_new();
-  const std::uint32_t x = crv_builder_variable(raw, 1).expr;
+  const CrvExpr x = crv_builder_variable(raw, 1).expr;
   crv_builder_binary(raw, 1000, x, x);
   CrvBytes bytes{};
   CHECK(!crv_builder_finish(raw, &bytes));
+  CHECK(std::string(reinterpret_cast<char *>(bytes.data), bytes.length) ==
+        "`binary`: no operator has the number 1000");
   crv_bytes_free(bytes);
-
-  // A panic: the builder keeps failing.
-  crv_builder_unique(raw, nullptr, 2);
-  CHECK(crv_builder_variable(raw, 1).expr == 0);
-  for (int call = 0; call < 2; ++call) {
-    CHECK(!crv_builder_finish(raw, &bytes));
-    const std::string message(reinterpret_cast<char *>(bytes.data), bytes.length);
-    CHECK(message == "a null array of 2 elements");
-    crv_bytes_free(bytes);
-  }
   crv_builder_free(raw);
+
+  // A panic: the builder keeps failing. An error before it is still the first.
+  for (const bool earlier : {false, true}) {
+    CrvBuilder *broken = crv_builder_new();
+    if (earlier) {
+      crv_builder_variable(broken, 65);
+    }
+    const std::string expected = earlier
+                                     ? "`variable`: width 65 is not from 1 to 64"
+                                     : "a null array of 2 elements";
+    crv_builder_unique(broken, nullptr, 2);
+    CHECK(crv_builder_variable(broken, 1).expr.number == 0);
+    for (int call = 0; call < 2; ++call) {
+      CHECK(crv_builder_error(broken) == expected);
+      CHECK(!crv_builder_finish(broken, &bytes));
+      CHECK(std::string(reinterpret_cast<char *>(bytes.data), bytes.length) ==
+            expected);
+      crv_bytes_free(bytes);
+    }
+    crv_builder_free(broken);
+  }
+
+  const Builder moved = std::move(m);
+  CHECK(std::strcmp(m.error(), "there is no builder") == 0);
+  CHECK(first_error(m) == "there is no builder");
 
   const std::array<std::uint8_t, 3> junk{1, 2, 3};
   CHECK(!crv::Solver::make(junk));
@@ -250,6 +305,7 @@ void errors() {
 
 int main() {
   example_and_statuses();
+  arguments_are_copied();
   limit_reached();
   operators();
   declared_values();

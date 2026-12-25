@@ -3,12 +3,16 @@
 //! Drawing a solution of one group of variables, all solutions equally likely
 //! (18.5.9).
 //!
-//! - A *try* draws each variable of the group uniformly from its set of possible
-//!   values, independently of the others. With `U` the product of the sizes of the
-//!   sets, each combination comes out with probability `1 / U`.
-//! - Narrowing loses no solution, so every solution is among these combinations.
+//! - A *try* runs the steps of a [`Plan`]. A step that chooses takes one of the
+//!   values it offers, each equally likely and independently of the other steps.
+//!   With `U` the product of the numbers of values offered, each combination of
+//!   choices comes out with probability `1 / U`.
+//! - A variable is offered its narrowed set of values, or the part of that set in
+//!   the lists of the `inside` expressions that have to hold. Narrowing loses no
+//!   solution, and every solution satisfies those expressions, so every solution is
+//!   among these combinations.
 //! - The try then accepts the combination exactly if it is a solution, which depends
-//!   on the drawn values and nothing else. So each solution comes out of a try with
+//!   on the chosen values and nothing else. So each solution comes out of a try with
 //!   probability `1 / U`, and otherwise the try misses.
 //! - Tries are independent and repeated until one does not miss. With `S` solutions
 //!   and `m = 1 - S / U` the probability of a miss, a given solution is the result
@@ -21,86 +25,124 @@
 //! solution. So is giving up after a number of tries, as the number of misses before
 //! a solution says nothing about which solution follows.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+
+use smallvec::{SmallVec, smallvec};
 
 use crate::evaluate::evaluate;
 use crate::model::{Expr, Model, Node};
 use crate::narrow::{Group, Narrowed};
 use crate::random::Choose;
 use crate::rules::Domain;
-use crate::set::Set;
-use crate::width::Width;
+use crate::set::{Range, Set, overlaps};
 
-/// How a try gets the value of one expression.
+/// Disjoint nonempty sets, each with the number of members in it and in those before
+/// it.
+type Parts = SmallVec<[(Set, u128); 1]>;
+
+/// One step of a try. It writes the values of expressions into the buffer.
 enum Step<'m> {
-    /// It has this one possibility, a value or undefined, in every solution.
-    Constant(Option<u64>),
-    /// A variable: one of the `count` members of `values`, all equally likely.
-    Draw { values: Set, count: u128 },
-    /// An operator, applied to the values of its operands. With `check`, the node is
-    /// unsettled and the try misses unless the result is one of its possibilities.
+    /// Writes a variable: one of the members of `parts`, all equally likely.
+    Draw { variable: Expr, parts: Parts },
+    /// Writes an operator, applied to the values of its operands. With `check`, the
+    /// try misses unless the result is one of its possibilities.
     Evaluate {
+        expr: Expr,
         node: &'m Node,
         check: Option<Domain>,
     },
 }
 
+impl Step<'_> {
+    fn expr(&self) -> Expr {
+        match *self {
+            Step::Draw { variable, .. } => variable,
+            Step::Evaluate { expr, .. } => expr,
+        }
+    }
+}
+
 /// What one try of a group does.
+///
+/// A try works in a buffer with one value for each expression of the model, at its
+/// [`Expr::index`], `None` if undefined. All plans of a model can share it.
 pub(crate) struct Plan<'m> {
+    model: &'m Model,
     variables: Vec<Expr>,
-    /// The variables and unsettled nodes of the group and what these need, ascending,
-    /// so operands come before their users.
-    expressions: Vec<(Expr, Width)>,
-    /// One per expression.
+    /// In the order they run.
     steps: Vec<Step<'m>>,
-    /// One per expression: its value in the current try, `None` if undefined.
-    buffer: Vec<Option<u64>>,
+    cost: u64,
 }
 
 impl<'m> Plan<'m> {
-    /// The plan for `group`, one of `narrowed.groups(model)`.
-    pub(crate) fn new(model: &'m Model, narrowed: &Narrowed, group: &Group) -> Plan<'m> {
-        let mut needed = BTreeMap::new();
-        let mut pending: Vec<Expr> = group.variables.clone();
-        pending.extend(&group.unsettled);
-        while let Some(expr) = pending.pop() {
-            if needed.contains_key(&expr.index()) {
+    /// The plan for `group`, one of `narrowed.groups(model)`. Writes into `buffer`
+    /// the values that the steps read and no step writes. `None`: a variable has no
+    /// value left, so there is no solution.
+    pub(crate) fn new(
+        model: &'m Model,
+        narrowed: &Narrowed,
+        group: &Group,
+        buffer: &mut [Option<u64>],
+    ) -> Option<Plan<'m>> {
+        // A set holds a limited number of ranges, so membership in a longer list can
+        // be left to check. Drawing from the list itself makes that check needless.
+        let mut lists: BTreeMap<usize, Cow<[Range]>> = BTreeMap::new();
+        let mut listed = Vec::new();
+        for &expr in &group.unsettled {
+            if let Node::Inside { value, ranges } = model.node(expr)
+                && let Node::Variable(_) = model.node(*value)
+                && narrowed.decided(expr) == Some(Some(1))
+            {
+                lists
+                    .entry(value.index())
+                    .and_modify(|list| *list = Cow::Owned(overlaps(list, ranges).into_vec()))
+                    .or_insert(Cow::Borrowed(ranges));
+                listed.push(expr.index());
+            }
+        }
+        let mut steps = Vec::with_capacity(group.variables.len() + group.evaluated.len());
+        for &variable in &group.variables {
+            let list = lists.get(&variable.index()).map(|list| &**list);
+            let parts = parts(&narrowed.domain(variable).values, list);
+            if parts.is_empty() {
+                return None;
+            }
+            steps.push(Step::Draw { variable, parts });
+        }
+        let mut operands = 0;
+        for &expr in &group.evaluated {
+            // `group.unsettled` and so `listed` are ascending.
+            if listed.binary_search(&expr.index()).is_ok() {
                 continue;
             }
+            let node = model.node(expr);
             let unsettled = &group.unsettled;
             let unsettled = unsettled.binary_search_by_key(&expr.index(), |each| each.index());
-            // An unsettled node is evaluated even with one possibility: it is checked
-            // here. A node that uses it then reads the value that passed the check.
-            let constant = narrowed.decided(expr).filter(|_| unsettled.is_err());
-            let step = if let Some(value) = constant {
-                Step::Constant(value)
-            } else if let Node::Variable(_) = model.node(expr) {
-                Step::Draw {
-                    values: narrowed.domain(expr).values.clone(),
-                    count: narrowed.domain(expr).values.count(),
+            let check = unsettled.is_ok().then(|| narrowed.domain(expr).clone());
+            steps.push(Step::Evaluate { expr, node, check });
+        }
+        // An operand with one possibility has it in every solution.
+        for &expr in &group.evaluated {
+            let relevant = model
+                .node(expr)
+                .relevant_operands(|operand| narrowed.decided(operand).flatten());
+            for operand in relevant {
+                operands += 1;
+                if let Some(value) = narrowed.decided(operand) {
+                    buffer[operand.index()] = value;
                 }
-            } else {
-                let node = model.node(expr);
-                pending.extend(node.operands());
-                let check = unsettled.is_ok().then(|| narrowed.domain(expr).clone());
-                Step::Evaluate { node, check }
-            };
-            needed.insert(expr.index(), (expr, step));
+            }
         }
-        let (expressions, steps): (Vec<_>, Vec<_>) = needed
-            .into_values()
-            .map(|(expr, step)| ((expr, model.width(expr)), step))
-            .unzip();
-        let constant = |step: &Step| match *step {
-            Step::Constant(value) => value,
-            _ => None,
-        };
-        Plan {
+        // Operands come before their users in this order, and a step that misses
+        // spares the ones after it.
+        steps.sort_unstable_by_key(|step| step.expr().index());
+        Some(Plan {
+            model,
             variables: group.variables.clone(),
-            buffer: steps.iter().map(constant).collect(),
-            expressions,
+            cost: 1 + (steps.len() + operands) as u64 / 16,
             steps,
-        }
+        })
     }
 
     /// The variables of the group, in the order of [`values`](Self::values).
@@ -108,28 +150,28 @@ impl<'m> Plan<'m> {
         &self.variables
     }
 
-    /// One try. `true`: [`values`](Self::values) is a solution of the group.
-    pub(crate) fn attempt(&mut self, choose: &mut impl Choose) -> bool {
-        // Every entry of the buffer that is read holds a constant or was written
-        // earlier in this try.
-        for (position, step) in self.steps.iter().enumerate() {
+    /// One try. `true`: [`values`](Self::values) is a solution of the group. `buffer`
+    /// is the one the plan was made with.
+    pub(crate) fn attempt(&self, buffer: &mut [Option<u64>], choose: &mut impl Choose) -> bool {
+        for step in &self.steps {
             match step {
-                Step::Constant(_) => {}
-                Step::Draw { values, count } => {
-                    self.buffer[position] = Some(values.nth(choose.below(*count)));
+                Step::Draw { variable, parts } => {
+                    let count = parts.last().expect("a value to draw").1;
+                    let index = choose.below(count);
+                    let at = parts.partition_point(|&(_, end)| end <= u128::from(index));
+                    // The members before this part are fewer than `index`.
+                    let before = at.checked_sub(1).map_or(0, |last| parts[last].1 as u64);
+                    buffer[variable.index()] = Some(parts[at].0.nth(index - before));
                 }
-                Step::Evaluate { node, check } => {
-                    let width = self.expressions[position].1;
-                    let operand = |expr: Expr| {
-                        let at = self.position(expr);
-                        (self.expressions[at].1, self.buffer[at])
-                    };
+                Step::Evaluate { expr, node, check } => {
+                    let operand =
+                        |operand: Expr| (self.model.width(operand), buffer[operand.index()]);
                     // Variables are drawn, so `evaluate` needs none.
-                    let result = evaluate(node, width, &[], operand);
+                    let result = evaluate(node, self.model.width(*expr), &[], operand);
                     if check.as_ref().is_some_and(|check| !check.contains(result)) {
                         return false;
                     }
-                    self.buffer[position] = result;
+                    buffer[expr.index()] = result;
                 }
             }
         }
@@ -137,37 +179,46 @@ impl<'m> Plan<'m> {
     }
 
     /// One value per variable of the group. Meaningful after a try that succeeded.
-    pub(crate) fn values(&self) -> impl Iterator<Item = u64> {
+    pub(crate) fn values(&self, buffer: &[Option<u64>]) -> impl Iterator<Item = u64> {
         self.variables
             .iter()
-            .map(|&variable| self.buffer[self.position(variable)].expect("a variable has a value"))
+            .map(|variable| buffer[variable.index()].expect("a variable has a value"))
     }
 
-    /// What a try counts as work: 1, plus 1 for every 16 expressions. It is the same
-    /// for every try, whatever the outcome.
+    /// What a try counts as work: 1, plus 1 for every 16 steps and operands. It is the
+    /// same for every try, whatever the outcome.
     pub(crate) fn cost(&self) -> u64 {
-        1 + self.expressions.len() as u64 / 16
+        self.cost
     }
 
-    /// `U`, the product of the numbers of values of the variables, or `None` if it
-    /// does not fit: each solution comes out of a try with probability `1 / U`.
+    /// `U`, the product of the numbers of values that the steps choose from, or `None`
+    /// if it does not fit: each solution comes out of a try with probability `1 / U`.
     #[cfg(test)]
     pub(crate) fn bound(&self) -> Option<u128> {
         self.steps
             .iter()
             .try_fold(1u128, |product, step| match step {
-                Step::Draw { count, .. } => product.checked_mul(*count),
-                _ => Some(product),
+                Step::Draw { parts, .. } => product.checked_mul(parts.last()?.1),
+                Step::Evaluate { .. } => Some(product),
             })
     }
+}
 
-    /// Where an expression of the plan is in the buffer.
-    fn position(&self, expr: Expr) -> usize {
-        let expressions = &self.expressions;
-        expressions
-            .binary_search_by_key(&expr.index(), |(each, _)| each.index())
-            .expect("an operand of the plan")
-    }
+/// The members of `values`, restricted to the ranges of `list` if there is one.
+fn parts(values: &Set, list: Option<&[Range]>) -> Parts {
+    let Some(list) = list else {
+        return smallvec![(values.clone(), values.count())];
+    };
+    let mut before = 0;
+    list.iter()
+        .filter_map(|range| {
+            let listed = Set::range(values.width(), range.low, range.high);
+            let part = values.intersect(&listed);
+            let count = part.count();
+            before += count;
+            (count > 0).then_some((part, before))
+        })
+        .collect()
 }
 
 #[cfg(test)]

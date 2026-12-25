@@ -10,7 +10,7 @@ use super::*;
 use crate::model::{Model, ModelBuilder};
 use crate::narrow::{Group, Narrowed, Work};
 use crate::random::Choose;
-use crate::reference::{Problem, group_solutions};
+use crate::reference::{Problem, group_solutions, require};
 use crate::request::{Request, Value};
 use crate::settle::{Settled, settle};
 use crate::width::Width;
@@ -161,13 +161,18 @@ fn check_group(
     group: &Group,
     description: &str,
 ) -> Option<usize> {
-    let mut plan = Plan::new(model, narrowed, group);
+    let mut buffer = vec![None; model.nodes().len()];
+    let Some(plan) = Plan::new(model, narrowed, group, &mut buffer) else {
+        let solutions = group_solutions(model, narrowed, group);
+        assert!(solutions.is_empty(), "{description}");
+        return Some(0);
+    };
     assert_eq!(plan.variables(), group.variables, "{description}");
     let bound = plan.bound().filter(|&bound| bound <= MAX_LEAVES as u128)?;
     let solutions = group_solutions(model, narrowed, group);
     let tree = walk(|decisions| {
-        plan.attempt(decisions)
-            .then(|| plan.values().collect::<Vec<_>>())
+        plan.attempt(&mut buffer, decisions)
+            .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })?;
     if let Err(problem) = check_tree(&tree, &solutions, bound) {
         panic!("{problem}\n{group:?}\n{description}");
@@ -217,7 +222,91 @@ fn declared_values_in_many_ranges_are_equally_likely() {
     let narrowed = narrow(&model, request).expect("there are solutions");
     let groups = narrowed.groups(&model);
     assert_eq!(groups.len(), 1);
+    // `check_group` compares with the solutions of the group, so those have to be the
+    // listed values.
+    let listed: Vec<Vec<u64>> = ranges.iter().map(|range| vec![*range.start()]).collect();
+    assert_eq!(group_solutions(&model, &narrowed, &groups[0]), listed);
     assert!(check_group(&model, &narrowed, &groups[0], "declared values").is_some());
+}
+
+/// Ascending values spread over 32 bits, more than a set holds as ranges of their own.
+fn labels(count: u64) -> Vec<u64> {
+    (0..count)
+        .map(|number| number * number * 100_002 + number)
+        .collect()
+}
+
+fn singles(values: &[u64]) -> Vec<std::ops::RangeInclusive<u64>> {
+    values.iter().map(|&value| value..=value).collect()
+}
+
+/// Checks that the one variable of `model` is drawn from exactly `expected`, each
+/// equally likely, and that no try misses.
+fn check_listed(model: &Model, constraints: usize, expected: &[u64]) {
+    let enabled = vec![true; constraints];
+    let request = Request {
+        values: &[Value::Random],
+        enabled: &enabled,
+    };
+    let narrowed = narrow(model, request).expect("there are solutions");
+    let groups = narrowed.groups(model);
+    let [group] = groups.as_slice() else {
+        panic!("one group, not {groups:?}");
+    };
+    let mut buffer = vec![None; model.nodes().len()];
+    let plan = Plan::new(model, &narrowed, group, &mut buffer).expect("values to draw");
+    let tree = walk(|decisions| {
+        plan.attempt(&mut buffer, decisions)
+            .then(|| plan.values(&buffer).collect::<Vec<_>>())
+    })
+    .expect("a small tree");
+    let solutions: Vec<_> = expected.iter().map(|&value| vec![value]).collect();
+    check_tree(&tree, &solutions, expected.len() as u128).unwrap();
+}
+
+#[test]
+fn long_lists_of_declared_values_never_miss() {
+    for count in [70, 100, 200] {
+        let values = labels(count);
+        let mut m = ModelBuilder::new();
+        m.variable_in(Width::new(32).unwrap(), &singles(&values));
+        check_listed(&m.finish().unwrap(), 0, &values);
+    }
+}
+
+/// Declared values and two `inside` constraints on one variable, so that the draw is
+/// from the values in all three lists.
+#[test]
+fn several_lists_on_one_variable_never_miss() {
+    let width = Width::new(32).unwrap();
+    let values = labels(200);
+    let even: Vec<u64> = values.iter().copied().step_by(2).collect();
+    let mut m = ModelBuilder::new();
+    let x = m.variable_in(width, &singles(&values)).expr();
+    let first = m.inside(x, &singles(&even));
+    require(&mut m, first);
+    // Ranges around every third label.
+    let third: Vec<_> = values.iter().step_by(3).map(|&v| v..=v + 1).collect();
+    let second = m.inside(x, &third);
+    require(&mut m, second);
+    let expected: Vec<u64> = values.iter().copied().step_by(6).collect();
+    check_listed(&m.finish().unwrap(), 2, &expected);
+}
+
+/// The list is restricted to what else narrowing knows about the variable: here its
+/// low bit.
+#[test]
+fn a_long_list_is_restricted_to_the_narrowed_values() {
+    let width = Width::new(32).unwrap();
+    let values = labels(200);
+    let mut m = ModelBuilder::new();
+    let x = m.variable_in(width, &singles(&values)).expr();
+    let one = m.constant(width, 1);
+    let low = m.and(x, one);
+    let odd = m.equal(low, one);
+    require(&mut m, odd);
+    let expected: Vec<u64> = values.iter().copied().filter(|v| v % 2 == 1).collect();
+    check_listed(&m.finish().unwrap(), 1, &expected);
 }
 
 /// Passes on to [`Decisions`] with one fault.
@@ -233,8 +322,8 @@ enum Fault {
     OneChoiceTooFew,
     /// The largest choice is taken twice as often as the others.
     LastChoiceTwiceAsLikely,
-    /// The first decision of a try is not made again.
-    FirstNotRedrawn,
+    /// The first decision of a try is always 0.
+    FirstAlwaysZero,
 }
 
 impl Choose for Faulty<'_> {
@@ -246,13 +335,14 @@ impl Choose for Faulty<'_> {
                 let choice = self.decisions.below(count + 1);
                 choice.min(u64::try_from(count - 1).expect("a choice"))
             }
-            Fault::FirstNotRedrawn if first => 0,
+            Fault::FirstAlwaysZero if first => 0,
             _ => self.decisions.below(count),
         }
     }
 }
 
-/// The exact check rejects faulty draws.
+/// The exact check rejects a try whose choices are not uniform over all of their
+/// values, and a plan that leaves out the check of one node.
 #[test]
 fn the_exact_check_finds_faults() {
     let width = Width::new(3).unwrap();
@@ -260,8 +350,8 @@ fn the_exact_check_finds_faults() {
     let [a, b, c] = [(); 3].map(|()| m.variable(width).expr());
     let first = m.less(a, b);
     let second = m.less(b, c);
-    m.constraint(first);
-    m.constraint(second);
+    require(&mut m, first);
+    require(&mut m, second);
     let model = m.finish().unwrap();
     let request = Request {
         values: &[Value::Random; 3],
@@ -273,12 +363,13 @@ fn the_exact_check_finds_faults() {
         panic!("one group, not {groups:?}");
     };
     let solutions = group_solutions(&model, &narrowed, group);
-    let mut plan = Plan::new(&model, &narrowed, group);
+    let mut buffer = vec![None; model.nodes().len()];
+    let plan = Plan::new(&model, &narrowed, group, &mut buffer).expect("values to draw");
     let bound = plan.bound().expect("a small group");
     for fault in [
         Fault::OneChoiceTooFew,
         Fault::LastChoiceTwiceAsLikely,
-        Fault::FirstNotRedrawn,
+        Fault::FirstAlwaysZero,
     ] {
         let tree = walk(|decisions| {
             let mut faulty = Faulty {
@@ -286,8 +377,8 @@ fn the_exact_check_finds_faults() {
                 fault,
                 first: true,
             };
-            plan.attempt(&mut faulty)
-                .then(|| plan.values().collect::<Vec<_>>())
+            plan.attempt(&mut buffer, &mut faulty)
+                .then(|| plan.values(&buffer).collect::<Vec<_>>())
         })
         .expect("a small tree");
         assert!(check_tree(&tree, &solutions, bound).is_err(), "{fault:?}");
@@ -295,10 +386,10 @@ fn the_exact_check_finds_faults() {
     // A plan that leaves out the check of one node.
     let mut unchecked = group.clone();
     unchecked.unsettled.pop();
-    let mut plan = Plan::new(&model, &narrowed, &unchecked);
+    let plan = Plan::new(&model, &narrowed, &unchecked, &mut buffer).expect("values to draw");
     let tree = walk(|decisions| {
-        plan.attempt(decisions)
-            .then(|| plan.values().collect::<Vec<_>>())
+        plan.attempt(&mut buffer, decisions)
+            .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })
     .expect("a small tree");
     assert!(check_tree(&tree, &solutions, bound).is_err());

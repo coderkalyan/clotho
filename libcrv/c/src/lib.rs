@@ -3,12 +3,18 @@
 //! The C interface of `crv`. Its functions convert their arguments and call `crv`.
 //!
 //! No panic crosses into C and none is printed: every function that calls Rust code
-//! catches it.
+//! catches it. Printing is stopped by a panic hook that does nothing, set on first use.
+//! The hook is global to a copy of the Rust standard library, which other Rust static
+//! libraries in the same executable can share; their panics then print nothing too.
+//!
+//! A handle that a panic came out of is broken: it keeps the message and can only be
+//! freed.
 
 mod builder;
 mod solver;
 
 use std::any::Any;
+use std::ffi::CString;
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr;
 use std::slice;
@@ -49,13 +55,60 @@ pub unsafe extern "C" fn crv_bytes_free(bytes: CrvBytes) {
     }
 }
 
+/// What a pointer given to C refers to.
+trait Handle {
+    /// The message of the panic that broke the handle.
+    fn panic(&mut self) -> &mut Option<CString>;
+}
+
+/// The text as C reads it, up to the first 0, which is replaced by a space.
+fn c_string(text: String) -> CString {
+    CString::new(text.replace('\0', " ")).expect("no 0 is left")
+}
+
+/// Calls `call` with what `handle` refers to. `None` if it is null, was broken by an
+/// earlier panic or is broken by this one.
+///
+/// # Safety
+///
+/// `handle` is null or from [`give`], not yet freed and not in use.
+unsafe fn enter<H: Handle, T>(handle: *mut H, call: impl FnOnce(&mut H) -> T) -> Option<T> {
+    // SAFETY: the caller's guarantee.
+    let handle = unsafe { handle.as_mut() }?;
+    if handle.panic().is_some() {
+        return None;
+    }
+    guard(|| call(handle))
+        .map_err(|message| *handle.panic() = Some(c_string(message)))
+        .ok()
+}
+
+/// A pointer for C to what `make` makes, or null if that is nothing or it panics.
+fn give<H>(make: impl FnOnce() -> Option<H>) -> *mut H {
+    let made = guard(|| make().map(Box::new)).ok().flatten();
+    made.map_or(ptr::null_mut(), Box::into_raw)
+}
+
+/// Frees what `handle` refers to. Null is allowed.
+///
+/// # Safety
+///
+/// `handle` is null or from [`give`], not yet freed and not in use.
+unsafe fn free<H>(handle: *mut H) {
+    if !handle.is_null() {
+        // SAFETY: the pointer is from `Box::into_raw`, and the caller frees it once.
+        let owned = unsafe { Box::from_raw(handle) };
+        // There is nobody to report a panic to.
+        let _ = guard(|| drop(owned));
+    }
+}
+
 /// Calls `call`, and returns the message of a panic instead of unwinding.
 fn guard<T>(call: impl FnOnce() -> T) -> Result<T, String> {
     static SILENT: Once = Once::new();
-    // The default hook prints. The hook belongs to this library's copy of the
-    // standard library, so no other code sees the change.
+    // The default hook prints.
     SILENT.call_once(|| panic::set_hook(Box::new(|_| {})));
-    // A handle whose call panicked is not used again, so a broken invariant is not
+    // A handle that a panic came out of is not used again, so a broken invariant is not
     // observed.
     panic::catch_unwind(AssertUnwindSafe(call)).map_err(message)
 }

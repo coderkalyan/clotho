@@ -6,7 +6,7 @@
 use super::*;
 use crate::model::{Model, ModelBuilder};
 use crate::reference::{
-    Answer, Problem, answer, combinations, evaluate_all, operands, state_value,
+    Answer, Problem, answer, combinations, evaluate_all, operands, require, state_value,
 };
 use crate::request::{Request, Value};
 use crate::width::Width;
@@ -43,9 +43,18 @@ fn check(model: &Model, request: Request, description: &str) -> Answer {
         }) => (values, constraints),
     };
     assert_eq!(values.len(), model.nodes().len(), "{description}");
-    // Every expression under a constraint has the value of the reference's rules.
-    let mut below: Vec<Expr> = model.constraints().map(|(_, expr)| expr).collect();
+    // Every expression under a constraint in force, a declaration included, has the
+    // value of the reference's rules. What only disabled constraints use is free.
+    let mut needed = vec![false; values.len()];
+    let enabled = model
+        .constraints()
+        .filter(|&(id, _)| request.enabled[model.block(id).index()]);
+    let mut below: Vec<Expr> = enabled.map(|(_, expr)| expr).collect();
+    below.extend(&constraints);
     while let Some(expr) = below.pop() {
+        if std::mem::replace(&mut needed[expr.index()], true) {
+            continue;
+        }
         let value = state_value(model, request.values, expr);
         assert_eq!(values[expr.index()], value, "{expr:?}\n{description}");
         below.extend(operands(&model.nodes()[expr.index()].0));
@@ -54,7 +63,9 @@ fn check(model: &Model, request: Request, description: &str) -> Answer {
     for combination in combinations(model, request.values) {
         let results = evaluate_all(model, &combination);
         for (number, value) in values.iter().enumerate() {
-            if let Value::Known(known) = *value {
+            if let Value::Known(known) = *value
+                && needed[number]
+            {
                 assert_eq!(
                     results[number],
                     Some(known),
@@ -153,13 +164,39 @@ fn conjunction_and_disjunction_follow_figure_18_3() {
         } else {
             m.logical_or(left, right)
         };
-        m.constraint(expr);
+        require(&mut m, expr);
         let model = m.finish().unwrap();
         for (row, &left) in operands.iter().enumerate() {
             for (column, &right) in operands.iter().enumerate() {
                 let found = settled_value(&model, &[left, right]);
                 assert_eq!(found, table[row][column], "{left:?}, {right:?}");
             }
+        }
+    }
+}
+
+/// `left -> right` over the same four values: an undefined condition makes the
+/// constraint undefined whatever the right side is (18.5.12), and a condition of 0
+/// makes it 1.
+#[test]
+fn implication_needs_a_defined_condition() {
+    let operands = [k(0), k(1), E, R];
+    let table = [
+        [k(1), k(1), k(1), k(1)],
+        [k(0), k(1), E, R],
+        [E, E, E, E],
+        [R, R, E, R],
+    ];
+    let mut m = ModelBuilder::new();
+    let left = m.variable(Width::BOOLEAN).expr();
+    let right = m.variable(Width::BOOLEAN).expr();
+    let expr = m.implies(left, right);
+    require(&mut m, expr);
+    let model = m.finish().unwrap();
+    for (row, &left) in operands.iter().enumerate() {
+        for (column, &right) in operands.iter().enumerate() {
+            let found = settled_value(&model, &[left, right]);
+            assert_eq!(found, table[row][column], "{left:?} -> {right:?}");
         }
     }
 }
@@ -176,7 +213,7 @@ fn select_follows_the_selected_operand() {
     let then = m.variable(Width::BOOLEAN).expr();
     let otherwise = m.variable(Width::BOOLEAN).expr();
     let expr = m.select(condition, then, otherwise);
-    m.constraint(expr);
+    require(&mut m, expr);
     let model = m.finish().unwrap();
     for (row, &then) in operands.iter().enumerate() {
         for (column, &otherwise) in operands.iter().enumerate() {
@@ -212,7 +249,7 @@ fn known_zero_divisor_is_an_error_unless_guarded() {
         } else {
             divides
         };
-        let id = m.constraint(constraint);
+        let id = require(&mut m, constraint);
         let model = m.finish().unwrap();
         let request = Request {
             values: &[R, k(0)],
@@ -265,7 +302,7 @@ fn example(guard: Guard, a_x: Value, b_x: Value, generated: Generated) {
     let sum = m.add(x, y);
     let is_ten = m.equal(sum, ten);
     let constraint = m.implies(guard, is_ten);
-    let id = m.constraint(constraint);
+    let id = require(&mut m, constraint);
     let model = m.finish().unwrap();
     let values = [R, R, a_x, b_x];
     let request = Request {

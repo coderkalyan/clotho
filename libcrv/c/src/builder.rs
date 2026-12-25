@@ -4,24 +4,53 @@
 //!
 //! Every function that takes a builder accepts null and then does nothing. After an
 //! error the functions still accept calls and return numbers, and crv_builder_finish
-//! reports the first error; so a caller has one check to make.
+//! reports the first error; so a caller has one check to make. A caller that has to
+//! locate an error asks crv_builder_error after each call.
 
+use std::ffi::{CStr, CString, c_char};
 use std::mem;
 use std::ops::RangeInclusive;
+use std::ptr;
 
-use crv::{Expr, ModelBuilder, Width};
+use crv::{BlockId, Expr, ModelBuilder, OperandError, Width};
 
-use crate::{CrvBytes, array, guard};
+use crate::{CrvBytes, Handle, array, c_string, enter, free, give, guard};
 
 /// Makes a model. One thread at a time may use it.
 #[derive(Default)]
 pub struct CrvBuilder {
     model: ModelBuilder,
-    /// The first argument that could not be converted, if it came before every error
-    /// that `model` has recorded.
-    invalid: Option<String>,
+    /// The text of the first error, made when it is first asked for. It does not
+    /// change until the builder is emptied.
+    error: Option<CString>,
     /// The message of a panic, after which the builder is not used.
-    panic: Option<String>,
+    panic: Option<CString>,
+}
+
+impl Handle for CrvBuilder {
+    fn panic(&mut self) -> &mut Option<CString> {
+        &mut self.panic
+    }
+}
+
+impl CrvBuilder {
+    /// The first error: a wrong argument, or else the panic that broke the builder.
+    fn first_error(&mut self) -> Option<&CStr> {
+        if self.error.is_none() {
+            let wrong = self.model.error();
+            let wrong = wrong.map(|error| c_string(error.to_string()));
+            self.error = wrong.or_else(|| self.panic.clone());
+        }
+        self.error.as_deref()
+    }
+}
+
+/// The number of an expression.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct CrvExpr {
+    /// From 0 in the order the expressions were made.
+    pub number: u32,
 }
 
 /// A new variable.
@@ -30,8 +59,8 @@ pub struct CrvBuilder {
 pub struct CrvVariable {
     /// The position of its value in the values of a call, from 0.
     pub index: u32,
-    /// The number of the expression that reads it.
-    pub expr: u32,
+    /// The expression that reads it.
+    pub expr: CrvExpr,
 }
 
 /// The unsigned values from `first` to `last`, none if `first` is above `last`.
@@ -177,50 +206,66 @@ const RESIZE: [(CrvResize, Resize); 3] = [
     (CrvResize::Truncate, ModelBuilder::truncate),
 ];
 
-/// Converts arguments and calls the builder, unless it is null or has panicked. The
-/// result is 0 if nothing was made.
+/// Calls the builder, unless it is null or broken. The result is 0 if nothing was
+/// made.
 ///
 /// # Safety
 ///
 /// `builder` is null or from crv_builder_new, not yet freed and not in use.
 unsafe fn build<T: Default>(
     builder: *mut CrvBuilder,
-    call: impl FnOnce(&mut ModelBuilder) -> Result<T, String>,
+    call: impl FnOnce(&mut ModelBuilder) -> T,
 ) -> T {
     // SAFETY: the caller's guarantee.
-    let Some(handle) = (unsafe { builder.as_mut() }) else {
-        return T::default();
-    };
-    if handle.panic.is_some() {
-        return T::default();
+    let made = unsafe { enter(builder, |handle| call(&mut handle.model)) };
+    made.unwrap_or_default()
+}
+
+// The conversions of arguments. A wrong one records an error of the model and gives
+// something valid instead, so the call goes on.
+
+fn width(model: &mut ModelBuilder, operator: &'static str, bits: u32) -> Width {
+    Width::new(bits).unwrap_or_else(|| {
+        model.fail(operator, 0, OperandError::NotAWidth(bits));
+        Width::BOOLEAN
+    })
+}
+
+fn expr(model: &mut ModelBuilder, operator: &'static str, position: usize, expr: CrvExpr) -> Expr {
+    model.expression(expr.number).unwrap_or_else(|| {
+        let problem = OperandError::NoExpression(expr.number);
+        model.fail(operator, position, problem)
+    })
+}
+
+fn exprs(model: &mut ModelBuilder, operator: &'static str, operands: &[CrvExpr]) -> Vec<Expr> {
+    let operands = operands.iter().enumerate();
+    operands
+        .map(|(position, &operand)| expr(model, operator, position, operand))
+        .collect()
+}
+
+/// The result of a call for an operator that does not exist.
+fn unknown(model: &mut ModelBuilder, operator: &'static str, number: u32) -> CrvExpr {
+    made(model.fail(operator, 0, OperandError::NoOperator(number)))
+}
+
+fn made(expr: Expr) -> CrvExpr {
+    CrvExpr {
+        number: expr.number(),
     }
-    match guard(|| call(&mut handle.model)) {
-        Ok(Ok(made)) => return made,
-        Ok(Err(invalid)) => {
-            if handle.model.error().is_none() {
-                handle.invalid.get_or_insert(invalid);
-            }
-        }
-        Err(panic) => handle.panic = Some(panic),
+}
+
+fn made_variable(variable: crv::Variable) -> CrvVariable {
+    CrvVariable {
+        // There are no more variables than expressions, which have 32-bit numbers.
+        index: variable.index() as u32,
+        expr: made(variable.expr()),
     }
-    T::default()
 }
 
-fn width(bits: u32) -> Result<Width, String> {
-    Width::new(bits).ok_or_else(|| format!("width {bits} is not from 1 to 64"))
-}
-
-fn expr(model: &ModelBuilder, number: u32) -> Result<Expr, String> {
-    let expr = model.expression(number);
-    expr.ok_or_else(|| format!("no expression has the number {number}"))
-}
-
-fn exprs(model: &ModelBuilder, numbers: &[u32]) -> Result<Vec<Expr>, String> {
-    numbers.iter().map(|&number| expr(model, number)).collect()
-}
-
-fn unknown(operator: u32) -> String {
-    format!("no operator has the number {operator}")
+fn made_block(block: BlockId) -> u32 {
+    u32::try_from(block.index()).expect("too many blocks")
 }
 
 fn unsigned_ranges(ranges: &[CrvRange]) -> Vec<RangeInclusive<u64>> {
@@ -230,19 +275,10 @@ fn unsigned_ranges(ranges: &[CrvRange]) -> Vec<RangeInclusive<u64>> {
         .collect()
 }
 
-fn made_variable(variable: crv::Variable) -> CrvVariable {
-    CrvVariable {
-        // There are no more variables than expressions, which have 32-bit numbers.
-        index: variable.index() as u32,
-        expr: variable.expr().number(),
-    }
-}
-
 /// A new builder with nothing in it, or null if the library failed.
 #[unsafe(no_mangle)]
 pub extern "C" fn crv_builder_new() -> *mut CrvBuilder {
-    let builder = guard(|| Box::into_raw(Box::default()));
-    builder.unwrap_or(std::ptr::null_mut())
+    give(|| Some(CrvBuilder::default()))
 }
 
 /// Frees a builder. Null is allowed.
@@ -252,11 +288,27 @@ pub extern "C" fn crv_builder_new() -> *mut CrvBuilder {
 /// `builder` is null or from crv_builder_new, not yet freed and not in use.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_builder_free(builder: *mut CrvBuilder) {
-    if !builder.is_null() {
-        // SAFETY: the pointer is from `Box::into_raw`, and the caller frees it once.
-        let owned = unsafe { Box::from_raw(builder) };
-        // There is nobody to report a panic to.
-        let _ = guard(|| drop(owned));
+    // SAFETY: the caller's guarantee.
+    unsafe { free(builder) }
+}
+
+/// The first error since the builder was new or last finished, or null if there is
+/// none. The text is valid until the builder is finished or freed.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_error(builder: *mut CrvBuilder) -> *const c_char {
+    // SAFETY: the caller's guarantee.
+    let Some(handle) = (unsafe { builder.as_mut() }) else {
+        return c"there is no builder".as_ptr();
+    };
+    // Not through `enter`, as a broken builder has an error to give.
+    let error = guard(|| handle.first_error().map(CStr::as_ptr));
+    match error {
+        Ok(error) => error.unwrap_or(ptr::null()),
+        Err(_) => c"the error cannot be described".as_ptr(),
     }
 }
 
@@ -273,7 +325,8 @@ pub unsafe extern "C" fn crv_builder_variable(
     // SAFETY: the caller's guarantee.
     unsafe {
         build(builder, |m| {
-            Ok(made_variable(m.variable(width(width_bits)?)))
+            let width = width(m, "variable", width_bits);
+            made_variable(m.variable(width))
         })
     }
 }
@@ -282,8 +335,8 @@ pub unsafe extern "C" fn crv_builder_variable(
 ///
 /// # Safety
 ///
-/// `builder` is null or from crv_builder_new, not yet freed and not in use. `ranges`
-/// points to `count` ranges.
+/// `builder` is null or from crv_builder_new, not yet freed and not in use.
+/// `ranges` points to `count` ranges.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_builder_variable_in(
     builder: *mut CrvBuilder,
@@ -295,7 +348,8 @@ pub unsafe extern "C" fn crv_builder_variable_in(
     unsafe {
         build(builder, |m| {
             let ranges = unsigned_ranges(array(ranges, count));
-            Ok(made_variable(m.variable_in(width(width_bits)?, &ranges)))
+            let width = width(m, "variable_in", width_bits);
+            made_variable(m.variable_in(width, &ranges))
         })
     }
 }
@@ -310,28 +364,50 @@ pub unsafe extern "C" fn crv_builder_constant(
     builder: *mut CrvBuilder,
     width_bits: u32,
     value: u64,
-) -> u32 {
+) -> CrvExpr {
     // SAFETY: the caller's guarantee.
     unsafe {
         build(builder, |m| {
-            Ok(m.constant(width(width_bits)?, value).number())
+            let width = width(m, "constant", width_bits);
+            made(m.constant(width, value))
         })
     }
 }
 
-/// Requires the Boolean `condition` to hold, and returns the number of the constraint.
+/// A new block without constraints, numbered from 0. A call enables or disables the
+/// constraints of a block together.
 ///
 /// # Safety
 ///
 /// `builder` is null or from crv_builder_new, not yet freed and not in use.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crv_builder_constraint(builder: *mut CrvBuilder, condition: u32) -> u32 {
+pub unsafe extern "C" fn crv_builder_block(builder: *mut CrvBuilder) -> u32 {
+    // SAFETY: the caller's guarantee.
+    unsafe { build(builder, |m| made_block(m.block())) }
+}
+
+/// Requires the Boolean `condition` to hold while the block is enabled, and returns the
+/// number of the constraint.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_constraint(
+    builder: *mut CrvBuilder,
+    block: u32,
+    condition: CrvExpr,
+) -> u32 {
     // SAFETY: the caller's guarantee.
     unsafe {
         build(builder, |m| {
-            let condition = expr(m, condition)?;
-            let constraint = m.constraint(condition).index();
-            Ok(u32::try_from(constraint).expect("too many constraints"))
+            let condition = expr(m, "constraint", 0, condition);
+            let Some(block) = m.block_id(block) else {
+                m.fail("constraint", 0, OperandError::NoBlock(block));
+                return 0;
+            };
+            let constraint = m.constraint(block, condition).index();
+            u32::try_from(constraint).expect("too many constraints")
         })
     }
 }
@@ -345,15 +421,16 @@ pub unsafe extern "C" fn crv_builder_constraint(builder: *mut CrvBuilder, condit
 pub unsafe extern "C" fn crv_builder_unary(
     builder: *mut CrvBuilder,
     operator: u32,
-    value: u32,
-) -> u32 {
+    value: CrvExpr,
+) -> CrvExpr {
     // SAFETY: the caller's guarantee.
     unsafe {
         build(builder, |m| {
-            let row = UNARY.iter().find(|row| row.0 as u32 == operator);
-            let (_, apply) = row.ok_or_else(|| unknown(operator))?;
-            let value = expr(m, value)?;
-            Ok(apply(m, value).number())
+            let Some((_, apply)) = UNARY.iter().find(|row| row.0 as u32 == operator) else {
+                return unknown(m, "unary", operator);
+            };
+            let value = expr(m, "unary", 0, value);
+            made(apply(m, value))
         })
     }
 }
@@ -367,16 +444,18 @@ pub unsafe extern "C" fn crv_builder_unary(
 pub unsafe extern "C" fn crv_builder_binary(
     builder: *mut CrvBuilder,
     operator: u32,
-    left: u32,
-    right: u32,
-) -> u32 {
+    left: CrvExpr,
+    right: CrvExpr,
+) -> CrvExpr {
     // SAFETY: the caller's guarantee.
     unsafe {
         build(builder, |m| {
-            let row = BINARY.iter().find(|row| row.0 as u32 == operator);
-            let (_, apply) = row.ok_or_else(|| unknown(operator))?;
-            let (left, right) = (expr(m, left)?, expr(m, right)?);
-            Ok(apply(m, left, right).number())
+            let Some((_, apply)) = BINARY.iter().find(|row| row.0 as u32 == operator) else {
+                return unknown(m, "binary", operator);
+            };
+            let left = expr(m, "binary", 0, left);
+            let right = expr(m, "binary", 1, right);
+            made(apply(m, left, right))
         })
     }
 }
@@ -390,16 +469,18 @@ pub unsafe extern "C" fn crv_builder_binary(
 pub unsafe extern "C" fn crv_builder_resize(
     builder: *mut CrvBuilder,
     operator: u32,
-    value: u32,
+    value: CrvExpr,
     width_bits: u32,
-) -> u32 {
+) -> CrvExpr {
     // SAFETY: the caller's guarantee.
     unsafe {
         build(builder, |m| {
-            let row = RESIZE.iter().find(|row| row.0 as u32 == operator);
-            let (_, apply) = row.ok_or_else(|| unknown(operator))?;
-            let value = expr(m, value)?;
-            Ok(apply(m, value, width(width_bits)?).number())
+            let Some((_, apply)) = RESIZE.iter().find(|row| row.0 as u32 == operator) else {
+                return unknown(m, "resize", operator);
+            };
+            let value = expr(m, "resize", 0, value);
+            let width = width(m, "resize", width_bits);
+            made(apply(m, value, width))
         })
     }
 }
@@ -412,16 +493,17 @@ pub unsafe extern "C" fn crv_builder_resize(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_builder_select(
     builder: *mut CrvBuilder,
-    condition: u32,
-    then: u32,
-    otherwise: u32,
-) -> u32 {
+    condition: CrvExpr,
+    then: CrvExpr,
+    otherwise: CrvExpr,
+) -> CrvExpr {
     // SAFETY: the caller's guarantee.
     unsafe {
         build(builder, |m| {
-            let condition = expr(m, condition)?;
-            let (then, otherwise) = (expr(m, then)?, expr(m, otherwise)?);
-            Ok(m.select(condition, then, otherwise).number())
+            let condition = expr(m, "select", 0, condition);
+            let then = expr(m, "select", 1, then);
+            let otherwise = expr(m, "select", 2, otherwise);
+            made(m.select(condition, then, otherwise))
         })
     }
 }
@@ -430,21 +512,21 @@ pub unsafe extern "C" fn crv_builder_select(
 ///
 /// # Safety
 ///
-/// `builder` is null or from crv_builder_new, not yet freed and not in use. `ranges`
-/// points to `count` ranges.
+/// `builder` is null or from crv_builder_new, not yet freed and not in use.
+/// `ranges` points to `count` ranges.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_builder_inside(
     builder: *mut CrvBuilder,
-    value: u32,
+    value: CrvExpr,
     ranges: *const CrvRange,
     count: usize,
-) -> u32 {
+) -> CrvExpr {
     // SAFETY: the caller's guarantee about the builder and the array.
     unsafe {
         build(builder, |m| {
             let ranges = unsigned_ranges(array(ranges, count));
-            let value = expr(m, value)?;
-            Ok(m.inside(value, &ranges).number())
+            let value = expr(m, "inside", 0, value);
+            made(m.inside(value, &ranges))
         })
     }
 }
@@ -453,22 +535,22 @@ pub unsafe extern "C" fn crv_builder_inside(
 ///
 /// # Safety
 ///
-/// `builder` is null or from crv_builder_new, not yet freed and not in use. `ranges`
-/// points to `count` ranges.
+/// `builder` is null or from crv_builder_new, not yet freed and not in use.
+/// `ranges` points to `count` ranges.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_builder_inside_signed(
     builder: *mut CrvBuilder,
-    value: u32,
+    value: CrvExpr,
     ranges: *const CrvSignedRange,
     count: usize,
-) -> u32 {
+) -> CrvExpr {
     // SAFETY: the caller's guarantee about the builder and the array.
     unsafe {
         build(builder, |m| {
             let ranges = array(ranges, count).iter();
             let ranges: Vec<_> = ranges.map(|range| range.first..=range.last).collect();
-            let value = expr(m, value)?;
-            Ok(m.inside_signed(value, &ranges).number())
+            let value = expr(m, "inside_signed", 0, value);
+            made(m.inside_signed(value, &ranges))
         })
     }
 }
@@ -477,22 +559,23 @@ pub unsafe extern "C" fn crv_builder_inside_signed(
 ///
 /// # Safety
 ///
-/// `builder` is null or from crv_builder_new, not yet freed and not in use. `entries`
-/// points to `count` values.
+/// `builder` is null or from crv_builder_new, not yet freed and not in use.
+/// `entries` points to `count` values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_builder_table(
     builder: *mut CrvBuilder,
-    index: u32,
+    index: CrvExpr,
     width_bits: u32,
     entries: *const u64,
     count: usize,
-) -> u32 {
+) -> CrvExpr {
     // SAFETY: the caller's guarantee about the builder and the array.
     unsafe {
         build(builder, |m| {
             let entries = array(entries, count);
-            let index = expr(m, index)?;
-            Ok(m.table(index, width(width_bits)?, entries).number())
+            let index = expr(m, "table", 0, index);
+            let width = width(m, "table", width_bits);
+            made(m.table(index, width, entries))
         })
     }
 }
@@ -505,14 +588,15 @@ pub unsafe extern "C" fn crv_builder_table(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_builder_count_ones(
     builder: *mut CrvBuilder,
-    value: u32,
+    value: CrvExpr,
     width_bits: u32,
-) -> u32 {
+) -> CrvExpr {
     // SAFETY: the caller's guarantee.
     unsafe {
         build(builder, |m| {
-            let value = expr(m, value)?;
-            Ok(m.count_ones(value, width(width_bits)?).number())
+            let value = expr(m, "count_ones", 0, value);
+            let width = width(m, "count_ones", width_bits);
+            made(m.count_ones(value, width))
         })
     }
 }
@@ -521,19 +605,19 @@ pub unsafe extern "C" fn crv_builder_count_ones(
 ///
 /// # Safety
 ///
-/// `builder` is null or from crv_builder_new, not yet freed and not in use. `operands`
-/// points to `count` numbers.
+/// `builder` is null or from crv_builder_new, not yet freed and not in use.
+/// `operands` points to `count` expressions.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_builder_unique(
     builder: *mut CrvBuilder,
-    operands: *const u32,
+    operands: *const CrvExpr,
     count: usize,
-) -> u32 {
+) -> CrvExpr {
     // SAFETY: the caller's guarantee about the builder and the array.
     unsafe {
         build(builder, |m| {
-            let operands = exprs(m, array(operands, count))?;
-            Ok(m.unique(&operands).number())
+            let operands = exprs(m, "unique", array(operands, count));
+            made(m.unique(&operands))
         })
     }
 }
@@ -542,20 +626,21 @@ pub unsafe extern "C" fn crv_builder_unique(
 ///
 /// # Safety
 ///
-/// `builder` is null or from crv_builder_new, not yet freed and not in use. `operands`
-/// points to `count` numbers.
+/// `builder` is null or from crv_builder_new, not yet freed and not in use.
+/// `operands` points to `count` expressions.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_builder_sum(
     builder: *mut CrvBuilder,
     width_bits: u32,
-    operands: *const u32,
+    operands: *const CrvExpr,
     count: usize,
-) -> u32 {
+) -> CrvExpr {
     // SAFETY: the caller's guarantee about the builder and the array.
     unsafe {
         build(builder, |m| {
-            let operands = exprs(m, array(operands, count))?;
-            Ok(m.sum(width(width_bits)?, &operands).number())
+            let operands = exprs(m, "sum", array(operands, count));
+            let width = width(m, "sum", width_bits);
+            made(m.sum(width, &operands))
         })
     }
 }
@@ -572,26 +657,19 @@ pub unsafe extern "C" fn crv_builder_sum(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_builder_finish(builder: *mut CrvBuilder, out: *mut CrvBytes) -> bool {
     // SAFETY: the caller's guarantee.
-    let finished = match unsafe { builder.as_mut() } {
-        None => Err("there is no builder".to_owned()),
-        Some(CrvBuilder {
-            panic: Some(panic), ..
-        }) => Err(panic.clone()),
-        Some(handle) => guard(|| {
-            let CrvBuilder { model, invalid, .. } = mem::take(handle);
-            match invalid {
-                Some(invalid) => Err(invalid),
-                None => match model.finish() {
-                    Ok(model) => Ok(model.to_bytes()),
-                    Err(error) => Err(error.to_string()),
-                },
-            }
+    let finished = unsafe {
+        enter(builder, |handle| {
+            let model = mem::take(handle).model.finish();
+            model
+                .map(|model| model.to_bytes())
+                .map_err(|error| error.to_string())
         })
-        .unwrap_or_else(|panic| {
-            handle.panic = Some(panic.clone());
-            Err(panic)
-        }),
     };
+    let finished = finished.unwrap_or_else(|| {
+        // SAFETY: the caller's guarantee. A null or broken builder has an error.
+        let error = unsafe { CStr::from_ptr(crv_builder_error(builder)) };
+        Err(error.to_string_lossy().into_owned())
+    });
     let ok = finished.is_ok();
     let bytes = finished.unwrap_or_else(String::into_bytes);
     // SAFETY: the caller gives memory for the bytes, which may be uninitialized.

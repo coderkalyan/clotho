@@ -35,7 +35,7 @@ enum CrvStatus
   CRV_STATUS_LIMIT_REACHED,
   /**
    * The arguments do not fit the model, or the library failed. The solver can then
-   * only be freed; crv_solver_panic_message says what happened.
+   * only be freed; crv_solver_error says what happened.
    */
   CRV_STATUS_INTERNAL_ERROR,
 };
@@ -270,6 +270,16 @@ typedef struct {
 } CrvBytes;
 
 /**
+ * The number of an expression.
+ */
+typedef struct {
+  /**
+   * From 0 in the order the expressions were made.
+   */
+  uint32_t number;
+} CrvExpr;
+
+/**
  * A new variable.
  */
 typedef struct {
@@ -278,9 +288,9 @@ typedef struct {
    */
   uint32_t index;
   /**
-   * The number of the expression that reads it.
+   * The expression that reads it.
    */
-  uint32_t expr;
+  CrvExpr expr;
 } CrvVariable;
 
 /**
@@ -372,6 +382,16 @@ CrvBuilder *crv_builder_new(void);
 void crv_builder_free(CrvBuilder *builder);
 
 /**
+ * The first error since the builder was new or last finished, or null if there is
+ * none. The text is valid until the builder is finished or freed.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use.
+ */
+const char *crv_builder_error(CrvBuilder *builder);
+
+/**
  * A new variable of `width` bits.
  *
  * # Safety
@@ -385,8 +405,8 @@ CrvVariable crv_builder_variable(CrvBuilder *builder, uint32_t width_bits);
  *
  * # Safety
  *
- * `builder` is null or from crv_builder_new, not yet freed and not in use. `ranges`
- * points to `count` ranges.
+ * `builder` is null or from crv_builder_new, not yet freed and not in use.
+ * `ranges` points to `count` ranges.
  */
 CrvVariable crv_builder_variable_in(CrvBuilder *builder,
                                     uint32_t width_bits,
@@ -400,16 +420,27 @@ CrvVariable crv_builder_variable_in(CrvBuilder *builder,
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-uint32_t crv_builder_constant(CrvBuilder *builder, uint32_t width_bits, uint64_t value);
+CrvExpr crv_builder_constant(CrvBuilder *builder, uint32_t width_bits, uint64_t value);
 
 /**
- * Requires the Boolean `condition` to hold, and returns the number of the constraint.
+ * A new block without constraints, numbered from 0. A call enables or disables the
+ * constraints of a block together.
  *
  * # Safety
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-uint32_t crv_builder_constraint(CrvBuilder *builder, uint32_t condition);
+uint32_t crv_builder_block(CrvBuilder *builder);
+
+/**
+ * Requires the Boolean `condition` to hold while the block is enabled, and returns the
+ * number of the constraint.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use.
+ */
+uint32_t crv_builder_constraint(CrvBuilder *builder, uint32_t block, CrvExpr condition);
 
 /**
  * Applies a CrvUnary.
@@ -418,7 +449,7 @@ uint32_t crv_builder_constraint(CrvBuilder *builder, uint32_t condition);
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-uint32_t crv_builder_unary(CrvBuilder *builder, uint32_t operator_, uint32_t value);
+CrvExpr crv_builder_unary(CrvBuilder *builder, uint32_t operator_, CrvExpr value);
 
 /**
  * Applies a CrvBinary.
@@ -427,7 +458,7 @@ uint32_t crv_builder_unary(CrvBuilder *builder, uint32_t operator_, uint32_t val
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-uint32_t crv_builder_binary(CrvBuilder *builder, uint32_t operator_, uint32_t left, uint32_t right);
+CrvExpr crv_builder_binary(CrvBuilder *builder, uint32_t operator_, CrvExpr left, CrvExpr right);
 
 /**
  * Applies a CrvResize, which gives `value` the width `width`.
@@ -436,10 +467,10 @@ uint32_t crv_builder_binary(CrvBuilder *builder, uint32_t operator_, uint32_t le
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-uint32_t crv_builder_resize(CrvBuilder *builder,
-                            uint32_t operator_,
-                            uint32_t value,
-                            uint32_t width_bits);
+CrvExpr crv_builder_resize(CrvBuilder *builder,
+                           uint32_t operator_,
+                           CrvExpr value,
+                           uint32_t width_bits);
 
 /**
  * `then` if the Boolean `condition` is 1 and `otherwise` if it is 0.
@@ -448,50 +479,47 @@ uint32_t crv_builder_resize(CrvBuilder *builder,
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-uint32_t crv_builder_select(CrvBuilder *builder,
-                            uint32_t condition,
-                            uint32_t then,
-                            uint32_t otherwise);
+CrvExpr crv_builder_select(CrvBuilder *builder, CrvExpr condition, CrvExpr then, CrvExpr otherwise);
 
 /**
  * Whether `value` is in one of the unsigned ranges.
  *
  * # Safety
  *
- * `builder` is null or from crv_builder_new, not yet freed and not in use. `ranges`
- * points to `count` ranges.
+ * `builder` is null or from crv_builder_new, not yet freed and not in use.
+ * `ranges` points to `count` ranges.
  */
-uint32_t crv_builder_inside(CrvBuilder *builder,
-                            uint32_t value,
-                            const CrvRange *ranges,
-                            size_t count);
+CrvExpr crv_builder_inside(CrvBuilder *builder,
+                           CrvExpr value,
+                           const CrvRange *ranges,
+                           size_t count);
 
 /**
  * Whether `value`, read as a signed number, is in one of the signed ranges.
  *
  * # Safety
  *
- * `builder` is null or from crv_builder_new, not yet freed and not in use. `ranges`
- * points to `count` ranges.
+ * `builder` is null or from crv_builder_new, not yet freed and not in use.
+ * `ranges` points to `count` ranges.
  */
-uint32_t crv_builder_inside_signed(CrvBuilder *builder,
-                                   uint32_t value,
-                                   const CrvSignedRange *ranges,
-                                   size_t count);
+CrvExpr crv_builder_inside_signed(CrvBuilder *builder,
+                                  CrvExpr value,
+                                  const CrvSignedRange *ranges,
+                                  size_t count);
 
 /**
  * The entry of `width` bits at the unsigned `index`.
  *
  * # Safety
  *
- * `builder` is null or from crv_builder_new, not yet freed and not in use. `entries`
- * points to `count` values.
+ * `builder` is null or from crv_builder_new, not yet freed and not in use.
+ * `entries` points to `count` values.
  */
-uint32_t crv_builder_table(CrvBuilder *builder,
-                           uint32_t index,
-                           uint32_t width_bits,
-                           const uint64_t *entries,
-                           size_t count);
+CrvExpr crv_builder_table(CrvBuilder *builder,
+                          CrvExpr index,
+                          uint32_t width_bits,
+                          const uint64_t *entries,
+                          size_t count);
 
 /**
  * The number of ones in `value`, as `width` bits.
@@ -500,30 +528,30 @@ uint32_t crv_builder_table(CrvBuilder *builder,
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-uint32_t crv_builder_count_ones(CrvBuilder *builder, uint32_t value, uint32_t width_bits);
+CrvExpr crv_builder_count_ones(CrvBuilder *builder, CrvExpr value, uint32_t width_bits);
 
 /**
  * Whether the operands are pairwise different.
  *
  * # Safety
  *
- * `builder` is null or from crv_builder_new, not yet freed and not in use. `operands`
- * points to `count` numbers.
+ * `builder` is null or from crv_builder_new, not yet freed and not in use.
+ * `operands` points to `count` expressions.
  */
-uint32_t crv_builder_unique(CrvBuilder *builder, const uint32_t *operands, size_t count);
+CrvExpr crv_builder_unique(CrvBuilder *builder, const CrvExpr *operands, size_t count);
 
 /**
  * The sum of the operands, each of `width` bits.
  *
  * # Safety
  *
- * `builder` is null or from crv_builder_new, not yet freed and not in use. `operands`
- * points to `count` numbers.
+ * `builder` is null or from crv_builder_new, not yet freed and not in use.
+ * `operands` points to `count` expressions.
  */
-uint32_t crv_builder_sum(CrvBuilder *builder,
-                         uint32_t width_bits,
-                         const uint32_t *operands,
-                         size_t count);
+CrvExpr crv_builder_sum(CrvBuilder *builder,
+                        uint32_t width_bits,
+                        const CrvExpr *operands,
+                        size_t count);
 
 /**
  * Finishes the model and leaves the builder empty. Returns true and the bytes of the
@@ -558,20 +586,21 @@ CrvSolver *crv_solver_new(const uint8_t *bytes, size_t length);
 void crv_solver_free(CrvSolver *solver);
 
 /**
- * Why the solver can only be freed, or null if it can be used. The text is valid
- * until the solver is freed.
+ * Why the solver cannot be used, or null if it can. The text is valid until the
+ * solver is freed.
  *
  * # Safety
  *
  * `solver` is null or from crv_solver_new, not yet freed and not in use.
  */
-const char *crv_solver_panic_message(const CrvSolver *solver);
+const char *crv_solver_error(const CrvSolver *solver);
 
 /**
  * Draws values that satisfy the enabled constraints, all solutions equally likely.
  *
- * `values` has one element per variable and `enabled` one per constraint, in the
- * order they were made; a constraint is in force if its element is not 0.
+ * `values` has one element per variable and `enabled` one per block, in the order
+ * they were made; the constraints of a block are in force if its element is not 0.
+ * Both are read before the first call of `next_random`.
  * `next_random(random_state)` returns 64 uniform random bits. It must not unwind or
  * use the solver.
  *

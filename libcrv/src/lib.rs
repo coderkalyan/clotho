@@ -3,8 +3,8 @@
 //! Random values that satisfy constraints, with the distribution IEEE 1800-2023
 //! clause 18 requires.
 //!
-//! A problem is a [`Model`]: variables and Boolean constraints over them, made with
-//! a [`ModelBuilder`]. [`Model::to_bytes`] stores one for another program to read.
+//! A problem is a [`Model`]: variables and Boolean constraints over them, in blocks,
+//! made with a [`ModelBuilder`]. [`Model::to_bytes`] stores one for another program to read.
 //!
 //! ```
 //! use crv::{ModelBuilder, Width};
@@ -22,9 +22,10 @@
 //! let is_zero = m.equal(kind, zero);
 //! let short = m.less(len, four);
 //! let c1 = m.implies(is_zero, short);
-//! m.constraint(c1);
+//! let c = m.block();
+//! m.constraint(c, c1);
 //! let c2 = m.less_equal(len, max_len);
-//! m.constraint(c2);
+//! m.constraint(c, c2);
 //!
 //! let model = m.finish()?;
 //! assert!(model.accepts(&[/* len */ 3, /* kind */ 0, /* max_len */ 10]));
@@ -49,9 +50,10 @@
 //! # let is_zero = m.equal(kind, zero);
 //! # let short = m.less(len, four);
 //! # let c1 = m.implies(is_zero, short);
-//! # m.constraint(c1);
+//! # let c = m.block();
+//! # m.constraint(c, c1);
 //! # let c2 = m.less_equal(len, max_len);
-//! # m.constraint(c2);
+//! # m.constraint(c, c2);
 //! # let model = m.finish()?;
 //! // The model of the first example.
 //! let mut solver = Solver::new(model);
@@ -67,7 +69,7 @@
 //!
 //! let request = Request {
 //!     values: &[Value::Random, Value::Random, Value::Known(10)],
-//!     enabled: &[true, true],
+//!     enabled: &[true],
 //! };
 //! let values = solver.solve(request, &mut random)?.expect("there are solutions");
 //! let values = values.to_vec();
@@ -80,23 +82,25 @@ mod bytes;
 mod draw;
 mod evaluate;
 mod model;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "not all of narrowing is used by solving")
+)]
 mod narrow;
 mod random;
 #[cfg(test)]
 mod reference;
 mod request;
 mod rules;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "solving does not use every operation")
-)]
 mod set;
 mod settle;
 mod solver;
 mod width;
 
 pub use bytes::InvalidBytes;
-pub use model::{ConstraintId, Expr, Model, ModelBuilder, ModelError, OperandError, Variable};
+pub use model::{
+    BlockId, ConstraintId, Expr, Model, ModelBuilder, ModelError, OperandError, Variable,
+};
 pub use random::RandomSource;
 pub use request::{Request, Value};
 pub use solver::{SolveError, Solver};

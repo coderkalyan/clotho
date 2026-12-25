@@ -176,7 +176,8 @@ impl Probe {
             if observation == 2 {
                 constraint = m.logical_not(constraint);
             }
-            m.constraint(constraint);
+            let block = m.block();
+            m.constraint(block, constraint);
             m.finish()
                 .unwrap_or_else(|error| panic!("{label}: {error}"))
         });
@@ -616,7 +617,11 @@ fn creation_order_is_kept() {
     assert_eq!([x, y].map(|v| m.width(v.expr())), [width(8), width(4)]);
     let wide = m.zero_extend(y.expr(), width(8));
     let (first, second) = (m.equal(wide, two), m.equal(x.expr(), one));
-    let ids = [first, second, first].map(|constraint| m.constraint(constraint));
+    let blocks = [m.block(), m.block()];
+    assert_eq!(blocks.map(|block| block.index()), [0, 1]);
+    assert_eq!([0, 1].map(|number| m.block_id(number)), blocks.map(Some));
+    assert_eq!(m.block_id(2), None);
+    let ids = [first, second, first].map(|constraint| m.constraint(blocks[1], constraint));
     assert_eq!(ids.map(|id| id.index()), [0, 1, 2]);
     let model = m.finish().unwrap();
     assert!(model.accepts(&[1, 2]));
@@ -631,7 +636,8 @@ fn deep_graphs_evaluate() {
     let chain = (0..100_000).fold(x, |sum, _| m.add(sum, one));
     let total = m.constant(width(32), 100_000);
     let constraint = m.equal(chain, total);
-    m.constraint(constraint);
+    let block = m.block();
+    m.constraint(block, constraint);
     let model = m.finish().unwrap();
     assert!(model.accepts(&[0]) && !model.accepts(&[1]));
 }
@@ -680,7 +686,7 @@ fn wrong_operands_are_reported() {
         ("logical_not", 0, wide, &[13], |m, x, _| m.logical_not(x[0])),
         ("select", 0, wide, &[13], |m, x, _| m.select(x[0], x[0], x[0])),
         ("select", 2, differ, &[1, 13, 29], |m, x, _| m.select(x[0], x[1], x[2])),
-        ("constraint", 0, wide, &[13], |m, x, _| { m.constraint(x[0]); x[0] }),
+        ("constraint", 0, wide, &[13], |m, x, _| { let block = m.block(); m.constraint(block, x[0]); x[0] }),
         ("sum", 0, differ, &[29], |m, x, to| m.sum(to, x)),
         ("sum", 0, differ, &[29], |m, x, to| m.sum(to, &[x[0], x[0]])),
         ("unique", 2, differ, &[13, 29], |m, x, _| m.unique(&[x[0], x[0], x[1]])),
@@ -768,7 +774,10 @@ fn misuse_panics() {
         ("inside_signed", |m, _, x| _ = m.inside_signed(x, &[])),
         ("table", |m, _, x| _ = m.table(x, width(1), &[0])),
         ("count_ones", |m, _, x| _ = m.count_ones(x, width(1))),
-        ("constraint", |m, _, x| _ = m.constraint(x)),
+        ("constraint", |m, _, x| {
+            let block = m.block();
+            m.constraint(block, x);
+        }),
     ];
     let panics = |action: &mut dyn FnMut()| catch_unwind(AssertUnwindSafe(action)).is_err();
     for (name, use_foreign) in uses {
@@ -782,11 +791,19 @@ fn misuse_panics() {
             "ModelBuilder::{name} takes a foreign expression"
         );
     }
+    let other = larger.block();
+    let mut action = || {
+        let mut m = ModelBuilder::new();
+        let always = m.constant(width(1), 1);
+        m.constraint(other, always);
+    };
+    assert!(panics(&mut action), "a block of another builder");
     let mut m = ModelBuilder::new();
     m.variable(width(4));
     m.variable(width(8));
     let never = m.constant(width(1), 0);
-    m.constraint(never);
+    let block = m.block();
+    m.constraint(block, never);
     let model = m.finish().unwrap();
     let wrong: [&[u64]; 6] = [&[], &[0], &[0, 0, 0], &[16, 0], &[0, 256], &[0, u64::MAX]];
     for values in wrong {
