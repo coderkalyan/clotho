@@ -1322,11 +1322,6 @@ TEST_CASE("%t of a negative operand prints its sign in a constant and in a runti
 
 // LRM 21.2.1.3 gives the display rules for an unknown or high-impedance value only
 // for %d, %h/%x/%o and %b, and says nothing for %t (docs/LRM_NOTES.md, note 41). A
-// %t operand with an x or z bit used to print its known bits as a time: x as 0,
-// `8'b0000_1x01` as 9 units. It now prints the one character %d prints for it, `x`
-// when every bit is x, `z` when every bit is z, `X` when some are x, `Z` when some
-// are z and none x, followed by the $timeformat suffix and justified to its
-// minimum field width, on the constant and the runtime format alike. The 128-bit
 // LRM Table 20-3, 3.14.3, 20.4.3: constant $sformatf("%t", ...) uses the global time
 // precision, width 20 (unless overridden), 0 fractional digits, and rounds once ties away from zero.
 TEST_CASE("constant $sformatf %t uses scope unit and global precision") {
@@ -1346,6 +1341,7 @@ TEST_CASE("constant $sformatf %t uses scope unit and global precision") {
           localparam string CO = $sformatf("%0t", 64'h8000_0000_0000_0000);
           localparam string CS = $sformatf("%0t", 64'sh8000_0000_0000_0000);
           initial begin
+            if (0) #0.001; // pin the design tick to 1ps for saturation comparison
             $display("[%s]", C);
             $display("[%t]", 1.0625);
             $display("[%s] [%0t]", CN, -1.0625);
@@ -1399,6 +1395,11 @@ TEST_CASE("constant $sformatf %t uses global precision from another module and u
     CHECK(unitless == "[3] [3]\n");
 }
 
+// %t operand with an x or z bit used to print its known bits as a time: x as 0,
+// `8'b0000_1x01` as 9 units. It now prints the one character %d prints for it, `x`
+// when every bit is x, `z` when every bit is z, `X` when some are x, `Z` when some
+// are z and none x, followed by the $timeformat suffix and justified to its
+// minimum field width, on the constant and the runtime format alike. The 128-bit
 // operand has its x above the low word, which a 64-bit tick count could not carry.
 // iverilog prints the character inside the scaled number (`x000`, `x.00 ns`) and a
 // known `0 ns` for a finer unit than the display unit, so it is not the oracle.
