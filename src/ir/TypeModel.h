@@ -144,16 +144,97 @@ inline Ref leaf_type(const InternPool& pool, Ref ref) {
     return t.kind == Type::Kind::UnpackedArray ? leaf_type(pool, t.element) : ref;
 }
 
-// What a value change dump makes of a signal of a type (LRM 21.7.5), from what the
-// IR type tells: a chandle, a covergroup handle and an unpacked union lower to
-// integers and count as values.
+// The var_type of a $var (LRM 21.7.2.1), or None for a declared type that has
+// none: a chandle, a covergroup handle or an unpacked union.
+enum class VcdVarType : uint8_t {
+    Reg,
+    Integer,
+    Time,
+    Real,
+    Realtime,
+    Event,
+    Wire,
+    Tri,
+    Tri0,
+    Tri1,
+    Triand,
+    Trior,
+    Trireg,
+    Wand,
+    Wor,
+    Supply0,
+    Supply1,
+    None,
+};
+
+inline const char* vcd_var_type_name(VcdVarType type) {
+    switch (type) {
+        case VcdVarType::Reg:
+            return "reg";
+        case VcdVarType::Integer:
+            return "integer";
+        case VcdVarType::Time:
+            return "time";
+        case VcdVarType::Real:
+            return "real";
+        case VcdVarType::Realtime:
+            return "realtime";
+        case VcdVarType::Event:
+            return "event";
+        case VcdVarType::Wire:
+            return "wire";
+        case VcdVarType::Tri:
+            return "tri";
+        case VcdVarType::Tri0:
+            return "tri0";
+        case VcdVarType::Tri1:
+            return "tri1";
+        case VcdVarType::Triand:
+            return "triand";
+        case VcdVarType::Trior:
+            return "trior";
+        case VcdVarType::Trireg:
+            return "trireg";
+        case VcdVarType::Wand:
+            return "wand";
+        case VcdVarType::Wor:
+            return "wor";
+        case VcdVarType::Supply0:
+            return "supply0";
+        case VcdVarType::Supply1:
+            return "supply1";
+        case VcdVarType::None:
+            break;
+    }
+    return nullptr;
+}
+
+// What a value change dump says of a variable that its declaration tells and the
+// IR type does not (LRM 21.7.2, 21.7.5). The default is that of storage the
+// compiler adds, which has no $var line of its own.
+struct VcdDecl {
+    VcdVarType var_type = VcdVarType::Reg;
+    // A vector, whose reference carries the index range `[msb:lsb]`; for an
+    // unpacked array, that of its elements.
+    bool    is_vector = false;
+    int32_t msb       = 0;
+    int32_t lsb       = 0;
+    // The bounds of an unpacked array's dimension, which name its elements. A
+    // port's may differ from those of the storage it shares.
+    int32_t elem_left  = 0;
+    int32_t elem_right = 0;
+
+    bool operator==(const VcdDecl&) const = default;
+};
+
+// What a value change dump makes of a signal (LRM 21.7.5).
 enum class VcdForm : uint8_t {
     // A bit vector, a real, a named event, or a one-dimensional unpacked array of
     // vectors or reals.
     Value,
-    // A virtual interface, or an array of events: what a $var would hold is a
-    // reference's bits.
-    Reference,
+    // No VCD type, so it is left out: a chandle, a covergroup handle, an unpacked
+    // union, a virtual interface, or an array of these or of events.
+    Omitted,
     // No $var holds it, whole or by element.
     String,
     Queue,
@@ -165,7 +246,9 @@ enum class VcdForm : uint8_t {
     Multidimensional,
 };
 
-inline VcdForm vcd_form(const InternPool& pool, Ref ref) {
+// `declared` is SignalInfo::vcd.var_type: a chandle, a covergroup handle and an
+// unpacked union lower to integers, so only the declaration tells them apart.
+inline VcdForm vcd_form(const InternPool& pool, Ref ref, VcdVarType declared) {
     const Type& outer = type_of(pool, ref);
     const bool  array = outer.kind == Type::Kind::UnpackedArray;
     const Type& leaf  = type_of(pool, leaf_type(pool, ref));
@@ -188,11 +271,12 @@ inline VcdForm vcd_form(const InternPool& pool, Ref ref) {
         default:
             break;
     }
+    if (declared == VcdVarType::None || leaf.kind == Type::Kind::VirtualIface ||
+        (array && leaf.kind == Type::Kind::Event)) {
+        return VcdForm::Omitted;
+    }
     if (array && type_of(pool, outer.element).kind == Type::Kind::UnpackedArray) {
         return VcdForm::Multidimensional;
-    }
-    if (leaf.kind == Type::Kind::VirtualIface || (array && leaf.kind == Type::Kind::Event)) {
-        return VcdForm::Reference;
     }
     return VcdForm::Value;
 }
@@ -214,7 +298,7 @@ inline const char* vcd_element_refusal(VcdForm form) {
         case VcdForm::UnpackedStruct:
             return "unpacked struct";
         case VcdForm::Value:
-        case VcdForm::Reference:
+        case VcdForm::Omitted:
         case VcdForm::Multidimensional:
             break;
     }

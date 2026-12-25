@@ -49,6 +49,12 @@ struct VcdVar {
     // event's 64-bit last-trigger tick, so the ordinary shadow diff detects a
     // trigger, and the emitted change is the bare pulse `1<id>`.
     bool is_event = false;
+    // Whether the value is written against the identifier code, without the `b`
+    // of a vector: one bit whose name has no range.
+    bool scalar = false;
+    // The line suffix of a second identifier code, whose values are written in
+    // the other of the two formats; empty for none (VcdCodes).
+    std::string other_suffix;
     // Shadow of the last dumped *raw* slot: mm_bytes of the mm field, then z_bytes
     // of the z field. The diff is a memcmp of these against the live slot; the
     // planes are assembled (vcd_read_planes) only when they differ.
@@ -365,7 +371,7 @@ void vcd_emit(const VcdVar& v, const uint64_t* must, const uint64_t* may, const 
             g_vcd.out_len += take;
         }
     };
-    if (v.width == 1) {
+    if (v.scalar) {
         vcd_put(bitc(0));
     } else {
         vcd_put('b');
@@ -387,6 +393,13 @@ void vcd_emit(const VcdVar& v, const uint64_t* must, const uint64_t* may, const 
     }
     // Precomputed suffix: scalar idcode+"\n", vector " "+idcode+"\n".
     vcd_puts(v.suffix);
+    if (!v.other_suffix.empty()) {
+        if (v.scalar) {
+            vcd_put('b');
+        }
+        vcd_put(bitc(0));
+        vcd_puts(v.other_suffix);
+    }
 }
 
 // -- Producer / sink seam --
@@ -736,13 +749,93 @@ static void vcd_scope(std::string_view name, uint32_t kind) {
     vcd_puts(" $end\n");
 }
 
+// `$var var_type size identifier_code reference [range] $end` (LRM 21.7.2.1).
+static void vcd_var_line(const rt_vcd_row& r, std::string_view ref, std::string_view idcode) {
+    vcd_puts("$var ");
+    vcd_puts(r.var_type);
+    vcd_put(' ');
+    // A real's value is a decimal, not a bit string, so a reader has no use for
+    // its size: always 64, a shortreal's too.
+    vcd_put_dec((r.flags & RT_VCD_FLAG_REAL) != 0 ? 64 : r.width);
+    vcd_put(' ');
+    vcd_puts(idcode);
+    vcd_put(' ');
+    vcd_puts(ref);
+    if (r.range[0] != '\0') {
+        vcd_put(' ');
+        vcd_puts(r.range);
+    }
+    vcd_puts(" $end\n");
+}
+
+// Whether a row's name takes its values as scalar value changes (21.7.2.2).
+static bool vcd_is_scalar(const rt_vcd_row& r) {
+    return r.width == 1 && r.range[0] == '\0';
+}
+
+// The identifier codes of the dump vars. A value change is a scalar's or a
+// vector's, so a one-bit variable with a name of either takes a second code,
+// numbered after all the variables, and each change is written on both.
+struct VcdCodes {
+    static constexpr uint32_t none = UINT32_MAX;
+    // Per dump var: whether its own code takes scalar value changes, and the
+    // number of its second code.
+    std::vector<uint8_t>  scalar;
+    std::vector<uint32_t> other;
+
+    // The code a `$var` line of dump var `i` gives.
+    std::string of(uint32_t i, bool as_scalar) const {
+        return vcd_idcode(as_scalar == (scalar[i] != 0) ? i : other[i]);
+    }
+};
+
+static VcdCodes vcd_codes(std::span<const rt_vcd_row> rows) {
+    uint32_t nvars = 0;
+    for (const rt_vcd_row& r : rows) {
+        if (r.kind == RT_VCD_ROW_VAR) {
+            nvars = std::max(nvars, r.index + 1);
+        } else if (r.kind == RT_VCD_ROW_ARRAY) {
+            nvars = std::max(nvars, r.index + r.count);
+        }
+    }
+    // A variable's own name decides the format of its code. One with no $var
+    // line of its own takes the vector format if any of its names does.
+    VcdCodes codes{ .scalar = std::vector<uint8_t>(nvars, 1), .other = std::vector<uint32_t>(nvars, VcdCodes::none) };
+    std::vector<uint8_t> named(nvars, 0);
+    for (const rt_vcd_row& r : rows) {
+        if ((r.kind == RT_VCD_ROW_VAR || r.kind == RT_VCD_ROW_ARRAY) && (r.flags & RT_VCD_FLAG_HIDDEN) == 0) {
+            const uint32_t count = r.kind == RT_VCD_ROW_ARRAY ? r.count : 1;
+            std::fill_n(codes.scalar.begin() + r.index, count, vcd_is_scalar(r));
+            std::fill_n(named.begin() + r.index, count, 1);
+        }
+    }
+    for (const rt_vcd_row& r : rows) {
+        if (r.kind == RT_VCD_ROW_ALIAS && named[r.index] == 0 && !vcd_is_scalar(r)) {
+            codes.scalar[r.index] = 0;
+        }
+    }
+    uint32_t next = nvars;
+    for (const rt_vcd_row& r : rows) {
+        if (r.kind == RT_VCD_ROW_ALIAS && vcd_is_scalar(r) != (codes.scalar[r.index] != 0) &&
+            codes.other[r.index] == VcdCodes::none) {
+            codes.other[r.index] = next++;
+        }
+    }
+    return codes;
+}
+
 // Write one $var line and add the variable to the scan table. Shared by the
 // scalar (RT_VCD_ROW_VAR) and per-element array (RT_VCD_ROW_ARRAY) rows; every
 // variable it adds is instrumented with rt_vcd_touch at its write sites, so the
 // flush needs no per-variable scan policy.
-static void vcd_register(std::string_view ref, uint32_t width, uint32_t flags, const uint8_t* mm,
-                         const uint8_t* z) {
-    VcdVar v;
+static void vcd_register(const rt_vcd_row& r,
+                         std::string_view  ref,
+                         const uint8_t*    mm,
+                         const uint8_t*    z,
+                         const VcdCodes&   codes) {
+    const uint32_t width = r.width;
+    const uint32_t flags = r.flags;
+    VcdVar         v;
     v.mm         = mm;
     v.z          = z;
     v.width      = width;
@@ -750,7 +843,12 @@ static void vcd_register(std::string_view ref, uint32_t width, uint32_t flags, c
     v.narrow     = (flags & RT_VCD_FLAG_FOUR_STATE) == 0;
     v.is_real    = (flags & RT_VCD_FLAG_REAL) != 0;
     v.is_event   = (flags & RT_VCD_FLAG_EVENT) != 0;
-    v.idcode     = vcd_idcode(g_vcd.next_id++);
+    const uint32_t index = g_vcd.next_id++;
+    v.scalar             = codes.scalar[index] != 0;
+    v.idcode             = vcd_idcode(index);
+    if (const uint32_t other = codes.other[index]; other != VcdCodes::none) {
+        v.other_suffix = v.scalar ? " " + vcd_idcode(other) + "\n" : vcd_idcode(other) + "\n";
+    }
     v.mm_bytes   = v.narrow ? (width + 7) / 8 : (2 * width + 7) / 8;
     v.z_bytes    = z != nullptr ? (width + 7) / 8 : 0;
     if (v.is_event) {
@@ -782,31 +880,13 @@ static void vcd_register(std::string_view ref, uint32_t width, uint32_t flags, c
     } else {
         v.shadow.assign(static_cast<size_t>(v.mm_bytes) + v.z_bytes, 0);
     }
-    v.suffix     = width == 1 ? v.idcode + "\n" : " " + v.idcode + "\n";
+    v.suffix = v.scalar ? v.idcode + "\n" : " " + v.idcode + "\n";
     if (v.nwords > g_vcd.max_nwords) {
         g_vcd.max_nwords = v.nwords;
     }
-    if ((flags & RT_VCD_FLAG_HIDDEN) != 0) {
-        g_vcd.vars.push_back(std::move(v));
-        return;
+    if ((flags & RT_VCD_FLAG_HIDDEN) == 0) {
+        vcd_var_line(r, ref, v.idcode);
     }
-    // A real declares var type `real`; its size field is meaningless to a reader
-    // (the value is a decimal, not a bit string), so it is always 64 -- what
-    // Verilator writes, and what a shortreal's widened double matches.
-    // An event declares `event`, size 1: it has occurrences, not a value.
-    const char* vtype = v.is_real                          ? "real"
-                        : v.is_event                       ? "event"
-                        : (flags & RT_VCD_FLAG_NET) != 0   ? "wire"
-                                                           : "reg";
-    vcd_puts("$var ");
-    vcd_puts(vtype);
-    vcd_put(' ');
-    vcd_put_dec(v.is_real ? 64 : width);
-    vcd_put(' ');
-    vcd_puts(v.idcode);
-    vcd_put(' ');
-    vcd_puts(ref);
-    vcd_puts(" $end\n");
     g_vcd.vars.push_back(std::move(v));
 }
 
@@ -816,24 +896,6 @@ static void vcd_register(std::string_view ref, uint32_t width, uint32_t flags, c
 // call entirely when it is not.
 extern "C" {
 unsigned char rt_vcd_active = 0;
-}
-
-// The $var line of vcd_register without the variable: the identifier code is the
-// one `target` gets (or got) from vcd_register, a function of its index alone.
-static void vcd_alias(std::string_view name, uint32_t width, uint32_t flags, uint32_t target) {
-    const char* vtype = (flags & RT_VCD_FLAG_REAL) != 0    ? "real"
-                        : (flags & RT_VCD_FLAG_EVENT) != 0 ? "event"
-                        : (flags & RT_VCD_FLAG_NET) != 0   ? "wire"
-                                                           : "reg";
-    vcd_puts("$var ");
-    vcd_puts(vtype);
-    vcd_put(' ');
-    vcd_put_dec((flags & RT_VCD_FLAG_REAL) != 0 ? 64 : width);
-    vcd_put(' ');
-    vcd_puts(vcd_idcode(target));
-    vcd_put(' ');
-    vcd_puts(name);
-    vcd_puts(" $end\n");
 }
 
 extern "C" void rt_vcd_touch(uint32_t idx) {
@@ -857,7 +919,7 @@ extern "C" void rt_vcd_touch_range(uint32_t base, uint32_t count) {
     }
 }
 
-static void vcd_array(const rt_vcd_row& r) {
+static void vcd_array(const rt_vcd_row& r, const VcdCodes& codes) {
     const std::string_view leaf(r.name, r.name_len);
     for (uint32_t k = 0; k < r.count; ++k) {
         // Storage index k maps to declared address left+k (ascending range) or
@@ -866,11 +928,11 @@ static void vcd_array(const rt_vcd_row& r) {
         const std::string ref = std::string(leaf) + "[" + fmt::to_string(addr) + "]";
         const uint8_t*    mm  = r.mm + static_cast<size_t>(k) * r.stride;
         const uint8_t*    z   = r.z != nullptr ? r.z + static_cast<size_t>(k) * r.stride : nullptr;
-        vcd_register(ref, r.width, r.flags, mm, z);
+        vcd_register(r, ref, mm, z, codes);
     }
 }
 
-static void vcd_row(const rt_vcd_row& r) {
+static void vcd_row(const rt_vcd_row& r, const VcdCodes& codes) {
     const std::string_view name(r.name, r.name_len);
     switch (r.kind) {
         case RT_VCD_ROW_SCOPE:
@@ -881,14 +943,14 @@ static void vcd_row(const rt_vcd_row& r) {
             return;
         case RT_VCD_ROW_VAR:
             assert(r.index == g_vcd.vars.size() && "the design and the runtime number dump variables differently");
-            vcd_register(name, r.width, r.flags, r.mm, r.z);
+            vcd_register(r, name, r.mm, r.z, codes);
             return;
         case RT_VCD_ROW_ARRAY:
             assert(r.index == g_vcd.vars.size() && "the design and the runtime number dump variables differently");
-            vcd_array(r);
+            vcd_array(r, codes);
             return;
         case RT_VCD_ROW_ALIAS:
-            vcd_alias(name, r.width, r.flags, r.index);
+            vcd_var_line(r, name, codes.of(r.index, vcd_is_scalar(r)));
             return;
     }
     assert(false && "unknown dump row kind");
@@ -958,8 +1020,9 @@ extern "C" void rt_vcd_dumpvars(void* wheel, uint64_t tick_fs, const rt_vcd_row*
         return;
     }
     g_vcd.start_tick = vcd_now();
+    const VcdCodes codes = vcd_codes({ rows, n });
     for (uint32_t i = 0; i < n; ++i) {
-        vcd_row(rows[i]);
+        vcd_row(rows[i], codes);
     }
     vcd_start();
     vcd_queue_section(VcdSection::Vars); // the step lists every variable's value
