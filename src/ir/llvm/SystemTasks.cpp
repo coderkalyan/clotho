@@ -345,7 +345,7 @@ void BodyEmitter::emit_finish_exit() {
     b_.CreateBr(leave_blocks(0, fn_exit_->teardown_bb));
 }
 
-void BodyEmitter::emit_stop_check(DesignEmitter::Stops stops) {
+void BodyEmitter::emit_stop_check(DesignQueries::Stops stops) {
     if (stops.finish) {
         emit_finish_check();
     }
@@ -363,14 +363,6 @@ void BodyEmitter::emit_finish_check() {
     b_.SetInsertPoint(leave);
     emit_finish_exit();
     b_.SetInsertPoint(go);
-}
-
-DesignEmitter::Stops DesignEmitter::callee_stops(FunctionId id) const {
-    return { .finish = queries_->may_finish(id), .kill = queries_->may_kill(id) };
-}
-
-DesignEmitter::Stops DesignEmitter::virtual_call_stops() const {
-    return { .finish = queries_->any_fn_may_finish(), .kill = queries_->any_fn_may_kill() };
 }
 
 void BodyEmitter::lower_finish(Index i) {

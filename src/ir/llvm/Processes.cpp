@@ -142,7 +142,7 @@ void BodyEmitter::lower_fork_inst(Index i) {
       !kids.empty() &&
       (!mod_.function(static_cast<FunctionId>(static_cast<uint32_t>(kids[0]))).fork_targets.empty() ||
        (design_.design_uses_process_ && std::ranges::any_of(kids, [&](Index kid) {
-            return design_.callee_stops(static_cast<FunctionId>(static_cast<uint32_t>(kid))).kill;
+            return design_.queries_->stops_of(static_cast<FunctionId>(static_cast<uint32_t>(kid))).kill;
         })));
     const std::string fork_where = trace_here();
     const auto        ramp       = [&](Index kid) {
@@ -200,7 +200,7 @@ void BodyEmitter::lower_fork_inst(Index i) {
         b_.CreateBr(nx);
         b_.SetInsertPoint(nx);
         // LRM 20.2. A child that finished the run stops the parent too, and its siblings.
-        if (design_.callee_stops(static_cast<FunctionId>(static_cast<uint32_t>(kid))).finish) {
+        if (design_.queries_->stops_of(static_cast<FunctionId>(static_cast<uint32_t>(kid))).finish) {
             emit_finish_check();
         }
         if (joined != nullptr) {

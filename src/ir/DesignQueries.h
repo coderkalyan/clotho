@@ -135,6 +135,37 @@ public:
     // (`process::self`, `disable fork`), so it must be one.
     bool proc_needs_thread(const Process& p) const;
 
+    // What a call may do to the thread that makes it: end the simulation, or mark the thread itself
+    // for abort by `kill` or `$exit`.
+    struct Stops {
+        bool finish = false;
+        bool kill   = false;
+
+        bool any() const {
+            return finish || kill;
+        }
+    };
+
+    Stops stops_of(FunctionId id) const {
+        return { .finish = may_finish(id), .kill = may_kill(id) };
+    }
+
+    // The same for instruction `i`, which does neither if it is no call. A virtual call can reach any
+    // override.
+    Stops call_stops(const Ir& ir, Index i) const {
+        switch (ir.tag(i)) {
+            case Inst::Tag::Call:
+                return stops_of(ir.extra_data<CallInfo>(ir.payload(i).extra).func);
+            case Inst::Tag::TaskCall:
+                return stops_of(ir.extra_data<TaskCallInfo>(ir.payload(i).extra).func);
+            case Inst::Tag::CallVirtual:
+            case Inst::Tag::TaskCallVirtual:
+                return { .finish = any_fn_may_finish(), .kill = any_fn_may_kill() };
+            default:
+                return {};
+        }
+    }
+
     size_t fork_child_count() const;
 
     bool design_forks() const {

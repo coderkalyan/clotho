@@ -2006,7 +2006,7 @@ void BodyEmitter::lower_loop(Index i) {
     lower_region(ir_->region(lp.cond));
     llvm::Value* take = b_.CreateICmpNE(must_of(lp.pred), zero(1));
     // The passing edge gets its own block so a do-while's first pass is not counted as a test outcome.
-    if (has_feedback_probe(i, feedback::ProbeKind::Edge, 0)) {
+    if (feedback_probe(i, feedback::ProbeKind::Edge, 0) != nullptr) {
         auto* take_bb = llvm::BasicBlock::Create(ctx_, "loop.take", fn_);
         tag_site(b_.CreateCondBr(take, take_bb, exit_bb), i);
         b_.SetInsertPoint(take_bb);

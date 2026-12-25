@@ -494,10 +494,7 @@ private:
 
     void tag_site(llvm::Instruction* br, Index inst, std::span<const uint32_t> case_arms = {});
 
-    struct GenBranch {
-        int64_t  slot  = -1;
-        uint32_t owner = 0;
-    };
+    using GenBranch = std::optional<FeedbackPlan::Counter>;
     GenBranch gen_cond_br(llvm::Value* cond, llvm::BasicBlock* taken, llvm::BasicBlock* other, llvm::MDNode* fallback);
 
     // Bump `g`'s taken counter at the insert point (the head of its taken edge).
@@ -507,8 +504,17 @@ private:
     // Entry probes read (feedback::Body::entry_from), when it has one.
     void emit_group_count(uint32_t g);
 
-    // Whether the body being lowered has the probe (`inst`, `kind`, `edge`).
-    bool has_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge = 0) const;
+    // The probe of the body being lowered, or null.
+    const feedback::Probe* feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge = 0) const;
+
+    // The body being lowered, null when it has nothing to report, or for the second when a run is
+    // not counted.
+    const FeedbackPlan::Place* feedback_place() const;
+    const FeedbackPlan::Place* counted_place() const;
+
+    void emit_count(FeedbackPlan::Counter counter, const char* name);
+
+    llvm::SmallVector<llvm::Metadata*, 4> site_name(const FeedbackPlan::Place& place, uint32_t inst, uint32_t seq);
 
     // Bump the probe (`inst`, `kind`, `edge`) of the body being lowered at the insert
     // point; nothing when the body has no such probe.
@@ -1351,7 +1357,7 @@ private:
 
     // Leave the body if what just ran in this thread finished the run or marked the thread
     // for abort, as `stops` says it may.
-    void emit_stop_check(DesignEmitter::Stops stops);
+    void emit_stop_check(DesignQueries::Stops stops);
 
     void emit_finish_check();
 

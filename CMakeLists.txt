@@ -786,6 +786,7 @@ add_library(clotho_ir_core STATIC
   src/ir/SinkEager.cpp
   src/ir/SelfWaits.cpp
   src/ir/Partition.cpp
+  src/ir/plan/FeedbackPlan.cpp
   src/ir/plan/InstanceTree.cpp
   src/ir/plan/NbaPlan.cpp
   src/ir/plan/RecordLayout.cpp
