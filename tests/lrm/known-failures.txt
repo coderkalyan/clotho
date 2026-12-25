@@ -444,7 +444,6 @@ bug "temporal_properties/sync_accept_on" #526 the pass action does not run when 
 bug "temporal_properties/sync_reject_on" #526 the pass action does not run when an assertion succeeds vacuously
 bug "clocking_blocks/clock_from_program" #137 a clock from a program
 bug "clocking_blocks/clock_pulse" #656 a clocking block misses same-step pulses and edges to x
-bug "clocking_blocks/illegal_skew_unknown" #657 clocking skews: x is accepted, real and `#0ns` are misreported
 bug "clocking_blocks/input_and_output_item_skews" #383 legal code rejected
 bug "clocking_blocks/input_and_output_items" #383 legal code rejected, and TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
 bug "clocking_drives/cycle_delay_forms" #383 legal code rejected
@@ -550,7 +549,6 @@ bug "dynamic_arrays/new_size_unsigned" #731 `new[]` drops the carry of its size 
 bug "dynamic_arrays/read_invalid_struct_init" #225 member initializers ignored in array elements
 bug "array_assignment_and_arguments/assign_cast_size" #726 $cast to a fixed-size array reports success and stores wrong values
 bug "array_assignment_and_arguments/assign_overlap_queue" #720 an assignment to a queue slice is silently dropped
-bug "array_assignment_and_arguments/illegal_ref_slice" #729 a slice passed by ref is reported at a line inside the subroutine
 bug "array_assignment_and_arguments/assign_nonblocking_converts" #733 `d <= f` from a fixed array crashes, and from a queue empties `d`, and TODO: Whole queue or dynamic array from a literal, a fixed array or another container kind
 bug "array_assignment_and_arguments/return_to_fixed" #725 a return between a fixed-size array and a queue or dynamic array fails
 bug "associative_arrays/alloc_inout_missing" #841 a missing associative element passed as `inout` is created only at the return
@@ -1572,7 +1570,6 @@ refused "clocking_blocks/edge_skew_no_edge_clock" TODO: Clocking blocks beyond #
 refused "clocking_blocks/edge_skew_own_edge" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
 refused "clocking_blocks/edge_skew_output" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
 refused "clocking_blocks/edge_skew_with_delay" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
-refused "clocking_blocks/illegal_skew_real" #657 clocking skews: x is accepted, real and `#0ns` are misreported
 refused "clocking_blocks/in_checker" TODO: Checkers
 refused "clocking_blocks/in_generate_loop" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
 refused "clocking_blocks/inout_default_skews" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
