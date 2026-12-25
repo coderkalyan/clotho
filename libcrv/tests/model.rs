@@ -58,6 +58,7 @@ const THREE: Shape = |w, _| Some((vec![w, w, w], 1));
 const SUM: Shape = |w, _| Some((vec![w, w, w], w));
 const TABLE: Shape = |w, k| (w >= 2).then(|| (vec![k], w));
 const NONE: Shape = |w, _| Some((vec![], w));
+const NO_OPERANDS: Shape = |_, _| Some((vec![], 1));
 
 fn truth(value: bool) -> Option<u128> {
     Some(u128::from(value))
@@ -109,13 +110,15 @@ const OPERATORS: &[(&str, Call, Shape, Definition)] = &[
     ("table, other entries", Any(|m, x, to| m.table(x[0], to, &[3, 1, 1])), TABLE,
         |x| [3, 1, 1].get(x.a.min(3) as usize).copied()),
     ("count_ones", To(ModelBuilder::count_ones), RESULT, |x| Some(x.a.count_ones().into())),
+    ("unique of none", Any(|m, _, _| m.unique(&[])), NO_OPERANDS, |_| truth(true)),
+    ("sum of none", Any(|m, _, to| m.sum(to, &[])), NONE, |_| Some(0)),
     ("unique of one", Any(|m, x, _| m.unique(x)), ONE, |_| truth(true)),
     ("unique", Any(|m, x, _| m.unique(x)), THREE, 
         |x| truth(x.all.iter().collect::<BTreeSet<_>>().len() == x.all.len())),
     ("unique with a repeat", Any(|m, x, _| m.unique(&[x[0], x[0]])), ONE, |_| truth(false)),
-    ("sum", Any(|m, x, _| m.sum(x)), SUM,
+    ("sum", Any(|m, x, to| m.sum(to, x)), SUM,
         |x| Some(x.all.iter().map(|&value| u128::from(value)).sum())),
-    ("sum with a repeat", Any(|m, x, _| m.sum(&[x[0], x[1], x[0]])), SAME,
+    ("sum with a repeat", Any(|m, x, to| m.sum(to, &[x[0], x[1], x[0]])), SAME,
         |x| Some(2 * x.a + x.b)),
     ("constant", Any(|m, _, to| m.constant(to, to.max_value())), NONE, |_| Some(u128::MAX)),
 ];
@@ -146,7 +149,7 @@ fn apply(builder: &mut ModelBuilder, call: Call, operands: &[Expr], to: Width) -
 }
 
 /// An expression over variables, observed only through `accepts`, by three models:
-/// `result == input`, `result == result` (which holds exactly when the result is
+/// `result == expected` for a further variable `expected`, `result == result` (which holds exactly when the result is
 /// defined) and `!(result == result)` (which holds for no result).
 struct Probe {
     label: String,
@@ -166,7 +169,7 @@ impl Probe {
             let result = result(&mut m, &variables);
             assert_eq!(m.width(result), width(result_bits), "{label}");
             let other = match observation {
-                0 => m.input(width(result_bits)),
+                0 => m.variable(width(result_bits)),
                 _ => result,
             };
             let mut constraint = m.equal(result, other);
@@ -183,13 +186,13 @@ impl Probe {
     /// Asserts the value for these variables; `None` means undefined.
     #[track_caller]
     fn check(&self, variables: &[u64], expected: Option<u64>) {
-        let (label, [is_input, is_defined, differs]) = (&self.label, &self.models);
+        let (label, [is_expected, is_defined, differs]) = (&self.label, &self.models);
         if let Some(value) = expected {
-            let gives = |value| is_input.accepts(&[value], variables);
+            let gives = |value| is_expected.accepts(&[variables, &[value]].concat());
             let holds = gives(value) && !gives(value ^ 1);
             assert!(holds, "{label}: {variables:?} do not give {value}");
         } else {
-            let holds = is_defined.accepts(&[], variables) || differs.accepts(&[], variables);
+            let holds = is_defined.accepts(variables) || differs.accepts(variables);
             assert!(!holds, "{label}: {variables:?} give a defined result");
         }
     }
@@ -364,7 +367,7 @@ fn solution_counts_with_undefined_results() {
         m.constraint(constraint);
         let model = m.finish().unwrap();
         let pairs = product(&[every_value(4), every_value(4)]);
-        let solutions = pairs.iter().filter(|pair| model.accepts(&[], pair)).count();
+        let solutions = pairs.iter().filter(|pair| model.accepts(pair)).count();
         assert_eq!(solutions, count, "guarded: {guarded}");
     }
 }
@@ -392,6 +395,13 @@ fn inside_matches_its_definition() {
     });
     for (value, member) in [(0, 1), (1, 0), (max - 2, 0), (max - 1, 1), (max, 1)] {
         probe.check(&[value], Some(member));
+    }
+    let list = [0..=max, 5..=5];
+    let probe = Probe::new(format!("inside {list:?}"), &[64], 1, |m, x| {
+        m.inside(x[0], &list)
+    });
+    for value in [0, 5, max] {
+        probe.check(&[value], Some(1));
     }
     // The bounds of an empty range need not fit.
     let list = [RangeInclusive::new(100, 3)];
@@ -437,19 +447,27 @@ fn equal_nodes_are_shared() {
         "constants of different widths"
     );
     assert_ne!(m.variable(width(8)), x, "variables are always new");
-    assert_ne!(
-        m.input(width(8)),
-        m.input(width(8)),
-        "inputs are always new"
-    );
-    let mut twice = ModelBuilder::new();
-    let y = twice.variable(width(8));
-    assert_eq!(twice.not(y), twice.not(y));
-    assert_eq!(
-        twice.finish().unwrap().len(),
-        2,
-        "len counts a shared node once"
-    );
+    let resizes: [(&str, Resize, [u32; 2]); 4] = [
+        ("zero_extend", ModelBuilder::zero_extend, [9, 10]),
+        ("sign_extend", ModelBuilder::sign_extend, [9, 10]),
+        ("truncate", ModelBuilder::truncate, [3, 4]),
+        ("count_ones", ModelBuilder::count_ones, [4, 5]),
+    ];
+    for (name, method, widths) in resizes {
+        let [first, second] = widths.map(|bits| method(&mut m, x, width(bits)));
+        assert_ne!(first, second, "{name} to {widths:?}");
+        assert_eq!(
+            [first, second].map(|e| m.width(e)),
+            widths.map(width),
+            "{name}"
+        );
+    }
+    let y = m.variable(width(8));
+    assert_eq!(m.sum(width(8), &[x, y]), m.add(x, y), "sum of two");
+    assert_eq!(m.sum(width(8), &[x]), x, "sum of one");
+    let [p, q] = [(); 2].map(|()| m.variable(width(1)));
+    assert_eq!(m.equivalent(p, q), m.equal(p, q), "equivalent is equal");
+    assert_eq!(m.logical_not(p), m.not(p), "logical_not is not");
 
     // Only commutative operators, `sum` and `unique` ignore the order of operands.
     let mut m = ModelBuilder::new();
@@ -463,15 +481,24 @@ fn equal_nodes_are_shared() {
             "swapped operands of {name}"
         );
     }
+    let bit = width(1);
     for order in [[a, c, b], [b, a, c], [c, b, a]] {
-        assert_eq!(m.sum(&order), m.sum(&[a, b, c]), "sum of {order:?}");
+        assert_eq!(
+            m.sum(bit, &order),
+            m.sum(bit, &[a, b, c]),
+            "sum of {order:?}"
+        );
         assert_eq!(
             m.unique(&order),
             m.unique(&[a, b, c]),
             "unique of {order:?}"
         );
     }
-    assert_ne!(m.sum(&[a, a, b]), m.sum(&[a, b]), "sum keeps duplicates");
+    assert_ne!(
+        m.sum(bit, &[a, a, b]),
+        m.sum(bit, &[a, b]),
+        "sum keeps duplicates"
+    );
     assert_ne!(
         m.unique(&[a, a, b]),
         m.unique(&[a, b]),
@@ -511,42 +538,19 @@ fn simplification_is_limited() {
     assert_ne!(m.not(inverted), x);
 }
 
-/// Variables, inputs and constraints are listed, and passed, in the order they were
-/// made; a node lists its operands in order, all numbered before it.
+/// Values are passed in the order the variables were made, and constraints are
+/// numbered in the order they were made.
 #[test]
-fn models_keep_their_order() {
+fn creation_order_is_kept() {
     let mut m = ModelBuilder::new();
-    let (y, x) = (m.input(width(1)), m.variable(width(1)));
-    let (z, w) = (m.input(width(4)), m.variable(width(4)));
-    let cases = [
-        ("subtract", m.subtract(x, y), vec![x, y]),
-        ("select", m.select(x, z, w), vec![x, z, w]),
-        ("table", m.table(z, width(4), &[1]), vec![z]),
-        ("add", m.add(x, y), vec![y, x]),
-        ("sum", m.sum(&[w, z, w]), vec![z, w, w]),
-        ("unique", m.unique(&[w, z]), vec![z, w]),
-    ];
-    let (first, second) = (m.equal(y, x), m.equal(z, w));
+    let [x, y] = [(); 2].map(|()| m.variable(width(8)));
+    let [one, two] = [1, 2].map(|value| m.constant(width(8), value));
+    let (first, second) = (m.equal(y, two), m.equal(x, one));
     let ids = [first, second, first].map(|constraint| m.constraint(constraint));
     assert_eq!(ids.map(|id| id.index()), [0, 1, 2]);
     let model = m.finish().unwrap();
-    assert_eq!(model.inputs(), [y, z]);
-    assert_eq!(model.variables(), [x, w]);
-    assert_eq!(model.constraints(), [first, second, first]);
-    assert_eq!([y, w, second].map(|e| model.width(e).bits()), [1, 4, 1]);
-    assert!(model.accepts(&[1, 3], &[1, 3]));
-    assert!(!model.accepts(&[1, 3], &[0, 3]) && !model.accepts(&[1, 3], &[1, 2]));
-    for (name, expression, operands) in cases {
-        let listed: Vec<Expr> = model.node(expression).operands().collect();
-        assert_eq!(listed, operands, "operands of {name}");
-        assert!(
-            listed
-                .iter()
-                .all(|operand| operand.index() < expression.index()),
-            "{name}"
-        );
-        assert!(expression.index() < model.len(), "{name}");
-    }
+    assert!(model.accepts(&[1, 2]));
+    assert!(!model.accepts(&[2, 1]) && !model.accepts(&[1, 1]));
 }
 
 /// Evaluation does not recurse, so a very deep graph evaluates on a small stack.
@@ -559,7 +563,7 @@ fn deep_graphs_evaluate() {
     let constraint = m.equal(chain, total);
     m.constraint(constraint);
     let model = m.finish().unwrap();
-    assert!(model.accepts(&[], &[0]) && !model.accepts(&[], &[1]));
+    assert!(model.accepts(&[0]) && !model.accepts(&[1]));
 }
 
 /// A width is from 1 to 64 bits, and without constraints every value is accepted, even
@@ -569,13 +573,13 @@ fn a_model_without_constraints_accepts_everything() {
     assert!((1..=64).all(|bits| Width::new(bits).is_some()));
     assert!(Width::new(0).or(Width::new(65)).is_none());
     let empty = ModelBuilder::new().finish().unwrap();
-    assert!(empty.is_empty() && empty.accepts(&[], &[]));
+    assert!(empty.accepts(&[]));
     let mut m = ModelBuilder::new();
-    let (long, zero) = (m.input(width(64)), m.constant(width(64), 0));
+    let (long, zero) = (m.variable(width(64)), m.constant(width(64), 0));
     m.variable(width(1));
     m.divide_unsigned(long, zero);
     let model = m.finish().unwrap();
-    assert!(model.accepts(&[u64::MAX], &[0]) && model.accepts(&[0], &[1]));
+    assert!(model.accepts(&[u64::MAX, 0]) && model.accepts(&[0, 1]));
 }
 
 /// A wrong operand is reported by operator, position and problem, with its widths in the
@@ -585,8 +589,9 @@ fn a_model_without_constraints_accepts_everything() {
 fn wrong_operands_are_reported() {
     use OperandError::{ConcatTooWide, DoesNotFit, Empty, Mismatch, Resize};
     let [w1, w13, w29, w40, w64] = [1, 13, 29, 40, 64].map(width);
-    let (differ, wide, big, long, longer, grow, shrink) = (
+    let (differ, narrow, wide, big, long, longer, grow, shrink) = (
         Mismatch { expected: w13, found: w29 },
+        Mismatch { expected: w29, found: w13 },
         Mismatch { expected: w1, found: w13 },
         DoesNotFit { value: 1 << 13, width: w13 },
         ConcatTooWide { high: w40, low: w29 },
@@ -606,10 +611,11 @@ fn wrong_operands_are_reported() {
         ("select", 2, differ, &[1, 13, 29], |m, x, _| m.select(x[0], x[1], x[2])),
         ("constraint", 0, wide, &[13], |m, x, _| { m.constraint(x[0]); x[0] }),
         ("unique", 2, differ, &[13, 29], |m, x, _| m.unique(&[x[0], x[0], x[1]])),
-        ("sum", 1, differ, &[13, 29], |m, x, _| m.sum(x)),
-        ("unique", 0, Empty, &[], |m, _, _| m.unique(&[])),
-        ("sum", 0, Empty, &[], |m, _, _| m.sum(&[])),
-        ("table", 0, Empty, &[13], |m, x, to| m.table(x[0], to, &[])),
+        ("sum", 1, differ, &[13, 29], |m, x, to| m.sum(to, x)),
+        // Positions are those of the call, not of the order the operands were made.
+        ("add", 1, narrow, &[13, 29], |m, x, _| m.add(x[1], x[0])),
+        ("sum", 1, narrow, &[13, 29], |m, x, _| m.sum(width(29), &[x[1], x[0]])),
+        ("table", 1, Empty, &[13], |m, x, to| m.table(x[0], to, &[])),
         ("table", 1, big, &[13], |m, x, to| m.table(x[0], to, &[0, 1 << 13])),
         ("constant", 0, big, &[], |m, _, to| m.constant(to, 1 << 13)),
         ("inside", 1, big, &[13], |m, x, _| m.inside(x[0], &[1..=2, 0..=1 << 13])),
@@ -650,6 +656,7 @@ fn wrong_operands_are_reported() {
             Resize { from, to } => vec![from, to],
             ConcatTooWide { high, low } => vec![high, low],
             Empty => vec![],
+            other => panic!("unexpected problem {other:?}"),
         };
         let message = (&error as &dyn std::error::Error).to_string();
         assert!(message.contains(operator), "{message:?} lacks {operator}");
@@ -665,13 +672,17 @@ fn wrong_operands_are_reported() {
 fn misuse_panics() {
     let mut larger = ModelBuilder::new();
     let foreign = [(); 9].map(|()| larger.variable(width(1)))[8];
-    let uses: [(&str, Foreign); 7] = [
+    let uses: [(&str, Foreign); 11] = [
         ("width", |m, _, x| _ = m.width(x)),
         ("not", |m, _, x| _ = m.not(x)),
         ("add", |m, own, x| _ = m.add(own, x)),
         ("shift_left", |m, own, x| _ = m.shift_left(own, x)),
         ("select", |m, own, x| _ = m.select(own, own, x)),
-        ("sum", |m, own, x| _ = m.sum(&[own, x])),
+        ("sum", |m, own, x| _ = m.sum(width(1), &[own, x])),
+        ("unique", |m, _, x| _ = m.unique(&[x])),
+        ("inside", |m, _, x| _ = m.inside(x, &[])),
+        ("table", |m, _, x| _ = m.table(x, width(1), &[0])),
+        ("count_ones", |m, _, x| _ = m.count_ones(x, width(1))),
         ("constraint", |m, _, x| _ = m.constraint(x)),
     ];
     let panics = |action: &mut dyn FnMut()| catch_unwind(AssertUnwindSafe(action)).is_err();
@@ -687,26 +698,14 @@ fn misuse_panics() {
         );
     }
     let mut m = ModelBuilder::new();
-    m.input(width(4));
+    m.variable(width(4));
     m.variable(width(8));
     let never = m.constant(width(1), 0);
     m.constraint(never);
     let model = m.finish().unwrap();
-    assert!(panics(&mut || _ = model.width(foreign)), "Model::width");
-    assert!(panics(&mut || _ = model.node(foreign)), "Model::node");
-    let wrong: [(&[u64], &[u64]); 6] = [
-        (&[], &[0]),
-        (&[0, 0], &[0]),
-        (&[0], &[]),
-        (&[0], &[0, 0]),
-        (&[16], &[0]),
-        (&[0], &[256]),
-    ];
-    for (inputs, values) in wrong {
-        let mut action = || _ = model.accepts(inputs, values);
-        assert!(
-            panics(&mut action),
-            "accepts({inputs:?}, {values:?}) does not panic"
-        );
+    let wrong: [&[u64]; 6] = [&[], &[0], &[0, 0, 0], &[16, 0], &[0, 256], &[0, u64::MAX]];
+    for values in wrong {
+        let mut action = || _ = model.accepts(values);
+        assert!(panics(&mut action), "accepts({values:?}) does not panic");
     }
 }
