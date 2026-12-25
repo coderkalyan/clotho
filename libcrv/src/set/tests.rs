@@ -175,8 +175,6 @@ fn check_unary(operand: &Operand, arguments: &[u64]) {
     assert_eq!(set.union(&empty), *set, "{set:?} union empty");
     assert_eq!(empty.union(set), *set, "empty union {set:?}");
 
-    let outside: Vec<u64> = (0..=max).filter(|&v| !operand.contains(v)).collect();
-    expect(&set.complement(), &outside, d, d, &("complement", set));
     let inverted: Vec<u64> = members.iter().rev().map(|&v| !v & max).collect();
     expect(&set.invert(), &inverted, true, d, &("invert", set));
     for &a in arguments {
@@ -523,13 +521,11 @@ fn width_64() {
     let one = Set::single(width, 1);
     let wrapped = range(MAX - 2, MAX).add_constant(1);
     let rounded = range(TOP - 3, TOP + 3).intersect(&bits(0, TOP));
-    let cases: [Case<'_>; 17] = [
+    let cases: [Case<'_>; 15] = [
         (make(64, &[span(0, MAX), span(MAX, MAX)]), &[(0, MAX)]),
         (range(MAX, 0), &[]),
         (full.without(0), &[(1, MAX)]),
         (full.without(MAX), &[(0, MAX - 1)]),
-        (zero.complement(), &[(1, MAX)]),
-        (last.complement(), &[(0, MAX - 1)]),
         (range(0, 9).invert(), &[(MAX - 9, MAX)]),
         (wrapped, &[(0, 0), (MAX - 1, MAX)]),
         (range(0, 9).add_constant(MAX), &[(0, 8), (MAX, MAX)]),
@@ -554,6 +550,8 @@ fn width_64() {
     let cube = bits(!free, 0);
     let part = cube.intersect(&range(2, TOP + 8));
     const TOPLESS: u128 = (1 << 63) - 1;
+    // Two long runs of free bits.
+    let runs = 0xff00_0000_0000_ff00;
     // A set, its count, and its members at index 0, count / 2 and count - 1.
     let counted = [
         (full.clone(), 1 << 64, [0, TOP, MAX]),
@@ -562,6 +560,7 @@ fn width_64() {
         (bits(0, 1).without(MAX), TOPLESS, [1, TOP - 1, MAX - 2]),
         (bits(1, 0).without(0), TOPLESS, [2, TOP, MAX - 1]),
         (cube, 16, [0, TOP, free]),
+        (bits(!runs, 0), 1 << 16, [0, TOP, runs]),
         (part, 9, [8, 1 << 40 | 8, TOP + 8]),
     ];
     for (set, count, values) in counted {

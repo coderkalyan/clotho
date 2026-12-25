@@ -6,14 +6,13 @@
 //! change of width, a sign extension and a concatenation. A backward rule intersects an operand
 //! with the values that can give a member of the result.
 
-use super::few_values;
 use super::with_residues;
 use crate::model::{BinaryOperator, UnaryOperator};
 use crate::set::{Range, Set};
 use crate::width::Width;
 
 /// The most values of a shift amount that are handled one by one.
-const MAX_AMOUNTS: u64 = 32;
+pub(super) const MAX_AMOUNTS: u64 = 32;
 
 pub(super) fn unary_forward(operator: UnaryOperator, width: Width, operand: &Set) -> Set {
     match operator {
@@ -25,7 +24,7 @@ pub(super) fn unary_forward(operator: UnaryOperator, width: Width, operand: &Set
             let (least, most) = one_counts(operand);
             // The count of every member lies between these, and is cut to the width.
             let counts = (least..=most).map(|count| count & width.max_value());
-            Set::from_ranges(width, counts.map(point))
+            Set::from_ranges(width, counts.map(Range::single))
         }
     }
 }
@@ -74,7 +73,7 @@ pub(super) fn binary_forward(
         And | Or | Xor => bitwise(operator, left, right),
         Concat => concat(left, right),
         // The result of a shift is that of one of the amounts.
-        ShiftLeft | ShiftRight | ShiftRightSigned => match amounts(right) {
+        ShiftLeft | ShiftRight | ShiftRightSigned => match right.members_up_to(MAX_AMOUNTS) {
             Some(amounts) => amounts.fold(Set::empty(width), |joined, amount| {
                 joined.union(&shift(operator, left, amount))
             }),
@@ -113,14 +112,6 @@ pub(super) fn binary_backward(
 fn one_counts(set: &Set) -> (u64, u64) {
     let most = set.width().bits() - set.zeros().count_ones();
     (set.ones().count_ones().into(), most.into())
-}
-
-/// The range that holds `value` alone.
-fn point(value: u64) -> Range {
-    Range {
-        low: value,
-        high: value,
-    }
 }
 
 /// The value with the `bits` lowest bits set.
@@ -340,13 +331,6 @@ fn bitwise_backward(operator: BinaryOperator, result: &Set, operand: &mut Set, o
     }
 }
 
-/// The values of a shift amount, if they are few enough to be handled one by one.
-fn amounts(amount: &Set) -> Option<impl Iterator<Item = u64>> {
-    let single = amount.as_single();
-    let few = few_values(amount, MAX_AMOUNTS);
-    (single.is_some() || few.is_some()).then(|| single.into_iter().chain(few.into_iter().flatten()))
-}
-
 /// For a shift of a value of `width` bits by `amount`: the distance that has the same effect, and
 /// how many bits of the value stay in the result. `None` if no bit stays.
 fn shift_distance(operator: BinaryOperator, width: Width, amount: u64) -> Option<(u32, Width)> {
@@ -401,7 +385,7 @@ fn shift_backward(operator: BinaryOperator, result: &Set, value: &mut Set, amoun
 
 /// Narrows the value and the amount of a shift.
 fn shifts_backward(operator: BinaryOperator, result: &Set, value: &mut Set, amount: &mut Set) {
-    let Some(amounts) = amounts(amount) else {
+    let Some(amounts) = amount.members_up_to(MAX_AMOUNTS) else {
         return;
     };
     // A solution has one of these amounts, so its value survives the narrowing for that amount,
@@ -413,7 +397,7 @@ fn shifts_backward(operator: BinaryOperator, result: &Set, value: &mut Set, amou
         shift_backward(operator, result, &mut narrowed, shift_amount);
         if !narrowed.is_empty() {
             values = values.union(&narrowed);
-            possible.push(point(shift_amount));
+            possible.push(Range::single(shift_amount));
         }
     }
     *value = value.intersect(&values);

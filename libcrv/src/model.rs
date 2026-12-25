@@ -9,6 +9,7 @@ use std::fmt;
 use std::ops::RangeInclusive;
 
 use crate::evaluate::evaluate;
+use crate::set::Range;
 use crate::width::Width;
 
 /// An expression of the [`ModelBuilder`] that returned it, and of the [`Model`] that
@@ -180,7 +181,7 @@ pub(crate) enum Node {
         /// The value looked for.
         value: Expr,
         /// Nonempty ranges in ascending order that neither overlap nor touch.
-        ranges: Box<[RangeInclusive<u64>]>,
+        ranges: Box<[Range]>,
     },
     /// The entry at `index`.
     Table {
@@ -918,13 +919,19 @@ fn sorted(operands: &[Expr]) -> Box<[Expr]> {
 
 /// The values of `ranges` as nonempty ascending ranges that neither overlap nor
 /// touch, so that equal sets give equal lists.
-fn join(ranges: impl Iterator<Item = RangeInclusive<u64>>) -> Box<[RangeInclusive<u64>]> {
-    let mut joined: Vec<_> = ranges.filter(|range| !range.is_empty()).collect();
-    joined.sort_unstable_by_key(|range| *range.start());
+fn join(ranges: impl Iterator<Item = RangeInclusive<u64>>) -> Box<[Range]> {
+    let mut joined: Vec<Range> = ranges
+        .filter(|range| !range.is_empty())
+        .map(|range| Range {
+            low: *range.start(),
+            high: *range.end(),
+        })
+        .collect();
+    joined.sort_unstable_by_key(|range| range.low);
     joined.dedup_by(|next, last| {
-        let meets = *next.start() <= last.end().saturating_add(1);
+        let meets = next.low <= last.high.saturating_add(1);
         if meets {
-            *last = *last.start()..=*last.end().max(next.end());
+            last.high = last.high.max(next.high);
         }
         meets
     });
