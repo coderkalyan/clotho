@@ -1052,7 +1052,7 @@ ir::Index Lowerer::bits_of_expr(const Expression& e, hir::Builder& b, ir::Source
     if (ct.isUnpackedArray() && !ct.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
         emit_container_store(tmp, ty, e, b, l);
     } else {
-        emit_struct_store(tmp, ty, e, hir::Inst::Tag::Store, b, l);
+        emit_struct_store(tmp, ty, e, b, l);
     }
 
     return bitstream_width(tmp, t, b, l);
@@ -1086,11 +1086,11 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, hir:
     const auto add_into = [&](const TempCell& acc, ir::Index w) {
         const ir::Place slot = acc.lv(b, l);
         const ir::Index cur  = b.load(acc.lv(b, l), l);
-        b.store(slot, b.binary(T::Add, cur, w, l), l);
+        b.assign(slot, b.binary(T::Add, cur, w, l), l);
     };
     const auto zeroed = [&](const TempCell& acc) {
         const ir::Place slot = acc.lv(b, l);
-        b.store(slot, count(0), l);
+        b.assign(slot, count(0), l);
     };
 
     const slang::ast::Type& ct = t.getCanonicalType();
@@ -1133,7 +1133,7 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, hir:
         zeroed(acc);
         const ir::Place ok_lv    = ok.lv(b, l);
         const ir::Index ok_first = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::First, aty, l), bit1, false, l);
-        b.store(ok_lv, ok_first, l);
+        b.assign(ok_lv, ok_first, l);
 
         b.open_region();
         const ir::Index      pred = b.load(ok.lv(b, l), l);
@@ -1146,7 +1146,7 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, hir:
         b.open_region();
         const ir::Place ok_step = ok.lv(b, l);
         const ir::Index ok_next = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::Next, aty, l), bit1, false, l);
-        b.store(ok_step, ok_next, l);
+        b.assign(ok_step, ok_next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
@@ -1172,9 +1172,9 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, hir:
     const TempCell bound = make_temp_cell(i32, "bits_n");
     zeroed(acc);
     const ir::Place bound_lv = bound.lv(b, l);
-    b.store(bound_lv, b.convert(count32, i32, true, l), l);
+    b.assign(bound_lv, b.convert(count32, i32, true, l), l);
     const ir::Place idx_lv = idx.lv(b, l);
-    b.store(idx_lv, b.constant(module_.pool.put_int(i32, 0), l), l);
+    b.assign(idx_lv, b.constant(module_.pool.put_int(i32, 0), l), l);
 
     b.open_region();
     const ir::Index      cur  = b.load(idx.lv(b, l), l);
@@ -1197,7 +1197,7 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, hir:
     const ir::Place idx_slot = idx.lv(b, l);
     const ir::Index sc       = b.load(idx.lv(b, l), l);
     const ir::Index one      = b.constant(module_.pool.put_int(i32, 1), l);
-    b.store(idx_slot, b.binary(T::Add, sc, one, l), l);
+    b.assign(idx_slot, b.binary(T::Add, sc, one, l), l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
@@ -3056,18 +3056,18 @@ ir::Index Lowerer::build_container_p_string(ir::Place               lv,
         const std::array<ir::Index, 2> parts{ b.load(out.lv(b, l), l), piece };
         const ir::Place                dst    = out.lv(b, l);
         const ir::Index                joined = b.concat(parts, l);
-        b.store(dst, joined, l);
+        b.assign(dst, joined, l);
     };
 
     const ir::Place out_lv = out.lv(b, l);
     const ir::Index open   = str_const("'{");
-    b.store(out_lv, open, l);
+    b.assign(out_lv, open, l);
     const ir::Place bound_lv = bound.lv(b, l);
     const ir::Index count    = b.convert(is_q ? b.queue_size(lv, ty, l) : b.dyn_array_size(lv, ty, l), i32, true, l);
-    b.store(bound_lv, count, l);
+    b.assign(bound_lv, count, l);
     const ir::Place idx_lv   = idx.lv(b, l);
     const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-    b.store(idx_lv, idx_init, l);
+    b.assign(idx_lv, idx_init, l);
 
     b.open_region();
     const ir::Index      cur  = b.load(idx.lv(b, l), l);
@@ -3094,7 +3094,7 @@ ir::Index Lowerer::build_container_p_string(ir::Place               lv,
     const ir::Index sc   = b.load(idx.lv(b, l), l);
     const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
     const ir::Index next = b.binary(T::Add, sc, one, l);
-    b.store(slot, next, l);
+    b.assign(slot, next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
@@ -3139,19 +3139,19 @@ ir::Index Lowerer::build_assoc_p_string(ir::Place               lv,
         const std::array<ir::Index, 2> parts{ b.load(out.lv(b, l), l), piece };
         const ir::Place                dst    = out.lv(b, l);
         const ir::Index                joined = b.concat(parts, l);
-        b.store(dst, joined, l);
+        b.assign(dst, joined, l);
     };
     const ir::Place out_lv = out.lv(b, l);
     const ir::Index open   = str_const("'{");
-    b.store(out_lv, open, l);
+    b.assign(out_lv, open, l);
     // `more` is "an entry has already been emitted", i.e. the separator flag. A
     // key walk has no index to compare against zero the way the queue loop does.
     const ir::Place more_lv   = more.lv(b, l);
     const ir::Index more_zero = b.constant(module_.pool.put_int(bit1, 0), l);
-    b.store(more_lv, more_zero, l);
+    b.assign(more_lv, more_zero, l);
     const ir::Place ok_lv    = ok.lv(b, l);
     const ir::Index ok_first = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::First, ty, l), bit1, false, l);
-    b.store(ok_lv, ok_first, l);
+    b.assign(ok_lv, ok_first, l);
 
     b.open_region();
     const ir::Index      pred = b.load(ok.lv(b, l), l);
@@ -3166,7 +3166,7 @@ ir::Index Lowerer::build_assoc_p_string(ir::Place               lv,
     b.cond(b.load(more.lv(b, l), l), sep_r, nosep_r, l);
     const ir::Place more_set_lv = more.lv(b, l);
     const ir::Index more_one    = b.constant(module_.pool.put_int(bit1, 1), l);
-    b.store(more_set_lv, more_one, l);
+    b.assign(more_set_lv, more_one, l);
     std::string            efrag;
     std::vector<ir::FmtArg> eargs;
     // The key prints by the same leaf rules as any other %p element, so an enum
@@ -3197,7 +3197,7 @@ ir::Index Lowerer::build_assoc_p_string(ir::Place               lv,
     b.open_region();
     const ir::Place ok_step_lv = ok.lv(b, l);
     const ir::Index ok_next    = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::Next, ty, l), bit1, false, l);
-    b.store(ok_step_lv, ok_next, l);
+    b.assign(ok_step_lv, ok_next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);

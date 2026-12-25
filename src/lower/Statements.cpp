@@ -783,10 +783,12 @@ void Lowerer::lower_fork(const BlockStatement& blk, hir::Builder& b) {
         // A process body's other variables are module signals, which a child
         // reaches as the body does.
         d.locals = &no_locals;
-        for (const ValueSymbol* sym : proc_fork_refs_) {
-            if (proc_fork_boxes_.contains(sym)) {
-                boxed_syms.insert(sym);
-            }
+    }
+    // A process body's captured automatics are in boxes of the process, which a
+    // fork in one of its randsequence productions takes as the body's own do.
+    for (const ValueSymbol* sym : proc_fork_refs_) {
+        if (proc_fork_boxes_.contains(sym)) {
+            boxed_syms.insert(sym);
         }
     }
     d.boxed = &boxed_syms;
@@ -816,10 +818,11 @@ void Lowerer::lower_fork(const BlockStatement& blk, hir::Builder& b) {
         const char* enclosing = fn_ctx_->is_task ? "task" : "function";
         // Every capture rides a GC box: made at body entry for a formal or the
         // return variable, at its declaration for an automatic the body declares,
-        // in the driver for a `rand join` operand's formal. A frame symbol with none
-        // is one nothing boxes.
+        // in the driver for a `rand join` operand's formal, or, seen from a
+        // randsequence production, at the declaration in the process body. A
+        // symbol with none is one nothing boxes.
         for (const ValueSymbol* sym : captures) {
-            if (!fn_ctx_->boxed.contains(sym)) {
+            if (!fn_ctx_->boxed.contains(sym) && !proc_fork_boxes_.contains(sym)) {
                 internal_error("internal: " + std::string(kind_name) + " child that reads the enclosing " + enclosing +
                                "'s '" + std::string(sym->name) + "' has no capture box");
             }
@@ -1093,11 +1096,11 @@ void Lowerer::lower_var_decl(const VariableSymbol& vs, hir::Builder& b, bool for
     if (const Expression* init = vs.getInitializer()) {
         const ir::SourceLoc l = loc(*init);
         if (is_aggregate(vs.getType()) || is_unpacked_container(vs.getType())) {
-            emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, hir::Inst::Tag::Store, b, l);
+            emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, b, l);
         } else {
             const ir::Place dst = value_lvalue(vs, b, l);
             const ir::Index rhs = lower_expr(*init, b);
-            b.store(dst, rhs, l);
+            b.assign(dst, rhs, l);
         }
         return;
     }
@@ -1139,10 +1142,10 @@ void Lowerer::emit_default_init(ir::Place lv, ir::Ref ty, hir::Builder& b, ir::S
             // same task do not share one -- which is the whole reason an
             // automatic event cannot take a baked constant handle the way a
             // static one does.
-            b.store(lv, b.event_new(l), l);
+            b.assign(lv, b.event_new(l), l);
             return;
         case ir::Type::Kind::String:
-            b.store(lv, b.constant(string_value_ref(""), l), l);
+            b.assign(lv, b.constant(string_value_ref(""), l), l);
             return;
         case ir::Type::Kind::UnpackedArray: {
             // Unrolled per element, in declared-address order, like every other
@@ -1173,14 +1176,14 @@ void Lowerer::emit_default_init(ir::Place lv, ir::Ref ty, hir::Builder& b, ir::S
     // A singular leaf: a packed value (a packed struct / union included), a real,
     // or a handle word (a class handle / chandle powers on null == 0).
     if (module_.pool.is_float(ty)) {
-        b.store(lv, b.constant(module_.pool.put_real(ty, 0.0), l), l);
+        b.assign(lv, b.constant(module_.pool.put_real(ty, 0.0), l), l);
         return;
     }
     const ir::Layout lay = module_.pool.layout(ty);
     const uint32_t   w   = lay.width == 0 ? 1 : lay.width;
     const ir::Ref    dv  = lay.domain == ir::Domain::Four ? svint_to_ref(slang::SVInt::createFillX(w, false), ty)
                                                           : module_.pool.put_int(ty, 0);
-    b.store(lv, b.constant(dv, l), l);
+    b.assign(lv, b.constant(dv, l), l);
 }
 
 // The initializer a variable's declaration carries (LRM 6.8). The variable a
@@ -1258,11 +1261,11 @@ void Lowerer::lower_var_initializer(const VariableSymbol& vs) {
     hir::Builder&       b = *preinit_;
     const ir::SourceLoc l = loc(*init);
     if (is_aggregate(vs.getType()) || is_unpacked_container(vs.getType())) {
-        emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, hir::Inst::Tag::Store, b, l);
+        emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, b, l);
     } else {
         const ir::Place dst = value_lvalue(vs, b, l);
         const ir::Index rhs = lower_expr(*init, b);
-        b.store(dst, rhs, l);
+        b.assign(dst, rhs, l);
     }
 }
 
@@ -1428,10 +1431,10 @@ void Lowerer::lower_repeat(const RepeatLoopStatement& r, hir::Builder& b) {
     const TempCell  counter   = make_temp_cell(ty, "repeat_count");
     const ir::Place bound_lv  = bound.lv(b, l);
     const ir::Index bound_val = coerce(lower_expr(r.count, b), *r.count.type, ty, b, l);
-    b.store(bound_lv, bound_val, l);
+    b.assign(bound_lv, bound_val, l);
     const ir::Place counter_lv = counter.lv(b, l);
     const ir::Index zero       = b.constant(module_.pool.put_int(ty, 0), l);
-    b.store(counter_lv, zero, l);
+    b.assign(counter_lv, zero, l);
 
     b.open_region();
     const ir::Index      cur  = b.load(counter.lv(b, l), l);
@@ -1448,7 +1451,7 @@ void Lowerer::lower_repeat(const RepeatLoopStatement& r, hir::Builder& b) {
     const ir::Index step_cur = b.load(counter.lv(b, l), l);
     const ir::Index one      = b.constant(module_.pool.put_int(ty, 1), l);
     const ir::Index next     = b.binary(hir::Inst::Tag::Add, step_cur, one, l);
-    b.store(counter.lv(b, l), next, l);
+    b.assign(counter.lv(b, l), next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
@@ -1596,7 +1599,7 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::
     // nothing to snapshot.
     const slang::ConstantRange r         = *d.range;
     const bool                 ascending = r.left <= r.right;
-    b.store(iter_lv, b.constant(module_.pool.put_int(ty, static_cast<uint64_t>(static_cast<uint32_t>(r.left))), l), l);
+    b.assign(iter_lv, b.constant(module_.pool.put_int(ty, static_cast<uint64_t>(static_cast<uint32_t>(r.left))), l), l);
 
     b.open_region();
     const ir::Index cur = b.load(iter_lv, l);
@@ -1618,7 +1621,7 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::
     const ir::Index step_cur = b.load(iter_lv, l);
     const ir::Index one      = b.constant(module_.pool.put_int(ty, 1), l);
     const ir::Index next     = b.binary(ascending ? hir::Inst::Tag::Add : hir::Inst::Tag::Sub, step_cur, one, l);
-    b.store(iter_lv, next, l);
+    b.assign(iter_lv, next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
@@ -1641,8 +1644,8 @@ void Lowerer::lower_foreach_runtime_dim(const ForeachLoopStatement& f,
     const TempCell  bound     = make_temp_cell(ty, "foreach_bound");
     const ir::Place                      bound_lv  = bound.lv(b, l);
     const ir::Index                      bound_val = b.convert(len, ty, d.loopVar->getType().isSigned(), l);
-    b.store(bound_lv, bound_val, l);
-    b.store(iter_lv, b.constant(module_.pool.put_int(ty, 0), l), l);
+    b.assign(bound_lv, bound_val, l);
+    b.assign(iter_lv, b.constant(module_.pool.put_int(ty, 0), l), l);
 
     b.open_region();
     const ir::Index      cur         = b.load(iter_lv, l);
@@ -1658,7 +1661,7 @@ void Lowerer::lower_foreach_runtime_dim(const ForeachLoopStatement& f,
     b.open_region();
     const ir::Index step_cur = b.load(iter_lv, l);
     const ir::Index one      = b.constant(module_.pool.put_int(ty, 1), l);
-    b.store(iter_lv, b.binary(hir::Inst::Tag::Add, step_cur, one, l), l);
+    b.assign(iter_lv, b.binary(hir::Inst::Tag::Add, step_cur, one, l), l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
@@ -1684,14 +1687,14 @@ void Lowerer::lower_foreach_assoc_dim(const ForeachLoopStatement& f,
     const ir::Place first_base = foreach_base_lv(f, dim, b, l);
     const ir::Index first_hit  = b.assoc_traverse(first_base, key.lv(b, l), Step::First, aty, l);
     const ir::Index first_ok   = b.convert(first_hit, bit1, false, l);
-    b.store(first_lv, first_ok, l);
+    b.assign(first_lv, first_ok, l);
 
     b.open_region();
     const ir::Index      pred = b.load(ok.lv(b, l), l);
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
-    emit_agg_copy(iter_lv, key.lv(b, l), ty, hir::Inst::Tag::Store, b, l);
+    emit_agg_copy(iter_lv, key.lv(b, l), ty, b, l);
     lower_foreach_dim(f, dim + 1, b);
     const ir::ExtraSlice body = b.close_region();
 
@@ -1700,7 +1703,7 @@ void Lowerer::lower_foreach_assoc_dim(const ForeachLoopStatement& f,
     const ir::Place next_base = foreach_base_lv(f, dim, b, l);
     const ir::Index next_hit  = b.assoc_traverse(next_base, key.lv(b, l), Step::Next, aty, l);
     const ir::Index next_ok   = b.convert(next_hit, bit1, false, l);
-    b.store(next_lv, next_ok, l);
+    b.assign(next_lv, next_ok, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
@@ -3111,7 +3114,7 @@ void Lowerer::lower_break(const Statement& stmt, hir::Builder& b) {
         const ir::Ref   bit1 = make_int_type(1, false);
         const ir::Place dst  = b.local(fn_ctx_->randseq_abort, bit1, l);
         const ir::Index yes  = b.constant(module_.pool.put_int(bit1, 1), l);
-        b.store(dst, yes, l);
+        b.assign(dst, yes, l);
         sync_capture_boxes(b, l, false);
         b.ret_void(l);
         return;
@@ -3146,12 +3149,11 @@ void Lowerer::lower_return(const ReturnStatement& r, hir::Builder& b) {
                 // without an AssignmentExpression.
                 emit_container_store(slot, fn_ctx_->randseq_result_ty, *r.expr, b, l);
             } else if (is_agg_abi_ref(fn_ctx_->randseq_result_ty)) {
-                emit_agg_store(
-                  slot, fn_ctx_->randseq_result_ty, unwrap_conversion(*r.expr), hir::Inst::Tag::Store, b, l);
+                emit_agg_store(slot, fn_ctx_->randseq_result_ty, unwrap_conversion(*r.expr), b, l);
             } else if (is_string_ref(fn_ctx_->randseq_result_ty)) {
-                b.store(slot, lower_expr(*r.expr, b), l);
+                b.assign(slot, lower_expr(*r.expr, b), l);
             } else {
-                b.store(slot, coerce(lower_expr(*r.expr, b), *r.expr->type, fn_ctx_->randseq_result_ty, b, l), l);
+                b.assign(slot, coerce(lower_expr(*r.expr, b), *r.expr->type, fn_ctx_->randseq_result_ty, b, l), l);
             }
         }
         if (fn_ctx_->randseq_has_stop) {
@@ -3161,7 +3163,7 @@ void Lowerer::lower_return(const ReturnStatement& r, hir::Builder& b) {
             const ir::Ref   bit1 = make_int_type(1, false);
             const ir::Place dst  = b.local(fn_ctx_->randseq_stop, bit1, l);
             const ir::Index yes  = b.constant(module_.pool.put_int(bit1, 1), l);
-            b.store(dst, yes, l);
+            b.assign(dst, yes, l);
         }
         sync_capture_boxes(b, l, false);
         b.ret_void(l);

@@ -128,7 +128,8 @@ override, in a sparse table of the body, by instruction index
 it records the end of a construct. A mark is neither an instruction nor a bit of
 the store's payload. It names only lvalues the statement emitted anyway, so no
 analysis reads it and no pass, hash or dedup of a body differs: the generated code
-is what it was. `Ir::operator==` compares it, `rebased` copies it (instruction
+is what it was. (In HIR the same mark also lets the write pass a force,
+`hir::Builder::assign`.) `Ir::operator==` compares it, `rebased` copies it (instruction
 indices do not move), `Builder::rollback` drops the marks of an abandoned run, the
 verifier checks that each names a `Store` and lvalues of signals before it
 (`override-mark`) and the dump prints it after the store (`; override

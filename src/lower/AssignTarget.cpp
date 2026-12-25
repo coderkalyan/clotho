@@ -152,7 +152,7 @@ void Lowerer::write_target_from(const AssignTarget&     target,
     if (const auto* slice = std::get_if<AssignTarget::Slice>(&target.storage)) {
         assert(when.at == hir::When::Now);
         // A position out of range takes no write (LRM 7.4.5).
-        emit_indexed_slice_copy(*slice->expr, from, /*into_slice=*/true, hir::Inst::Tag::Store, b, l);
+        emit_indexed_slice_copy(*slice->expr, from, /*into_slice=*/true, b, l);
         return;
     }
     if (const auto* concat = std::get_if<AssignTarget::Concat>(&target.storage)) {
@@ -165,7 +165,7 @@ void Lowerer::write_target_from(const AssignTarget&     target,
         // A dynamic array or queue takes the size of the array it is assigned (LRM 7.5.1, 7.10.2).
         emit_fixed_place_into_container(to, to_ty, from, from_ty, b, l);
     } else {
-        emit_agg_copy(to, from, from_ty, when.store_tag(), b, l, when.timing);
+        emit_agg_copy(to, from, from_ty, b, l, when);
     }
 }
 
@@ -252,8 +252,8 @@ void Lowerer::emit_string_array_store(ir::Place lhs, ir::Ref type, ir::Index str
     const TempCell  size  = make_temp_cell(i32, "text_size");
     const auto      load  = [&](const TempCell& cell) { return b.load(cell.lv(b, l), l); };
     const ir::Index chars = b.convert(b.unary(T::StrLen, str, l), i32, /*sign_extend=*/true, l);
-    b.store(size.lv(b, l), chars, l);
-    b.store(pos.lv(b, l), int_const(0, 32, b, l), l);
+    b.assign(size.lv(b, l), chars, l);
+    b.assign(pos.lv(b, l), int_const(0, 32, b, l), l);
 
     b.open_region();
     const ir::Index      more = b.binary(T::SLt, load(pos), int_const(ir::types::array_dim(t), 32, b, l), l);
@@ -266,16 +266,16 @@ void Lowerer::emit_string_array_store(ir::Place lhs, ir::Ref type, ir::Index str
     const ir::Place elem    = b.elem_select(lhs, index, type, l);
     const ir::Index in_text = b.binary(T::SLt, load(pos), load(size), l);
     b.open_region();
-    b.store(elem, b.convert(b.binary(T::StrGetc, str, load(pos), l), t.element, false, l), l);
+    b.assign(elem, b.convert(b.binary(T::StrGetc, str, load(pos), l), t.element, false, l), l);
     const ir::ExtraSlice text_r = b.close_region();
     b.open_region();
-    b.store(elem, b.constant(module_.pool.put_int(t.element, 0), l), l);
+    b.assign(elem, b.constant(module_.pool.put_int(t.element, 0), l), l);
     const ir::ExtraSlice rest_r = b.close_region();
     b.cond(in_text, text_r, rest_r, l);
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
-    b.store(pos.lv(b, l), b.binary(T::Add, load(pos), int_const(1, 32, b, l), l), l);
+    b.assign(pos.lv(b, l), b.binary(T::Add, load(pos), int_const(1, 32, b, l), l), l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, more, body, step, /*bottom_test=*/false, l);

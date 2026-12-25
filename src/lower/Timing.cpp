@@ -361,11 +361,11 @@ ir::Index Lowerer::prop_notifier_handle(const Expression&                      e
     const ir::Ref    evt  = module_.pool.event_type;
     const TempCell   cell = make_temp_cell(evt, "notifier");
     const ir::Signal idle = declare_temp(evt, "null_notifier");
-    b.store(cell.lv(b, l), b.load(b.signal(idle, l), l), l);
+    b.assign(cell.lv(b, l), b.load(b.signal(idle, l), l), l);
     const ir::Index live =
       b.binary(hir::Inst::Tag::Ne, handle, b.constant(module_.pool.put_int(make_int_type(64, false), 0), l), l);
     b.open_region();
-    b.store(cell.lv(b, l), notifier(), l);
+    b.assign(cell.lv(b, l), notifier(), l);
     const ir::ExtraSlice present = b.close_region();
     b.open_region();
     const ir::ExtraSlice absent = b.close_region();
@@ -387,8 +387,9 @@ bool Lowerer::event_wait_needs_handle(const Expression& e) {
     if (e.kind != ExpressionKind::NamedValue && e.kind != ExpressionKind::HierarchicalValue) {
         return true; // an element select, a member access, ...
     }
-    // A frame-resident event (a formal or an automatic local) has no signal.
-    if (fn_ctx_ != nullptr && fn_ctx_->localmap.contains(&e.as<ValueExpressionBase>().symbol)) {
+    // A frame-resident or boxed event (a formal or an automatic local) has no signal.
+    if (const ValueSymbol& vs = e.as<ValueExpressionBase>().symbol;
+        (fn_ctx_ != nullptr && fn_ctx_->localmap.contains(&vs)) || is_boxed_symbol(vs)) {
         return true;
     }
     // A bare `@e` in a method, `e` an event-typed INSTANCE property (LRM 9.4.2
@@ -575,7 +576,7 @@ ir::Signal Lowerer::synth_event_net(const Expression& e) {
     hir::Builder    b(module_);
     const ir::Place dst = b.signal(tmp, l);
     const ir::Index rhs = b.convert(lower_expr(e, b), ty, e.type->isSigned(), l);
-    b.store(dst, rhs, l);
+    b.assign(dst, rhs, l);
     // What the functions the expression calls read re-evaluates it too (LRM 9.4.2),
     // which a continuous assignment's own rule leaves out (continuous_events).
     std::vector<ir::WaitEvent> events = continuous_events(e);
@@ -630,11 +631,11 @@ void Lowerer::lower_vif_clocking_drive(const MemberAccessExpression& ma,
     }
     const ir::Index handle = lower_expr(ma.value(), b);
     const ir::Place val    = b.iface_signal(handle, rec->drive_val, l);
-    b.store(
+    b.assign(
       val, b.convert(lower_expr(a.right(), b), module_.signal(rec->drive_val).type, a.right().type->isSigned(), l), l);
     const ir::Place pend = b.iface_signal(handle, rec->drive_pend, l);
     const ir::Index yes  = true_const(b, l);
-    b.store(pend, yes, l);
+    b.assign(pend, yes, l);
 }
 
 // LRM 16.4.2: a process that resumes from an event control or a wait statement has reached a
@@ -823,7 +824,7 @@ void Lowerer::lower_wait_order(const slang::ast::WaitOrderStatement& s, hir::Bui
 
     const TempCell  failed = make_temp_cell(module_.pool.bit_type, "wait_order");
     const ir::Index zero   = b.constant(module_.pool.put_int(module_.pool.bit_type, 0), l);
-    b.store(failed.lv(b, l), zero, l);
+    b.assign(failed.lv(b, l), zero, l);
 
     for (size_t k = 0; k < n; ++k) {
         // if (!failed) { ...stage k... }
@@ -857,7 +858,7 @@ void Lowerer::lower_wait_order(const slang::ast::WaitOrderStatement& s, hir::Bui
                 {
                     const ir::Place dst = failed.lv(b, l);
                     const ir::Index yes = true_const(b, l);
-                    b.store(dst, yes, l);
+                    b.assign(dst, yes, l);
                     b.break_(l);
                 }
                 const ir::ExtraSlice else_r = b.close_region();
@@ -974,10 +975,10 @@ void Lowerer::lower_intra_timing(const TimingControl& tc, hir::Builder& b, ir::S
             const TempCell  counter   = make_temp_cell(ty, "repeat_count");
             const ir::Place bound_lv  = bound.lv(b, l);
             const ir::Index bound_val = coerce(lower_expr(rec.expr, b), *rec.expr.type, ty, b, l);
-            b.store(bound_lv, bound_val, l);
+            b.assign(bound_lv, bound_val, l);
             const ir::Place counter_lv = counter.lv(b, l);
             const ir::Index zero       = b.constant(module_.pool.put_int(ty, 0), l);
-            b.store(counter_lv, zero, l);
+            b.assign(counter_lv, zero, l);
 
             b.open_region();
             const ir::Index      cur  = b.load(counter.lv(b, l), l);
@@ -998,7 +999,7 @@ void Lowerer::lower_intra_timing(const TimingControl& tc, hir::Builder& b, ir::S
             const ir::Index one  = b.constant(module_.pool.put_int(ty, 1), l);
             const ir::Place slot = counter.lv(b, l);
             const ir::Index next = b.binary(hir::Inst::Tag::Add, sc, one, l);
-            b.store(slot, next, l);
+            b.assign(slot, next, l);
             const ir::ExtraSlice step = b.close_region();
 
             b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
@@ -1490,7 +1491,7 @@ void Lowerer::lower_clocking_block(const ClockingBlockSymbol& cb) {
     const ir::Index fired   = edge == ir::Edge::Positive
                                 ? b.binary(hir::Inst::Tag::Band, clk_now, bit_not(clk_was, b, l), l)
                                 : b.binary(hir::Inst::Tag::Band, clk_was, bit_not(clk_now, b, l), l);
-    b.store(b.signal(st.clkprev, l), clk_now, l);
+    b.assign(b.signal(st.clkprev, l), clk_now, l);
 
     // "This block's clocking event occurred in the current time step": sticky
     // across a second Observed pass of the same slot, which sees no edge, and
@@ -1499,7 +1500,7 @@ void Lowerer::lower_clocking_block(const ClockingBlockSymbol& cb) {
     // point (LRM 14.16), and what `##0` tests (LRM 14.11).
     const ir::Place fired_lv  = b.signal(st.fired, l);
     const ir::Index fired_val = b.binary(hir::Inst::Tag::Bor, load_signal(st.fired, b, l), fired, l);
-    b.store(fired_lv, fired_val, l);
+    b.assign(fired_lv, fired_val, l);
 
     b.open_region();
     for (const ClockVarState& cv : st.vars) {
@@ -1512,13 +1513,13 @@ void Lowerer::lower_clocking_block(const ClockingBlockSymbol& cb) {
         const ir::Signal src = cv.zero_skew ? live : sampled_shadow_of(live, "a clocking block");
         const ir::Place  dst = b.signal(cv.sampled, l);
         const ir::Index  val = load_signal(src, b, l);
-        b.store(dst, val, l);
+        b.assign(dst, val, l);
     }
     // Last, after every sample above: LRM 14.13 guarantees a process that waits
     // for the clocking block reads the updated values.
     const ir::Place event_lv  = b.signal(st.event, l);
     const ir::Index event_val = bit_not(load_signal(st.event, b, l), b, l);
-    b.store(event_lv, event_val, l);
+    b.assign(event_lv, event_val, l);
     const ir::ExtraSlice then_r = b.close_region();
     b.open_region();
     const ir::ExtraSlice else_r = b.close_region(); // empty
@@ -1578,10 +1579,10 @@ void Lowerer::lower_clocking_drives(const ClockingBlockSymbol& cb) {
         b.open_region();
         const ir::Place live_lv   = b.signal(live, l);
         const ir::Index drive_val = load_signal(cv.drive_val, b, l);
-        b.store(live_lv, drive_val, l);
+        b.assign(live_lv, drive_val, l);
         const ir::Place pend_lv = b.signal(cv.drive_pend, l);
         const ir::Index zero    = zero_mask(1, b, l);
-        b.store(pend_lv, zero, l);
+        b.assign(pend_lv, zero, l);
         const ir::ExtraSlice drive_r = b.close_region();
         b.open_region();
         const ir::ExtraSlice skip_r = b.close_region(); // empty
@@ -1639,10 +1640,10 @@ void Lowerer::lower_cycle_delay(const CycleDelayControl& cd, hir::Builder& b, ir
     const TempCell                  counter    = make_temp_cell(ty, "cycle_count");
     const ir::Place                 bound_lv   = bound.lv(b, l);
     const ir::Index                 bound_init = b.convert(lower_expr(cd.expr, b), ty, cd.expr.type->isSigned(), l);
-    b.store(bound_lv, bound_init, l);
+    b.assign(bound_lv, bound_init, l);
     const ir::Place counter_lv   = counter.lv(b, l);
     const ir::Index counter_init = b.constant(module_.pool.put_int(ty, 0), l);
-    b.store(counter_lv, counter_init, l);
+    b.assign(counter_lv, counter_init, l);
 
     const ir::Index bound_val = b.load(bound.lv(b, l), l);
     const ir::Index zero      = b.constant(module_.pool.put_int(ty, 0), l);
@@ -1681,7 +1682,7 @@ void Lowerer::lower_cycle_delay(const CycleDelayControl& cd, hir::Builder& b, ir
         const ir::Index one  = b.constant(module_.pool.put_int(ty, 1), l);
         const ir::Place slot = counter.lv(b, l);
         const ir::Index next = b.binary(hir::Inst::Tag::Add, sc, one, l);
-        b.store(slot, next, l);
+        b.assign(slot, next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
@@ -1775,10 +1776,10 @@ void Lowerer::lower_clocking_drive(const ClockVarSymbol& cv, const AssignmentExp
     const ir::Place     drive_lv = b.signal(var->drive_val, l);
     const ir::Index     drive =
       b.convert(lower_expr(a.right(), b), module_.signal(var->drive_val).type, a.right().type->isSigned(), l);
-    b.store(drive_lv, drive, l);
+    b.assign(drive_lv, drive, l);
     const ir::Place pend_lv = b.signal(var->drive_pend, l);
     const ir::Index yes     = true_const(b, l);
-    b.store(pend_lv, yes, l);
+    b.assign(pend_lv, yes, l);
 }
 
 // The lowered state of a clocking block, for a reader outside it (`@(cb)`).
@@ -2256,7 +2257,7 @@ void Lowerer::lower_sampled_event_wait(std::span<const SignalEventControl* const
         samples.reserve(ms.size());
         for (const Member& m : ms) {
             if (m.cell) {
-                b.store(m.cell->lv(b, l), value(m), l);
+                b.assign(m.cell->lv(b, l), value(m), l);
                 samples.push_back(ir::Index{});
             } else {
                 samples.push_back(value(m));

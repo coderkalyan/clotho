@@ -44,10 +44,6 @@ bug "tasks_and_arguments/ref_queue_element_kept" #118 the run stops when the con
 bug "tasks_and_arguments/static_output_retained" #175 the formals or result of a static subroutine are not static
 bug "tasks_and_arguments/static_task_in_automatic_module" #175 the formals or result of a static subroutine are not static
 bug "tasks_and_arguments/static_task_shares_arguments" #175 the formals or result of a static subroutine are not static
-bug "tasks_and_arguments/const_ref_delete" #447 illegal code accepted
-bug "tasks_and_arguments/const_ref_push_back" #447 illegal code accepted
-bug "tasks_and_arguments/const_ref_putc" #447 illegal code accepted
-bug "tasks_and_arguments/const_ref_sort" #447 illegal code accepted
 bug "final_procedures/finish_in_final" #413 the other final procedures still run
 
 bug "arithmetic_operators/element_and_member_keep_sign" #480 treated as signed
@@ -230,7 +226,6 @@ bug "modports/illegal_default_not_in_prototype" #504 illegal code accepted
 bug "modports/illegal_default_without_prototype" #504 illegal code accepted
 bug "modports/illegal_named_without_prototype" #504 illegal code accepted
 bug "modports/illegal_modport_of_array" #504 illegal code accepted
-bug "modports/illegal_push_to_input_queue" #504 illegal code accepted
 bug "modports/import_default_scope" #383 legal code rejected
 bug "modports/import_default_from_prototype" #546 the prototype's default argument
 bug "modports/inout_net_resolves" #545 drivers through a modport
@@ -306,7 +301,6 @@ bug "interface_classes/return_extending_interface" #383 legal code rejected
 bug "random_variables_and_randomize/args_unconstrained" #383 legal code rejected
 bug "random_variables_and_randomize/hooks_inactive_object" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/hooks_rand_mode" #564 `rand_mode` acts on the object, not the handle
-bug "random_variables_and_randomize/hooks_super" #563 the `super` hook is skipped
 bug "random_variables_and_randomize/hooks_shared_object" #568 hooks run in the wrong order or recurse
 bug "random_variables_and_randomize/illegal_rand_mode_query_array" #566 a query of a whole array is accepted
 bug "random_variables_and_randomize/object_handle_inactive" #564 `rand_mode` acts on the object, not the handle, and TODO: Constraint blocks, and TODO: Inline constraints
@@ -320,7 +314,6 @@ bug "random_generation_and_stability/static_process_per_instance" #571 no initia
 bug "random_generation_and_stability/static_object" #571 no initialization RNG per instance
 bug "randcase_and_randsequence/rc_no_items" #504 illegal code accepted
 bug "randcase_and_randsequence/rc_sum_wraps_to_zero" #684 a sum of zero takes no branch
-bug "randcase_and_randsequence/rs_break_nested" #569 a nested `randsequence` crashes the compiler
 bug "randcase_and_randsequence/rs_case_evaluation" #686 items after the match are not evaluated
 bug "randcase_and_randsequence/rs_rand_join_out_of_range" #504 illegal code accepted
 bug "randcase_and_randsequence/rs_value_in_expressions" #383 legal code rejected
@@ -470,8 +463,6 @@ bug "temporal_properties/accept_on_sampled_function" #526 the pass action does n
 bug "temporal_properties/accept_on_overlap" #526 the pass action does not run when an assertion succeeds vacuously
 bug "temporal_properties/accept_on" #526 the pass action does not run when an assertion succeeds vacuously, and #654 an asynchronous abort takes effect only at the next clock tick
 bug "temporal_properties/illegal_abort_rose_unclocked" #504 illegal code accepted
-bug "temporal_properties/illegal_nonoverlapped_antecedent" #655 a sequence that can never match is an internal error, not an illegal design
-bug "temporal_properties/illegal_no_match_intersect" #655 a sequence that can never match is an internal error, not an illegal design
 bug "temporal_properties/initial_always" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
 bug "temporal_properties/nested_abort_sync_outside" #526 the pass action does not run when an assertion succeeds vacuously
 bug "temporal_properties/nested_abort_accept_outside" #526 the pass action does not run when an assertion succeeds vacuously
@@ -695,7 +686,6 @@ bug "array_locator_methods/index_old_name" #504 illegal code accepted
 bug "array_ordering_and_reduction/and_real_with" #383 legal code rejected
 bug "array_ordering_and_reduction/reduce_empty" #737 `product` and `and` of an empty array give 0
 bug "array_ordering_and_reduction/reduce_one_element" #740 a reduction of a one-element array does not return the element
-bug "array_ordering_and_reduction/sort_const" #447 methods can modify a `const ref` argument without an error
 bug "array_ordering_and_reduction/sort_key_index" #718 `item.index` on a string element stops with an internal error
 bug "array_ordering_and_reduction/sort_slice" #720 an assignment to a queue slice is silently dropped
 bug "array_ordering_and_reduction/sum_in_always_comb" #719 variables read only in an array method's `with` clause are not waited on
@@ -825,7 +815,6 @@ bug "math_and_bit_functions/bit_vector_associative" #784 `$countones` and `$coun
 bug "math_and_bit_functions/bit_vector_class" #784 `$countones` and `$countbits` do not count the bits of aggregate operands, and #475 the handle is streamed
 bug "math_and_bit_functions/bit_vector_dynamic" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 bug "math_and_bit_functions/discarded_without_cast" #843 no warning for a discarded system function result
-bug "math_and_bit_functions/random_net_seed" #785 `$random` accepts a seed that is not an integral variable
 bug "math_and_bit_functions/random_upper_limit" #822 `$random` gives -2147483648 where the draw exceeds the largest integer
 bug "math_and_bit_functions/rtoi_out_of_range" #754 infinity and NaN convert to numbers, not x
 bug "math_and_bit_functions/bit_vector_string" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
@@ -1280,8 +1269,8 @@ refused "interface_classes/randomize_classes_and_instances" TODO: Constraint blo
 refused "interface_classes/randomize_inline_scope" TODO: Constraint blocks, and TODO: Inline constraints
 refused "interface_classes/randomize_inline_state" TODO: Constraint blocks, and TODO: Inline constraints
 refused "interface_classes/randomize_object_modes" TODO: Constraint blocks, and TODO: constraint_mode()
-refused "random_variables_and_randomize/args_array" #567 an inactive variable is not randomized, and TODO: Inline constraints, and TODO: randomize(x) naming a non-rand property, and TODO: rand_mode() on a subelement
-refused "random_variables_and_randomize/args_override_rand_mode" #567 an inactive variable is not randomized, and TODO: Inline constraints
+refused "random_variables_and_randomize/args_array" TODO: Inline constraints, and TODO: randomize(x) naming a non-rand property, and TODO: rand_mode() on a subelement
+refused "random_variables_and_randomize/args_override_rand_mode" TODO: Inline constraints
 refused "random_variables_and_randomize/args_enum" TODO: randomize(x) naming a non-rand property, and TODO: Inline constraints
 refused "random_variables_and_randomize/args_object" TODO: Constraint blocks, and TODO: randomize(x) naming a non-rand property
 refused "random_variables_and_randomize/args_set" TODO: Constraint blocks, and TODO: randomize(x) naming a non-rand property
@@ -1368,7 +1357,7 @@ refused "random_generation_and_stability/scope_fixed_array" TODO: Inline constra
 refused "random_generation_and_stability/scope_four_state" TODO: Inline constraints
 refused "random_generation_and_stability/scope_in_class_method" TODO: Constraint blocks, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_in_expression" TODO: Inline constraints
-refused "random_generation_and_stability/scope_no_arguments" #570 `std::randomize()` without arguments, and TODO: Inline constraints
+refused "random_generation_and_stability/scope_no_arguments" TODO: Inline constraints
 refused "random_generation_and_stability/scope_omitted_parentheses" TODO: Constraint solver and the random-variable model
 refused "random_generation_and_stability/scope_real" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_related_variables" TODO: Inline constraints
@@ -2227,7 +2216,6 @@ refused "query_functions/size_hierarchical" #780 array queries of a hierarchical
 refused "math_and_bit_functions/bit_vector_nested" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 refused "math_and_bit_functions/bit_vector_sensitivity" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 refused "math_and_bit_functions/bit_vector_unpacked" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
-refused "math_and_bit_functions/random_literal_seed" #785 `$random` accepts a seed that is not an integral variable
 refused "compiler_directives/default_nettype_trireg" TODO: trireg nets
 refused "compiler_directives/keywords_current" TODO: Constraint blocks
 refused "compiler_directives/unconnected_drive_port_types" #75 an undriven input of another kind

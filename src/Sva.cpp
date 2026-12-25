@@ -97,8 +97,11 @@ ir::AssertionVerdict mirrored_verdict(sva_verdict verdict) {
 // that produced it.
 class Lowering {
 public:
-    Lowering(Result& out, const slang::ast::TimingControl* clock, const Expression* disable)
-        : out_(out), clock_(clock), disable_(disable) {
+    Lowering(Result& out, const Request& request)
+      : out_(out)
+      , clock_(request.clock)
+      , disable_(request.disable)
+      , cover_sequence_(request.cover_sequence) {
         ir_ = sva_ir_create();
     }
     ~Lowering() {
@@ -127,6 +130,22 @@ public:
     // build had, which is a limit of the tool rather than a fault of the source.
     std::nullopt_t out_of_memory(std::string_view what, const AssertionExpr* blame) {
         return reject(ErrorReason::Unsupported, "out of memory building an assertion " + std::string(what), blame);
+    }
+
+    // Whether a sequence has a match of at least one cycle. Shape alone decides (F.5.2), so
+    // `1'b0` has one. Where libsva cannot tell, lowering the directive reports why.
+    bool admits_match(sva_node sequence) {
+        bool admits = true;
+        return sva_seq_admits_match(ir_, sequence, &admits) != SVA_OK || admits;
+    }
+
+    // LRM 16.12.22: a sequence used as a property, or as an antecedent, has a match. A
+    // followed-by's left operand is an antecedent too, since 16.12.9 defines it by `|->`.
+    std::nullopt_t reject_degenerate(const AssertionExpr& blame) {
+        return reject(ErrorReason::Illegal,
+                      "a sequence that can never match cannot be used as a property or an "
+                      "antecedent (LRM 16.12.22)",
+                      &blame);
     }
 
     // -- Boolean layer -------------------------------------------------------
@@ -719,7 +738,14 @@ public:
                 break;
         }
         // Anything else is a sequence used as a property.
-        const auto seq = sequence(expr);
+        auto seq = sequence(expr);
+        if (seq && !admits_match(*seq)) {
+            if (cover_sequence_) {
+                seq = never_holding(expr);
+            } else {
+                return reject_degenerate(expr);
+            }
+        }
         if (!seq) {
             return std::nullopt;
         }
@@ -1010,6 +1036,9 @@ public:
         if (!antecedent) {
             return std::nullopt;
         }
+        if (!admits_match(*antecedent)) {
+            return reject_degenerate(binary.left);
+        }
         const auto consequent = property(binary.right, strength);
         if (!consequent) {
             return std::nullopt;
@@ -1187,6 +1216,9 @@ public:
         const auto antecedent = sequence(binary.left);
         if (!antecedent) {
             return std::nullopt;
+        }
+        if (!admits_match(*antecedent)) {
+            return reject_degenerate(binary.left);
         }
         const auto consequent = property(binary.right, strength);
         if (!consequent) {
@@ -1676,6 +1708,24 @@ public:
         return node;
     }
 
+    // What `cover sequence` covers for a sequence with no match: its attempts are counted and
+    // never matched. libsva has no automaton without states, so this is `e && !e` over one of the
+    // sequence's own booleans, which libsva reads as two unrelated atoms.
+    std::optional<sva_node> never_holding(const AssertionExpr& blame) {
+        const Expression& any   = *out_.atoms.front().expr;
+        const auto        holds = atom(any, nullptr, false, &blame);
+        const auto        fails = atom(any, nullptr, true, &blame);
+        if (!holds || !fails) {
+            return std::nullopt;
+        }
+        sva_node both = 0;
+        sva_node node = 0;
+        if (sva_bool_and(ir_, *holds, *fails, &both) != SVA_OK || sva_seq_boolean(ir_, both, &node) != SVA_OK) {
+            return out_of_memory("sequence", &blame);
+        }
+        return node;
+    }
+
     std::optional<sva_node> one_cycle_true(const AssertionExpr& blame) {
         sva_node always = 0;
         sva_node node = 0;
@@ -1698,6 +1748,8 @@ private:
     // The `disable iff` condition the caller hoisted, so the node it came from can
     // be told from a second clause. Null when the assertion never disables.
     const Expression* disable_ = nullptr;
+    // A `cover sequence`, whose sequence is used as neither a property nor an antecedent.
+    bool                                                                               cover_sequence_ = false;
     ankerl::unordered_dense::map<std::tuple<const void*, const void*, bool>, uint32_t> atoms_;
 };
 
@@ -1777,7 +1829,7 @@ Result lower(const Request& request) {
         out.reason = reason;
         out.error  = message;
     };
-    Lowering lowering(out, request.clock, request.disable);
+    Lowering lowering(out, request);
     if (lowering.ir() == nullptr) {
         failed(ErrorReason::Unsupported, "out of memory building an assertion");
         return out;

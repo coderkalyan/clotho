@@ -1,6 +1,10 @@
 // The opcodes only MIR has, which lowering therefore cannot emit. They follow the rows of
 // ir/Opcodes.def, which states the columns, in the numeric order of ir::Inst::Tag.
 
+// `place = value` and `place <= value` (LRM 10.4), tested against no `force` or procedural
+// `assign`: what an `assign` becomes where no state can drop it (hir::Builder::finish()).
+OPCODE(Store,                 "store",                    Binary,      fx::hw,      ty::none)
+OPCODE(StoreNb,               "store_nb",                 Binary,      fx::hw,      ty::none)
 // An `assign` to a variable a `force` or procedural `assign` can own, in the NBA region
 // (LRM 10.6): the commit reads the target's state.
 OPCODE(StoreNbGated,          "store_nb_gated",           OpExtra,     fx::none,    ty::none,      StoreNbGatedInfo)

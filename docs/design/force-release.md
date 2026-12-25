@@ -52,8 +52,9 @@ scoped to the statically known forceable set.
   sees `force_site != its id` and stops writing (LRM last-wins). No `assign_val`
   is stored: `release` re-wakes an active `assign`'s own re-eval process, which
   recomputes the RHS.
-- Override writes are plain `Store`s emitted directly, bypassing the gate (no
-  `OverrideStore` op). Per site: `force v = rhs` sets `force_site = k` then
+- Override writes are `assign`s named by `hir::Builder::mark_override`, which the
+  gate passes: each becomes a plain `store` (there is no `OverrideStore` op) and
+  adds no wake on `force_site`. Per site: `force v = rhs` sets `force_site = k` then
   stores; the re-eval process (sensitive to the RHS reads) stores `if
   (force_site == k)`. `assign` stores `if (force_site == 0)` and its re-eval
   process is sensitive to RHS reads **and `force_site`**, which is what makes
@@ -76,9 +77,9 @@ scoped to the statically known forceable set.
   `emit_block_commit_body`; a member written through a virtual interface
   replays through the record's instance (`emit_array_commit`, `arr_hold_`).
   Only a forceable target pays.
-- Override stores are marked (`ir::OverrideMark`, `Builder::mark_override`) for
-  the scheduler trace checker (rule R14); a mark changes no generated code and
-  is read only under `CLOTHO_EXTRA_ASSERTS`.
+- The same mark (`ir::OverrideMark`) reaches MIR for the scheduler trace checker
+  (rule R14); there it changes no generated code and is read only under
+  `CLOTHO_EXTRA_ASSERTS`.
 
 ## Nets
 
