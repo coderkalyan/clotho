@@ -777,3 +777,36 @@ TEST_CASE("%p honors explicit and bit-stream casts") {
     CHECK(out == "97 97 \"a\" \"a\" '{1, 2, 3, 4}\n"
                  "'{a:1, b:2} '{x:258} '{1, 2, 3, 4} '{1, 2, 3, 4}\n");
 }
+
+// LRM 21.2.1.7, 21.3.3, 21.2.1.1: constant %s and default formatting accept unpacked byte arrays.
+TEST_CASE("constant $sformatf formats unpacked byte arrays under %s") {
+    const std::string out = run_capture(R"(
+        module m;
+            localparam byte P[2] = '{"a", "c"};
+            localparam byte D[] = '{"x", "y"};
+            localparam byte Q[$] = '{"h", "i"};
+            localparam byte E[$] = {};
+            localparam byte Z[3] = '{0, "a", "c"};
+            localparam byte R[1:0] = '{"o", "k"};
+            localparam string L = "lit";
+            function automatic string fmt();
+                byte a[2] = '{"f", "n"};
+                return $sformatf("%s", a);
+            endfunction
+            localparam string SP = $sformatf("%s", P);
+            localparam string SD = $sformatf("%s", D);
+            localparam string SQ = $sformatf("%s", Q);
+            localparam string SE = $sformatf("%s", E);
+            localparam string SZ = $sformatf("%5s", Z);
+            localparam string SR = $sformatf("%s", R);
+            localparam string SF = fmt();
+            localparam string SL = $sformatf("%s", L);
+            initial begin
+                $display("[%s][%s][%s][%s][%s][%s][%s][%s]", SP, SD, SQ, SE, SZ, SR, SF, SL);
+                if ($sformatf("%s", P) == "ac")
+                    $display("eq");
+            end
+        endmodule
+    )");
+    CHECK(out == "[ac][xy][hi][][   ac][ok][fn][lit]\neq\n");
+}
