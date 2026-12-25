@@ -1001,11 +1001,10 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         // The child holds no storage for the port; partition binds it to the
         // parent's signal (ir::Attribution::port_aliases).
         const uint32_t scope = cur_scope_id();
-        owners_->attribution.port_aliases.push_back(
-          { .scope  = scope,
-            .port   = std::string(p.internalSymbol->name),
-            .target = target,
-            .vcd    = vcd_decl_of(p.internalSymbol->as<ValueSymbol>()) });
+        owners_->attribution.port_aliases.push_back({ .scope  = scope,
+                                                      .port   = std::string(p.internalSymbol->name),
+                                                      .target = target,
+                                                      .vcd    = vcd_decl_of(p.internalSymbol->as<ValueSymbol>()) });
         alias_ports_[scope].try_emplace(static_cast<uint32_t>(target), std::string(p.internalSymbol->name));
         if (p.internalSymbol->kind == SymbolKind::Net) {
             alias_syms_.try_emplace(p.internalSymbol, AliasSymbol{ scope, std::string(p.internalSymbol->name) });
@@ -1778,7 +1777,7 @@ static ir::types::VcdVarType net_var_type(NetType::NetKind kind, ir::types::VcdV
 // dumped element by element. A type that is refused or left out by its IR type
 // (vcd_form) takes the default.
 ir::types::VcdDecl Lowerer::vcd_decl_of(const ValueSymbol& sym) {
-    using Var                = ir::types::VcdVarType;
+    using Var                 = ir::types::VcdVarType;
     const slang::ast::Type* t = &sym.getType().getCanonicalType();
     while (t->isUnpackedArray()) {
         t = &t->getArrayElementType()->getCanonicalType();
@@ -1795,8 +1794,8 @@ ir::types::VcdDecl Lowerer::vcd_decl_of(const ValueSymbol& sym) {
     } else if (t->isEvent()) {
         out.var_type = Var::Event;
     } else if (t->isFloating()) {
-        out.var_type = t->as<slang::ast::FloatingType>().floatKind == slang::ast::FloatingType::RealTime ? Var::Realtime
-                                                                                                        : Var::Real;
+        out.var_type =
+          t->as<slang::ast::FloatingType>().floatKind == slang::ast::FloatingType::RealTime ? Var::Realtime : Var::Real;
     } else if (t->kind == SymbolKind::PredefinedIntegerType) {
         const auto kind = t->as<slang::ast::PredefinedIntegerType>().integerKind;
         if (kind == slang::ast::PredefinedIntegerType::Int || kind == slang::ast::PredefinedIntegerType::Integer) {
@@ -1845,8 +1844,9 @@ void Lowerer::describe_for_dump(ir::SignalInfo& info, const ValueSymbol& sym, co
 // dump, when no $dumpvars asks for the packages or the dump does not write it
 // (types::vcd_form is not Value). Refusing a type with no VCD form, as for a
 // module's variable, would refuse a design for importing a package that has one.
-std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope* decl, const slang::ast::Type& type,
-                                                  ir::types::VcdVarType declared) {
+std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope*            decl,
+                                                  const slang::ast::Type& type,
+                                                  ir::types::VcdVarType   declared) {
     using Kind = ir::DumpScope::Kind;
     std::vector<ir::DumpScope> path;
     for (const Scope* s = decl; s != nullptr; s = s->asSymbol().getParentScope()) {

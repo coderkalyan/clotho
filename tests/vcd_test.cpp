@@ -797,9 +797,10 @@ TEST_CASE("vcd: a $dumpvars in the body of twin instances dumps both instances' 
     const std::string vcd = run_vcd(src);
     // Each `k` is a bound port: its storage is top's, registered before either
     // child's scope, so the two k codes come first.
-    CHECK(contains(vcd, "$scope module u0 $end\n$var integer 32 ! k $end\n$var event 1 # e $end\n"
-                        "$var event 1 $ f $end\n$upscope $end\n$scope module u1 $end\n"
-                        "$var integer 32 \" k $end\n$var event 1 % e $end\n$var event 1 & f $end\n"));
+    CHECK(contains(vcd,
+                   "$scope module u0 $end\n$var integer 32 ! k $end\n$var event 1 # e $end\n"
+                   "$var event 1 $ f $end\n$upscope $end\n$scope module u1 $end\n"
+                   "$var integer 32 \" k $end\n$var event 1 % e $end\n$var event 1 & f $end\n"));
     CHECK(changes_of(vcd) == "#1\nb1 !\nb100 \"\n#2\n1#\n#3\n1#\n#5\n1%\n#6\n1%\n");
 }
 
@@ -1011,11 +1012,20 @@ TEST_CASE("vcd: var_type and size follow the declaration, not the width or the m
           end
         endmodule
     )";
-    CHECK(scope_vars(run_vcd(src)) == std::map<std::string, std::set<std::string>>{
-            { "module tb",
-              { "reg 32 bs [31:0]", "integer 32 iu", "integer 32 tn", "time 64 ts", "reg 8 eb [7:0]", "integer 32 ei",
-                "reg 64 sa [63:0]", "wire 32 wi [31:0]", "wire 4 uw [3:0]", "tri 8 tr [7:0]", "wire 2 we [1:0]",
-                "realtime 64 rt", "real 64 sr" } } });
+    CHECK(scope_vars(run_vcd(src)) == std::map<std::string, std::set<std::string>>{ { "module tb",
+                                                                                      { "reg 32 bs [31:0]",
+                                                                                        "integer 32 iu",
+                                                                                        "integer 32 tn",
+                                                                                        "time 64 ts",
+                                                                                        "reg 8 eb [7:0]",
+                                                                                        "integer 32 ei",
+                                                                                        "reg 64 sa [63:0]",
+                                                                                        "wire 32 wi [31:0]",
+                                                                                        "wire 4 uw [3:0]",
+                                                                                        "tri 8 tr [7:0]",
+                                                                                        "wire 2 we [1:0]",
+                                                                                        "realtime 64 rt",
+                                                                                        "real 64 sr" } } });
 }
 
 TEST_CASE("vcd: a vector's reference has its index range, and [0:0] is written as a vector") {
@@ -1062,7 +1072,7 @@ TEST_CASE("vcd: a port is described by its own declaration, not by the signal it
     // the two names then one identifier code (21.7.2.3 b); each keeps its type
     // and range. One bit that any of them declares with a range is written as a
     // vector.
-    const std::string src = R"(
+    const std::string           src = R"(
         module p(input wire [0:3] a, output tri [7:4] q, input var logic [0:0] flag, input var int k,
                  ref logic [-2:-5] r);
         endmodule
@@ -1081,12 +1091,12 @@ TEST_CASE("vcd: a port is described by its own declaration, not by the signal it
           end
         endmodule
     )";
-    const std::string                           vcd = run_vcd(src);
-    const std::set<std::string>                 ports{ "wire 4 a [0:3]", "tri 4 q [7:4]", "reg 1 flag [0:0]",
-                                       "integer 32 k", "reg 4 r [-2:-5]" };
+    const std::string           vcd = run_vcd(src);
+    const std::set<std::string> ports{
+        "wire 4 a [0:3]", "tri 4 q [7:4]", "reg 1 flag [0:0]", "integer 32 k", "reg 4 r [-2:-5]"
+    };
     const std::map<std::string, std::set<std::string>> want{
-        { "module tb",
-          { "reg 4 v [3:0]", "wire 4 n [3:0]", "wire 4 w [7:4]", "reg 1 s", "reg 32 word [31:0]" } },
+        { "module tb", { "reg 4 v [3:0]", "wire 4 n [3:0]", "wire 4 w [7:4]", "reg 1 s", "reg 32 word [31:0]" } },
         { "module tb/module u1", ports },
         { "module tb/module u2", ports },
     };
@@ -1124,8 +1134,9 @@ TEST_CASE("vcd: a variable whose type has no VCD type is left out") {
         endmodule
     )";
     const std::string vcd = run_vcd(src);
-    CHECK(scope_vars(vcd) == std::map<std::string, std::set<std::string>>{
-            { "module tb", { "event 1 e", "reg 1 a" } }, { "module tb/module bus", { "reg 1 req" } } });
+    CHECK(scope_vars(vcd) ==
+          std::map<std::string, std::set<std::string>>{ { "module tb", { "event 1 e", "reg 1 a" } },
+                                                        { "module tb/module bus", { "reg 1 req" } } });
 }
 
 TEST_CASE("vcd: a package's dump holds only the variables it declares") {
@@ -1151,9 +1162,10 @@ TEST_CASE("vcd: a package's dump holds only the variables it declares") {
         endmodule
     )";
     using Vars            = std::map<std::string, std::set<std::string>>;
-    CHECK(scope_vars(run_vcd(src)) == Vars{ { "module tb", { "integer 32 m" } },
-                                            { "module p", { "integer 32 a[0]", "integer 32 a[1]", "integer 32 s", "integer 32 t" } },
-                                            { "module p/function f", { "integer 32 x" } } });
+    CHECK(scope_vars(run_vcd(src)) ==
+          Vars{ { "module tb", { "integer 32 m" } },
+                { "module p", { "integer 32 a[0]", "integer 32 a[1]", "integer 32 s", "integer 32 t" } },
+                { "module p/function f", { "integer 32 x" } } });
     const LowerResult r = lower_text(src);
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
     CHECK(contains(r.diagnostic_text(), "1 in all, the first 'p.f.kept'"));
@@ -1168,8 +1180,13 @@ TEST_CASE("vcd: a crash flush in a forked child leaves the parent's dump alone")
     uint8_t           value  = 0;
     const rt_vcd_row  rows[] = {
         { .kind = RT_VCD_ROW_SCOPE, .name_len = 1, .name = "t", .flags = RT_VCD_SCOPE_MODULE },
-        { .kind = RT_VCD_ROW_VAR, .name_len = 1, .name = "v", .width = 8, .mm = &value, .var_type = "reg",
-          .range = "" },
+        { .kind     = RT_VCD_ROW_VAR,
+          .name_len = 1,
+          .name     = "v",
+          .width    = 8,
+          .mm       = &value,
+          .var_type = "reg",
+          .range    = "" },
         { .kind = RT_VCD_ROW_UPSCOPE },
     };
     rt_vcd_open(path.c_str(), static_cast<uint32_t>(path.size()), 1);

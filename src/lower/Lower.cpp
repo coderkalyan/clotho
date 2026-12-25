@@ -336,8 +336,7 @@ void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vect
         // TODO: an unpacked struct / array of structs could dump as one $var per leaf.
         // A container has no fixed-width form at all: its size changes during the
         // run, which VCD cannot express.
-        const char* what =
-          ir::types::vcd_element_refusal(ir::types::vcd_form(m.pool, info.type, info.vcd.var_type));
+        const char* what = ir::types::vcd_element_refusal(ir::types::vcd_form(m.pool, info.type, info.vcd.var_type));
         if (what == nullptr) {
             continue;
         }

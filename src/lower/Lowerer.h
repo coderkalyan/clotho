@@ -2350,8 +2350,9 @@ private:
     void describe_for_dump(ir::SignalInfo& info, const ValueSymbol& sym, const Scope* decl);
     // The scopes below its instance that a variable declared in `decl` is dumped
     // in (SignalInfo::dump_scope), outermost first.
-    std::vector<ir::DumpScope> dump_scope_of(const Scope* decl, const slang::ast::Type& type,
-                                             ir::types::VcdVarType declared);
+    std::vector<ir::DumpScope> dump_scope_of(const Scope*            decl,
+                                             const slang::ast::Type& type,
+                                             ir::types::VcdVarType   declared);
     uint32_t                   unnamed_block_ordinal(const slang::ast::StatementBlockSymbol& block);
 
     static bool is_const_table_symbol(const ValueSymbol& s);

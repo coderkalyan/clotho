@@ -668,9 +668,9 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
         throw BackendError{ ErrorReason::Unsupported,
                             std::string("VCD dump of ") + what + " signal '" + info.name + "' is not supported" };
     }
-    const bool     vector = info.vcd.is_vector || vcd_vector_[static_cast<uint32_t>(sig)] != 0;
-    const uint32_t flags  = (s.four_state ? RT_VCD_FLAG_FOUR_STATE : 0u) | (s.is_real ? RT_VCD_FLAG_REAL : 0u) |
-                           (vector ? RT_VCD_FLAG_VECTOR : 0u) | hide;
+    const bool      vector  = info.vcd.is_vector || vcd_vector_[static_cast<uint32_t>(sig)] != 0;
+    const uint32_t  flags   = (s.four_state ? RT_VCD_FLAG_FOUR_STATE : 0u) | (s.is_real ? RT_VCD_FLAG_REAL : 0u) |
+                              (vector ? RT_VCD_FLAG_VECTOR : 0u) | hide;
     const auto      index   = static_cast<uint32_t>(vcd_index_[static_cast<uint32_t>(sig)]);
     llvm::Constant* storage = storage_address(s);
     if (!s.is_array) {

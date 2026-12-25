@@ -804,7 +804,7 @@ static void vcd_register(const rt_vcd_row& r, std::string_view ref, const uint8_
     } else {
         v.shadow.assign(static_cast<size_t>(v.mm_bytes) + v.z_bytes, 0);
     }
-    v.suffix     = v.scalar ? v.idcode + "\n" : " " + v.idcode + "\n";
+    v.suffix = v.scalar ? v.idcode + "\n" : " " + v.idcode + "\n";
     if (v.nwords > g_vcd.max_nwords) {
         g_vcd.max_nwords = v.nwords;
     }
