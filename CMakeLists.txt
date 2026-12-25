@@ -459,6 +459,12 @@ FetchContent_Declare(
   # it and it cannot name one. slang looked in the subroutine first. The labels of an
   # enum type that a formal declares inline stay visible. Not upstream.
   #
+  # slang-defparam-instance-array: LRM 23.10.1 allows a `defparam` anywhere in the
+  # design. slang's search for defparams and binds skipped instance arrays, so one
+  # inside an element was ignored. The same clause lets such a `defparam` change
+  # nothing outside its element, which slang checked against the whole array. Not
+  # upstream.
+  #
   # slang-for-type-reference: Annex A footnote 18, a type reference in a variable
   # declaration needs `var`; slang did not ask for it in a `for` initializer. Not
   # upstream.
