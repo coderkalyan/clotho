@@ -759,7 +759,9 @@ void BodyEmitter::emit_proc_wake_waiters(llvm::Value* head, llvm::Value* who) {
 // Past a `$finish` nothing more runs (LRM 20.2), so an ending thread wakes nobody: the
 // waiters' frames are destroyed with the run.
 llvm::BasicBlock* BodyEmitter::emit_unless_finishing() {
-    if (!design_.queries_->design_has_finish()) {
+    // A thread ends while the run is finishing only after its own body ran the $finish or
+    // left a call or an inline child that did, or because the last program ended.
+    if (!has_finish_exit_ && !design_.queries_->has_program_initial()) {
         return nullptr;
     }
     auto* fn   = b_.GetInsertBlock()->getParent();

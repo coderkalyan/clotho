@@ -2033,7 +2033,8 @@ private:
     void emit_wake_list(llvm::Value* head, llvm::function_ref<void(llvm::Value* thread)> push);
 
     // Branch away while the run is finishing, leaving the insert point in the code to skip;
-    // returns the block to close it into, or null in a design that cannot finish.
+    // returns the block to close it into, or null in a body that cannot end while finishing.
+    // Call it after the body is lowered, when `has_finish_exit_` is known.
     llvm::BasicBlock* emit_unless_finishing();
 
     void emit_wait_link(llvm::Value* node, llvm::Value* headp, llvm::Value* handle);
@@ -2141,6 +2142,8 @@ private:
     bool runs_once_     = false;
     // LRM 24.3.
     bool in_program_body_ = false;
+    // Set once this body has a way out for a finishing run (emit_finish_exit).
+    bool has_finish_exit_ = false;
     // LRM 24.3.1. Kept separate from in_program_body_ (only `initial` counts toward implicit finish).
     bool in_reactive_home_body_ = false;
     bool in_reactive_home_fn_   = false;

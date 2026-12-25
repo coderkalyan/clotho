@@ -321,6 +321,7 @@ llvm::Value* DesignEmitter::pend_record_slot() {
 }
 
 void BodyEmitter::emit_finish_exit() {
+    has_finish_exit_ = true;
     if (!in_subroutine()) {
         if (coro_.has_value()) {
             b_.CreateBr(leave_blocks(0, coro().final_bb));
