@@ -217,6 +217,34 @@ TEST_CASE("a severity report from a final block carries the time the run ended a
     CHECK(contains(c.err, "ERROR: source:4: m at 7 ns: at the end\n"));
 }
 
+// Syntax 20-11: the finish number of $fatal is the literal 0, 1 or 2. A string, a value
+// outside that range and a parameter are refused, in a procedure and at elaboration alike.
+TEST_CASE("$fatal refuses a finish number that is not the literal 0, 1 or 2") {
+    for (const char* call : { "$fatal(\"bad\");", "$fatal(3, \"bad\");", "$fatal(L, \"bad\");" }) {
+        CAPTURE(call);
+        const LowerResult r =
+          lower_text("module t; parameter int L = 1; initial begin " + std::string(call) + " end endmodule");
+        CHECK_FALSE(r.ok);
+        CHECK(r.diagnostic_text().find("the finish number of $fatal must be the literal 0, 1, or 2") !=
+              std::string::npos);
+    }
+    for (const char* call : { "$fatal(\"bad\");", "$fatal(3, \"bad\");" }) {
+        CAPTURE(call);
+        const LowerResult r = lower_text(std::string("module t; ") + call + " endmodule");
+        CHECK_FALSE(r.ok);
+        CHECK(r.diagnostic_text().find("the finish number of $fatal must be the literal 0, 1, or 2") !=
+              std::string::npos);
+    }
+}
+
+TEST_CASE("$fatal accepts the literal finish numbers 0, 1 and 2") {
+    for (const char* level : { "0", "1", "2" }) {
+        CAPTURE(level);
+        const LowerResult r = lower_text(std::string("module t; initial $fatal(") + level + ", \"x\"); endmodule");
+        CHECK(r.ok);
+    }
+}
+
 TEST_CASE("$fatal reports then terminates like $finish") {
     const Captured c = run_capture("module m; initial begin\n"
                                    "  $fatal(0, \"boom %0d\", 7);\n"
