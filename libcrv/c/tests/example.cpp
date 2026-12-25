@@ -296,6 +296,69 @@ void parts() {
 
 std::string first_error(Builder &m);
 
+// A class with `soft x == 3; soft y == 5;`, and a call site with `soft x == 4;
+// disable soft y if on;`: the later one wins, and `y` is free while `on` is 1.
+void soft_constraints() {
+  Builder m;
+  const crv::Variable x = m.variable(8);
+  const crv::Variable y = m.variable(8);
+  const crv::BlockId block = m.block();
+  m.soft(block, m.equal(x.expr, m.constant(8, 3)));
+  m.soft(block, m.equal(y.expr, m.constant(8, 5)));
+  const std::vector<std::uint8_t> object = model_of(m);
+  const crv::Variable site_x = m.variable(8);
+  const crv::Variable site_y = m.variable(8);
+  const crv::Variable on = m.variable(1);
+  const crv::BlockId with = m.block();
+  m.soft(with, m.equal(site_x.expr, m.constant(8, 4)));
+  m.disable_soft(with, std::array{site_y}, on.expr);
+  const std::vector<std::uint8_t> site = model_of(m);
+
+  crv::Solver solver;
+  const std::optional<crv::ModelId> first = solver.add(object);
+  const std::optional<crv::ModelId> second = solver.add(site);
+  CHECK(first && second);
+  const std::array<crv::Value, 2> object_values{crv::random_value, crv::random_value};
+  std::array<crv::Value, 3> site_values{crv::random_value, crv::random_value,
+                                        crv::known(0)};
+  const std::array<std::uint8_t, 1> enabled{1};
+  const std::array<crv::Link, 2> links{crv::Link{0, 0, 0}, crv::Link{1, 0, 1}};
+  const std::array<crv::Part, 2> call{
+      crv::part(*first, object_values, enabled),
+      crv::part(*second, site_values, enabled, links)};
+  Random random;
+  crv::SolveResult result = solver.solve(call, random);
+  CHECK(result.status == Status::Solved && !result.approximate);
+  CHECK(result.values[0] == 4 && result.values[1] == 5);
+  site_values[2] = crv::known(1);
+  int others = 0;
+  for (int i = 0; i < 100; ++i) {
+    result = solver.solve(call, random);
+    CHECK(result.status == Status::Solved && result.values[0] == 4);
+    others += result.values[1] != 5;
+  }
+  CHECK(others > 90);
+  site_values[2] = crv::error_value;
+  result = solver.solve(call, random);
+  CHECK(result.status == Status::InvalidDisable);
+  CHECK(result.part == 1 && result.block.index == 0 && result.values.empty());
+
+  // A soft distribution gives way to a hard constraint.
+  const crv::Variable z = m.variable(8);
+  const crv::BlockId hard = m.block();
+  const Expr seven = m.constant(8, 7);
+  const std::array items{crv::per_value(seven, seven, m.constant(8, 1))};
+  m.soft_dist(hard, z.expr, items);
+  m.constraint(hard, m.less(z.expr, seven));
+  One one = solver_for(m);
+  const std::array<crv::Value, 1> random_z{crv::random_value};
+  result = one.solve(random_z, enabled, random);
+  CHECK(result.status == Status::Solved && result.values[0] < 7);
+
+  m.disable_soft(crv::BlockId{3}, {});
+  CHECK(first_error(m) == "`disable_soft`: no block has the number 3");
+}
+
 // `x dist {[0:3] := 1, 7 := 4}`, where 7 is half of the weight, and a signed one
 // under a guard with a default.
 void distributions() {
@@ -478,6 +541,7 @@ int main() {
   parts();
   solve_before();
   distributions();
+  soft_constraints();
   limit_reached();
   operators();
   declared_values();

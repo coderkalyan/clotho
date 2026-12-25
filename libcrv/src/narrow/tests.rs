@@ -101,6 +101,7 @@ fn check(problem: &Problem, limit: Option<u64>, statistics: &mut Statistics) -> 
     let Ok(Settled::Open {
         values,
         constraints,
+        ..
     }) = settle(model, problem.request())
     else {
         return 0;
@@ -241,6 +242,7 @@ fn narrow(model: &Model, values: &[Value], work: &mut Work) -> Option<Narrowed> 
         Settled::Open {
             values,
             constraints,
+            ..
         } => Narrowed::new(model, &values, &constraints, work),
     }
 }

@@ -26,7 +26,7 @@ fn check(model: &Model, request: Request, description: &str) -> Answer {
     let settled = settle(model, request);
     let solutions = match &expected {
         Answer::Invalid(id) => {
-            assert_eq!(settled, Err(InvalidConstraint(*id)), "{description}");
+            assert_eq!(settled, Err(Unsettled::Constraint(*id)), "{description}");
             return expected;
         }
         Answer::Solutions(solutions) => solutions,
@@ -40,6 +40,7 @@ fn check(model: &Model, request: Request, description: &str) -> Answer {
         Ok(Settled::Open {
             values,
             constraints,
+            ..
         }) => (values, constraints),
     };
     assert_eq!(values.len(), model.nodes().len(), "{description}");
@@ -129,6 +130,7 @@ fn settled_value(model: &Model, values: &[Value]) -> Value {
         Ok(Settled::Open {
             values,
             constraints,
+            ..
         }) => {
             let (_, expr) = model.constraints().next().expect("one constraint");
             let value = values[expr.index()];

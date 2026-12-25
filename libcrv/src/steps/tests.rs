@@ -20,6 +20,7 @@ fn narrow(model: &Model, request: Request) -> Option<Narrowed> {
     let Ok(Settled::Open {
         values,
         constraints,
+        ..
     }) = settle(model, request)
     else {
         return None;
@@ -68,8 +69,10 @@ fn check_step(
         let mut drawing = Drawing {
             model,
             heights: &[],
+            first: None,
             choices: &[],
             approximate: false,
+            unchosen: None,
             choose: decisions,
             work: Work::default(),
             buffer: &mut buffer,

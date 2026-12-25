@@ -85,6 +85,8 @@ pub enum CrvStatus {
     InternalError,
     /// The variable orderings in force are circular.
     CircularOrder,
+    /// The condition of a `disable soft` is an error.
+    InvalidDisable,
 }
 
 /// The result of crv_solver_solve.
@@ -92,8 +94,8 @@ pub enum CrvStatus {
 pub struct CrvResult {
     /// How the call ended.
     pub status: CrvStatus,
-    /// The number of the part with the invalid constraint or the circular order, for
-    /// those statuses.
+    /// The number of the part with the invalid constraint, the circular order or the
+    /// invalid `disable soft`, for those statuses.
     pub part: u32,
     /// The number of the invalid constraint in that part's model, for that status.
     pub constraint: u32,
@@ -105,7 +107,7 @@ pub struct CrvResult {
     /// The number of elements of `values`.
     pub value_count: usize,
     /// For a circular order, the block of that part's model with an ordering on the
-    /// cycle.
+    /// cycle; for an invalid `disable soft`, the block that has it.
     pub block: u32,
     /// If solved, whether the values may be drawn with other probabilities than the
     /// variable orderings ask for. They are legal in any case.
@@ -350,6 +352,11 @@ impl CrvSolver {
                 ..CrvResult::of(CrvStatus::CircularOrder)
             },
             Err(SolveError::LimitReached) => CrvResult::of(CrvStatus::LimitReached),
+            Err(SolveError::InvalidDisable { part, block }) => CrvResult {
+                part: part as u32,
+                block: block.index() as u32,
+                ..CrvResult::of(CrvStatus::InvalidDisable)
+            },
         }
     }
 }

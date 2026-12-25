@@ -75,6 +75,7 @@ impl Seen {
             Ok(None) => "no solution",
             Err(SolveError::InvalidConstraint { .. }) => "invalid",
             Err(SolveError::CircularOrder { .. }) => "circular",
+            Err(SolveError::InvalidDisable { .. }) => "invalid disable",
             Err(SolveError::LimitReached) => "limit",
         };
         *self.0.entry(kind).or_default() += 1;
@@ -124,8 +125,13 @@ fn id(solver: &Solvers, number: u32) -> ModelId {
 #[test]
 fn keeping_changes_no_call() {
     let mut seen = Seen::default();
-    for number in 0..100 {
-        let problem = Problem::generate(number);
+    for number in 0..200 {
+        // Half of them with soft constraints and `disable soft`.
+        let problem = if number % 2 == 0 {
+            Problem::generate(number)
+        } else {
+            Problem::generate_soft(number)
+        };
         let model = with_orderings(&problem.model, number);
         let base = Arguments {
             values: problem.values.clone(),
@@ -335,6 +341,60 @@ fn keeping_changes_no_call_with_weights_that_change() {
         seen.0.get("solved").is_some_and(|&count| count > 1000),
         "{seen:?}"
     );
+}
+
+/// `x <= y`, each with a distribution whose weight changes: linked, with a table.
+fn linked() -> Model {
+    let mut m = ModelBuilder::new();
+    let byte = width(8);
+    let [a, b] = [(); 2].map(|()| m.variable(byte).expr());
+    let [x, y] = [(); 2].map(|()| m.variable(width(3)).expr());
+    let below = m.less_equal(x, y);
+    require(&mut m, below);
+    let [zero, one, seven] = [0, 1, 7].map(|value| m.constant(width(3), value));
+    for (expr, weight) in [(x, a), (y, b)] {
+        let item = |low, high, weight| DistItem {
+            range: DistRange::Values { low, high },
+            weight,
+            per: Per::Range,
+        };
+        let items = [item(zero, zero, weight), item(one, seven, a)];
+        let block = m.block();
+        m.dist(block, None, expr, &items);
+    }
+    m.finish().expect("a model")
+}
+
+#[test]
+fn keeping_changes_no_call_with_linked_distributions() {
+    let model = linked();
+    let mut solvers = Solvers::new(&[&model]);
+    let mut seen = Seen::default();
+    let mut random = SplitMix64(3);
+    let enabled = vec![true; model.blocks()];
+    for _ in 0..600 {
+        let weight = |word: u64| Value::Known([0, 1, 5][(word % 3) as usize]);
+        let values = [
+            weight(random.next() >> 8),
+            weight(random.next() >> 8),
+            Value::Random,
+            Value::Random,
+        ];
+        let part = Part {
+            model: id(&solvers, 0),
+            values: &values,
+            enabled: &enabled,
+            links: &[],
+        };
+        solvers.call(&[part], random.next() % 16, &mut seen, "linked");
+    }
+    println!("{seen:?}");
+    for kind in ["solved", "approximate"] {
+        assert!(
+            seen.0.get(kind).is_some_and(|&count| count > 50),
+            "{seen:?}"
+        );
+    }
 }
 
 /// `x < limit` and a second constraint that does not read `limit`.

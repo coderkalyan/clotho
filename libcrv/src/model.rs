@@ -78,6 +78,26 @@ pub(crate) struct VariableOrdering {
     pub(crate) after: Box<[u32]>,
 }
 
+/// A constraint that is soft (18.5.13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Soft {
+    pub(crate) constraint: ConstraintId,
+    /// The expression whose variables a `disable soft` looks for: that of the
+    /// constraint without its condition.
+    pub(crate) mentions: Expr,
+}
+
+/// A `disable soft` (18.5.13.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Disable {
+    /// The number of constraints made before it: those are of lower priority.
+    pub(crate) position: usize,
+    pub(crate) block: BlockId,
+    pub(crate) guard: Option<Expr>,
+    /// Variable numbers.
+    pub(crate) variables: Box<[u32]>,
+}
+
 /// One item of a distribution (18.5.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DistItem {
@@ -509,6 +529,10 @@ pub struct Model {
     orderings: Vec<VariableOrdering>,
     /// In the order of their constraints.
     dists: Vec<Distribution>,
+    /// In the order of their constraints.
+    softs: Vec<Soft>,
+    /// In the order they were made.
+    disables: Vec<Disable>,
     /// The number of blocks.
     blocks: usize,
 }
@@ -561,17 +585,68 @@ impl Model {
         self.constraints[constraint.0].1
     }
 
+    /// This model with `guard || constraint` in place of each constraint listed with a
+    /// guard, and the weights of its distribution applying only where the guard is 0:
+    /// what a `disable soft` under a random condition makes of the soft constraints it
+    /// may discard (18.5.13.2). A constraint can be listed more than once.
+    pub(crate) fn relaxed(&self, relaxations: &[(ConstraintId, Expr)]) -> Model {
+        let shared = self.nodes.iter().enumerate();
+        let shared = shared.map(|(index, node)| (node.clone(), self.expression(index)));
+        let mut builder = ModelBuilder {
+            model: self.clone(),
+            shared: shared.collect(),
+            error: None,
+        };
+        for &(constraint, guard) in relaxations {
+            let (expr, block) = builder.model.constraints[constraint.0];
+            let either = builder.logical_or(guard, expr);
+            builder.model.constraints[constraint.0] = (either, block);
+            let dists = &builder.model.dists;
+            if let Ok(at) = dists.binary_search_by_key(&constraint.0, |dist| dist.constraint.0) {
+                let mut holds = builder.logical_not(guard);
+                if let Some(other) = builder.model.dists[at].guard {
+                    holds = builder.logical_and(holds, other);
+                }
+                builder.model.dists[at].guard = Some(holds);
+            }
+        }
+        builder.finish().expect("the guards are Boolean")
+    }
+
+    /// The soft constraints, in ascending priority.
+    pub(crate) fn softs(&self) -> &[Soft] {
+        &self.softs
+    }
+
+    /// Whether a constraint is soft.
+    pub(crate) fn is_soft(&self, constraint: ConstraintId) -> bool {
+        self.softs
+            .binary_search_by_key(&constraint.index(), |soft| soft.constraint.index())
+            .is_ok()
+    }
+
+    /// The `disable soft` items, in the order they were made.
+    pub(crate) fn disables(&self) -> &[Disable] {
+        &self.disables
+    }
+
     /// The distributions, in the order of their constraints.
     pub(crate) fn dists(&self) -> &[Distribution] {
         &self.dists
     }
 
-    /// The distribution of a constraint that has one.
-    pub(crate) fn dist(&self, constraint: ConstraintId) -> &Distribution {
+    /// The distribution of a constraint, if it has one.
+    pub(crate) fn find_dist(&self, constraint: ConstraintId) -> Option<&Distribution> {
         let found = self
             .dists
             .binary_search_by_key(&constraint.index(), |dist| dist.constraint.index());
-        &self.dists[found.expect("a constraint with a distribution")]
+        found.ok().map(|at| &self.dists[at])
+    }
+
+    /// The distribution of a constraint that has one.
+    pub(crate) fn dist(&self, constraint: ConstraintId) -> &Distribution {
+        self.find_dist(constraint)
+            .expect("a constraint with a distribution")
     }
 
     /// The variable orderings, in the order they were made.
@@ -765,8 +840,8 @@ impl ModelBuilder {
         }
     }
 
-    /// Adds the blocks, constraints, distributions, orderings and declared values of
-    /// `model` after those here.
+    /// Adds the blocks, constraints, distributions, soft constraints, `disable soft`
+    /// items, orderings and declared values of `model` after those here.
     /// Variable `n` of it becomes variable `same(n)` here, which has to have its
     /// width, or else a new one. Returns the variable that each became.
     pub(crate) fn append(
@@ -814,6 +889,13 @@ impl ModelBuilder {
                 .collect(),
         });
         self.model.dists.extend(dists);
+        // Later models come after, so their soft constraints have the higher priority
+        // and their `disable soft` items discard those of earlier ones.
+        let softs = model.softs.iter().map(|soft| Soft {
+            constraint: ConstraintId(first_constraint + soft.constraint.0),
+            mentions: at(soft.mentions),
+        });
+        self.model.softs.extend(softs);
         let constraints = model.constraints.iter();
         let constraints = constraints
             .map(|&(expr, BlockId(block))| (exprs[expr.index()], BlockId(first_block + block)));
@@ -831,6 +913,13 @@ impl ModelBuilder {
             after: renumber(&ordering.after),
         });
         self.model.orderings.extend(orderings);
+        let disables = model.disables.iter().map(|disable| Disable {
+            position: first_constraint + disable.position,
+            block: BlockId(first_block + disable.block.0),
+            guard: disable.guard.map(|guard| exprs[guard.index()]),
+            variables: renumber(&disable.variables),
+        });
+        self.model.disables.extend(disables);
         variables
     }
 
@@ -857,6 +946,115 @@ impl ModelBuilder {
         self.require("constraint", 0, expr, Width::BOOLEAN);
         self.model.constraints.push((expr, block));
         ConstraintId(self.model.constraints.len() - 1)
+    }
+
+    /// [`constraint`](Self::constraint) that is soft (18.5.13): `guard -> expr`, or
+    /// `expr` without a guard, holds unless it contradicts the hard constraints or
+    /// soft ones of higher priority. A soft constraint made later has a higher
+    /// priority than one made earlier, so the caller makes them in ascending priority
+    /// (18.5.13.1).
+    pub fn soft(&mut self, block: BlockId, guard: Option<Expr>, expr: Expr) -> ConstraintId {
+        let holds = match guard {
+            Some(guard) => self.implies(guard, expr),
+            None => expr,
+        };
+        let constraint = self.constraint(block, holds);
+        self.model.softs.push(Soft {
+            constraint,
+            mentions: expr,
+        });
+        constraint
+    }
+
+    /// A [`dist`](Self::dist) whose values are a [`soft`](Self::soft) constraint.
+    /// Its weights apply if it is kept.
+    pub fn soft_dist(
+        &mut self,
+        block: BlockId,
+        guard: Option<Expr>,
+        expr: Expr,
+        items: &[DistItem],
+    ) -> ConstraintId {
+        let constraint = self.dist(block, guard, expr, items);
+        self.model.softs.push(Soft {
+            constraint,
+            mentions: expr,
+        });
+        constraint
+    }
+
+    /// [`soft_dist`](Self::soft_dist) with the expression and the bounds read as two's
+    /// complement numbers.
+    pub fn soft_dist_signed(
+        &mut self,
+        block: BlockId,
+        guard: Option<Expr>,
+        expr: Expr,
+        items: &[DistItem],
+    ) -> ConstraintId {
+        let constraint = self.dist_signed(block, guard, expr, items);
+        self.model.softs.push(Soft {
+            constraint,
+            mentions: expr,
+        });
+        constraint
+    }
+
+    /// Discards, while `block` is enabled and `guard`, if there is one, is 1, every
+    /// soft constraint made before that mentions one of `variables` (18.5.13.2),
+    /// other than in its condition. With a guard that depends on random variables,
+    /// each of them becomes `soft (guard || constraint)`.
+    ///
+    /// Panics if the builder does not have the block or a variable.
+    pub fn disable_soft(&mut self, block: BlockId, guard: Option<Expr>, variables: &[Variable]) {
+        let variables = variables
+            .iter()
+            .map(|v| u32::try_from(v.number).expect("fewer variables than expressions"))
+            .collect();
+        if let Some(guard) = guard
+            && !self.require("disable_soft", 0, guard, Width::BOOLEAN)
+        {
+            return;
+        }
+        let position = self.model.constraints.len();
+        let added = self.add_disable(Disable {
+            position,
+            block,
+            guard,
+            variables,
+        });
+        assert!(added, "a block or variable of another builder");
+    }
+
+    /// Adds `soft` if the builder has its constraint and expression and it comes after
+    /// the others.
+    pub(crate) fn add_soft(&mut self, soft: Soft) -> bool {
+        let last = self.model.softs.last().map(|s| s.constraint.0);
+        let fits = soft.constraint.0 < self.model.constraints.len()
+            && last.is_none_or(|last| last < soft.constraint.0);
+        if fits {
+            self.model.softs.push(soft);
+        }
+        fits
+    }
+
+    /// Adds `disable` if the builder has what it refers to and it comes after the
+    /// others.
+    pub(crate) fn add_disable(&mut self, disable: Disable) -> bool {
+        let guard_fits = disable
+            .guard
+            .is_none_or(|guard| self.width(guard) == Width::BOOLEAN);
+        let last = self.model.disables.last().map(|d| d.position);
+        let count = self.model.variables.len();
+        let fits = guard_fits
+            && disable.block.0 < self.model.blocks
+            && disable.position <= self.model.constraints.len()
+            && last.is_none_or(|last| last <= disable.position)
+            && disable.variables.iter().all(|&v| (v as usize) < count);
+        if fits {
+            self.model.disables.push(disable);
+        }
+        fits
     }
 
     /// Requires, while `block` is enabled and `guard`, if there is one, is 1, that

@@ -28,13 +28,16 @@
 //! the search runs out of work, the tuple is kept. A later step then either succeeds,
 //! which shows that it could be completed, or runs out of work too.
 
+use std::borrow::Cow;
+
 use crate::dist::{self, Choice, Item, value_of};
 use crate::draw::Plan;
 use crate::model::{BlockId, Expr, Model, Node};
 use crate::narrow::{Group, Narrowed, Work};
+use crate::prepare::First;
 use crate::random::Choose;
 use crate::request::{Request, Value};
-use crate::rules::Domain;
+use crate::rules::{Domain, Possibility};
 use crate::set::Set;
 
 /// The most [`Work`] one search for a completion spends.
@@ -124,6 +127,11 @@ pub(crate) struct Drawing<'a, C: Choose> {
     pub(crate) choices: &'a [Choice],
     /// Set when a draw may not have the probabilities that the call asks for.
     pub(crate) approximate: bool,
+    /// What the step was before the distributions made their choices, while more of
+    /// them are to make theirs.
+    pub(crate) unchosen: Option<Narrowed>,
+    /// What is worked out for the first step, and the state it holds for.
+    pub(crate) first: Option<(&'a Narrowed, &'a First)>,
     pub(crate) choose: C,
     pub(crate) work: Work,
     pub(crate) buffer: &'a mut [Option<u64>],
@@ -154,7 +162,11 @@ impl<C: Choose> Drawing<'_, C> {
         self.work.spend(plan.build_cost());
         loop {
             if let Some(next) = self.candidate(narrowed, &plan, &rest) {
-                match self.remaining(&next, &rest) {
+                // What a later step cannot have after this one is what orderings ask.
+                let unchosen = self.unchosen.take();
+                let drawn = self.remaining(&next, &rest);
+                self.unchosen = unchosen;
+                match drawn {
                     // The values just drawn cannot be completed after all.
                     Drawn::NoSolution => {}
                     Drawn::Done => {
@@ -196,7 +208,7 @@ impl<C: Choose> Drawing<'_, C> {
 
     /// Whether `choice` acts in the step of `group` that comes next: its expression
     /// is complete there.
-    fn is_due(&self, narrowed: &Narrowed, group: &Group, choice: &Choice) -> bool {
+    pub(crate) fn is_due(&self, narrowed: &Narrowed, group: &Group, choice: &Choice) -> bool {
         let top = (group.variables.iter())
             .map(|&v| height(self.model, self.heights, v))
             .max();
@@ -204,7 +216,7 @@ impl<C: Choose> Drawing<'_, C> {
     }
 
     /// The first distribution to decide before anything else of `group` is drawn.
-    fn due<'c>(&self, narrowed: &Narrowed, group: &Group) -> Option<&'c Choice>
+    pub(crate) fn due<'c>(&self, narrowed: &Narrowed, group: &Group) -> Option<&'c Choice>
     where
         Self: 'c,
     {
@@ -217,18 +229,51 @@ impl<C: Choose> Drawing<'_, C> {
     /// Gives the condition, bounds and weights of a distribution their values, or
     /// chooses its item and value, and draws the rest of the group.
     fn weighted(&mut self, narrowed: &Narrowed, group: &Group, choice: &Choice) -> Drawn {
-        let model = self.model;
         let parts = choice.guard.iter().chain(&choice.random);
         if parts.into_iter().any(|&p| narrowed.decided(p).is_none()) {
             return self.settle_parts(narrowed, group, choice);
         }
-        let mut others = (self.choices.iter()).filter(|c| c.constraint != choice.constraint);
-        // Taking those of one step one after the other can miss weights that can all
-        // be met.
-        self.approximate |= others.any(|other| self.is_due(narrowed, group, other));
-        let computed;
-        let weighted: &[Item] = match &choice.items {
-            Some(items) => items,
+        let others: Vec<&Choice> = self
+            .choices
+            .iter()
+            .filter(|c| c.constraint != choice.constraint && self.is_due(narrowed, group, c))
+            .collect();
+        if !others.is_empty() && self.unchosen.is_none() {
+            // Their conditions, bounds and weights first.
+            if let Some(other) = others.iter().find(|other| {
+                let mut parts = other.guard.iter().chain(&other.random);
+                parts.any(|&p| narrowed.decided(p).is_none())
+            }) {
+                return self.settle_parts(narrowed, group, other);
+            }
+            let dists: Vec<&Choice> = std::iter::once(choice)
+                .chain(others.iter().copied())
+                .collect();
+            if let Some(drawn) = self.fitted(narrowed, group, &dists) {
+                return drawn;
+            }
+        }
+        let weighted = self.items_of(narrowed, choice);
+        let first = self.unchosen.is_none() && !others.is_empty();
+        if first {
+            self.unchosen = Some(narrowed.clone());
+        }
+        let drawn = self.choose_value(narrowed, group, choice, &weighted);
+        if first {
+            self.unchosen = None;
+        }
+        drawn
+    }
+
+    /// The items of `choice`, whose condition, bounds and weights have values.
+    pub(crate) fn items_of<'c>(
+        &mut self,
+        narrowed: &Narrowed,
+        choice: &'c Choice,
+    ) -> Cow<'c, [Item]> {
+        let model = self.model;
+        match &choice.items {
+            Some(items) => Cow::Borrowed(items),
             None => {
                 let value = |expr: Expr| {
                     let value = if choice.random.contains(&expr) {
@@ -240,10 +285,60 @@ impl<C: Choose> Drawing<'_, C> {
                 };
                 let mut items = dist::items(model, choice.constraint, value);
                 self.approximate |= dist::round(&mut items);
-                computed = items;
-                &computed
+                Cow::Owned(items)
             }
+        }
+    }
+
+    /// Marks the call if the choices that led from the step before them to `next`
+    /// have left an item of a later distribution without a value that it had then.
+    /// `narrowed` is the step before the choice of `choice`.
+    fn mark_exclusions(
+        &mut self,
+        narrowed: &Narrowed,
+        next: &Narrowed,
+        group: &Group,
+        choice: &Choice,
+    ) {
+        let Some(before) = self.unchosen.take() else {
+            return;
         };
+        let choices = self.choices;
+        for other in choices {
+            let later = other.constraint != choice.constraint
+                && self.is_due(&before, group, other)
+                && self.is_due(narrowed, group, other);
+            if !later || self.approximate {
+                continue;
+            }
+            for item in self.items_of(&before, other).iter() {
+                let mut possible = |narrowed: &Narrowed| {
+                    let values = &narrowed.domain(other.expr).values;
+                    let set = values.intersect_ranges(&item.ranges);
+                    !set.is_empty()
+                        && self
+                            .restricted(narrowed, group, other.expr, &Domain::defined(set))
+                            .is_some()
+                };
+                if !possible(next) && possible(&before) {
+                    self.approximate = true;
+                    break;
+                }
+            }
+        }
+        self.unchosen = Some(before);
+    }
+
+    /// Chooses an item of a distribution and a value of it, and draws the rest of the
+    /// group.
+    fn choose_value(
+        &mut self,
+        narrowed: &Narrowed,
+        group: &Group,
+        choice: &Choice,
+        weighted: &[Item],
+    ) -> Drawn {
+        let model = self.model;
         let width = model.width(choice.expr);
         let mut items: Vec<usize> = (0..weighted.len()).collect();
         while !items.is_empty() {
@@ -252,10 +347,22 @@ impl<C: Choose> Drawing<'_, C> {
             let ranges = &weighted[items[picked]].ranges;
             let values = &narrowed.domain(choice.expr).values;
             let set = values.intersect_ranges(ranges);
-            let possible = !set.is_empty()
-                && self
-                    .restricted(narrowed, group, choice.expr, &Domain::defined(set.clone()))
-                    .is_some();
+            let found = self
+                .first
+                .filter(|&(state, _)| std::ptr::eq(state, narrowed))
+                .and_then(|(_, first)| first.item(choice.constraint, items[picked]));
+            let possible = match found {
+                Some((possible, work)) => {
+                    self.work.spend(work);
+                    possible
+                }
+                None => {
+                    !set.is_empty()
+                        && self
+                            .restricted(narrowed, group, choice.expr, &Domain::defined(set.clone()))
+                            .is_some()
+                }
+            };
             if !possible {
                 items.remove(picked);
                 if self.work.is_spent() {
@@ -271,6 +378,7 @@ impl<C: Choose> Drawing<'_, C> {
                 let listed = ranges.iter().any(|r| (r.low..=r.high).contains(&value));
                 let only = Domain::only(width, Some(value));
                 if listed && let Some(next) = self.restricted(narrowed, group, choice.expr, &only) {
+                    self.mark_exclusions(narrowed, &next, group, choice);
                     match self.remaining(&next, &group.variables) {
                         Drawn::NoSolution => {}
                         drawn => return drawn,
@@ -320,14 +428,22 @@ impl<C: Choose> Drawing<'_, C> {
             let Some(fixed) = self.restricted(narrowed, group, choice.expr, &only) else {
                 return Drawn::NoSolution;
             };
+            // Under a condition that the value drawn has as false, there is nothing
+            // to weigh.
             let holds = choice
                 .guard
-                .is_none_or(|guard| fixed.decided(guard) == Some(Some(1)));
-            let settled: Option<Vec<_>> = parts.iter().map(|&p| fixed.decided(p)).collect();
-            match settled.filter(|_| holds) {
-                Some(values) => values,
-                None => return self.remaining(&fixed, &group.variables),
+                .is_none_or(|guard| value_of(model, guard, self.solution) == Some(1));
+            let settled = holds
+                && parts.iter().zip(&drawn).all(|(&part, &value)| {
+                    let found = self.is_fixed(&fixed, group, part, value);
+                    // The weights would act if the part were fixed.
+                    self.approximate |= found.is_none();
+                    found == Some(true)
+                });
+            if !settled {
+                return self.remaining(&fixed, &group.variables);
             }
+            drawn
         };
         let mut next = narrowed.clone();
         for (part, value) in parts.into_iter().zip(values) {
@@ -340,9 +456,43 @@ impl<C: Choose> Drawing<'_, C> {
         self.remaining(&next, &group.variables)
     }
 
+    /// Whether no completion of `narrowed` has another value of `part` than `value`,
+    /// so that it is fixed; `None` if that is not decided.
+    fn is_fixed(
+        &mut self,
+        narrowed: &Narrowed,
+        group: &Group,
+        part: Expr,
+        value: Possibility,
+    ) -> Option<bool> {
+        if narrowed.decided(part).is_some() {
+            return Some(true);
+        }
+        let domain = narrowed.domain(part);
+        let other = Domain::defined(match value {
+            Some(value) => domain.values.without(value),
+            None => domain.values.clone(),
+        });
+        let mut next = narrowed.clone();
+        if next
+            .require(self.model, part, &other, &mut self.work)
+            .is_none()
+        {
+            return Some(true);
+        }
+        let stop = self.work.used().saturating_add(SEARCH_LIMIT);
+        completable(self.model, &next, &group.variables, stop, &mut self.work).map(|found| !found)
+    }
+
+    /// Whether `narrowed` has a solution of `group`; `None` if that is not decided.
+    pub(crate) fn completion(&mut self, narrowed: &Narrowed, group: &Group) -> Option<bool> {
+        let stop = self.work.used().saturating_add(SEARCH_LIMIT);
+        completable(self.model, narrowed, &group.variables, stop, &mut self.work)
+    }
+
     /// `narrowed` with `expr` restricted to `allowed`, unless that is proved to leave
     /// `group` without a solution.
-    fn restricted(
+    pub(crate) fn restricted(
         &mut self,
         narrowed: &Narrowed,
         group: &Group,
@@ -381,7 +531,7 @@ impl<C: Choose> Drawing<'_, C> {
     }
 
     /// The steps after one that left `narrowed`, over the variables `rest`.
-    fn remaining(&mut self, narrowed: &Narrowed, rest: &[Expr]) -> Drawn {
+    pub(crate) fn remaining(&mut self, narrowed: &Narrowed, rest: &[Expr]) -> Drawn {
         self.write_decided(narrowed, rest);
         // What is left may have fallen apart into independent groups.
         let mut groups = narrowed.linked_groups(self.model, &links(self.choices));

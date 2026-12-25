@@ -91,8 +91,10 @@ mod dist;
 mod draw;
 mod evaluate;
 mod join;
+mod linked;
 mod model;
 mod narrow;
+mod prepare;
 mod random;
 #[cfg(test)]
 mod reference;
@@ -100,6 +102,7 @@ mod request;
 mod rules;
 mod set;
 mod settle;
+mod soft;
 mod solver;
 mod steps;
 mod width;
