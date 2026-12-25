@@ -302,6 +302,7 @@ void Lowerer::record_function(ir::FunctionId id, ir::Owner owner, std::string na
 }
 
 void Lowerer::add_process(ir::Process p) {
+    assert(p.caller_kind != ir::CallerKind::Unset && "a process says what thread it is");
     if (p.scope == ir::Process::no_scope) {
         std::vector<ir::Owner>& owners = owners_->attribution.processes;
         const auto              i      = static_cast<uint32_t>(module_.processes().size());

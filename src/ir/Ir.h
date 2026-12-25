@@ -1902,7 +1902,7 @@ static_assert(std::is_trivially_copyable_v<InstPayload>);
 // being flattened into a lie here. z-absorption is not here either: the value sweep
 // (Analysis.cpp) already switches on every tag to say how each op propagates z.
 //
-// Five independent questions: none is the inverse of another. Where false is the
+// Independent questions: none is the inverse of another. Where false is the
 // refusing answer (`pure`, `synthesizable`) a new opcode should keep it until shown
 // otherwise.
 struct TagInfo {
@@ -1953,6 +1953,13 @@ struct TagInfo {
     // static, a call that cannot be inlined -- are the legalizer's job, not this
     // table's.
     bool synthesizable = false;
+
+    // Runs other bodies and goes on when they return (a `fork` does not).
+    bool calls = false;
+
+    // Can leave the body, or end the run, so that what follows may not execute. A
+    // `break` or `continue` leaves only a loop.
+    bool leaves_body = false;
 };
 
 // The effect combinations the opcodes have.
@@ -1969,6 +1976,14 @@ inline constexpr TagInfo blocks{ .blocks_thunk = true };
 inline constexpr TagInfo parks{ .blocks_thunk = true, .suspends = true };
 // A park that arms the wake word.
 inline constexpr TagInfo arms{ .blocks_thunk = true, .arms_wake = true, .suspends = true };
+// A function call.
+inline constexpr TagInfo call{ .calls = true };
+// A task enable.
+inline constexpr TagInfo enable{ .blocks_thunk = true, .suspends = true, .calls = true };
+// Leaves the body: a return, a disable, $finish or $exit.
+inline constexpr TagInfo leaves{ .leaves_body = true };
+// A return, which is also hardware.
+inline constexpr TagInfo returns{ .synthesizable = true, .leaves_body = true };
 } // namespace fx
 
 // How the type of the value an opcode produces follows from its operands and payload; compute_type
