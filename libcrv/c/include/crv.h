@@ -38,6 +38,10 @@ enum CrvStatus
    * only be freed; crv_solver_error says what happened.
    */
   CRV_STATUS_INTERNAL_ERROR,
+  /**
+   * The variable orderings in force are circular.
+   */
+  CRV_STATUS_CIRCULAR_ORDER,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -403,7 +407,8 @@ typedef struct {
    */
   CrvStatus status;
   /**
-   * The number of the part with the invalid constraint, for that status.
+   * The number of the part with the invalid constraint or the circular order, for
+   * those statuses.
    */
   uint32_t part;
   /**
@@ -421,6 +426,16 @@ typedef struct {
    * The number of elements of `values`.
    */
   size_t value_count;
+  /**
+   * For a circular order, the block of that part's model with an ordering on the
+   * cycle.
+   */
+  uint32_t block;
+  /**
+   * If solved, whether the values may be drawn with other probabilities than the
+   * variable orderings ask for. They are legal in any case.
+   */
+  bool approximate;
 } CrvResult;
 
 #ifdef __cplusplus
@@ -621,6 +636,23 @@ CrvExpr crv_builder_sum(CrvBuilder *builder,
                         uint32_t width_bits,
                         const CrvExpr *operands,
                         size_t count);
+
+/**
+ * While the block is enabled, the variables of `before` are solved before those of
+ * `after` (`solve ... before`). This changes how likely each solution is, never which
+ * values are solutions.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `before`
+ * and `after` point to as many variables as their counts say.
+ */
+void crv_builder_solve_before(CrvBuilder *builder,
+                              uint32_t block,
+                              const CrvVariable *before,
+                              size_t before_count,
+                              const CrvVariable *after,
+                              size_t after_count);
 
 /**
  * Finishes the model and leaves the builder empty. Returns true and the bytes of the

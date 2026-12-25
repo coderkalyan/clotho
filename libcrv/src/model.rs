@@ -58,7 +58,7 @@ impl Variable {
 /// A group of constraints that a call enables or disables together, as
 /// `constraint_mode` does with a constraint block (18.9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct BlockId(usize);
+pub struct BlockId(pub(crate) usize);
 
 impl BlockId {
     /// The number of the block, from 0 in the order the blocks were made.
@@ -66,6 +66,15 @@ impl BlockId {
     pub fn index(self) -> usize {
         self.0
     }
+}
+
+/// One `solve ... before` (18.5.9): the variables of `before` are solved before those
+/// of `after`, while `block` is enabled. The variables are given by number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VariableOrdering {
+    pub(crate) block: BlockId,
+    pub(crate) before: Box<[u32]>,
+    pub(crate) after: Box<[u32]>,
 }
 
 /// A constraint of a model.
@@ -368,6 +377,8 @@ pub enum OperandError {
     NoExpression(u32),
     /// No block has this [`BlockId::index`].
     NoBlock(u32),
+    /// No variable has this [`Variable::index`].
+    NoVariable(u32),
     /// The number stands for no operator. Only a caller of [`ModelBuilder::fail`]
     /// that numbers the operators reports this.
     NoOperator(u32),
@@ -387,6 +398,9 @@ impl fmt::Display for ModelError {
                 write!(f, "no expression has the number {number}")
             }
             NoBlock(number) => write!(f, "no block has the number {number}"),
+            OperandError::NoVariable(number) => {
+                write!(f, "no variable has the number {number}")
+            }
             NoOperator(number) => write!(f, "no operator has the number {number}"),
             OperandError::Mismatch { expected, found } => write!(
                 f,
@@ -430,6 +444,7 @@ pub struct Model {
     /// Boolean that says whether it has one of its values, ascending.
     declared: Vec<(usize, Expr)>,
     constraints: Vec<(Expr, BlockId)>,
+    orderings: Vec<VariableOrdering>,
     /// The number of blocks.
     blocks: usize,
 }
@@ -480,6 +495,11 @@ impl Model {
     /// The block of a constraint.
     pub(crate) fn block(&self, constraint: ConstraintId) -> BlockId {
         self.constraints[constraint.0].1
+    }
+
+    /// The variable orderings, in the order they were made.
+    pub(crate) fn orderings(&self) -> &[VariableOrdering] {
+        &self.orderings
     }
 
     /// The number of blocks.
@@ -668,7 +688,8 @@ impl ModelBuilder {
         }
     }
 
-    /// Adds the blocks, constraints and declared values of `model` after those here.
+    /// Adds the blocks, constraints, orderings and declared values of `model` after
+    /// those here.
     /// Variable `n` of it becomes variable `same(n)` here, which has to have its
     /// width, or else a new one. Returns the variable that each became.
     pub(crate) fn append(
@@ -704,6 +725,19 @@ impl ModelBuilder {
         let constraints = constraints
             .map(|&(expr, BlockId(block))| (exprs[expr.index()], BlockId(first_block + block)));
         self.model.constraints.extend(constraints);
+        let renumber = |list: &[u32]| {
+            list.iter()
+                .map(|&v| {
+                    u32::try_from(variables[v as usize]).expect("fewer variables than expressions")
+                })
+                .collect()
+        };
+        let orderings = model.orderings.iter().map(|ordering| VariableOrdering {
+            block: BlockId(first_block + ordering.block.0),
+            before: renumber(&ordering.before),
+            after: renumber(&ordering.after),
+        });
+        self.model.orderings.extend(orderings);
         variables
     }
 
@@ -730,6 +764,44 @@ impl ModelBuilder {
         self.require("constraint", 0, expr, Width::BOOLEAN);
         self.model.constraints.push((expr, block));
         ConstraintId(self.model.constraints.len() - 1)
+    }
+
+    /// Has the variables of `before` solved before those of `after` while `block` is
+    /// enabled (`solve ... before`, 18.5.9). This changes how likely each solution is,
+    /// never which values are solutions.
+    ///
+    /// Panics if the builder does not have the block or a variable.
+    pub fn solve_before(&mut self, block: BlockId, before: &[Variable], after: &[Variable]) {
+        let numbers = |list: &[Variable]| {
+            list.iter()
+                .map(|v| u32::try_from(v.number).expect("fewer variables than expressions"))
+                .collect()
+        };
+        let (before, after) = (numbers(before), numbers(after));
+        let added = self.order(VariableOrdering {
+            block,
+            before,
+            after,
+        });
+        assert!(added, "a block or variable of another builder");
+    }
+
+    /// The variable with this [`Variable::index`], or `None` if the builder has none.
+    pub fn variable_at(&self, number: u32) -> Option<Variable> {
+        let number = number as usize;
+        let expr = *self.model.variables.get(number)?;
+        Some(Variable { number, expr })
+    }
+
+    /// Adds `ordering` if the builder has its block and variables.
+    pub(crate) fn order(&mut self, ordering: VariableOrdering) -> bool {
+        let count = self.model.variables.len();
+        let mut numbers = ordering.before.iter().chain(&ordering.after);
+        let known = ordering.block.0 < self.model.blocks && numbers.all(|&v| (v as usize) < count);
+        if known {
+            self.model.orderings.push(ordering);
+        }
+        known
     }
 
     /// The first error an operator has recorded so far, so that a caller can tell

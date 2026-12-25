@@ -294,6 +294,63 @@ void parts() {
   CHECK(!solver.add(object));
 }
 
+std::string first_error(Builder &m);
+
+// `s -> d == 0` in a class, and `solve s before d` at a call site, which makes `s` 1
+// in half of the calls instead of in one of the 9 solutions.
+void solve_before() {
+  Builder m;
+  const crv::Variable s = m.variable(1);
+  const crv::Variable d = m.variable(3);
+  m.constraint(m.block(), m.implies(s.expr, m.equal(d.expr, m.constant(3, 0))));
+  const std::vector<std::uint8_t> object = model_of(m);
+  const crv::Variable site_s = m.variable(1);
+  const crv::Variable site_d = m.variable(3);
+  const crv::BlockId with = m.block();
+  m.solve_before(with, std::array{site_s}, std::array{site_d});
+  const std::vector<std::uint8_t> site = model_of(m);
+  const crv::Variable x = m.variable(1);
+  const crv::BlockId circle = m.block();
+  m.block();
+  m.solve_before(circle, std::array{x}, std::array{x});
+  const std::vector<std::uint8_t> circular = model_of(m);
+
+  crv::Solver solver;
+  const std::optional<crv::ModelId> first = solver.add(object);
+  const std::optional<crv::ModelId> second = solver.add(site);
+  const std::optional<crv::ModelId> third = solver.add(circular);
+  CHECK(first && second && third);
+  const std::array<crv::Value, 2> values{crv::random_value, crv::random_value};
+  const std::array<std::uint8_t, 1> enabled{1};
+  const std::array<crv::Link, 2> links{crv::Link{0, 0, 0}, crv::Link{1, 0, 1}};
+  const std::array<crv::Part, 2> call{
+      crv::part(*first, values, enabled),
+      crv::part(*second, values, enabled, links)};
+  Random random;
+  std::uint64_t ones = 0;
+  for (int i = 0; i < 1000; ++i) {
+    const crv::SolveResult result = solver.solve(call, random);
+    CHECK(result.status == Status::Solved && !result.approximate);
+    ones += result.values[0];
+  }
+  CHECK(ones > 400 && ones < 600);
+
+  const std::array<crv::Value, 1> one_value{crv::random_value};
+  const std::array<std::uint8_t, 2> both{1, 1};
+  const std::array<crv::Part, 2> broken{call[0],
+                                        crv::part(*third, one_value, both)};
+  const crv::SolveResult result = solver.solve(broken, random);
+  CHECK(result.status == Status::CircularOrder);
+  CHECK(result.part == 1 && result.block.index == 0 && result.values.empty());
+  CHECK(solver.error() == nullptr);
+
+  m.solve_before(crv::BlockId{0}, {}, {});
+  CHECK(first_error(m) == "`solve_before`: no block has the number 0");
+  const crv::BlockId block = m.block();
+  m.solve_before(block, {}, std::array{crv::Variable{3, {0}}});
+  CHECK(first_error(m) == "`solve_before`, operand 0: no variable has the number 3");
+}
+
 std::string first_error(Builder &m) {
   crv::Finished finished = m.finish();
   CHECK(!finished.model);
@@ -373,6 +430,7 @@ int main() {
   example_and_statuses();
   arguments_are_copied();
   parts();
+  solve_before();
   limit_reached();
   operators();
   declared_values();

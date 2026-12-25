@@ -530,4 +530,4 @@ fn parts(values: &Set, list: Option<&[Range]>) -> Parts {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

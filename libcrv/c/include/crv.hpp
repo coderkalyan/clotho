@@ -51,6 +51,7 @@ enum class Status : std::uint32_t {
   InvalidConstraint = CRV_STATUS_INVALID_CONSTRAINT,
   LimitReached = CRV_STATUS_LIMIT_REACHED,
   InternalError = CRV_STATUS_INTERNAL_ERROR,
+  CircularOrder = CRV_STATUS_CIRCULAR_ORDER,
 };
 
 // A model that a Solver has been given.
@@ -74,12 +75,18 @@ inline Part part(ModelId model, std::span<const Value> values,
 
 struct SolveResult {
   Status status;
-  // The part and its invalid constraint, for that status.
+  // The part with the invalid constraint or the circular order, for those statuses.
   std::uint32_t part;
+  // The invalid constraint of that part, for that status.
   ConstraintId constraint;
   // If solved, one value per variable of each part, those of the first part first,
   // valid until the next call on the solver.
   std::span<const std::uint64_t> values;
+  // For a circular order, a block of that part with an ordering on the cycle.
+  BlockId block;
+  // If solved, whether the values may be drawn with other probabilities than the
+  // variable orderings ask for. They are legal in any case.
+  bool approximate;
 };
 
 // The bytes of a model, or the message of the first error.
@@ -106,6 +113,8 @@ inline Status status(CrvStatus status) {
     return Status::InvalidConstraint;
   case CRV_STATUS_LIMIT_REACHED:
     return Status::LimitReached;
+  case CRV_STATUS_CIRCULAR_ORDER:
+    return Status::CircularOrder;
   case CRV_STATUS_INTERNAL_ERROR:
     break;
   }
@@ -209,6 +218,15 @@ public:
     return crv_builder_sum(get(), width, operands.data(), operands.size());
   }
 
+  // `solve before`: while `block` is enabled, the variables of `before` are solved
+  // before those of `after`. It changes how likely each solution is, never which
+  // values are solutions.
+  void solve_before(BlockId block, std::span<const Variable> before,
+                    std::span<const Variable> after) {
+    crv_builder_solve_before(get(), block.index, before.data(), before.size(),
+                             after.data(), after.size());
+  }
+
   // The first error, or null. The text is valid until finish.
   const char *error() const { return crv_builder_error(handle_.get()); }
 
@@ -268,7 +286,9 @@ public:
     return {detail::status(result.status),
             result.part,
             {result.constraint},
-            {result.values, result.value_count}};
+            {result.values, result.value_count},
+            {result.block},
+            result.approximate};
   }
 
   // Why the solver cannot be used, or null if it can.

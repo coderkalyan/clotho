@@ -13,6 +13,7 @@ use crate::model::{ConstraintId, Expr, Node};
 use crate::reference::{Answer, Problem, SplitMix64, answer, operands, state_value};
 use crate::request::{ModelId, Request, Value};
 use crate::solver::{SolveError, Solver};
+use crate::steps::heights;
 use crate::width::Width;
 
 /// One part of a split problem.
@@ -26,8 +27,29 @@ struct Side {
     links: Vec<Link>,
 }
 
-/// A problem in two parts: each constraint goes to one, a variable that both use is
-/// linked, and a declaration of such a variable goes to either or both.
+/// `model` with up to two orderings between random variables, circles among them.
+fn with_orderings(model: &Model, seed: u64) -> Model {
+    let mut random = SplitMix64(seed.wrapping_add(0x5eed));
+    let mut builder = ModelBuilder::new();
+    builder.append(model, |_| None);
+    for _ in 0..random.next() % 3 {
+        let block = builder.block_id((random.next() % model.blocks() as u64) as u32);
+        let count = model.variables().len() as u64;
+        let mut some = || {
+            let variables = 0..1 + random.next() % 2;
+            variables
+                .map(|_| builder.variable_at((random.next() % count) as u32))
+                .collect::<Option<Vec<_>>>()
+                .expect("a variable of the model")
+        };
+        let (before, after) = (some(), some());
+        builder.solve_before(block.expect("a block of the model"), &before, &after);
+    }
+    builder.finish().expect("a model with orderings")
+}
+
+/// A problem in two parts: each constraint and ordering goes to one, a variable that
+/// both use is linked, and a declaration of such a variable goes to either or both.
 fn split(problem: &Problem, seed: u64) -> [Side; 2] {
     let model = &problem.model;
     let mut random = SplitMix64(seed);
@@ -49,6 +71,16 @@ fn split(problem: &Problem, seed: u64) -> [Side; 2] {
         }
         used
     });
+    let ordered: Vec<u64> = model
+        .orderings()
+        .iter()
+        .map(|_| random.next() % 2)
+        .collect();
+    for (ordering, &side) in model.orderings().iter().zip(&ordered) {
+        for &number in ordering.before.iter().chain(&ordering.after) {
+            used[side as usize][model.variables()[number as usize].index()] = true;
+        }
+    }
     for &variable in model.variables() {
         let at = variable.index();
         if !used[0][at] && !used[1][at] {
@@ -111,6 +143,20 @@ fn split(problem: &Problem, seed: u64) -> [Side; 2] {
                 constraints.push(id);
             }
         }
+        for (ordering, &at) in model.orderings().iter().zip(&ordered) {
+            if at != side as u64 {
+                continue;
+            }
+            let here = |list: &[u32]| {
+                let numbers = list.iter().map(|&number| {
+                    let here = variables.iter().position(|&each| each == number as usize);
+                    builder.variable_at(here.expect("used") as u32)
+                });
+                numbers.collect::<Option<Vec<_>>>().expect("a variable")
+            };
+            let (before, after) = (here(&ordering.before), here(&ordering.after));
+            builder.solve_before(blocks[ordering.block.index()], &before, &after);
+        }
         let values = variables.iter().map(|&number| problem.values[number]);
         Side {
             values: values.collect(),
@@ -157,7 +203,7 @@ fn call(solver: &mut Solver, parts: &[Part], seed: u64) -> Result<Option<Vec<u64
     let mut random = move || generator.next();
     solver
         .solve(parts, &mut random)
-        .map(|values| values.map(<[u64]>::to_vec))
+        .map(|values| values.map(|values| values.to_vec()))
 }
 
 /// The values of all variables of `joined` for a solution of its model.
@@ -168,8 +214,10 @@ fn flat(joined: &Joined, solution: &[u64]) -> Vec<u64> {
 #[test]
 fn split_problems_have_the_solutions_of_the_whole() {
     let (mut invalid, mut links, mut disabled, mut without) = ([0, 0], 0, [0, 0], 0);
+    let (mut ordered, mut circles) = (0, 0);
     for seed in 0..1000 {
-        let problem = Problem::generate(seed);
+        let mut problem = Problem::generate(seed);
+        problem.model = with_orderings(&problem.model, seed);
         let sides = split(&problem, seed);
         let description = &problem.description;
         let whole = &problem.model;
@@ -229,7 +277,29 @@ fn split_problems_have_the_solutions_of_the_whole() {
             solutions.sort();
             assert_eq!(&solutions, expected, "{description}");
             without += u32::from(expected.is_empty());
+
+            // The orderings of the parts are those of the whole: each variable is
+            // solved in the same step.
+            let whole_heights = heights(whole, problem.request());
+            let joined_heights = heights(&joined.model, request);
+            assert_eq!(
+                whole_heights.is_ok(),
+                joined_heights.is_ok(),
+                "{description}"
+            );
+            if let (Ok(whole_heights), Ok(joined_heights)) = (&whole_heights, &joined_heights) {
+                let numbers = sides.iter().flat_map(|side| &side.variables);
+                for (&number, &here) in numbers.zip(&joined.variables) {
+                    assert_eq!(
+                        whole_heights.get(number).unwrap_or(&0),
+                        joined_heights.get(here).unwrap_or(&0),
+                        "{description}"
+                    );
+                }
+                ordered += u32::from(!whole_heights.is_empty());
+            }
         }
+        let circular = expected.is_some() && heights(whole, problem.request()).is_err();
 
         for draw in 0..3 {
             let result = call(&mut solver, &call_parts, draw);
@@ -239,16 +309,26 @@ fn split_problems_have_the_solutions_of_the_whole() {
                     assert_eq!(Some(found), error, "{description}");
                     invalid[*part] += 1;
                 }
-                (Ok(None), Some(solutions)) => {
+                (Err(SolveError::CircularOrder { part, block }), Some(_)) if circular => {
+                    let orderings = sides[*part].model.orderings();
+                    assert!(
+                        orderings.iter().any(|each| each.block == *block),
+                        "{description}"
+                    );
+                    assert!(problem.enabled[block.index()], "{description}");
+                    circles += 1;
+                }
+                (Ok(None), Some(solutions)) if !circular => {
                     assert!(solutions.is_empty(), "there are solutions\n{description}");
                 }
-                (Ok(Some(values)), Some(solutions)) => {
+                (Ok(Some(values)), Some(solutions)) if !circular => {
                     assert!(
                         solutions.contains(values),
                         "{values:?} is no solution\n{description}"
                     );
                 }
-                (Err(SolveError::LimitReached), Some(solutions)) if solutions.is_empty() => {}
+                (Err(SolveError::LimitReached), Some(solutions))
+                    if solutions.is_empty() && !circular => {}
                 _ => panic!("{result:?} where {expected:?}\n{description}"),
             }
             // Neither a kept join nor its absence changes the result.
@@ -264,6 +344,10 @@ fn split_problems_have_the_solutions_of_the_whole() {
     assert!(invalid.iter().all(|&count| count > 50), "{invalid:?}");
     assert!(disabled.iter().all(|&count| count > 50), "{disabled:?}");
     assert!(without > 50, "{without} without solution");
+    assert!(
+        ordered > 100 && circles > 50,
+        "{ordered} ordered, {circles} circles"
+    );
 }
 
 fn width(bits: u32) -> Width {
@@ -430,4 +514,93 @@ fn wrong_parts_panic() {
     assert!(catch_unwind(action).is_err(), "a link in the only part");
     assert_eq!(call(&mut solver, &[], 0), Ok(Some(Vec::new())));
     assert!(call(&mut solver, &[good, good], 0).unwrap().is_some());
+}
+
+/// A class with `rand bit s; rand bit [2:0] d; constraint c { s -> d == 0; }` and the
+/// constraints of a call site, which refer to `s` and `d`, each with `solve s before d`
+/// or the other way round if `order` says so.
+struct Objects {
+    solver: Solver,
+    ids: [ModelId; 2],
+}
+
+impl Objects {
+    /// `order` is for the class and the call site: `Some(true)` is `s` before `d`,
+    /// `Some(false)` is `d` before `s`.
+    fn new(order: [Option<bool>; 2]) -> Objects {
+        let mut solver = Solver::new();
+        let ids = order.map(|order| {
+            let mut m = ModelBuilder::new();
+            let s = m.variable(Width::BOOLEAN);
+            let d = m.variable(width(3));
+            let block = m.block();
+            let zero = m.constant(width(3), 0);
+            let is_zero = m.equal(d.expr(), zero);
+            let implies = m.implies(s.expr(), is_zero);
+            m.constraint(block, implies);
+            match order {
+                Some(true) => m.solve_before(block, &[s], &[d]),
+                Some(false) => m.solve_before(block, &[d], &[s]),
+                None => {}
+            }
+            solver.add(m.finish().unwrap())
+        });
+        Objects { solver, ids }
+    }
+
+    fn call(&mut self, enabled: [bool; 2], seed: u64) -> Result<Option<Vec<u64>>, SolveError> {
+        let links = [0, 1].map(|variable| Link {
+            variable,
+            part: 0,
+            other: variable,
+        });
+        let values = [Value::Random; 2];
+        let flags = enabled.map(|flag| [flag]);
+        let parts = [0, 1].map(|part| Part {
+            model: self.ids[part],
+            values: &values,
+            enabled: &flags[part],
+            links: if part == 0 { &[] } else { &links },
+        });
+        call(&mut self.solver, &parts, seed)
+    }
+
+    /// How often `s` is 1.
+    fn ones(&mut self, enabled: [bool; 2]) -> f64 {
+        let ones: u64 = (0..4000)
+            .map(|seed| self.call(enabled, seed).unwrap().unwrap()[0])
+            .sum();
+        ones as f64 / 4000.0
+    }
+}
+
+/// An ordering of either part orders the variables that are linked, while its block
+/// is enabled: `s` is 1 in half of the calls instead of in one of the 9 solutions.
+#[test]
+fn orderings_of_either_part_hold_across_links() {
+    let near = |found: f64, expected: f64| {
+        assert!((found - expected).abs() < 0.03, "{found}, not {expected}");
+    };
+    for order in [[Some(true), None], [None, Some(true)]] {
+        let mut objects = Objects::new(order);
+        near(objects.ones([true, true]), 0.5);
+        // Without the ordering's block, its constraint is left in the other part.
+        let ordering_off = order.map(|each| each.is_none());
+        near(objects.ones(ordering_off), 1.0 / 9.0);
+    }
+    near(Objects::new([None, None]).ones([true, true]), 1.0 / 9.0);
+}
+
+/// A circle that only the joined model has is an error of the call.
+#[test]
+fn a_circle_across_parts_is_an_error() {
+    let mut objects = Objects::new([Some(true), Some(false)]);
+    let error = objects.call([true, true], 0).unwrap_err();
+    let SolveError::CircularOrder { part, block } = error else {
+        panic!("{error:?}");
+    };
+    assert!(part < 2 && block.index() == 0, "{error:?}");
+    for enabled in [[true, false], [false, true]] {
+        assert!(objects.call(enabled, 0).unwrap().is_some());
+    }
 }

@@ -99,6 +99,7 @@ mod rules;
 mod set;
 mod settle;
 mod solver;
+mod steps;
 mod width;
 
 pub use bytes::InvalidBytes;
@@ -107,5 +108,5 @@ pub use model::{
 };
 pub use random::RandomSource;
 pub use request::{Link, ModelId, Part, Value};
-pub use solver::{SolveError, Solver};
+pub use solver::{Solution, SolveError, Solver};
 pub use width::Width;

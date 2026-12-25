@@ -5,14 +5,15 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
+use std::ops::Deref;
 
-use crate::draw::Plan;
 use crate::join::{Joined, join};
-use crate::model::{ConstraintId, Model, Node};
+use crate::model::{BlockId, ConstraintId, Model};
 use crate::narrow::{Narrowed, Work};
 use crate::random::{Choose, RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
 use crate::settle::{InvalidConstraint, Settled, settle};
+use crate::steps::{self, Drawing, Drawn};
 
 /// The [`Work`] after which a call stops: narrowing's rule applications, the tables
 /// of sum steps and [`Plan::cost`] for each try. The rest of planning is not charged.
@@ -35,6 +36,13 @@ pub enum SolveError {
         /// The constraint of that part's model.
         constraint: ConstraintId,
     },
+    /// The variable orderings in force are circular (18.5.9).
+    CircularOrder {
+        /// The number of the part in the call, from 0.
+        part: usize,
+        /// The block of that part's model with an ordering on the cycle.
+        block: BlockId,
+    },
     /// No solution was found within the limit of work, and none was ruled out.
     LimitReached,
 }
@@ -48,6 +56,11 @@ impl fmt::Display for SolveError {
                  the random variables",
                 constraint.index()
             ),
+            SolveError::CircularOrder { part, block } => write!(
+                f,
+                "the variable ordering of block {} of part {part} is circular",
+                block.index()
+            ),
             SolveError::LimitReached => {
                 f.write_str("no solution was found within the limit of work")
             }
@@ -56,6 +69,25 @@ impl fmt::Display for SolveError {
 }
 
 impl Error for SolveError {}
+
+/// The values that a call found, as [`Solver::solve`] orders them. It
+/// reads as a slice of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Solution<'a> {
+    /// The values.
+    pub values: &'a [u64],
+    /// Whether the values may be drawn with other probabilities than the variable
+    /// orderings ask for. They are legal in any case.
+    pub approximate: bool,
+}
+
+impl Deref for Solution<'_> {
+    type Target = [u64];
+
+    fn deref(&self) -> &[u64] {
+        self.values
+    }
+}
 
 /// Draws values that satisfy the constraints of models.
 #[derive(Clone, Debug)]
@@ -112,8 +144,8 @@ impl Solver {
     }
 
     /// Values for every variable of the parts that satisfy the enabled constraints of
-    /// all of them, all solutions equally likely (18.5.9); `None` if there is no
-    /// solution.
+    /// all of them, all solutions equally likely (18.5.9) unless variable orderings
+    /// say otherwise; `None` if there is no solution.
     ///
     /// The values are those of the variables of the first part in the order they were
     /// made, then those of the second, and so on; a linked variable has the value of
@@ -130,7 +162,7 @@ impl Solver {
         &mut self,
         parts: &[Part<'_>],
         random: &mut impl RandomSource,
-    ) -> Result<Option<&[u64]>, SolveError> {
+    ) -> Result<Option<Solution<'_>>, SolveError> {
         for part in parts {
             check_lengths(&self.models[part.model.0], part);
         }
@@ -142,14 +174,17 @@ impl Solver {
                 values: part.values,
                 enabled: part.enabled,
             };
-            let found = solve_model(
+            let approximate = solve_model(
                 &self.models[part.model.0],
                 request,
                 random,
                 &mut self.buffer,
                 &mut self.solution,
             )?;
-            return Ok(found.then_some(self.solution.as_slice()));
+            return Ok(approximate.map(|approximate| Solution {
+                values: &self.solution,
+                approximate,
+            }));
         }
         let joined = self.joins.get(&self.models, parts);
         self.values.clear();
@@ -167,7 +202,7 @@ impl Solver {
             values: &self.values,
             enabled: &self.enabled,
         };
-        let found = solve_model(
+        let approximate = solve_model(
             &joined.model,
             request,
             random,
@@ -176,11 +211,14 @@ impl Solver {
         )
         .map_err(|error| in_parts(error, &self.models, parts))?;
         self.solution.clear();
-        if found {
+        if approximate.is_some() {
             let joint = joined.variables.iter().map(|&number| self.joint[number]);
             self.solution.extend(joint);
         }
-        Ok(found.then_some(self.solution.as_slice()))
+        Ok(approximate.map(|approximate| Solution {
+            values: &self.solution,
+            approximate,
+        }))
     }
 }
 
@@ -262,46 +300,61 @@ fn check_lengths(model: &Model, part: &Part) {
 
 /// The error of the joined model in the numbers of the parts.
 fn in_parts(error: SolveError, models: &[Model], parts: &[Part]) -> SolveError {
-    let SolveError::InvalidConstraint { constraint, .. } = error else {
-        return error;
-    };
-    let mut number = constraint.index();
-    for (part, each) in parts.iter().enumerate() {
-        let count = models[each.model.0].constraints().count();
-        if number < count {
-            let constraint = ConstraintId(number);
-            return SolveError::InvalidConstraint { part, constraint };
+    // The part that has the thing with this number in the joined model, where each
+    // part has `count` of them, and its number there.
+    let find = |mut number: usize, count: fn(&Model) -> usize| {
+        for (part, each) in parts.iter().enumerate() {
+            let count = count(&models[each.model.0]);
+            if number < count {
+                return (part, number);
+            }
+            number -= count;
         }
-        number -= count;
+        unreachable!("the joined model has what the parts have")
+    };
+    match error {
+        SolveError::InvalidConstraint { constraint, .. } => {
+            let (part, number) = find(constraint.index(), |m| m.constraints().count());
+            let constraint = ConstraintId(number);
+            SolveError::InvalidConstraint { part, constraint }
+        }
+        SolveError::CircularOrder { block, .. } => {
+            let (part, number) = find(block.index(), Model::blocks);
+            let block = BlockId(number);
+            SolveError::CircularOrder { part, block }
+        }
+        SolveError::LimitReached => error,
     }
-    unreachable!("the constraints of the joined model are those of the parts")
 }
 
-/// Writes a solution of `model` into `solution`; `false` if there is none. The part
-/// that an error names is 0.
+/// Writes a solution of `model` into `solution` and returns whether the orderings were
+/// given up; `None` if there is no solution. The part that an error names is 0.
 fn solve_model(
     model: &Model,
     request: Request<'_>,
     random: &mut impl RandomSource,
     buffer: &mut Vec<Option<u64>>,
     solution: &mut Vec<u64>,
-) -> Result<bool, SolveError> {
+) -> Result<Option<bool>, SolveError> {
     let settled = settle(model, request).map_err(|InvalidConstraint(constraint)| {
         SolveError::InvalidConstraint {
             part: 0,
             constraint,
         }
     })?;
+    // A circular order is an error of the call, whatever else is wrong with it.
+    let heights = steps::heights(model, request)
+        .map_err(|block| SolveError::CircularOrder { part: 0, block })?;
     let Settled::Open {
         values,
         constraints,
     } = settled
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut work = Work::new(WORK_LIMIT);
     let Some(narrowed) = Narrowed::new(model, &values, &constraints, &mut work) else {
-        return Ok(false);
+        return Ok(None);
     };
 
     solution.clear();
@@ -315,62 +368,53 @@ fn solve_model(
     if buffer.len() < model.nodes().len() {
         buffer.resize(model.nodes().len(), None);
     }
-    draw(
+    let drawing = Drawing {
         model,
-        &narrowed,
-        request.values,
-        &mut Uniform::new(random),
-        &mut work,
+        heights: &heights,
+        choose: Uniform::new(random),
+        work,
         buffer,
         solution,
-    )
+    };
+    draw(drawing, &narrowed, request.values)
 }
 
-/// Writes into `solution` a value for every variable that is random in `values`, all
-/// solutions of `narrowed` equally likely. `false`: there is no solution.
+/// Writes into the solution a value for every variable that is random in `values`,
+/// all solutions of `narrowed` equally likely unless orderings say otherwise. `None`:
+/// there is no solution. Otherwise whether the orderings were given up.
 fn draw(
-    model: &Model,
+    mut drawing: Drawing<impl Choose>,
     narrowed: &Narrowed,
     values: &[Value],
-    choose: &mut impl Choose,
-    work: &mut Work,
-    buffer: &mut [Option<u64>],
-    solution: &mut [u64],
-) -> Result<bool, SolveError> {
+) -> Result<Option<bool>, SolveError> {
+    let model = drawing.model;
     for (number, (&variable, &value)) in model.variables().iter().zip(values).enumerate() {
         // A variable with one possible value is in no group.
         if value == Value::Random
             && let Some(Some(only)) = narrowed.decided(variable)
         {
-            solution[number] = only;
+            drawing.solution[number] = only;
         }
     }
+    let mut approximate = false;
     // The solutions are the combinations of one solution of each group, so drawing
-    // each group uniformly and on its own draws them uniformly.
+    // each group on its own keeps the distribution.
     for group in narrowed.groups(model) {
-        let Some(plan) = Plan::new(model, narrowed, &group) else {
-            return Ok(false);
-        };
-        work.spend(plan.build_cost());
-        loop {
-            let found = plan.attempt(buffer, choose);
-            work.spend(plan.cost());
-            if found {
-                break;
-            }
-            // Only after a miss, so a try that cannot miss is always made.
-            if work.is_spent() {
-                return Err(SolveError::LimitReached);
-            }
+        let mut drawn = drawing.steps(narrowed, &group);
+        if drawn == Drawn::OutOfWork && drawing.is_ordered(&group) {
+            // An ordering never makes a call fail: draw the group without it, with
+            // the work a call without orderings has.
+            approximate = true;
+            drawing.work = Work::new(WORK_LIMIT);
+            drawn = drawing.plain(narrowed, &group);
         }
-        for (&variable, value) in plan.variables().iter().zip(plan.values(buffer)) {
-            let Node::Variable(number) = *model.node(variable) else {
-                unreachable!("a group holds variables");
-            };
-            solution[number] = value;
+        match drawn {
+            Drawn::Done => {}
+            Drawn::NoSolution => return Ok(None),
+            Drawn::OutOfWork => return Err(SolveError::LimitReached),
         }
     }
-    Ok(true)
+    Ok(Some(approximate))
 }
 
 #[cfg(test)]
