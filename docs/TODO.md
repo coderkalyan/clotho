@@ -292,7 +292,7 @@ milestones its shapes fall in:
   - [ ] **Wait on a member in every instance, instances under a later top** — a read in a
     called function through a formal, a local or a property waits on the member in every
     instance of the interface lowered so far, which in a multi-top design leaves out those
-    of later tops.
+    of later tops. Each wake of such a wait registers it again on every instance.
 - [~] **Virtual-interface context beyond one instance's signals** (25.9; M4) — the context
   record a handle names carries its own signals only.
   - [ ] **Member or clocking block of an interface instantiated inside the interface a handle
