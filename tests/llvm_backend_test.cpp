@@ -1114,8 +1114,9 @@ TEST_CASE("$printtimescale reports the unitless base when the design sets no tim
 
 // $unit and $root are the two non-instance scopes the argument accepts (LRM
 // §20.4). The compilation unit carries the timeunit/timeprecision declared at
-// file scope; $root declares none of its own, so it reports the unitless base.
-// iverilog rejects both forms, so the text follows Clotho's own shape.
+// file scope. $root reports the global precision, the smallest timeprecision of the design, as its
+// unit and precision (LRM 3.14.3, 20.4.2); the module here inherits $unit's 1ps. iverilog rejects
+// both forms, so the text follows Clotho's own shape.
 TEST_CASE("$printtimescale names the $unit and $root scopes") {
     const std::string out = run_capture(R"(timeunit 1ns;
         timeprecision 1ps;
@@ -1128,7 +1129,32 @@ TEST_CASE("$printtimescale names the $unit and $root scopes") {
     )");
 
     CHECK(out == "Time scale of ($unit) is 1ns / 1ps\n"
-                 "Time scale of ($root) is 1s / 1s\n");
+                 "Time scale of ($root) is 1ps / 1ps\n");
+}
+
+// $root shows the simulation time unit, which is the global time precision, as both the unit and
+// the precision (LRM 20.4.2, 3.14.3). The precision is the smallest of the design's, whichever
+// module it comes from, and it may be a 1, 10 or 100 multiple of its unit.
+TEST_CASE("$printtimescale($root) shows the global precision as unit and precision") {
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module top;
+            initial $printtimescale($root);
+        endmodule
+    )") == "Time scale of ($root) is 1ps / 1ps\n");
+    CHECK(run_capture(R"(`timescale 1ns / 100ps
+        module top;
+            initial $printtimescale($root);
+        endmodule
+    )") == "Time scale of ($root) is 100ps / 100ps\n");
+    CHECK(run_capture(R"(`timescale 1ns / 1ns
+        module top;
+            leaf u ();
+            initial $printtimescale($root);
+        endmodule
+        `timescale 1us / 10ps
+        module leaf;
+        endmodule
+    )") == "Time scale of ($root) is 10ps / 10ps\n");
 }
 
 // A `timescale directive does not set `$unit`'s time scale (LRM 3.14.2.3), so a
@@ -1329,6 +1355,84 @@ TEST_CASE("%t of an operand with an x or z bit prints one character, in a consta
                  "[ z ns] [Z ns] [X ns     ]\n");
 }
 
+// A tick count above 2**53 keeps every digit. The renderer used to scale the count as a double,
+// which holds 53 bits, so 2**53 + 1 printed as 2**53. This design has no time scale, so a tick is
+// the display unit, and the text is the count itself (LRM 20.4.3).
+TEST_CASE("%t prints every digit of a tick count above 2**53") {
+    const std::string out = run_capture(R"(
+        module m;
+          time t;
+          string f;
+          initial begin
+            t = 64'd9007199254740993;
+            f = "%0t";
+            $display("%0t %0d", t, t);
+            $display("%s", $sformatf(f, t));
+          end
+        endmodule
+    )");
+    CHECK(out == "9007199254740993 9007199254740993\n"
+                 "9007199254740993\n");
+}
+
+// The same count scaled to a display unit: a time variable holds 9007199254740993 ns, which is
+// 9007199254740993000 ps, under a 1ps tick. Scaling and the three digits shown are exact, so the
+// text is the count with the decimals written out (LRM 20.4.3, 3.14.1).
+TEST_CASE("%t scales a tick count above 2**53 to the display unit exactly") {
+    const std::string out = run_capture(R"(`timescale 1ns/1ps
+        module m;
+          time t;
+          string f;
+          initial #0.001 ;
+          initial begin
+            t = 64'd9007199254740993;
+            f = "%t";
+            $timeformat(-9, 3, " ns", 0);
+            $display("[%t] [%s]", t, $sformatf(f, t));
+          end
+        endmodule
+    )");
+    CHECK(out == "[9007199254740993.000 ns] [9007199254740993.000 ns]\n");
+}
+
+// A tie in the last digit shown rounds away from zero, as a real converted to an integer does
+// (LRM 6.12.1), for a real, a negative real and an integral time, under a constant and a runtime
+// format (docs/LRM_NOTES.md, note 246). The digit that decides is the first one dropped.
+TEST_CASE("%t rounds a tie in the last digit away from zero") {
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module t;
+          initial begin
+            $timeformat(-9, 1, " ns", 0);
+            #1.25 $display("%t", $realtime);
+            $display("%t %t", 2.25, -1.25);
+          end
+        endmodule
+    )") == "1.3 ns\n2.3 ns -1.3 ns\n");
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module t;
+          string f;
+          initial begin
+            f = "%t";
+            $timeformat(-9, 1, " ns", 0);
+            #1.25 $display("[%s]", $sformatf(f, $realtime));
+            $display("[%s]", $sformatf(f, -1.25));
+          end
+        endmodule
+    )") == "[1.3 ns]\n[-1.3 ns]\n");
+    CHECK(run_capture(R"(`timescale 1ps / 1ps
+        module t;
+          time q;
+          initial begin
+            q = 1250;
+            $timeformat(-9, 1, " ns", 0);
+            $display("%t", q);
+            $timeformat(-9, 0, " ns", 0);
+            $display("%t", 2500);
+          end
+        endmodule
+    )") == "1.3 ns\n3 ns\n");
+}
+
 // LRM Syntax 20-5: $timeformat takes four arguments or none.
 TEST_CASE("$timeformat rejects wrong argument counts (LRM 20.4.3)") {
     for (const char* call : { "$timeformat(-9);", "$timeformat(-9, 2);", "$timeformat(-9, 2, \" ns\");" }) {
@@ -1362,8 +1466,7 @@ TEST_CASE("$timeformat rejects wrong argument counts (LRM 20.4.3)") {
 // tick is 2**61 * 1000 ticks, whose low 64 bits are 0, so it printed 0, as did
 // every 128-bit operand whose low word is 0, and a runtime format wrapped a huge
 // real into a meaningless count where the constant one saturated. Every kind now
-// prints the largest count of its sign, 2**63 - 1 ticks, which the renderer shows
-// as 9223372036854775808 (the nearest double), and a count in range is exact.
+// prints the largest count of its sign, 2**63 - 1 ticks, and a count in range is exact.
 // Oracle: the in-range lines are iverilog 13's text; for the saturated ones it
 // prints the exact, unbounded count, so those expectations are the decision.
 // `fine` pins the design tick to 1ps under m's 1ns unit.
@@ -1404,16 +1507,16 @@ TEST_CASE("%t of a time beyond 2**63 ticks saturates in a constant and in a runt
           end
         endmodule
     )");
-    CHECK(out == "2**61 unsigned   [9223372036854775808] [9223372036854775808]\n"
-                 "-2**61 signed    [-9223372036854775808] [-9223372036854775808]\n"
-                 "2**64 wide       [9223372036854775808] [9223372036854775808]\n"
-                 "-2**100 wide     [-9223372036854775808] [-9223372036854775808]\n"
+    CHECK(out == "2**61 unsigned   [9223372036854775807] [9223372036854775807]\n"
+                 "-2**61 signed    [-9223372036854775807] [-9223372036854775807]\n"
+                 "2**64 wide       [9223372036854775807] [9223372036854775807]\n"
+                 "-2**100 wide     [-9223372036854775807] [-9223372036854775807]\n"
                  "5 wide           [5000] [5000]\n"
                  "-5 wide          [-5000] [-5000]\n"
                  "9e12 unsigned    [9000000000000000] [9000000000000000]\n"
                  "int max          [2147483647000] [2147483647000]\n"
-                 "real 1e30        [9223372036854775808] [9223372036854775808]\n"
-                 "real -1e30       [-9223372036854775808] [-9223372036854775808]\n");
+                 "real 1e30        [9223372036854775807] [9223372036854775807]\n"
+                 "real -1e30       [-9223372036854775807] [-9223372036854775807]\n");
 }
 
 TEST_CASE("repeated instantiation emits distinct process symbols") {
