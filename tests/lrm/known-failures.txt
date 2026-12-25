@@ -2091,7 +2091,6 @@ refused "vcd_files/no_unmapped" #835 VCD: a `chandle` and an unpacked union are 
 refused "vcd_files/several_calls" #62 `$dumpvars` dumps only the whole design
 refused "time_and_simulation_control/delay_step" #454 `#1step` as a delay
 refused "time_and_simulation_control/global_precision_unused_directive" #793 `$timeunit` and `$timeprecision` are not supported, and #827 the global precision ignores a `timescale no element follows
-refused "time_and_simulation_control/timeformat_two_arguments" #829 `$timeformat` with two arguments is reported as unsupported
 refused "time_and_simulation_control/timeunit_function_argument" #793 `$timeunit` and `$timeprecision` are not supported
 refused "time_and_simulation_control/timeunit_function_package" #793 `$timeunit` and `$timeprecision` are not supported
 refused "time_and_simulation_control/timeunit_function_root" #793 `$timeunit` and `$timeprecision` are not supported
@@ -2125,5 +2124,3 @@ refused "dpi/signature_exports" #504 illegal code accepted, and TODO: Unpacked s
 refused "display_formatting/string_integer_format" #90 `%d`, `%h` and other non-`%s` conversions of a `string` argument are refused
 refused "dynamic_arrays/illegal_new_in_expression" #504 illegal code accepted
 refused "associative_arrays/alloc_struct_member" TODO: Associative-array literal with an aggregate value element
-refused "array_locator_methods/index_second_dimension" #738 `item.index` of dimension 2 is reported as unsupported, not illegal
-refused "array_ordering_and_reduction/index_dimension_two" #738 `item.index` of dimension 2 is reported as unsupported, not illegal

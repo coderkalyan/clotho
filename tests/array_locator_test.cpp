@@ -141,10 +141,30 @@ TEST_CASE("array manipulation methods on unsupported receivers fail loudly") {
     // compared, which a sub-array does not have either.
     expect_fail("module m; int a[2][3]; int q[$];\n initial q = a.max; endmodule",
                 "unpacked arrays of comparable values");
-    // 7.12.4's index method takes a dimension; only the first is supported.
-    expect_fail("module m; int a[5]; int q[$];\n"
-                " initial q = a.find_index with (item.index(2) == 1); endmodule",
-                "only supported for dimension 1");
+    // 7.12.4's index method only exists for dimension 1 because an iterator visits dimension 1 only.
+    {
+        const LowerResult r = lower_text("module m; int a[5]; int q[$];\n"
+                                         " initial q = a.find_index with (item.index(2) == 1); endmodule");
+        CHECK_FALSE(r.ok);
+        CHECK_MESSAGE(r.diagnostic_text().find("only valid for dimension 1") != std::string::npos, r.diagnostic_text());
+        CHECK_MESSAGE(r.diagnostic_text().find("unsupported-construct") == std::string::npos, r.diagnostic_text());
+    }
+    {
+        const LowerResult r = lower_text("module m; int m2[2][3];\n"
+                                         " initial $display(m2.sum(r) with (r.index(2))); endmodule");
+        CHECK_FALSE(r.ok);
+        CHECK_MESSAGE(r.diagnostic_text().find("only valid for dimension 1") != std::string::npos, r.diagnostic_text());
+        CHECK_MESSAGE(r.diagnostic_text().find("unsupported-construct") == std::string::npos, r.diagnostic_text());
+    }
+    {
+        const LowerResult r = lower_text("module m; int a[5]; int q[$];\n"
+                                         " initial q = a.find_index with (item.index(0) == 0); endmodule");
+        CHECK_FALSE(r.ok);
+        CHECK_MESSAGE(r.diagnostic_text().find("only valid for dimension 1") != std::string::npos, r.diagnostic_text());
+    }
+    CHECK(run_capture("module m; int m2[2:3][5:9];\n"
+                      " initial $display(\"%0d %0d\", m2.sum(r) with (r.index(1)), m2.sum(r) with (r.index()));\n"
+                      "endmodule") == "5 5\n");
 }
 
 // An element that is itself an unpacked array is bound to the iterator, and returned by a locator,
