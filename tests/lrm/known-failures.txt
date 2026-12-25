@@ -790,6 +790,21 @@ refused "continuous_assignments/strength_order" TODO: `%v` strength format
 refused "nonblocking_assignments/nba_handle_at_execution" TODO: Class property target
 refused "nonblocking_assignments/nba_property_via_automatic_handle" TODO: Class property target
 refused "nonblocking_assignments/nba_property_via_queue" TODO: Class property target
+bug "intra_assignment_timing/nba_order_released_variables" #923 released updates are performed variable by variable
+bug "intra_assignment_timing/nba_release_after_woken" #923 a released update is performed in the pass that released it
+bug "named_events/nb_trigger_order_edges" #923 the edge of an array element is seen after the whole pass
+bug "named_events/nb_trigger_order_updates" #923 `->>` triggers after all updates of the pass
+bug "nonblocking_assignments/nba_order_array_elements" #923 the edge of an array element is seen after the whole pass
+bug "nonblocking_assignments/nba_order_containers" #923 a change of size() is seen after the whole pass
+bug "nonblocking_assignments/nba_order_delayed_variables" #923 delayed updates are performed variable by variable
+bug "nonblocking_assignments/nba_order_kinds_interleaved" #923 the edge of a part of a variable is seen after the whole pass
+bug "nonblocking_assignments/nba_order_real_and_wide" #923 the edge of a select is seen after the whole pass
+bug "nonblocking_assignments/nba_order_select_control" #923 the edge of a select or an expression is seen after the whole pass
+bug "nonblocking_assignments/nba_order_struct_member" #923 the edge of a member is seen after the whole pass
+bug "nonblocking_assignments/nba_order_vector_parts" #923 the edge of a select is seen after the whole pass
+bug "nonblocking_assignments/nba_order_whole_aggregates" #923 the edge of a member or an element is seen after the whole pass
+bug "nonblocking_assignments/nba_order_written_twice" #923 the edge of an array element is seen after the whole pass
+refused "nonblocking_assignments/nba_order_class_property" TODO: Class property target
 refused "procedural_continuous_assignments/assign_concat" TODO: Procedural `assign` / `deassign` of a concatenation of variables
 refused "procedural_continuous_assignments/deassign_concat" TODO: Procedural `assign` / `deassign` of a concatenation of variables
 refused "procedural_continuous_assignments/force_class_handle" #315 force of a string or class handle
@@ -969,7 +984,6 @@ refused "port_connections/unconnected_pull" #75 an undriven input of another kin
 refused "port_connections/unconnected_nettype" TODO: User-defined nettypes
 refused "port_connections/unconnected_trireg" TODO: Per-bit strength on net values
 refused "port_connections/port_select_inout" TODO: Net merging and aliasing below a whole net
-bug "port_connections/ref_clocked_bit_select" #434 the shared code fits only one instance
 refused "parameters/defparam_last_wins" #114 the first defparam wins
 refused "parameters/defparam_untyped_target" #72 defparam of an untyped parameter
 refused "parameters/dollar_literal" #164 `$+1` as an index
@@ -1057,7 +1071,6 @@ refused "virtual_interfaces/nested_interface" TODO: Member or clocking block of 
 refused "virtual_interfaces/nonblocking_event" TODO: Such a term as the control of <= @(...) or ->> @(...), or as a clocking event
 refused "virtual_interfaces/nonblocking_pulse" TODO: Such a term as the control of <= @(...) or ->> @(...), or as a clocking event
 bug "virtual_interfaces/static_property_method" #432 the static property of the interface is not the one written
-bug "virtual_interfaces/handle_string_wakes_name" #276 a write through a handle does not wake a waiter by name
 bug "virtual_interfaces/handle_delayed_element_wakes_name" #276 a delayed write to an element through a handle does not wake a wait by name
 bug "virtual_interfaces/object_wait_own_class" #430 properties after a waited one are read at the wrong place
 bug "file_output_and_string_formatting/runtime_scope" #89 Non-literal `$sformat` / `$sformatf` format: the runtime renderer is incomplete

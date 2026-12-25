@@ -931,7 +931,7 @@ void BodyEmitter::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm:
     };
     if (design_.sched_state_.event_net_triggers) {
         b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
-    } else if (!design_.intra_trigger_edge_.empty()) {
+    } else if (!design_.trigger_id_.empty()) {
         wake(7u << PortLayout::mask_trig, false, "moment", [&] { b_.CreateCall(RUNTIME_FN(rt_intra_moment), {}); });
     }
     for (const uint32_t e : { static_cast<uint32_t>(Edge::Any), static_cast<uint32_t>(Edge::Positive),
@@ -1076,10 +1076,10 @@ void BodyEmitter::service_change_notify(const LValue& lv,
 // Records commit in statement execution order, not in the order Any/Pos/Neg buckets are scanned.
 void BodyEmitter::emit_release_moment(Signal sig, const EdgeFacts& f, bool canon) {
     // The change of an event net is the change of its operand.
-    if (design_.intra_trigger_edge_.empty() || design_.sched_state_.event_net_target[static_cast<uint32_t>(sig)]) {
+    if (design_.sched_state_.event_net_target[static_cast<uint32_t>(sig)]) {
         return;
     }
-    const auto&  listed = design_.intra_trigger_edge_[static_cast<uint32_t>(sig)];
+    const auto&  listed = design_.facts_.releases_update[static_cast<uint32_t>(sig)];
     llvm::Value* hit    = nullptr;
     const auto   add    = [&](Edge e, llvm::Value* fact) {
         if (fact == nullptr) {
@@ -1439,40 +1439,22 @@ void BodyEmitter::emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr, c
 }
 
 void BodyEmitter::service_level_change(Signal sig, llvm::Value* changed) {
-    llvm::BasicBlock* cont = nullptr;
-    if (!llvm::isa<llvm::ConstantInt>(changed)) {
-        auto* fn   = b_.GetInsertBlock()->getParent();
-        auto* wake = llvm::BasicBlock::Create(ctx_, "level.wake", fn);
-        cont       = llvm::BasicBlock::Create(ctx_, "level.cont", fn);
-        b_.CreateCondBr(changed, wake, cont);
-        b_.SetInsertPoint(wake);
-    } else if (llvm::cast<llvm::ConstantInt>(changed)->isZero()) {
+    if (const auto* known = llvm::dyn_cast<llvm::ConstantInt>(changed); known != nullptr && known->isZero()) {
         return;
     }
-    const auto i = static_cast<uint32_t>(sig);
-    const auto e = static_cast<uint32_t>(Edge::Any);
+    auto* fn   = b_.GetInsertBlock()->getParent();
+    auto* wake = llvm::BasicBlock::Create(ctx_, "level.wake", fn);
+    auto* cont = llvm::BasicBlock::Create(ctx_, "level.cont", fn);
+    b_.CreateCondBr(changed, wake, cont);
+    b_.SetInsertPoint(wake);
     if (trace_on()) {
         TraceSeen t;
         t.level = true;
         emit_trace_change(RT_TRACE_CHG_LEVEL, sig, storage_ptr(design_.slot_of(sig)), t);
     }
-    if (design_.sched_state_.event_net_triggers) {
-        b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
-    }
-    if (design_.sched_state_.sta_has[i][e]) {
-        service_static_queue(sig, e);
-    }
-    if (design_.sched_state_.wait_dyn_gv[i][e] != nullptr) {
-        service_dynamic_queue(sig, e);
-    }
-    if (design_.facts_.vif_wait[i][e]) {
-        emit_event_wake_list(vif_head_ptr(sig, e), { .kind = RT_TRACE_VIF, .sig = sig, .fact = e });
-    }
-    fire_event_trigger(sig, e);
-    if (cont != nullptr) {
-        b_.CreateBr(cont);
-        b_.SetInsertPoint(cont);
-    }
+    service_wake_buckets(sig, { .pos = b_.getFalse(), .neg = b_.getFalse(), .changed = b_.getTrue() });
+    b_.CreateBr(cont);
+    b_.SetInsertPoint(cont);
 }
 
 } // namespace clotho::ir::backend

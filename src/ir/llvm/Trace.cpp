@@ -40,12 +40,14 @@ std::string BodyEmitter::trace_here() {
     // A commit function, a dispatcher or main is lowered from no instruction.
     const bool from_inst = ir_ != nullptr;
     if (!resolve_ || !from_inst) {
-        // Twin instances lower a function under names that differ by LLVM's ".N" suffix.
-        std::string  name = b_.GetInsertBlock()->getParent()->getName().str();
-        const size_t dot = name.rfind('.');
-        if (dot != std::string::npos && dot + 1 < name.size() &&
-            name.find_first_not_of("0123456789", dot + 1) == std::string::npos) {
-            name.erase(dot);
+        // Twin instances lower a function under names that differ by the ".N" LLVM makes a name
+        // unique with, which a commit function has in the middle: it is named after its body.
+        std::string name;
+        for (const llvm::StringRef part : llvm::split(b_.GetInsertBlock()->getParent()->getName(), '.')) {
+            if (part.empty() || part.find_first_not_of("0123456789") != llvm::StringRef::npos) {
+                name += name.empty() ? "" : ".";
+                name += part;
+            }
         }
         return from_inst ? name + "#" + std::to_string(static_cast<uint32_t>(cur_inst_)) : name;
     }

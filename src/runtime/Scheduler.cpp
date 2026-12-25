@@ -22,56 +22,142 @@ clotho::Timer& unwrap(rt_timer* t) {
     return *reinterpret_cast<clotho::Timer*>(t);
 }
 
-// One array-NBA signal's deferred-write buffer: a growable byte buffer of
-// fixed-stride records (defined and filled by the backend) plus a live count.
-// Reused across timesteps (count reset, capacity kept).
-struct ArrQueue {
-    std::vector<uint8_t> buf;
-    uint32_t             count = 0;
+struct NbaChunk {
+    std::unique_ptr<uint8_t[]> bytes;
+    size_t                     size = 0;
+    uint8_t*                   used = nullptr; // the end of its records, once another chunk follows
 };
 
-std::vector<ArrQueue> arr_queues; // indexed by dense array-nba id
-uint32_t              arr_total = 0; // records staged this pass, across all arrays
+constexpr size_t nba_chunk_bytes = size_t{ 64 } << 10;
+// Left free at the end of a chunk, so that the end of its records is an address in it and not that
+// of a chunk allocated right behind it: rt_nba_log compares such addresses.
+constexpr size_t nba_chunk_tail = 8;
+
+std::vector<NbaChunk> nba_chunks; // oldest first; records are appended to the last
+std::vector<NbaChunk> nba_spare;  // all of nba_chunk_bytes
+
+// What rt_nba_wake_later was asked for in this pass, in the order of the first request of each.
+using NbaWake = std::pair<void (*)(void*), void*>;
+ankerl::unordered_dense::set<NbaWake> nba_wakes;
+
+// Recent requests, in front of the set: a loop that writes two arrays asks for the same wakes once
+// for each element.
+struct NbaWakeSeen {
+    NbaWake  wake;
+    uint64_t pass = 0;
+};
+std::array<NbaWakeSeen, 256> nba_wakes_seen;
+uint64_t                     nba_pass = 1; // never that of an entry left by an earlier pass or run
 
 } // namespace
 
-extern "C" void* rt_nba_arr_slot(uint32_t idx, uint32_t stride) {
-    if (idx >= arr_queues.size()) {
-        arr_queues.resize(idx + 1);
+extern "C" {
+rt_nba_log_state rt_nba_log = {};
+}
+
+extern "C" void* rt_nba_grow(uint32_t size) {
+    assert(size % 8 == 0 && size >= sizeof(rt_nba_rec) && "a record has a header and keeps the next one aligned");
+    const bool idle = rt_nba_log.at == rt_nba_log.start;
+    if (idle) {
+        // The records of the first chunk start at rt_nba_log.start, so an empty one cannot stay.
+        assert(nba_chunks.size() <= 1 && "a commit keeps only the chunks that hold records, or one");
+        for (NbaChunk& empty : nba_chunks) {
+            if (empty.size == nba_chunk_bytes) {
+                nba_spare.push_back(std::move(empty));
+            }
+        }
+        nba_chunks.clear();
+    } else {
+        nba_chunks.back().used = rt_nba_log.at;
     }
-    ArrQueue&    q    = arr_queues[idx];
-    const size_t need = static_cast<size_t>(q.count + 1) * stride;
-    if (q.buf.size() < need) {
-        // Geometric growth; resize copies existing records, so slot pointers the
-        // backend already wrote stay valid (they were filled before this grow).
-        q.buf.resize(std::max<size_t>(need, q.buf.size() * 2));
+    if (size + nba_chunk_tail <= nba_chunk_bytes && !nba_spare.empty()) {
+        nba_chunks.push_back(std::move(nba_spare.back()));
+        nba_spare.pop_back();
+    } else {
+        const size_t bytes = std::max(size + nba_chunk_tail, nba_chunk_bytes);
+        nba_chunks.push_back({ .bytes = std::make_unique_for_overwrite<uint8_t[]>(bytes), .size = bytes });
     }
-    void* p = q.buf.data() + static_cast<size_t>(q.count) * stride;
-    q.count++;
-    arr_total++;
-    return p;
-}
-
-extern "C" void* rt_nba_arr_base(uint32_t idx) {
-    // An array with no writes this pass may have no buffer yet; its commit loop
-    // runs zero iterations, so a null base is never dereferenced.
-    return idx < arr_queues.size() ? arr_queues[idx].buf.data() : nullptr;
-}
-
-extern "C" uint32_t rt_nba_arr_count(uint32_t idx) {
-    return idx < arr_queues.size() ? arr_queues[idx].count : 0;
-}
-
-extern "C" uint32_t rt_nba_arr_any(void) {
-    return arr_total;
-}
-
-extern "C" void rt_nba_arr_reset(void) {
-    for (ArrQueue& q : arr_queues) {
-        q.count = 0;
+    uint8_t* const rec = nba_chunks.back().bytes.get();
+    if (idle) {
+        rt_nba_log.start = rec;
     }
-    arr_total = 0;
+    rt_nba_log.at  = rec + size;
+    rt_nba_log.end = rec + nba_chunks.back().size - nba_chunk_tail;
+    return rec;
 }
+
+extern "C" void rt_nba_commit(void* to) {
+    uint8_t* const stop = static_cast<uint8_t*>(to);
+    size_t         done = 0; // chunks with nothing left
+    for (uint8_t* rec = rt_nba_log.start;; rec = nba_chunks[done].bytes.get()) {
+        // A commit appends, which can add chunks, so none is held by reference across one.
+        uint8_t* const first = nba_chunks[done].bytes.get();
+        const bool     last  = stop > first && stop < first + nba_chunks[done].size;
+        uint8_t* const end   = last ? stop : nba_chunks[done].used;
+        while (rec != end) {
+            assert(rec < end && "a commit function stops at the end it was given");
+            rec = static_cast<uint8_t*>(reinterpret_cast<const rt_nba_rec*>(rec)->kind->commit(rec, end));
+        }
+        if (last) {
+            break;
+        }
+        ++done;
+    }
+    rt_nba_log.start = stop;
+    if (rt_nba_log.at == stop) {
+        rt_nba_log.at = rt_nba_log.start = nba_chunks[done].bytes.get();
+    } else if (done + 1 < nba_chunks.size() && nba_chunks[done].used == stop) {
+        ++done;
+        rt_nba_log.start = nba_chunks[done].bytes.get();
+    }
+    for (size_t k = 0; k < done; ++k) {
+        if (nba_chunks[k].size == nba_chunk_bytes) {
+            nba_spare.push_back(std::move(nba_chunks[k]));
+        }
+    }
+    nba_chunks.erase(nba_chunks.begin(), nba_chunks.begin() + static_cast<ptrdiff_t>(done));
+    // Clearing the set takes time in its capacity, which one large pass can leave big.
+    if (!nba_wakes.empty()) {
+        for (const auto& [wake, owner] : nba_wakes) {
+            wake(owner);
+        }
+        nba_wakes.clear();
+        ++nba_pass;
+    }
+}
+
+extern "C" void rt_nba_wake_later(void (*wake)(void* owner), void* owner) {
+    // Both are aligned addresses, so their low bits say little.
+    const auto    bits = (reinterpret_cast<uintptr_t>(wake) >> 4) ^ (reinterpret_cast<uintptr_t>(owner) >> 6);
+    NbaWakeSeen&  seen = nba_wakes_seen[bits % nba_wakes_seen.size()];
+    const NbaWake request{ wake, owner };
+    if (seen.pass == nba_pass && seen.wake == request) {
+        return;
+    }
+    seen = { .wake = request, .pass = nba_pass };
+    nba_wakes.insert(request);
+}
+
+extern "C" void rt_nba_reset(void) {
+    nba_chunks.clear();
+    nba_spare.clear();
+    nba_wakes.clear();
+    ++nba_pass;
+    rt_nba_log = {};
+}
+
+void rt_internal::nba_log_visit(void (*visit)(rt_nba_rec* rec)) {
+    uint8_t* rec = rt_nba_log.start;
+    for (size_t c = 0; c < nba_chunks.size(); ++c) {
+        uint8_t* const end = c + 1 == nba_chunks.size() ? rt_nba_log.at : nba_chunks[c].used;
+        for (rec = c == 0 ? rec : nba_chunks[c].bytes.get(); rec != end;) {
+            auto* const header = reinterpret_cast<rt_nba_rec*>(rec);
+            visit(header);
+            rec += header->kind->size;
+        }
+    }
+}
+
 extern "C" {
 uint32_t rt_intra_total = 0;
 }
@@ -932,7 +1018,7 @@ void sim_teardown() {
     g_strobe_queue.clear();
     g_strobe_read = 0;
     deferred_reset();
-    rt_nba_arr_reset();
+    rt_nba_reset();
     rt_intra_reset();
     // A stop time belongs to the run it was armed for.
     g_stop_tick = kNoStopTick;
@@ -1570,7 +1656,7 @@ extern "C" void rt_run_init(void* event_pend_head) {
     // 4, 5. The two queues the drain prologue also resets, conditionally
     // (docs/design/cooperative-finish.md). Doing it from here as well covers
     // the runs that take a fatal exit or never enter a drain at all.
-    rt_nba_arr_reset();
+    rt_nba_reset();
     rt_intra_reset();
 
     // 6. File I/O. An unclosed $fopen holds its channel forever and the MCD space

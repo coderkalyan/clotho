@@ -407,7 +407,7 @@ void BodyEmitter::lower_inst(Index i) {
             }
             if (lv.is_string) {
                 // Must precede value_of because a string operand has no plane form.
-                lv.when_valid(b_, [&](const LValue& v) { emit_string_whole_nba(v, rhs_i); });
+                lv.when_valid(b_, [&](const LValue& v) { log_string(v, rhs_i); });
                 return;
             }
             Plane         rhs = value_of(rhs_i);
@@ -423,12 +423,9 @@ void BodyEmitter::lower_inst(Index i) {
             assert(lv.is_signal && "a nonblocking assignment targets a signal");
             const uint32_t leaf   = design_.nba_.leaf_of(*ir_, lv_i);
             const bool     shadow = design_.nba_.of(lv.sig)[leaf].route == NbaRoute::Shadow;
-            // The commit tests the force state: a block's in the writer's instance, the record's of a
-            // packed member a handle writes in the instance that holds it. No other commit does.
-            if (gated && (lv.is_agg || (!design_.slot_of(lv.sig).vif_rec &&
-                                        (!shadow || design_.is_intra_target(lv.sig) ||
-                                         ir_->tag(ir_->extra_data<StoreNbGatedInfo>(p.op_extra.extra).force_site) !=
-                                           Inst::Tag::Signal)))) {
+            const NbaHold  hold   = gated ? nba_hold_of(*ir_, i) : NbaHold{};
+            // The commit of a timed record does not test the force state.
+            if (gated && design_.is_intra_target(lv.sig)) {
                 internal_error("internal: a gated nonblocking assignment whose commit does not test the "
                                "force state");
             }
@@ -437,11 +434,9 @@ void BodyEmitter::lower_inst(Index i) {
                     // block_register enqueues once per segment at the insert point, so it must dominate the rest of the
                     // segment: never inside a conditional when_valid arm.
                     assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
-                    lower_store_nb(v, rhs, leaf, gated ? nba_hold_of(*ir_, i) : NbaHold{});
-                } else if (v.is_agg) {
-                    emit_agg_nba(v, rhs);
+                    lower_store_nb(v, rhs, leaf, hold);
                 } else {
-                    emit_array_nba(v, rhs);
+                    log_bits(v, rhs, hold);
                 }
                 // Timed-NBA signals use the member's record list; the record carries the instance.
                 if (!gated && design_.is_intra_target(v.sig)) {
@@ -547,7 +542,7 @@ void BodyEmitter::lower_inst(Index i) {
             lower_queue_delete_idx(i);
             return;
         case Inst::Tag::HandleCopyNb:
-            emit_handle_whole_nba(i);
+            log_container(i);
             return;
         case Inst::Tag::QueueAppendRange:
             lower_queue_append_range(i);

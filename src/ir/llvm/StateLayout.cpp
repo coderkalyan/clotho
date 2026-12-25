@@ -201,8 +201,7 @@ void DesignEmitter::build_slots() {
         const Type&  ty  = std::get<Type>(mod_.pool.get(sigs[i].type));
 
         SignalSlot& slot = slots_[i];
-        slot.vif_rec     = facts_.vif_nba[i];
-        slot.rec_masked   = nba_.masks_records(Signal{ i });
+        slot.vif_rec      = facts_.vif_nba[i];
         slot.intra_masked = nba_.masks_timed_records(Signal{ i });
         slot.ir_type     = sigs[i].type;
         slot.storage_ty  = agg_storage_ty(sigs[i].type);
@@ -847,19 +846,9 @@ void DesignEmitter::assign_id_fields() {
         a.fill(no_id);
         return a;
     }());
-    const auto note = [&](const std::vector<Signal>& sigs, IdFamily f, uint32_t base) {
-        for (uint32_t k = 0; k < sigs.size(); ++k) {
-            id_val_[static_cast<uint32_t>(sigs[k])][static_cast<uint32_t>(f)] = base + k;
-        }
-    };
-    const auto na = static_cast<uint32_t>(array_nba_sigs_.size());
-    const auto ng = static_cast<uint32_t>(agg_nba_sigs_.size());
-    const auto nh = static_cast<uint32_t>(handle_nba_sigs_.size());
-    note(array_nba_sigs_, IdFamily::Arr, 0);
-    note(agg_nba_sigs_, IdFamily::Agg, na);
-    note(handle_nba_sigs_, IdFamily::Handle, na + ng);
-    note(string_nba_sigs_, IdFamily::Str, na + ng + nh);
-    note(intra_nba_sigs_, IdFamily::Intra, 0);
+    for (uint32_t k = 0; k < intra_nba_sigs_.size(); ++k) {
+        id_val_[static_cast<uint32_t>(intra_nba_sigs_[k])][static_cast<uint32_t>(IdFamily::Intra)] = k;
+    }
     for (uint32_t i = 0; i < n && i < trigger_id_.size(); ++i) {
         for (uint32_t e = 0; e < 3; ++e) {
             if (trigger_id_[i][e] >= 0) {

@@ -40,6 +40,7 @@ private:
     llvm::ModuleSlotTracker                            mst_;
     const Helpers&                                     module_helpers_;
     std::string                                        own_;       // the function's name as the text spells it
+    std::string                                        own_name_;  // and as it is
     std::map<std::string, const llvm::GlobalVariable*> constants_; // by the name the text spells
     std::map<std::string, const llvm::Function*>       helpers_;   // by the name the text spells
     std::map<std::string, std::string>                 content_;   // constants_ and helpers_ by what they hold
