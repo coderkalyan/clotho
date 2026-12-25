@@ -722,17 +722,16 @@ uint32_t Lowerer::cover_type_of(const slang::ast::CovergroupType& cgt) {
         return it->second.type_idx;
     }
     if (const auto it = cover_failed_.find(&cgt); it != cover_failed_.end()) {
-        LowerError again       = it->second;
-        again.already_reported = true;
-        throw again;
+        throw it->second;
     }
     const Restore<slang::SourceRange> cg_at(cur_range_, loc_range(cgt.location, cur_range_));
     try {
         return build_cover_type(cgt);
-    } catch (const LowerError& e) {
+    } catch (LowerError e) {
         cover_decls_.erase(&cgt);
+        e.decl = &cgt;
         cover_failed_.emplace(&cgt, e);
-        throw;
+        throw e;
     }
 }
 

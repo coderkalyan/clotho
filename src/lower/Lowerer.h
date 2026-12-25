@@ -107,8 +107,9 @@ struct LowerError {
     ErrorReason    reason;
     std::string    message;
     ir::SourceSpan span;
-    // Set when rethrowing a cached failure whose diagnostic is already in diags_.
-    bool already_reported = false;
+    // Declaration whose failure is cached and may be rethrown; recover prints
+    // each declaration's error once while still marking the design poisoned.
+    const Symbol* decl = nullptr;
 
     [[nodiscard]] Diagnostic diagnostic(Severity severity = Severity::Error) const {
         return Diagnostic{ .severity = severity,
@@ -1759,7 +1760,7 @@ private:
             // %m and, worse, make a later `disable` believe it is inside a block
             // it is not (lower_disable searches this stack).
             named_blocks_.clear();
-            if (!e.already_reported) {
+            if (e.decl == nullptr || reported_decls_.insert(e.decl).second) {
                 diags_.push_back(e.diagnostic());
             }
             poisoned_ = true;
@@ -6670,7 +6671,8 @@ private:
     // reached through no inout port: its net type is the declared one.
     ankerl::unordered_dense::map<uint32_t, SimNet> sim_nets_;
     // report_once's keys.
-    ankerl::unordered_dense::set<std::string> reported_once_;
+    ankerl::unordered_dense::set<std::string>   reported_once_;
+    ankerl::unordered_dense::set<const Symbol*> reported_decls_;
     // "<InstanceScope::id>|<port>" -> contributions that instance has made
     // through the port (contribute).
     ankerl::unordered_dense::map<std::string, uint32_t> contribution_ordinals_;

@@ -1421,6 +1421,44 @@ TEST_CASE("covergroup definition errors are reported at their own line") {
         REQUIRE(!r.ok);
         CHECK(r.diagnostic_text().find(":8:") != std::string::npos);
     }
+
+    SUBCASE("stubbed constructor does not silence a later error for the covergroup") {
+        const test::DesignRun run = test::run_design_captured(R"(
+            package p;
+              class Cov;
+                static Cov inst = new;
+                bit [3:0] v;
+                covergroup cg;
+                  coverpoint v { wildcard bins w = {4'b1?0?}; }
+                endgroup
+                function new(); cg = new; endfunction
+                function void put(bit [3:0] x); v = x; cg.sample(); endfunction
+              endclass
+            endpackage
+            module t;
+              initial begin p::Cov::inst.put(4'd8); $display("done"); end
+            endmodule
+        )");
+        CHECK(test::design_exit_code(run) != 0);
+        CHECK(run.err.find("error:") != std::string::npos);
+        CHECK(run.err.find("wildcard coverage bin") != std::string::npos);
+    }
+
+    SUBCASE("two randsequence productions with distinct illegal covergroups report both") {
+        const LowerResult r = lower_text("module t;\n"
+                                         "  bit [3:0] a; int lim = 3;\n"
+                                         "  covergroup c1; coverpoint a { bins b = {[0:lim]}; } endgroup\n"
+                                         "  covergroup c2; coverpoint a { bins b[lim] = {1}; } endgroup\n"
+                                         "  c1 x; c2 y;\n"
+                                         "  initial randsequence(main) main: p q; p: { x = new; }; q: { y = new; }; endsequence\n"
+                                         "  initial y = new;\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        CHECK(error_count(r) == 2);
+        const std::string d = r.diagnostic_text();
+        CHECK(d.find(":3:") != std::string::npos);
+        CHECK(d.find(":4:") != std::string::npos);
+    }
 }
 
 // LRM 19.10: option and type_option are implicitly declared structs on a
