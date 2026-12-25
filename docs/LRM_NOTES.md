@@ -3472,7 +3472,7 @@ error: "the arguments are singular" is true only when both are, so the pair need
 compatibility. Against it, the static cast is legal. Deviation: Clotho refuses a struct (#726).
 - `$cast` works between `int` and `string`, but a string goes into an `int` only with exactly four
 characters; any other length returns 0. Both explicit casts exist, and a wrong length is a run-time
-size error. Against it, 6.24.2 defines validity by types only. Deviation: internal error (#760).
+size error. Against it, 6.24.2 defines validity by types only.
 
 Ruled by the LRM judges (Inferred).
 

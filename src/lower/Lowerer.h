@@ -4688,6 +4688,7 @@ private:
     bool      packed_has_tagged_union(const slang::ast::Type& ct);
     ir::Index enum_member_test(ir::Index v, ir::Ref ty, const slang::ast::EnumType& et, hir::Builder& b, ir::SourceLoc l);
     ir::Index enum_source_valid(ir::Index sv, const slang::ast::Type& st, const slang::ast::Type& dt, hir::Builder& b, ir::SourceLoc l);
+    ir::Index string_fits(ir::Index s, uint32_t width, hir::Builder& b, ir::SourceLoc l);
     ir::Index packed_tags_valid(ir::Index v, const slang::ast::Type& ct, hir::Builder& b, ir::SourceLoc l);
     // every instance.
     struct ScopeName {

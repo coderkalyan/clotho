@@ -1352,6 +1352,18 @@ ir::Index Lowerer::enum_source_valid(ir::Index sv, const slang::ast::Type& st, c
     return enum_member_test(coerce(sv, st, wide, b, l, st.isSigned()), wide, et, b, l);
 }
 
+// 1-bit test that the string `s` has the length of an integral type `width` bits wide. A string
+// converts to such a type byte for byte, so only a string of exactly width / 8 characters fits
+// (LRM 6.24.3, a size mismatch of a bit-stream cast).
+ir::Index Lowerer::string_fits(ir::Index s, uint32_t width, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Ref u32 = make_int_type(32, false);
+    if (width % 8 != 0) {
+        return b.constant(module_.pool.put_int(make_int_type(1, false), 0), l);
+    }
+    const ir::Index len = b.convert(b.unary(hir::Inst::Tag::StrLen, s, l), u32, false, l);
+    return b.binary(hir::Inst::Tag::CaseEq, len, b.constant(module_.pool.put_int(u32, width / 8), l), l);
+}
+
 // A failed $cast called as a task is a run-time error (LRM 6.24.2), reported
 // and terminated through the same severity + finish pair `$fatal` uses. The
 // function form never reports: it answers 0.
@@ -1491,6 +1503,14 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, hir::Builder& b, bool 
     };
     if (dt.as_if<slang::ast::EnumType>()) {
         return assign_if_valid(enum_source_valid(sv, st, dt, b, l));
+    }
+    if (is_string_expr(src_expr) && !dt.isString()) {
+        // A string converts to an integral type only with the length of that type (LRM 6.24.3).
+        ir::Index valid = string_fits(sv, module_.pool.layout(dest_ty).width, b, l);
+        if (packed_has_tagged_union(dt)) {
+            valid = b.binary(hir::Inst::Tag::Land, valid, packed_tags_valid(conv, dt, b, l), l);
+        }
+        return assign_if_valid(valid);
     }
     if (packed_has_tagged_union(dt)) {
         // NOTE: a bit pattern is a packed tagged union only if its tag names a member
