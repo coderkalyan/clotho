@@ -1120,7 +1120,6 @@ refused "gate_and_net_delays/vector_net_delay" TODO: Rise, fall and turn-off del
 refused "gate_and_net_delays/wide_values_rise_fall" TODO: Rise, fall and turn-off delays
 refused "gate_and_net_delays/zero_delay_value" TODO: Rise, fall and turn-off delays
 refused "continuous_assignments/delay_unknown" TODO: Rise, fall and turn-off delays
-refused "nonblocking_assignments/nba_whole_queue_by_instance_name_forked" #490 hierarchical name as the target
 refused "port_declarations/ansi_explicit_ports" TODO: Net merging and aliasing below a whole net
 refused "port_declarations/ansi_explicit_elements" TODO: Net merging and aliasing below a whole net
 refused "port_declarations/ansi_port_name_space" TODO: Net merging and aliasing below a whole net
@@ -1253,7 +1252,6 @@ refused "virtual_interfaces/nonblocking_pulse" TODO: Such a term as the control 
 bug "virtual_interfaces/method_fork_join" #431 the fork acts on the wrong instance
 bug "virtual_interfaces/method_fork_none" #431 the fork acts on the wrong instance
 bug "virtual_interfaces/static_property_method" #432 the static property of the interface is not the one written
-refused "virtual_interfaces/name_write_wakes_handle" #490 a nonblocking write by hierarchical name in a task
 bug "virtual_interfaces/handle_string_wakes_name" #276 a write through a handle does not wake a waiter by name
 bug "virtual_interfaces/handle_delayed_element_wakes_name" #510 a timed write through a handle in shared code
 bug "virtual_interfaces/object_wait_own_class" #430 properties after a waited one are read at the wrong place
@@ -1389,7 +1387,7 @@ refused "concurrent_statements/clock_current_gate" TODO: Assertion clocks and sa
 refused "concurrent_statements/expect_abandoned" TODO: expect statement beyond one plain property per process
 refused "concurrent_statements/expect_disabled" TODO: expect statement beyond one plain property per process
 refused "concurrent_statements/expect_in_task" TODO: expect statement beyond one plain property per process
-refused "concurrent_statements/expect_next_statement_region" #490 hierarchical name as the target
+bug "concurrent_statements/expect_next_statement_region" #950 a module process does not continue in the Active region after `expect`
 refused "concurrent_statements/expect_vacuous_success" TODO: expect statement beyond one plain property per process
 refused "concurrent_statements/in_checker" TODO: Checkers
 refused "concurrent_statements/in_program" TODO: Iteration from the reactive region set back through Observed
