@@ -92,6 +92,60 @@ TEST_CASE("defparam check: a localparam computed by a function using %= simulate
     )") == "1 1\n");
 }
 
+// LRM 23.10.1: a defparam in or under an element of an instance array takes
+// effect there, and so does a bind directive, which is found the same way.
+TEST_CASE("defparam and bind inside the elements of an instance array") {
+    CHECK(run_capture(R"(
+        module leaf #(parameter int P = 0);
+        endmodule
+        module chk;
+          int v = 7;
+        endmodule
+        module holder #(parameter int Q = 3);
+          leaf own();
+          defparam own.P = Q;
+          if (1) begin : g
+            leaf l();
+            defparam l.P = Q + 1;
+          end
+          bind own chk c();
+        endmodule
+        module nest;
+          holder #(8) h[0:1][2:0]();
+        endmodule
+        module top;
+          holder h[1:0]();
+          if (1) begin : g
+            nest n[1:0]();
+          end
+          initial #1 begin
+            $display("%0d %0d %0d %0d", h[0].own.P, h[0].g.l.P, h[1].own.P, h[1].g.l.P);
+            $display("%0d %0d %0d", g.n[0].h[0][0].own.P, g.n[1].h[1][2].g.l.P, h[1].own.c.v);
+          end
+        endmodule
+    )") == "3 4 3 4\n8 9 7\n");
+}
+
+// The same clause: a defparam under one element of an instance array may not
+// change a parameter in another.
+TEST_CASE("a defparam that reaches another element of its instance array is an error") {
+    const LowerResult r = lower_text(R"(
+        module leaf #(parameter int P = 0);
+        endmodule
+        module holder;
+          leaf l();
+          defparam top.h[0].l.P = 8;
+        endmodule
+        module top;
+          holder h[1:0]();
+        endmodule
+    )");
+    CHECK_FALSE(r.ok);
+    CHECK_MESSAGE(r.diagnostic_text().find("cannot change a parameter value outside that hierarchy") !=
+                    std::string::npos,
+                  r.diagnostic_text());
+}
+
 // An inout port that is a select of its net (`module m(io[1:0])`, LRM 23.2.2.1)
 // connects those bits only, but an alias shares the connection's storage with the
 // whole net, so it would put a 2-bit signal under all 4 bits.

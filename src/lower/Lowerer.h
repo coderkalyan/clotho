@@ -6407,7 +6407,7 @@ private:
 
     // The slot in Module::vif_methods of `sub`, a subroutine of the interface type a
     // handle names.
-    uint32_t vif_method(const SubroutineSymbol& sub);
+    uint32_t vif_method(const CallExpression& call, const SubroutineSymbol& sub);
 
     // Lowers `inst`'s own body of method `method`, as a direct call of it would.
     // False when the body could not be lowered; the diagnostic says why.
