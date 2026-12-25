@@ -3441,7 +3441,7 @@ TEST_CASE("$readmemh resumes at a later @ address after reaching the end of the 
     write_file("clotho_readmem_after1.hex", "@2 22 33 44 55 @0 00 11\n");
     write_file("clotho_readmem_after2.hex", "@1 11 22 33 @3 99\n");
     write_file("clotho_readmem_after3.hex", "@1 aa bb cc @0 dd ee\n");
-    write_file("clotho_readmem_after4.hex", "@2 22 33 bad @0 00 11\n");
+    write_file("clotho_readmem_after4.hex", "@2 22 33 1g @0 00 11\n");
     write_file("clotho_readmem_after5.hex", "@2 22 33 44 @9 00\n");
     std::string design = R"(
         module m;
