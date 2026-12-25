@@ -449,7 +449,7 @@ void rt_trace_end(void* a);
 
 // `a` links its node on the list of occupants of `target`, the head of the list of the block or
 // task a `disable` names, or unlinks it, or is within it for its whole life as the IR says
-// (RT_TRACE_BLOCK_*).
+// (RT_TRACE_BLOCK_*). The head of a thread's activation list (LRM 9.7) is such a `target` too.
 void rt_trace_block(void* a, const void* target, uint32_t how);
 
 // `a` executes a `disable` of the block or task whose list of occupants is `target` (null: `a`
