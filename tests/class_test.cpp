@@ -2067,3 +2067,60 @@ TEST_CASE("a call through a class scope runs the named class's method, not the o
         endmodule
     )") == "A A C C\ntA\ntC\nP\nI\n");
 }
+
+// LRM 8.21: a pure virtual method has no implementation, so a call that names it through `super`
+// or a class scope is an error at the call. A call through a handle or a bare name dispatches to
+// the implementation of the object, and an implementation in between is what `super` reaches.
+TEST_CASE("a pure virtual method cannot be called through super or a class scope") {
+    const std::string direct = fails(R"(
+        virtual class C; pure virtual function int f(); endclass
+        class D extends C; virtual function int f(); return super.f(); endfunction endclass
+        module t; D d = new; initial $display(d.f()); endmodule
+    )");
+    CHECK(direct.find("pure virtual method 'f'") != std::string::npos);
+
+    CHECK(fails(R"(
+        virtual class C; pure virtual function int f(); endclass
+        class D extends C; virtual function int f(); return C::f(); endfunction endclass
+        module t; D d = new; initial $display(d.f()); endmodule
+    )")
+            .find("pure virtual method 'f'") != std::string::npos);
+
+    // Two levels: D is abstract and inherits f pure from C.
+    CHECK(fails(R"(
+        virtual class C; pure virtual function int f(); endclass
+        virtual class D extends C; endclass
+        class E extends D; virtual function int f(); return super.f(); endfunction endclass
+        module t; E e = new; initial $display(e.f()); endmodule
+    )")
+            .find("pure virtual method 'f'") != std::string::npos);
+
+    // The redeclaration in D is pure, though C implements f.
+    CHECK(fails(R"(
+        class C; virtual function int f(); return 1; endfunction endclass
+        virtual class D extends C; pure virtual function int f(); endclass
+        class E extends D; virtual function int f(); return super.f(); endfunction endclass
+        module t; E e = new; initial $display(e.f()); endmodule
+    )")
+            .find("pure virtual method 'f'") != std::string::npos);
+
+    CHECK(run_capture(R"(
+        module t;
+            virtual class C;
+                pure virtual function int f();
+                function int g(); return f() + 100; endfunction
+            endclass
+            virtual class M extends C;
+                virtual function int f(); return 5; endfunction
+            endclass
+            class D extends M;
+                virtual function int f(); return super.f() + 1; endfunction
+            endclass
+            initial begin
+                D d = new;
+                C h = d;
+                $display("%0d %0d", h.f(), h.g());
+            end
+        endmodule
+    )") == "6 106\n");
+}
