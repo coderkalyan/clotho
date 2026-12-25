@@ -97,6 +97,7 @@ pub(super) fn choose(
 
     let mut computations: Vec<Option<Computation>> = items.iter().map(|_| None).collect();
     let mut used = vec![false; starts.len()];
+    let mut dependencies = Dependencies::new(needs);
     for (_, variable, start, last) in candidates {
         if used[start] || computations[variable].is_some() {
             continue;
@@ -121,28 +122,80 @@ pub(super) fn choose(
                 }
             }
         }
-        if depends_on(needs, &side, variable) {
+        if !dependencies.add(needs, variable, side) {
             continue;
         }
         used[start] = true;
-        needs[variable] = side;
         let value = value_of(starts[start]).expect("a start has one value");
         computations[variable] = Some(Computation { value, path });
     }
     computations
 }
 
-/// Whether one of `items` is `target` or needs it, directly or not.
-fn depends_on(needs: &[Needs], items: &[usize], target: usize) -> bool {
-    let mut seen = vec![false; needs.len()];
-    let mut pending = items.to_vec();
-    while let Some(item) = pending.pop() {
-        if item == target {
-            return true;
+/// What items need of each other while computations are chosen, which has no cycle.
+struct Dependencies {
+    /// The items that need each item: `needs` turned around.
+    users: Vec<Needs>,
+    /// The search that last reached each item, from each end.
+    reached: Vec<[usize; 2]>,
+    searches: usize,
+}
+
+impl Dependencies {
+    fn new(needs: &[Needs]) -> Dependencies {
+        let mut users = vec![Needs::new(); needs.len()];
+        for (item, operands) in needs.iter().enumerate() {
+            for &operand in operands {
+                users[operand].push(item);
+            }
         }
-        if !std::mem::replace(&mut seen[item], true) {
-            pending.extend_from_slice(&needs[item]);
+        Dependencies {
+            users,
+            reached: vec![[0; 2]; needs.len()],
+            searches: 0,
         }
     }
-    false
+
+    /// Records that `item`, which needs nothing yet, needs `operands`, unless one of
+    /// them is `item` or needs it, directly or not. `false`: nothing is changed.
+    ///
+    /// Such a cycle is looked for from both ends in turn, up from `item` through what
+    /// needs it and down from the operands through what they need, until the two meet
+    /// or one end has nothing left. So the cost is that of the smaller end: in a chain
+    /// of equalities one end stays short, whichever way the chain is built up.
+    fn add(&mut self, needs: &mut [Needs], item: usize, operands: Needs) -> bool {
+        const UP: usize = 0;
+        const DOWN: usize = 1;
+        if operands.contains(&item) {
+            return false;
+        }
+        self.searches += 1;
+        let search = self.searches;
+        let mut pending = [vec![item], operands.to_vec()];
+        self.reached[item][UP] = search;
+        for &operand in &operands {
+            self.reached[operand][DOWN] = search;
+        }
+        'search: loop {
+            for (end, other) in [(UP, DOWN), (DOWN, UP)] {
+                let Some(at) = pending[end].pop() else {
+                    break 'search;
+                };
+                let next = if end == UP { &self.users } else { &*needs };
+                for &next in &next[at] {
+                    if self.reached[next][other] == search {
+                        return false;
+                    }
+                    if std::mem::replace(&mut self.reached[next][end], search) != search {
+                        pending[end].push(next);
+                    }
+                }
+            }
+        }
+        for &operand in &operands {
+            self.users[operand].push(item);
+        }
+        needs[item] = operands;
+        true
+    }
 }
