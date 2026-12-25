@@ -3,11 +3,15 @@
 //! The formal semantics of IEEE 1800-2023 Annex F, executable.
 //!
 //! This is the definition the rest of libsva is tested against, and the only
-//! place the meaning of a sequence is written down. It follows the annex rule
-//! for rule and makes no attempt at speed.
+//! place the meaning of a sequence or a property is written down. It follows
+//! the annex rule for rule and makes no attempt at speed.
 //!
-//! Covers unclocked sequences without local variables (F.3.2) and their tight
-//! satisfaction (F.5.2).
+//! Covers unclocked sequences and properties without local variables (F.3.2),
+//! tight satisfaction (F.5.2) and neutral satisfaction (F.5.3.1).
+
+mod property;
+
+pub use property::{Property, Tail, TopLevel, Word, disabled, neutral, passes};
 
 /// An atomic proposition: an element of the set **P** of F.5.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -28,6 +32,17 @@ pub enum Letter<Z> {
     Bottom,
     /// An element of 2^**P**.
     Valuation(Z),
+}
+
+impl<Z: Clone> Letter<Z> {
+    /// The letter w̄ has where w has this one (F.5): ⊤ and ⊥ interchanged.
+    fn dual(&self) -> Self {
+        match self {
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+            Self::Valuation(valuation) => Self::Valuation(valuation.clone()),
+        }
+    }
 }
 
 /// A Boolean expression: the `b` of F.3.2.
@@ -126,41 +141,36 @@ impl Spans {
 /// Tight satisfaction (F.5.2), decided for every subword of `w` at once:
 /// `tight(w, r).holds(i, j)` iff `w[i..j]` tightly satisfies `r`.
 #[must_use]
-pub fn tight<Z: Valuation>(w: &[Letter<Z>], r: &Seq) -> Spans {
-    spans(w, r, false)
-}
-
-/// Tight satisfaction over `w`, or with `dual` over w̄: `w` with ⊤ and ⊥
-/// interchanged (F.5).
-fn spans<Z: Valuation>(w: &[Letter<Z>], r: &Seq, dual: bool) -> Spans {
+pub fn tight<Z: Valuation + Clone>(w: &[Letter<Z>], r: &Seq) -> Spans {
     let n = w.len();
     match r {
         // |w| = 1 and w^0 ⊨ b.
-        Seq::Bool(b) => Spans::from_fn(n, |i, j| j == i + 1 && satisfies(&w[i], b, dual)),
+        Seq::Bool(b) => Spans::from_fn(n, |i, j| j == i + 1 && satisfies(&w[i], b)),
         // w = xy, x ⊨ R1 and y ⊨ R2. x = w[i..k], y = w[k..j].
         Seq::Concat(r1, r2) => {
-            let (r1, r2) = (spans(w, r1, dual), spans(w, r2, dual));
+            let (r1, r2) = (tight(w, r1), tight(w, r2));
             Spans::from_fn(n, |i, j| (i..=j).any(|k| r1.holds(i, k) && r2.holds(k, j)))
         }
         // w = xyz, |y| = 1, xy ⊨ R1 and yz ⊨ R2. y = w[k].
         Seq::Fusion(r1, r2) => {
-            let (r1, r2) = (spans(w, r1, dual), spans(w, r2, dual));
+            let (r1, r2) = (tight(w, r1), tight(w, r2));
             Spans::from_fn(n, |i, j| {
                 (i..j).any(|k| r1.holds(i, k + 1) && r2.holds(k, j))
             })
         }
         Seq::Or(r1, r2) => {
-            let (r1, r2) = (spans(w, r1, dual), spans(w, r2, dual));
+            let (r1, r2) = (tight(w, r1), tight(w, r2));
             Spans::from_fn(n, |i, j| r1.holds(i, j) || r2.holds(i, j))
         }
         Seq::Intersect(r1, r2) => {
-            let (r1, r2) = (spans(w, r1, dual), spans(w, r2, dual));
+            let (r1, r2) = (tight(w, r1), tight(w, r2));
             Spans::from_fn(n, |i, j| r1.holds(i, j) && r2.holds(i, j))
         }
         // w ⊨ R, and if w = xy and x̄ ⊨ R then y is empty. x = w[i..k] with
-        // k < j, read in the dual of the word w ⊨ R is read in.
+        // k < j.
         Seq::FirstMatch(r) => {
-            let (whole, prefix) = (spans(w, r, dual), spans(w, r, !dual));
+            let dual: Vec<_> = w.iter().map(Letter::dual).collect();
+            let (whole, prefix) = (tight(w, r), tight(&dual, r));
             Spans::from_fn(n, |i, j| {
                 whole.holds(i, j) && !(i..j).any(|k| prefix.holds(i, k))
             })
@@ -174,7 +184,7 @@ fn spans<Z: Valuation>(w: &[Letter<Z>], r: &Seq, dual: bool) -> Spans {
         // and the rest, w[k..j], satisfies this same form. Since k > i,
         // filling from the last `i` down reads only entries already decided.
         Seq::Repeat(r) => {
-            let once = spans(w, r, dual);
+            let once = tight(w, r);
             let mut repeat = Spans::none(n);
             for i in (0..=n).rev() {
                 for j in i..=n {
@@ -190,12 +200,76 @@ fn spans<Z: Valuation>(w: &[Letter<Z>], r: &Seq, dual: bool) -> Spans {
     }
 }
 
-/// Whether a letter satisfies `b` (F.5), the letter being read in w̄ when
-/// `dual`. ⊤ ⊨ b and ⊥ ⊭ b for every `b`, constants included.
-fn satisfies<Z: Valuation>(letter: &Letter<Z>, b: &Bool, dual: bool) -> bool {
+/// How far into a tail of ⊤ a match can need to reach: if u⊤^k ⊨ R tightly
+/// for some k ≥ 1, then for some 1 ≤ k ≤ `horizon(r)`.
+///
+/// Label every letter of a match with the Boolean that reads it. In `b` that
+/// is `b`. A letter of an operand's match keeps the label it has there, tagged
+/// with which operand that is; the letter `##0` shares takes its label in R2.
+/// Under `intersect` a letter has the pair of its two labels. `horizon`
+/// counts the labels R has.
+///
+/// Take two matches of R and a letter of each, with the same label, the first
+/// letter a ⊤. Then the first match up to and including its letter, followed
+/// by the second match after its letter, is a match of R. This is by
+/// induction on R: equal labels put both letters in matches of the same
+/// operand, or under `intersect` of both, and those are spliced. For
+/// `first_match` the spliced word has no shorter match either. A prefix of it
+/// that stops before the ⊤ is a proper prefix of the first match. One that
+/// includes the ⊤ has a ⊥ in the dual word, and a word with a ⊥ is no match
+/// of anything: every letter of a match is read by a Boolean, and ⊥ satisfies
+/// none.
+///
+/// In a match u⊤^k with k > `horizon(r)`, two of the ⊤ have the same label.
+/// Splicing the match with itself at those two removes the letters from the
+/// first to just before the second, and leaves a match u⊤^j with 1 ≤ j < k.
+fn horizon(r: &Seq) -> usize {
+    match r {
+        Seq::Bool(_) => 1,
+        Seq::Empty => 0,
+        Seq::Concat(r1, r2) | Seq::Fusion(r1, r2) | Seq::Or(r1, r2) => horizon(r1) + horizon(r2),
+        Seq::Intersect(r1, r2) => horizon(r1) * horizon(r2),
+        Seq::FirstMatch(r) | Seq::Repeat(r) => horizon(r),
+    }
+}
+
+/// 2^**P** for no propositions that matter: the letters of a word of ⊤ alone.
+#[derive(Clone)]
+enum Never {}
+
+impl Valuation for Never {
+    fn holds(&self, _: Prop) -> bool {
+        match *self {}
+    }
+}
+
+/// Whether the empty word tightly satisfies `r`.
+#[must_use]
+pub fn admits_empty(r: &Seq) -> bool {
+    tight::<Never>(&[], r).holds(0, 0)
+}
+
+/// Whether `r` is nondegenerate (F.5.2): some nonempty finite word tightly
+/// satisfies it.
+///
+/// If a word w does, so does ⊤^|w|, by induction on R. ⊤ satisfies every
+/// Boolean. For `first_match`, a nonempty proper prefix of ⊤^|w| is all ⊥ in
+/// the dual word, and the empty prefix is no match of the operand because it
+/// is a prefix of w as well. So it is enough to try ⊤^k, and [`horizon`] says
+/// for which k.
+#[must_use]
+pub fn nondegenerate(r: &Seq) -> bool {
+    let top: Vec<Letter<Never>> = (0..horizon(r)).map(|_| Letter::Top).collect();
+    let spans = tight(&top, r);
+    (1..=top.len()).any(|k| spans.holds(0, k))
+}
+
+/// Whether a letter satisfies `b` (F.5). ⊤ ⊨ b and ⊥ ⊭ b for every `b`,
+/// constants included.
+fn satisfies<Z: Valuation>(letter: &Letter<Z>, b: &Bool) -> bool {
     match letter {
-        Letter::Top => !dual,
-        Letter::Bottom => dual,
+        Letter::Top => true,
+        Letter::Bottom => false,
         Letter::Valuation(valuation) => holds(b, valuation),
     }
 }
