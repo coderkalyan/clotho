@@ -12,7 +12,9 @@ use std::fmt::Write as _;
 use crate::evaluate::evaluate;
 use crate::model::{BinaryOperator, ConstraintId, Expr, Model, ModelBuilder, Node};
 use crate::narrow::{Group, Narrowed};
-use crate::request::{Request, Value};
+use crate::random::RandomSource;
+use crate::request::{ModelId, Part, Request, Value};
+use crate::solver::{Solution, SolveError, Solver};
 use crate::width::Width;
 
 /// The most bits the random variables may have together.
@@ -397,6 +399,39 @@ impl Problem {
 pub(crate) fn require(builder: &mut ModelBuilder, expr: Expr) -> ConstraintId {
     let block = builder.block();
     builder.constraint(block, expr)
+}
+
+/// A solver of one model, to call it with a request.
+pub(crate) struct One {
+    solver: Solver,
+    id: ModelId,
+}
+
+impl One {
+    pub(crate) fn new(model: Model) -> One {
+        let mut solver = Solver::new();
+        let id = solver.add(model);
+        One { solver, id }
+    }
+
+    pub(crate) fn model(&self) -> &Model {
+        self.solver.model(self.id)
+    }
+
+    /// [`Solver::solve`] for the one part.
+    pub(crate) fn solve(
+        &mut self,
+        request: Request<'_>,
+        random: &mut impl RandomSource,
+    ) -> Result<Option<Solution<'_>>, SolveError> {
+        let part = Part {
+            model: self.id,
+            values: request.values,
+            enabled: request.enabled,
+            links: &[],
+        };
+        self.solver.solve(&[part], random)
+    }
 }
 
 /// Makes the expressions of a [`Problem`].

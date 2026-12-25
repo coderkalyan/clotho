@@ -8,9 +8,8 @@
 use std::collections::HashSet;
 
 use super::*;
-use crate::reference::{Problem, SplitMix64, require};
+use crate::reference::{One, Problem, SplitMix64, require};
 use crate::request::{Request, Value};
-use crate::solver::Solver;
 
 /// The model that `bytes` were written from, which has to be equal in every part.
 fn assert_round_trip(model: &Model, description: &str) {
@@ -24,6 +23,7 @@ fn assert_round_trip(model: &Model, description: &str) {
         assert_eq!(read.block(id), model.block(id), "{description}");
     }
     assert!(read.constraints().eq(model.constraints()), "{description}");
+    assert_eq!(read.orderings(), model.orderings(), "{description}");
     assert_eq!(read.to_bytes(), bytes, "{description}");
 }
 
@@ -52,6 +52,10 @@ fn every_kind() -> Model {
     for constraint in [inside, unique, below, below] {
         require(&mut m, constraint);
     }
+    let block = m.block();
+    let [first, second] = [(); 2].map(|()| m.variable(width(4)));
+    m.solve_before(block, &[first, second], &[second]);
+    m.solve_before(block, &[], &[first]);
     m.finish().unwrap()
 }
 
@@ -97,8 +101,11 @@ fn every_truncation_is_an_error() {
 #[test]
 fn every_one_byte_change_is_an_error_or_a_model() {
     let mut m = ModelBuilder::new();
-    let a = m.variable(width(3)).expr();
-    let b = m.variable_in(width(3), &[1..=5]).expr();
+    let first = m.variable(width(3));
+    let second = m.variable_in(width(3), &[1..=5]);
+    let (a, b) = (first.expr(), second.expr());
+    let block = m.block();
+    m.solve_before(block, &[first], &[second]);
     let sum = m.add(a, b);
     let four = m.constant(width(3), 4);
     let below = m.less(sum, four);
@@ -132,7 +139,7 @@ fn every_one_byte_change_is_an_error_or_a_model() {
                 enabled: &enabled,
             };
             // Only that it returns matters.
-            let _ = Solver::new(model).solve(request, &mut random);
+            let _ = One::new(model).solve(request, &mut random);
             models += 1;
         }
         bytes[position] = original;

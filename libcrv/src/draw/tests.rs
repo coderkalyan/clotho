@@ -22,7 +22,7 @@ const MAX_LEAVES: usize = 100_000;
 
 /// A [`Choose`] that replays a list of decisions and takes 0 beyond its end.
 #[derive(Default)]
-struct Decisions {
+pub(crate) struct Decisions {
     /// Each decision with the number of choices it had.
     path: Vec<(u64, u128)>,
     /// The number of decisions made in this try.
@@ -57,7 +57,7 @@ impl Decisions {
 
 /// An exact fraction in lowest terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Fraction(u128, u128);
+pub(crate) struct Fraction(u128, u128);
 
 impl Fraction {
     fn new(numerator: u128, denominator: u128) -> Fraction {
@@ -77,7 +77,7 @@ impl Fraction {
 }
 
 /// What a whole tree gives.
-struct Tree {
+pub(crate) struct Tree {
     /// The total probability of each result of a successful try.
     results: BTreeMap<Vec<u64>, Fraction>,
     miss: Fraction,
@@ -85,7 +85,7 @@ struct Tree {
 }
 
 /// Walks every way a try can go. `None` if there are more than [`MAX_LEAVES`].
-fn walk(mut attempt: impl FnMut(&mut Decisions) -> Option<Vec<u64>>) -> Option<Tree> {
+pub(crate) fn walk(mut attempt: impl FnMut(&mut Decisions) -> Option<Vec<u64>>) -> Option<Tree> {
     let mut decisions = Decisions::default();
     let mut tree = Tree {
         results: BTreeMap::new(),
@@ -120,7 +120,7 @@ fn walk(mut attempt: impl FnMut(&mut Decisions) -> Option<Vec<u64>>) -> Option<T
 
 /// Whether exactly the `solutions`, which are ascending, come out, each with the
 /// probability `1 / bound`, and a try misses otherwise.
-fn check_tree(tree: &Tree, solutions: &[Vec<u64>], bound: u128) -> Result<(), String> {
+pub(crate) fn check_tree(tree: &Tree, solutions: &[Vec<u64>], bound: u128) -> Result<(), String> {
     let results: Vec<&Vec<u64>> = tree.results.keys().collect();
     if !results.iter().copied().eq(solutions) {
         return Err(format!("came out: {results:?}, solutions: {solutions:?}"));
