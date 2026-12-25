@@ -17,7 +17,6 @@ bug "functions/constant_default_not_constant" #417 illegal code accepted
 bug "functions/constant_hierarchical_call" #417 illegal code accepted
 bug "functions/constant_inner_constant_context" #417 illegal code accepted
 bug "functions/constant_schedules_event" #417 illegal code accepted
-bug "functions/kill_own_process" #256 the caller runs on
 bug "functions/output_formal_storage" #175 the formals or result of a static subroutine are not static
 bug "functions/static_init_block_no_keyword" #419 illegal code accepted, with a warning
 bug "functions/continuous_assign_reads" #449 a variable read only inside a called function is ignored
@@ -95,8 +94,6 @@ bug "event_control/star_task_argument" #460 an `output` argument is missing from
 bug "event_control/star_wait_and_delay_inside" #461 the condition of an inner `wait` is in `@*`
 bug "event_control/vif_itself" #504 illegal code accepted
 bug "event_control/vif_replaced" #457 a re-pointed handle is ignored
-bug "process_control/kill_parent" #275 a killed process runs on
-bug "process_control/kill_self_in_function" #256 the caller runs on
 bug "process_control/suspend_misses_change" #320 an event during the suspension is lost or wakes the process
 bug "process_control/suspend_misses_event" #320 an event during the suspension is lost or wakes the process
 bug "process_control/suspend_in_queue" #465 a waiter behind the first one is never served
@@ -243,8 +240,6 @@ bug "packages/unit_prefix_forward" #504 illegal code accepted
 bug "packages/unit_prefix_imported" #504 illegal code accepted
 bug "packages/wildcard_binding_stays" #383 legal code rejected
 bug "packages/variable_hides_package" #504 illegal code accepted
-bug "programs/exit_in_function" TODO: Abort of a call chain suspended in, or owned by, another frame
-bug "programs/exit_in_module_task" TODO: Abort of a call chain suspended in, or owned by, another frame
 bug "programs/illegal_anonymous_reads_program" #504 illegal code accepted
 bug "programs/port_design_change" #584 a shared net resolves in Reactive
 bug "programs/program_defparam" #383 legal code rejected
@@ -763,24 +758,17 @@ bug "math_and_bit_functions/discarded_without_cast" #843 no warning for a discar
 bug "math_and_bit_functions/rtoi_out_of_range" #754 infinity and NaN convert to numbers, not x
 bug "math_and_bit_functions/bit_vector_string" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 bug "compiler_directives/argument_expanded_late" #786 macro arguments are expanded before substitution
-bug "compiler_directives/comment_is_space" #824 a comment inside `" `" text leaves no space
-bug "compiler_directives/current_line_in_usage" #825 `__LINE__` in macro text gives the first line of the usage
 bug "compiler_directives/default_nettype_none_port" #504 illegal code accepted
-bug "compiler_directives/default_nettype_supply" #790 a rejected directive argument is also reported as a syntax error
 bug "compiler_directives/define_keyword_name" #504 illegal code accepted
 bug "compiler_directives/directive_in_directive" #504 illegal code accepted
 bug "compiler_directives/directive_over_lines" #504 illegal code accepted
-bug "compiler_directives/directive_names_not_defined" #788 `ifdef` treats `__LINE__` and `__FILE__` as defined
 bug "compiler_directives/formal_escaped" #504 illegal code accepted
 bug "compiler_directives/formal_keyword" #504 illegal code accepted
-bug "compiler_directives/hidden_else_in_define" #787 an `else inside a `define ends an ignored block
 bug "compiler_directives/keywords_in_macro_text" #383 legal code rejected
 bug "compiler_directives/keywords_missing_interface" #791 an identifier like `endinterface` is recovered as the keyword
 bug "compiler_directives/line_after_text" #504 illegal code accepted
 bug "compiler_directives/line_with_comment" #504 illegal code accepted
 bug "compiler_directives/line_number_zero" #504 illegal code accepted
-bug "compiler_directives/line_number_and_file" #789 `__FILE__` prints garbage after a later `line directive
-bug "compiler_directives/unconnected_drive_supply" #790 a rejected directive argument is also reported as a syntax error
 bug "dpi/call_named_unnamed" #794 binding an unnamed formal by name crashes the compiler
 bug "dpi/export_of_import" #383 legal code rejected
 bug "dpi/export_property" #795 a property on a DPI declaration causes errors on later lines

@@ -1051,42 +1051,29 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
         return (t.left <= t.right ? int64_t{ t.right } - t.left : int64_t{ t.left } - t.right) + 1;
     };
     llvm::Value* zero = b_.getInt64(0);
-    llvm::Value* data = nullptr;
-    llvm::Value* head = zero;
-    llvm::Value* cap  = zero;
-    llvm::Value* len  = nullptr;
+    SequenceFields seq;
     if (container) {
-        llvm::Value* h = lv_handle_ptr(g, use);
-        if (queue) {
-            data = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(queue_slot_ty(), h, 0));
-            head = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), h, 1));
-            len  = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), h, 2));
-            cap  = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), h, 3));
-        } else {
-            data = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(dynarr_slot_ty(), h, 0));
-            len  = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(dynarr_slot_ty(), h, 1));
-        }
+        seq = load_sequence(lv_handle_ptr(g, use), g.type);
     }
     const int64_t words = dim(loaded);
-    llvm::Value*  size  = container ? len : b_.getInt64(dim(named_ty));
-    llvm::Value*  count = container && slice == kMemSliceNone ? len : b_.getInt64(words);
+    llvm::Value*  size       = container ? seq.len : b_.getInt64(dim(named_ty));
+    llvm::Value*  count      = container && slice == kMemSliceNone ? seq.len : b_.getInt64(words);
     llvm::Value*  lo    = zero;
     llvm::Value* left_addr  = container && slice == kMemSliceNone ? zero : b_.getInt64(loaded.left);
-    llvm::Value* right_addr = container && slice == kMemSliceNone ? b_.CreateSub(len, b_.getInt64(1))
-                                                                   : b_.getInt64(loaded.right);
+    llvm::Value*  right_addr =
+      container && slice == kMemSliceNone ? b_.CreateSub(seq.len, b_.getInt64(1)) : b_.getInt64(loaded.right);
     llvm::Value*  first      = zero; // leaves from the start of the target
-    llvm::Value* ring_first = head;
+    llvm::Value*  ring_first = seq.ring ? seq.ring->head : zero;
     if (slice == kMemSliceQueue) {
         // LRM 7.10.1.
         llvm::Value* from = select_index(value_of(slice_base), type_of(slice_base));
         llvm::Value* to   = select_index(value_of(slice_end), type_of(slice_end));
         left_addr         = smax(from, zero);
-        right_addr        = smin(to, b_.CreateSub(len, b_.getInt64(1)));
+        right_addr        = smin(to, b_.CreateSub(seq.len, b_.getInt64(1)));
         count             = b_.CreateSelect(b_.CreateICmpSLE(left_addr, right_addr),
                                             b_.CreateAdd(b_.CreateSub(right_addr, left_addr), b_.getInt64(1)), zero);
         count = b_.CreateSelect(b_.CreateOr(any_unknown(slice_base), any_unknown(slice_end)), zero, count);
-        llvm::Value* at = b_.CreateAdd(head, left_addr);
-        ring_first      = b_.CreateSelect(b_.CreateICmpUGE(at, cap), b_.CreateSub(at, cap), at);
+        ring_first        = sequence_slot(seq, left_addr);
     } else if (slice != kMemSliceNone) {
         // LRM 7.5.
         const bool     ascending   = container || named_ty.left <= named_ty.right;
@@ -1134,10 +1121,10 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
         t.mm_base   = lv_mm_ptr(leaf);
         t.z_base    = has_z ? lv_z_ptr(leaf) : no_z;
     } else {
-        llvm::Value* slot = data;
+        llvm::Value* slot = seq.data;
         if (!queue) {
             llvm::Value* array =
-              container ? data
+              container ? seq.data
                         : g.pointer_or(b_, [&](const LValue& lv) -> llvm::Value* { return slot_ptr(lv); }, scratch);
             slot = b_.CreateInBoundsGEP(slot_ty, array, { first });
         }
@@ -1152,8 +1139,8 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
     t.right      = right_addr;
     t.lo_word    = lo;
     t.word_count = count;
-    t.ring_head  = queue ? ring_first : zero;
-    t.ring_cap   = queue ? cap : zero;
+    t.ring_head  = ring_first;
+    t.ring_cap   = seq.ring ? seq.ring->cap : zero;
     t.place      = static_cast<const LValueInfo&>(g);
     t.container  = container;
     return t;

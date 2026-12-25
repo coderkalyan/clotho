@@ -276,12 +276,40 @@ void BodyEmitter::lower_program_exit(Index i) {
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "exit.dead", fn_));
 }
 
-void BodyEmitter::emit_program_kill(uint32_t inst, bool with_self) {
-    llvm::Value* chain = nullptr;
-    for (const uint32_t p : design_.sched_state_.program_inst_procs[inst]) {
-        chain = emit_proc_mark_kill(proc_pcb_slot(p), with_self, chain);
+llvm::GlobalVariable* BodyEmitter::program_initials_table() {
+    if (decls_.program_initials_gv != nullptr) {
+        return decls_.program_initials_gv;
     }
-    emit_proc_wake_marked(chain);
+    auto* const                  ptr    = raw_ptr_ty();
+    llvm::GlobalVariable* const  blocks = proc_pcb_table();
+    std::vector<llvm::Constant*> rows;
+    for (const std::vector<uint32_t>& procs : design_.sched_state_.program_inst_procs) {
+        std::vector<llvm::Constant*> row;
+        row.reserve(procs.size());
+        for (const uint32_t p : procs) {
+            llvm::Constant* at[] = { b_.getInt32(0), b_.getInt32(p) };
+            row.push_back(llvm::ConstantExpr::getInBoundsGetElementPtr(decls_.proc_pcb_arr_ty, blocks, at));
+        }
+        auto* ty = llvm::ArrayType::get(ptr, row.size());
+        rows.push_back(new llvm::GlobalVariable(root_env_.llmod, ty, true, llvm::GlobalValue::InternalLinkage,
+                                                llvm::ConstantArray::get(ty, row), "clotho.program_initials.row"));
+    }
+    auto* ty                   = llvm::ArrayType::get(ptr, rows.size());
+    decls_.program_initials_gv = new llvm::GlobalVariable(root_env_.llmod, ty, true,
+                                                          llvm::GlobalValue::InternalLinkage,
+                                                          llvm::ConstantArray::get(ty, rows),
+                                                          "clotho.program_initials");
+    return decls_.program_initials_gv;
+}
+
+// One walk over a table, so that each site costs the same however many `initial`s there are.
+void BodyEmitter::emit_program_kill(uint32_t inst, bool with_self) {
+    auto* const table = design_.sym(program_initials_table());
+    auto* const row   = b_.CreateLoad(
+      raw_ptr_ty(), b_.CreateInBoundsGEP(raw_ptr_ty(), table, program_inst_value(inst)));
+    const auto n = static_cast<uint32_t>(design_.sched_state_.program_inst_procs[inst].size());
+    emit_proc_wake_marked(b_.CreateCall(RUNTIME_FN(rt_proc_mark_kill_list),
+                                        { row, b_.getInt32(n), b_.getInt32(with_self ? 1 : 0) }));
 }
 
 uint32_t DesignEmitter::program_inst_of(uint32_t proc_index) const {
@@ -908,8 +936,36 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
         b_.CreateCall(RUNTIME_FN(rt_intra_reset), {});
     }
 
-    // LRM 6.8. Run before process creation so initializers generate no events.
+    // LRM 6.8. Run before process creation so initializers generate no events. A function an
+    // initializer calls stores as it does at any time, so until the processes exist every
+    // wake word reads as already claimed, and no store queues one.
+    const bool preinit = std::ranges::any_of(
+      mod_.processes(), [](const Process& p) { return p.activation == Activation::PreInit; });
+    const auto claim_all = [&](uint64_t word) {
+        auto* const gv = design_.sched_state_.wake_gv;
+        if (!preinit || gv == nullptr) {
+            return;
+        }
+        auto* const array = llvm::cast<llvm::ArrayType>(gv->getValueType());
+        auto* const fn    = b_.GetInsertBlock()->getParent();
+        auto* const entry = b_.GetInsertBlock();
+        auto* const loop  = llvm::BasicBlock::Create(ctx_, "wake.claim", fn);
+        auto* const done  = llvm::BasicBlock::Create(ctx_, "wake.claimed", fn);
+        b_.CreateBr(loop);
+        b_.SetInsertPoint(loop);
+        auto* const i = b_.CreatePHI(b_.getInt32Ty(), 2);
+        i->addIncoming(b_.getInt32(0), entry);
+        llvm::Value* const element =
+          b_.CreateInBoundsGEP(array, design_.sym(gv), { b_.getInt32(0), i, b_.getInt32(0) });
+        b_.CreateStore(b_.getInt64(word), element);
+        llvm::Value* const next = b_.CreateAdd(i, b_.getInt32(1));
+        i->addIncoming(next, loop);
+        b_.CreateCondBr(b_.CreateICmpULT(next, b_.getInt32(array->getNumElements())), loop, done);
+        b_.SetInsertPoint(done);
+    };
+    claim_all(~uint64_t{ 0 });
     emit_run_once(Activation::PreInit, wheel, procs);
+    claim_all(0);
 
     // A $finish taken by an initializer ends the run before anything starts.
     auto* fn    = b_.GetInsertBlock()->getParent();

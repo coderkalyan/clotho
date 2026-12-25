@@ -1162,15 +1162,7 @@ void Lowerer::emit_handle_member_copy(ir::Place         lhs,
     }
     // LRM 7.5.1, 7.10.2: a dynamic array or a queue can be assigned from an array of fixed size,
     // which is flat storage and has no handle.
-    if (t.kind == ir::Type::Kind::Queue) {
-        emit_fixed_array_into_queue(lhs, src, type, b, l);
-        return;
-    }
-    const auto&   fty = src.type->getCanonicalType().as<slang::ast::FixedSizeUnpackedArrayType>();
-    const auto    n   = static_cast<uint32_t>(fty.range.width());
-    const ir::Ref i32 = make_int_type(32, false);
-    b.dyn_array_new(lhs, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, type, l);
-    emit_fixed_array_into_dynarr(lhs, src, type, n, b, l);
+    emit_fixed_array_into_container(lhs, type, src, b, l);
 }
 
 // Downcast to an assignment pattern (`'{...}`) base if the expression is one

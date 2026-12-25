@@ -199,26 +199,21 @@ TEST_CASE("$exit in a subroutine with no single owning program is rejected") {
                            "reachable from more than one program instance");
 }
 
-// TODO: $exit inside a function. A function is not a coroutine and has no abort
-// exit, and the abort poll that would carry the termination out to its caller is
-// emitted only after a suspending op -- a plain call is not one -- so the caller
-// would run on past the point 24.7 ends its thread. The shape that would carry
-// it is the may-finish closure $finish already uses.
-TEST_CASE("$exit inside a function is rejected") {
-    check_backend_rejected(R"(
+// 24.7: $exit ends every initial of the program, so it ends the caller of a function that
+// calls it, at the call.
+TEST_CASE("$exit inside a function ends the calling thread at the call") {
+    CHECK(run_capture(R"(
         module t;
-          bit clk = 0;
-          always #5 clk = ~clk;
           p pi();
-          initial #100 $finish;
+          final $display("final at %0t", $time);
         endmodule
 
         program p;
-          function int bail(); $exit; return 1; endfunction
-          initial begin @(posedge t.clk); if (bail() == 1) $display("no"); end
+          function int bail(); $exit; $display("never: function"); return 1; endfunction
+          initial begin #5 if (bail() == 1) $display("never: caller"); $display("never"); end
+          initial #10 $display("never: sibling");
         endprogram
-    )",
-                           "`$exit` inside a function is not supported");
+    )") == "final at 5\n");
 }
 
 // $exit before a sibling `initial` has ever run. Both are seeded onto the reactive

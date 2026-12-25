@@ -1559,8 +1559,8 @@ void rt_queue_grow(rt_queue* h, const rt_elem_ops* ops, uint64_t at, const void*
 
 // Destroy the elements of a bounded queue past its limit and keep the first
 // `bound + 1` (LRM 7.10.5: elements beyond the bound are discarded), then report the overflow at `site`
-// (rt_queue_overflow_report). Called only when `bound != 0 && h->len > bound + 1`, for
-// the same reason as rt_queue_grow: the engine tests that itself, and an overflow
+// (rt_queue_overflow_report). Called only when the queue exceeds its bound, for the same
+// reason as rt_queue_grow: apply_bound (Sequence.h) tests that itself, and an overflow
 // does not belong in the code a design inlines.
 void rt_queue_drop_tail(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, const rt_alloc_site* site);
 
@@ -2287,11 +2287,14 @@ enum {
 void* rt_proc_alloc(void* parent);
 
 // Mark `pcb`'s whole live subtree for abort (LRM 9.7 `kill` ends the process "and
-// all its descendants", 9.6.3 says the same for `disable fork`) and prepend them to
-// `chain`, linked through `next_marked`; returns the new head. `with_self` is 0 for
-// `disable fork`, which kills the descendants but not the caller. A thread that has
-// already completed is skipped. Generated code then force-wakes each one exactly once.
-void* rt_proc_mark_kill(void* pcb, uint32_t with_self, void* chain);
+// all its descendants", 9.6.3 says the same for `disable fork`) and return them as a
+// chain through `next_marked`. `with_self` is 0 for `disable fork`, which kills the
+// descendants but not the caller. A thread that has already completed is skipped.
+// Generated code then force-wakes each one exactly once.
+void* rt_proc_mark_kill(void* pcb, uint32_t with_self);
+// The same for each of the `n` blocks at `pcbs`, as one chain: a program instance's
+// `initial`s (LRM 24.3, 24.7).
+void* rt_proc_mark_kill_list(void* const* pcbs, uint32_t n, uint32_t with_self);
 
 // End `pcb`'s thread: set FINISHED (or KILLED when an abort was marked). Returns the
 // `await` waiter list head, which generated code walks (the wake pushes onto a
