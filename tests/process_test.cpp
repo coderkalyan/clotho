@@ -189,3 +189,23 @@ TEST_CASE("process: two threads seeded alike draw alike") {
     )");
     CHECK(out == "equal=1\n");
 }
+
+// A finished activation leaves its thread's activation list before its frame is freed. The
+// clocking block's sampler runs again at every step under one control block. Under extra asserts
+// the scheduler checker reports a frame left on the list (R23.1).
+TEST_CASE("process: a finished activation is on no activation list") {
+    CHECK(run_capture(R"(
+        module top;
+          logic clk = 0, d = 0;
+          always #5 clk = ~clk;
+          clocking cb @(posedge clk); input d; endclocking
+          initial begin
+            fork #100; join_none
+            disable fork;
+            @(cb) $display("%b", cb.d);
+            @(cb) $display("%b", cb.d);
+            $finish(0);
+          end
+        endmodule
+    )") == "0\n0\n");
+}

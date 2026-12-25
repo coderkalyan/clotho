@@ -14,6 +14,12 @@
 #include "PosixIo.h"
 #include "Subprocess.h"
 #include "ir/Jit.h"
+#include "runtime/Runtime.h"
+
+#ifndef _WIN32
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 using namespace clotho;
 
@@ -212,16 +218,19 @@ TEST_CASE("vcd: unnamed blocks with one variable name dump in distinct begin sco
     // 21.7.2.1 requires a scope_identifier, so an unnamed block (and the implicit
     // block of a for loop's declaration) is given unnamedblk<N>, N counting the
     // unnamed blocks of the enclosing scope in source order. The two `o` are
-    // different variables and a viewer must be able to tell them apart.
+    // different variables and a viewer must be able to tell them apart. An
+    // automatic variable is not dumped (21.7.5), so neither `t` nor the loop's `i`
+    // appears, and the loop's block, which holds nothing else, makes no scope.
     const std::string src = R"(
         module tb;
           int x;
           initial begin
-            int o;
+            static int o;
+            automatic int t = 3;
             o = 1;
           end
           initial begin
-            int o;
+            static int o;
             o = 2;
           end
           initial for (int i = 0; i < 2; i++) x = i + 40;
@@ -236,8 +245,7 @@ TEST_CASE("vcd: unnamed blocks with one variable name dump in distinct begin sco
     using Vars            = std::map<std::string, std::set<std::string>>;
     CHECK(scope_vars(vcd) == Vars{ { "module tb", { "reg 32 x" } },
                                    { "module tb/begin unnamedblk1", { "reg 32 o" } },
-                                   { "module tb/begin unnamedblk2", { "reg 32 o" } },
-                                   { "module tb/begin unnamedblk3", { "reg 32 i" } } });
+                                   { "module tb/begin unnamedblk2", { "reg 32 o" } } });
     CHECK(contains(body_of(vcd), "b1 "));
     CHECK(contains(body_of(vcd), "b10 "));
 }
@@ -572,8 +580,7 @@ TEST_CASE("vcd: high-activity trace stays ordered through the writer thread") {
 TEST_CASE("vcd: reals dump as $var real with decimal values") {
     // A real/shortreal has no bit representation in the file: it declares as
     // `$var real` and each change is `r<decimal> <id>` (LRM §21.7.2.1). The
-    // decimals are the shortest round-tripping form, so 1/3 keeps all 16 digits a
-    // double needs and -0.125 stays exact.
+    // decimals are `%.16g`, so 1/3 has 16 digits and -0.125 stays exact.
     const std::string src = R"(
         module top;
           real r;
@@ -965,3 +972,69 @@ TEST_CASE("vcd: a write through a ref argument after a delay is dumped at its ti
         CHECK(changes_of(run_vcd(src)) == "#0\nb0 !\n#1\nb101 !\n#5\nb110 !\n");
     }
 }
+
+TEST_CASE("vcd: a package's dump holds only the variables it declares") {
+    // An array method's iterator and a function's implicit return variable are
+    // nobody's declaration: neither is dumped, nor named by the warning for the
+    // unpacked structs left out, which names a static local once per scope.
+    const std::string src = R"(
+        package p;
+          typedef struct { int a; } us;
+          us arr[2];
+          int a[2] = '{1, 2};
+          int s = a.sum(x) with (x * 2);
+          int t = arr.sum(y) with (y.a);
+          function us f(int x); static us kept; f.a = x; kept.a = x; endfunction
+        endpackage
+        module tb;
+          int m;
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+            m = p::f(3).a + p::s;
+          end
+        endmodule
+    )";
+    using Vars            = std::map<std::string, std::set<std::string>>;
+    CHECK(scope_vars(run_vcd(src)) == Vars{ { "module tb", { "reg 32 m" } },
+                                            { "module p", { "reg 32 a[0]", "reg 32 a[1]", "reg 32 s", "reg 32 t" } },
+                                            { "module p/function f", { "reg 32 x" } } });
+    const LowerResult r = lower_text(src);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    CHECK(contains(r.diagnostic_text(), "1 in all, the first 'p.f.kept'"));
+}
+
+#ifndef _WIN32
+// A forked child, as DPI code may make one, has the parent's dump state and the
+// pipe that wakes its writer, but no writer thread. A crash there must not reach
+// the parent's.
+TEST_CASE("vcd: a crash flush in a forked child leaves the parent's dump alone") {
+    const std::string path   = unique_path();
+    uint8_t           value  = 0;
+    const rt_vcd_row  rows[] = {
+        { .kind = RT_VCD_ROW_SCOPE, .name_len = 1, .name = "t", .flags = RT_VCD_SCOPE_MODULE },
+        { .kind = RT_VCD_ROW_VAR, .name_len = 1, .name = "v", .width = 8, .mm = &value },
+        { .kind = RT_VCD_ROW_UPSCOPE },
+    };
+    rt_vcd_open(path.c_str(), static_cast<uint32_t>(path.size()), 1);
+    rt_vcd_dumpvars(nullptr, 1000000, rows, 3);
+    rt_vcd_flush(0);
+    const pid_t child = fork();
+    REQUIRE(child >= 0);
+    if (child == 0) {
+        rt_vcd_crash_flush();
+        _exit(0);
+    }
+    int status = 0;
+    REQUIRE(waitpid(child, &status, 0) == child);
+    value = 1;
+    rt_vcd_touch(0);
+    rt_vcd_flush(5);
+    rt_vcd_close();
+
+    std::stringstream ss;
+    ss << std::ifstream(path).rdbuf();
+    std::remove(path.c_str());
+    CHECK(body_of(ss.str()) == "#0\n$dumpvars\nb0 !\n$end\n#5\nb1 !\n");
+}
+#endif

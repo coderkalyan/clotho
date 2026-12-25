@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <utility>
 
 #include "ir/Analysis.h"
 #include "ir/TypeModel.h"
@@ -12,6 +13,7 @@ DesignQueries::DesignQueries(const Module& mod, bool process_randstate)
   : mod_(mod)
   , calls_(mod) {
     build_shared_home_fns();
+    build_body_runs();
     build_rng_fns(process_randstate);
     build_may_finish();
 
@@ -181,47 +183,54 @@ bool DesignQueries::ir_draws_rng(const Ir& ir) {
     return false;
 }
 
+void DesignQueries::build_body_runs() {
+    body_runs_.assign(mod_.function_count(), BodyRun::Called);
+    std::vector<FunctionId> targets;
+    const auto              note = [&](const auto& body) {
+        for (const auto& [edges, run] :
+             { std::pair{ EdgeKind::Strobe | EdgeKind::Monitor, BodyRun::Postponed },
+               std::pair{ EdgeKind::Reactive, BodyRun::Reactive } }) {
+            targets.clear();
+            calls_.callees(body, edges, targets);
+            for (const FunctionId f : targets) {
+                BodyRun& of = body_runs_[static_cast<uint32_t>(f)];
+                assert((of == BodyRun::Called || of == run) && "a body is run one way");
+                of = run;
+            }
+        }
+    };
+    for (uint32_t f = 0; f < mod_.function_count(); ++f) {
+        const auto id = static_cast<FunctionId>(f);
+        if (mod_.function(id).is_fork_child) {
+            body_runs_[f] = BodyRun::Forked;
+        }
+        note(id);
+    }
+    for (const Process& p : mod_.processes()) {
+        note(p);
+    }
+}
+
 // Finds the functions and processes that draw from the RNG, closed over callers, and the
 // functions that need a generator state of their own.
 void DesignQueries::build_rng_fns(bool process_randstate) {
     const size_t      nfn   = mod_.function_count();
     const auto        procs = mod_.processes();
-    // LRM 9.3.2, 18.14.1. Bodies that outlive their caller own and seed their own RNG.
-    std::vector<bool> detached(nfn, false);
     rng_procs_.assign(procs.size(), false);
 
     // LRM 8.26: a virtual call reaches every override, not the static target. MonitorSet is
     // excluded (ramped from main with the fallback state).
     constexpr EdgeKind edges = EdgeKind::Direct | EdgeKind::VirtualAll | EdgeKind::ForkChild | EdgeKind::Pend;
 
-    const auto note_detached = [&](const Ir& ir) {
-        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-            const auto i = static_cast<Index>(k);
-            switch (ir.tag(i)) {
-                case Inst::Tag::StrobePend:
-                case Inst::Tag::ReactivePend:
-                case Inst::Tag::MonitorSet:
-                    detached[static_cast<uint32_t>(ir.extra_data<StrobePendInfo>(ir.payload(i).extra).func)] = true;
-                    break;
-                default:
-                    break;
-            }
-        }
-    };
-
     std::vector<FunctionId> drawers;
     for (uint32_t f = 0; f < nfn; ++f) {
-        const Function& fu = mod_.function(static_cast<FunctionId>(f));
-        detached[f]        = detached[f] || fu.is_fork_child;
-        if (ir_draws_rng(fu.ir)) {
+        if (ir_draws_rng(mod_.function(static_cast<FunctionId>(f)).ir)) {
             drawers.push_back(static_cast<FunctionId>(f));
         }
-        note_detached(fu.ir);
     }
     std::vector<bool>       draws = calls_.reached_by(drawers, edges);
     std::vector<FunctionId> tmp;
     for (size_t k = 0; k < procs.size(); ++k) {
-        note_detached(procs[k].ir);
         if (ir_draws_rng(procs[k].ir)) {
             rng_procs_[k] = true;
             continue;
@@ -236,15 +245,19 @@ void DesignQueries::build_rng_fns(bool process_randstate) {
         std::fill(rng_procs_.begin(), rng_procs_.end(), true);
         for (uint32_t f = 0; f < nfn; ++f) {
             if (mod_.function(static_cast<FunctionId>(f)).is_fork_child) {
-                detached[f] = true;
-                draws[f]    = true;
+                draws[f] = true;
             }
         }
     }
+    // LRM 9.3.2, 18.14.1. Bodies that outlive their caller own and seed their own RNG.
     rng_own_fns_.assign(nfn, false);
     for (uint32_t f = 0; f < nfn; ++f) {
-        rng_own_fns_[f] = detached[f] && draws[f];
+        rng_own_fns_[f] = body_runs_[f] != BodyRun::Called && draws[f];
     }
+}
+
+DesignQueries::BodyRun DesignQueries::body_run(FunctionId id) const {
+    return body_runs_[static_cast<uint32_t>(id)];
 }
 
 bool DesignQueries::fn_owns_rng(FunctionId id) const {

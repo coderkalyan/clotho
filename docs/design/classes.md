@@ -179,9 +179,12 @@ p.clk)` would never wake) or misses a second driver.
 
 A **virtual interface** (25.9) is a 64-bit handle to one interface instance: the
 address of a per-instance *context record* holding that instance's storage
-address and the other per-instance values generated code needs. Instances of one
-interface definition share one layout, so `vif.sig` compiles to the same access
-as a direct reference, with the instance's base address taken from the handle.
+address and the other per-instance values generated code needs. The instances one
+type of handle can name (definition and parameter values) share one layout, so
+`vif.sig` compiles to the same access as a direct reference, with the instance's
+base address taken from the handle. What a design connects to an instance is no
+part of that type, so the layout has a field for every signal any of them has, and
+their signals correspond by name (`Module::vif_members`).
 Slang resolves `vif.sig` against a placeholder copy of the interface body, not a
 real instance, so Clotho matches the placeholder to a real instance of the same
 definition and parameters, which supplies everything that is the same for every

@@ -51,8 +51,10 @@ public:
     const StateRegion& root() const {
         return root_;
     }
-    // Instances of one definition whose signals are stored alike have the same region: code
-    // lowered for one of them runs on another, through a virtual interface or as shared code.
+    // Instances of one definition whose signals are stored alike have the same region, and so do
+    // all the instances one type of virtual interface handle can name, whose region has a field
+    // for every signal any of them has: code lowered for one instance of a region runs on
+    // another, through a handle or as shared code.
     std::span<const StateRegion> regions() const {
         return regions_;
     }
