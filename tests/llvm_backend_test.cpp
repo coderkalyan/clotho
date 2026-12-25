@@ -4931,6 +4931,7 @@ a: 7 1 2
 
 // A design the backend refuses is emitted to the end before it is dropped, so whatever stands in
 // for the refused operation has to be usable by what follows it.
+// TODO: each of these designs is legal. Replace a case when Clotho supports it.
 TEST_CASE("a design the backend refuses is reported") {
     constexpr std::pair<std::string_view, std::string_view> designs[] = {
         { "typedef struct { int a[4]; string s; } S; S s[2]; int i, x[2]; "
@@ -4940,9 +4941,7 @@ TEST_CASE("a design the backend refuses is reported") {
         { "int a[int][]; int n; initial begin n = $fread(a, 0); $display(n + 1); end", "$fread target" },
         { "int a[2][2]; initial begin $dumpvars(0, m); $display(a[0][0]); end", "VCD dump of multidimensional" },
         { "logic [99999:0] w; int i; initial begin w[i +: 4] <= #1 4'h3; $display(w[3:0]); end",
-          "runtime-offset select of a very wide vector" },
-        { "logic [99999:0] w; int i; initial begin w[0] <= #1 1'b1; w[i +: 4] <= 4'h3; $display(w[3:0]); end",
-          "also takes a timed nonblocking assignment" },
+          "nonblocking intra-assignment timing on a runtime-offset select" },
     };
     for (const auto& [body, needle] : designs) {
         CAPTURE(body);

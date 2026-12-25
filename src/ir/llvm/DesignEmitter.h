@@ -42,7 +42,7 @@ public:
 
     std::vector<RuntimeSymbol> runtime_symbols() const;
 
-    // Why the design was refused. After a refusal run() leaves nothing to take.
+    // Why the design was refused. The modules of a refused design must not be used.
     const std::optional<BackendError>& refused() const {
         return refusal;
     }

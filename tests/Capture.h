@@ -70,7 +70,8 @@ inline void check_backend_rejected(std::string_view source, std::string_view nee
         err.append(buf, n);
     }
     std::fclose(tmp);
-    CHECK(status != 0);
+    // Negative: the design did not run.
+    CHECK(status < 0);
     CHECK_MESSAGE(err.find(needle) != std::string::npos, err);
 }
 
