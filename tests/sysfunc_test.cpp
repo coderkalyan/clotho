@@ -209,6 +209,18 @@ TEST_CASE("$typename names an anonymous struct or enum by its innermost typedef"
     CHECK(out == "struct{int x;}m.pair_t|enum{A=32'sd0,B=32'sd1}m.e_t|1\n");
 }
 
+// LRM 6.22.1: the declarators of one anonymous struct, union or enum declaration match one
+// another and no other type, so they share one $typename. Another declaration does not.
+TEST_CASE("$typename gives the declarators of one anonymous type one name") {
+    const std::string out = run_capture(prog("struct {int a;} x, y; struct {int a;} z; union {int a;} ux, uy;"
+                                             " union packed {int a;} px, py; enum {A, B} ex, ey;",
+                                             "$display(\"%0d|%0d|%0d|%0d|%0d|%0d\", $typename(x) == $typename(y),"
+                                             " $typename(x) == $typename(z), $typename(ux) == $typename(uy),"
+                                             " $typename(px) == $typename(py), $typename(x) == $typename(px),"
+                                             " $typename(ex) == $typename(ey));"));
+    CHECK(out == "1|0|1|1|0|1\n");
+}
+
 // -- $random(seed) / $dist_* / $urandom (LRM 20.15, 18.13) ------------------
 //
 // The $dist_* routines and seeded $random are the IEEE reference algorithm
