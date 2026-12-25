@@ -787,6 +787,7 @@ void Lowerer::lower_top(const InstanceSymbol& top, std::string_view prefix) {
     // (LRM 23.3.3.7), and nothing has consumed one yet but the registrations
     // finalize_sim_nets corrects.
     finalize_sim_nets();
+    describe_interconnect_ports();
     process_owner_ = ir::Owner{ .kind = ir::Owner::Kind::Scope, .index = top_scope_.id };
     for (const PendingIfacePort& p : iface_ports_) {
         for (const VifInstance& rec : vif_defs_->insts) {

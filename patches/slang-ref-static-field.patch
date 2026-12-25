@@ -1,0 +1,15 @@
+diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
+index 140c44106..6b4e52a84 100644
+--- a/source/ast/Expression.cpp
++++ b/source/ast/Expression.cpp
+@@ -342,7 +342,9 @@ static bool canConnectToRefArg(const ASTContext& context, const Expression& expr
+ 
+     const bool isRefStatic = argFlags.has(VariableFlags::RefStatic);
+     if (isRefStatic) {
+-        if (var.lifetime == VariableLifetime::Automatic &&
++        // IEEE 1800-2023 13.5.2: a FieldSymbol always has Automatic as a placeholder
++        // lifetime; its actual lifetime comes from the enclosing expression checked below.
++        if (var.kind != SymbolKind::Field && var.lifetime == VariableLifetime::Automatic &&
+             !var.flags.has(VariableFlags::RefStatic)) {
+             return false;
+         }

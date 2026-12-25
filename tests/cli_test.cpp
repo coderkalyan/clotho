@@ -1126,8 +1126,8 @@ TEST_CASE("cli: a library file does not rename the variables of the design's own
     const Result r = s.run_in("run -Wno-unused top.sv -v lib.v");
     REQUIRE_MESSAGE(r.code == 0, r.err);
     const std::string vcd = clotho::test::detail::read_file(s.path("d.vcd"));
-    CHECK(std::regex_search(vcd, std::regex(R"(scope module \$unit \$end\n\$var reg 32 \S+ g \$end)")));
-    CHECK(std::regex_search(vcd, std::regex(R"(scope module \$unit_1 \$end\n\$var reg 32 \S+ h \$end)")));
+    CHECK(std::regex_search(vcd, std::regex(R"(scope module \$unit \$end\n\$var integer 32 \S+ g \$end)")));
+    CHECK(std::regex_search(vcd, std::regex(R"(scope module \$unit_1 \$end\n\$var integer 32 \S+ h \$end)")));
 }
 
 TEST_CASE("cli: --libmap assigns sources to libraries and -L orders the lookup") {
@@ -1573,6 +1573,24 @@ TEST_CASE("cli: a source file given where the command goes suggests run") {
         CHECK(r.code == 2);
         CHECK(r.out.empty());
     }
+}
+
+// Channel 0 and the STDOUT descriptor write the same stream, and stderr shares its
+// file under `2>&1`: each must add to the file (LRM 21.3.1).
+TEST_CASE("cli: output to the standard streams of one file does not overwrite") {
+    const Scratch s;
+    s.write("t.sv",
+            "module m;\n"
+            "  initial begin\n"
+            "    $fdisplay(1, \"one\");\n"
+            "    $fdisplay(32'h8000_0002, \"stderr text\");\n"
+            "    $fdisplay(32'h8000_0001, \"two\");\n"
+            "  end\n"
+            "endmodule\n");
+    const std::string cmd =
+      std::format("\"{}\" run \"{}\" > \"{}\" 2>&1", CLOTHO_EXE, s.path("t.sv").string(), s.path("log").string());
+    CHECK(std::system(cmd.c_str()) == 0);
+    CHECK(clotho::test::detail::read_file(s.path("log")) == "stderr text\none\ntwo\n");
 }
 
 TEST_CASE("cli: build writes an executable named after the top module by default") {
