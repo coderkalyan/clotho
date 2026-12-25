@@ -789,7 +789,7 @@ TEST_CASE("gc: objects reachable only from a dynamic array in design state survi
 
 // And through an associative array, which is the one the other two walkers cannot
 // be reused for: element payloads are one SlotVec heap block per entry and
-// unordered_dense relocates them on rehash (runtime/Containers.cpp, AssocMap), so the walk
+// unordered_dense relocates them on rehash (runtime/AssocArray.cpp, AssocMap), so the walk
 // has to go through rt_assoc_visit (Runtime.h:939-941) rather than over a
 // contiguous span. A walker that treats the map as an array of stride-sized slots
 // reads freed or unrelated memory and marks nothing that is here.
