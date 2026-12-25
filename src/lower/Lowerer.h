@@ -4704,6 +4704,8 @@ private:
                               ir::SourceLoc     l);
 
     void lower_printtimescale(const CallExpression& call, hir::Builder& b);
+    std::optional<slang::TimeScale> argument_time_scale(const CallExpression& call, std::string& text);
+    ir::Index lower_timescale_exponent(const CallExpression& call, bool precision, hir::Builder& b);
 
     ir::Index scaled_delay(const Expression& amount, hir::Builder& b);
 

@@ -417,41 +417,9 @@ void Lowerer::lower_printtimescale(const CallExpression& call, hir::Builder& b) 
         path.text = "$unit";
     }
     if (!call.arguments().empty()) {
-        // The argument names another scope. That scope's timescale is one
-        // Scope::getTimeScale() call away and no signal is involved, so the
-        // cross-hierarchy reference never reaches the IR. slang's
-        // PrintTimeScaleTask binds the argument as a symbol reference and
-        // rejects any kind other than Instance / CompilationUnit / Root, so
-        // those three are all that can arrive here.
-        const auto* as = call.arguments()[0]->as_if<slang::ast::ArbitrarySymbolExpression>();
-        if (as == nullptr) {
-            internal_error("internal: $printtimescale argument must name a module instance, $unit or $root");
-        }
-        const slang::ast::Symbol& sym = *as->symbol;
-        switch (sym.kind) {
-            case SymbolKind::Instance:
-                ts   = sym.as<InstanceSymbol>().body.getTimeScale();
-                path = ScopeName{ .text = sym.getHierarchicalPath() };
-                break;
-            case SymbolKind::CompilationUnit:
-                // getHierarchicalPath() spells this scope "$unit"; the symbol
-                // itself is unnamed.
-                ts   = effective_time_scale(sym.as<CompilationUnitSymbol>(), tick_fs_ != 0);
-                path = ScopeName{ .text = sym.getHierarchicalPath() };
-                break;
-            case SymbolKind::Root: {
-                // $root shows the simulation time unit, which is the global time
-                // precision, as both unit and precision (LRM 20.4.2, 3.14.3). Its
-                // path text is spelled out because slang's path formatter escapes
-                // the leading '$' of the root symbol's name into "\$root ".
-                const slang::TimeScaleValue precision = precision_time_scale(module_.timeformat_units);
-                ts                                    = slang::TimeScale(precision, precision);
-                path                                  = ScopeName{ .text = "$root" };
-                break;
-            }
-            default:
-                internal_error("internal: $printtimescale argument must name a module instance, $unit or $root");
-        }
+        std::string text;
+        ts   = argument_time_scale(call, text);
+        path = ScopeName{ .text = std::move(text) };
     }
 
     // A scope with no timescale reports the simulator default, which for
@@ -468,6 +436,56 @@ void Lowerer::lower_printtimescale(const CallExpression& call, hir::Builder& b) 
     fmt += ") is ";
     append_escaped(fmt, scale);
     b.display(fmt, /*newline=*/true, args, loc(call));
+}
+
+// The time scale of the scope that the argument of $printtimescale, $timeunit or
+// $timeprecision names (LRM 20.4.1, 20.4.2). The argument names another scope. That
+// scope's timescale is one Scope::getTimeScale() call away and no signal is involved, so
+// the cross-hierarchy reference never reaches the IR. slang's PrintTimeScaleTask and
+// TimeScaleFunc bind the argument as a symbol reference and reject any kind other than
+// Instance / CompilationUnit / Root, so those three are all that can arrive here. `text`
+// gets the path the scope prints as.
+std::optional<slang::TimeScale> Lowerer::argument_time_scale(const CallExpression& call, std::string& text) {
+    const auto* as = call.arguments()[0]->as_if<slang::ast::ArbitrarySymbolExpression>();
+    if (as == nullptr) {
+        internal_error("internal: a timescale argument must name a module instance, $unit or $root");
+    }
+    const slang::ast::Symbol& sym = *as->symbol;
+    switch (sym.kind) {
+        case SymbolKind::Instance:
+            text = sym.getHierarchicalPath();
+            return sym.as<InstanceSymbol>().body.getTimeScale();
+        case SymbolKind::CompilationUnit:
+            // getHierarchicalPath() spells this scope "$unit"; the symbol
+            // itself is unnamed.
+            text = sym.getHierarchicalPath();
+            return effective_time_scale(sym.as<CompilationUnitSymbol>(), tick_fs_ != 0);
+        case SymbolKind::Root: {
+            // $root shows the simulation time unit, which is the global time
+            // precision, as both unit and precision (LRM 20.4.2, 3.14.3). Its
+            // path text is spelled out because slang's path formatter escapes
+            // the leading '$' of the root symbol's name into "\$root ".
+            text                                  = "$root";
+            const slang::TimeScaleValue precision = precision_time_scale(module_.timeformat_units);
+            return slang::TimeScale(precision, precision);
+        }
+        default:
+            internal_error("internal: a timescale argument must name a module instance, $unit or $root");
+    }
+}
+
+// $timeunit and $timeprecision (LRM 20.4.1): the exponent of the time unit, or of the
+// precision, of the scope the call names, or of the current scope without an argument.
+// A scope with no time scale reports the unitless base, one second, as $printtimescale
+// does.
+ir::Index Lowerer::lower_timescale_exponent(const CallExpression& call, bool precision, hir::Builder& b) {
+    std::optional<slang::TimeScale> ts = effective_time_scale(*scope_, tick_fs_ != 0);
+    if (!call.arguments().empty()) {
+        std::string text;
+        ts = argument_time_scale(call, text);
+    }
+    const int32_t exp = ts ? fs_to_unit_exponent(tsv_to_fs(precision ? ts->precision : ts->base)) : 0;
+    return iconst(make_int_type(32, true), static_cast<uint64_t>(static_cast<int64_t>(exp)), b, loc(call));
 }
 
 // A real count of ticks as the unsigned 64-bit one the wheel takes, times
@@ -1888,6 +1906,9 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
     }
     if (name == "$stime") {
         return b.convert(b.sim_time(time_mul_, l), lower_type(*call.type), call.type->isSigned(), l);
+    }
+    if (name == "$timeunit" || name == "$timeprecision") {
+        return lower_timescale_exponent(call, name == "$timeprecision", b);
     }
 
     // The seed operand of a $dist_* (an output arg, slang §hasOutputArgs) is

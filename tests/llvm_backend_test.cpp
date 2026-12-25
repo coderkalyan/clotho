@@ -1571,6 +1571,38 @@ endmodule
 )") == "1\n");
 }
 
+// LRM 20.4.1: $timeunit and $timeprecision return the exponent of the time unit and of the precision of
+// the scope they name, the current scope without an argument, $unit, or, for $root, the global precision
+// (LRM 3.14.3). The example is the one in LRM 20.4.1; its results are the ones the LRM gives.
+TEST_CASE("$timeunit and $timeprecision follow LRM 20.4.1 for every argument form") {
+    CHECK(run_capture(R"(timeunit 100ps / 10fs;
+        module a_dat;
+           timeunit 1ms / 1us;
+           initial begin
+              $display("Simulation time unit: %0d, precision: %0d", $timeunit($root), $timeprecision($root));
+              $display("Compilation time unit: %0d, precision: %0d", $timeunit($unit), $timeprecision($unit));
+              $display("a_dat time unit: %0d, precision: %0d", $timeunit, $timeprecision);
+              $display("b_dat.c1 time unit: %0d, precision: %0d", $timeunit(b_dat.c1), $timeprecision(b_dat.c1));
+           end
+        endmodule
+        `timescale 10 fs / 1 fs
+        module b_dat;
+           c_dat c1 ();
+        endmodule
+        `timescale 1 ns / 1 ns
+        module c_dat;
+        endmodule
+    )") == "Simulation time unit: -15, precision: -15\n"
+           "Compilation time unit: -10, precision: -14\n"
+           "a_dat time unit: -3, precision: -6\n"
+           "b_dat.c1 time unit: -9, precision: -9\n");
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module t;
+          initial $display("%0d %0d", $timeunit, $timeprecision);
+        endmodule
+    )") == "-9 -12\n");
+}
+
 // A %t time whose tick count does not fit 64 bits cannot be shown exactly, and the
 // LRM does not say what it means (docs/LRM_NOTES.md, note 40). A constant-format
 // real saturated (26cd52aa), but an integral operand wrapped: 2**61 ns over a 1ps
