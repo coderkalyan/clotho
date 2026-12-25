@@ -9,7 +9,7 @@
 
 use std::thread;
 
-use super::{Domain, backward, forward};
+use super::{Domain, backward, cost, forward};
 use crate::evaluate::evaluate;
 use crate::model::{BinaryOperator, Expr, ModelBuilder, Node};
 use crate::set::{MAX_RANGES, Range, Set};
@@ -30,6 +30,8 @@ struct Case<'a> {
     /// The possibilities that each of `got` should have if it is exact, ascending with
     /// undefined first. Empty going backward if nothing satisfies the result.
     expected: &'a [Vec<Option<u64>>],
+    /// Whether every combination was enumerated, as `expected` needs.
+    complete: bool,
 }
 
 /// What a rule has to do besides losing nothing: `Some` says what it did not do. Every
@@ -63,6 +65,11 @@ impl Case<'_> {
         self.operands[position].values.as_single()
     }
 
+    /// The result that is narrowed with, if it has a single value.
+    fn single_result(&self) -> Option<u64> {
+        self.result?.values.as_single()
+    }
+
     fn some_emptied(&self) -> bool {
         self.result.is_some() && self.got.iter().any(Domain::is_empty)
     }
@@ -70,6 +77,9 @@ impl Case<'_> {
     /// Every possibility of `got` is expected. Not required if the expected ones need
     /// more ranges than a set holds.
     fn exact(&self) -> Option<String> {
+        if !self.complete {
+            return None;
+        }
         if self.expected[0].is_empty() {
             let kept = self.result.is_some() && !self.some_emptied();
             return kept.then(|| "nothing satisfies it, but no operand is empty".into());
@@ -95,7 +105,7 @@ impl Case<'_> {
 
     /// Plain operands get exact bounds in unsigned order, or in signed order.
     fn bounds(&self, signed: bool, positions: usize) -> Option<String> {
-        if self.result.is_none() || !self.has_values() || !self.plain() {
+        if !self.complete || self.result.is_none() || !self.has_values() || !self.plain() {
             return None;
         }
         let max = self.operands[0].values.width().max_value();
@@ -370,14 +380,15 @@ const ROWS: &[Row] = &[
     Row("sign_extend", extended, |m, x, to| m.sign_extend(x[0], to), &[|c| c.exact_if(true)]),
     Row("sign_extend from one bit", |w| (vec![1], w), |m, x, to| m.sign_extend(x[0], to), &[|c| c.exact_if(true)]),
     Row("truncate", |w| (vec![(w + 1).min(64)], w.min(63)), |m, x, to| m.truncate(x[0], to), &[|c| c.exact_if(true)]),
-    Row("count_ones", |w| (vec![w], w.ilog2() + 1), |m, x, to| m.count_ones(x[0], to), &[]),
+    Row("count_ones", |w| (vec![w], w.ilog2() + 1), |m, x, to| m.count_ones(x[0], to), &[|c| c.exact_if(c.single_result().is_some_and(|r| r == 0 || r == u64::from(c.operands[0].values.width().bits())))]),
+    // Nothing is promised backward: a count cut to one bit is its parity.
     Row("count_ones cut to one bit", tested, |m, x, to| m.count_ones(x[0], to), &[]),
     Row("subtract", two, |m, x, _| m.subtract(x[0], x[1]), &[|c| c.exact_if(c.single(0).or(c.single(1)).is_some()), |c| hull(c, true), low_zeros]),
     Row("multiply", two, |m, x, _| m.multiply(x[0], x[1]), &[product]),
     Row("divide_unsigned", two, |m, x, _| m.divide_unsigned(x[0], x[1]), &[|c| c.exact_if(c.single(1).is_some())]),
     Row("remainder_unsigned", two, |m, x, _| m.remainder_unsigned(x[0], x[1]), &[|c| c.exact_if(c.single(1).is_some() && (c.operands[0].values.ranges().len() <= 3 || c.operands[0].values.width().bits() <= 6)), |c| c.single(1).and_then(|_| c.bounds(false, 1)), residue_bits]),
-    Row("divide_signed", two, |m, x, _| m.divide_signed(x[0], x[1]), &[]),
-    Row("remainder_signed", two, |m, x, _| m.remainder_signed(x[0], x[1]), &[]),
+    Row("divide_signed", two, |m, x, _| m.divide_signed(x[0], x[1]), &[|c| c.exact_if(c.single(1).is_some() && c.single_result().is_some()), |c| c.single(1).and_then(|_| c.bounds(true, 1))]),
+    Row("remainder_signed", two, |m, x, _| m.remainder_signed(x[0], x[1]), &[|c| c.exact_if(c.single(1).is_some() && c.single_result().is_some())]),
     // Exact with a mask of low ones.
     Row("and", two, |m, x, _| m.and(x[0], x[1]), &[|c| c.exact_if([0, 1].iter().any(|&i| c.single(i).is_some_and(|v| v & v.wrapping_add(1) == 0))), known_bits]),
     Row("or", two, |m, x, _| m.or(x[0], x[1]), &[known_bits]),
@@ -385,11 +396,11 @@ const ROWS: &[Row] = &[
     Row("xor", two, |m, x, _| m.xor(x[0], x[1]), &[|c| c.exact_if([0, 1].iter().any(|&i| c.single(i).is_some_and(|v| v == 0 || v == c.operands[i].values.width().max_value()))), known_bits]),
     Row("shift_left", two, |m, x, _| m.shift_left(x[0], x[1]), &[|c| c.exact_if(c.single(1).is_some())]),
     Row("shift_right", two, |m, x, _| m.shift_right(x[0], x[1]), &[|c| c.exact_if(c.single(1).is_some())]),
-    Row("shift_right_signed", two, |m, x, _| m.shift_right_signed(x[0], x[1]), &[]),
-    Row("concat, wide high part", |w| concatenated(w.min(32), w.div_ceil(2).min(32)), |m, x, _| m.concat(x[0], x[1]), &[]),
-    Row("concat, wide low part", |w| concatenated(w.div_ceil(2).min(32), w.min(32)), |m, x, _| m.concat(x[0], x[1]), &[]),
+    Row("shift_right_signed", two, |m, x, _| m.shift_right_signed(x[0], x[1]), &[|c| c.exact_if(c.single(1).is_some())]),
+    Row("concat, wide high part", |w| concatenated(w.min(32), w.div_ceil(2).min(32)), |m, x, _| m.concat(x[0], x[1]), &[|c| c.exact_if(c.single_result().is_some())]),
+    Row("concat, wide low part", |w| concatenated(w.div_ceil(2).min(32), w.min(32)), |m, x, _| m.concat(x[0], x[1]), &[|c| c.exact_if(c.single_result().is_some())]),
     // Also exact when both operands must be equal: each gets the intersection.
-    Row("equal", compared, |m, x, _| m.equal(x[0], x[1]), &[|c| c.exact_if(c.single(0).or(c.single(1)).is_some() || c.result.is_some_and(|r| r.values.as_single() == Some(1)))]),
+    Row("equal", compared, |m, x, _| m.equal(x[0], x[1]), &[|c| c.exact_if(c.single(0).or(c.single(1)).is_some() || c.single_result() == Some(1))]),
     Row("less", compared, |m, x, _| m.less(x[0], x[1]), &[|c| c.exact_if(c.single(0).or(c.single(1)).is_some()), |c| c.bounds(false, 2)]),
     Row("less_signed", compared, |m, x, _| m.less_signed(x[0], x[1]), &[|c| c.exact_if(c.single(0).or(c.single(1)).is_some()), |c| c.bounds(true, 2)]),
     Row("logical_and", |_| (vec![1, 1], 1), |m, x, _| m.logical_and(x[0], x[1]), &[connective]),
@@ -461,6 +472,8 @@ struct Subject {
     possibilities: Vec<Vec<Option<u64>>>,
     outcomes: Vec<Option<u64>>,
     expected: Vec<Vec<Option<u64>>>,
+    /// The combinations from whose outcomes [`Subject::result`] has made results.
+    chosen: Vec<[Option<u64>; 4]>,
 }
 
 impl Subject {
@@ -486,6 +499,7 @@ impl Subject {
             possibilities: vec![Vec::new(); operands.len()],
             outcomes: Vec::new(),
             expected: Vec::new(),
+            chosen: Vec::new(),
         }
     }
 
@@ -504,7 +518,7 @@ impl Subject {
             .iter()
             .map(|o| o.values.count() + u128::from(o.may_be_undefined));
         let complete = sizes.fold(1, u128::saturating_mul) <= ENUMERATED;
-        let limit = [4096, 128, 24, 12][operands.len() - 1];
+        let limit = [4096, 128, 16, 6][operands.len() - 1];
         for (position, operand) in operands.iter().enumerate() {
             let (earlier, list) = self.possibilities.split_at_mut(position);
             let list = &mut list[0];
@@ -516,11 +530,18 @@ impl Subject {
                 let shared = earlier.first().map_or(&[][..], Vec::as_slice);
                 self.random
                     .some_members(&operand.values, shared, limit, list);
+                // So that something satisfies the results, however wide the sets are.
+                for value in self.chosen.iter().filter_map(|c| c[position]) {
+                    if !list.contains(&Some(value)) {
+                        list.push(Some(value));
+                    }
+                }
             }
             if operand.may_be_undefined {
                 list.push(None);
             }
         }
+        self.chosen.clear();
         let mut outcomes = std::mem::take(&mut self.outcomes);
         outcomes.clear();
         outcomes.extend(combinations(&self.possibilities).map(|c| self.evaluate(&c)));
@@ -540,6 +561,7 @@ impl Subject {
     fn check_one(&mut self, operands: &[Domain], result: Option<&Domain>, complete: bool) {
         let name = self.row.0;
         let _guard = Guard(name, operands, result);
+        assert!(cost(&self.node, operands) >= 1, "{name}: cost");
         let got = match result {
             None => vec![forward(&self.node, self.width, operands)],
             Some(result) => {
@@ -572,9 +594,10 @@ impl Subject {
             result,
             got: &got,
             expected: &self.expected,
+            complete,
         };
         let mut requirements = self.row.3.iter().chain(&[singles as Precision]);
-        if complete && let Some(failure) = requirements.find_map(|requirement| requirement(&case)) {
+        if let Some(failure) = requirements.find_map(|requirement| requirement(&case)) {
             fail(failure);
         }
     }
@@ -613,6 +636,7 @@ impl Subject {
             let index = u128::from(self.random.next()).checked_rem(count);
             *value = index.map(|index| operand.values.nth(index as u64));
         }
+        self.chosen.push(combination);
         let outcome = self.evaluate(&combination);
         let outcome = outcome.unwrap_or_else(|| self.random.value(width));
         let values = match self.random.below(8) {
@@ -780,10 +804,14 @@ impl Random {
     }
 }
 
-/// Runs `test` for every row at base width `base`, one thread for each.
+/// Runs `test` for every row at base width `base`, one thread for each. A row whose
+/// widths do not depend on the base width runs at width 2 only.
 fn for_each_row(base: u32, test: impl Fn(Subject) + Sync) {
     thread::scope(|scope| {
-        for row in ROWS {
+        for row in ROWS
+            .iter()
+            .filter(|row| base == 2 || (row.1)(base) != (row.1)(2))
+        {
             let test = &test;
             thread::Builder::new()
                 .name(row.0.into())
@@ -981,6 +1009,101 @@ fn remainders_by_a_single_divisor() {
                 .collect();
             results.push(Domain::defined(Set::single(width, 0)));
             subject.check(&operands, &results);
+        }
+    }
+}
+
+/// Single results on operands that can be anything, at the widths that users write.
+#[test]
+fn single_results_narrow_full_operands() {
+    let minus = |value: u64| value.wrapping_neg() & u64::from(u32::MAX);
+    let ones = u64::from(u32::MAX);
+    // The row, its base width, its second operand if that is a single value, the
+    // result, and the values that are left for the first operand.
+    let cases = [
+        ("divide_signed", 32, Some(4), 3, 12..=15),
+        ("divide_signed", 32, Some(minus(4)), minus(3), 12..=15),
+        (
+            "divide_signed",
+            32,
+            Some(4),
+            minus(3),
+            minus(15)..=minus(12),
+        ),
+        (
+            "divide_signed",
+            32,
+            Some(minus(4)),
+            3,
+            minus(15)..=minus(12),
+        ),
+        ("shift_right_signed", 8, Some(2), 0xff, 0xfc..=0xff),
+        ("count_ones", 32, None, 0, 0..=0),
+        ("count_ones", 32, None, 32, ones..=ones),
+        // `{a, b} == 48'h1234_5678_9abc` with 32 and 16 bits.
+        (
+            "concat, wide high part",
+            32,
+            None,
+            0x1234_5678_9abc,
+            0x1234_5678..=0x1234_5678,
+        ),
+    ];
+    for (name, base, second, result, left) in cases {
+        let row = ROWS.iter().find(|row| row.0 == name).unwrap();
+        let subject = Subject::new(row, base);
+        let full = |&width| Domain::defined(Set::full(width));
+        let mut operands: Vec<Domain> = subject.operand_widths.iter().map(full).collect();
+        if let Some(value) = second {
+            operands[1] = Domain::defined(Set::single(subject.operand_widths[1], value));
+        }
+        let result = Domain::defined(Set::single(subject.width, result));
+        backward(&subject.node, &result, &mut operands);
+        let values = &operands[0].values;
+        let count = u128::from(left.end() - left.start()) + 1;
+        assert_eq!(
+            (values.min(), values.max(), values.count()),
+            (Some(*left.start()), Some(*left.end()), count),
+            "{}",
+            describe(name, &operands, Some(&result), &[])
+        );
+        if name.starts_with("concat") {
+            assert_eq!(operands[1].values.as_single(), Some(0x9abc));
+        }
+    }
+}
+
+/// The operations on domains, on all pairs of width 2.
+#[test]
+fn domain_operations() {
+    let width = Width::new(2).unwrap();
+    let possibilities = [None, Some(0), Some(1), Some(2), Some(3)];
+    let domains: Vec<Domain> = all_sets(width)
+        .into_iter()
+        .flat_map(|values| {
+            [false, true].map(|may_be_undefined| Domain {
+                values: values.clone(),
+                may_be_undefined,
+            })
+        })
+        .collect();
+    for a in &domains {
+        let members: Vec<_> = possibilities
+            .into_iter()
+            .filter(|&p| a.contains(p))
+            .collect();
+        let only = (members.len() == 1).then(|| members[0]);
+        assert_eq!(a.as_only(), only, "{}", show(a));
+        if let Some(p) = only {
+            assert_eq!(Domain::only(width, p), *a);
+        }
+        for b in &domains {
+            let both = a.intersect(b);
+            let subset = members.iter().all(|&p| b.contains(p));
+            assert_eq!(a.is_subset(b), subset, "{} {}", show(a), show(b));
+            for p in possibilities {
+                assert_eq!(both.contains(p), a.contains(p) && b.contains(p));
+            }
         }
     }
 }

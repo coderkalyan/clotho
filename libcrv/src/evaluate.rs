@@ -99,12 +99,8 @@ pub(crate) fn evaluate(
         Node::Inside { value, ranges } => {
             let value = value_of(*value)?;
             // Only the first range that does not end below the value can hold it.
-            let first = ranges.partition_point(|range| *range.end() < value);
-            u64::from(
-                ranges
-                    .get(first)
-                    .is_some_and(|range| range.contains(&value)),
-            )
+            let first = ranges.partition_point(|range| range.high < value);
+            u64::from(ranges.get(first).is_some_and(|range| range.low <= value))
         }
         Node::Table { index, entries } => *entries.get(usize::try_from(value_of(*index)?).ok()?)?,
         Node::Unique(operands) => {

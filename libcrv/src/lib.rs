@@ -89,10 +89,6 @@ mod random;
 mod reference;
 mod request;
 mod rules;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "solving does not use every operation")
-)]
 mod set;
 mod settle;
 mod solver;

@@ -2,13 +2,10 @@
 
 //! Comparisons, `inside`, `table`, `unique` and the operators that absorb undefined operands.
 
-use std::iter;
-use std::ops::RangeInclusive;
-
 use super::Domain;
 use crate::evaluate::binary;
 use crate::model::{BinaryOperator, Node};
-use crate::set::{Range, Set};
+use crate::set::{Range, Set, gaps};
 use crate::width::Width;
 
 /// The Booleans that are possible: 0 if `zero`, 1 if `one`.
@@ -110,72 +107,42 @@ pub(super) fn compare_backward(
     }
 }
 
-/// The gaps before, between and after the listed ranges, which are sorted and separate.
-fn unlisted(ranges: &[RangeInclusive<u64>], max: u64) -> impl Iterator<Item = RangeInclusive<u64>> {
-    let lows = iter::once(Some(0)).chain(ranges.iter().map(|range| range.end().checked_add(1)));
-    let highs = ranges.iter().map(|range| range.start().checked_sub(1));
-    lows.zip(highs.chain([Some(max)]))
-        .filter_map(|(low, high)| Some(low?..=high?))
-}
-
-/// The members of `value` in each of the `pieces`. The pieces are handled one by one because
-/// one `Set` of all of them may merge some, and a gap taken from it would be too small.
-fn parts(
-    value: &Set,
-    pieces: impl Iterator<Item = RangeInclusive<u64>>,
-) -> impl Iterator<Item = Set> {
-    let width = value.width();
-    pieces.map(move |piece| value.intersect(&Set::range(width, *piece.start(), *piece.end())))
-}
-
 /// 1 is possible if a value is in a listed range, 0 if a value is in a gap.
-pub(super) fn inside_forward(ranges: &[RangeInclusive<u64>], value: &Set) -> Set {
-    let gaps = unlisted(ranges, value.width().max_value());
+pub(super) fn inside_forward(ranges: &[Range], value: &Set) -> Set {
+    // One range at a time, to stop at the first that holds a value.
+    let meets = |range| !value.intersect_ranges(&[range]).is_empty();
     booleans(
-        parts(value, gaps).any(|part| !part.is_empty()),
-        parts(value, ranges.iter().cloned()).any(|part| !part.is_empty()),
+        gaps(ranges, value.width().max_value()).any(meets),
+        ranges.iter().copied().any(meets),
     )
 }
 
-pub(super) fn inside_backward(ranges: &[RangeInclusive<u64>], result: &Set, value: &mut Set) {
-    let empty = Set::empty(value.width());
-    let union = |found: Set, part| found.union(&part);
-    let found = match result.as_single() {
-        Some(1) => parts(value, ranges.iter().cloned()).fold(empty, union),
-        Some(_) => parts(value, unlisted(ranges, value.width().max_value())).fold(empty, union),
-        None => return,
-    };
-    // The union can hold more than its parts.
-    *value = value.intersect(&found);
+pub(super) fn inside_backward(ranges: &[Range], result: &Set, value: &mut Set) {
+    match result.as_single() {
+        Some(1) => *value = value.intersect_ranges(ranges),
+        Some(_) => {
+            let gaps: Vec<Range> = gaps(ranges, value.width().max_value()).collect();
+            *value = value.intersect_ranges(&gaps);
+        }
+        None => {}
+    }
 }
 
-/// The values of an index that has few enough of them to look up each one.
-fn each_index(index: &Set) -> Option<impl Iterator<Item = u64>> {
-    let count = u64::try_from(index.count())
-        .ok()
-        .filter(|&count| count <= 256)?;
-    Some((0..count).map(|position| index.nth(position)))
-}
+/// The most positions of an index that are looked up one by one.
+pub(super) const MAX_INDICES: u64 = 256;
 
 fn entry(entries: &[u64], index: u64) -> Option<u64> {
     entries.get(usize::try_from(index).ok()?).copied()
 }
 
-fn point(value: u64) -> Range {
-    Range {
-        low: value,
-        high: value,
-    }
-}
-
 /// The entries at the positions of the index. With many positions, the bounds of all entries.
 pub(super) fn table_forward(entries: &[u64], width: Width, index: &Set) -> Domain {
     let mut past_end = false;
-    let values = if let Some(positions) = each_index(index) {
+    let values = if let Some(positions) = index.members_up_to(MAX_INDICES) {
         let found = positions.filter_map(|position| {
             let found = entry(entries, position);
             past_end |= found.is_none();
-            found.map(point)
+            found.map(Range::single)
         });
         Set::from_ranges(width, found)
     } else {
@@ -196,9 +163,9 @@ pub(super) fn table_forward(entries: &[u64], width: Width, index: &Set) -> Domai
 /// With many positions, only those past the end are removed.
 pub(super) fn table_backward(entries: &[u64], result: &Set, index: &mut Set) {
     let width = index.width();
-    let possible = if let Some(positions) = each_index(index) {
+    let possible = if let Some(positions) = index.members_up_to(MAX_INDICES) {
         let fits = |&position: &u64| entry(entries, position).is_some_and(|e| result.contains(e));
-        Set::from_ranges(width, positions.filter(fits).map(point))
+        Set::from_ranges(width, positions.filter(fits).map(Range::single))
     } else {
         // A table has at least one entry.
         let last = (entries.len() as u64 - 1).min(width.max_value());
@@ -209,29 +176,46 @@ pub(super) fn table_backward(entries: &[u64], result: &Set, index: &mut Set) {
 
 /// False if two operands are the same single value, true if no two share a value.
 pub(super) fn unique_forward(operands: &[&Set]) -> Set {
-    let pairs = || {
-        operands
-            .iter()
-            .enumerate()
-            .flat_map(|(position, left)| operands[position + 1..].iter().map(move |r| (left, r)))
-    };
-    let repeated = pairs().any(|(left, right)| same_single(left, right));
-    let apart = !repeated && pairs().all(|(left, right)| left.is_disjoint(right));
+    // In the order of the least and greatest members, equal single values are neighbors, and the
+    // operands that can share a value with one follow it until one starts beyond its end.
+    let mut order = operands.to_vec();
+    order.sort_unstable_by_key(|set| (set.min(), set.max()));
+    let repeated = order.windows(2).any(|pair| same_single(pair[0], pair[1]));
+    let apart = !repeated
+        && order.iter().enumerate().all(|(position, left)| {
+            let mut later = order[position + 1..]
+                .iter()
+                .take_while(|right| right.min() <= left.max());
+            later.all(|right| left.is_disjoint(right))
+        });
     booleans(!apart, !repeated)
 }
 
-/// If the operands are all different, none of them has the value that another one must have.
-/// A false result narrows nothing.
+/// If the operands are all different, none of them has the value that another one must have, so
+/// two equal single values leave nothing. A false result narrows nothing.
+///
+/// Values that become single here are removed by the next application.
 pub(super) fn unique_backward(result: &Set, operands: &mut [&mut Set]) {
     if result.as_single() != Some(1) {
         return;
     }
-    for position in 0..operands.len() {
-        let Some(value) = operands[position].as_single() else {
+    let mut singles: Vec<u64> = operands.iter().filter_map(|set| set.as_single()).collect();
+    singles.sort_unstable();
+    if singles.windows(2).any(|pair| pair[0] == pair[1]) {
+        *operands[0] = Set::empty(operands[0].width());
+        return;
+    }
+    for set in operands {
+        let (Some(min), Some(max)) = (set.min(), set.max()) else {
             continue;
         };
-        for (other, set) in operands.iter_mut().enumerate() {
-            if other != position && set.contains(value) {
+        if min == max {
+            continue;
+        }
+        let first = singles.partition_point(|&value| value < min);
+        for &value in singles[first..].iter().take_while(|&&value| value <= max) {
+            // Nothing changes if the value is not a member.
+            if set.contains(value) {
                 **set = set.without(value);
             }
         }
@@ -319,10 +303,7 @@ fn select_backward(result: &Domain, operands: &mut [Domain]) {
     let [condition, then, otherwise] = operands else {
         unreachable!("select has three operands");
     };
-    let shares = |selected: &Domain| {
-        !selected.values.is_disjoint(&result.values)
-            || (selected.may_be_undefined && result.may_be_undefined)
-    };
+    let shares = |selected: &Domain| !selected.intersect(result).is_empty();
     let possible = BOOLEAN_POSSIBILITIES.into_iter().filter(|&member| {
         condition.contains(member)
             && match member {
@@ -337,6 +318,5 @@ fn select_backward(result: &Domain, operands: &mut [Domain]) {
         (Some(_), false) => otherwise,
         _ => return,
     };
-    selected.values = selected.values.intersect(&result.values);
-    selected.may_be_undefined &= result.may_be_undefined;
+    *selected = selected.intersect(result);
 }

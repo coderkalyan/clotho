@@ -27,7 +27,6 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::ops::RangeInclusive;
 
 use smallvec::{SmallVec, smallvec};
 
@@ -36,7 +35,7 @@ use crate::model::{Expr, Model, Node};
 use crate::narrow::{Group, Narrowed};
 use crate::random::Choose;
 use crate::rules::Domain;
-use crate::set::Set;
+use crate::set::{Range, Set, overlaps};
 
 /// Disjoint nonempty sets, each with the number of members in it and in those before
 /// it.
@@ -88,7 +87,7 @@ impl<'m> Plan<'m> {
     ) -> Option<Plan<'m>> {
         // A set holds a limited number of ranges, so membership in a longer list can
         // be left to check. Drawing from the list itself makes that check needless.
-        let mut lists: BTreeMap<usize, Cow<[RangeInclusive<u64>]>> = BTreeMap::new();
+        let mut lists: BTreeMap<usize, Cow<[Range]>> = BTreeMap::new();
         let mut listed = Vec::new();
         for &expr in &group.unsettled {
             if let Node::Inside { value, ranges } = model.node(expr)
@@ -97,7 +96,7 @@ impl<'m> Plan<'m> {
             {
                 lists
                     .entry(value.index())
-                    .and_modify(|list| *list = Cow::Owned(overlap(list, ranges)))
+                    .and_modify(|list| *list = Cow::Owned(overlaps(list, ranges).into_vec()))
                     .or_insert(Cow::Borrowed(ranges));
                 listed.push(expr.index());
             }
@@ -205,37 +204,15 @@ impl<'m> Plan<'m> {
     }
 }
 
-/// The values that are in both lists of ranges, each ascending and disjoint.
-fn overlap(
-    first: &[RangeInclusive<u64>],
-    second: &[RangeInclusive<u64>],
-) -> Vec<RangeInclusive<u64>> {
-    let (mut i, mut j) = (0, 0);
-    let mut common = Vec::new();
-    while let (Some(a), Some(b)) = (first.get(i), second.get(j)) {
-        let range = *a.start().max(b.start())..=*a.end().min(b.end());
-        if !range.is_empty() {
-            common.push(range);
-        }
-        // The range that ends first meets nothing further in the other list.
-        if a.end() < b.end() {
-            i += 1;
-        } else {
-            j += 1;
-        }
-    }
-    common
-}
-
 /// The members of `values`, restricted to the ranges of `list` if there is one.
-fn parts(values: &Set, list: Option<&[RangeInclusive<u64>]>) -> Parts {
+fn parts(values: &Set, list: Option<&[Range]>) -> Parts {
     let Some(list) = list else {
         return smallvec![(values.clone(), values.count())];
     };
     let mut before = 0;
     list.iter()
         .filter_map(|range| {
-            let listed = Set::range(values.width(), *range.start(), *range.end());
+            let listed = Set::range(values.width(), range.low, range.high);
             let part = values.intersect(&listed);
             let count = part.count();
             before += count;
