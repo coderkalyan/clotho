@@ -11,19 +11,10 @@
 //! - [`Value::Random`]: it depends on random variables. It can still turn out to be
 //!   undefined for some of their values, such as a random divisor of 0.
 //!
-//! The errors follow the guard rules of 18.5.12 and Figure 18-3, in which ERROR
-//! takes precedence over RANDOM: `random || error` is an error, although some values
-//! of the random variables would make the left side true. In Examples 1 and 2 of
-//! that clause, Case 2, a null handle in one term of a disjunction is an error
-//! "irrespective of the other conditions", including the terms on random variables.
-//! Only a known operand that decides the result (0 for `&&`, 1 for `||`) hides an
-//! error.
-//!
-//! A division or remainder by a known 0 is an error even if the dividend is random,
-//! because the error follows from the values of the call alone (18.3, 18.5.12).
+//! [`evaluate_state`] has the rules for operators.
 
-use crate::evaluate::evaluate;
-use crate::model::{BinaryOperator, ConstraintId, Expr, Model, Node};
+use crate::evaluate::evaluate_state;
+use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::request::{Request, Value};
 
 /// What the values of a call leave to be solved.
@@ -107,63 +98,13 @@ fn values(model: &Model, variables: &[Value]) -> Vec<Value> {
         let value = match node {
             Node::Variable(number) => variables[*number],
             _ => {
-                let operand = |expr: Expr| {
-                    let known = match values[expr.index()] {
-                        Value::Known(value) => Some(value),
-                        Value::Random | Value::Error => None,
-                    };
-                    (model.width(expr), known)
-                };
-                // Variables are handled above, so `evaluate` needs none. It has a
-                // result without all operands only where the known ones decide it.
-                match evaluate(node, *width, &[], operand) {
-                    Some(value) => Value::Known(value),
-                    None => undecided(node, &values),
-                }
+                let operand = |expr: Expr| (model.width(expr), values[expr.index()]);
+                evaluate_state(node, *width, operand)
             }
         };
         values.push(value);
     }
     values
-}
-
-/// The value of an operator whose known operands do not decide a result.
-fn undecided(node: &Node, values: &[Value]) -> Value {
-    // With a known condition only the selected operand counts (11.4.11), so an error
-    // in the other one is hidden.
-    if let Node::Select {
-        condition,
-        then,
-        otherwise,
-    } = node
-        && let Value::Known(condition) = values[condition.index()]
-    {
-        let selected = if condition == 1 { then } else { otherwise };
-        return values[selected.index()];
-    }
-    if let Node::Binary {
-        operator, right, ..
-    } = node
-        && matches!(
-            operator,
-            BinaryOperator::DivideUnsigned
-                | BinaryOperator::RemainderUnsigned
-                | BinaryOperator::DivideSigned
-                | BinaryOperator::RemainderSigned
-        )
-        && values[right.index()] == Value::Known(0)
-    {
-        return Value::Error;
-    }
-    let any = |wanted| node.operands().any(|expr| values[expr.index()] == wanted);
-    // An error wins over a random operand (Figure 18-3). If there is neither, all
-    // operands are known and the operator is undefined for them, which is an error
-    // too (11.4.3, 18.5.12).
-    if !any(Value::Error) && any(Value::Random) {
-        Value::Random
-    } else {
-        Value::Error
-    }
 }
 
 #[cfg(test)]

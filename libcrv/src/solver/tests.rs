@@ -288,6 +288,26 @@ fn disjoint_values_cannot_be_equal() {
 /// Each `x` has one `y` for which the product is right, if `x` is odd, so plain draws
 /// hit a solution with probability 2^-65. A solver that finds one is right too, but
 /// there is one, so `None` is not.
+/// Two long lists without a common value: the sets that narrowing works with can
+/// overlap, and drawing finds that there is nothing to draw.
+#[test]
+fn long_lists_without_a_common_value_have_no_solution() {
+    let mut m = ModelBuilder::new();
+    let even: Vec<_> = (0..100).map(|n| 2 * n * 1000..=2 * n * 1000).collect();
+    let odd: Vec<_> = (0..100)
+        .map(|n| (2 * n + 1) * 1000..=(2 * n + 1) * 1000)
+        .collect();
+    let x = m.variable_in(width(32), &even).expr();
+    let listed = m.inside(x, &odd);
+    m.constraint(listed);
+    let mut solver = Solver::new(m.finish().unwrap());
+    let request = Request {
+        values: &[Value::Random],
+        enabled: &[true],
+    };
+    assert_eq!(solve(&mut solver, request, 1), Ok(None));
+}
+
 #[test]
 fn problem_beyond_plain_draws_reaches_the_limit() {
     let mut m = ModelBuilder::new();

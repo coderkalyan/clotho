@@ -8,13 +8,12 @@ use std::fmt;
 use crate::draw::Plan;
 use crate::model::{ConstraintId, Model, Node};
 use crate::narrow::{Narrowed, Work};
-use crate::random::{RandomSource, Uniform};
+use crate::random::{Choose, RandomSource, Uniform};
 use crate::request::{Request, Value};
 use crate::settle::{InvalidConstraint, Settled, settle};
 
-/// The work after which a call stops trying: the rule applications of narrowing as
-/// [`Work`] counts them, plus [`Plan::cost`] for each try. It bounds the time of a
-/// call that finds no solution.
+/// The [`Work`] after which a call stops: narrowing's rule applications, plus
+/// [`Plan::cost`] for each try. It bounds the time of a call that finds no solution.
 const WORK_LIMIT: u64 = 200_000;
 
 /// Why [`Solver::solve`] has no answer.
@@ -50,14 +49,17 @@ pub struct Solver {
     model: Model,
     /// What [`solve`](Self::solve) returns, kept to reuse its allocation.
     solution: Vec<u64>,
+    /// What the plans work in, kept likewise.
+    buffer: Vec<Option<u64>>,
 }
 
 impl Solver {
     /// A solver for `model`.
     pub fn new(model: Model) -> Solver {
         Solver {
-            model,
             solution: Vec::new(),
+            buffer: vec![None; model.nodes().len()],
+            model,
         }
     }
 
@@ -89,48 +91,75 @@ impl Solver {
         else {
             return Ok(None);
         };
-        let mut work = Work::default();
+        let mut work = Work::new(WORK_LIMIT);
         let Some(narrowed) = Narrowed::new(model, &values, &constraints, &mut work) else {
             return Ok(None);
         };
 
-        let variables = model.variables().iter().zip(request.values);
         self.solution.clear();
-        self.solution
-            .extend(variables.map(|(&variable, &value)| match value {
-                Value::Known(value) => value,
-                Value::Error => 0,
-                // Either narrowing left one value, or the variable is in a group and
-                // drawing the group overwrites this.
-                Value::Random => narrowed.decided(variable).flatten().unwrap_or(0),
-            }));
+        let given = request.values.iter().map(|&value| match value {
+            Value::Known(value) => value,
+            // `draw` writes the random ones.
+            Value::Random | Value::Error => 0,
+        });
+        self.solution.extend(given);
+        let found = draw(
+            model,
+            &narrowed,
+            request.values,
+            &mut Uniform::new(random),
+            &mut work,
+            &mut self.buffer,
+            &mut self.solution,
+        )?;
+        Ok(found.then_some(self.solution.as_slice()))
+    }
+}
 
-        // The solutions are the combinations of one solution of each group, so
-        // drawing each group uniformly and on its own draws them uniformly.
-        let mut choose = Uniform::new(random);
-        let mut spent_on_tries = 0;
-        for group in narrowed.groups(model) {
-            let mut plan = Plan::new(model, &narrowed, &group);
-            loop {
-                let found = plan.attempt(&mut choose);
-                spent_on_tries += plan.cost();
-                if found {
-                    break;
-                }
-                // Only after a miss, so a try that cannot miss is always made.
-                if work.used() + spent_on_tries >= WORK_LIMIT {
-                    return Err(SolveError::LimitReached);
-                }
+/// Writes into `solution` a value for every variable that is random in `values`, all
+/// solutions of `narrowed` equally likely. `false`: there is no solution.
+fn draw(
+    model: &Model,
+    narrowed: &Narrowed,
+    values: &[Value],
+    choose: &mut impl Choose,
+    work: &mut Work,
+    buffer: &mut [Option<u64>],
+    solution: &mut [u64],
+) -> Result<bool, SolveError> {
+    for (number, (&variable, &value)) in model.variables().iter().zip(values).enumerate() {
+        // A variable with one possible value is in no group.
+        if value == Value::Random
+            && let Some(Some(only)) = narrowed.decided(variable)
+        {
+            solution[number] = only;
+        }
+    }
+    // The solutions are the combinations of one solution of each group, so drawing
+    // each group uniformly and on its own draws them uniformly.
+    for group in narrowed.groups(model) {
+        let Some(plan) = Plan::new(model, narrowed, &group, buffer) else {
+            return Ok(false);
+        };
+        loop {
+            let found = plan.attempt(buffer, choose);
+            work.spend(plan.cost());
+            if found {
+                break;
             }
-            for (&variable, value) in plan.variables().iter().zip(plan.values()) {
-                let Node::Variable(number) = *model.node(variable) else {
-                    unreachable!("a group holds variables");
-                };
-                self.solution[number] = value;
+            // Only after a miss, so a try that cannot miss is always made.
+            if work.is_spent() {
+                return Err(SolveError::LimitReached);
             }
         }
-        Ok(Some(&self.solution))
+        for (&variable, value) in plan.variables().iter().zip(plan.values(buffer)) {
+            let Node::Variable(number) = *model.node(variable) else {
+                unreachable!("a group holds variables");
+            };
+            solution[number] = value;
+        }
     }
+    Ok(true)
 }
 
 #[cfg(test)]

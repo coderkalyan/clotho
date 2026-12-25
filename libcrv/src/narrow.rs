@@ -21,21 +21,44 @@ use crate::rules::{Domain, backward, forward};
 use crate::set::Set;
 use crate::width::Width;
 
-/// The rule applications that narrowing has used, weighted by what they cost.
-#[derive(Debug, Default)]
+/// The work of one call, in units that do not depend on the machine, and the most it
+/// may use. Narrowing and drawing values spend from the same budget.
+#[derive(Debug)]
 pub(crate) struct Work {
     used: u64,
+    limit: u64,
+}
+
+impl Default for Work {
+    /// A budget without a limit. Each narrowing still has its own.
+    fn default() -> Work {
+        Work::new(u64::MAX)
+    }
 }
 
 impl Work {
+    pub(crate) fn new(limit: u64) -> Work {
+        Work { used: 0, limit }
+    }
+
+    /// The units spent so far.
     pub(crate) fn used(&self) -> u64 {
         self.used
     }
 
-    /// The value of [`Work::used`] at which a narrowing of `expressions` expressions
+    pub(crate) fn spend(&mut self, units: u64) {
+        self.used = self.used.saturating_add(units);
+    }
+
+    /// Whether the limit is reached.
+    pub(crate) fn is_spent(&self) -> bool {
+        self.used >= self.limit
+    }
+
+    /// The value of [`Work::used`] at which a narrowing of a problem of this `size`
     /// that starts now stops.
-    fn limit(&self, expressions: usize) -> u64 {
-        self.used + 4 * expressions as u64 + 64
+    fn stop(&self, size: u64) -> u64 {
+        self.limit.min(self.used + 4 * size + 64)
     }
 
     /// Charges one application of a rule of `node` to these operands: 1, plus 1 for
@@ -45,7 +68,7 @@ impl Work {
         /// The shift rules handle at most this many amounts one by one.
         const MAX_AMOUNTS: u128 = 32;
         let ranges: usize = operands.iter().map(|each| each.values.ranges().len()).sum();
-        self.used += 1 + ranges as u64 / 8;
+        self.spend(1 + ranges as u64 / 8);
         if let Node::Binary {
             operator:
                 BinaryOperator::ShiftLeft
@@ -55,7 +78,7 @@ impl Work {
         } = node
             && operands[1].values.as_single().is_none()
         {
-            self.used += 2 * operands[1].values.count().min(MAX_AMOUNTS) as u64;
+            self.spend(2 * operands[1].values.count().min(MAX_AMOUNTS) as u64);
         }
     }
 }
@@ -65,11 +88,14 @@ impl Work {
 #[derive(Debug)]
 struct Graph {
     /// The kept constraints, the random variables and everything that these depend on,
-    /// in ascending order, so operands come before their users. The operands of an
-    /// expression whose value settling found do not count.
+    /// in ascending order, so operands come before their users. Only
+    /// [`Node::relevant_operands`] count, and none of an expression whose value
+    /// settling found.
     expressions: Vec<Expr>,
     /// The operands of each expression to which a rule applies; empty for a variable,
-    /// and for an expression whose value settling found.
+    /// and for an expression whose value settling found. The arm that a known
+    /// condition does not select is not needed, so the selected one can stand in its
+    /// place: the rules of `?:` do not read it.
     operands: Vec<SmallVec<[usize; 3]>>,
     users: Vec<Vec<usize>>,
 }
@@ -77,6 +103,10 @@ struct Graph {
 impl Graph {
     fn new(model: &Model, values: &[Value], constraints: &[Expr]) -> Graph {
         let mut needed = vec![false; model.nodes().len()];
+        let known = |expr: Expr| match values[expr.index()] {
+            Value::Known(value) => Some(value),
+            Value::Random | Value::Error => None,
+        };
         let random = |expr: &&Expr| values[expr.index()] == Value::Random;
         for expr in constraints
             .iter()
@@ -87,7 +117,7 @@ impl Graph {
         // Users come after their operands, so one pass downward reaches everything.
         for index in (0..needed.len()).rev() {
             if needed[index] && values[index] == Value::Random {
-                for operand in model.nodes()[index].0.operands() {
+                for operand in model.nodes()[index].0.relevant_operands(known) {
                     needed[operand.index()] = true;
                 }
             }
@@ -106,7 +136,11 @@ impl Graph {
             positions[index] = position;
             let mut operands = SmallVec::new();
             if values[index] == Value::Random {
-                for operand in node.operands() {
+                for mut operand in node.operands() {
+                    if !needed[operand.index()] {
+                        let selected = node.relevant_operands(known).last();
+                        operand = selected.expect("a condition and an arm");
+                    }
                     let operand_position = positions[operand.index()];
                     operands.push(operand_position);
                     let users: &mut Vec<usize> = &mut graph.users[operand_position];
@@ -169,6 +203,11 @@ pub(crate) struct Narrowed {
     graph: Rc<Graph>,
     /// One per expression of the graph.
     domains: Vec<Domain>,
+    /// What the work of one narrowing is limited in proportion to: the number of
+    /// expressions, or what applying every rule once cost if that is more. A rule
+    /// can cost many times more than another, and a limit by number alone would let
+    /// one costly expression stop the narrowing of all the others.
+    size: u64,
 }
 
 /// Random variables whose values depend on each other, and what is left to check.
@@ -176,8 +215,13 @@ pub(crate) struct Narrowed {
 pub(crate) struct Group {
     /// Ascending; never empty. Only variables with more than one possible value.
     pub variables: Vec<Expr>,
-    /// The unsettled nodes, ascending. Empty if every combination of the variables'
-    /// values is a solution.
+    /// The operators to evaluate to check a combination of values of the variables,
+    /// ascending. Every relevant operand of one of them is a variable of the group,
+    /// another of them, or has one possibility.
+    pub evaluated: Vec<Expr>,
+    /// Those of `evaluated` that are unsettled, ascending: a combination is a solution
+    /// of the group if each has a possibility of its domain. Empty if every
+    /// combination is one.
     pub unsettled: Vec<Expr>,
 }
 
@@ -191,34 +235,18 @@ impl Narrowed {
         constraints: &[Expr],
         work: &mut Work,
     ) -> Option<Narrowed> {
-        let graph = Graph::new(model, values, constraints);
-        let limit = work.limit(graph.expressions.len());
-        Narrowed::within(graph, model, values, constraints, work, limit)
-    }
-
-    /// [`new`](Self::new) for the `graph` of these arguments, which stops propagating
-    /// when `work` reaches `limit`.
-    fn within(
-        graph: Graph,
-        model: &Model,
-        values: &[Value],
-        constraints: &[Expr],
-        work: &mut Work,
-        limit: u64,
-    ) -> Option<Narrowed> {
-        let graph = Rc::new(graph);
+        let graph = Rc::new(Graph::new(model, values, constraints));
+        let used = work.used;
         let mut narrowed = Narrowed {
             domains: Vec::with_capacity(graph.expressions.len()),
             graph: Rc::clone(&graph),
+            size: 0,
         };
         for (position, &expr) in graph.expressions.iter().enumerate() {
             let width = model.width(expr);
             let domain = match values[expr.index()] {
                 Value::Known(value) => Domain::defined(Set::single(width, value)),
-                Value::Error => Domain {
-                    values: Set::empty(width),
-                    may_be_undefined: true,
-                },
+                Value::Error => unreachable!("no relevant operand of a random one is an error"),
                 Value::Random if graph.operands[position].is_empty() => {
                     Domain::defined(Set::full(width))
                 }
@@ -230,19 +258,51 @@ impl Narrowed {
             };
             narrowed.domains.push(domain);
         }
+        narrowed.size = (work.used - used).max(graph.expressions.len() as u64);
+        let stop = work.stop(narrowed.size);
         let mut queue = Queue::new(graph.expressions.len());
-        let holds = Domain::defined(Set::single(Width::BOOLEAN, 1));
-        for &constraint in constraints {
-            let position = graph.position(constraint).expect("kept in the graph");
-            narrowed.restrict(position, &holds, &mut queue)?;
-        }
-        // The restrictions queued only what they changed; every rule is to be applied.
         for position in 0..graph.expressions.len() {
             queue.push(&graph, position);
         }
-        narrowed.propagate(model, &mut queue, work, limit)?;
-        narrowed.evaluate_decided(model, &mut queue)?;
+        let holds = Domain::defined(Set::single(Width::BOOLEAN, 1));
+        narrowed.require_all(model, constraints, &holds, queue, work, stop)?;
         Some(narrowed)
+    }
+
+    /// Requires `expr`, one that [`domain`](Self::domain) accepts, to have a
+    /// possibility of `allowed`, and narrows again. `None`: there is no solution, and
+    /// the domains are then of no further use.
+    pub(crate) fn require(
+        &mut self,
+        model: &Model,
+        expr: Expr,
+        allowed: &Domain,
+        work: &mut Work,
+    ) -> Option<()> {
+        let queue = Queue::new(self.graph.expressions.len());
+        let stop = work.stop(self.size);
+        self.require_all(model, &[expr], allowed, queue, work, stop)
+    }
+
+    /// [`require`](Self::require) for several expressions, applying also the rules
+    /// already in `queue`, until `work` reaches `stop`.
+    fn require_all(
+        &mut self,
+        model: &Model,
+        exprs: &[Expr],
+        allowed: &Domain,
+        mut queue: Queue,
+        work: &mut Work,
+        stop: u64,
+    ) -> Option<()> {
+        for &expr in exprs {
+            let position = self.graph.position(expr);
+            let position = position.expect("an expression that no constraint needs");
+            self.restrict(position, allowed, &mut queue)?;
+        }
+        self.propagate(model, &mut queue, work, stop)?;
+        // [`groups`](Self::groups) relies on this.
+        self.evaluate_decided(model, &mut queue)
     }
 
     /// The possible values of an expression that a constraint needs, or of any random
@@ -288,15 +348,15 @@ impl Narrowed {
     }
 
     /// Applies the rules of the queued expressions until none changes a domain or
-    /// `work` reaches `limit`.
+    /// `work` reaches `stop`.
     fn propagate(
         &mut self,
         model: &Model,
         queue: &mut Queue,
         work: &mut Work,
-        limit: u64,
+        stop: u64,
     ) -> Option<()> {
-        while work.used < limit
+        while work.used < stop
             && let Some(position) = queue.pop()
         {
             let expr = self.graph.expressions[position];
@@ -307,7 +367,7 @@ impl Narrowed {
             let domain = &self.domains[position];
             let operands_allow_more = !is_within(&outcomes, domain);
             self.restrict(position, &outcomes, queue)?;
-            if operands_allow_more && work.used < limit {
+            if operands_allow_more && work.used < stop {
                 work.charge(node, &operands);
                 backward(node, &self.domains[position], &mut operands);
                 // Two positions can hold the same expression; restricting it once for
@@ -321,15 +381,24 @@ impl Narrowed {
         Some(())
     }
 
-    /// Restricts every expression whose operands have one possibility each to the
-    /// outcome of those, whether or not propagation got to it. So an expression with
-    /// more than one possibility has an operand with more than one, and leads down to
-    /// a variable. The pass is one evaluation per expression, outside the work limit.
+    /// The positions of the operands that the value of the expression at `position`,
+    /// one with a rule, depends on, given what has one possibility by now.
+    fn relevant(&self, model: &Model, position: usize) -> impl Iterator<Item = usize> {
+        let node = model.node(self.graph.expressions[position]);
+        let operands = node.relevant_operands(|expr| self.decided(expr).flatten());
+        operands.map(|expr| self.graph.position(expr).expect("a relevant operand"))
+    }
+
+    /// Restricts every expression whose relevant operands have one possibility each to
+    /// the outcome of those, whether or not propagation got to it. So an expression
+    /// with more than one possibility has a relevant operand with more than one, and
+    /// leads down to a variable. The pass is one evaluation per expression, outside
+    /// the work limit.
     fn evaluate_decided(&mut self, model: &Model, queue: &mut Queue) -> Option<()> {
         let graph = Rc::clone(&self.graph);
         for (position, operands) in graph.operands.iter().enumerate() {
-            if operands.is_empty() || !operands.iter().all(|&each| self.decided_at(each).is_some())
-            {
+            let open = |at| self.decided_at(at).is_none();
+            if operands.is_empty() || self.relevant(model, position).any(open) {
                 continue;
             }
             let expr = graph.expressions[position];
@@ -391,13 +460,14 @@ impl Narrowed {
     ///   narrowing loses no solution.
     /// - Conversely, take the expressions in ascending order. Each then has a
     ///   possibility of its domain: a variable by choice; an expression that settling
-    ///   found, or whose operands have one possibility each, by construction; a
+    ///   found, or whose relevant operands have one possibility each, by
+    ///   construction; a
     ///   settled one because its operands do; an unsettled one by the check. So every
-    ///   constraint, whose domain is {1}, holds.
+    ///   constraint, and everything [required](Self::require), holds.
     ///
     /// The checks of different groups share no variable. An unsettled expression is
-    /// computed from operands that have more than one possibility, which are joined to
-    /// its group, and from operands with one, which are that constant in every
+    /// computed from relevant operands that have more than one possibility, which are
+    /// joined to its group, and from ones with one, which are that constant in every
     /// combination that passes all checks. Such an operand therefore ends the walk
     /// down: if it restricts its own operands, it is unsettled itself and starts a
     /// walk of its own.
@@ -405,20 +475,25 @@ impl Narrowed {
         let graph = &*self.graph;
         let length = graph.expressions.len();
         let mut sets = DisjointSets((0..length).collect());
+        let mut evaluated = vec![false; length];
         let mut unsettled = vec![false; length];
         let mut reached = vec![false; length];
         // Operands come before their users, so one pass downward walks everything.
         for position in (0..length).rev() {
-            let operands = &graph.operands[position];
-            let mut open = operands
-                .iter()
-                .filter(|&&each| self.decided_at(each).is_none());
-            let Some(&first) = open.next() else {
+            if graph.operands[position].is_empty() {
                 continue;
-            };
+            }
+            let relevant = self.relevant(model, position);
+            let mut open = relevant
+                .filter(|&at| self.decided_at(at).is_none())
+                .peekable();
+            if open.peek().is_none() {
+                continue;
+            }
             unsettled[position] = self.is_unsettled(model, position);
             if unsettled[position] || reached[position] {
-                for &operand in std::iter::once(&first).chain(open) {
+                evaluated[position] = true;
+                for operand in open {
                     reached[operand] = true;
                     sets.join(position, operand);
                 }
@@ -437,6 +512,7 @@ impl Narrowed {
             let group = *group_of[sets.find(position)].get_or_insert_with(|| {
                 groups.push(Group {
                     variables: Vec::new(),
+                    evaluated: Vec::new(),
                     unsettled: Vec::new(),
                 });
                 groups.len() - 1
@@ -444,9 +520,12 @@ impl Narrowed {
             groups[group].variables.push(variable);
         }
         for (position, &expr) in graph.expressions.iter().enumerate() {
-            if unsettled[position] {
+            if evaluated[position] {
                 let group = group_of[sets.find(position)].expect("leads down to a variable");
-                groups[group].unsettled.push(expr);
+                groups[group].evaluated.push(expr);
+                if unsettled[position] {
+                    groups[group].unsettled.push(expr);
+                }
             }
         }
         groups
