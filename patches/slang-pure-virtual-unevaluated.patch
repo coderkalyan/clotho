@@ -1,5 +1,5 @@
 diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
-index 8fbf1cf..6b4e52a 100644
+index 8fbf1cf..41b84db 100644
 --- a/source/ast/Expression.cpp
 +++ b/source/ast/Expression.cpp
 @@ -1028,23 +1028,6 @@ Expression& Expression::create(Compilation& compilation, const ExpressionSyntax&
@@ -26,7 +26,7 @@ index 8fbf1cf..6b4e52a 100644
  Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
                                   const InvocationExpressionSyntax* invocation,
                                   const ArrayOrRandomizeMethodExpressionSyntax* withClause,
-@@ -1120,15 +1103,6 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
+@@ -1120,15 +1103,8 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
                                            callRange, context);
      }
  
@@ -39,6 +39,8 @@ index 8fbf1cf..6b4e52a 100644
 -        return badExpr(comp, nullptr);
 -    }
 -
++    // A pure method that `super` or a class scope names has nothing to run (LRM 8.21). Clotho
++    // reports that where it compiles the call, since `$bits` and `type` only read its type.
      return bindLookupResult(comp, result, invocation, withClause, context);
  }
  
