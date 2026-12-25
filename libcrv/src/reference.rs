@@ -230,7 +230,7 @@ impl Problem {
         };
         for _ in 0..3 + generator.random.below(3) {
             let width = generator.width();
-            let variable = generator.builder.variable(width);
+            let variable = generator.builder.variable(width).expr();
             generator.variables.push(variable);
         }
         let constraints = 1 + generator.random.below(3);
@@ -334,7 +334,7 @@ impl Generator {
     /// A Boolean of depth up to `depth`.
     fn boolean(&mut self, depth: u32) -> Expr {
         if depth == 0 {
-            return self.leaf(Width::BIT);
+            return self.leaf(Width::BOOLEAN);
         }
         match self.random.below(8) {
             0..=2 => self.comparison(depth - 1),
@@ -356,7 +356,7 @@ impl Generator {
                 let operands = self.expressions(width, depth - 1, 1);
                 self.builder.unique(&operands)
             }
-            _ => self.expression(Width::BIT, depth),
+            _ => self.expression(Width::BOOLEAN, depth),
         }
     }
 
@@ -465,7 +465,7 @@ impl Generator {
                 let operands = self.expressions(width, depth, 0);
                 self.builder.sum(width, &operands)
             }
-            _ if width == Width::BIT => self.boolean(depth + 1),
+            _ if width == Width::BOOLEAN => self.boolean(depth + 1),
             _ => self.leaf(width),
         }
     }

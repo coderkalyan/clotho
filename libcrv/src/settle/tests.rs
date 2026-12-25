@@ -146,8 +146,8 @@ fn conjunction_and_disjunction_follow_figure_18_3() {
     ];
     for (is_conjunction, table) in [(true, conjunction), (false, disjunction)] {
         let mut m = ModelBuilder::new();
-        let left = m.variable(Width::BIT);
-        let right = m.variable(Width::BIT);
+        let left = m.variable(Width::BOOLEAN).expr();
+        let right = m.variable(Width::BOOLEAN).expr();
         let expr = if is_conjunction {
             m.logical_and(left, right)
         } else {
@@ -172,9 +172,9 @@ fn select_follows_the_selected_operand() {
     // The rows and columns are the operands selected by 1 and by 0.
     let random_condition = [[R, R, E, R], [R, R, E, R], [E, E, E, E], [R, R, E, R]];
     let mut m = ModelBuilder::new();
-    let condition = m.variable(Width::BIT);
-    let then = m.variable(Width::BIT);
-    let otherwise = m.variable(Width::BIT);
+    let condition = m.variable(Width::BOOLEAN).expr();
+    let then = m.variable(Width::BOOLEAN).expr();
+    let otherwise = m.variable(Width::BOOLEAN).expr();
     let expr = m.select(condition, then, otherwise);
     m.constraint(expr);
     let model = m.finish().unwrap();
@@ -201,8 +201,8 @@ fn known_zero_divisor_is_an_error_unless_guarded() {
     let width = Width::new(3).unwrap();
     for guarded in [false, true] {
         let mut m = ModelBuilder::new();
-        let a = m.variable(width);
-        let n = m.variable(width);
+        let a = m.variable(width).expr();
+        let n = m.variable(width).expr();
         let zero = m.constant(width, 0);
         let remainder = m.remainder_unsigned(a, n);
         let divides = m.equal(remainder, zero);
@@ -252,10 +252,10 @@ enum Generated {
 fn example(guard: Guard, a_x: Value, b_x: Value, generated: Generated) {
     let width = Width::new(EXAMPLE_WIDTH).unwrap();
     let mut m = ModelBuilder::new();
-    let x = m.variable(width);
-    let y = m.variable(width);
-    let a = m.variable(width);
-    let b = m.variable(width);
+    let x = m.variable(width).expr();
+    let y = m.variable(width).expr();
+    let a = m.variable(width).expr();
+    let b = m.variable(width).expr();
     let five = m.constant(width, 5);
     let ten = m.constant(width, 10);
     let x_below_y = m.less_signed(x, y);
