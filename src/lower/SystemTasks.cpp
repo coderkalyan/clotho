@@ -1321,7 +1321,11 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, hir:
 // 1-bit test that `v`, of the integral type `ty`, equals a member of `et` bit for bit (case
 // equality, so an x or z bit equals no member). A member is extended to the width of `ty` by its
 // own signedness.
-ir::Index Lowerer::enum_member_test(ir::Index v, ir::Ref ty, const slang::ast::EnumType& et, hir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::enum_member_test(ir::Index                   v,
+                                    ir::Ref                     ty,
+                                    const slang::ast::EnumType& et,
+                                    hir::Builder&               b,
+                                    ir::SourceLoc               l) {
     const ir::Ref   bit1  = make_int_type(1, false);
     const ir::Index one   = b.constant(module_.pool.put_int(bit1, 1), l);
     ir::Index       valid = b.constant(module_.pool.put_int(bit1, 0), l);
@@ -1337,7 +1341,11 @@ ir::Index Lowerer::enum_member_test(ir::Index v, ir::Ref ty, const slang::ast::E
 // (LRM 11.8.2): both extended to the wider width, each by its own signedness, then compared bit
 // for bit. A real source lies within the values only when it is a member exactly, so its rounded
 // value must convert back to the source unchanged.
-ir::Index Lowerer::enum_source_valid(ir::Index sv, const slang::ast::Type& st, const slang::ast::Type& dt, hir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::enum_source_valid(ir::Index               sv,
+                                     const slang::ast::Type& st,
+                                     const slang::ast::Type& dt,
+                                     hir::Builder&           b,
+                                     ir::SourceLoc           l) {
     using T                        = hir::Inst::Tag;
     const slang::ast::EnumType& et = dt.as<slang::ast::EnumType>();
     if (st.isFloating()) {
@@ -1345,8 +1353,8 @@ ir::Index Lowerer::enum_source_valid(ir::Index sv, const slang::ast::Type& st, c
         const ir::Index back = coerce(iv, dt, lower_type(st), b, l);
         return b.binary(T::Land, b.binary(T::FEq, back, sv, l), enum_member_test(iv, lower_type(dt), et, b, l), l);
     }
-    const bool four = module_.pool.layout(lower_type(st)).domain == ir::Domain::Four ||
-                      module_.pool.layout(lower_type(dt)).domain == ir::Domain::Four;
+    const bool     four  = module_.pool.layout(lower_type(st)).domain == ir::Domain::Four ||
+                           module_.pool.layout(lower_type(dt)).domain == ir::Domain::Four;
     const uint32_t width = std::max(static_cast<uint32_t>(st.getBitWidth()), static_cast<uint32_t>(et.bitWidth));
     const ir::Ref  wide  = make_int_type(width, four);
     return enum_member_test(coerce(sv, st, wide, b, l, st.isSigned()), wide, et, b, l);
@@ -1394,8 +1402,9 @@ void Lowerer::emit_cast_fatal_unless(ir::Index valid, const CallExpression& call
 // and the function form answers 0 while the task form (`task_form`) reports a
 // run-time error.
 //
-// The destination's type picks the test. A numeric destination always succeeds.
-// An enum destination succeeds only for a legal member value. A class
+// The destination's type picks the test. A numeric destination succeeds, unless the source is a
+// string of another length or the destination is a packed type with an enum or tagged union part
+// that the value does not hold. An enum destination succeeds only for a legal member value. A class
 // destination is the dynamic down-cast, whose three success cases LRM 8.16
 // spells out; two of them are decided here, at compile time.
 ir::Index Lowerer::lower_cast(const CallExpression& call, hir::Builder& b, bool task_form) {
@@ -1504,72 +1513,90 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, hir::Builder& b, bool 
     if (dt.as_if<slang::ast::EnumType>()) {
         return assign_if_valid(enum_source_valid(sv, st, dt, b, l));
     }
-    if (is_string_expr(src_expr) && !dt.isString()) {
-        // A string converts to an integral type only with the length of that type (LRM 6.24.3).
-        ir::Index valid = string_fits(sv, module_.pool.layout(dest_ty).width, b, l);
-        if (packed_has_tagged_union(dt)) {
-            valid = b.binary(hir::Inst::Tag::Land, valid, packed_tags_valid(conv, dt, b, l), l);
-        }
-        return assign_if_valid(valid);
+    // A packed destination is checked on the value the assignment would store (docs/LRM_NOTES.md, note 76).
+    const bool str_src        = is_string_expr(src_expr) && !dt.isString();
+    const bool packed_checked = packed_needs_check(dt, /*enums=*/true);
+    if (!str_src && !packed_checked) {
+        // Numeric destination: a value cast always succeeds (LRM 6.24.2).
+        write_target(dst, conv, b, l);
+        return int1;
     }
-    if (packed_has_tagged_union(dt)) {
-        // NOTE: a bit pattern is a packed tagged union only if its tag names a member
-        // (docs/LRM_NOTES.md, note 76), so a source that does not is not assignment
-        // compatible with the destination (LRM 6.24.2) and the cast fails.
-        return assign_if_valid(packed_tags_valid(conv, dt, b, l));
+    ir::Index valid = true_const(b, l);
+    if (str_src) {
+        valid = string_fits(sv, module_.pool.layout(dest_ty).width, b, l);
     }
-    // Numeric destination: a value cast always succeeds (LRM 6.24.2).
-    write_target(dst, conv, b, l);
-    return int1;
+    if (packed_checked) {
+        // A 2-state destination would turn an x or z bit of a 4-state source into 0 in `conv`, and
+        // an x tag bit names no member (docs/LRM_NOTES.md, note 76). So the check reads the source
+        // in the wider domain.
+        const auto      dst_lay  = module_.pool.layout(dest_ty);
+        const bool      src_four = !str_src && module_.pool.layout(lower_type(st)).domain == ir::Domain::Four;
+        const bool      dst_four = dst_lay.domain == ir::Domain::Four;
+        const ir::Index chk =
+          src_four && !dst_four ? coerce(sv, st, make_int_type(dst_lay.width, true), b, l, st.isSigned()) : conv;
+        valid =
+          b.binary(hir::Inst::Tag::Land, valid, packed_valid(chk, dt, src_four || dst_four, /*enums=*/true, b, l), l);
+    }
+    return assign_if_valid(valid);
 }
 
-// Whether the packed type `ct` is or contains a packed tagged union (through packed
-// struct fields, packed union members and packed array elements).
-bool Lowerer::packed_has_tagged_union(const slang::ast::Type& ct) {
+// Whether a packed value of type `ct` has a part that packed_valid checks: a packed tagged union
+// or, with `enums`, an enum. Struct fields and array elements are checked, and a packed union's
+// members only for their tags. The LRM says nothing about an enum member of a union. An enum part
+// is read like a tag (docs/LRM_NOTES.md, note 76).
+bool Lowerer::packed_needs_check(const slang::ast::Type& ct, bool enums) {
     const slang::ast::Type& t = ct.getCanonicalType();
     if (t.isTaggedUnion()) {
         return t.isPackedUnion();
     }
+    if (t.as_if<slang::ast::EnumType>()) {
+        return enums;
+    }
     if (const auto* ps = t.as_if<slang::ast::PackedStructType>()) {
         return std::ranges::any_of(ps->membersOfType<FieldSymbol>(),
-                                   [&](const FieldSymbol& f) { return packed_has_tagged_union(f.getType()); });
+                                   [&](const FieldSymbol& f) { return packed_needs_check(f.getType(), enums); });
     }
     if (const auto* pu = t.as_if<slang::ast::PackedUnionType>()) {
         return std::ranges::any_of(pu->membersOfType<FieldSymbol>(),
-                                   [&](const FieldSymbol& f) { return packed_has_tagged_union(f.getType()); });
+                                   [&](const FieldSymbol& f) { return packed_needs_check(f.getType(), false); });
     }
     if (const auto* pa = t.as_if<slang::ast::PackedArrayType>()) {
-        return packed_has_tagged_union(pa->elementType);
+        return packed_needs_check(pa->elementType, enums);
     }
     return false;
 }
 
-// 1-bit predicate: every packed tagged union inside the flat value `v` of type `ct` has a tag
-// that names a member, and so does each union nested in the member that tag selects. A
-// member the tag does not select holds no value, so what its bits say is not checked. An x
-// or z tag bit names no member.
-ir::Index Lowerer::packed_tags_valid(ir::Index v, const slang::ast::Type& ct, hir::Builder& b, ir::SourceLoc l) {
+// 1-bit predicate: the flat value `v` of the packed type `ct` is a value of that type. With
+// `enums`, every enum part holds a member. Every packed tagged union inside it has a tag that
+// names a member, and so does each union nested in the member that tag selects. A member the
+// tag does not select holds no value, so what its bits say is not checked. An x or z tag bit
+// names no member. `four` is the domain of `v`, and the parts keep it.
+ir::Index Lowerer::packed_valid(ir::Index               v,
+                                const slang::ast::Type& ct,
+                                bool                    four,
+                                bool                    enums,
+                                hir::Builder&           b,
+                                ir::SourceLoc           l) {
     using T                     = hir::Inst::Tag;
-    const slang::ast::Type& t  = ct.getCanonicalType();
+    const slang::ast::Type& t   = ct.getCanonicalType();
     const ir::Index         yes = true_const(b, l);
-    if (!packed_has_tagged_union(t)) {
+    if (!packed_needs_check(t, enums)) {
         return yes;
     }
-    const ir::Ref   vty = lower_type(t);
-    const auto      lay = module_.pool.layout(vty);
-    const bool      four = lay.domain == ir::Domain::Four;
-    // The bits of a sub-value at `lsb`, as a flat value of type `st`.
+    const uint32_t width = static_cast<uint32_t>(t.getBitWidth());
+    // The bits of a part at `lsb`, as a flat value of the part's type in the domain of `v`.
     const auto sub = [&](uint32_t lsb, const slang::ast::Type& st) {
         const ir::Index sh = b.constant(module_.pool.put_int(make_int_type(32, false), lsb), l);
-        return b.convert(b.binary(T::Srl, v, sh, l), lower_type(st), st.isSigned(), l);
+        return b.convert(
+          b.binary(T::Srl, v, sh, l), make_int_type(static_cast<uint32_t>(st.getBitWidth()), four), false, l);
     };
     if (t.isTaggedUnion()) {
         const uint32_t tag_bits = union_tag_bits(t);
         const auto&    pu       = t.as<slang::ast::PackedUnionType>();
         ir::Index      tagv{};
-        const ir::Ref  tt       = make_int_type(tag_bits == 0 ? 1 : tag_bits, four);
+        const ir::Ref  tt = make_int_type(tag_bits == 0 ? 1 : tag_bits, four);
         if (tag_bits != 0) {
-            const ir::Index sh = b.constant(module_.pool.put_int(make_int_type(32, false), lay.width - tag_bits), l);
+            const ir::Index sh = b.constant(module_.pool.put_int(make_int_type(32, false), width - tag_bits), l);
             tagv               = b.convert(b.binary(T::Srl, v, sh, l), tt, false, l);
         }
         ir::Index in_range = b.constant(module_.pool.put_int(make_int_type(1, false), 0), l);
@@ -1581,25 +1608,32 @@ ir::Index Lowerer::packed_tags_valid(ir::Index v, const slang::ast::Type& ct, hi
                 is_member           = b.binary(T::CaseEq, tagv, idx, l);
             }
             in_range = b.binary(T::Lor, in_range, is_member, l);
-            if (packed_has_tagged_union(f.getType())) {
-                const ir::Index inner = packed_tags_valid(sub(0, f.getType()), f.getType(), b, l);
+            if (packed_needs_check(f.getType(), enums)) {
+                const ir::Index inner = packed_valid(sub(0, f.getType()), f.getType(), four, enums, b, l);
                 nested = b.binary(T::Land, nested, b.binary(T::Lor, b.unary(T::Lnot, is_member, l), inner, l), l);
             }
         }
 
         return b.binary(T::Land, in_range, nested, l);
     }
+    if (const auto* et = t.as_if<slang::ast::EnumType>()) {
+        return enum_member_test(v, make_int_type(width, four), *et, b, l);
+    }
     ir::Index acc = yes;
     if (const auto* ps = t.as_if<slang::ast::PackedStructType>()) {
         for (const FieldSymbol& f : ps->membersOfType<FieldSymbol>()) {
-            if (packed_has_tagged_union(f.getType())) {
-                acc = b.binary(T::Land, acc, packed_tags_valid(sub(static_cast<uint32_t>(f.bitOffset), f.getType()), f.getType(), b, l), l);
+            if (packed_needs_check(f.getType(), enums)) {
+                acc = b.binary(
+                  T::Land,
+                  acc,
+                  packed_valid(sub(static_cast<uint32_t>(f.bitOffset), f.getType()), f.getType(), four, enums, b, l),
+                  l);
             }
         }
     } else if (const auto* pu = t.as_if<slang::ast::PackedUnionType>()) {
         for (const FieldSymbol& f : pu->membersOfType<FieldSymbol>()) {
-            if (packed_has_tagged_union(f.getType())) {
-                acc = b.binary(T::Land, acc, packed_tags_valid(sub(0, f.getType()), f.getType(), b, l), l);
+            if (packed_needs_check(f.getType(), false)) {
+                acc = b.binary(T::Land, acc, packed_valid(sub(0, f.getType()), f.getType(), four, false, b, l), l);
             }
         }
     } else {
@@ -1607,7 +1641,8 @@ ir::Index Lowerer::packed_tags_valid(ir::Index v, const slang::ast::Type& ct, hi
         const uint32_t ew = static_cast<uint32_t>(pa.elementType.getBitWidth());
         const uint32_t n  = static_cast<uint32_t>(pa.range.width());
         for (uint32_t k = 0; k < n; ++k) {
-            acc = b.binary(T::Land, acc, packed_tags_valid(sub(k * ew, pa.elementType), pa.elementType, b, l), l);
+            acc =
+              b.binary(T::Land, acc, packed_valid(sub(k * ew, pa.elementType), pa.elementType, four, enums, b, l), l);
         }
     }
     return acc;
