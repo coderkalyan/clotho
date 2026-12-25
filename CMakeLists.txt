@@ -445,6 +445,31 @@ FetchContent_Declare(
   # one is required, and Clotho refuses the rest (Lowerer::bits_of_expr). The data-type
   # form keeps its size. Not upstream.
   #
+  # slang-array-query-non-array: IEEE 1800-2023 20.7 makes `$dimensions` 0 "for any
+  # other type" (a real, a class handle, ...) and the other query functions 'x on such
+  # an argument, which slang rejected. A scalar is a simple bit vector [0:0], with one
+  # dimension. Not upstream.
+  #
+  # slang-conditional-implication: Table 11-2 ranks `?:` above `->` and `<->`, so
+  # `a ? b : c -> d` is `(a ? b : c) -> d`. slang parsed `c -> d` as the third operand.
+  # Not upstream.
+  #
+  # slang-default-argument-scope: 13.5.3, a default argument "is evaluated in the scope
+  # containing the subroutine declaration", so a formal or local never hides a name in
+  # it and it cannot name one. slang looked in the subroutine first. The labels of an
+  # enum type that a formal declares inline stay visible. Not upstream.
+  #
+  # slang-for-type-reference: Annex A footnote 18, a type reference in a variable
+  # declaration needs `var`; slang did not ask for it in a `for` initializer. Not
+  # upstream.
+  #
+  # slang-tolerance-truncation: 11.4.13 truncates a real tolerance converted to an
+  # integral type. slang rounded it in a constant `+/-` range. Not upstream.
+  #
+  # slang-void-function-name: 13.4.1 forbids an object with the function's name inside
+  # its scope. A nonvoid function's return variable catches that; a void one has none.
+  # Not upstream.
+  #
   # slang-const-eval-if-violation: a constant function walked on through an if-else-if
   # series after a true condition, counted the final else as a second match, and took
   # an `if` nested in a branch for part of the series (LRM 12.4, 12.4.2). The two
