@@ -1019,6 +1019,33 @@ void on_sigint(int) {
     g_interrupt = 1;
 }
 
+} // namespace
+
+extern "C" void rt_catch_fatal_signals(void (*handler)(int)) {
+#if defined(_WIN32)
+    constexpr int kSignals[] = { SIGABRT, SIGSEGV, SIGILL, SIGFPE };
+    for (int sig : kSignals) {
+        std::signal(sig, handler);
+    }
+#else
+    constexpr int kSignals[] = { SIGABRT, SIGSEGV, SIGILL, SIGFPE, SIGBUS, SIGTRAP };
+    static char   alt_stack[64 * 1024];
+    stack_t       ss = {};
+    ss.ss_sp         = alt_stack;
+    ss.ss_size       = sizeof(alt_stack);
+    sigaltstack(&ss, nullptr);
+    struct sigaction act = {};
+    act.sa_handler       = handler;
+    act.sa_flags         = SA_RESETHAND | SA_NODEFER | SA_ONSTACK;
+    sigemptyset(&act.sa_mask);
+    for (int sig : kSignals) {
+        sigaction(sig, &act, nullptr);
+    }
+#endif
+}
+
+namespace {
+
 // Catches SIGINT for the span of one drain, so that Ctrl-C ends the run at the
 // next time-step boundary (rt_wheel_advance) instead of killing it mid-step with
 // a dump half written. The handler only sets a flag: nothing else a simulator

@@ -59,3 +59,27 @@ TEST_CASE("$fmonitor ignores a changing $time argument") {
         endmodule
     )") == "t=0 a=0\nt=1 a=1\nt=4 a=2\n");
 }
+
+// LRM 9.7, 21.2. In a design that uses process control the body of a $monitor or $strobe has a
+// process of its own, whose saved random state reproduces the body's draw.
+TEST_CASE("$monitor and $strobe in a design that uses process control") {
+    CHECK(run_capture(R"(
+        module m;
+          logic q = 0;
+          function automatic int again(logic v);
+            process p = process::self();
+            string s = p.get_randstate();
+            int first = int'($urandom);
+            p.set_randstate(s);
+            return first == int'($urandom);
+          endfunction
+          initial wait fork;
+          initial begin
+            $strobe("s %0d", again(q));
+            $monitor("m %b %0d", q, again(q));
+            #1 q = 1;
+            #1 $finish(0);
+          end
+        endmodule
+    )") == "s 1\nm 0 1\nm 1 1\n");
+}

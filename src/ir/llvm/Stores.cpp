@@ -192,8 +192,7 @@ void BodyEmitter::block_register(Signal sig, const BlockLeaf& leaf, const NbaHol
     // Writes to one signal in a block agree on the hold (hir::Builder::finish gates every
     // `assign` of a force target).
     if (it->hold != hold) {
-        throw BackendError{ ErrorReason::Internal,
-                            "internal: gated and ungated nonblocking writes to one signal in one block" };
+        internal_error("internal: gated and ungated nonblocking writes to one signal in one block");
     }
     const auto at = std::ranges::lower_bound(it->leaves, leaf.leaf, {}, &BlockLeaf::leaf);
     if (at == it->leaves.end() || at->leaf != leaf.leaf) {
@@ -434,7 +433,7 @@ llvm::Value* BodyEmitter::nba_hold_active(const NbaHold& hold) {
     const auto nonzero = [&](Signal sig) {
         const SignalSlot& g = design_.slot_of(sig);
         if (g.four_state) {
-            throw BackendError{ ErrorReason::Internal, "internal: a force or assign state signal is 4-state" };
+            internal_error("internal: a force or assign state signal is 4-state");
         }
         llvm::Value* v = b_.CreateLoad(int_ty(g.width), b_.CreateStructGEP(g.slot_ty, storage_ptr(g), 0));
         return b_.CreateICmpNE(v, zero(g.width));

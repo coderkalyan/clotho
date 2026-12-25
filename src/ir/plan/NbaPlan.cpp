@@ -130,7 +130,7 @@ void NbaPlan::join_instances(const Module& m, const DesignFacts& facts) {
         }
     };
     each_member([](std::vector<NbaLeaf>& mark, std::span<NbaLeaf> own) { mark.assign(own.begin(), own.end()); });
-    spread_by_definition(m, marks, [](std::vector<NbaLeaf> a, const std::vector<NbaLeaf>& b) {
+    spread_over_vif_members(m, marks, [](std::vector<NbaLeaf> a, const std::vector<NbaLeaf>& b) {
         a.resize(std::max(a.size(), b.size()));
         for (size_t k = 0; k < b.size(); ++k) {
             a[k] = join(a[k], b[k]);
@@ -138,8 +138,9 @@ void NbaPlan::join_instances(const Module& m, const DesignFacts& facts) {
         return a;
     });
     each_member([](const std::vector<NbaLeaf>& mark, std::span<NbaLeaf> own) {
-        // A definition's specializations can give a member types with different leaves. No handle
-        // names both, so a leaf one of them lacks is no concern of it, and a mask too many is harmless.
+        // Storage the compiler numbers within an instance can give one member types with different
+        // leaves. No code reaches both through one handle, so a leaf one of them lacks is no concern
+        // of it, and a mask too many is harmless.
         std::copy_n(mark.begin(), own.size(), own.begin());
     });
 }

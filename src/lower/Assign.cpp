@@ -63,15 +63,9 @@ void Lowerer::assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::S
         b.store_nb_event(lv, v, t->count, t->trigs, l);
         return;
     }
-    // LRM 9.4.5: "If the repeat count literal, or signed variable holding the
-    // repeat count, is less than or equal to 0 at the time of evaluation, the
-    // assignment occurs as if there is no repeat construct" -- and the clause's
-    // own example settles what that means: `repeat (-3) @ (event_expression)
-    // // will not execute event_expression`. So the store happens with no wait
-    // at all, which for the nonblocking form is a plain `<=` -- the current
-    // instant's NBA region. That is what the blocking form already does via its
-    // signed `Lt` bound (lower_intra_timing waits zero times), so the two forms
-    // agree. Measured against iverilog 13.
+    // A count that leaves no repeat construct (LRM 9.4.5, const_repeat_count) stores
+    // with no wait, which for the nonblocking form is a plain `<=`: the current
+    // instant's NBA region.
     //
     // Per leaf rather than around the whole walk: `count` is evaluated exactly
     // once, before the walk, and re-testing that one SSA value at each leaf is
@@ -1491,38 +1485,12 @@ std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_event(const Assign
     if (tc.kind == TimingControlKind::RepeatedEvent) {
         const RepeatedEventControl& rec = tc.as<RepeatedEventControl>();
         evt = &rec.event;
-        // LRM 9.4.5: "If the repeat count literal, or signed variable holding
-        // the repeat count, is less than or equal to 0 at the time of
-        // evaluation, the assignment occurs as if there is no repeat
-        // construct", and the clause's example fixes what that means --
-        // "repeat (-3) @ (event_expression) // will not execute
-        // event_expression". So a non-positive count stores with no wait,
-        // which for the nonblocking form is the current instant's NBA region.
-        // The record's countdown is uint32_t and rt_intra_event_fire tests
-        // `--count == 0`, so without this a count of 0 or -1 would wait 2**32
-        // edges rather than none.
-        //
-        // The test is `count < 1` IN THE COUNT'S OWN SIGNEDNESS, which is the
-        // clause's rule exactly: for a signed count it is `count <= 0`, and for
-        // an unsigned one it degenerates to `count == 0`. That asymmetry is the
-        // clause's own, stated in the same example -- "repeat (a) @
-        // (event_expression) // if a is assigned -3, it will execute the
-        // event_expression if a is declared as an unsigned variable, but not if
-        // a is signed" -- because an unsigned `a` holding -3 is 4294967293, a
-        // large positive count. Zero is zero in both signednesses and clamps
-        // either way. Measured against iverilog 13: a literal 0, an unsigned
-        // variable holding 0 and a signed variable holding 0 all store in the
-        // arming instant, while an unsigned variable holding -3 waits.
+        // A count that leaves no repeat construct (const_repeat_count) must not reach
+        // the record: its countdown is a uint32_t that rt_intra_event_fire decrements
+        // to zero, so 0 would wait 2**32 occurrences.
         const ir::Ref cty = rec.expr.type->isFloating() ? make_int_type(64, false) : lower_type(*rec.expr.type);
-        const slang::ConstantValue cv  = fold_const(rec.expr, Fold::Runtime);
-        std::optional<bool>        folded;
-        if (cv.isInteger() && !cv.integer().hasUnknown()) {
-            folded = rec.expr.type->isSigned() ? cv.integer().as<int64_t>().value_or(1) <= 0
-                                               : cv.integer().as<uint64_t>().value_or(1) == 0;
-        } else if (cv.isReal()) {
-            folded = cv.real() <= 0.0;
-        }
-        if (folded && *folded) {
+        const std::optional<uint64_t> n = const_repeat_count(rec.expr);
+        if (n == uint64_t{ 0 }) {
             // Folded away: no repeat construct, so neither the count nor the
             // event expression is lowered at all. Nothing here validates the
             // event, deliberately -- an unexecuted `@(a or b)` or `@(e iff c)`
@@ -1539,21 +1507,19 @@ std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_event(const Assign
             // integral longint count.
             t.count = coerce(t.count, *rec.expr.type, cty, b, l);
         }
-        if (!folded) {
-            ir::Index nonpos = b.binary(rec.expr.type->isFloating() || rec.expr.type->isSigned() ? hir::Inst::Tag::SLt
-                                                                                                 : hir::Inst::Tag::ULt,
-                                        t.count,
-                                        b.constant(module_.pool.put_int(cty, 1), l),
-                                        l);
+        if (!n) {
             if (rec.expr.type->isFourState()) {
-                // An x/z count makes the comparison ambiguous; narrow it to the
-                // definite bit so the rule is "clamp only when the count is
-                // KNOWN non-positive" rather than whatever an x predicate
-                // happens to do. 9.4.5 says nothing about an unknown count.
-                nonpos = b.binary(
-                  hir::Inst::Tag::CaseEq, nonpos, b.constant(module_.pool.put_int(make_int_type(1, true), 1), l), l);
+                // An unknown count is as good as zero (LRM 9.4.5).
+                t.count = b.select(b.unary(hir::Inst::Tag::IsUnknown, t.count, l),
+                                   b.constant(module_.pool.put_int(cty, 0), l),
+                                   t.count,
+                                   l);
             }
-            t.nonpos = nonpos;
+            t.nonpos = b.binary(rec.expr.type->isFloating() || rec.expr.type->isSigned() ? hir::Inst::Tag::SLt
+                                                                                         : hir::Inst::Tag::ULt,
+                                t.count,
+                                b.constant(module_.pool.put_int(cty, 1), l),
+                                l);
         }
     } else {
         // Plain `@e` waits for one occurrence.
@@ -1648,78 +1614,69 @@ bool Lowerer::intra_nb_delay_is_const_zero(const Expression& delay_expr) {
     return v && *v == 0;
 }
 
-// Reject the one nonblocking-assignment target a subroutine (task or function)
-// cannot stage: a frame local or formal argument (both live in localmap). These
-// have no module-signal storage, and nba_target in the backend only walks to a
-// Signal root, so there is no shadow to defer the write into. A module signal,
-// static local, or unpacked-array element is fine: nba_classify walks subroutine
-// bodies, so a signal gets shadow storage and an array element defers through the
-// global runtime queue exactly as it does from a process.
-void Lowerer::check_subroutine_nba_target(const Expression& lhs, bool through_handle) {
+// Refuses the nonblocking targets that are legal and have no storage for the update to
+// commit to: a property that lives in an object, and a formal of a subroutine.
+// slang rejects the illegal ones (LRM 6.21, 10.4.2).
+void Lowerer::check_nba_target(const Expression& lhs) {
+    // TODO: nonblocking assignment to a property that lives in an object. The aggregate
+    // NBA staging path shadows a signal's storage, but an object body is a heap block
+    // with no per-object shadow (docs/design/classes.md). A static property is a signal.
+    const auto check_property = [&](const Symbol& symbol) {
+        const auto* property = symbol.as_if<slang::ast::ClassPropertySymbol>();
+        if (property != nullptr && property->lifetime != slang::ast::VariableLifetime::Static) {
+            unsupported("nonblocking assignment to a class property is not supported");
+        }
+    };
+    if (const auto* pat = as_assignment_pattern(lhs)) {
+        for (const Expression* e : pat->elements()) {
+            check_nba_target(unwrap_lvalue_elem(*e));
+        }
+        return;
+    }
     switch (lhs.kind) {
         case ExpressionKind::Concatenation:
             for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
-                check_subroutine_nba_target(*op, through_handle);
+                check_nba_target(unwrap_lvalue_elem(*op));
+            }
+            return;
+        case ExpressionKind::Streaming:
+            for (const auto& stream : lhs.as<StreamingConcatenationExpression>().streams()) {
+                check_nba_target(*stream.operand);
             }
             return;
         case ExpressionKind::Conversion:
-            check_subroutine_nba_target(lhs.as<ConversionExpression>().operand(), through_handle);
+            check_nba_target(lhs.as<ConversionExpression>().operand());
             return;
         case ExpressionKind::ElementSelect:
-            check_subroutine_nba_target(lhs.as<ElementSelectExpression>().value(), through_handle);
+            check_nba_target(lhs.as<ElementSelectExpression>().value());
             return;
         case ExpressionKind::RangeSelect:
-            check_subroutine_nba_target(lhs.as<RangeSelectExpression>().value(), through_handle);
+            check_nba_target(lhs.as<RangeSelectExpression>().value());
             return;
         case ExpressionKind::MemberAccess: {
-            const MemberAccessExpression& ma = lhs.as<MemberAccessExpression>();
-            if (ma.value().type->getCanonicalType().isVirtualInterface()) {
-                // `vif.sig <= x` (LRM 25.9 with 10.4.2): the target is the SIGNAL in
-                // whichever instance the handle names. That signal has ordinary
-                // module storage and stages through the deferred-record path like
-                // every other nonblocking write through a handle (DesignFacts::vif_nba
-                // marks the member, log_bits stages it with the instance
-                // resolved now). The handle is only READ here, to choose the
-                // instance, so ITS storage class is not the assignment's target --
-                // walking past it reported whatever the handle happened to live in
-                // (a class property, which is the UVM driver shape `input_vif vif;`,
-                // or a frame local) and named a construct the statement never wrote.
-                return;
+            const MemberAccessExpression& ma   = lhs.as<MemberAccessExpression>();
+            const slang::ast::Type&       base = ma.value().type->getCanonicalType();
+            // Behind a handle the property or interface signal is written; the handle is
+            // only read.
+            if (base.isClass() || base.isVirtualInterface()) {
+                check_property(ma.member);
+            } else {
+                check_nba_target(ma.value());
             }
-            check_subroutine_nba_target(ma.value(), through_handle || ma.value().type->getCanonicalType().isClass());
             return;
         }
-        case ExpressionKind::NamedValue: {
-            const ValueSymbol& vs = lhs.as<NamedValueExpression>().symbol;
-            if (fn_ctx_->localmap.contains(&vs)) {
-                // Through a handle the target is in the object, which is neither automatic
-                // nor dynamically sized; only the handle is in the variable.
-                if (const auto* var = vs.as_if<slang::ast::VariableSymbol>();
-                    !through_handle && var != nullptr && var->lifetime == slang::ast::VariableLifetime::Automatic &&
-                    !var->flags.has(slang::ast::VariableFlags::RefStatic)) {
-                    illegal("a nonblocking assignment to an automatic variable is illegal: \"Automatic "
-                            "variables and elements of dynamically sized array variables shall not be "
-                            "written with nonblocking, continuous, or procedural continuous assignments\" "
-                            "(LRM 6.21)");
-                }
-                // TODO: nonblocking assignment to a static subroutine local / formal argument.
-                unsupported("nonblocking assignment to a subroutine-local variable is not supported");
-            }
-            if (vs.kind == SymbolKind::ClassProperty) {
-                // An UNQUALIFIED property write inside a method (`p <= x`, no
-                // `this.`): the same gap the explicit `obj.p <= x` form reports in
-                // lower_assign, which only sees a MemberAccess. Located here
-                // instead of reaching the backend as an unaddressable NBA root
-                // (which failed with no source location for every type).
-                // TODO: shared with the class-property NBA gap — an object body is
-                // a heap block with no per-object shadow.
-                unsupported("nonblocking assignment to a class property is not supported");
+        case ExpressionKind::NamedValue:
+        case ExpressionKind::HierarchicalValue: {
+            const ValueSymbol& symbol = lhs.as<ValueExpressionBase>().symbol;
+            check_property(symbol);
+            if (fn_ctx_ != nullptr && fn_ctx_->localmap.contains(&symbol)) {
+                // TODO: nonblocking assignment to a formal argument of a static subroutine.
+                unsupported("nonblocking assignment to a subroutine formal is not supported");
             }
             return;
         }
         default:
-            // TODO: an unrecognized nonblocking lvalue shape inside a subroutine.
-            unsupported("unsupported nonblocking-assignment target in a subroutine");
+            internal_error("internal: a nonblocking assignment target of an unknown shape");
     }
 }
 
@@ -1760,17 +1717,8 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         lower_vif_clocking_drive(a.left().as<MemberAccessExpression>(), a, b);
         return ir::Index{};
     }
-    if (a.isNonBlocking() && a.left().kind == ExpressionKind::MemberAccess &&
-        a.left().as<MemberAccessExpression>().member.kind == SymbolKind::ClassProperty) {
-        // TODO: nonblocking assignment to a class property — legal SV (LRM 6.21
-        // bans only continuous / procedural continuous assignments to a
-        // non-static property; 10.4.2 bans NBA to automatics and dynamic-array
-        // elements, and a property is neither). The aggregate NBA staging path
-        // shadows a signal's storage, but an object body is a heap block with
-        // no per-object shadow (docs/design/classes.md). Distinct from
-        // `vif.sig <= x`, whose target is an interface SIGNAL, not a property;
-        // that form is supported and never reaches this guard.
-        unsupported("nonblocking assignment to a class property is not supported");
+    if (a.isNonBlocking()) {
+        check_nba_target(a.left());
     }
     // Nonblocking intra-assignment timing (LRM 9.4.5) on a target that
     // DECOMPOSES -- a concatenation, a streaming concatenation, an
@@ -1935,18 +1883,6 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         assign_place(lower_lvalue(a.left(), b, Access::Write), rhs, b, loc(a));
         return rhs;
     }
-    // A force target takes a nonblocking assignment wherever it is written.
-    if (a.isNonBlocking() && fn_ctx_ != nullptr && force_state_of_lvalue(a.left()) == nullptr) {
-        // A subroutine (task or function) runs in its caller's time step; an NBA
-        // stages into the target signal's shadow and commits in that instant's
-        // NBA region (the backend's nba_classify scans subroutine bodies). A
-        // function is legal here per LRM 13.4.4 ("nonblocking assignments ...
-        // shall be allowed inside a function") — it schedules the update and
-        // returns immediately, no time consumed. slang rejects the one illegal
-        // case upstream (a module-signal NBA from a constant function). Only
-        // module-signal targets have a shadow, so reject the rest.
-        check_subroutine_nba_target(a.left());
-    }
     if (is_dyn_array(a.left())) {
         return lower_dyn_array_assign(a, b);
     }
@@ -2054,24 +1990,11 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         // the handle in the string NBA record range and moves it into the place's
         // own destination in the NBA region. This is the backstop for the rest,
         // each already reported elsewhere: a string character (`s[i] <= c`) above,
-        // a class property in lower_assign / check_subroutine_nba_target, and an
+        // a property of an object in check_nba_target, and an
         // element of a queue / dynamic / associative array of strings by slang
         // itself (LRM 6.21 forbids a nonblocking assignment to an element of a
         // dynamically sized array variable).
         unsupported("nonblocking assignment to a string is not supported");
-    }
-    if (a.isNonBlocking() && a.left().kind == ExpressionKind::ElementSelect &&
-        is_queue(a.left().as<ElementSelectExpression>().value())) {
-        // Not a gap: LRM 6.21 forbids a nonblocking assignment to an element of a
-        // dynamically sized array variable, and 7.10 makes a queue one. slang
-        // raises NonblockingDynamicAssign first for every shape tried (bare
-        // `q[0] <= v`, a struct field's queue, an array-of-structs field's queue,
-        // and a `ref int r[$]` formal), so this is defence in depth rather than a
-        // reachable path: slang's test is keyed on the value's
-        // getSymbolReference(), and a shape whose reference is null would skip it.
-        illegal("a nonblocking assignment to a queue element is not legal: \"elements of dynamically "
-                "sized array variables shall not be written with nonblocking ... assignments\" "
-                "(LRM 6.21), and a queue is a variable-size array (LRM 7.10)");
     }
     // A nonblocking `assign` gets two-phase NBA semantics: the RHS is
     // sampled here in the active region and committed in the NBA update region.

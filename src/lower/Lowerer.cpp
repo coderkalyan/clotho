@@ -35,8 +35,19 @@ void Lowerer::unsupported(std::string msg) {
     throw LowerError{ ErrorReason::Unsupported, std::move(msg), to_source_span(cur_range_) };
 }
 
+void Lowerer::unresolved_reference() {
+    unsupported("a reference into a module that was not found is not supported");
+}
+
 void Lowerer::internal_error(std::string msg) {
-    throw LowerError{ ErrorReason::Internal, std::move(msg), to_source_span(cur_range_) };
+    diags_.push_back({ .origin  = DiagnosticOrigin::Lowering,
+                       .reason  = ErrorReason::Internal,
+                       .code    = std::string(error_tag(ErrorReason::Internal)),
+                       .message = std::move(msg),
+                       .span    = to_source_span(cur_range_) });
+    // With the errors found so far: the process ends here.
+    std::fputs(render(diags_, &sources_).c_str(), stderr);
+    std::abort();
 }
 
 void Lowerer::disabled(std::string msg) {
@@ -693,18 +704,19 @@ std::vector<uint64_t> Lowerer::abort_arming_row(const ir::AssertionAutomaton& au
 // arbitrary-precision, so the row is one constant and never a word array.
 ir::Ref Lowerer::mask_const(std::span<const uint64_t> row, uint32_t states) {
     const ir::Ref ty = mask_type(states);
+    assert(row.size() == (states + 63) / 64 && "a mask row's words disagree with its width");
     if (states <= 64) {
-        return module_.pool.put_int(ty, row.empty() ? 0 : row[0]);
+        return module_.pool.put_int(ty, row[0]);
     }
     // Two-state, so one plane, and both sides are little-endian words.
     std::vector<uint8_t> bytes(ir::plane_bytes(states), 0);
-    std::memcpy(bytes.data(), row.data(), std::min<size_t>(bytes.size(), row.size() * sizeof(uint64_t)));
+    std::memcpy(bytes.data(), row.data(), bytes.size());
 
     return module_.pool.put_value(ty, bytes);
 }
 
 ir::Index Lowerer::zero_mask(uint32_t width, hir::Builder& b, ir::SourceLoc l) {
-    return b.constant(mask_const({}, width), l);
+    return iconst(mask_type(width), 0, b, l);
 }
 
 ir::Index Lowerer::slot_mask(uint32_t bit, uint32_t width, hir::Builder& b, ir::SourceLoc l) {
@@ -752,9 +764,7 @@ ir::Index Lowerer::mask_popcount(ir::Index mask, uint32_t width, hir::Builder& b
 // A `width`-bit unsigned constant. Only ever used for small shift amounts, so
 // the low word is the whole value.
 ir::Index Lowerer::int_const(uint64_t v, uint32_t width, hir::Builder& b, ir::SourceLoc l) {
-    const std::array<uint64_t, 1> row{ v };
-
-    return b.constant(mask_const(row, width), l);
+    return iconst(mask_type(width), v, b, l);
 }
 
 // One step of the one-hot attempt-id ring: rotate left by one, so the bit

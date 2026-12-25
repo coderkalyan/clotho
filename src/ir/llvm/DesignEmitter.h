@@ -7,6 +7,8 @@
 
 namespace clotho::ir::backend {
 
+class BodyEmitter;
+
 class DesignEmitter : private EmitShared, private Emitter {
 public:
     // `facts` are what analyze() found of `mod`, whose types say which storage has a z word
@@ -46,6 +48,12 @@ public:
 
 private:
     friend class BodyEmitter;
+
+    // The body being lowered, so an internal error raised here on its behalf names its
+    // instruction. Null between bodies.
+    const BodyEmitter* lowering_body_ = nullptr;
+
+    [[nodiscard]] SourceSpan current_span() const override;
 
     void build_sched_flags();
 
@@ -513,6 +521,7 @@ private:
     void vcd_index_signal(Signal sig, uint32_t& next);
 
     void vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc);
+    void vcd_plan_packages(VcdRows& rows);
     void vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a);
 
     void vcd_plan_var(VcdRows& rows, Signal sig, bool hidden = false);
@@ -613,7 +622,7 @@ private:
     bool                 uniform(Signal sig) const;
 
     // -1 when the signal is not a touched scalar.
-    bool                  design_uses_vcd_ = false;
+    bool design_uses_vcd_ = false;
     // Whole-design analysis results, computed once at the top of run() and read by every stage.
     DesignFacts        facts_;
     const InstanceTree tree_;
@@ -657,8 +666,6 @@ private:
     bool design_uses_reactive_ = false;
     bool design_uses_reactive_cont_ = false;
     bool design_ref_wake_ = false;
-    // Per function: a body the runtime ramps on its own, which publishes no generation.
-    std::vector<uint8_t> gen_root_;
     // Prefixed with "i:" (instance) or "g:" (package/$unit) to avoid name collisions.
     std::vector<std::string>                            dpi_scope_names_;
     ankerl::unordered_dense::map<std::string, uint32_t> dpi_scope_index_;

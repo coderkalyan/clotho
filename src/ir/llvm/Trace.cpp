@@ -338,8 +338,10 @@ llvm::Constant* BodyEmitter::emit_trace_park(const TracePark& park) {
     auto* const     i64 = b_.getInt64Ty();
     llvm::Constant* ctl = trace_control(*b_.GetInsertBlock()->getModule(), park.kind, trace_where(park));
     for (const WaitEdge& e : park.edges) {
-        const TraceEntry t = trace_entry(e);
-        b_.CreateCall(RUNTIME_FN(rt_trace_waits_for), { coro().handle, t.x, t.name, b_.getInt64(t.edge), t.shape });
+        emit_where_bound(e, [&] {
+            const TraceEntry t = trace_entry(e);
+            b_.CreateCall(RUNTIME_FN(rt_trace_waits_for), { coro().handle, t.x, t.name, b_.getInt64(t.edge), t.shape });
+        });
     }
     llvm::Value* arg = park.delay != nullptr ? park.delay
                        : park.rec != nullptr ? b_.CreatePtrToInt(park.rec, i64)

@@ -241,23 +241,29 @@ void DesignEmitter::build_wait_queues() {
                 continue;
             }
             // Module-dedup: every twin instance gets the per-definition maximum capacity.
-            const size_t nsig = by_anchor[members.front()].size();
-            for (size_t j = 0; j < nsig; ++j) {
-                // A field that is no signal's: the collector's bytes, or a waiter-list head.
-                if (by_anchor[members.front()][j] == Signal{ ~0u }) {
-                    continue;
+            size_t nfields = 0;
+            for (const uint32_t a : members) {
+                nfields = std::max(nfields, by_anchor[a].size());
+            }
+            std::vector<uint32_t> at; // the signals of one field
+            for (size_t j = 0; j < nfields; ++j) {
+                // None for a field that is no signal's: the collector's bytes, or a waiter-list
+                // head. Not every instance has a signal for a field (StateLayout).
+                at.clear();
+                for (const uint32_t a : members) {
+                    if (j < by_anchor[a].size() && by_anchor[a][j] != Signal{ ~0u }) {
+                        at.push_back(static_cast<uint32_t>(by_anchor[a][j]));
+                    }
                 }
                 for (uint32_t e = 0; e < 3; ++e) {
                     uint32_t max_dyn = 0;
                     bool     any_sta = false;
-                    for (const uint32_t a : members) {
-                        const auto si = static_cast<uint32_t>(by_anchor[a][j]);
-                        max_dyn       = std::max(max_dyn, c.dyn[si][e]);
-                        any_sta       = any_sta || sched_state_.sta_has[si][e];
+                    for (const uint32_t si : at) {
+                        max_dyn = std::max(max_dyn, c.dyn[si][e]);
+                        any_sta = any_sta || sched_state_.sta_has[si][e];
                     }
-                    for (const uint32_t a : members) {
-                        const auto si = static_cast<uint32_t>(by_anchor[a][j]);
-                        c.dyn[si][e]  = max_dyn;
+                    for (const uint32_t si : at) {
+                        c.dyn[si][e]                = max_dyn;
                         sched_state_.sta_has[si][e] = any_sta;
                     }
                 }

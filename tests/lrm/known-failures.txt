@@ -8,7 +8,6 @@
 #
 # It is tracked by an issue, "#<number>", or by an entry of docs/TODO.md, "TODO: <entry>".
 
-bug "loops/for_type_reference_without_var" #418 illegal code accepted
 bug "loops/foreach_selected_array" #418 illegal code accepted
 bug "disable/concurrent_outermost" #414 a pending assertion instance is not cleared
 bug "disable/concurrent_specific" #414 a pending assertion instance is not cleared
@@ -20,7 +19,6 @@ bug "functions/constant_inner_constant_context" #417 illegal code accepted
 bug "functions/constant_schedules_event" #417 illegal code accepted
 bug "functions/kill_own_process" #256 the caller runs on
 bug "functions/output_formal_storage" #175 the formals or result of a static subroutine are not static
-bug "functions/same_name_inside_void" #418 illegal code accepted
 bug "functions/static_init_block_no_keyword" #419 illegal code accepted, with a warning
 bug "functions/continuous_assign_reads" #449 a variable read only inside a called function is ignored
 bug "functions/force_reads_function" #449 a variable read only inside a called function is ignored
@@ -41,7 +39,6 @@ bug "tasks_and_arguments/static_task_shares_arguments" #175 the formals or resul
 bug "arithmetic_operators/element_and_member_keep_sign" #480 treated as signed
 bug "arithmetic_operators/x_operand_makes_whole_result_x" #481 the known bits are kept
 bug "logic_operators/real_compared_with_x" #482 0 or 1 instead of x
-bug "logic_operators/precedence_logical" #478 wrong precedence
 bug "selects_and_concatenation/array_read_invalid" #225 member initializers ignored in array elements
 bug "selects_and_concatenation/illegal_concat_unsized_based" #469 illegal code accepted, with a warning
 bug "selects_and_concatenation/illegal_concat_unsized_decimal" #469 illegal code accepted, with a warning
@@ -72,7 +69,6 @@ bug "assignment_operators/illegal_new_array" #486 illegal code accepted
 bug "assignment_operators/illegal_new_object" #486 illegal code accepted
 bug "assignment_operators/target_assoc" #225 member initializers ignored in array elements
 bug "set_membership_and_streaming/inside_tolerance_real_value" #471 the type of a tolerance range is ignored
-bug "set_membership_and_streaming/inside_constant_absolute_tolerance" #470 a tolerance is rounded
 bug "always_procedures/comb_blocking_task" #383 legal code rejected
 bug "always_procedures/always_shared_variable" #450 the block also runs for another block's signal
 bug "always_procedures/ff_nonblocking_event" #504 illegal code accepted
@@ -81,7 +77,6 @@ bug "always_procedures/ff_wait" #504 illegal code accepted
 bug "always_procedures/sens_assertion_action" #452 reads in an action block are in the sensitivity
 bug "always_procedures/sens_constant_index" #451 whole variables in the sensitivity
 bug "always_procedures/sens_part_select" #451 whole variables in the sensitivity
-bug "always_procedures/sens_read_contexts" #453 reads in a declaration initializer are missing
 bug "always_procedures/sens_struct_member" #451 whole variables in the sensitivity
 bug "always_procedures/sens_two_instances" #451 whole variables in the sensitivity
 bug "always_procedures/sens_variable_index" #451 whole variables in the sensitivity
@@ -122,7 +117,6 @@ bug "intra_assignment_timing/illegal_class_new" #486 illegal code accepted
 bug "intra_assignment_timing/nba_automatic_count" #383 legal code rejected
 bug "intra_assignment_timing/nba_program_region" #484 the update comes in the NBA region
 bug "intra_assignment_timing/repeat_or_events_block" #492 two events at one time count once
-bug "intra_assignment_timing/repeat_unknown_nba" #485 the assignment waits for events
 bug "event_control/selected_object_replaced" #457 a re-pointed handle is ignored
 bug "named_events/order_nonblocking" #456 an event is missed
 bug "intra_assignment_timing/nba_automatic_delay" #383 legal code rejected
@@ -135,24 +129,8 @@ bug "nonblocking_assignments/blocking_pattern_swap" #489 the new values are read
 bug "nonblocking_assignments/nba_class_new" #486 illegal code accepted
 bug "nonblocking_assignments/nba_dynamic_array_new" #486 illegal code accepted
 bug "nonblocking_assignments/nba_every_update_performed" #344 only the last update of a time step is seen
-bug "intra_assignment_timing/nba_order_released_variables" #923 released updates are performed variable by variable
-bug "intra_assignment_timing/nba_release_after_woken" #923 a released update is performed in the pass that released it
-bug "named_events/nb_trigger_order_edges" #923 the edge of an array element is seen after the whole pass
-bug "named_events/nb_trigger_order_updates" #923 `->>` triggers after all updates of the pass
-bug "nonblocking_assignments/nba_order_array_elements" #923 the edge of an array element is seen after the whole pass
-bug "nonblocking_assignments/nba_order_containers" #923 a change of size() is seen after the whole pass
-bug "nonblocking_assignments/nba_order_delayed_variables" #923 delayed updates are performed variable by variable
-bug "nonblocking_assignments/nba_order_kinds_interleaved" #923 the edge of a part of a variable is seen after the whole pass
-bug "nonblocking_assignments/nba_order_real_and_wide" #923 the edge of a select is seen after the whole pass
-bug "nonblocking_assignments/nba_order_select_control" #923 the edge of a select or an expression is seen after the whole pass
-bug "nonblocking_assignments/nba_order_struct_member" #923 the edge of a member is seen after the whole pass
-bug "nonblocking_assignments/nba_order_vector_parts" #923 the edge of a select is seen after the whole pass
-bug "nonblocking_assignments/nba_order_whole_aggregates" #923 the edge of a member or an element is seen after the whole pass
-bug "nonblocking_assignments/nba_order_written_twice" #923 the edge of an array element is seen after the whole pass
-refused "nonblocking_assignments/nba_order_class_property" TODO: Class property target
-bug "nonblocking_assignments/nba_dynamic_subarray_element" #491 internal error
 bug "procedural_continuous_assignments/assign_struct_member" #494 legal code rejected
-bug "procedural_continuous_assignments/force_array_element" #337 legal target rejected
+bug "procedural_continuous_assignments/force_array_element" #494 legal target rejected
 bug "procedural_continuous_assignments/force_mixed_members" #494 legal code rejected
 bug "procedural_continuous_assignments/force_nettype_net" #494 legal code rejected, and TODO: User-defined nettypes
 bug "procedural_continuous_assignments/force_variable_index" #494 legal code rejected
@@ -167,7 +145,6 @@ bug "nets_and_resolution/strength_highz_value" #488 the z level is ignored
 bug "nets_and_resolution/supply_nets_value" #501 the strength is not ignored
 bug "nets_and_resolution/var_drive_strength" #504 illegal code accepted
 bug "gates_and_switches/array_interconnect" #383 legal code rejected
-bug "gates_and_switches/output_bit_member" #499 z becomes 0
 bug "gate_and_net_delays/unpacked_net_delay" #383 legal code rejected, and TODO: Net delay
 bug "gate_and_net_delays/vector_net_delay_staggered" #498 one pending change for all bits
 bug "gates_and_switches/cmos_values" #506 x instead of the driven value
@@ -240,12 +217,10 @@ bug "modports/import_default_scope" #383 legal code rejected
 bug "modports/import_default_from_prototype" #546 the prototype's default argument
 bug "modports/inout_net_resolves" #545 drivers through a modport
 bug "virtual_interfaces/assign_follows_handle" #383 legal code rejected
-bug "virtual_interfaces/clocking_event_rebind" #437 a clocking block through a handle
-bug "virtual_interfaces/clocking_event" #437 a clocking block through a handle
 bug "virtual_interfaces/force_follows_handle" #383 legal code rejected
 bug "virtual_interfaces/force_release" #494 legal code rejected
-bug "virtual_interfaces/illegal_assertion_procedural" TODO: Assertion item declared inside a clocking block, and #586
-bug "virtual_interfaces/illegal_assertion_property" TODO: Assertion item declared inside a clocking block, and #586
+refused "virtual_interfaces/illegal_assertion_procedural" TODO: Assertion item declared inside a clocking block, and #586
+refused "virtual_interfaces/illegal_assertion_property" TODO: Assertion item declared inside a clocking block, and #586
 bug "virtual_interfaces/illegal_modport_compare" #504 illegal code accepted
 bug "virtual_interfaces/illegal_param_value_type" #504 illegal code accepted
 bug "virtual_interfaces/modport_from_handle" #383 legal code rejected
@@ -344,15 +319,12 @@ bug "concurrent_statements/cover_sequence_empty_match" #383 legal code rejected,
 bug "concurrent_statements/cover_property_vacuous_success" #526 the pass action does not run when an assertion succeeds vacuously
 bug "concurrent_statements/cover_sequence_multiplicity" #528 `cover sequence` reports only the first match of an attempt
 bug "concurrent_statements/expect_next_clocking_event" #671 `expect` starts on a clock tick that is already under way
-bug "concurrent_statements/expect_concurrent_calls" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
-bug "concurrent_statements/expect_automatic_argument" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
+refused "concurrent_statements/expect_concurrent_calls" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
+refused "concurrent_statements/expect_automatic_argument" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
 bug "concurrent_statements/illegal_cover_sequence_of_property" #504 illegal code accepted
-bug "concurrent_statements/immediate_in_cover_statement" #383 legal code rejected
-bug "concurrent_statements/immediate_in_fail_statement" #383 legal code rejected
-bug "concurrent_statements/immediate_in_pass_statement" #383 legal code rejected
 bug "concurrent_statements/pending_at_end" #665 an assertion still undecided at `$finish` runs its fail action
 bug "concurrent_statements/vacuity_abort" #673 an attempt accepted by `accept_on` counts as a nonvacuous success
-bug "concurrent_statements/expect_wide_automatic" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
+refused "concurrent_statements/expect_wide_automatic" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
 bug "concurrent_statements/vacuity_always_range" #652 a `|->` with a ranged antecedent reports its pass one tick late
 bug "procedural_assertions/action_writes_automatic_illegal" #504 illegal code accepted
 bug "procedural_assertions/action_const_cast" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
@@ -388,8 +360,8 @@ bug "procedural_assertions/reactive_glitch" #515 a procedural concurrent asserti
 bug "procedural_assertions/saved_per_attempt" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
 bug "procedural_assertions/static_loop_variable" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
 bug "assertion_clock_and_disable/clock_from_sequence" #679 a clock written under `not` stops with an internal error
-bug "assertion_clock_and_disable/clocking_block_outside_unclocked" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
-bug "assertion_clock_and_disable/clocking_input_equivalence" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "assertion_clock_and_disable/clocking_block_outside_unclocked" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "assertion_clock_and_disable/clocking_input_equivalence" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
 bug "assertion_clock_and_disable/clocking_input_skew" #504 illegal code accepted
 bug "assertion_clock_and_disable/default_clocking_nested_module" #383 legal code rejected
 bug "assertion_clock_and_disable/default_clocking_leads_multiclock" #680 a clock after `##1` replaces the default clock of the whole assertion, and TODO: Sequence automaton beyond one clock and no data
@@ -439,7 +411,7 @@ bug "sequence_operators/repetition_open_range" #528 `cover sequence` reports onl
 bug "sequence_operators/repetition_unbounded_range" #528 `cover sequence` reports only the first match of an attempt
 bug "sequence_declarations/bool_aggregate" #383 legal code rejected
 bug "sequence_declarations/automatic_actual" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
-bug "sequence_declarations/declared_in_clocking_block" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "sequence_declarations/declared_in_clocking_block" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
 bug "sequence_declarations/default_scope" #646 a sequence formal's default reads another formal, not the outer name
 bug "sequence_declarations/event_formal_comma" #383 legal code rejected, and TODO: Assertion clocks and sampled values beyond a plain packed variable on one edge
 bug "sequence_declarations/illegal_cycle_actual" #504 illegal code accepted
@@ -448,7 +420,7 @@ bug "sequence_declarations/illegal_formal_chandle" #504 illegal code accepted
 bug "sequence_declarations/optional_syntax" #383 legal code rejected
 bug "sequence_declarations/typed_cast_context" #645 a sequence or property actual is not cast before it replaces the formal
 bug "sequence_declarations/untyped_self_determined" #645 a sequence or property actual is not cast before it replaces the formal
-bug "property_declarations/declared_in_clocking_block" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
+refused "property_declarations/declared_in_clocking_block" TODO: Clocking blocks beyond #1step sampling and #0 drives of whole clockvars
 bug "property_declarations/recursion_after_other_advances" #383 legal code rejected, and TODO: Sequence automaton beyond one clock and no data
 bug "property_declarations/undecided_at_finish" #665 an assertion still undecided at `$finish` runs its fail action
 bug "property_declarations/declared_outside_modules" #648 asserting two package variables of one name crashes the compiler
@@ -651,7 +623,7 @@ bug "queues/method_insert_invalid" #401 `insert` and `delete` at an x or z index
 bug "queues/method_on_missing" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "queues/read_invalid_struct" #225 member initializers ignored in array elements
 bug "queues/ref_across_time" #118 a `ref` to a queue or array element stops the run when the container changes
-bug "queues/ref_assigned_itself" #721 assigning a queue to itself does not outdate references, and #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_assigned_itself" #118 assigning a queue to itself does not outdate references, and #118 a `ref` to a queue or array element stops the run when the container changes
 bug "queues/ref_assigned" #118 a `ref` to a queue or array element stops the run when the container changes
 bug "queues/ref_bounded_overflow" #118 a `ref` to a queue or array element stops the run when the container changes
 bug "queues/ref_growth" #118 a `ref` to a queue or array element stops the run when the container changes
@@ -672,7 +644,7 @@ bug "queues/write_invalid_high" #730 warnings the LRM requires for invalid conta
 bug "queues/write_invalid_struct" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "queues/write_invalid_wide" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "queues/write_invalid_unknown" #730 warnings the LRM requires for invalid container indices are off or missing
-bug "array_locator_methods/continuous_assignment" #383 legal code rejected, and #719 variables read only in an array method's `with` clause are not waited on
+bug "array_locator_methods/continuous_assignment" #383 legal code rejected
 bug "array_locator_methods/constant_function" #735 a constant function's index locators return positions, not indices
 bug "array_locator_methods/handle_unique_without_with" #736 `unique`, `min` and `max` without `with` are accepted on class handles
 bug "array_locator_methods/index_name_without_with" #383 legal code rejected
@@ -683,7 +655,7 @@ bug "array_ordering_and_reduction/reduce_empty" #737 `product` and `and` of an e
 bug "array_ordering_and_reduction/reduce_one_element" #740 a reduction of a one-element array does not return the element
 bug "array_ordering_and_reduction/sort_key_index" #718 `item.index` on a string element stops with an internal error
 bug "array_ordering_and_reduction/sort_slice" #720 an assignment to a queue slice is silently dropped
-bug "array_ordering_and_reduction/sum_in_always_comb" #719 variables read only in an array method's `with` clause are not waited on
+bug "array_ordering_and_reduction/sum_in_always_comb" #383 legal code rejected
 bug "array_ordering_and_reduction/sum_real_with" #383 legal code rejected
 bug "display_formatting/pattern_empty" #804 `%p` prints an empty array as `'{}` instead of `{}`
 bug "display_formatting/pattern_literal" #769 `%P` misprints or crashes on literals, enums and structs
@@ -743,7 +715,6 @@ bug "file_input/ungetc_next" #624 `$ungetc` returns the character instead of 0
 bug "memory_files/assoc_entry_unknown_key" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "memory_files/assoc_enum_index_gap" #797 `$readmem` misreads negative and unnamed indices of an associative array
 bug "memory_files/assoc_enum_index_unnamed" #797 `$readmem` misreads negative and unnamed indices of an associative array
-bug "memory_files/assoc_negative_index" #797 `$readmem` misreads negative and unnamed indices of an associative array
 bug "memory_files/file_address_after_last" #798 `$readmem` ignores a later `@` once a run has reached the end of the memory
 bug "memory_files/question_mark_digit" #803 `$readmem` takes `?` in a data file as a z digit
 bug "memory_files/read_enum_out_of_range" #634 `$readmem` loads a value that is no member of an enum
@@ -757,13 +728,11 @@ bug "vcd_files/escaped_name" #833 VCD: an escaped identifier loses its backslash
 bug "vcd_files/event_merge" #832 VCD: a dumped event keeps the object it named at `$dumpvars`
 bug "vcd_files/map_enum" #766 VCD: every variable is typed reg or wire, whatever its declared type
 bug "vcd_files/map_integral" #766 VCD: every variable is typed reg or wire, whatever its declared type
-bug "vcd_files/map_shortreal" #834 VCD: real values are not written with `%.16g`
 bug "vcd_files/net_types" #766 VCD: every variable is typed reg or wire, whatever its declared type
-bug "vcd_files/no_automatic" #767 VCD: an automatic variable of a named block is dumped, and #766 VCD: every variable is typed reg or wire, whatever its declared type
+bug "vcd_files/no_automatic" #766 VCD: every variable is typed reg or wire, whatever its declared type
 bug "vcd_files/one_bit_vector" #836 VCD: a vector has no index range, and `[0:0]` is a scalar
-bug "vcd_files/package_scope" #837 VCD: package and `$unit` variables are not dumped
-bug "vcd_files/real_values" #834 VCD: real values are not written with `%.16g`
 bug "vcd_files/ref_argument" #766 VCD: every variable is typed reg or wire, whatever its declared type
+bug "vcd_files/reference_index" #836 VCD: a vector has no index range, and `[0:0]` is a scalar
 bug "vcd_files/scope_function" #766 VCD: every variable is typed reg or wire, whatever its declared type
 bug "vcd_files/scope_task" #766 VCD: every variable is typed reg or wire, whatever its declared type
 bug "vcd_files/undone_change" #839 VCD: a variable that changes and returns in a step is not written
@@ -783,16 +752,10 @@ bug "query_functions/bits_function_string_illegal" #333 `$bits` of a call return
 bug "query_functions/bits_function_queue_illegal" #333 `$bits` of a call returning a queue or string is accepted
 bug "query_functions/bits_real_illegal" #504 illegal code accepted
 bug "query_functions/bits_unpacked_union_illegal" #504 illegal code accepted
-bug "query_functions/bounds_associative_empty" #777 array queries on an associative array return the index type, and #778 `$right` of an associative array with a signed index is -1
-bug "query_functions/bounds_associative" #777 array queries on an associative array return the index type, and #778 `$right` of an associative array with a signed index is -1
-bug "query_functions/bounds_associative_wide" #777 array queries on an associative array return the index type
 bug "query_functions/bounds_part_select" #815 a part-select or slice keeps the selected indices as its range
-bug "query_functions/bounds_scalar" #781 `$dimensions` of a 1-bit scalar is 0
 bug "query_functions/bounds_slice" #815 a part-select or slice keeps the selected indices as its range
-bug "query_functions/dimensions_constant_queue_illegal" #504 illegal code accepted
 bug "query_functions/dimensions_element_nonarray" #816 array queries count a dimension for enum, packed struct or string elements
 bug "query_functions/dimensions_enum" #816 array queries count a dimension for enum, packed struct or string elements
-bug "query_functions/dimensions_zero" #359 array query functions reject a `real` operand
 bug "query_functions/isunbounded_dollar_illegal" #504 illegal code accepted
 bug "query_functions/isunbounded_variable_illegal" #504 illegal code accepted
 bug "query_functions/query_dynamic_member" #164 `$+1` as an index
@@ -810,7 +773,6 @@ bug "math_and_bit_functions/bit_vector_associative" #784 `$countones` and `$coun
 bug "math_and_bit_functions/bit_vector_class" #784 `$countones` and `$countbits` do not count the bits of aggregate operands, and #475 the handle is streamed
 bug "math_and_bit_functions/bit_vector_dynamic" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 bug "math_and_bit_functions/discarded_without_cast" #843 no warning for a discarded system function result
-bug "math_and_bit_functions/random_upper_limit" #822 `$random` gives -2147483648 where the draw exceeds the largest integer
 bug "math_and_bit_functions/rtoi_out_of_range" #754 infinity and NaN convert to numbers, not x
 bug "math_and_bit_functions/bit_vector_string" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 bug "compiler_directives/argument_expanded_late" #786 macro arguments are expanded before substitution
@@ -864,7 +826,6 @@ refused "functions/name_outside_is_scope" #73 hierarchical name of a local
 refused "functions/static_init_before_call" #73 hierarchical name of a local
 refused "functions/static_procedural_assign" TODO: Force and procedural continuous assignment beyond a whole variable or net: `assign` of a static variable of a block
 refused "tasks_and_arguments/assign_from_automatic_task" TODO: Force and procedural continuous assignment beyond a whole variable or net: `force` or `assign` in a task
-refused "tasks_and_arguments/default_ignores_formals" #421 the default argument is refused
 refused "tasks_and_arguments/force_outlives_task" TODO: Force and procedural continuous assignment beyond a whole variable or net: `force` or `assign` in a task
 refused "tasks_and_arguments/ref_event_control" TODO: Event control that knows which term woke it: event control on a formal
 refused "tasks_and_arguments/ref_in_fork_join" #143 `ref` argument used in a `fork ... join`
@@ -965,6 +926,21 @@ refused "continuous_assignments/strength_order" TODO: `%v` strength format
 refused "nonblocking_assignments/nba_handle_at_execution" TODO: Class property target
 refused "nonblocking_assignments/nba_property_via_automatic_handle" TODO: Class property target
 refused "nonblocking_assignments/nba_property_via_queue" TODO: Class property target
+bug "intra_assignment_timing/nba_order_released_variables" #923 released updates are performed variable by variable
+bug "intra_assignment_timing/nba_release_after_woken" #923 a released update is performed in the pass that released it
+bug "named_events/nb_trigger_order_edges" #923 the edge of an array element is seen after the whole pass
+bug "named_events/nb_trigger_order_updates" #923 `->>` triggers after all updates of the pass
+bug "nonblocking_assignments/nba_order_array_elements" #923 the edge of an array element is seen after the whole pass
+bug "nonblocking_assignments/nba_order_containers" #923 a change of size() is seen after the whole pass
+bug "nonblocking_assignments/nba_order_delayed_variables" #923 delayed updates are performed variable by variable
+bug "nonblocking_assignments/nba_order_kinds_interleaved" #923 the edge of a part of a variable is seen after the whole pass
+bug "nonblocking_assignments/nba_order_real_and_wide" #923 the edge of a select is seen after the whole pass
+bug "nonblocking_assignments/nba_order_select_control" #923 the edge of a select or an expression is seen after the whole pass
+bug "nonblocking_assignments/nba_order_struct_member" #923 the edge of a member is seen after the whole pass
+bug "nonblocking_assignments/nba_order_vector_parts" #923 the edge of a select is seen after the whole pass
+bug "nonblocking_assignments/nba_order_whole_aggregates" #923 the edge of a member or an element is seen after the whole pass
+bug "nonblocking_assignments/nba_order_written_twice" #923 the edge of an array element is seen after the whole pass
+refused "nonblocking_assignments/nba_order_class_property" TODO: Class property target
 refused "procedural_continuous_assignments/assign_concat" TODO: Procedural `assign` / `deassign` of a concatenation of variables
 refused "procedural_continuous_assignments/deassign_concat" TODO: Procedural `assign` / `deassign` of a concatenation of variables
 refused "procedural_continuous_assignments/force_class_handle" #315 force of a string or class handle
@@ -976,7 +952,6 @@ refused "procedural_continuous_assignments/force_net_concat" TODO: `force` / `re
 refused "procedural_continuous_assignments/force_second_execution" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/force_string" #315 force of a string or class handle
 refused "procedural_continuous_assignments/illegal_force_mixed_concat" #504 illegal code accepted
-refused "procedural_continuous_assignments/illegal_force_unpacked_struct" #502 reported as unsupported
 refused "procedural_continuous_assignments/override_intra_assignment_delay" TODO: Intra-assignment timing on a write to a `force` target
 refused "procedural_continuous_assignments/pca_in_automatic_task" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/release_gate_variable" #107 a gate on a force target
@@ -1051,7 +1026,6 @@ refused "gates_and_switches/no_delay" TODO: Bidirectional pass switches
 refused "gates_and_switches/output_concatenation" TODO: Concatenation or part-select gate output terminal
 refused "gates_and_switches/output_element" #497 gate output in an unpacked array or structure
 refused "gates_and_switches/output_variable_member" #497 gate output in an unpacked array or structure
-refused "gates_and_switches/output_vector" #502 reported as unsupported
 refused "gates_and_switches/pull_ignored_strength" TODO: `%v` strength format
 refused "gates_and_switches/pull_overridden" TODO: `%v` strength format
 refused "gates_and_switches/pull_strength" TODO: `%v` strength format
@@ -1106,7 +1080,6 @@ refused "gate_and_net_delays/vector_net_delay" TODO: Rise, fall and turn-off del
 refused "gate_and_net_delays/wide_values_rise_fall" TODO: Rise, fall and turn-off delays
 refused "gate_and_net_delays/zero_delay_value" TODO: Rise, fall and turn-off delays
 refused "continuous_assignments/delay_unknown" TODO: Rise, fall and turn-off delays
-refused "nonblocking_assignments/nba_whole_queue_by_instance_name_forked" #490 hierarchical name as the target
 refused "port_declarations/ansi_explicit_ports" TODO: Net merging and aliasing below a whole net
 refused "port_declarations/ansi_explicit_elements" TODO: Net merging and aliasing below a whole net
 refused "port_declarations/ansi_port_name_space" TODO: Net merging and aliasing below a whole net
@@ -1238,7 +1211,6 @@ refused "virtual_interfaces/nonblocking_pulse" TODO: Such a term as the control 
 bug "virtual_interfaces/method_fork_join" #431 the fork acts on the wrong instance
 bug "virtual_interfaces/method_fork_none" #431 the fork acts on the wrong instance
 bug "virtual_interfaces/static_property_method" #432 the static property of the interface is not the one written
-refused "virtual_interfaces/name_write_wakes_handle" #490 a nonblocking write by hierarchical name in a task
 bug "virtual_interfaces/handle_delayed_element_wakes_name" #510 a timed write through a handle in shared code
 bug "virtual_interfaces/object_wait_own_class" #430 properties after a waited one are read at the wrong place
 bug "vcd_files/version_variable" #768 VCD: $version does not show the $dumpfile call
@@ -1255,7 +1227,7 @@ refused "programs/anonymous_reads_module" TODO: One signal map across top-level 
 refused "programs/checker_in_program" #138 checkers, and TODO: One signal map across top-level modules
 refused "programs/legal_alias" #542 `alias`
 refused "programs/legal_specify" TODO: Specify blocks, timing checks and back-annotation
-refused "programs/legal_static_deferred_assertion" TODO: Deferred immediate assertion reports, and #441
+refused "programs/legal_static_deferred_assertion" TODO: Deferred immediate assertion reports
 refused "programs/legal_udp_instance" TODO: User-defined primitives
 refused "programs/port_string_in_reactive" TODO: Port copies of strings, containers and aggregates
 refused "programs/top_level_references" TODO: One signal map across top-level modules
@@ -1373,7 +1345,7 @@ refused "concurrent_statements/clock_current_gate" TODO: Assertion clocks and sa
 refused "concurrent_statements/expect_abandoned" TODO: expect statement beyond one plain property per process
 refused "concurrent_statements/expect_disabled" TODO: expect statement beyond one plain property per process
 refused "concurrent_statements/expect_in_task" TODO: expect statement beyond one plain property per process
-refused "concurrent_statements/expect_next_statement_region" #490 hierarchical name as the target
+bug "concurrent_statements/expect_next_statement_region" #950 a module process does not continue in the Active region after `expect`
 refused "concurrent_statements/expect_vacuous_success" TODO: expect statement beyond one plain property per process
 refused "concurrent_statements/in_checker" TODO: Checkers
 refused "concurrent_statements/in_program" TODO: Iteration from the reactive region set back through Observed
@@ -1929,7 +1901,7 @@ refused "deferred_assertions/static_like_always_comb" TODO: Deferred immediate a
 refused "deferred_assertions/system_task_args_captured" TODO: Deferred immediate assertion reports
 refused "deferred_assertions/value_args_by_type" TODO: Deferred immediate assertion reports
 refused "deferred_assertions/task_action_with_delay" TODO: Deferred immediate assertion reports
-refused "literal_constants/string_to_resizable_byte_array" #753 a string literal cannot be assigned to a byte queue or dynamic array
+refused "literal_constants/string_to_resizable_byte_array" #365 a string literal cannot be assigned to a byte queue or dynamic array
 refused "strings/illegal_character_nonblocking" TODO: Nonblocking assignment to a string character
 refused "structures/array_slice" TODO: Struct-element array slice
 refused "structures/default_type_beside_union" TODO: Unpacked union with a non-integral member
@@ -1964,7 +1936,7 @@ refused "assignment_patterns/illegal_inout_port" #504 illegal code accepted
 refused "assignment_patterns/lhs_queue_source" #349 an assignment pattern cannot be assigned from a queue or dynamic array, and TODO: Assignment-pattern lvalue over a container, handle or non-variable source
 refused "assignment_patterns/lhs_typed" TODO: Assignment-pattern lvalue over a container, handle or non-variable source
 refused "type_compatibility_and_casting/bitstream_dynamic" #744 a bit-stream cast between two aggregate types is refused or crashes, and TODO: Bit-stream casting
-refused "type_compatibility_and_casting/bitstream_descending" #727 a cast between a packed value and an unpacked array is refused
+refused "type_compatibility_and_casting/bitstream_descending" #744 a cast between a packed value and an unpacked array is refused
 refused "type_compatibility_and_casting/bitstream_assoc" TODO: Bit-stream casting
 refused "type_compatibility_and_casting/bitstream_string_source" TODO: Bit-stream casting
 refused "type_compatibility_and_casting/bitstream_string" #744 a bit-stream cast between two aggregate types is refused or crashes
@@ -1993,7 +1965,7 @@ refused "array_assignment_and_arguments/arg_ref_resize" #724 a concatenation is 
 refused "array_assignment_and_arguments/assign_size_mismatch" TODO: Dynamic array or queue assigned to a fixed-size array
 refused "array_assignment_and_arguments/assign_to_fixed" TODO: Dynamic array or queue assigned to a fixed-size array
 refused "array_assignment_and_arguments/assign_wakes_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value
-refused "array_assignment_and_arguments/cast_packed_unpacked" #727 a cast between a packed value and an unpacked array is refused
+refused "array_assignment_and_arguments/cast_packed_unpacked" #744 a cast between a packed value and an unpacked array is refused
 refused "array_assignment_and_arguments/concat_assoc_item" TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/concat_bounded_queue" TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/concat_cast" TODO: Whole-array or slice assignment from a concatenation or streaming result
@@ -2134,35 +2106,11 @@ refused "file_input/scan_width_real" #86 `%e`, `%f`, `%g` scan conversions and `
 refused "file_input/scan_z_words" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/sscanf_from_bytes" #145 `$sscanf` from an unpacked array of `byte` is refused
 refused "file_input/sscanf_into_source" #87 scan and plusargs tasks require a literal format or search string
-refused "memory_files/assoc_wildcard" #58 `$writememh` / `$writememb` are not implemented
 bug "memory_files/uneven_subarrays" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets
 bug "random_variables_and_randomize/interface_handle_inactive" #564 `rand_mode` acts on the object, not the handle
 bug "query_functions/dimensions_constant_enum" #816 array queries count a dimension for enum, packed struct or string elements
-bug "query_functions/dimensions_constant_real" #359 array query functions reject a `real` operand
-bug "query_functions/dimensions_constant_scalar" #781 `$dimensions` of a 1-bit scalar is 0
-bug "query_functions/dimensions_constant_string_illegal" #504 illegal code accepted
 bug "tasks_and_arguments/default_label_from_outside" #911 a default argument sees the labels of an enum declared in its own subroutine's header
 bug "tasks_and_arguments/default_own_label_illegal" #911 a default argument sees the labels of an enum declared in its own subroutine's header
-refused "memory_files/write_2state" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_assoc_index_kinds" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_assoc_enum_index" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_assoc_of_arrays" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_assoc_range" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_assoc" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_enum" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_binary" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_hex" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_multi" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_no_addresses" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_multi_range" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_overwrites" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_packed_dimensions" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_start_above_finish" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_slice" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_partial_top_digit" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_start_only" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_subarray" #58 `$writememh` / `$writememb` are not implemented
-refused "memory_files/write_wide" #58 `$writememh` / `$writememb` are not implemented
 refused "vcd_files/array_argument" #62 `$dumpvars` dumps only the whole design
 refused "vcd_files/dumpfile_no_name" #831 `$dumpfile` without a file name is refused
 refused "vcd_files/levels_mixed" #62 `$dumpvars` dumps only the whole design
@@ -2172,7 +2120,6 @@ refused "vcd_files/levels_two" #62 `$dumpvars` dumps only the whole design
 refused "vcd_files/nested_struct" TODO: Waveform dump of signals that are not packed vectors
 refused "vcd_files/net_trireg" #62 `$dumpvars` dumps only the whole design, and #766 VCD: every variable is typed reg or wire, whatever its declared type, and TODO: trireg nets
 refused "vcd_files/no_unmapped" #835 VCD: a `chandle` and an unpacked union are dumped as `reg`, and TODO: Waveform dump of signals that are not packed vectors
-refused "vcd_files/reference_index" #767 VCD: an automatic variable of a named block is dumped, and #836 VCD: a vector has no index range, and `[0:0]` is a scalar
 refused "vcd_files/several_calls" #62 `$dumpvars` dumps only the whole design
 refused "time_and_simulation_control/delay_step" #454 `#1step` as a delay
 refused "time_and_simulation_control/global_precision_unused_directive" #793 `$timeunit` and `$timeprecision` are not supported, and #827 the global precision ignores a `timescale no element follows
@@ -2188,18 +2135,7 @@ refused "query_functions/bits_implementing_class" TODO: Non-integral leaf or ele
 refused "query_functions/bits_local_property_illegal" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "query_functions/bits_null_handle" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "query_functions/bits_this" TODO: Non-integral leaf or element in a streamed aggregate or container
-refused "query_functions/bounds_string" #119 `$size`, `$left` and `$right` of a `string` are refused
-refused "query_functions/dimension_out_of_range_constant" #167 a constant out-of-range dimension in an array query function is an error, not `x`
-refused "query_functions/dimension_out_of_range" #167 a constant out-of-range dimension in an array query function is an error, not `x`
-refused "query_functions/dimension_past_element" #167 a constant out-of-range dimension in an array query function is an error, not `x`
-refused "query_functions/dimension_variable_inner_dynamic" #779 an array query with a run-time dimension argument is refused
-refused "query_functions/dimension_unknown" #167 a constant out-of-range dimension in an array query function is an error, not `x`, and #779 an array query with a run-time dimension argument is refused
-refused "query_functions/dimension_variable_queue" #779 an array query with a run-time dimension argument is refused
-refused "query_functions/dimension_variable" #779 an array query with a run-time dimension argument is refused
-refused "query_functions/dimension_wide" #779 an array query with a run-time dimension argument is refused
 refused "query_functions/isunbounded_hierarchical" #116 `$isunbounded` of a path
-refused "query_functions/query_instance" #779 an array query with a run-time dimension argument is refused
-refused "query_functions/size_hierarchical" #780 array queries of a hierarchical reference are refused
 refused "math_and_bit_functions/bit_vector_nested" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 refused "math_and_bit_functions/bit_vector_sensitivity" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 refused "math_and_bit_functions/bit_vector_unpacked" #784 `$countones` and `$countbits` do not count the bits of aggregate operands

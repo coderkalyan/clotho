@@ -1673,6 +1673,53 @@ TEST_CASE("$random yields the deterministic signed-32 stream") {
           "-1992863214\n");
 }
 
+// Annex N's C code converts a real draw to a 32-bit integer, and a draw over a range that
+// ends near the largest one can exceed it. This seed's first draw does, in each of the
+// three branches of rtl_dist_uniform.
+TEST_CASE("a seeded draw above the largest integer gives the largest integer") {
+    const std::string out = run_capture(R"(
+        module top;
+            integer s1 = -1271221770, s2 = -1271221770, s3 = -1271221770, s4 = -1271221770;
+            initial
+                $display("%0d %0d %0d %0d", $random(s1), $dist_uniform(s2, -2147483647, 2147483647),
+                         $dist_uniform(s3, 0, 2147483647),
+                         $dist_uniform(s4, -2147483647 - 1, 2147483646));
+        endmodule
+    )");
+    CHECK(out == "2147483647 2147483647 2147483647 2147483646\n");
+}
+
+// The other distribution functions round a real to the nearest integer, and saturate
+// too. $dist_erlang's product of 800 draws underflows to 0, whose logarithm is
+// infinite, and a mean of 0 then gives no number at all.
+TEST_CASE("a $dist_ result outside the integers saturates") {
+    const std::string out = run_capture(R"(
+        module top;
+            integer a = 1, b = 1, c = 1, d = 1, e = 1;
+            initial
+                $display("%0d %0d %0d %0d %0d", $dist_erlang(a, 800, 100), $dist_erlang(b, 800, -100),
+                         $dist_erlang(c, 800, 0), $dist_normal(d, 2147483647, 1000000),
+                         $dist_normal(e, -2147483647, -1000000));
+        endmodule
+    )");
+    CHECK(out == "2147483647 -2147483648 0 2147483647 -2147483648\n");
+}
+
+// The unseeded stream makes the same conversion. Its draw 3378266 is the first that
+// exceeds the largest integer.
+TEST_CASE("an unseeded $random above the largest integer gives the largest integer") {
+    const std::string out = run_capture(R"(
+        module top;
+            integer v;
+            initial begin
+                repeat (3378265) v = $random;
+                $display("%0d", $random);
+            end
+        endmodule
+    )");
+    CHECK(out == "2147483647\n");
+}
+
 // The unseeded global $random stream restarts from power-on for EVERY design, not
 // merely the first one in the process. rt_random mutates the seed in place
 // (runtime/Random.cpp) and nothing else writes it, so before the run-start seam
@@ -1978,6 +2025,8 @@ TEST_CASE("large memory uses element-addressed access, not array-width integers"
 }
 
 // -- Unpacked array nonblocking writes (synchronous memories, phase 2) --
+
+std::string read_file(const char* path);
 
 // Write `text` to `path` for a $readmem test, replacing any existing file.
 // Binary: a text-mode stream rewrites \n as \r\n on Windows, and these fixtures
@@ -2811,6 +2860,218 @@ TEST_CASE("$readmem with a start or finish outside a whole memory loads nothing"
     CHECK(count_substr(err, "error: $readmemh: finish address -1 is outside the memory range [0:7]") == 2);
     CHECK(count_substr(err, "error: $readmemh: start address 9 is outside the memory range [0:7]") == 2);
     std::remove("clotho_readmem_wm_test.hex");
+}
+
+// LRM 21.5: the task reads the array, and an existing file is overwritten. A slice or row without
+// storage reads as x (7.4.5, Table 7-1), an absent container as empty; neither creates an entry.
+// A start or finish outside the array, or unknown, is an error that leaves the file alone.
+TEST_CASE("$writemem writes what a read of its array gives") {
+    const std::string                         design  = R"(
+        module m;
+            logic [7:0] d [];
+            logic [7:0] mem [0:3] = '{8'h10, 8'h11, 8'h12, 8'h13};
+            logic [7:0] rows [0:1][0:1] = '{default: 8'h07};
+            logic [7:0] nest [int][2];
+            int         queues [int][$];
+            string      name = "clotho_writemem_slice.hex";
+            logic [8*23-1:0] packed_name = "clotho_writemem_row.hex";
+            int at = 1, r = 5;
+            logic [3:0] unknown = 'x;
+            initial begin
+                $writememh("clotho_writemem_empty.hex", d);
+                $writememh("clotho_writemem_entry.hex", queues[5]);
+                $writememh(name, mem[at -: 3]);
+                $writememh("clotho_writemem_base.hex", mem[unknown +: 2]);
+                $writememh(packed_name, rows[r]);
+                $writememh("clotho_writemem_absent.hex", nest[5]);
+                $writememh("clotho_writemem_kept.hex", mem, 0, 4);
+                $writememh("clotho_writemem_kept.hex", mem, unknown);
+                $writememh("clotho_writemem_kept.hex", rows[r], 2);
+                $writememh("clotho_writemem_kept.hex", d, 0);
+                $writememh("clotho_writemem_kept.hex", mem[1:3], 0);
+                $writememh("clotho_writemem_kept.hex", mem[1:3], 1, 4);
+                $writememh("/nonexistent/clotho.hex", mem);
+                $display("%0d %0d", nest.num(), queues.num());
+            end
+        endmodule
+    )";
+    const std::pair<const char*, const char*> files[] = {
+        { "clotho_writemem_empty.hex", "" },
+        { "clotho_writemem_entry.hex", "" },
+        { "clotho_writemem_slice.hex", "xx\n10\n11\n" },
+        { "clotho_writemem_base.hex", "xx\nxx\n" },
+        { "clotho_writemem_row.hex", "xx\nxx\n" },
+        { "clotho_writemem_absent.hex", "xx\nxx\n" },
+        { "clotho_writemem_kept.hex", "stale\n" },
+    };
+    for (const auto& [path, text] : files) {
+        write_file(path, "stale\n");
+    }
+    CHECK(run_capture(design) == "0 0\n");
+    for (const auto& [path, text] : files) {
+        CAPTURE(std::string_view(path));
+        CHECK(read_file(path) == text);
+    }
+    const std::string err = run_capture_stderr(design);
+    CHECK(err.find("$writememh: finish address 4 is outside the memory range [0:3]") != std::string::npos);
+    CHECK(err.find("$writememh: start address 0 is outside the slice range [1:3]") != std::string::npos);
+    CHECK(err.find("$writememh: finish address 4 is outside the slice range [1:3]") != std::string::npos);
+    CHECK(err.find("$writememh: the start or finish address has an x or z bit") != std::string::npos);
+    CHECK(err.find("$writememh: start address 2 is outside the memory range [0:1]") != std::string::npos);
+    CHECK(err.find("$writememh: cannot open file '/nonexistent/clotho.hex'") != std::string::npos);
+    for (const auto& [path, text] : files) {
+        std::remove(path);
+    }
+}
+
+// The addresses of a load bound a write of the same call: in both orders, of rows, of a slice and
+// of an associative array, whose `@` addresses are hexadecimal for $writememb too (LRM 21.4).
+TEST_CASE("$writemem with addresses loads back through $readmem") {
+    CHECK(run_capture(R"(
+        module m;
+            class C; logic [4:0] w [0:1]; endclass
+            logic [7:0] rows [0:3][0:1], rows_back [0:3][0:1];
+            logic [7:0] mem [0:4] = '{8'h00, 8'h11, 8'h22, 8'h33, 8'h44};
+            logic [7:0] back [0:4] = '{default: 8'hee};
+            logic [7:0] aa [int], aa_back [int];
+            C c, c2;
+            initial begin
+                foreach (rows[i, j]) rows[i][j] = 8'(16 * i + j);
+                $writememh("clotho_writemem_rt.hex", rows, 2, 1);
+                $readmemh("clotho_writemem_rt.hex", rows_back, 2, 1);
+                $display("%h %h %h %h", rows_back[0][0], rows_back[1][1], rows_back[2][0], rows_back[3][0]);
+                $writememh("clotho_writemem_rt.hex", mem[1:3], 2, 3);
+                $readmemh("clotho_writemem_rt.hex", back[1:3], 2, 3);
+                $display("%h %h %h %h %h", back[0], back[1], back[2], back[3], back[4]);
+                aa[1] = 1; aa[5] = 5; aa[26] = 26;
+                $writememb("clotho_writemem_rt.bin", aa, 26, 5);
+                $readmemb("clotho_writemem_rt.bin", aa_back, 26, 5);
+                foreach (aa_back[i]) $display("%0d %0d", i, aa_back[i]);
+                c = new; c2 = new;
+                c.w = '{5'bz0101, 5'bx0101};
+                $writememh("clotho_writemem_rt.hex", c.w);
+                $readmemh("clotho_writemem_rt.hex", c2.w);
+                $display("%b %b", c2.w[0], c2.w[1]);
+            end
+        endmodule
+    )") == "xx 11 20 xx\nee ee 22 33 ee\n5 5\n26 26\nz0101 x0101\n");
+    std::remove("clotho_writemem_rt.hex");
+    std::remove("clotho_writemem_rt.bin");
+}
+
+// The addresses of an unsigned index order as unsigned numbers, and one its type lacks is an error.
+TEST_CASE("$writemem orders the addresses of an associative array as its index does") {
+    write_file("clotho_writemem_kept.hex", "stale\n");
+    const std::string err = run_capture_stderr(R"(
+        module m;
+            logic [7:0] a [bit [63:0]], by [byte], w [bit [31:0]];
+            initial begin
+                a[64'h1000] = 8'h11;
+                a[64'hffff_ffff_8000_0000] = 8'h22;
+                $writememh("clotho_writemem_high.hex", a, 64'h2000, 64'hffff_ffff_ffff_ffff);
+                by[1] = 1;
+                $writememh("clotho_writemem_kept.hex", by, 300);
+                $writememh("clotho_writemem_kept.hex", w, 64'hffff_ffff_ffff_fff0);
+            end
+        endmodule
+    )");
+    CHECK(read_file("clotho_writemem_high.hex") == "@ffffffff80000000\n22\n");
+    CHECK(read_file("clotho_writemem_kept.hex") == "stale\n");
+    CHECK(err.find("$writememh: start address 300 is outside the index type of the array") != std::string::npos);
+    CHECK(err.find("start address 18446744073709551600 is outside the index type") != std::string::npos);
+    std::remove("clotho_writemem_high.hex");
+    std::remove("clotho_writemem_kept.hex");
+}
+
+// A queue slice is clipped to the queue (LRM 7.10.1), unlike a slice of a fixed array, and a digit
+// with only some bits unknown is written as %h shows it (21.2.1.3). The task reads its array, so a
+// net array, a parameter and a memory another process drives are all legal.
+TEST_CASE("$writemem writes a clipped queue slice and arrays that nothing may assign") {
+    CHECK(run_capture(R"(
+        module m;
+            logic [7:0] q [$] = '{8'h11, 8'h22, 8'h33};
+            localparam logic [3:0] P [0:1] = '{4'b1x0z, 4'h2};
+            wire [3:0] net [0:1];
+            assign net[0] = 4'h3, net[1] = 4'h4;
+            task automatic show();
+                int fd;
+                string line;
+                fd = $fopen("clotho_writemem_q.hex", "r");
+                while ($fgets(line, fd) != 0) $write("%s", line);
+                $fclose(fd);
+                $display("-");
+            endtask
+            initial begin
+                #1;
+                $writememh("clotho_writemem_q.hex", q[1:5]);
+                show();
+                $writememh("clotho_writemem_q.hex", q[2:1]);
+                show();
+                $writememh("clotho_writemem_q.hex", P);
+                show();
+                $writememh("clotho_writemem_q.hex", net);
+                show();
+            end
+        endmodule
+    )") == "22\n33\n-\n-\nX\n2\n-\n3\n4\n-\n");
+    std::remove("clotho_writemem_q.hex");
+}
+
+// $writemem takes the arrays $readmem does (LRM 21.5, 7.4.3).
+TEST_CASE("$writemem rejects a packed variable and an array of reals") {
+    CHECK_FALSE(lower_text(R"(module m; logic [7:0] v; initial $writememh("f", v); endmodule)").ok);
+    CHECK_FALSE(lower_text(R"(module m; real r [0:1]; initial $writememh("f", r); endmodule)").ok);
+}
+
+// An address is judged as the whole argument, with its own width and sign: cut to 64 bits it
+// would select other words.
+TEST_CASE("$writemem rejects an address that 64 bits do not hold") {
+    write_file("clotho_writemem_kept.hex", "stale\n");
+    const std::string err = run_capture_stderr(R"(
+        module m;
+            logic [7:0] mem [0:3], n [-2:2];
+            logic [7:0] a [bit [71:0]], s [bit signed [71:0]];
+            initial begin
+                $writememh("clotho_writemem_kept.hex", mem, 65'h1_0000_0000_0000_0001);
+                $writememh("clotho_writemem_kept.hex", mem, 2.0**65);
+                $writememh("clotho_writemem_kept.hex", mem, $bitstoreal(64'h7ff8_0000_0000_0000));
+                $writememh("clotho_writemem_kept.hex", n, 64'hffff_ffff_ffff_ffff);
+                $writememh("clotho_writemem_kept.hex", mem, {1'bx, 64'h2});
+                a[1] = 1;
+                $writememh("clotho_writemem_kept.hex", a, 0, 72'h10_0000_0000_0000_0001);
+                s[72'h80_0000_0000_0000_0000] = 9;
+                s[4] = 4;
+                $writememh("clotho_writemem_high.hex", s, 0);
+            end
+        endmodule
+    )");
+    CHECK(read_file("clotho_writemem_kept.hex") == "stale\n");
+    CHECK(read_file("clotho_writemem_high.hex") == "@4\n04\n");
+    CHECK(count_substr(err, "has an x or z bit or is outside the addresses of the array") == 6);
+    CHECK(err.find("has no 64-bit address") == std::string::npos);
+    std::remove("clotho_writemem_kept.hex");
+    std::remove("clotho_writemem_high.hex");
+}
+
+// Clotho's `@` addresses are 64-bit numbers (#973): an index without one is warned of and left
+// out rather than written as another.
+TEST_CASE("$writemem warns of an associative index that no address holds") {
+    const std::string design = R"(
+        module m;
+            logic [7:0] a [bit signed [71:0]], b [bit signed [71:0]];
+            initial begin
+                a[-1] = 8'h5a;
+                a[72'h10_0000_0000_0000_0000] = 8'h07;
+                $writememh("clotho_writemem_wide.hex", a);
+                $readmemh("clotho_writemem_wide.hex", b);
+                $display("%0d %h", b.num(), b[-1]);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(design) == "1 5a\n");
+    const std::string err = run_capture_stderr(design);
+    CHECK(err.find("$writememh: an index of the array has no 64-bit address") != std::string::npos);
+    std::remove("clotho_writemem_wide.hex");
 }
 
 // A warning "shall be issued if the number of data words in the file differs from the number

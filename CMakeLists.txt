@@ -445,6 +445,41 @@ FetchContent_Declare(
   # one is required, and Clotho refuses the rest (Lowerer::bits_of_expr). The data-type
   # form keeps its size. Not upstream.
   #
+  # slang-array-query-non-array: IEEE 1800-2023 20.7 makes `$dimensions` 0 "for any
+  # other type" (a real, a class handle, ...) and the other query functions 'x on such
+  # an argument, which slang rejected. A scalar is a simple bit vector [0:0], with one
+  # dimension. Not upstream.
+  #
+  # slang-array-query-run-time-dimension: exports the dimension walk of the patch above, which
+  # it must follow, as Type::getDimension, and what a type alone answers as
+  # getArrayQuery. IEEE 1800-2023 20.7: a constant out-of-range dimension gives 'x,
+  # which slang rejected; only dimension 1 of an associative array is restricted by the index
+  # type, where any constant dimension was; `$right` of a signed index type is its highest
+  # value, not all ones; a constant query of an operand whose outermost dimension is variable-sized needs its value (LRM_NOTES 981); a query
+  # on an associative dimension returns `integer`, not the index type, unless the index is
+  # wider than 32 bits, then a 4-state type that holds its values (LRM_NOTES 252). Not
+  # upstream.
+  #
+  # slang-conditional-implication: Table 11-2 ranks `?:` above `->` and `<->`, so
+  # `a ? b : c -> d` is `(a ? b : c) -> d`. slang parsed `c -> d` as the third operand.
+  # Not upstream.
+  #
+  # slang-default-argument-scope: 13.5.3, a default argument "is evaluated in the scope
+  # containing the subroutine declaration", so a formal or local never hides a name in
+  # it and it cannot name one. slang looked in the subroutine first. The labels of an
+  # enum type that a formal declares inline stay visible. Not upstream.
+  #
+  # slang-for-type-reference: Annex A footnote 18, a type reference in a variable
+  # declaration needs `var`; slang did not ask for it in a `for` initializer. Not
+  # upstream.
+  #
+  # slang-tolerance-truncation: 11.4.13 truncates a real tolerance converted to an
+  # integral type. slang rounded it in a constant `+/-` range. Not upstream.
+  #
+  # slang-void-function-name: 13.4.1 forbids an object with the function's name inside
+  # its scope. A nonvoid function's return variable catches that; a void one has none.
+  # Not upstream.
+  #
   # slang-const-eval-if-violation: a constant function walked on through an if-else-if
   # series after a true condition, counted the final else as a second match, and took
   # an `if` nested in a branch for part of the series (LRM 12.4, 12.4.2). The two
@@ -461,6 +496,16 @@ FetchContent_Declare(
   # name only, so a simple name was undeclared. A simple name found above is also
   # recorded as an upward reference, as a dotted one is, so that a later instance of the
   # same body is not taken for a copy of this one. Not upstream.
+  #
+  # slang-nonblocking-targets: LRM 10.4.2 forbids a nonblocking assignment to an element
+  # of a dynamically sized array. slang tested the type of the variable, so it missed one
+  # held in a fixed array, and did not pass the kind of assignment to the elements of an
+  # assignment pattern, so it missed those and automatic variables there. The `with` range
+  # of a streaming target selects elements (11.4.14.4) and was not checked. Not upstream.
+  #
+  # slang-module-item-assertion: LRM Syntax 16-1 admits no simple immediate assertion as
+  # a module item. slang refused one only without a label, and refused a legal one in the
+  # action of an unlabeled module-item concurrent assertion (16.14.1). Not upstream.
   #
   PATCH_COMMAND  ${CMAKE_COMMAND} "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches"
                  "-DPATCH_SET_HASH=${clotho_slang_patch_hash}"

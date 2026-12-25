@@ -1115,6 +1115,21 @@ TEST_CASE("cli: -G overrides a type parameter of the top-level module") {
     }
 }
 
+TEST_CASE("cli: a library file does not rename the variables of the design's own `$unit`") {
+    // LRM 3.12.1: a -v file is a compilation unit of its own, and both units'
+    // variables are dumped. The one the design's own files make keeps the name.
+    const Scratch s;
+    s.write("top.sv",
+            "int g = 1;\n"
+            "module top; m a(); initial begin $dumpfile(\"d.vcd\"); $dumpvars; end endmodule\n");
+    s.write("lib.v", "int h = 2;\nmodule m; endmodule\n");
+    const Result r = s.run_in("run -Wno-unused top.sv -v lib.v");
+    REQUIRE_MESSAGE(r.code == 0, r.err);
+    const std::string vcd = clotho::test::detail::read_file(s.path("d.vcd"));
+    CHECK(std::regex_search(vcd, std::regex(R"(scope module \$unit \$end\n\$var reg 32 \S+ g \$end)")));
+    CHECK(std::regex_search(vcd, std::regex(R"(scope module \$unit_1 \$end\n\$var reg 32 \S+ h \$end)")));
+}
+
 TEST_CASE("cli: --libmap assigns sources to libraries and -L orders the lookup") {
     const Scratch s;
     s.write("la/leaf.sv", "module leaf; initial $display(\"leaf from la\"); endmodule\n");
@@ -1264,6 +1279,31 @@ endmodule
     const Result   r      = s.run(std::format("run --sanitize=bounds \"{}\"", design.string()));
     CHECK(r.code == 0);
     CHECK_MESSAGE(contains(r.err, "a[i + 0] = 3;\n  |     - ^^^^^\n"), r.err);
+}
+
+// LRM 20.7: a run-time dimension number that selects an associative dimension without an
+// integral index gives x, which --sanitize=bounds reports where the call is.
+TEST_CASE("cli: --sanitize=bounds reports an array query on a non-integral associative dimension") {
+    const Scratch  s;
+    const fs::path design = s.write("query.sv", R"(module top;
+  int aw[*];
+  integer n;
+  initial begin
+    n = 2;
+    $display("%0d", $size(aw, n));
+    n = 1;
+    $display("%0d", $size(aw, n));
+  end
+endmodule
+)");
+    const Result   on     = s.run(std::format("run --sanitize=bounds \"{}\"", design.string()));
+    CHECK(on.code == 0);
+    CHECK(on.out == "32\nx\n");
+    CHECK_MESSAGE(contains(on.err, "query.sv:8:"), on.err);
+    CHECK_FALSE(contains(on.err, "query.sv:6:"));
+    const Result off = s.run(std::format("run \"{}\"", design.string()));
+    CHECK(off.out == "32\nx\n");
+    CHECK_FALSE(contains(off.err, "array query"));
 }
 
 // LRM 21.3.3, 5.9: text shorter than the array is left-justified, so nothing is out of bounds.
