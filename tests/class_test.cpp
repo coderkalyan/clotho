@@ -1801,3 +1801,132 @@ TEST_CASE("%m in a package class method called from a module is the method's pat
         endmodule
     )") == "p.C.who\n");
 }
+
+// LRM 8.7: after the base class constructor, each property of the class gets its initializer
+// or its uninitialized value, so what a virtual method called from that constructor wrote to
+// a property of a subclass is replaced, at every level of the chain.
+TEST_CASE("construction: properties a base constructor wrote are initialized again") {
+    CHECK(run_capture(R"(
+        module m;
+          class H; endclass
+          event shared_ev;
+          class A;
+            function new(); hook(); endfunction
+            virtual function void hook(); endfunction
+          endclass
+          class B extends A;
+            int bi = 4;
+            int bp;
+            function new(); super.new(); $display("B %0d %0d", bi, bp); endfunction
+          endclass
+          class C extends B;
+            int i;
+            int j = 7;
+            string s;
+            int q[$];
+            H h;
+            event e = shared_ev;
+            function new(); super.new(); $display("C %0d %0d '%s' %0d %0d %0d", i, j, s, q.size(), h == null, e == shared_ev); endfunction
+            virtual function void hook();
+              H made = new;
+              bi = 9; bp = 9; i = 9; j = 9; s = "written"; q.push_back(9); h = made; e = null;
+              $display("hook %0d '%s' %0d %0d", i, s, q.size(), h != null);
+            endfunction
+          endclass
+          initial begin C c = new; end
+        endmodule
+    )") == "hook 9 'written' 1 1\n"
+           "B 4 0\n"
+           "C 0 7 '' 0 1 1\n");
+}
+
+// The arguments are evaluated and copied before the object's properties are initialized
+// (LRM 8.7, 13.5.1): a by-value formal keeps the value its actual had, and what the base
+// constructor writes through a ref to a subclass property is replaced by the initialization.
+TEST_CASE("construction: by-value and ref arguments that name the object's own properties") {
+    CHECK(run_capture(R"(
+        module m;
+          class A;
+            function new(int unused, string v, int n, int w[$], int k, ref int x, ref int r[$]);
+              $display("by value %0d %0d", v.len() == n, w.size() == k);
+              x = 9;
+              r.push_back(9);
+              $display("by ref %0d %0d", x, r[r.size() - 1]);
+            endfunction
+          endclass
+          class B extends A;
+            string s;
+            int q[$];
+            int x = 3;
+            int z[$];
+            function new(); super.new(fill(), s, s.len(), q, q.size(), x, z); endfunction
+            function int fill();
+              s = "a string long enough to live on the heap";
+              q.push_back(1);
+              return 0;
+            endfunction
+          endclass
+          initial begin
+            B b = new;
+            $display("after %0d %0d", b.x, b.z.size());
+          end
+        endmodule
+    )") == "by value 1 1\n"
+           "by ref 9 9\n"
+           "after 3 0\n");
+}
+
+// LRM 8.11, 13.5.3: `this` in a default argument value is the object the subroutine is called
+// on, also in a default written on an extern prototype.
+TEST_CASE("this in a default argument value is the called object") {
+    CHECK(run_capture(R"(
+        module m;
+          class B;
+            B me;
+            int p = 4;
+            function new(B b = this); me = b; endfunction
+            function int f(B b = this, int q = this.p); return (b == this) * 100 + q; endfunction
+            extern function int g(B b = this, int q = this.p);
+          endclass
+          function int B::g(B b, int q); return (b == this) * 100 + q; endfunction
+          class Caller;
+            int p = 8;
+            function void call(B b); $display("%0d %0d", b.f(), b.g()); endfunction
+          endclass
+          initial begin
+            B b = new;
+            Caller c = new;
+            $display("%0d", b.me == b);
+            c.call(b);
+          end
+        endmodule
+    )") == "1\n104 104\n");
+}
+
+// LRM 8.15: super.new shall be the first statement executed, which one in a begin-end block
+// or after a label is.
+TEST_CASE("super.new inside begin-end or after a label calls the base constructor") {
+    CHECK(run_capture(R"(
+        module m;
+          class Base;
+            int v;
+            function new(int n = 1); v = n; endfunction
+          endclass
+          class Blocked extends Base;
+            function new(int x); begin super.new(x); end endfunction
+          endclass
+          class Labelled extends Base;
+            function new(int x); first: super.new(x + 1); endfunction
+          endclass
+          class Nested extends Base;
+            function new(int x); begin : outer begin super.new(x + 2); end end endfunction
+          endclass
+          initial begin
+            Blocked a = new(5);
+            Labelled b = new(5);
+            Nested c = new(5);
+            $display("%0d %0d %0d", a.v, b.v, c.v);
+          end
+        endmodule
+    )") == "5 6 7\n");
+}
