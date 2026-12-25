@@ -162,9 +162,9 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     };
 
     const uint32_t ua   = design_.sched_state_.group_unit_anchor[g_];
-    std::string name = ua != SignalSlot::no_anchor ? unit_symbol(design_.tree_[ua]) + ".p" +
-                                                       std::to_string(design_.sched_state_.proc_sched_ord[proc_index])
-                                                   : std::string(kRootSymbol) + ".p" + std::to_string(proc_index);
+    std::string    name =
+      design_.tree_.code_symbol(ua) + ".p" +
+      std::to_string(ua != SignalSlot::no_anchor ? design_.sched_state_.proc_sched_ord[proc_index] : proc_index);
     if (members.size() > 1) {
         name += ".f" + std::to_string(members.size());
     }
@@ -179,6 +179,8 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     const auto build_member = [&](uint32_t m) {
         cur_proc_scope_ = all[m].scope;
         begin_member(all[m].ir);
+        member_.caller          = all[m].names_caller ? all[m].caller_kind : CallerKind::Allowed;
+        member_.checks_schedule = all[m].checks_schedule;
         build_str_temps();
         build_dynarr_temps();
         build_agg_elem_temps();
@@ -358,12 +360,8 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     emit_proc_publish_rng();
     emit_pcb_acts_link();
     // LRM 24.7. pcb->acts is linked after the initial suspend, so a queued program initial has no activation.
-    if (in_program_body_ && pcb_ != nullptr) {
-        auto*        live = llvm::BasicBlock::Create(ctx_, "program.initial.live", fn_);
-        llvm::Value* ctl  = b_.CreateLoad(b_.getInt32Ty(), pcb_field<&rt_proc::ctl>(pcb_));
-        b_.CreateCondBr(
-          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_ABORT)), b_.getInt32(0)), coro().program_end_bb, live);
-        b_.SetInsertPoint(live);
+    if (in_program_body_) {
+        emit_kill_check();
     }
     if (design_.subscribed_statically(proc_index)) {
         assert(std::ranges::all_of(members, [&](uint32_t m) { return design_.subscribed_statically(m); }) &&
@@ -950,6 +948,8 @@ void BodyEmitter::begin_subroutine(FunctionId id) {
 
     fn_ = design_.fn_decls_[static_cast<uint32_t>(id)];
     begin_member(f.ir);
+    member_.caller          = f.names_caller ? f.caller_kind : CallerKind::Allowed;
+    member_.checks_schedule = f.checks_schedule;
 
     llvm::Argument* const record = fn_->getArg(sig_->record);
     if (own_anchor_ != SignalSlot::no_anchor) {
@@ -1236,12 +1236,8 @@ void BodyEmitter::lower_task(FunctionId id) {
         }
     }
     // LRM 24.3. pcb->acts is null while queued.
-    if (f.is_fork_child && pcb_ != nullptr) {
-        auto*        alive = llvm::BasicBlock::Create(ctx_, "fork.child.alive", fn_);
-        llvm::Value* ctl   = b_.CreateLoad(b_.getInt32Ty(), pcb_field<&rt_proc::ctl>(pcb_));
-        b_.CreateCondBr(
-          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_ABORT)), b_.getInt32(0)), epilogue_bb, alive);
-        b_.SetInsertPoint(alive);
+    if (f.is_fork_child) {
+        emit_kill_check();
     }
     lower_region(ir_->root());
     branch_to(epilogue_bb);
@@ -1284,8 +1280,8 @@ void BodyEmitter::lower_task(FunctionId id) {
     emit_pcb_acts_unlink();
     emit_fork_record_abandon();
     if (f.is_fork_child) {
-        // A fork child is a thread (LRM 9.7): publish FINISHED, re-parent children,
-        // wake `await`ers. A `disable`-ended one is KILLED.
+        // A fork child is a thread (LRM 9.7): publish FINISHED, wake `await`ers and a
+        // parent in `wait fork`. A `disable`-ended one is KILLED.
         emit_proc_disable_kill();
     }
     if (own_process) {
@@ -1313,6 +1309,11 @@ void BodyEmitter::lower_task(FunctionId id) {
                                    : final_bb;
         b_.CreateCondBr(wake, has_bb, after);
         b_.SetInsertPoint(has_bb);
+        if (llvm::BasicBlock* skip = emit_unless_finishing(); skip != nullptr) {
+            llvm::IRBuilderBase::InsertPointGuard guard(b_);
+            b_.SetInsertPoint(skip);
+            b_.CreateBr(after);
+        }
         emit_wake_push(b_, parent, { .kind = RT_TRACE_CHILD, .obj = rec });
         b_.CreateBr(after);
         if (heap) {
@@ -1516,12 +1517,12 @@ void BodyEmitter::lower_call_inst(Index i) {
     if (f.is_dpi) {
         lower_dpi_call(i, ci, f);
         // A DPI import can call back into an export that calls $finish, so test rt_finishing after it.
-        emit_finish_check(design_.callee_may_finish(ci.func));
+        emit_stop_check(design_.queries_->call_stops(*ir_, i));
         return;
     }
     llvm::Function* cf = design_.sym(design_.fn_decls_[static_cast<uint32_t>(ci.func)]);
     lower_call_common(i, ci.func, cf, callee_record(ci.func), ci.args);
-    emit_finish_check(design_.callee_may_finish(ci.func));
+    emit_stop_check(design_.queries_->call_stops(*ir_, i));
 }
 
 // Lower a virtual method call (LRM 8.20). The null guard matches LRM 8.4.
@@ -1548,7 +1549,7 @@ void BodyEmitter::lower_virtual_call_inst(Index i) {
     // Every override has the signature of vci.func.
     llvm::Value* const callee = load_vtable_callee(vci, i);
     lower_call_common(i, vci.func, callee, design_.dispatch_record(), vci.args);
-    emit_finish_check(design_.virtual_call_may_finish());
+    emit_stop_check(design_.queries_->call_stops(*ir_, i));
 }
 
 void BodyEmitter::lower_call_common(Index        i,
@@ -1670,7 +1671,10 @@ void BodyEmitter::lower_task_call_inst(Index i) {
 
     b_.SetInsertPoint(cont_bb);
     service_call(call);
-    emit_finish_check(virt ? design_.virtual_call_may_finish() : design_.callee_may_finish(fid));
+    // A `kill` is polled after every instruction that parks, this one included.
+    if (design_.queries_->call_stops(*ir_, i).finish) {
+        emit_finish_check();
+    }
 }
 
 // Build the runtime rt_arg[] descriptor array for every $display-family call.
@@ -1716,7 +1720,7 @@ llvm::Value* BodyEmitter::build_rt_args(std::span<const Index> args, std::span<c
         const Plane   p    = value_of(args[k]);
         const ValueType t    = type_of(args[k]);
         llvm::Value*  elt  = b_.CreateConstInBoundsGEP1_32(sty, arr, k);
-        // FmtArg::is_time (signs bit 1) becomes rt_arg flags bit 3.
+        // FmtArg::unwatched (signs bit 1) becomes rt_arg flags bit 3.
         const uint32_t time_flag = (signs[k] & 2u) << 2;
         if (t.is_string) {
             // A string-object argument (%s): flag bit 1, val = the rt_string

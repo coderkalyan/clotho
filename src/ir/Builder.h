@@ -141,7 +141,7 @@ public:
     // storage, so a later write to the variable changes what it reads.
     Index load(Place place, SourceLoc loc);
     // A string method or stream target that writes the string at `dst` from `value`
-    // (StrItoa, StrHextoa, StrOctoa, StrBintoa, StrRealtoa, StrAppendPacked).
+    // (StrItoa, StrHextoa, StrOctoa, StrBintoa, StrRealtoa, StrAppendPacked, StrAppendByte).
     Index str_write(Tag tag, Place dst, Index value, SourceLoc loc);
 
     // Nonblocking intra-assignment delay `lvalue <= #delay value` (LRM 9.4.5):
@@ -255,6 +255,11 @@ public:
     // (a Kind::Class), yielding the object handle (a 2-state 64-bit value). The
     // constructor call is emitted separately.
     Index class_new(Ref class_type, SourceLoc loc);
+    // As class_new, leaving all but the events zero for the class_reset of each class.
+    Index class_new_bare(Ref class_type, SourceLoc loc);
+    // Gives members [first, first + count) of the object body `body` their
+    // uninitialized values (LRM 8.7).
+    void class_reset(Place body, uint32_t first, uint32_t count, SourceLoc loc);
     // Dereference a class object handle value to the aggregate place rooted at the
     // object body. `handle` is the loaded handle value; `class_type` the Kind::Class
     // giving the body layout. A following member_select addresses a property.
@@ -403,20 +408,6 @@ public:
     Index str_putc(Place str, Index index, Index ch, SourceLoc loc);
     // s.substr(i, j): a new string value from the source string `str`.
     Index str_substr(Index str, Index i, Index j, SourceLoc loc);
-    // One row of the enum_name member table: the member's value as its must-plane
-    // bytes ((width+7)/8, little-endian; the same length for every row) and its
-    // source name.
-    struct EnumNameRow {
-        std::span<const uint8_t> value;
-        std::string_view         name;
-    };
-    // e.name(): a new string value naming the enum member whose value equals
-    // `val`. `members` is the value/source-name table in declaration order; the
-    // runtime byte-compares `val`'s must plane against each row. With
-    // `fmt_fallback` set, a value matching no member renders as a decimal leaf
-    // instead of "" — LRM 21.2.1.6's rule for `%p` of an enum, as against LRM
-    // 6.19.2's "" for `.name()`.
-    Index enum_name(Index val, std::span<const EnumNameRow> members, bool fmt_fallback, bool is_signed, SourceLoc loc);
     // Guard a tagged-union member access against the union's current tag (LRM
     // 11.9). `tag` is the extracted tag value, `expected` the accessed member's
     // fieldIndex, `is_write` true for an assignment, `member` the accessed
@@ -429,21 +420,9 @@ public:
                        std::string_view                  member,
                        std::span<const std::string_view> names,
                        SourceLoc                         loc);
-    // One member of the tagged_fmt_p table: its source name, its own payload width
-    // in bits (0 for a `void` member), and whether that payload is signed.
-    struct TaggedFmtRow {
-        std::string_view name;
-        uint32_t         width;
-        bool             is_signed;
-    };
-    // %p of a tagged union (LRM 21.2.1.6): a new string value holding
-    // `tag:value` for whichever member `value`'s tag selects. `width` is the flat
-    // value's total width and `tag_bits` its high discriminant bits.
-    Index tagged_fmt_p(Index                          value,
-                       uint32_t                       width,
-                       uint32_t                       tag_bits,
-                       std::span<const TaggedFmtRow>  members,
-                       SourceLoc                      loc);
+    // `value`, of type `type`, as a new string value: `%p` or, by `mode`, another form.
+    // `desc` is the PrintKind byte string of its source type.
+    Index format_p(const Operand& value, Ref type, std::string_view desc, FormatPMode mode, SourceLoc loc);
     // Packed cast of a string to target packed type `type`.
     Index str_to_packed(Index str, Ref type, SourceLoc loc);
 
@@ -591,6 +570,8 @@ public:
     // until the attempt it just requested resolves, then resume it in the Reactive
     // region. The request itself is a Store the caller emits first. A statement.
     Index expect_wait(uint32_t monitor, SourceLoc loc);
+    // Whether a thread is still parked in `monitor`'s queue. A 1-bit value.
+    Index expect_waiting(uint32_t monitor, SourceLoc loc);
     // The wake half: `resolved` high means `monitor`'s in-flight attempt reached a
     // verdict this cycle, so every waiter it holds goes onto the reactive ring.
     // Emitted into the monitor's own Observed process. A statement.
@@ -636,10 +617,6 @@ public:
     // will meet a %t.
     Index sformat_dyn(Place dst, Index fmt_value, std::span<const FmtArg> args, uint64_t tick_scale, SourceLoc loc);
     Index sformatf_dyn(Index fmt_value, std::span<const FmtArg> args, uint64_t tick_scale, SourceLoc loc);
-    // %p of a queue / dynamic array: render `'{e0, e1, ...}` over the runtime
-    // element count. `handle` is the container place, `container_type` the
-    // interned Queue / DynArray type. Yields a new string value.
-    Index container_fmt_p(Place handle, Ref container_type, SourceLoc loc);
     // $ferror: write descriptor `fd`'s error message into the string at `dst`.
     // Yields the error code.
     Index ferror(Place dst, Index fd, SourceLoc loc);
@@ -685,9 +662,9 @@ public:
                    uint32_t                defer = 0,
                    Index                   path  = kNoIndex,
                    std::string_view        tail  = {});
-    // $fflush: flush the descriptor `handle`'s output buffers. The no-argument
-    // form passes a constant 0 (the runtime flushes every open stream).
-    Index fflush(Index handle, SourceLoc loc);
+    // $fflush: flush the descriptor `handle`'s output buffers when `has_arg` is
+    // 1, or every open stream when `has_arg` is 0 (LRM 21.3.6).
+    Index fflush(Index handle, uint32_t has_arg, SourceLoc loc);
     // Report an event of `kind` at `loc` when the 1-bit `predicate` is true.
     Index report_if(Index predicate, ReportKind kind, SourceLoc loc);
     // $readmemh / $readmemb: load the file `filename` names into the array at
@@ -703,8 +680,9 @@ public:
     Index timeformat(Index units, Index precision, Index suffix_value, Index min_width, SourceLoc loc);
 
     // -- Value-change dump (VCD; see docs/design/waveforms.md) --
-    // $dumpfile: set the output path to the `filename` value.
-    Index dump_file(Index filename, SourceLoc loc);
+    // $dumpfile: set the output path to `filename` and record the call text for
+    // the $version section (LRM 21.7.2.3).
+    Index dump_file(Index filename, Index call_text, SourceLoc loc);
     // $dumpvars (whole-design form): begin dumping every dumpable signal. The
     // backend supplies the signal set; this node carries no operands.
     Index dump_vars(SourceLoc loc);
@@ -756,8 +734,8 @@ public:
     // `str`. No SSA operands.
     Index test_plusargs(std::string_view str, SourceLoc loc);
     // $value$plusargs(user_string, var): on a matching plusarg, convert its
-    // remainder per `conv` ('d'/'o'/'b'/'h'/'s') into the output place `dst`
-    // and yield nonzero; otherwise leave `dst` untouched and yield 0. `prefix`
+    // remainder per `conv`, a lowercase format character, into the output place
+    // `dst` and yield 1; otherwise leave `dst` untouched and yield 0. `prefix`
     // is the plusarg_string portion of user_string.
     Index value_plusargs(Place dst, std::string_view prefix, char conv, SourceLoc loc);
 

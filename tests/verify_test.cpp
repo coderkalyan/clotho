@@ -440,6 +440,7 @@ TEST_CASE("typing: every custom opcode is typed") {
         module m;
           typedef struct { int a; byte b; } st;
           class c; virtual function int get(); return 0; endfunction endclass
+          class d extends c; endclass
           wire w; wand wa; wor wo; tri0 t0; wire ws;
           assign w = 1'b0, w = 1'b1, wa = 1'b0, wa = 1'b1, wo = 1'b0, wo = 1'b1, t0 = 1'bz;
           assign (strong0, weak1) ws = 1'b0;
@@ -459,6 +460,7 @@ TEST_CASE("typing: every custom opcode is typed") {
           initial begin
             vif = bus;
             vif.data = v;
+            obj = d::new;
             obj = new;
             i = f(1) + obj.get();
             b = v[i];
@@ -516,10 +518,8 @@ TEST_CASE("verify: an override mark names a Store and lvalues of signals before 
     const Index ap  = t.b.store(dst, k, kLoc);
     t.b.mark_override(ap, OverrideKind::ForceApply, state);
     const Place val = t.signal(u32);
-    const Index sa  = t.b.store(dst, k, kLoc);
-    t.b.mark_override(sa, OverrideKind::SiteApply, state, val);
-    const Index rs = t.b.store(dst, k, kLoc);
-    t.b.mark_override(rs, OverrideKind::Resolve);
+    const Index rs  = t.b.store(dst, k, kLoc);
+    t.b.mark_override(rs, OverrideKind::Resolve, state, val);
     CHECK(t.verified().empty());
 }
 

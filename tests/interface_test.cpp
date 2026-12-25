@@ -710,3 +710,53 @@ TEST_CASE("virtual interface: a parameter read in an inferred sensitivity") {
     )");
     CHECK(out == "6 6\n");
 }
+
+// LRM 9.2.2.2.1: `always_comb` is sensitive to what a function called in it reads, a
+// function of the interface a virtual interface names included, and what it reads is the
+// member of the instance the handle holds: a change in another instance does not run the
+// block. `always @*` does not follow a called function's reads (9.2.2.2.2).
+TEST_CASE("virtual interface: always_comb follows the reads of a function called through a handle") {
+    constexpr std::string_view src = R"(
+        interface I;
+          int a, b;
+          function int get(); return a; endfunction
+          function int sum(); return a + b; endfunction
+          function automatic int init(); int t = a; return t; endfunction
+        endinterface
+        module m;
+          I i0(), i1();
+          virtual I v = i0;
+          virtual I nv;
+          int y1, y2, y3, y4, y5, y6, s, runs;
+          function int wrap(); return v.get(); endfunction
+          function int by_formal(virtual I x); return x.a; endfunction
+          always_comb begin runs++; y1 = v.get(); end
+          always_comb y2 = v.sum();
+          always_comb y3 = v.init();
+          always_comb y4 = (nv != null) ? nv.get() : -1;
+          always_comb y5 = wrap();
+          always_comb y6 = by_formal(v);
+          always @* s = v.get();
+          task show();
+            #1 $display("%0d %0d %0d %0d %0d %0d %0d %0d", y1, y2, y3, y4, y5, y6, s, runs);
+          endtask
+          initial begin
+            i1.a = 7;
+            show();
+            i0.a = 3; show();
+            i0.b = 10; show();
+            v = i1; show();
+            i1.a = 8; show();
+            nv = i0; show();
+            i0.a = 4; show();
+          end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "0 0 0 -1 0 0 0 1\n"
+                              "3 3 3 -1 3 3 0 2\n"
+                              "3 13 3 -1 3 3 0 2\n"
+                              "7 7 7 -1 7 7 7 3\n"
+                              "8 8 8 -1 8 8 7 4\n"
+                              "8 8 8 3 8 8 7 4\n"
+                              "8 8 8 4 8 8 7 4\n");
+}

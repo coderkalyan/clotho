@@ -15,7 +15,7 @@ using namespace rt_internal;
 namespace {
 
 const RuntimeWheel* unwrap(const rt_wheel* w) {
-    return reinterpret_cast<const RuntimeWheel*>(w->storage);
+    return &reinterpret_cast<const WheelState*>(w->storage)->wheel;
 }
 
 clotho::Timer& unwrap(rt_timer* t) {
@@ -600,11 +600,11 @@ extern "C" void rt_intra_reset(void) {
 }
 
 extern "C" void rt_wheel_init(rt_wheel* wheel) {
-    new (wheel->storage) RuntimeWheel;
+    new (wheel->storage) WheelState;
 }
 
 extern "C" void rt_wheel_deinit(rt_wheel* wheel) {
-    unwrap(wheel)->~RuntimeWheel();
+    state_of(wheel)->~WheelState();
 }
 
 extern "C" uint64_t rt_wheel_now(const rt_wheel* wheel) {
@@ -840,10 +840,6 @@ void finish_report(const char* banner, uint64_t now, int32_t arg) {
         std::fputs(line.c_str(), stderr);
         std::fflush(stderr);
     }
-    // Flush and close the VCD while the design's stack (state + wheel the engine
-    // points at) is still live: the drain stops before its own close at
-    // wheel-drain. A no-op when no dump is open.
-    rt_vcd_close();
 }
 
 } // namespace
@@ -1142,6 +1138,9 @@ extern "C" void rt_sim_run(void* state, void* wheel, void (*drain)(void*, void*)
         rt_finishing = 0;
         finals(state, wheel);
     }
+    // The dump closes after the final blocks, so what they write (a $dumpall, a value they change)
+    // is dumped at the end time (LRM 9.2.3). The fatal exits close it themselves.
+    rt_vcd_close();
 #ifdef CLOTHO_EXTRA_ASSERTS
     // A final block is a trace too, so the checker is asked again.
     const bool traced = rt_trace_halted() != 0;
@@ -1161,7 +1160,7 @@ extern "C" void rt_sim_run(void* state, void* wheel, void (*drain)(void*, void*)
     // model. An interrupted run reports what it covered so far.
     rt_cover_report();
     if (halt != Halt::None || traced) {
-        // The dump is closed by the drain; this is every other open file, which the
+        // The dump was closed above; this is every other open file, which the
         // process would flush on exit but a host that keeps running would not.
         std::fflush(nullptr);
     }
@@ -1472,6 +1471,34 @@ void proc_maybe_free(rt_proc* p) {
     g_proc_free = p;
 }
 
+// Take each completed block that the tree no longer needs out of it, from `p`
+// upward (see rt_proc_thread_done in Runtime.h). A static block has no parent
+// and is never taken out.
+void proc_retire(rt_proc* p) {
+    while (p != nullptr && (p->ctl & (RT_PROC_DONE | RT_PROC_STATIC)) == RT_PROC_DONE) {
+        rt_proc* const parent = p->parent;
+        if (p->first_child != nullptr) {
+            if (p->obj != nullptr) {
+                return;
+            }
+            while (rt_proc* const child = p->first_child) {
+                proc_unlink(child);
+                child->ctl |= RT_PROC_ADOPTED;
+                proc_link_child(parent, child);
+            }
+        }
+        proc_unlink(p);
+        p->parent   = nullptr;
+        p->next_sib = nullptr;
+        p->prev_sib = nullptr;
+        p->ctl &= ~static_cast<uint32_t>(RT_PROC_DONE);
+        assert(p->refs != 0 && "a block in the tree holds a reference for its thread");
+        p->refs -= 1;
+        proc_maybe_free(p);
+        p = parent;
+    }
+}
+
 } // namespace
 
 // Every process-global growable pool back to power-on (declared Runtime.h:1472).
@@ -1585,16 +1612,20 @@ extern "C" void* rt_proc_alloc(void* parent) {
     p->ctl     = RT_PROC_RUNNING;
     p->refs    = 1; // the live thread
     proc_link_child(static_cast<rt_proc*>(parent), p);
+    if (parent != nullptr) {
+        static_cast<rt_proc*>(parent)->live_children += 1;
+    }
     return p;
 }
 
-extern "C" void* rt_proc_mark_kill(void* pcb, uint32_t with_self) {
-    auto*    root  = static_cast<rt_proc*>(pcb);
-    rt_proc* chain = nullptr;
+namespace {
+
+// Mark the live blocks of `root`'s subtree and prepend them to `chain`.
+rt_proc* proc_mark_kill(rt_proc* root, bool with_self, rt_proc* chain) {
     // Depth-first over the subtree, using `parent` to backtrack rather than a stack:
     // the tree is arbitrarily deep (a UVM phase forks per component) and this runs
     // inside a simulation step.
-    rt_proc* p = with_self != 0 ? root : root->first_child;
+    rt_proc* p = with_self ? root : root->first_child;
     while (p != nullptr) {
         const uint32_t state = p->ctl & RT_PROC_STATE_MASK;
         if (state != RT_PROC_FINISHED && state != RT_PROC_KILLED && (p->ctl & RT_PROC_ABORT) == 0) {
@@ -1623,62 +1654,40 @@ extern "C" void* rt_proc_mark_kill(void* pcb, uint32_t with_self) {
     return chain;
 }
 
-extern "C" void* rt_proc_complete(void* pcb, void** fork_waiters_out) {
+} // namespace
+
+extern "C" void* rt_proc_mark_kill(void* pcb, uint32_t with_self) {
+    return proc_mark_kill(static_cast<rt_proc*>(pcb), with_self != 0, nullptr);
+}
+
+extern "C" void* rt_proc_mark_kill_list(void* const* pcbs, uint32_t n, uint32_t with_self) {
+    rt_proc* chain = nullptr;
+    for (uint32_t i = 0; i < n; ++i) {
+        chain = proc_mark_kill(static_cast<rt_proc*>(pcbs[i]), with_self != 0, chain);
+    }
+    return chain;
+}
+
+extern "C" void* rt_proc_complete(void* pcb, void** fork_waiter_out) {
     auto*          p       = static_cast<rt_proc*>(pcb);
     const uint32_t killed  = p->ctl & RT_PROC_ABORT;
     p->ctl  = (p->ctl & ~static_cast<uint32_t>(RT_PROC_STATE_MASK | RT_PROC_ABORT)) |
              (killed != 0 ? RT_PROC_KILLED : RT_PROC_FINISHED);
-    // Re-parent live children onto this thread's own parent, so a later
-    // `disable fork` / `kill` still reaches them (LRM 9.6.3: descendants include
-    // those of children that already terminated), and so "no live descendants" stays
-    // exactly `first_child == nullptr`.
-    rt_proc* child = p->first_child;
-    while (child != nullptr) {
-        rt_proc* next = child->next_sib;
-        proc_link_child(p->parent, child);
-        child = next;
-    }
-    p->first_child = nullptr;
-    rt_proc* parent = p->parent;
-    proc_unlink(p);
-    p->parent   = nullptr;
-    p->next_sib = nullptr;
-    p->prev_sib = nullptr;
-    if (fork_waiters_out != nullptr) {
-        *fork_waiters_out = nullptr;
-        // `wait fork`: the caller is due when its subtree is empty, which after
-        // re-parenting is exactly first_child == NULL.
-        if (parent != nullptr && (parent->ctl & RT_PROC_WAIT_FORK) != 0 &&
-            parent->first_child == nullptr) {
-            parent->ctl &= ~static_cast<uint32_t>(RT_PROC_WAIT_FORK);
-            *fork_waiters_out = parent->waiters;
-            parent->waiters   = nullptr;
-        }
+    *fork_waiter_out      = nullptr;
+    rt_proc* const parent = p->parent;
+    if (parent != nullptr && (p->ctl & RT_PROC_ADOPTED) == 0 && --parent->live_children == 0) {
+        *fork_waiter_out    = parent->fork_waiter;
+        parent->fork_waiter = nullptr;
     }
     void* w    = p->waiters;
     p->waiters = nullptr;
     return w;
 }
 
-extern "C" void rt_proc_adopt(void* to, void* from) {
-    auto*    np    = static_cast<rt_proc*>(to);
-    auto*    p     = static_cast<rt_proc*>(from);
-    rt_proc* child = p->first_child;
-    while (child != nullptr) {
-        // `next` before the re-link: proc_link_child rewrites child->next_sib.
-        rt_proc* next = child->next_sib;
-        proc_link_child(np, child);
-        child = next;
-    }
-    p->first_child = nullptr;
-}
-
 extern "C" void rt_proc_thread_done(void* pcb) {
     auto* p = static_cast<rt_proc*>(pcb);
-    if (p->refs != 0) {
-        p->refs -= 1;
-    }
-    proc_maybe_free(p);
+    p->ctl |= RT_PROC_DONE;
+    proc_retire(p);
 }
 
 extern "C" void rt_proc_obj_retain(void* pcb) {
@@ -1696,10 +1705,13 @@ extern "C" void rt_proc_obj_release(void* pcb, [[maybe_unused]] void* obj) {
     // the finalizing object from its creation until here.
     assert(p->obj == obj && "a process object finalizes while it is its block's memo");
     p->obj = nullptr;
-    if (p->refs != 0) {
-        p->refs -= 1;
+    assert(p->refs != 0);
+    p->refs -= 1;
+    if ((p->ctl & RT_PROC_DONE) != 0) {
+        proc_retire(p); // frees it if it leaves the tree
+    } else {
+        proc_maybe_free(p);
     }
-    proc_maybe_free(p);
 }
 
 extern "C" uint32_t rt_proc_pool_blocks(void) {

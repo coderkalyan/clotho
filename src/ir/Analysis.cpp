@@ -34,7 +34,8 @@ namespace {
 // coordinates of the root's storage: for a packed net, the bit within the
 // vector; for a fixed unpacked array of packed elements, `leaf ordinal * element
 // width + bit within the element`, leaves in row-major order (the backend's flat
-// array storage model). Mirrors the frontend's net_region_of.
+// array storage model). The frontend's Lowerer::net_bits answers the same question over the
+// AST, with its own numbering.
 //
 // `whole` marks a store whose bits cannot be pinned (a run-time index, an
 // unpacked-struct member): the caller then marks every bit driven. `empty` marks
@@ -1015,12 +1016,9 @@ struct ValueSweep {
     // allowlist: a tag not named here is not assumed known.
     static bool known_four_state(Inst::Tag t) {
         switch (t) {
-            // LRM 6.16.9: atoi() and its kin return `integer` read from the
-            // string's characters, which hold no x or z.
+            // LRM 6.16.9: atoi() reads decimal digits only, which hold no x or z. The
+            // other atoi functions take x and z digits (5.7.1), so they are not listed.
             case Inst::Tag::StrAtoi:
-            case Inst::Tag::StrAtohex:
-            case Inst::Tag::StrAtooct:
-            case Inst::Tag::StrAtobin:
             // A string's bytes as a packed value: characters hold no x or z.
             case Inst::Tag::StrToPacked:
             // A real holds no x or z, so neither does the integer or bit pattern
@@ -1146,6 +1144,7 @@ struct ValueSweep {
                     break;
 
                 case Inst::Tag::ClassNew:
+                case Inst::Tag::ClassNewBare:
                     // The object handle is a 2-state 64-bit pointer; never x/z.
                     val_z[raw] = 0;
                     val_x[raw] = 0;
@@ -1631,6 +1630,7 @@ struct ValueSweep {
                 case Inst::Tag::StrobePend:
                 case Inst::Tag::ReactivePend:
                 case Inst::Tag::ExpectWait:
+                case Inst::Tag::ExpectWaiting:
                 case Inst::Tag::ExpectWake:
                 // Process control (LRM 9.7): a status word, a handle, or a
                 // statement -- all definite 2-state, none derived from an operand's
@@ -1666,6 +1666,7 @@ struct ValueSweep {
                 case Inst::Tag::UrandomRange:
                 case Inst::Tag::ObjRandom:
                 case Inst::Tag::ObjRandSeed:
+                case Inst::Tag::ClassReset:
                 case Inst::Tag::RandcNext:
                 case Inst::Tag::EventTrigger:
                 case Inst::Tag::EventTriggerNb:
@@ -1684,15 +1685,14 @@ struct ValueSweep {
                 case Inst::Tag::StrCmp:
                 case Inst::Tag::StrICmp:
                 case Inst::Tag::StrRepl:
-                case Inst::Tag::TaggedFmtP:
                 case Inst::Tag::StrUpper:
                 case Inst::Tag::StrLower:
                 case Inst::Tag::StrSubstr:
-                case Inst::Tag::EnumName:
-                case Inst::Tag::ContainerFmtP:
+                case Inst::Tag::FormatP:
                 case Inst::Tag::StrFromPacked:
                 case Inst::Tag::StrToPacked:
                 case Inst::Tag::StrAppendPacked:
+                case Inst::Tag::StrAppendByte:
                 case Inst::Tag::StrAtoi:
                 case Inst::Tag::StrAtohex:
                 case Inst::Tag::StrAtooct:

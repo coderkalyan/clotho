@@ -1,9 +1,11 @@
-// The call graph of a frozen Module: one typed edge list per function and process. A closure is
-// a seed set, the edge kinds it follows and a direction.
+// The call graph of a frozen Module: the call sites of each function and process, each with its
+// kind and the set of bodies it can run. A virtual dispatch has one set however many sites make
+// it. A closure is a seed set, the edge kinds it follows and a direction.
 
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -42,9 +44,53 @@ constexpr bool intersects(EdgeKind a, EdgeKind b) {
     return (static_cast<uint8_t>(a) & static_cast<uint8_t>(b)) != 0;
 }
 
+// What running an instruction can do to the thread that runs it, besides go on.
+enum class Stop : uint8_t {
+    Run     = 1 << 0, // $finish, $stop, a fatal $fatal
+    Thread  = 1 << 1, // `kill`, `$exit`
+    Block   = 1 << 2, // `disable` of a block the thread may be in
+    Suspend = 1 << 3, // `suspend`
+};
+
+// The one Stop `i` can do, or nothing.
+std::optional<Stop> stop_of(const Ir& ir, Index i);
+
+// No function.
+inline constexpr FunctionId kNoFunction{ UINT32_MAX };
+
+// One instruction of a body that can run other bodies, or one kind of them for a virtual call.
+struct CallSite {
+    Index     at; // the instruction; invalid for a DPI import's export edge
+    SourceLoc loc;
+    uint32_t  set; // CallGraph::targets
+    EdgeKind  kind;
+};
+
 class CallGraph {
 public:
+    // Every class of a module whose lowering succeeded has a descriptor. In one that is
+    // Module::incomplete, a virtual call on a class with none can run nothing.
     explicit CallGraph(const Module& mod);
+
+    // The body's call sites, in instruction order.
+    std::span<const CallSite> sites(FunctionId from) const;
+    std::span<const CallSite> sites(const Process& from) const;
+
+    // The number of target sets, which CallSite::set indexes.
+    size_t set_count() const {
+        return sets_.size();
+    }
+
+    // What a site can run.
+    std::span<const FunctionId> targets(const CallSite& site) const;
+    size_t                      set_size(uint32_t set) const {
+        return sets_[set].count;
+    }
+
+    // The sets that hold `f`, once for each time they do.
+    std::span<const uint32_t> sets_of(FunctionId f) const {
+        return member_of_.at(static_cast<size_t>(f));
+    }
 
     // Appends the targets of the body's edges in `mask`: instruction order, duplicates kept.
     void callees(FunctionId from, EdgeKind mask, std::vector<FunctionId>& out) const;
@@ -56,20 +102,50 @@ public:
     // Functions from which a seed is reachable over edges in `mask`, seeds included.
     std::vector<bool> reached_by(std::span<const FunctionId> seeds, EdgeKind mask) const;
 
+    // Per function, a seed that running it may reach over calls in `mask`, or kNoFunction. A
+    // seed reaches itself.
+    std::vector<FunctionId> reaching(std::span<const FunctionId> seeds, EdgeKind mask) const;
+
 private:
-    struct Edge {
-        FunctionId to;
-        EdgeKind   kind;
+    // Per key, the values filed under it.
+    template<class T>
+    struct Grouped {
+        std::vector<uint32_t> first; // per key, its first value; one past the last key ends the list
+        std::vector<T>        values;
+
+        std::span<const T> at(size_t key) const {
+            return std::span{ values }.subspan(first[key], first[key + 1] - first[key]);
+        }
+    };
+
+    // A function with a site of a set.
+    struct Caller {
+        uint32_t function;
+        EdgeKind kind;
+    };
+
+    void build_reverse();
+
+    // A slice of targets_.
+    struct Set {
+        uint32_t first;
+        uint32_t count;
     };
 
     // Bodies are numbered functions first, then processes.
-    size_t                body_of(const Process& p) const;
-    std::span<const Edge> edges(size_t body) const;
-    void                  append(size_t body, EdgeKind mask, std::vector<FunctionId>& out) const;
+    size_t                    body_of(const Process& p) const;
+    std::span<const CallSite> body_sites(size_t body) const;
+    void                      append(size_t body, EdgeKind mask, std::vector<FunctionId>& out) const;
 
-    const Module&         mod_;
-    std::vector<Edge>     edges_;
-    std::vector<uint32_t> first_; // per body, its first edge; one past the last body ends the list
+    const Module&           mod_;
+    std::vector<CallSite>   sites_;
+    std::vector<Set>        sets_;
+    std::vector<FunctionId> targets_;
+    std::vector<uint32_t>   first_; // per body, its first site; one past the last body ends the list
+
+    // The graph read backwards. Nothing calls a process.
+    Grouped<Caller>   callers_;   // per set
+    Grouped<uint32_t> member_of_; // per function, the sets
 };
 
 } // namespace clotho::ir

@@ -107,17 +107,45 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         // once (9.2.3) and keeps the other final procedures from running.
         //
         // The optional 0/1/2 argument selects the exit-message verbosity
-        // (LRM Table 20-1); slang guarantees it is a constant, defaulting to
-        // 1 when omitted. The runtime prints the banner (time + location) for
-        // level >= 1.
-        uint32_t level = 1;
-        if (!call.arguments().empty()) {
-            const slang::ConstantValue cv = fold_const(*call.arguments()[0], Fold::Required);
-            if (cv.isInteger()) {
-                level = cv.integer().as<uint32_t>().value_or(1);
-            }
+        // (LRM Table 20-1). The runtime prints the banner (time + location) for
+        // level >= 1. A constant is folded. Any other argument is read at run
+        // time: 0 and 2 select their levels, and every other value, x included,
+        // selects 1 (docs/LRM_NOTES.md, note 248).
+        const std::string banner = finish_banner(call, name);
+        const bool        stop   = name == "$stop";
+        if (call.arguments().empty()) {
+            b.finish(banner, 1, loc(call), stop);
+            return;
         }
-        b.finish(finish_banner(call, name), level, loc(call), name == "$stop");
+        const Expression&          arg = *call.arguments()[0];
+        const slang::ConstantValue cv  = fold_const(arg, Fold::Required);
+        if (cv.isInteger()) {
+            b.finish(banner, cv.integer().as<uint32_t>().value_or(1), loc(call), stop);
+            return;
+        }
+        const ir::SourceLoc l = loc(call);
+        if (!arg.type->isIntegral()) {
+            b.finish(banner, 1, l, stop);
+            return;
+        }
+        // Compared at 64 bits, so no value truncates onto 0 or 2. A 4-state level
+        // keeps its x bits, and a branch on an x result takes the else path.
+        const ir::Ref   wide  = make_int_type(64, arg.type->isFourState());
+        const ir::Index level = coerce(lower_expr(arg, b), *arg.type, wide, b, l);
+        const auto      is = [&](uint64_t k) { return b.binary(hir::Inst::Tag::Eq, level, iconst(wide, k, b, l), l); };
+        b.open_region();
+        b.finish(banner, 0, l, stop);
+        const ir::ExtraSlice zero = b.close_region();
+        b.open_region();
+        b.open_region();
+        b.finish(banner, 2, l, stop);
+        const ir::ExtraSlice two = b.close_region();
+        b.open_region();
+        b.finish(banner, 1, l, stop);
+        const ir::ExtraSlice one = b.close_region();
+        b.cond(is(2), two, one, l);
+        const ir::ExtraSlice other = b.close_region();
+        b.cond(is(0), zero, other, l);
         return;
     }
     if (name == "$info" || name == "$warning" || name == "$error" || name == "$fatal") {
@@ -125,17 +153,13 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         return;
     }
     if (name == "$fflush") {
-        // No-argument form flushes every open output buffer; the runtime reads
-        // a 0 descriptor as "flush all" (LRM §21.3.6). The single-argument form
-        // flushes one MCD / FD.
-        ir::Index handle;
+        // No-argument form flushes every open stream; descriptor 0 names none (LRM 21.3.6).
         if (call.arguments().empty()) {
             const ir::Ref u32 = make_int_type(32, false);
-            handle            = b.constant(module_.pool.put_int(u32, 0), loc(call));
+            b.fflush(b.constant(module_.pool.put_int(u32, 0), loc(call)), /*has_arg=*/0, loc(call));
         } else {
-            handle = lower_expr(*call.arguments()[0], b);
+            b.fflush(lower_expr(*call.arguments()[0], b), /*has_arg=*/1, loc(call));
         }
-        b.fflush(handle, loc(call));
         return;
     }
     if (name == "$printtimescale") {
@@ -155,14 +179,31 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         return;
     }
     if (name == "$dumpfile") {
-        // $dumpfile(name) (LRM §21.7.1.1): set the output path.
+        // $dumpfile(name) (LRM §21.7.1.1): set the output path. Without one, the
+        // path is "dump.vcd", the default the clause gives. Record the call text
+        // as written for the $version section (LRM §21.7.2.3).
+        if (call.arguments().size() > 1) {
+            illegal("$dumpfile takes at most one filename argument (LRM 21.7.1.1, Syntax 21-14)");
+        }
+        std::string call_text = "$dumpfile";
+        if (call.syntax != nullptr) {
+            call_text        = call.syntax->toString();
+            const auto first = call_text.find_first_not_of(" \t\r\n");
+            if (first != std::string::npos) {
+                call_text.erase(0, first);
+            }
+            const auto last = call_text.find_last_not_of(" \t\r\n");
+            if (last != std::string::npos) {
+                call_text.erase(last + 1);
+            }
+        }
+        const ir::SourceLoc l    = loc(call);
+        const ir::Index     text = b.constant(string_value_ref(call_text), l);
         if (call.arguments().empty()) {
-            unsupported("$dumpfile without a filename is not supported (LRM 21.7.1.1 defaults it to \"dump.vcd\")");
+            b.dump_file(b.constant(string_value_ref("dump.vcd"), l), text, l);
+            return;
         }
-        if (call.arguments().size() != 1) {
-            illegal("$dumpfile requires one filename argument (LRM 21.7.1.1, Syntax 21-14)");
-        }
-        b.dump_file(lower_expr(*call.arguments()[0], b), loc(call));
+        b.dump_file(lower_expr(*call.arguments()[0], b), text, l);
         return;
     }
     if (name == "$dumpvars") {
@@ -948,7 +989,7 @@ std::string Lowerer::dpi_scope_text(const Scope& scope) {
         const Symbol& sym = s->asSymbol();
         switch (sym.kind) {
             case SymbolKind::InstanceBody:
-                return generate_path(&scope);
+                return plain_generate_path(&scope);
             case SymbolKind::Package:
                 return std::string(sym.name);
             case SymbolKind::CompilationUnit:
@@ -1515,13 +1556,11 @@ void Lowerer::build_task(const SubroutineSymbol& sub, ir::FunctionId id) {
         ctx.disable_target = tgt->second;
     }
     // A body may be lowered lazily from inside a property initializer or a
-    // default-argument expression, where `ctor_this_` / `default_arg_this_`
-    // name an object as an ir::Index of the CALLER's builder. Inside this body
-    // those Indexes belong to another builder entirely, and the body's own
-    // `this` formal is the correct handle, so both scopes stop at the call
-    // boundary.
-    const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
-    const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
+    // default-argument expression, where `this_object_` names an object as an
+    // ir::Index of the CALLER's builder. Inside this body that Index belongs to
+    // another builder entirely, and the body's own `this` formal is the correct
+    // handle, so the scope stops at the call boundary.
+    const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
     const FnScope fn_scope(*this, &ctx);
     hir::Builder                           b(module_);
     std::vector<ir::Ref>    param_types;
@@ -1782,6 +1821,8 @@ ir::FunctionId Lowerer::build_deferred_body(std::span<const Expression* const> a
                                        .arg_dirs    = {},
                                        .local_types = std::move(ctx.local_types),
                                        .is_task     = true,
+                                       // It runs in Postponed, with no thread of its own.
+                                       .caller_kind = ir::CallerKind::Postponed,
                                        .ir          = b.finish() });
     if (failure) {
         throw *failure;
@@ -1847,7 +1888,7 @@ ir::Signal Lowerer::declare_static_return(const SubroutineSymbol& sub) {
     const std::optional<Home> home = home_of(sub.getParentScope());
     ir::SignalInfo            info;
     info.name            = subroutine_static_prefix(home, &sub) + std::string(rv.name);
-    info.dump_scope      = dump_scope_of(&sub, rv.getType());
+    describe_declaration(info, rv, &sub);
     info.type            = lower_type(rv.getType());
     info.dir             = ir::SignalInfo::Direction::Internal;
     const ir::Signal sig = register_declared_signal(home, std::move(info));
@@ -1860,15 +1901,20 @@ ir::Signal Lowerer::declare_static_return(const SubroutineSymbol& sub) {
 // whole-design dump shows it (21.7.1.2), in the subroutine's own scope (21.7.2.1).
 // An automatic subroutine's formals live and die with one call, and a class
 // method's would land in the instance's scope, where its name collides with the
-// instance's own. A `ref` formal is the caller's variable. Only a formal that is
-// a plain integral or floating-point value is mirrored.
+// instance's own. A `ref` formal is the caller's variable. Integral, floating,
+// and 1-D fixed-size unpacked arrays of those are mirrored.
 bool Lowerer::static_formal_dumped(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa) {
     if (!design_dumps_vcd_ || sub.defaultLifetime != slang::ast::VariableLifetime::Static ||
         fa.direction == slang::ast::ArgumentDirection::Ref) {
         return false;
     }
     const slang::ast::Type& type = fa.getType().getCanonicalType();
-    if (!type.isIntegral() && !type.isFloating()) {
+    if (type.kind == SymbolKind::FixedSizeUnpackedArrayType) {
+        const slang::ast::Type& elem = type.getArrayElementType()->getCanonicalType();
+        if (!elem.isIntegral() && !elem.isFloating()) {
+            return false;
+        }
+    } else if (!type.isIntegral() && !type.isFloating()) {
         return false;
     }
     const Scope* owner = sub.getParentScope();
@@ -1886,14 +1932,14 @@ std::optional<ir::Signal> Lowerer::declare_static_formal(const SubroutineSymbol&
     if (!static_formal_dumped(sub, fa)) {
         return std::nullopt;
     }
-    if (const auto it = sigmap_.find(&fa); it != sigmap_.end()) {
+    if (const auto it = formal_mirror_sigs_.find(&fa); it != formal_mirror_sigs_.end()) {
         return it->second;
     }
     const std::optional<Home> home = home_of(sub.getParentScope());
     ir::SignalInfo            info;
     info.name            = subroutine_static_prefix(home, &sub) + std::string(fa.name);
     info.loc             = to_source_loc(fa.location);
-    info.dump_scope      = dump_scope_of(&sub, fa.getType());
+    describe_declaration(info, fa, &sub);
     info.type            = lower_type(fa.getType());
     info.dir             = ir::SignalInfo::Direction::Internal;
     const ir::Signal sig = register_declared_signal(home, std::move(info));
@@ -1909,8 +1955,12 @@ void Lowerer::sync_formal_mirrors(hir::Builder& b, ir::SourceLoc l) {
         return;
     }
     for (const auto& [fa, sig] : fn_ctx_->formal_mirrors) {
-        const ir::Index value = b.load(value_lvalue(*fa, b, l), l);
-        b.assign(b.signal(sig, l), value, l);
+        if (fa->getType().getCanonicalType().isUnpackedArray()) {
+            b.agg_copy(b.signal(sig, l), value_lvalue(*fa, b, l), lower_type(fa->getType()), l);
+        } else {
+            const ir::Index value = b.load(value_lvalue(*fa, b, l), l);
+            b.assign(b.signal(sig, l), value, l);
+        }
     }
 }
 
@@ -1928,8 +1978,7 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
     // Stops the enclosing construction's / default-argument's `this` at the
     // call boundary, as build_task does and for the same reason (each handle is
     // another builder's Index; this body's own `this` formal is the right one).
-    const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
-    const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
+    const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
     hir::Builder                           b(module_);
     std::vector<ir::Ref>    param_types;
     std::vector<ir::ArgDir> arg_dirs;
@@ -1982,19 +2031,15 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
         install_capture_boxes(sub, sub.getBody(), b);
         sync_formal_mirrors(b, to_source_loc(sub.location));
 
-        // A constructor constructs its base part first (LRM 8.15), before the
-        // body: implicitly (no-arg), via `extends B(args)`, or via an explicit
-        // `super.new` (all three surface through getBaseConstructorCall()). Emit
-        // it here, in the constructor's own frame, where any base-arg that
-        // references a ctor formal is in scope. slang requires super.new to be
-        // the first statement, so entry-emission is order-equivalent; the body's
-        // super.new is a no-op.
+        // A constructor starts the construction of its class before the rest of its
+        // body (LRM 8.7): the base constructor (8.15), then the properties. That
+        // covers `extends B(args)`, a written `super.new` and the implicit call, all
+        // of which getBaseConstructorCall() answers; slang accepts `super.new` only
+        // as the first statement, so the body's is a no-op.
         if (sub.flags.has(slang::ast::MethodFlags::Constructor) && sub.thisVar != nullptr) {
-            const auto& clt = sub.thisVar->getType().getCanonicalType().as<slang::ast::ClassType>();
-            if (clt.getBaseClass() != nullptr) {
-                const ir::SourceLoc bl = to_source_loc(sub.location);
-                emit_base_construction(clt, this_handle(b, bl), b, bl);
-            }
+            const auto&         clt = sub.thisVar->getType().getCanonicalType().as<slang::ast::ClassType>();
+            const ir::SourceLoc bl  = to_source_loc(sub.location);
+            emit_construction_start(clt, this_handle(b, bl), b, bl);
         }
 
         lower_stmt(sub.getBody(), b);
@@ -2094,7 +2139,7 @@ std::optional<ir::Operand> Lowerer::lower_user_call(const CallExpression& call, 
         lower_task_call(call, sub, b, this_val);
         return std::nullopt;
     }
-    const bool is_virtual = this_val && is_user_virtual(sub) && !is_super_call(call);
+    const bool is_virtual = this_val && is_user_virtual(sub) && !names_class_version(call);
     // Resolve (and lazily lower) a direct callee up front — this also surfaces
     // formal-side guards (e.g. ref-arg restrictions) before arg marshaling. A
     // virtual call instead sources its callee from the vtable below, never
@@ -2161,7 +2206,7 @@ void Lowerer::lower_task_call(const CallExpression&    call,
     // virtual task's callee is slang's degenerate associated subroutine, which has
     // no body to lower — its prototype stub supplies the signature instead
     // (virtual_sig_id).
-    const bool is_virtual = this_val && is_user_virtual(sub) && !is_super_call(call);
+    const bool is_virtual = this_val && is_user_virtual(sub) && !names_class_version(call);
     // LRM 16.4.2: a wait inside the task is a flush point of the PROCESS that called it. The
     // backend threads the calling thread's report generation through the call (a published
     // global, read at the task's entry), and a task that waits flushes it where it resumes
@@ -2205,13 +2250,7 @@ ir::Ref Lowerer::virtual_recv_class(const CallExpression& call) {
     if (call.thisClass() != nullptr) {
         return lower_type(*call.thisClass()->type);
     }
-    if (default_arg_this_) {
-        return default_arg_this_->cls;
-    }
-    if (ctor_this_) {
-        return ctor_this_->cls;
-    }
-    return fn_ctx_->this_class;
+    return this_object_ ? this_object_->cls : fn_ctx_->this_class;
 }
 
 // The design-wide interface-method index a dispatch bound through an
@@ -2270,29 +2309,23 @@ std::optional<ir::Index> Lowerer::resolve_method_this(const CallExpression&   ca
     if (sub.thisVar == nullptr && !is_user_virtual(sub)) {
         return std::nullopt;
     }
-    if (default_arg_this_) {
-        // A bare method call inside a DEFAULT argument expression (LRM 13.5.3):
-        // the default was bound in the callee's declaration scope, so its
-        // implicit `this` is the receiver of the call being made — not the
-        // object under construction and not the enclosing method's `this`,
-        // both of which are different objects whenever the receiver was
-        // spelled out (`obj.f()` with a defaulted argument).
-        return default_arg_this_->handle;
-    }
-    if (ctor_this_) {
-        // A bare method call in a property declaration initializer (`int a =
-        // f();`). The initializer runs as part of construction (LRM 8.7), so the
-        // object being constructed IS `this` — but it is lowered at the `new`
-        // site, so the handle comes from there rather than from a frame Local.
-        // Checked BEFORE the frame: when the `new` sits inside some other
-        // method, that method's `this` is a different object entirely.
-        return ctor_this_->handle;
-    }
-    if (fn_ctx_ == nullptr || !fn_ctx_->has_this) {
+    const std::optional<ThisObject> object = current_object(b, loc(call));
+    if (!object) {
         unsupported("class method call without an object handle is not supported");
     }
-    const ir::SourceLoc l = loc(call);
-    return this_handle(b, l);
+    return object->handle;
+}
+
+std::optional<Lowerer::ThisObject> Lowerer::current_object(hir::Builder& b, ir::SourceLoc l) {
+    // Ahead of the frame: a default argument value or a property initializer is
+    // lowered inside the caller's body, whose own `this` is another object.
+    if (this_object_) {
+        return this_object_;
+    }
+    if (fn_ctx_ == nullptr || !fn_ctx_->has_this) {
+        return std::nullopt;
+    }
+    return ThisObject{ .handle = this_handle(b, l), .cls = fn_ctx_->this_class };
 }
 
 // The receiver context a default-argument expression of a call to `sub`
@@ -2302,8 +2335,8 @@ std::optional<ir::Index> Lowerer::resolve_method_this(const CallExpression&   ca
 // the default — the static type `this` has in the callee's own body. Nullopt
 // for a free subroutine and for a virtual-interface receiver (an interface
 // subroutine has no ClassType scope), whose defaults reference no class state.
-std::optional<Lowerer::CtorThis> Lowerer::default_arg_recv(const SubroutineSymbol&  sub,
-                                                           std::optional<ir::Index> this_val) {
+std::optional<Lowerer::ThisObject> Lowerer::default_arg_recv(const SubroutineSymbol&  sub,
+                                                             std::optional<ir::Index> this_val) {
     if (!this_val.has_value()) {
         return std::nullopt;
     }
@@ -2314,24 +2347,19 @@ std::optional<Lowerer::CtorThis> Lowerer::default_arg_recv(const SubroutineSymbo
     if (sc == nullptr) {
         return std::nullopt;
     }
-    return CtorThis{ .handle = *this_val,
-                     .cls    = lower_type(sc->asSymbol().as<slang::ast::ClassType>()) };
+    return ThisObject{ .handle     = *this_val,
+                       .cls        = lower_type(sc->asSymbol().as<slang::ast::ClassType>()),
+                       .names_this = true };
 }
 
 // The enclosing `this` handle and its class, for a built-in randomization call
 // written without a receiver (`randomize()`, `x.rand_mode(0)` inside a method).
 std::pair<ir::Index, const slang::ast::ClassType*> Lowerer::implicit_this(hir::Builder& b, ir::SourceLoc l) {
-    if (default_arg_this_) {
-        // Same precedence, and the same reason, as resolve_method_this.
-        return { default_arg_this_->handle, class_of_ref(default_arg_this_->cls) };
-    }
-    if (ctor_this_) {
-        return { ctor_this_->handle, class_of_ref(ctor_this_->cls) };
-    }
-    if (fn_ctx_ == nullptr || !fn_ctx_->has_this) {
+    const std::optional<ThisObject> object = current_object(b, l);
+    if (!object) {
         unsupported("a randomization method call outside a class method needs an object handle");
     }
-    return { this_handle(b, l), class_of_ref(fn_ctx_->this_class) };
+    return { object->handle, class_of_ref(object->cls) };
 }
 
 // The ClassType a lowered Kind::Class Ref came from (class_type_cache_ inverted).
@@ -2354,7 +2382,7 @@ const slang::ast::ClassType* Lowerer::class_of_ref(ir::Ref ref) {
 // `recv` is the receiver context of a class-method call, or nullopt for a free
 // subroutine. An actual that IS the formal's default expression (pointer
 // identity: slang binds an omitted argument as the formal's cached default,
-// CallExpression.cpp bindArgs) lowers under that context (default_arg_this_),
+// CallExpression.cpp bindArgs) lowers under that context (this_object_),
 // because LRM 13.5.3 evaluates the default in the callee's declaration scope —
 // its implicit `this` is the receiver, not whatever object encloses the call.
 // A written actual keeps the enclosing context, even when this call is itself
@@ -2364,25 +2392,28 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                                                   std::vector<CopyOutArg>&                     outs,
                                                   hir::Builder&                                b,
                                                   ir::SourceLoc                                l,
-                                                  const std::optional<CtorThis>&               recv) {
+                                                  const std::optional<ThisObject>&             recv) {
     std::vector<ir::Operand> args;
     args.reserve(formals.size());
     for (size_t i = 0; i < formals.size(); ++i) {
         const bool is_default =
           recv.has_value() && actuals[i] == formals[i]->getDefaultValue();
-        const Restore<std::optional<CtorThis>> dflt(default_arg_this_,
-                                                    is_default ? recv : default_arg_this_);
+        const Restore<std::optional<ThisObject>> dflt(this_object_, is_default ? recv : this_object_);
         const auto dir = formals[i]->direction;
-        // A DPI open-array formal (LRM 35.5.6.2): pass the actual array's lvalue
-        // leaf. The backend builds the svOpenArray descriptor from the actual's
-        // array type at the call site. lower_type would fail on DPIOpenArrayType,
-        // so intercept before it.
-        if (formals[i]->getType().getCanonicalType().as_if<slang::ast::DPIOpenArrayType>()) {
-            const Expression* actual = actuals[i];
-            if (actual->kind == ExpressionKind::Assignment) {
-                actual = &actual->as<AssignmentExpression>().left();
+        const slang::ast::Type* formal_ty = &formals[i]->getType();
+        // A DPI open-array formal is an ordinary formal of its actual's type (LRM 35.6.1.1):
+        // the backend describes the storage it is handed to C.
+        // An SV subroutine copies its formals in and out itself; for a DPI import the
+        // caller does (LRM 35.6.1).
+        const bool caller_copies = is_dpi_import(*formals[i]);
+        if (formal_ty->getCanonicalType().as_if<slang::ast::DPIOpenArrayType>()) {
+            const Expression& src = argument_source(*actuals[i]);
+            if (src.kind == ExpressionKind::Conversion) {
+                // TODO: #976. The formal takes the type of the cast, whose value no path here
+                // builds for every pair of array types.
+                cur_range_ = src.sourceRange;
+                unsupported("a cast as a DPI open-array actual is not supported (#976)");
             }
-            const Expression& src = unwrap_conversion(*actual);
             // An inout takes its size from the actual on the way in, so only `output`
             // is an output direction mode here.
             if (dir == slang::ast::ArgumentDirection::Out && (is_dyn_array(src) || is_queue(src))) {
@@ -2391,8 +2422,15 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                         "\"A dynamic array or queue shall not be passed as an actual argument if the DPI formal "
                         "argument has unsized dimensions and an output direction mode.\")");
             }
-            args.push_back(lower_lvalue(src, b, Access::Read));
-            continue;
+            if (is_indexed_array_slice(src) &&
+                (is_dynarr_slice(src) || !try_const_int(src.as<RangeSelectExpression>().left()))) {
+                // TODO: #583. C is given the actual's range (LRM 35.6.1.1). The type of
+                // `a[i +: n]` does not have it where `i` is a variable or `a` is dynamic.
+                cur_range_ = src.sourceRange;
+                unsupported("an indexed slice of a dynamic array, or one with a run-time base, is not "
+                            "supported as a DPI open-array actual (#583)");
+            }
+            formal_ty = src.type;
         }
         // A `ref` actual is decided by DIRECTION, not by type: every storage
         // class aliases through the same fat ref, so this must precede the
@@ -2402,7 +2440,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             args.push_back(lower_ref_actual(*actuals[i], b));
             continue;
         }
-        const ir::Ref pty = lower_type(formals[i]->getType());
+        const ir::Ref pty = lower_type(*formal_ty);
         if (is_agg_abi_ref(pty)) {
             // An unpacked aggregate actual passes by pointer (LRM 13.5.1 copies at
             // the boundary; the callee copies the pointee into its frame Local).
@@ -2418,12 +2456,9 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             //     ordinary store path (emit_call_copyouts), or the callee's raw
             //     memcpy through the actual's pointer would leave the signal's
             //     wait queue unserviced -- `always @(s.a)` would not wake.
-            const bool        flat   = !contains_struct_ref(pty);
-            const Expression* actual = actuals[i];
-            if (actual->kind == ExpressionKind::Assignment) {
-                actual = &actual->as<AssignmentExpression>().left();
-            }
-            const Expression& src = unwrap_conversion(*actual);
+            const bool        flat = !contains_struct_ref(pty);
+            // TODO: #976, an SV subroutine's argument ignores a cast that is written.
+            const Expression& src  = unwrap_conversion(argument_source(*actuals[i]));
             if (is_handle_expr(src)) {
                 // A dynamic array or queue actual for a fixed-size formal: only an
                 // output has no size to check, the formal being what the actual is
@@ -2437,7 +2472,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 }
                 const ir::Place temp = make_canonical_agg_temp(pty, b, l);
                 args.push_back(temp);
-                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), default_arg_this_ });
+                outs.push_back(CopyOutArg{ temp, &src, formal_ty, this_object_ });
                 continue;
             }
             // A slice is a legal whole-array actual (LRM 7.4.5): same element
@@ -2460,8 +2495,9 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 args.push_back(agg_input_actual(src, pty, b, l));
                 continue;
             }
-            if (dir == slang::ast::ArgumentDirection::In && !flat) {
-                args.push_back(lower_lvalue(src, b, Access::Read));
+            if (passes_own_storage(formals, actuals, i, pty)) {
+                args.push_back(lower_lvalue(
+                  src, b, dir == slang::ast::ArgumentDirection::In ? Access::Read : Access::Write));
                 continue;
             }
             const ir::Place temp = make_canonical_agg_temp(pty, b, l);
@@ -2479,7 +2515,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 }
             }
             if (dir != slang::ast::ArgumentDirection::In) {
-                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), default_arg_this_ });
+                outs.push_back(CopyOutArg{ temp, &src, formal_ty, this_object_ });
             }
             args.push_back(temp);
             continue;
@@ -2495,7 +2531,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             }
             // An input actual of another kind arrives under the conversion slang
             // puts on it; an output or inout actual is the bare lvalue.
-            const Expression& src = unwrap_conversion(*actual);
+            const Expression& src = unwrap_conversion(argument_source(*actuals[i]));
             if (src.type->getCanonicalType().kind == SymbolKind::FixedSizeUnpackedArrayType) {
                 // A fixed-size array for a dynamic array or queue formal: the copy
                 // in is the assignment `formal = actual` (LRM 7.5.1, 7.10.2), which
@@ -2512,25 +2548,18 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 continue;
             }
             if (dir == slang::ast::ArgumentDirection::In) {
-                if (is_handle_expr(src)) {
-                    const ir::Ref        src_ty      = lower_type(*src.type);
-                    const ir::Type::Kind src_kind    = std::get<ir::Type>(module_.pool.get(src_ty)).kind;
-                    const ir::Type::Kind formal_kind = std::get<ir::Type>(module_.pool.get(pty)).kind;
-                    if (src_kind != formal_kind) {
-                        // A queue formal bound to a dynamic array or the reverse (LRM
-                        // 7.5.1, 7.10.2): the callee copies in from a handle of its
-                        // formal's kind, so the actual is assigned to one first.
-                        const ir::Place temp = make_arg_temp(pty, b, l);
-                        b.container_copy(temp, lower_lvalue(src, b, Access::Read), l);
-                        args.push_back(temp);
-                        continue;
-                    }
+                if (is_handle_expr(src) && !passes_own_storage(formals, actuals, i, pty)) {
+                    const ir::Place temp = make_arg_temp(pty, b, l);
+                    b.container_copy(temp, lower_lvalue(src, b, Access::Read), l);
+                    args.push_back(temp);
+                    continue;
                 }
-                args.push_back(lower_lvalue(*actual, b, Access::Read));
+                // C is handed the variable under any conversion: its type is the formal's.
+                args.push_back(lower_lvalue(caller_copies ? src : *actual, b, Access::Read));
                 continue;
             }
-            const ir::Ref src_ty = lower_type(*src.type);
-            if (container_actual_needs_temp(src, src_ty, pty)) {
+            if (!passes_own_storage(formals, actuals, i, pty)) {
+                const ir::Ref src_ty = lower_type(*src.type);
                 // Hand the callee a temp of its formal's type and assign the temp to
                 // the actual after the call (LRM 13.5: copy-out is an assignment).
                 const ir::Place temp = make_arg_temp(pty, b, l);
@@ -2538,7 +2567,11 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                     b.container_copy(temp, lower_lvalue(src, b, Access::Read), l);
                 }
                 args.push_back(temp);
-                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), default_arg_this_ });
+                // LRM 35.6.2: C's array is assigned on return, and waiters see a change. An
+                // assignment that could also create an associative entry is always made.
+                // TODO: #448, an assignment of an equal array wakes them.
+                outs.push_back(
+                  CopyOutArg{ temp, &src, formal_ty, this_object_, caller_copies && !selects_entry(src) });
                 continue;
             }
             args.push_back(lower_lvalue(src, b, Access::Write));
@@ -2577,7 +2610,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             b.assign(temp, in, l);
         }
         args.push_back(temp);
-        outs.push_back(CopyOutArg{ temp, actual, &formals[i]->getType(), default_arg_this_ });
+        outs.push_back(CopyOutArg{ temp, actual, &formals[i]->getType(), this_object_ });
     }
     return args;
 }
@@ -2615,11 +2648,101 @@ ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, hir::Bui
     return temp;
 }
 
-// Assign each output / inout temp to its actual after the call (LRM 13.5).
+// The expression that names an argument's storage: slang wraps an output / inout actual in
+// an assignment, and converts an actual implicitly. A cast that is written is a value of its
+// own type (LRM 6.24), so it stays unless that type matches the operand's (6.22.1) and the
+// cast changes nothing.
+const Expression& Lowerer::argument_source(const Expression& actual) {
+    const Expression* e =
+      actual.kind == ExpressionKind::Assignment ? &actual.as<AssignmentExpression>().left() : &actual;
+    while (e->kind == ExpressionKind::Conversion) {
+        const auto& conversion = e->as<ConversionExpression>();
+        if ((conversion.conversionKind == ConversionKind::Explicit ||
+             conversion.conversionKind == ConversionKind::BitstreamCast) &&
+            !conversion.type->isMatching(*conversion.operand().type)) {
+            break;
+        }
+        e = &conversion.operand();
+    }
+    return *e;
+}
+
+// Whether the place `e` names lies in an element of an associative array, which an assignment
+// creates where it is missing (LRM 7.8.7).
+bool Lowerer::selects_entry(const Expression& e) {
+    switch (e.kind) {
+        case ExpressionKind::ElementSelect: {
+            const Expression& value = e.as<ElementSelectExpression>().value();
+            return is_assoc(value) || selects_entry(value);
+        }
+        case ExpressionKind::RangeSelect:
+            return selects_entry(e.as<RangeSelectExpression>().value());
+        case ExpressionKind::MemberAccess:
+            return selects_entry(e.as<MemberAccessExpression>().value());
+        default:
+            return false;
+    }
+}
+
+bool Lowerer::is_dpi_import(const FormalArgumentSymbol& formal) {
+    const auto* sub = formal.getParentScope()->asSymbol().as_if<slang::ast::SubroutineSymbol>();
+    return sub != nullptr && sub->flags.has(MethodFlags::DPIImport);
+}
+
+// Whether C may be handed actual `i` itself, where the caller would otherwise copy it: only
+// if nothing can tell the two apart. The import cannot call back into the design (LRM
+// 35.5.3), the actual is a whole variable that is no `ref` formal, and no other argument can
+// share its storage while one of the two is written.
+bool Lowerer::import_may_take_storage(std::span<const FormalArgumentSymbol* const> formals,
+                                      std::span<const Expression* const>           actuals,
+                                      size_t                                       i) {
+    const auto& sub = formals[i]->getParentScope()->asSymbol().as<slang::ast::SubroutineSymbol>();
+    if (sub.flags.has(MethodFlags::DPIContext)) {
+        return false;
+    }
+    const Expression& src = argument_source(*actuals[i]);
+    if (src.kind != ExpressionKind::NamedValue && src.kind != ExpressionKind::HierarchicalValue) {
+        return false;
+    }
+    const ValueSymbol& variable = src.as<ValueExpressionBase>().symbol;
+    if (variable.kind == SymbolKind::ClassProperty || SpeculationScan::is_ref_formal(variable)) {
+        return false;
+    }
+    const bool writes = formals[i]->direction != slang::ast::ArgumentDirection::In;
+    for (size_t j = 0; j < formals.size(); ++j) {
+        const slang::ast::Type& other = formals[j]->getType().getCanonicalType();
+        const bool other_by_address   = other.isUnpackedArray() || other.isUnpackedStruct() ||
+                                      other.isUnpackedUnion() || other.as_if<slang::ast::DPIOpenArrayType>();
+        const bool other_writes = formals[j]->direction != slang::ast::ArgumentDirection::In;
+        if (j != i && ((writes && (other_writes || other_by_address)) || (other_by_address && other_writes)) &&
+            may_share_storage(src, argument_source(*actuals[j]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Assign each output / inout temp to the variable its actual names at the return (LRM 13.5,
+// 4.9.7), so an `inout` actual's indices are evaluated at the call and again here.
 void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, hir::Builder& b, ir::SourceLoc l) {
     for (const CopyOutArg& oc : outs) {
-        const Restore<std::optional<CtorThis>> scope(default_arg_this_, oc.default_this);
-        write_target_from(bind_target(*oc.actual, b), oc.temp, *oc.formal_ty, b, l);
+        const Restore<std::optional<ThisObject>> scope(this_object_, oc.this_object);
+        const AssignTarget                       target = bind_target(*oc.actual, b);
+        if (!oc.only_if_changed) {
+            write_target_from(target, oc.temp, *oc.formal_ty, b, l);
+            continue;
+        }
+        const ir::Index same = b.agg_eq(oc.temp,
+                                        std::get<ir::Place>(target.storage),
+                                        lower_type(*oc.formal_ty),
+                                        ir::AggEqMode::Case,
+                                        l);
+        b.open_region();
+        const ir::ExtraSlice nothing = b.close_region();
+        b.open_region();
+        write_target_from(target, oc.temp, *oc.formal_ty, b, l);
+        const ir::ExtraSlice assign = b.close_region();
+        b.cond(same, nothing, assign, l);
     }
 }
 
@@ -2646,10 +2769,19 @@ bool Lowerer::place_in_container_payload(const Expression& e) {
     }
 }
 
-// Whether a container output / inout formal cannot be handed its actual's own
-// handle. The callee copies its formal back through the handle it is given when
-// it returns, as a container of its formal's type, so the actual has to be one
-// of that kind, at an address that is still the actual's then:
+// Whether a subroutine is handed the storage of aggregate or container actual `i` itself,
+// rather than a temporary of its formal's type. A DPI import copies nothing in or out, so C
+// is handed an actual only where a copy could not be told apart from it
+// (import_may_take_storage).
+//
+// An aggregate callee copies its formal in from the pointer it is given, so an `input` of
+// canonical aggregate storage (a type that holds a struct) goes by its own pointer. A flat
+// array's module storage may lack the z plane the formal has (mark_never_z), and an `output`
+// or `inout` write has to reach the actual as an assignment, or its waiters do not wake.
+//
+// A container callee copies in from, and back out through, the handle it is given, as a
+// container of its formal's type, so the actual has to be one of that kind. For an `output`
+// or `inout` it also has to stay where it is until the callee returns:
 //
 //   - A bounded queue actual: the callee knows only its formal's bound, and the
 //     copy-out truncates to the actual's (LRM 7.10.5).
@@ -2657,13 +2789,25 @@ bool Lowerer::place_in_container_payload(const Expression& e) {
 //     the two handles are different records.
 //   - An actual inside another container's payload (`qq[0]`, `sq[i].q`): a task
 //     can suspend, and the payload can have moved by the time it returns.
-bool Lowerer::container_actual_needs_temp(const Expression& actual, ir::Ref actual_ty, ir::Ref formal_ty) {
+bool Lowerer::passes_own_storage(std::span<const FormalArgumentSymbol* const> formals,
+                                 std::span<const Expression* const>           actuals,
+                                 size_t                                       i,
+                                 ir::Ref                                      formal_ty) {
+    if (is_dpi_import(*formals[i])) {
+        return import_may_take_storage(formals, actuals, i);
+    }
+    const bool in = formals[i]->direction == slang::ast::ArgumentDirection::In;
+    if (!is_handle_ref(formal_ty)) {
+        return in && contains_struct_ref(formal_ty);
+    }
+    const Expression&    actual      = unwrap_conversion(argument_source(*actuals[i]));
+    const ir::Ref        actual_ty   = lower_type(*actual.type);
     const auto&          at          = std::get<ir::Type>(module_.pool.get(actual_ty));
     const ir::Type::Kind formal_kind = std::get<ir::Type>(module_.pool.get(formal_ty)).kind;
-    if (at.kind != formal_kind || (at.kind == ir::Type::Kind::Queue && at.left != 0)) {
-        return true;
+    if (at.kind != formal_kind) {
+        return false;
     }
-    return place_in_container_payload(actual);
+    return in || ((at.kind != ir::Type::Kind::Queue || at.left == 0) && !place_in_container_payload(actual));
 }
 
 // Copy the value at place `src` into place `dst`, both of `type`, with assignment's

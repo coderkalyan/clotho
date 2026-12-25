@@ -25,6 +25,10 @@ constexpr uint64_t kEventNetBusy = uint64_t{ 1 } << 62; // held or being evaluat
 
 } // namespace
 
+bool DesignEmitter::needs_no_thread(uint32_t k) const {
+    return facts_.processes[k].simple_always && !queries_->proc_needs_thread(mod_.processes()[k]);
+}
+
 void DesignEmitter::classify_event_nets() {
     const auto all = mod_.processes();
     sched_state_.event_net.assign(all.size(), false);
@@ -35,7 +39,7 @@ void DesignEmitter::classify_event_nets() {
         // A body that draws a random number needs a frame for the stream, and a named event has
         // a waiter list of its own. Such a net is an ordinary continuous process.
         const bool in_place =
-          all[k].event_net && facts_.processes[k].simple_always && !queries_->proc_draws_rng(k) &&
+          all[k].event_net && needs_no_thread(k) && !queries_->proc_draws_rng(k) &&
           std::ranges::none_of(all[k].wait_events, [&](const WaitEvent& w) {
               return w.handle != kNoWaitHandle || w.inst != kNoWaitHandle || mod_.signal(w.signal).is_event;
           });
@@ -57,9 +61,21 @@ void BodyEmitter::emit_event_net_call(LlvmBuilder& b, llvm::Value* wake) {
     auto* const        ptr   = llvm::PointerType::getUnqual(ctx_);
     llvm::Value* const entry = b.CreateLoad(ptr, b.CreateStructGEP(wake_ty(), wake, 2));
     llvm::Value* const rec   = b.CreateLoad(ptr, b.CreateStructGEP(wake_ty(), wake, 3));
+    // The net runs inside the write that changed an operand, on whatever thread wrote. It is
+    // not that thread (LRM 13.4.4); it names itself around its own calls.
+    ModuleEnv* const home  = std::exchange(env_, &root_env_);
+    llvm::Value*     outer = nullptr;
+    if (mod_.names_callers()) {
+        outer = b.CreateCall(RUNTIME_FN(rt_caller_swap),
+                             { design_.sched_state_.wheel_gv, llvm::ConstantPointerNull::get(ptr) });
+    }
     b.CreateCall(llvm::FunctionType::get(b.getVoidTy(), { ptr, ptr, ptr }, false),
                  entry,
                  { wake, rec, design_.sched_state_.wheel_gv });
+    if (outer != nullptr) {
+        b.CreateCall(RUNTIME_FN(rt_caller_swap), { design_.sched_state_.wheel_gv, outer });
+    }
+    env_ = home;
 }
 
 // The functions of root that evaluate event nets, and what they share.
