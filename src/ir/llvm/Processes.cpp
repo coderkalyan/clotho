@@ -813,6 +813,8 @@ void BodyEmitter::emit_pcb_acts_link() {
     b_.CreateBr(tail);
     b_.SetInsertPoint(tail);
     b_.CreateStore(coro().acts_node, headp);
+    // To the checker a list like a `disable` target's: no activation ends while on one (R23.1).
+    emit_trace_block(coro().handle, headp, RT_TRACE_BLOCK_ENTER);
 }
 
 void BodyEmitter::emit_pcb_acts_unlink() {
@@ -844,6 +846,7 @@ void BodyEmitter::emit_pcb_acts_unlink() {
     b_.CreateStore(prev, b_.CreateStructGEP(nty, next, 1));
     b_.CreateBr(tail);
     b_.SetInsertPoint(tail);
+    emit_trace_block(coro().handle, pcb_field<&rt_proc::acts>(pcb_), RT_TRACE_BLOCK_EXIT);
 }
 
 // The exit block when this thread is killed. A process body takes the final-suspend path; a
