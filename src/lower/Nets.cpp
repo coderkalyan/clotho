@@ -1375,6 +1375,9 @@ ir::FunctionId Lowerer::net_resolver_fn(uint32_t net) {
 void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
     const uint16_t    strength = pack_strength(sym.getDriveStrength());
     const Expression& e        = sym.getAssignment();
+    if (e.bad()) {
+        unresolved_reference();
+    }
     if (e.kind != ExpressionKind::Assignment) {
         internal_error("internal: a continuous assignment whose expression is not an assignment");
     }
