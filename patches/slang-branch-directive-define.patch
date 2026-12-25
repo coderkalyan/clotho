@@ -1,66 +1,166 @@
 diff --git a/source/parsing/Preprocessor.cpp b/source/parsing/Preprocessor.cpp
-index 4c29b89..675bd32 100644
+index 4c29b89..181c291 100644
 --- a/source/parsing/Preprocessor.cpp
 +++ b/source/parsing/Preprocessor.cpp
-@@ -958,6 +958,10 @@ Trivia Preprocessor::parseBranchDirective(Token directive,
+@@ -719,6 +719,74 @@ Trivia Preprocessor::handleResetAllDirective(Token directive) {
+     return createSimpleDirective(directive);
+ }
+ 
++namespace {
++
++// Tracks line continuations to determine where a `define body ends.
++struct MacroBodyState {
++    bool allowTrailingSpace = false;
++    bool hasContinuation = false;
++    bool prevEscapedBackslash = false;
++    int numContinuations = 0;
++
++    void reset() {
++        hasContinuation = false;
++        prevEscapedBackslash = false;
++        numContinuations = 0;
++    }
++
++    bool endsBefore(Token token) {
++        auto triviaList = token.trivia();
++        if (prevEscapedBackslash && !triviaList.empty() &&
++            triviaList[0].kind == TriviaKind::EndOfLine) {
++            hasContinuation = true;
++        }
++        prevEscapedBackslash = false;
++
++        for (const Trivia& trivia : triviaList) {
++            switch (trivia.kind) {
++                case TriviaKind::EndOfLine:
++                    if (hasContinuation)
++                        hasContinuation = false;
++                    else
++                        return true;
++                    break;
++                case TriviaKind::LineComment:
++                    // A line comment can have a trailing line continuation.
++                    hasContinuation = (trivia.getRawText().back() == '\\');
++                    break;
++                case TriviaKind::Whitespace:
++                    // Only allow trailing spaces after the continuation if the option is enabled.
++                    // Also, the trailing space is not allowed for the first line of the macro
++                    // definition.
++                    if (!allowTrailingSpace || numContinuations == 1)
++                        hasContinuation = false;
++                    break;
++                default:
++                    hasContinuation = false;
++                    break;
++            }
++        }
++        return false;
++    }
++
++    void recordContinuation() {
++        hasContinuation = true;
++        numContinuations++;
++    }
++
++    void recordToken(Token token) {
++        if (token.kind == TokenKind::LineContinuation) {
++            recordContinuation();
++        }
++        else if (token.kind == TokenKind::Identifier && !token.rawText().empty() &&
++                 token.rawText().back() == '\\') {
++            prevEscapedBackslash = true;
++        }
++    }
++};
++
++} // namespace
++
+ Trivia Preprocessor::handleDefineDirective(Token directive) {
+     MacroFormalArgumentListSyntax* formalArguments = nullptr;
+     bool bad = false;
+@@ -768,8 +836,7 @@ Trivia Preprocessor::handleDefineDirective(Token directive) {
+ 
+     // consume all remaining tokens as macro text
+     scratchTokenBuffer.clear();
+-    bool hasContinuation = false;
+-    int numContinuations = 0;
++    MacroBodyState bodyState{lexerOptions.allowMacroTrailingSpace};
+     while (true) {
+         // Figure out when to stop consuming macro text. This involves looking for new lines in the
+         // trivia of each token as we grab it. If there's a new line without a preceeding line
+@@ -778,41 +845,12 @@ Trivia Preprocessor::handleDefineDirective(Token directive) {
+         if (t.kind == TokenKind::EndOfFile)
+             break;
+         if (t.kind == TokenKind::LineContinuation) {
+-            hasContinuation = true;
+-            numContinuations++;
++            bodyState.recordContinuation();
+             scratchTokenBuffer.push_back(consume());
+             continue;
+         }
+ 
+-        bool done = false;
+-        auto triviaList = t.trivia();
+-        for (const Trivia& trivia : triviaList) {
+-            switch (trivia.kind) {
+-                case TriviaKind::EndOfLine:
+-                    if (hasContinuation)
+-                        hasContinuation = false;
+-                    else
+-                        done = true;
+-                    break;
+-                case TriviaKind::LineComment:
+-                    // A line comment can have a trailing line continuation.
+-                    hasContinuation = (trivia.getRawText().back() == '\\');
+-                    break;
+-                case TriviaKind::Whitespace:
+-                    // Only allow trailing spaces after the continuation if the option is enabled.
+-                    // Also, the trailing space is not allowed for the first line of the macro
+-                    // definition.
+-                    if (!lexerOptions.allowMacroTrailingSpace || numContinuations == 1)
+-                        hasContinuation = false;
+-                    break;
+-                default:
+-                    hasContinuation = false;
+-                    break;
+-            }
+-            if (done)
+-                break;
+-        }
+-        if (done)
++        if (bodyState.endsBefore(t))
+             break;
+ 
+         consume();
+@@ -823,7 +861,7 @@ Trivia Preprocessor::handleDefineDirective(Token directive) {
+             if (!raw.empty() && raw.back() == '\\') {
+                 auto nextTrivia = peek().trivia();
+                 if (!nextTrivia.empty() && nextTrivia[0].kind == TriviaKind::EndOfLine) {
+-                    hasContinuation = true;
++                    bodyState.hasContinuation = true;
+                     scratchTokenBuffer.push_back(
+                         t.withRawText(alloc, raw.substr(0, raw.size() - 1)));
+                     scratchTokenBuffer.push_back(Token(alloc, TokenKind::LineContinuation, {}, "\\",
+@@ -958,6 +996,8 @@ Trivia Preprocessor::parseBranchDirective(Token directive,
          // (elsif, else, endif) at the same nesting level. Inner ifdef/endif
          // pairs are included in the disabled tokens
          int nestedDepth = 0;
 +        bool inDefine = false;
-+        bool hasContinuation = false;
-+        bool prevEscapedBackslash = false;
-+        int numContinuations = 0;
++        MacroBodyState defineBody{lexerOptions.allowMacroTrailingSpace};
          while (true) {
              auto token = nextRaw();
  
-@@ -965,8 +969,60 @@ Trivia Preprocessor::parseBranchDirective(Token directive,
+@@ -965,8 +1005,22 @@ Trivia Preprocessor::parseBranchDirective(Token directive,
              if (token.kind == TokenKind::EndOfFile) {
                  done = true;
              }
 -            else if (token.kind == TokenKind::Directive) {
 +            else if (inDefine) {
-+                auto trivia = token.trivia();
-+                if (prevEscapedBackslash && !trivia.empty() &&
-+                    trivia[0].kind == TriviaKind::EndOfLine) {
-+                    hasContinuation = true;
-+                }
-+                prevEscapedBackslash = false;
-+
-+                for (const Trivia& t : trivia) {
-+                    switch (t.kind) {
-+                        case TriviaKind::EndOfLine:
-+                            if (hasContinuation)
-+                                hasContinuation = false;
-+                            else
-+                                inDefine = false;
-+                            break;
-+                        case TriviaKind::LineComment:
-+                            hasContinuation = (t.getRawText().back() == '\\');
-+                            break;
-+                        case TriviaKind::Whitespace:
-+                            if (!lexerOptions.allowMacroTrailingSpace || numContinuations == 1)
-+                                hasContinuation = false;
-+                            break;
-+                        default:
-+                            hasContinuation = false;
-+                            break;
-+                    }
-+                    if (!inDefine)
-+                        break;
-+                }
-+
-+                if (inDefine) {
-+                    if (token.kind == TokenKind::LineContinuation) {
-+                        hasContinuation = true;
-+                        numContinuations++;
-+                    }
-+                    else if (token.kind == TokenKind::Identifier && !token.rawText().empty() &&
-+                             token.rawText().back() == '\\') {
-+                        prevEscapedBackslash = true;
-+                    }
++                if (!defineBody.endsBefore(token)) {
++                    defineBody.recordToken(token);
 +                    scratchTokenBuffer.push_back(token);
 +                    continue;
 +                }
++                inDefine = false;
 +            }
 +
 +            if (!done && token.kind == TokenKind::Directive) {
@@ -68,9 +168,7 @@ index 4c29b89..675bd32 100644
 +                    case SyntaxKind::DefineDirective:
 +                        // Directives inside a macro definition are hidden (IEEE 1800-2023 22.6).
 +                        inDefine = true;
-+                        hasContinuation = false;
-+                        prevEscapedBackslash = false;
-+                        numContinuations = 0;
++                        defineBody.reset();
 +                        break;
                      case SyntaxKind::IfDefDirective:
                      case SyntaxKind::IfNDefDirective:
