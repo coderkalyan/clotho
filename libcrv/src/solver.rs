@@ -4,13 +4,14 @@
 
 use std::error::Error;
 use std::fmt;
+use std::ops::Deref;
 
-use crate::draw::Plan;
-use crate::model::{ConstraintId, Model, Node};
+use crate::model::{BlockId, ConstraintId, Model};
 use crate::narrow::{Narrowed, Work};
 use crate::random::{Choose, RandomSource, Uniform};
 use crate::request::{Request, Value};
 use crate::settle::{InvalidConstraint, Settled, settle};
+use crate::steps::{self, Drawing, Drawn};
 
 /// The [`Work`] after which a call stops: narrowing's rule applications, the tables
 /// of sum steps and [`Plan::cost`] for each try. The rest of planning is not charged.
@@ -23,6 +24,9 @@ pub enum SolveError {
     /// Evaluating this constraint is an error that does not depend on the random
     /// variables (18.5.12).
     InvalidConstraint(ConstraintId),
+    /// The variable orderings in force are circular (18.5.9); this is the block of one
+    /// that is on the cycle.
+    CircularOrder(BlockId),
     /// No solution was found within the limit of work, and none was ruled out.
     LimitReached,
 }
@@ -35,6 +39,11 @@ impl fmt::Display for SolveError {
                 "evaluating constraint {} is an error that does not depend on the random variables",
                 constraint.index()
             ),
+            SolveError::CircularOrder(block) => write!(
+                f,
+                "the variable ordering of block {} is circular",
+                block.index()
+            ),
             SolveError::LimitReached => {
                 f.write_str("no solution was found within the limit of work")
             }
@@ -43,6 +52,25 @@ impl fmt::Display for SolveError {
 }
 
 impl Error for SolveError {}
+
+/// The values that a call found, one per variable in the order they were made. It
+/// reads as a slice of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Solution<'a> {
+    /// The values.
+    pub values: &'a [u64],
+    /// Whether the values may be drawn with other probabilities than the variable
+    /// orderings ask for. They are legal in any case.
+    pub approximate: bool,
+}
+
+impl Deref for Solution<'_> {
+    type Target = [u64];
+
+    fn deref(&self) -> &[u64] {
+        self.values
+    }
+}
 
 /// Draws values that satisfy the constraints of a [`Model`].
 #[derive(Clone, Debug)]
@@ -70,7 +98,8 @@ impl Solver {
     }
 
     /// Values for every variable that satisfy the enabled constraints, all solutions
-    /// equally likely (18.5.9); `None` if there is no solution.
+    /// equally likely (18.5.9) unless variable orderings say otherwise; `None` if
+    /// there is no solution.
     ///
     /// The values are in the order the variables were made. A known variable has its
     /// value, and one whose value is [`Value::Error`] has 0. The random bits read
@@ -81,10 +110,12 @@ impl Solver {
         &mut self,
         request: Request<'_>,
         random: &mut impl RandomSource,
-    ) -> Result<Option<&[u64]>, SolveError> {
+    ) -> Result<Option<Solution<'_>>, SolveError> {
         let model = &self.model;
         let settled = settle(model, request)
             .map_err(|InvalidConstraint(id)| SolveError::InvalidConstraint(id))?;
+        // A circular order is an error of the call, whatever else is wrong with it.
+        let heights = steps::heights(model, request).map_err(SolveError::CircularOrder)?;
         let Settled::Open {
             values,
             constraints,
@@ -104,64 +135,58 @@ impl Solver {
             Value::Random | Value::Error => 0,
         });
         self.solution.extend(given);
-        let found = draw(
+        let drawing = Drawing {
             model,
-            &narrowed,
-            request.values,
-            &mut Uniform::new(random),
-            &mut work,
-            &mut self.buffer,
-            &mut self.solution,
-        )?;
-        Ok(found.then_some(self.solution.as_slice()))
+            heights: &heights,
+            choose: Uniform::new(random),
+            work,
+            buffer: &mut self.buffer,
+            solution: &mut self.solution,
+        };
+        let approximate = draw(drawing, &narrowed, request.values)?;
+        Ok(approximate.map(|approximate| Solution {
+            values: &self.solution,
+            approximate,
+        }))
     }
 }
 
-/// Writes into `solution` a value for every variable that is random in `values`, all
-/// solutions of `narrowed` equally likely. `false`: there is no solution.
+/// Writes into the solution a value for every variable that is random in `values`,
+/// all solutions of `narrowed` equally likely unless orderings say otherwise. `None`:
+/// there is no solution. Otherwise whether the orderings were given up.
 fn draw(
-    model: &Model,
+    mut drawing: Drawing<impl Choose>,
     narrowed: &Narrowed,
     values: &[Value],
-    choose: &mut impl Choose,
-    work: &mut Work,
-    buffer: &mut [Option<u64>],
-    solution: &mut [u64],
-) -> Result<bool, SolveError> {
+) -> Result<Option<bool>, SolveError> {
+    let model = drawing.model;
     for (number, (&variable, &value)) in model.variables().iter().zip(values).enumerate() {
         // A variable with one possible value is in no group.
         if value == Value::Random
             && let Some(Some(only)) = narrowed.decided(variable)
         {
-            solution[number] = only;
+            drawing.solution[number] = only;
         }
     }
+    let mut approximate = false;
     // The solutions are the combinations of one solution of each group, so drawing
-    // each group uniformly and on its own draws them uniformly.
+    // each group on its own keeps the distribution.
     for group in narrowed.groups(model) {
-        let Some(plan) = Plan::new(model, narrowed, &group) else {
-            return Ok(false);
-        };
-        work.spend(plan.build_cost());
-        loop {
-            let found = plan.attempt(buffer, choose);
-            work.spend(plan.cost());
-            if found {
-                break;
-            }
-            // Only after a miss, so a try that cannot miss is always made.
-            if work.is_spent() {
-                return Err(SolveError::LimitReached);
-            }
+        let mut drawn = drawing.steps(narrowed, &group);
+        if drawn == Drawn::OutOfWork && drawing.is_ordered(&group) {
+            // An ordering never makes a call fail: draw the group without it, with
+            // the work a call without orderings has.
+            approximate = true;
+            drawing.work = Work::new(WORK_LIMIT);
+            drawn = drawing.plain(narrowed, &group);
         }
-        for (&variable, value) in plan.variables().iter().zip(plan.values(buffer)) {
-            let Node::Variable(number) = *model.node(variable) else {
-                unreachable!("a group holds variables");
-            };
-            solution[number] = value;
+        match drawn {
+            Drawn::Done => {}
+            Drawn::NoSolution => return Ok(None),
+            Drawn::OutOfWork => return Err(SolveError::LimitReached),
         }
     }
-    Ok(true)
+    Ok(Some(approximate))
 }
 
 #[cfg(test)]

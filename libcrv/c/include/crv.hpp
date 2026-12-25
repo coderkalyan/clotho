@@ -51,11 +51,13 @@ enum class Status : std::uint32_t {
   InvalidConstraint = CRV_STATUS_INVALID_CONSTRAINT,
   LimitReached = CRV_STATUS_LIMIT_REACHED,
   InternalError = CRV_STATUS_INTERNAL_ERROR,
+  CircularOrder = CRV_STATUS_CIRCULAR_ORDER,
 };
 
 struct SolveResult {
   Status status;
-  // The invalid constraint, for that status.
+  // The invalid constraint, for that status, or for a circular order the number of
+  // a block with an ordering on the cycle.
   ConstraintId constraint;
   // If solved, one value per variable, valid until the next call on the solver.
   std::span<const std::uint64_t> values;
@@ -85,6 +87,8 @@ inline Status status(CrvStatus status) {
     return Status::InvalidConstraint;
   case CRV_STATUS_LIMIT_REACHED:
     return Status::LimitReached;
+  case CRV_STATUS_CIRCULAR_ORDER:
+    return Status::CircularOrder;
   case CRV_STATUS_INTERNAL_ERROR:
     break;
   }

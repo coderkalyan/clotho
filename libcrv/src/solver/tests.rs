@@ -23,7 +23,7 @@ fn solve(solver: &mut Solver, request: Request, seed: u64) -> Result<Option<Vec<
     let mut random = seeded(seed);
     solver
         .solve(request, &mut random)
-        .map(|values| values.map(<[u64]>::to_vec))
+        .map(|values| values.map(|values| values.to_vec()))
 }
 
 /// A call may end with [`SolveError::LimitReached`] instead of `None` if there is no
@@ -113,7 +113,7 @@ fn assert_uniform(model: Model, name: &str) {
     for _ in 0..draws {
         let drawn = solver.solve(request, &mut random).expect("a small problem");
         let drawn = drawn.expect("there are solutions");
-        let count = counts.get_mut(drawn);
+        let count = counts.get_mut(drawn.values);
         *count.unwrap_or_else(|| panic!("{name}: {drawn:?} is no solution")) += 1;
     }
     let expected = draws as f64 / solutions.len() as f64;

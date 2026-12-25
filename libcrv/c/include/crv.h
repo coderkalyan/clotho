@@ -38,6 +38,10 @@ enum CrvStatus
    * only be freed; crv_solver_error says what happened.
    */
   CRV_STATUS_INTERNAL_ERROR,
+  /**
+   * The variable orderings in force are circular.
+   */
+  CRV_STATUS_CIRCULAR_ORDER,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -344,7 +348,8 @@ typedef struct {
    */
   CrvStatus status;
   /**
-   * The number of the invalid constraint, for that status.
+   * The number of the invalid constraint, for that status, or for a circular order
+   * that of a block with an ordering on the cycle.
    */
   uint32_t constraint;
   /**

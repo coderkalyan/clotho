@@ -45,6 +45,8 @@ pub enum CrvStatus {
     /// The arguments do not fit the model, or the library failed. The solver can then
     /// only be freed; crv_solver_error says what happened.
     InternalError,
+    /// The variable orderings in force are circular.
+    CircularOrder,
 }
 
 /// The result of crv_solver_solve.
@@ -52,7 +54,8 @@ pub enum CrvStatus {
 pub struct CrvResult {
     /// How the call ended.
     pub status: CrvStatus,
-    /// The number of the invalid constraint, for that status.
+    /// The number of the invalid constraint, for that status, or for a circular order
+    /// that of a block with an ordering on the cycle.
     pub constraint: u32,
     /// If solved, one value per variable in the order they were made, valid until the
     /// next call on the solver; null otherwise.
@@ -207,6 +210,11 @@ impl CrvSolver {
                 // A model has fewer than 2^32 constraints, as its bytes store them.
                 constraint: constraint.index() as u32,
                 ..CrvResult::of(CrvStatus::InvalidConstraint)
+            },
+            Err(SolveError::CircularOrder(block)) => CrvResult {
+                // A model has fewer than 2^32 blocks, as its bytes store them.
+                constraint: block.index() as u32,
+                ..CrvResult::of(CrvStatus::CircularOrder)
             },
             Err(SolveError::LimitReached) => CrvResult::of(CrvStatus::LimitReached),
         }

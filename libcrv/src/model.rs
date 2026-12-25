@@ -68,6 +68,15 @@ impl BlockId {
     }
 }
 
+/// One `solve ... before` (18.5.9): the variables of `before` are solved before those
+/// of `after`, while `block` is enabled. The variables are given by number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VariableOrdering {
+    pub(crate) block: BlockId,
+    pub(crate) before: Box<[u32]>,
+    pub(crate) after: Box<[u32]>,
+}
+
 /// A constraint of a model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ConstraintId(usize);
@@ -407,6 +416,7 @@ pub struct Model {
     /// Boolean that says whether it has one of its values, ascending.
     declared: Vec<(usize, Expr)>,
     constraints: Vec<(Expr, BlockId)>,
+    orderings: Vec<VariableOrdering>,
     /// The number of blocks.
     blocks: usize,
 }
@@ -456,6 +466,11 @@ impl Model {
     /// The block of a constraint.
     pub(crate) fn block(&self, constraint: ConstraintId) -> BlockId {
         self.constraints[constraint.0].1
+    }
+
+    /// The variable orderings, in the order they were made.
+    pub(crate) fn orderings(&self) -> &[VariableOrdering] {
+        &self.orderings
     }
 
     /// The number of blocks.
@@ -667,6 +682,37 @@ impl ModelBuilder {
         self.require("constraint", 0, expr, Width::BOOLEAN);
         self.model.constraints.push((expr, block));
         ConstraintId(self.model.constraints.len() - 1)
+    }
+
+    /// Has the variables of `before` solved before those of `after` while `block` is
+    /// enabled (`solve ... before`, 18.5.9). This changes how likely each solution is,
+    /// never which values are solutions.
+    ///
+    /// Panics if the builder does not have the block or a variable.
+    pub fn solve_before(&mut self, block: BlockId, before: &[Variable], after: &[Variable]) {
+        let numbers = |list: &[Variable]| {
+            list.iter()
+                .map(|v| u32::try_from(v.number).expect("fewer variables than expressions"))
+                .collect()
+        };
+        let (before, after) = (numbers(before), numbers(after));
+        let added = self.order(VariableOrdering {
+            block,
+            before,
+            after,
+        });
+        assert!(added, "a block or variable of another builder");
+    }
+
+    /// Adds `ordering` if the builder has its block and variables.
+    pub(crate) fn order(&mut self, ordering: VariableOrdering) -> bool {
+        let count = self.model.variables.len();
+        let mut numbers = ordering.before.iter().chain(&ordering.after);
+        let known = ordering.block.0 < self.model.blocks && numbers.all(|&v| (v as usize) < count);
+        if known {
+            self.model.orderings.push(ordering);
+        }
+        known
     }
 
     /// The first error an operator has recorded so far, so that a caller can tell

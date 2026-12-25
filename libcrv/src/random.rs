@@ -40,6 +40,12 @@ pub(crate) trait Choose {
     }
 }
 
+impl<C: Choose> Choose for &mut C {
+    fn below(&mut self, count: u128) -> u64 {
+        (**self).below(count)
+    }
+}
+
 /// Decisions made with the bits of a [`RandomSource`], exactly uniform.
 pub(crate) struct Uniform<'a, R: RandomSource> {
     source: &'a mut R,
