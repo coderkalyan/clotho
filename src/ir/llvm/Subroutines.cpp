@@ -1130,11 +1130,26 @@ void BodyEmitter::lower_task(FunctionId id) {
         b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng_slot_, seed });
     }
     // Process control (LRM 9.7). A fork child takes a pooled control block linked
-    // as a child of the spawning thread. A plain task carries the caller's block (LRM 13.3).
+    // as a child of the spawning thread, and a $strobe or $monitor body one with no
+    // parent: it runs in Postponed, where the thread that scheduled it may have
+    // ended, and $monitor has none. A plain task carries the caller's block (LRM 13.3).
+    const bool postponed   = design_.queries_->fn_is_postponed(id);
+    const bool own_process = f.is_fork_child || postponed;
     if (design_.design_uses_process_) {
         llvm::Value* caller = fn_->getArg(sig_->process);
-        pcb_ = f.is_fork_child ? b_.CreateCall(RUNTIME_FN(rt_proc_alloc), { caller }) : caller;
-        if (f.is_fork_child) {
+        if (postponed) {
+            caller = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
+            // The block names the body's generator, so it cannot be the caller's, which may
+            // not outlive the ramp. A body that draws has its own already.
+            if (!design_.queries_->fn_owns_rng(id)) {
+                auto* const state = llvm::ArrayType::get(b_.getInt64Ty(), 4);
+                llvm::Value* copy = entry_alloca(state, "urng");
+                b_.CreateStore(b_.CreateLoad(state, rng_slot_), copy);
+                rng_slot_ = copy;
+            }
+        }
+        pcb_ = own_process ? b_.CreateCall(RUNTIME_FN(rt_proc_alloc), { caller }) : caller;
+        if (own_process) {
             emit_proc_publish_rng();
         }
     }
@@ -1267,6 +1282,8 @@ void BodyEmitter::lower_task(FunctionId id) {
         // A fork child is a thread (LRM 9.7): publish FINISHED, re-parent children,
         // wake `await`ers. A `disable`-ended one is KILLED.
         emit_proc_disable_kill();
+    }
+    if (own_process) {
         emit_proc_complete();
     }
     llvm::Value* rec    = fn_->getArg(sig_->caller);

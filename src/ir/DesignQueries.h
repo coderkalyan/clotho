@@ -95,6 +95,9 @@ public:
     // Whether the function draws from a generator state of its own (LRM 18.14).
     bool fn_owns_rng(FunctionId id) const;
 
+    // Whether the function is the body of a $strobe or $monitor (LRM 21.2).
+    bool fn_is_postponed(FunctionId id) const;
+
     // Whether the process (an index into Module::processes()) reaches a draw.
     bool proc_draws_rng(size_t proc) const;
 
@@ -151,6 +154,7 @@ private:
     const Module&   mod_;
     const CallGraph calls_;
 
+    std::vector<bool> postponed_fns_;
     std::vector<bool> rng_own_fns_;
     std::vector<bool> rng_procs_;
 

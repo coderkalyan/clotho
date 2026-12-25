@@ -196,6 +196,7 @@ void DesignQueries::build_rng_fns(bool process_randstate) {
     // LRM 9.3.2, 18.14.1. Bodies that outlive their caller own and seed their own RNG.
     std::vector<bool> detached(nfn, false);
     rng_procs_.assign(procs.size(), false);
+    postponed_fns_.assign(nfn, false);
 
     // LRM 8.26: a virtual call reaches every override, not the static target. MonitorSet is
     // excluded (ramped from main with the fallback state).
@@ -207,9 +208,13 @@ void DesignQueries::build_rng_fns(bool process_randstate) {
             switch (ir.tag(i)) {
                 case Inst::Tag::StrobePend:
                 case Inst::Tag::ReactivePend:
-                case Inst::Tag::MonitorSet:
-                    detached[static_cast<uint32_t>(ir.extra_data<StrobePendInfo>(ir.payload(i).extra).func)] = true;
+                case Inst::Tag::MonitorSet: {
+                    const auto f =
+                      static_cast<uint32_t>(ir.extra_data<StrobePendInfo>(ir.payload(i).extra).func);
+                    detached[f]       = true;
+                    postponed_fns_[f] = postponed_fns_[f] || ir.tag(i) != Inst::Tag::ReactivePend;
                     break;
+                }
                 default:
                     break;
             }
@@ -252,6 +257,10 @@ void DesignQueries::build_rng_fns(bool process_randstate) {
     for (uint32_t f = 0; f < nfn; ++f) {
         rng_own_fns_[f] = detached[f] && draws[f];
     }
+}
+
+bool DesignQueries::fn_is_postponed(FunctionId id) const {
+    return postponed_fns_[static_cast<uint32_t>(id)];
 }
 
 bool DesignQueries::fn_owns_rng(FunctionId id) const {
