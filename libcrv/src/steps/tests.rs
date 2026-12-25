@@ -68,6 +68,8 @@ fn check_step(
         let mut drawing = Drawing {
             model,
             heights: &[],
+            choices: &[],
+            approximate: false,
             choose: decisions,
             work: Work::default(),
             buffer: &mut buffer,

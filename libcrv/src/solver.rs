@@ -6,6 +6,7 @@ use std::error::Error;
 use std::fmt;
 use std::ops::Deref;
 
+use crate::dist;
 use crate::model::{BlockId, ConstraintId, Model};
 use crate::narrow::{Narrowed, Work};
 use crate::random::{Choose, RandomSource, Uniform};
@@ -60,7 +61,7 @@ pub struct Solution<'a> {
     /// The values.
     pub values: &'a [u64],
     /// Whether the values may be drawn with other probabilities than the variable
-    /// orderings ask for. They are legal in any case.
+    /// orderings and distributions ask for. They are legal in any case.
     pub approximate: bool,
 }
 
@@ -123,8 +124,22 @@ impl Solver {
         else {
             return Ok(None);
         };
+        let (choices, rounded) = dist::choices(model, request, &values)
+            .map_err(|InvalidConstraint(id)| SolveError::InvalidConstraint(id))?;
+        let weighted: Vec<_> = choices
+            .iter()
+            .flat_map(|choice| {
+                let fixed = [Some(choice.expr), choice.guard];
+                fixed
+                    .into_iter()
+                    .flatten()
+                    .chain(choice.random.iter().copied())
+            })
+            .collect();
         let mut work = Work::new(WORK_LIMIT);
-        let Some(narrowed) = Narrowed::new(model, &values, &constraints, &mut work) else {
+        let Some(narrowed) =
+            Narrowed::new_keeping(model, &values, &constraints, &weighted, &mut work)
+        else {
             return Ok(None);
         };
 
@@ -138,6 +153,8 @@ impl Solver {
         let drawing = Drawing {
             model,
             heights: &heights,
+            choices: &choices,
+            approximate: rounded,
             choose: Uniform::new(random),
             work,
             buffer: &mut self.buffer,
@@ -153,7 +170,7 @@ impl Solver {
 
 /// Writes into the solution a value for every variable that is random in `values`,
 /// all solutions of `narrowed` equally likely unless orderings say otherwise. `None`:
-/// there is no solution. Otherwise whether the orderings were given up.
+/// there is no solution. Otherwise whether the probabilities are approximate.
 fn draw(
     mut drawing: Drawing<impl Choose>,
     narrowed: &Narrowed,
@@ -168,15 +185,15 @@ fn draw(
             drawing.solution[number] = only;
         }
     }
-    let mut approximate = false;
     // The solutions are the combinations of one solution of each group, so drawing
     // each group on its own keeps the distribution.
-    for group in narrowed.groups(model) {
+    for group in narrowed.linked_groups(model, &steps::links(drawing.choices)) {
         let mut drawn = drawing.steps(narrowed, &group);
-        if drawn == Drawn::OutOfWork && drawing.is_ordered(&group) {
-            // An ordering never makes a call fail: draw the group without it, with
-            // the work a call without orderings has.
-            approximate = true;
+        if drawn == Drawn::OutOfWork && (drawing.is_ordered(&group) || drawing.is_weighted(&group))
+        {
+            // Neither an ordering nor a weight makes a call fail: draw the group
+            // without them, with the work that a call without them has.
+            drawing.approximate = true;
             drawing.work = Work::new(WORK_LIMIT);
             drawn = drawing.plain(narrowed, &group);
         }
@@ -186,7 +203,7 @@ fn draw(
             Drawn::OutOfWork => return Err(SolveError::LimitReached),
         }
     }
-    Ok(Some(approximate))
+    Ok(Some(drawing.approximate))
 }
 
 #[cfg(test)]

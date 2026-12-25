@@ -4,7 +4,7 @@
 //!
 //! The bytes are [`FORMAT`], the number of expressions, the expressions in the order
 //! they were made, the declarations of variables, the number of blocks, the
-//! constraints with their blocks, and the variable orderings. Integers are little-endian, and a list is its
+//! constraints with their blocks, the variable orderings, and the distributions. Integers are little-endian, and a list is its
 //! length followed by its elements.
 //!
 //! Reading makes the model again with a [`ModelBuilder`] and requires each call to
@@ -15,13 +15,14 @@ use std::error::Error;
 use std::fmt;
 
 use crate::model::{
-    BinaryOperator, Expr, Model, ModelBuilder, Node, UnaryOperator, VariableOrdering,
+    BinaryOperator, Distribution, Expr, Model, ModelBuilder, Node, UnaryOperator, VariableOrdering,
+    Weighted,
 };
 use crate::set::Range;
 use crate::width::Width;
 
 /// The number of the format, which changes whenever the meaning of the bytes does.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 // What the first byte of an expression says it is. Its width is the second.
 const VARIABLE: u8 = 0;
@@ -135,6 +136,27 @@ impl Model {
                 }
             }
         }
+        put_length(&mut out, self.dists().len());
+        for dist in self.dists() {
+            // There are fewer than 2^32 constraints.
+            put_u32(&mut out, dist.constraint.index() as u32);
+            out.push(u8::from(dist.guard.is_some()));
+            if let Some(guard) = dist.guard {
+                put_expr(&mut out, guard);
+            }
+            put_expr(&mut out, dist.expr);
+            out.push(u8::from(dist.signed));
+            put_length(&mut out, dist.items.len());
+            for item in &dist.items {
+                out.push(u8::from(item.bounds.is_some()));
+                if let Some((low, high)) = item.bounds {
+                    put_expr(&mut out, low);
+                    put_expr(&mut out, high);
+                }
+                put_expr(&mut out, item.weight);
+                out.push(u8::from(item.per_value));
+            }
+        }
         out
     }
 
@@ -166,6 +188,10 @@ impl Model {
                 after: input.list(Reader::u32)?,
             };
             require(builder.order(ordering))?;
+        }
+        for _ in 0..input.u32()? {
+            let dist = input.distribution(&builder)?;
+            require(builder.add_distribution(dist))?;
         }
         require(input.0.is_empty())?;
         builder.finish().map_err(|_| InvalidBytes)
@@ -240,6 +266,40 @@ impl Reader<'_> {
         self.list(|input| {
             let (low, high) = (input.u64()?, input.u64()?);
             Ok(Range { low, high })
+        })
+    }
+
+    fn flag(&mut self) -> Result<bool, InvalidBytes> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(InvalidBytes),
+        }
+    }
+
+    fn distribution(&mut self, builder: &ModelBuilder) -> Result<Distribution, InvalidBytes> {
+        let constraint = builder.constraint_id(self.u32()?).ok_or(InvalidBytes)?;
+        let guard = self.flag()?.then(|| self.operand(builder)).transpose()?;
+        let expr = self.operand(builder)?;
+        let signed = self.flag()?;
+        let items = self.list(|input| {
+            let bounds = if input.flag()? {
+                Some((input.operand(builder)?, input.operand(builder)?))
+            } else {
+                None
+            };
+            Ok(Weighted {
+                bounds,
+                weight: input.operand(builder)?,
+                per_value: input.flag()?,
+            })
+        })?;
+        Ok(Distribution {
+            constraint,
+            guard,
+            expr,
+            signed,
+            items,
         })
     }
 

@@ -81,7 +81,7 @@ struct Graph {
 }
 
 impl Graph {
-    fn new(model: &Model, values: &[Value], constraints: &[Expr]) -> Graph {
+    fn new(model: &Model, values: &[Value], constraints: &[Expr], further: &[Expr]) -> Graph {
         let mut needed = vec![false; model.nodes().len()];
         let known = |expr: Expr| match values[expr.index()] {
             Value::Known(value) => Some(value),
@@ -90,6 +90,7 @@ impl Graph {
         let random = |expr: &&Expr| values[expr.index()] == Value::Random;
         for expr in constraints
             .iter()
+            .chain(further)
             .chain(model.variables().iter().filter(random))
         {
             needed[expr.index()] = true;
@@ -209,13 +210,26 @@ impl Narrowed {
     /// Narrows the problem in which each expression has the value that settling gave
     /// it in `values`, and every one of `constraints` has to be 1. `None`: there is no
     /// solution.
+    #[cfg(test)]
     pub(crate) fn new(
         model: &Model,
         values: &[Value],
         constraints: &[Expr],
         work: &mut Work,
     ) -> Option<Narrowed> {
-        let graph = Rc::new(Graph::new(model, values, constraints));
+        Narrowed::new_keeping(model, values, constraints, &[], work)
+    }
+
+    /// [`new`](Self::new), with [`domain`](Self::domain) also accepting `further`,
+    /// expressions that nothing is required of.
+    pub(crate) fn new_keeping(
+        model: &Model,
+        values: &[Value],
+        constraints: &[Expr],
+        further: &[Expr],
+        work: &mut Work,
+    ) -> Option<Narrowed> {
+        let graph = Rc::new(Graph::new(model, values, constraints, further));
         let used = work.used;
         let mut narrowed = Narrowed {
             domains: Vec::with_capacity(graph.expressions.len()),
@@ -433,12 +447,35 @@ impl Narrowed {
     /// down: if it restricts its own operands, it is unsettled itself and starts a
     /// walk of its own.
     pub(crate) fn groups(&self, model: &Model) -> Vec<Group> {
+        self.linked_groups(model, &[])
+    }
+
+    /// [`groups`](Self::groups) with the variables below both expressions of a link
+    /// in one group, also where no constraint connects them.
+    pub(crate) fn linked_groups(
+        &self,
+        model: &Model,
+        links: &[(Expr, Option<Expr>)],
+    ) -> Vec<Group> {
         let graph = &*self.graph;
         let length = graph.expressions.len();
         let mut sets = DisjointSets((0..length).collect());
         let mut evaluated = vec![false; length];
         let mut unsettled = vec![false; length];
         let mut reached = vec![false; length];
+        for &(first, second) in links {
+            let open = |expr: Expr| {
+                let at = graph.position(expr)?;
+                self.domains[at].as_only().is_none().then_some(at)
+            };
+            let (first, second) = (open(first), second.and_then(open));
+            for at in [first, second].into_iter().flatten() {
+                reached[at] = true;
+            }
+            if let (Some(first), Some(second)) = (first, second) {
+                sets.join(first, second);
+            }
+        }
         // Operands come before their users, so one pass downward walks everything.
         for position in (0..length).rev() {
             if graph.operands[position].is_empty() {
