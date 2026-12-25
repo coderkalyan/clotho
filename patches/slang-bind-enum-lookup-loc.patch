@@ -1,0 +1,34 @@
+diff --git a/source/ast/symbols/PortSymbols.cpp b/source/ast/symbols/PortSymbols.cpp
+index 8153c94bb..3d7d75746 100644
+--- a/source/ast/symbols/PortSymbols.cpp
++++ b/source/ast/symbols/PortSymbols.cpp
+@@ -1891,8 +1891,11 @@ const Expression* PortConnection::getExpression() const {
+                 flags |= ASTFlags::LAndRValue;
+         }
+ 
+-        if (parentInstance.body.flags.has(InstanceFlags::FromBind))
++        if (parentInstance.body.flags.has(InstanceFlags::FromBind)) {
++            // IEEE 1800-2023 23.11: a bind's names resolve as if at the end of its target.
+             flags |= ASTFlags::BindInstantiation;
++            ll = LookupLocation::max;
++        }
+ 
+         if (isWildcard)
+             flags |= ASTFlags::WildcardPortConn;
+diff --git a/source/ast/types/DeclaredType.cpp b/source/ast/types/DeclaredType.cpp
+index 8e5d1b02e..ad2d8a2a8 100644
+--- a/source/ast/types/DeclaredType.cpp
++++ b/source/ast/types/DeclaredType.cpp
+@@ -521,8 +521,11 @@ T DeclaredType::getASTContext() const {
+         scope = inst->getParentScope();
+         SLANG_ASSERT(scope);
+ 
+-        if (instBody.flags.has(InstanceFlags::FromBind))
++        if (instBody.flags.has(InstanceFlags::FromBind)) {
++            // IEEE 1800-2023 23.11: a bind's names resolve as if at the end of its target.
+             astFlags |= ASTFlags::BindInstantiation;
++            return ASTContext(*scope, LookupLocation::max, astFlags);
++        }
+ 
+         return ASTContext(*scope, LookupLocation::before(*inst), astFlags);
+     }

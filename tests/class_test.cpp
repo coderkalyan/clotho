@@ -1992,6 +1992,173 @@ TEST_CASE("class static property: a nonblocking assignment through every spellin
     )") == "0 0 0\n1 2 3\n");
 }
 
+// LRM 8.17: a name clash between a derived constructor argument and an argument
+// inherited through `default` is reported at the derived argument.
+TEST_CASE("default constructor argument name clash is reported at the derived argument") {
+    const std::string before_default = fails(R"(module t;
+  class Base;
+    function new(int a);
+    endfunction
+  endclass
+  class Derived extends Base;
+    function new(int a, default);
+    endfunction
+  endclass
+endmodule
+)");
+    CHECK(before_default.find(":7:22: error: redefinition of 'a'") != std::string::npos);
+
+    const std::string after_default = fails(R"(module t;
+  class Base;
+    function new(int a);
+    endfunction
+  endclass
+  class Derived extends Base;
+    function new(default, int a);
+    endfunction
+  endclass
+endmodule
+)");
+    CHECK(after_default.find(":7:31: error: redefinition of 'a'") != std::string::npos);
+
+    CHECK(run_capture(R"(
+        module t;
+          class Base;
+            int x;
+            function new(int a = 3); x = a; endfunction
+          endclass
+          class Derived extends Base;
+            int y;
+            function new(int b, default); y = b; endfunction
+          endclass
+          initial begin
+            Derived d = new(4, 5);
+            $display("%0d %0d", d.x, d.y);
+          end
+        endmodule
+    )") == "5 4\n");
+}
+
+// LRM 8.6, 18.5, 19.4, 23.11: an enum label declared later in a class is visible to
+// the class's methods, constraints and covergroups, and one in a bind target is visible
+// to a bind written before the target. A module body still requires declare-before-use.
+TEST_CASE("enum label forward reference in classes and bind directives") {
+    CHECK(run_capture(R"(
+        module t;
+          class B;
+            function int lab(); return LC; endfunction
+            enum {LD, LC} en2;
+          endclass
+          B b;
+          initial begin b = new; $display("%0d", b.lab()); end
+        endmodule
+    )") == "1\n");
+
+    const LowerResult cg = lower_text(R"(
+        module t;
+          class B;
+            covergroup cg;
+              coverpoint en2 { bins c = {LC}; }
+            endgroup
+            enum {LD, LC} en2;
+            function new(); cg = new(); endfunction
+          endclass
+          initial begin B b = new(); b.cg.sample(); end
+        endmodule
+    )");
+    REQUIRE_MESSAGE(cg.ok, cg.diagnostic_text());
+
+    CHECK(run_capture(R"(
+        bind tgt chk #(.P(A)) c(.x(A));
+        module chk #(P = 1)(input int x);
+          initial #1 $display("chk %0d %0d", P, x);
+        endmodule
+        module tgt;
+          enum {Z, A = 5} e;
+        endmodule
+        module t;
+          tgt i();
+        endmodule
+    )") == "chk 5 5\n");
+
+    CHECK(fails(R"(
+        module t;
+          initial $display("%0d", LC);
+          enum {LD, LC} en2;
+        endmodule
+    )")
+            .find("used before its declaration") != std::string::npos);
+
+    CHECK(fails(R"(
+        module t;
+          function int lab(); return LC; endfunction
+          enum {LD, LC} en2;
+        endmodule
+    )")
+            .find("used before its declaration") != std::string::npos);
+
+    CHECK(fails(R"(
+        module t;
+          class B;
+            int x = LC;
+            enum {LD, LC} en2;
+          endclass
+        endmodule
+    )")
+            .find("used before its declaration") != std::string::npos);
+}
+
+// LRM 8.17, 8.18: `default` cannot reach a local base constructor (even in an unused
+// class) or inherit a default value that refers to a local member through a handle.
+TEST_CASE("default constructor checks visibility of base constructor and default expressions") {
+    CHECK(fails(R"(
+        class Base; local function new(int a); endfunction endclass
+        class A extends Base(default);
+          static int n = 3;
+          static function int f(); return n; endfunction
+        endclass
+        module t; initial $display("%0d", A::f()); endmodule
+    )")
+            .find("local") != std::string::npos);
+
+    CHECK(fails(R"(
+        class Base; local function new(int a = 1); endfunction endclass
+        class A extends Base;
+          function new(int x, default); endfunction
+        endclass
+        module t; endmodule
+    )")
+            .find("local") != std::string::npos);
+
+    CHECK(fails(R"(
+        class Base;
+          local int loc = 5;
+          static Base inst;
+          int v;
+          function new(int a = (inst == null) ? 1 : inst.loc); v = a; endfunction
+        endclass
+        class A extends Base(default); endclass
+        module t;
+          A a, b;
+          initial begin a = new; Base::inst = a; b = new; $display("%0d", b.v); end
+        endmodule
+    )")
+            .find("local") != std::string::npos);
+
+    CHECK(run_capture(R"(
+        class Base;
+          protected int p = 5;
+          static Base inst;
+          int v;
+          protected function new(int a = (inst == null) ? 1 : inst.p); v = a; endfunction
+        endclass
+        class A extends Base(default); endclass
+        module t;
+          A a, b;
+          initial begin a = new; Base::inst = a; b = new; $display("%0d", b.v); end
+        endmodule
+    )") == "5\n");
+
 // LRM 8.17, 8.24: an extern constructor prototype using `default` must be deferred
 // until the class resolves its base class, like an inline constructor.
 TEST_CASE("extern function new with default inherits base constructor arguments (LRM 8.17, 8.24)") {

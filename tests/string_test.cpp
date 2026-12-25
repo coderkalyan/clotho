@@ -2107,3 +2107,21 @@ TEST_CASE("string literals stay strings through replication, ?: and a cast") {
     )";
     CHECK(run_capture(src) == "1\n1\n1\n1\n");
 }
+
+// LRM 6.16: a string value cannot contain "\0", including results folded by $sformatf.
+TEST_CASE("constant $sformatf drops NUL characters") {
+    constexpr std::string_view src = R"(
+        module t;
+            localparam string P  = $sformatf("a%cb", 8'h0);
+            localparam int    PL = P.len();
+            localparam string E  = $sformatf("%c", 8'h0);
+            localparam int    EL = E.len();
+            localparam string U  = $sformatf("a%ub", 32'h0);
+            localparam int    UL = U.len();
+            localparam string OK = $sformatf("a%cb", 8'h41);
+            localparam int    OL = OK.len();
+            initial $display("%0d %0d %0d %0d %0d %0d %s %0d", P.len(), PL, E.len(), EL, U.len(), UL, OK, OL);
+        endmodule
+    )";
+    CHECK(run_capture(src) == "2 2 0 0 2 2 aAb 3\n");
+}

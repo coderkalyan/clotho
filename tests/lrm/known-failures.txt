@@ -219,8 +219,6 @@ bug "virtual_interfaces/illegal_modport_compare" #504 illegal code accepted
 bug "virtual_interfaces/illegal_param_value_type" #504 illegal code accepted
 bug "virtual_interfaces/modport_from_handle" #383 legal code rejected
 bug "virtual_interfaces/procedural_assign" #494 legal code rejected
-bug "packages/declare_after_nested_use" #560 reported at the use
-bug "packages/explicit_import_after_wildcard_use" #560 reported at the use
 bug "packages/export_original_name" #504 illegal code accepted
 bug "packages/export_star_original_name" #504 illegal code accepted
 bug "packages/export_star_other_package" #504 illegal code accepted
@@ -248,7 +246,6 @@ bug "class_objects/parameter_of_result" #633 the call is skipped
 bug "class_objects/this_in_initializer" #504 illegal code accepted
 bug "class_inheritance/const_instance_in_subclass" #504 illegal code accepted
 bug "class_inheritance/const_instance_twice" #504 illegal code accepted
-bug "class_inheritance/default_name_clash" #562 a name clash is reported at the wrong place
 bug "class_inheritance/local_name_outer" #383 legal code rejected
 bug "class_inheritance/override_const_ref" #504 illegal code accepted
 bug "class_inheritance/scoped_pure_virtual" #382 a call of a pure virtual method is accepted
@@ -1048,7 +1045,6 @@ bug "port_connections/ref_clocked_bit_select" #434 the shared code fits only one
 refused "parameters/defparam_last_wins" #114 the first defparam wins
 refused "parameters/defparam_untyped_target" #72 defparam of an untyped parameter
 refused "parameters/dollar_literal" #164 `$+1` as an index
-refused "parameters/isunbounded_hierarchical" #116 `$isunbounded` of a path
 refused "parameters/unbounded_value_range" #474 a `$` parameter as a bound
 refused "hierarchical_names/checker_instance" #138 checkers
 refused "hierarchical_names/formal_by_path" #73 a formal reached by path, and #175
@@ -2051,7 +2047,6 @@ refused "query_functions/bits_implementing_class" TODO: Non-integral leaf or ele
 refused "query_functions/bits_local_property_illegal" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "query_functions/bits_null_handle" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "query_functions/bits_this" TODO: Non-integral leaf or element in a streamed aggregate or container
-refused "query_functions/isunbounded_hierarchical" #116 `$isunbounded` of a path
 refused "math_and_bit_functions/bit_vector_nested" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 refused "math_and_bit_functions/bit_vector_sensitivity" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 refused "math_and_bit_functions/bit_vector_unpacked" #784 `$countones` and `$countbits` do not count the bits of aggregate operands

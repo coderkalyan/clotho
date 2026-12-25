@@ -6278,8 +6278,6 @@ private:
                                  ir::SourceLoc                      l,
                                  std::span<const Expression* const> passed = {});
 
-    void check_default_base_ctor(const slang::ast::ClassType& clt);
-
     void emit_class_property_inits(const slang::ast::ClassType& clt, ir::Index handle, hir::Builder& b);
 
     // What `this` means where lowering stands (LRM 8.11): the object of the
