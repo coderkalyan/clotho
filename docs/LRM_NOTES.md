@@ -4264,7 +4264,7 @@ formats".
 - `precision_number` counts fractional digits, and a negative one is an error: the example calls 5
 "five fractional digits". Against it, the range is stated for it and `units_number` alike.
 - `$timeformat` takes four arguments or none: the syntax brackets them as one group. Against it, the
-table gives a default for each. Deviation: two are reported as unsupported (#829).
+table gives a default for each.
 - An out-of-range argument is an error, and that call changes nothing: units "shall be integers in
 the range from 2 to -15". Against it, the clause never says "error". Deviation: not checked (#576).
 - The default unit of `%t` is the global precision, whichever construct set it. Against it, the
