@@ -1340,7 +1340,6 @@ TEST_CASE("constant $sformatf %t uses scope unit and global precision") {
           localparam string CO = $sformatf("%0t", 64'h8000_0000_0000_0000);
           localparam string CS = $sformatf("%0t", 64'sh8000_0000_0000_0000);
           initial begin
-            if (0) #0.001; // pin the design tick to 1ps for saturation comparison
             $display("[%s]", C);
             $display("[%t]", 1.0625);
             $display("[%s] [%0t]", CN, -1.0625);
@@ -1366,8 +1365,19 @@ TEST_CASE("constant $sformatf %t uses scope unit and global precision") {
                  "[x] [x]\n"
                  "[X] [X]\n"
                  "[Z] [Z]\n"
-                 "[9223372036854775807] [9223372036854775807]\n"
-                 "[-9223372036854775807] [-9223372036854775807]\n");
+                 "[9223372036854775807000] [9223372036854775807000]\n"
+                 "[-9223372036854775807000] [-9223372036854775807000]\n");
+
+    const std::string wide_scale = run_capture(R"(
+        `timescale 100s/1fs
+        module t;
+          localparam string C = $sformatf("%0t", 93);
+          localparam string CR = $sformatf("%0t", 93.0);
+          initial $display("[%s] [%0t] [%s] [%0t]", C, 93, CR, 93.0);
+        endmodule
+    )");
+    CHECK(wide_scale == "[9300000000000000000] [9300000000000000000] "
+                        "[9300000000000000000] [9300000000000000000]\n");
 
     const std::string single_round = run_capture(R"(
         `timescale 1ns/1ps
