@@ -240,44 +240,6 @@ extern "C" void rt_string_substr(rt_string* dst, const rt_string* src, int32_t i
     str_assign(dst, str_data(src) + i, static_cast<uint64_t>(j) - static_cast<uint64_t>(i) + 1, site);
 }
 
-extern "C" void rt_enum_name(rt_string* dst, const uint8_t* val, uint32_t vbytes, uint32_t count,
-                             const uint8_t* values, const char* const* names, const uint32_t* lens,
-                             uint32_t width, uint32_t fmt_fallback, uint32_t is_signed,
-                             const rt_alloc_site* site) {
-    for (uint32_t k = 0; k < count; ++k) {
-        if (std::memcmp(val, values + static_cast<size_t>(k) * vbytes, vbytes) == 0) {
-            str_assign(dst, names[k], lens[k], site);
-            return;
-        }
-    }
-    if (fmt_fallback != 0) {
-        // LRM 21.2.1.6: "Otherwise the value shall print according to the base type
-        // of the enumeration" — under %p that is the ordinary integral leaf, i.e. the
-        // base type printed as it would be unformatted: decimal (21.2.1.1), signed
-        // when the base type is.
-        clotho::FormatSpec spec{};
-        spec.ok        = true;
-        spec.conv      = 'd';
-        spec.has_width = true; // width 0 => minimal digits (the %0d form)
-
-        // render_arg reads the three planes as words.
-        const uint32_t        words  = plane_words(width != 0 ? width : 1);
-        const uint32_t        pbytes = vbytes / 3;
-        std::vector<uint64_t> planes(size_t{ 3 } * words, 0);
-        for (uint32_t k = 0; k < 3; ++k) {
-            std::memcpy(planes.data() + size_t{ k } * words, val + size_t{ k } * pbytes, pbytes);
-        }
-        std::string  s;
-        const rt_arg a{
-            width, is_signed != 0 ? 1u : 0u, planes.data(), planes.data() + words, planes.data() + size_t{ 2 } * words
-        };
-        render_arg(s, a, spec);
-        str_assign(dst, s.data(), static_cast<uint64_t>(s.size()), site);
-        return;
-    }
-    str_assign(dst, nullptr, 0, site); // No member matched: empty string (LRM 6.19.2).
-}
-
 extern "C" void rt_string_toupper(rt_string* dst, const rt_string* src, const rt_alloc_site* site) {
     rt_string_assign(dst, src, site); // No-op when dst == src, then transform in place.
     char*          p = str_data(dst);

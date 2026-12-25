@@ -747,7 +747,7 @@ std::vector<Lowerer::EnumMember> Lowerer::enum_members(const slang::ast::EnumTyp
     return members;
 }
 
-Lowerer::EnumNameTable Lowerer::enum_name_table(const slang::ast::EnumType& et) {
+std::vector<Lowerer::EnumNameRow> Lowerer::enum_name_table(const slang::ast::EnumType& et) {
     // Each member value becomes three planes of (width+7)/8 bytes each, little
     // endian: its 1 bits, its x or z bits and its z bits. The runtime
     // byte-compares, so a value matches a member only when every x and z bit
@@ -755,9 +755,8 @@ Lowerer::EnumNameTable Lowerer::enum_name_table(const slang::ast::EnumType& et) 
     const std::vector<EnumMember> members = enum_members(et);
     const uint32_t                width   = et.bitWidth;
     const uint32_t                pbytes  = (width + 7) / 8;
-    EnumNameTable                 tbl;
-    tbl.valbufs.reserve(members.size());
-    tbl.rows.reserve(members.size());
+    std::vector<EnumNameRow>      rows;
+    rows.reserve(members.size());
     const ir::Ref        four = make_int_type(width, true);
     const uint32_t       pb   = ir::plane_bytes(width);
     std::vector<uint8_t> image;
@@ -774,10 +773,9 @@ Lowerer::EnumNameTable Lowerer::enum_name_table(const slang::ast::EnumType& et) 
             vb[pbytes + i]     = x;
             vb[2 * pbytes + i] = x & ~a;
         }
-        tbl.valbufs.push_back(std::move(vb));
-        tbl.rows.push_back({ std::span<const uint8_t>(tbl.valbufs.back()), m.name });
+        rows.push_back({ std::move(vb), m.name });
     }
-    return tbl;
+    return rows;
 }
 
 // Lower an enum method (LRM 6.19.2-6.19.5). The receiver is arguments()[0].
@@ -802,17 +800,12 @@ ir::Index Lowerer::lower_enum_method(std::string_view            name,
     }
 
     // name() (LRM 6.19.2): the source name of the matching member, or "" if
-    // the value is not a member. Delegated to a runtime scan of a per-type
-    // member table (a string result rules out a frontend select).
+    // the value is not a member, by the lookup `%p` uses.
     if (name == "name") {
-        // `.name()` yields "" for a non-member value (LRM 6.19.2), so no
-        // format fallback — that is `%p`'s rule, not this method's.
-        const EnumNameTable tbl = enum_name_table(et);
-        return b.enum_name(lower_expr(*call.arguments()[0], b),
-                           tbl.rows,
-                           /*fmt_fallback=*/false,
-                           call.arguments()[0]->type->isSigned(),
-                           l);
+        const Expression& receiver = *call.arguments()[0];
+        std::string       desc;
+        append_print_desc(desc, *receiver.type);
+        return b.format_p(lower_expr(receiver, b), lower_type(*receiver.type), desc, ir::FormatPMode::Name, l);
     }
 
     // next(N)/prev(N) (LRM 6.19.5.3, 6.19.5.4): the Nth member after/before the
@@ -2624,9 +2617,8 @@ char Lowerer::check_specifier(const clotho::FormatSpec& spec) {
             // stays loud until the strength model lands (docs/TODO.md).
             unsupported("%v (net signal strength) is not supported");
         case 'p':
-            // %p renders an aggregate as an assignment pattern (LRM 21.2.1.6);
-            // build_format expands it at lower time into `'{...}` text plus a
-            // per-leaf spec.
+            // %p renders a value as an assignment pattern (LRM 21.2.1.6): build_format
+            // makes the text with format_p, and the format takes it as a string.
             //
             // `%0p` is a SEPARATE specifier in the clause, not a width applied to
             // %p: it "shall print aggregate expressions ... in a shorter,
@@ -2689,61 +2681,15 @@ void Lowerer::append_format_literal(std::string&              fmt,
             append_escaped(fmt, name.text);
         } else if (conv == 'l') {
             append_escaped(fmt, lib_cell_name());
+        } else if (conv == 'p') {
+            fmt += "%s";
+            pending.push_back(PendingSpec{ .conv = conv });
         } else {
             fmt.append(text, i, 1 + spec.len);
             pending.push_back(PendingSpec{ .conv = conv });
         }
         i += 1 + spec.len;
     }
-}
-
-// Expand a %p operand (LRM §21.2.1.6) into assignment-pattern text plus its
-// per-leaf value args. An unpacked array / struct renders `'{e0, e1, ...}`
-// recursively; the clause's four named singular cases (tagged union, plain
-// union, packed struct, enum) render through expand_p_packed; anything else is
-// an integral / real / string leaf. The slang type is threaded alongside the
-// lowered one because taggedness, member names, and enum membership live only in
-// the AST — `ir::Type` keeps a tagged union indistinguishable from a plain packed
-// union by design (docs/design/data-model.md).
-void Lowerer::expand_p_arg(const Expression& arg, std::string& frag, std::vector<ir::FmtArg>& args, hir::Builder& b) {
-    if (const Expression& src = unwrap_conversion(arg); src.kind == ExpressionKind::StringLiteral) {
-        // "A string data type or string literal shall print its value as a string
-        // enclosed in quotes." A bare literal is an integral packed value (LRM
-        // 5.9), so without this it would print as one decimal number; its text is
-        // known here, so splice it, doubling any `%` so it stays literal.
-        frag += '"';
-        for (const char c : src.as<StringLiteral>().getValue()) {
-            frag += c;
-            if (c == '%') {
-                frag += '%';
-            }
-        }
-        frag += '"';
-        return;
-    }
-    const ir::Ref           ty        = lower_type(*arg.type);
-    const ir::Type::Kind    k         = std::get<ir::Type>(module_.pool.get(ty)).kind;
-    // Every managed container renders through expand_p_lvalue, which walks it.
-    // An Assoc is not is_agg_abi_ref either, so without naming it here a bare
-    // `$display("%p", my_assoc)` took the singular path and died as an
-    // unrenderable handle.
-    const bool              container = k == ir::Type::Kind::Queue || k == ir::Type::Kind::DynArray ||
-                                        k == ir::Type::Kind::Assoc;
-    const slang::ast::Type& sty       = *arg.type;
-    const ir::SourceLoc     l         = loc(arg);
-    if (!is_agg_abi_ref(ty) && !container) {
-        // A singular operand: take it as an rvalue, so an arbitrary expression
-        // (a call, a concat) works and not just an addressable variable. Lowered
-        // exactly once — a call operand must not be evaluated twice. The last
-        // paragraph of 21.2.1.6 formats it "as an element of an aggregate
-        // expression", which is what expand_p_scalar renders.
-        expand_p_scalar(lower_expr(arg, b), sty, frag, args, b, l);
-        return;
-    }
-    // An indexed slice of an unpacked array has no storage-anchored sub-array to
-    // walk (its first position is a runtime value), so lower_array_operand copies
-    // it into a temp first; every other operand is its own lvalue.
-    expand_p_lvalue(lower_array_operand(unwrap_conversion(arg), b), ty, &sty, frag, args, b, l);
 }
 
 // The Scope side of a union type, whose members carry the names and payload
@@ -2754,114 +2700,14 @@ const Scope& Lowerer::union_scope(const slang::ast::Type& ct) {
                               : static_cast<const Scope&>(ct.as<slang::ast::UnpackedUnionType>());
 }
 
-// Bits [lsb, lsb+width(fty)) of the packed rvalue `v`, as a value of type
-// `fty`. Used to walk a packed struct / union member without needing an lvalue,
-// so a `%p` operand may be any expression and not just an addressable variable.
-ir::Index Lowerer::packed_slice(ir::Index v, uint32_t lsb, ir::Ref fty, hir::Builder& b, ir::SourceLoc l) {
-    ir::Index x = v;
-    if (lsb != 0) {
-        const ir::Index sh = b.constant(module_.pool.put_int(make_int_type(32, false), lsb), l);
-        x                  = b.binary(hir::Inst::Tag::Srl, v, sh, l);
-    }
-    return b.convert(x, fty, false, l);
-}
-
-// Render a singular (packed) operand under `%p` from its rvalue, for the four
-// cases LRM 21.2.1.6 names explicitly. Returns false for anything else, which
-// the caller renders as an ordinary integral / real leaf.
-bool Lowerer::expand_p_packed(ir::Index                v,
-                              const slang::ast::Type&  sty,
-                              std::string&             frag,
-                              std::vector<ir::FmtArg>& args,
-                              hir::Builder&            b,
-                              ir::SourceLoc            l) {
-    const slang::ast::Type& ct = sty.getCanonicalType();
-    if (ct.isTaggedUnion()) {
-        // "In the case of a tagged union, it shall print "tag:value" along with
-        // the currently valid element." Which member that is only the run-time
-        // tag knows, so this is the one %p shape that renders in the runtime
-        // rather than expanding to literal text here. The `'{...}` around it is
-        // literal: the clause requires the whole output to be "a legal
-        // interpretation of the assignment pattern syntax", which a bare
-        // `tag:value` pair is not.
-        std::vector<hir::Builder::TaggedFmtRow> rows;
-        for (const auto& f : union_scope(ct).membersOfType<FieldSymbol>()) {
-            const slang::ast::Type& mt = f.getType();
-            rows.push_back({ f.name, mt.isVoid() ? 0u : static_cast<uint32_t>(mt.getBitWidth()), mt.isSigned() });
-        }
-        frag += "'{%s}";
-        args.push_back(
-          { b.tagged_fmt_p(v, module_.pool.layout(lower_type(sty)).width, union_tag_bits(ct), rows, l), false });
-        return true;
-    }
-    if (ct.isPackedUnion() || ct.isUnpackedUnion()) {
-        // "For unions, only the first declared elements shall be printed." Every
-        // member overlays the LSBs, so the first one is the low bits of the flat
-        // value. An unpacked union lands here too, because Clotho gives it the
-        // same flat representation (docs/LRM_NOTES.md, note 3).
-        for (const auto& f : union_scope(ct).membersOfType<FieldSymbol>()) {
-            const slang::ast::Type& mt = f.getType();
-            frag += "'{";
-            frag += f.name;
-            frag += ':';
-            expand_p_scalar(packed_slice(v, 0, lower_type(mt), b, l), mt, frag, args, b, l);
-            frag += "}";
-            return true;
-        }
-        return false; // a member-less union cannot occur, but do not assume it
-    }
-    if (ct.isStruct()) {
-        // "A packed structure data type shall print its value as an assignment
-        // pattern with named elements. Each element shall be printed under one of
-        // these rules" — so a nested packed struct / union / enum member recurses.
-        // (Only the packed form reaches here; an unpacked struct is an aggregate
-        // and took the lvalue path.)
-        frag += "'{";
-        bool first = true;
-        for (const auto& f : static_cast<const Scope&>(ct.as<slang::ast::PackedStructType>())
-                               .membersOfType<FieldSymbol>()) {
-            if (!first) {
-                frag += ", ";
-            }
-            first                      = false;
-            const slang::ast::Type& mt = f.getType();
-            frag += f.name;
-            frag += ':';
-            expand_p_scalar(packed_slice(v, static_cast<uint32_t>(f.bitOffset), lower_type(mt), b, l),
-                            mt, frag, args, b, l);
-        }
-        frag += "}";
-        return true;
-    }
-    if (ct.isEnum()) {
-        // "An enumerated data type shall print its value as an enumeration name
-        // if the value is valid for that type. Otherwise the value shall print
-        // according to the base type of the enumeration" — the fallback the
-        // runtime applies when no member matches.
-        frag += "%s";
-        const EnumNameTable tbl = enum_name_table(ct.as<slang::ast::EnumType>());
-        args.push_back({ b.enum_name(v, tbl.rows, /*fmt_fallback=*/true, sty.isSigned(), l), false });
-        return true;
-    }
-    return false;
-}
-
-// The name `%p` prints for a NON-NULL handle, or nullopt when the type is not a
-// handle at all. LRM 21.2.1.6 names five reference types together -- "a chandle,
-// class handle, interface class handle, event, or virtual interface" -- and
-// leaves their form implementation-dependent, so one rule covers all of them:
-// the name of the thing the handle points AT. See expand_p_scalar for why a name
-// rather than the pointee's contents.
+// The name `%p` prints for a handle that is not null, or nullopt when the type is not one
+// of the five reference types of LRM 21.2.1.6, "a chandle, class handle, interface class
+// handle, event, or virtual interface", whose form the clause leaves to the implementation.
+// The name is that of what the handle's type refers to, at every depth, so no object graph
+// is followed, which may have cycles.
 //
-// A class name is the bare `ClassType::name`: unqualified, where Verilator writes
-// `pkg::C`, and WITHOUT a specialization's arguments -- slang leaves every
-// specialization of a generic class named plainly `C`, since the arguments live in
-// genericParameters and only the type printer appends them
-// (TypePrinter.cpp:373-379), so `$display("%p", b)` of a `box#(int)` prints `box`.
-// Implementation-defined either way (LRM 21.2.1.6). The IR printer's class label
-// deliberately differs and takes the arguments, because a label there has to
-// identify one class; see bind_class_type.
-// An interface class is a ClassType too, so it takes the same arm.
+// A class name is the bare `ClassType::name`: unqualified, and without a specialization's
+// arguments, so `box#(int)` prints `box`. An interface class is a ClassType too.
 std::optional<std::string_view> Lowerer::handle_p_name(const slang::ast::Type& ct) {
     if (ct.isClass()) {
         return ct.as<slang::ast::ClassType>().name;
@@ -2884,429 +2730,124 @@ std::optional<std::string_view> Lowerer::handle_p_name(const slang::ast::Type& c
     return std::nullopt;
 }
 
-// The `%p` text of a handle value `v`: `null` when the handle word is zero, else
-// `name`. A select over two string constants, so nothing dereferences the handle
-// and there is no branch to build. Zero is `null` for all five reference types --
-// a class handle, an event and a chandle by Table 7-1's default, a virtual
-// interface because the handle is the address of an instance's context record.
-ir::Index Lowerer::handle_p_render(ir::Index v, std::string_view name, hir::Builder& b, ir::SourceLoc l) {
-    const ir::Ref   u64       = make_int_type(64, false);
-    const ir::Index null      = b.constant(module_.pool.put_int(u64, 0), l);
-    const ir::Index is_null   = b.binary(hir::Inst::Tag::Eq, v, null, l);
-    const ir::Index null_text = b.constant(string_value_ref("null"), l);
-    const ir::Index name_text = b.constant(string_value_ref(name), l);
-    return b.select(is_null, null_text, name_text, l);
-}
-
-// A `%p` element that is already an rvalue: one of the four named singular
-// cases, else the per-element leaf rules that close LRM 21.2.1.6's list. An
-// integral leaf prints "as [it] would unformatted", i.e. minimal decimal signed
-// with the operand's own signedness (21.2.1.1); a real the same way (%g, note
-// 26); a string "as a string enclosed in quotes".
-void Lowerer::expand_p_scalar(ir::Index                v,
-                              const slang::ast::Type&  sty,
-                              std::string&             frag,
-                              std::vector<ir::FmtArg>& args,
-                              hir::Builder&            b,
-                              ir::SourceLoc            l) {
-    if (expand_p_packed(v, sty, frag, args, b, l)) {
-        return;
-    }
-    const ir::Ref lty = lower_type(sty);
-    if (module_.pool.is_float(lty)) {
-        frag += "%g";
-    } else if (value_cat(lty) == ValueCat::string) {
-        // The clause says a string operand prints "enclosed in quotes", and
-        // that is also how a queue's string elements already print.
-        frag += "\"%s\"";
-    } else if (!sty.isIntegral()) {
-        const ir::Ref cl = lower_type(sty);
-        if (const std::optional<std::string_view> hn = handle_p_name(sty.getCanonicalType())) {
-            // A handle. LRM 21.2.1.6 REQUIRES this to print -- "a chandle, class
-            // handle, interface class handle, event, or virtual interface shall
-            // print its value in an implementation-dependent format, except that
-            // a null handle value shall print the word null" -- but the clause
-            // otherwise describes %p over aggregate VALUES, and a handle is not
-            // one. So the non-null form is ours to pick, and this is the choice,
-            // recorded in docs/TODO.md:
-            //
-            //   a null handle prints `null`; any other prints the NAME of what it
-            //   points at -- a class name, an interface definition name, or the
-            //   type's own name for a chandle / event, which have no other.
-            //
-            // One rule at every depth -- a direct %p operand, a struct member, a
-            // queue element -- which is what makes it cycle-safe by construction.
-            // Expanding a class object's properties instead is more informative
-            // and is what Verilator does for a DIRECT operand, but it needs a
-            // depth cap or a visited set the LRM does not define, and UVM's object
-            // graphs are cyclic (uvm_component holds m_parent and m_children, so
-            // `%p` on one would not terminate). Verilator is itself inconsistent
-            // here -- it expands a direct operand but prints the type name for a
-            // handle inside a container -- so there is no reference behaviour to
-            // match, only a decision to make.
-            //
-            // A virtual interface could instead print the hierarchical path of the
-            // instance the handle names, which is genuinely more informative. It
-            // is rejected for two reasons: it is instance IDENTITY where the class
-            // arm prints a TYPE, so the five reference types would stop agreeing
-            // with each other; and the handle is a context-record address with no
-            // runtime address -> path table behind it, so a path would take a
-            // compare chain over every elaborated instance of the definition,
-            // emitted per %p. A raw pointer value is rejected outright: it is
-            // unstable across runs, which makes it useless in a golden file.
-            //
-            // TODO: expand the properties of a DIRECT class-handle %p operand (the
-            // one depth where a cycle cannot be reached in one step), leaving
-            // nested handles as names.
-            frag += "%s";
-            args.push_back({ handle_p_render(v, *hn, b, l), false });
-            return;
+// The PrintKind byte string (ir/Ir.h) of `sty`: what %p needs of a source type and its IR
+// type does not keep, the names of members and enumerators, which unions are tagged, and
+// signedness. The type is traversed "until reaching a singular data type" (LRM 21.2.1.6).
+void Lowerer::append_print_desc(std::string& desc, const slang::ast::Type& sty) {
+    using ir::PrintKind;
+    const auto u8   = [&](uint32_t v) { desc += static_cast<char>(v); };
+    const auto kind = [&](PrintKind k) { u8(static_cast<uint32_t>(k)); };
+    const auto u32  = [&](uint32_t v) {
+        for (uint32_t i = 0; i < 4; ++i) {
+            u8(v >> (8 * i));
         }
-        if (is_handle_ref(cl) || is_agg_abi_ref(cl)) {
-            // TODO: %p of a container or aggregate ELEMENT. 21.2.1.6 recurses
-            // into one, but the runtime renderer works from a flat element
-            // descriptor (one integral / real / string per element), so a nested
-            // container has no image to hand it. Reported here rather than
-            // falling into the case below, whose reason is different.
-            unsupported("%p of a container or aggregate element is not supported");
+    };
+    const auto name = [&](std::string_view s) {
+        u32(static_cast<uint32_t>(s.size()));
+        desc += s;
+    };
+    const slang::ast::Type& ct = sty.getCanonicalType();
+    if (ct.isTaggedUnion()) {
+        // "tag:value along with the currently valid element", a void one having none.
+        kind(PrintKind::Tagged);
+        u32(union_tag_bits(ct));
+        const auto members = union_scope(ct).membersOfType<FieldSymbol>();
+        u32(static_cast<uint32_t>(std::ranges::distance(members)));
+        for (const auto& f : members) {
+            const slang::ast::Type& mt    = f.getType();
+            const uint32_t          width = mt.isVoid() ? 0u : static_cast<uint32_t>(mt.getBitWidth());
+            name(f.name);
+            u32(width);
+            if (width != 0) {
+                append_print_desc(desc, mt);
+            }
         }
-        // Not one of the five reference types and not an aggregate, so there is
-        // neither a value nor a name to print. Nothing in the language reaches
-        // here today -- the `null` literal has no lowered type at all and dies
-        // earlier, in lower_type -- so this is the backstop, named by type so a
-        // future arrival is identifiable from the diagnostic alone.
+    } else if (ct.isUnpackedUnion()) {
+        // "For unions, only the first declared elements shall be printed." Every member
+        // overlays the LSBs of the flat value (docs/LRM_NOTES.md, note 3).
+        kind(PrintKind::PackedStruct);
+        u32(1);
+        const FieldSymbol& first = *union_scope(ct).membersOfType<FieldSymbol>().begin();
+        name(first.name);
+        u32(0);
+        u32(static_cast<uint32_t>(first.getType().getBitWidth()));
+        append_print_desc(desc, first.getType());
+    } else if (ct.kind == slang::ast::SymbolKind::PackedStructType) {
+        kind(PrintKind::PackedStruct);
+        const auto members =
+          static_cast<const Scope&>(ct.as<slang::ast::PackedStructType>()).membersOfType<FieldSymbol>();
+        u32(static_cast<uint32_t>(std::ranges::distance(members)));
+        for (const auto& f : members) {
+            name(f.name);
+            u32(static_cast<uint32_t>(f.bitOffset));
+            u32(static_cast<uint32_t>(f.getType().getBitWidth()));
+            append_print_desc(desc, f.getType());
+        }
+    } else if (ct.isEnum()) {
+        kind(PrintKind::Enum);
+        u8(ct.isSigned());
+        const std::vector<EnumNameRow> rows = enum_name_table(ct.as<slang::ast::EnumType>());
+        u32(static_cast<uint32_t>(rows.size()));
+        for (const EnumNameRow& row : rows) {
+            desc.append(reinterpret_cast<const char*>(row.value.data()), row.value.size());
+            name(row.name);
+        }
+    } else if (ct.kind == slang::ast::SymbolKind::UnpackedStructType) {
+        kind(PrintKind::Struct);
+        const auto members =
+          static_cast<const Scope&>(ct.as<slang::ast::UnpackedStructType>()).membersOfType<FieldSymbol>();
+        u32(static_cast<uint32_t>(std::ranges::distance(members)));
+        for (const auto& f : members) {
+            name(f.name);
+            append_print_desc(desc, f.getType());
+        }
+    } else if (ct.kind == slang::ast::SymbolKind::AssociativeArrayType) {
+        const auto& assoc = ct.as<slang::ast::AssociativeArrayType>();
+        kind(PrintKind::Assoc);
+        if (assoc.indexType != nullptr) {
+            append_print_desc(desc, *assoc.indexType);
+        } else { // a wildcard index, whose keys are unsigned
+            kind(PrintKind::Integral);
+            u8(0);
+        }
+        append_print_desc(desc, assoc.elementType);
+    } else if (ct.isUnpackedArray()) {
+        kind(PrintKind::List);
+        append_print_desc(desc, *ct.getArrayElementType());
+    } else if (ct.isString()) {
+        kind(PrintKind::String);
+    } else if (ct.isFloating()) {
+        kind(PrintKind::Real);
+    } else if (const std::optional<std::string_view> handle = handle_p_name(ct)) {
+        kind(PrintKind::Handle);
+        name(*handle);
+    } else if (ct.isIntegral()) {
+        // "All other singular data types shall print their values as they would
+        // unformatted" (LRM 21.2.1.6): a packed union and a packed array among them.
+        kind(PrintKind::Integral);
+        u8(ct.isSigned());
+    } else {
         unsupported("%p of a value of type '" + sty.toString() + "' is not supported");
-    } else {
-        frag += "%0d";
     }
-    args.push_back({ v, sty.isSigned() });
 }
 
-// `sty`, when non-null, is the slang type matching `ty`; it is threaded down so
-// a nested tagged union / packed struct / plain union / enum leaf can be
-// rendered per LRM 21.2.1.6 (none of which `ir::Type` can distinguish). Null
-// only where the slang type is genuinely unavailable, which falls back to the
-// plain integral leaf.
-void Lowerer::expand_p_lvalue(ir::Place                lv,
-                              ir::Ref                  ty,
-                              const slang::ast::Type*  sty,
-                              std::string&             frag,
-                              std::vector<ir::FmtArg>& args,
-                              hir::Builder&            b,
-                              ir::SourceLoc            l) {
-    const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
-    if (t.kind == ir::Type::Kind::UnpackedArray) {
-        const slang::ast::Type* est =
-          sty != nullptr ? &sty->getCanonicalType().as<slang::ast::FixedSizeUnpackedArrayType>().elementType
-                         : nullptr;
-        frag += "'{";
-        const uint32_t n = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
-        for (uint32_t k = 0; k < n; ++k) {
-            if (k != 0) {
-                frag += ", ";
-            }
-            const int32_t coord =
-              t.left <= t.right ? static_cast<int32_t>(t.left + k) : static_cast<int32_t>(t.left - k);
-            const ir::Index idx = b.constant(
-              module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
-            expand_p_lvalue(b.elem_select(lv, idx, ty, l), t.element, est, frag, args, b, l);
-        }
-        frag += "}";
-        return;
+Lowerer::PrintArg Lowerer::lower_print_arg(const Expression& arg, hir::Builder& b) {
+    if (const Expression& src = unwrap_conversion(arg); src.kind == ExpressionKind::StringLiteral) {
+        // "A string data type or string literal shall print its value as a string
+        // enclosed in quotes." A bare literal is an integral packed value (LRM 5.9).
+        return { b.constant(string_value_ref(src.as<StringLiteral>().getValue()), loc(arg)),
+                 module_.pool.string_type,
+                 std::string(1, static_cast<char>(ir::PrintKind::String)) };
     }
-    if (t.kind == ir::Type::Kind::Struct && !t.is_packed) {
-        // `'{field:val, ...}` — LRM 21.2.1.6 requires the member names for an
-        // unpacked struct ("an assignment pattern with named elements"); only the
-        // white space between them is implementation-defined (docs/LRM_NOTES.md, note 32).
-        frag += "'{";
-        const auto fields = module_.pool.struct_fields(t.fields_id);
-        // Field order is declaration order on both sides, so the slang members
-        // line up with the lowered field table index for index.
-        std::vector<const slang::ast::Type*> mts;
-        if (sty != nullptr) {
-            for (const auto& f : static_cast<const Scope&>(
-                   sty->getCanonicalType().as<slang::ast::UnpackedStructType>())
-                                   .membersOfType<FieldSymbol>()) {
-                mts.push_back(&f.getType());
-            }
-        }
-        for (uint32_t i = 0; i < fields.size(); ++i) {
-            if (i != 0) {
-                frag += ", ";
-            }
-            frag += module_.pool.field_name(fields[i]);
-            frag += ':';
-            expand_p_lvalue(b.member_select(lv, i, ty, l), fields[i].type,
-                            i < mts.size() ? mts[i] : nullptr, frag, args, b, l);
-        }
-        frag += "}";
-        return;
+    const ir::Ref ty = lower_type(*arg.type);
+    std::string   desc;
+    append_print_desc(desc, *arg.type);
+    if (is_agg_abi_ref(ty) || is_handle_ref(ty)) {
+        // An indexed slice of an unpacked array has no storage of its own (its first
+        // position is a run-time value), so lower_array_operand copies it into a temp.
+        return { lower_array_operand(unwrap_conversion(arg), b), ty, std::move(desc) };
     }
-    if (t.kind == ir::Type::Kind::Queue || t.kind == ir::Type::Kind::DynArray) {
-        // A queue / dynamic-array leaf renders over its live element count (LRM
-        // 21.2.1.6), spliced in as a `%s` string argument. The runtime formatter
-        // does it from a flat descriptor, which covers exactly a single-word
-        // integral, a real and a string element; everything else -- an aggregate
-        // or nested container (no flat image), an element wider than one word (the
-        // runtime extraction is single-word), and a tagged union (the descriptor
-        // carries no member names) -- renders through the loop here, where each
-        // element goes through the ordinary aggregate expansion.
-        frag += "%s";
-        const slang::ast::Type* est = sty != nullptr ? sty->getCanonicalType().getArrayElementType() : nullptr;
-        // A handle element -- class, chandle, event or virtual interface -- is a
-        // 64-bit word, so the flat runtime formatter would take it and print the
-        // pointer. It has a name to print instead (handle_p_render), but only the
-        // frontend knows it, so route it through the loop like any other element
-        // the descriptor cannot describe. A class handle is decidable from the IR
-        // type; a chandle is a plain unsigned 64-bit int there and only the AST
-        // tells it apart, so both tests are needed.
-        const bool              elem_is_handle =
-          std::get<ir::Type>(module_.pool.get(t.element)).kind == ir::Type::Kind::Class ||
-          (est != nullptr && handle_p_name(est->getCanonicalType()).has_value());
-        const bool              loop_render = value_cat(t.element) != ValueCat::scalar ||
-                                              module_.pool.layout(t.element).width > 64 ||
-                                              elem_is_handle ||
-                                              (est != nullptr && est->isTaggedUnion());
-        if (loop_render && value_cat(t.element) != ValueCat::string) {
-            args.push_back({ build_container_p_string(lv, ty, t, sty, b, l), false });
-            return;
-        }
-        // What is left is exactly what the flat descriptor describes: a scalar
-        // of one word or less, a real, or a string.
-        args.push_back({ b.container_fmt_p(lv, ty, l), false });
-        return;
-    }
-    if (t.kind == ir::Type::Kind::Assoc) {
-        // An associative-array leaf renders over its live entries in ascending
-        // key order, spliced in as a `%s` string argument like a queue's. It
-        // cannot use the flat runtime formatter at all: that addresses an element
-        // as `base + i*stride`, which a keyed table has no answer for, and the
-        // ordered walk exists only as the four-call rt_assoc_first / next ABI.
-        // So it takes the same IR-loop render a container with a non-flat element
-        // already takes -- see build_assoc_p_string.
-        frag += "%s";
-        args.push_back({ build_assoc_p_string(lv, ty, t, sty, b, l), false });
-        return;
-    }
-    if (value_cat(ty) != ValueCat::scalar && value_cat(ty) != ValueCat::string) {
-        // Every managed container has an arm above, so what reaches here is a
-        // handle with no aggregate value to render at all.
-        unsupported("%p of a handle aggregate leaf is not supported");
-    }
-    // A singular leaf. With the slang type in hand this may still be one of LRM
-    // 21.2.1.6's named cases (a nested tagged union, packed struct, plain union,
-    // or enum); otherwise it is an integral / real / string leaf.
-    const ir::Index v = b.load(lv, l);
-    if (sty != nullptr) {
-        expand_p_scalar(v, *sty, frag, args, b, l);
-        return;
-    }
-    frag += module_.pool.is_float(ty) ? "%g" : value_cat(ty) == ValueCat::string ? "\"%s\"" : "%0d";
-    // No slang type: a leaf the walk could not name, which prints as an unsigned number.
-    args.push_back({ v, false });
-}
-
-// `%p` of a container whose element is an aggregate or a nested container, as a
-// string value (LRM 21.2.1.6's `'{e0, e1, ...}` over the live element count).
-//
-// The runtime formatter renders an element from a flat descriptor (width, domain,
-// stride), which an unpacked struct / array or a nested handle simply does not
-// have -- and the frontend cannot unroll a runtime length the way it unrolls a
-// fixed array. So the render is a loop built here: each element goes through the
-// ORDINARY aggregate expansion (so member names, nested arrays, tagged unions and
-// string leaves all render exactly as they do outside a container) into one
-// $sformatf, and the pieces concatenate into a string cell.
-ir::Index Lowerer::build_container_p_string(ir::Place               lv,
-                                            ir::Ref                 ty,
-                                            const ir::Type&         t,
-                                            const slang::ast::Type* sty,
-                                            hir::Builder&           b,
-                                            ir::SourceLoc           l) {
-    using T                           = hir::Inst::Tag;
-    const slang::ast::Type* est       = sty != nullptr ? sty->getCanonicalType().getArrayElementType() : nullptr;
-    const ir::Ref           i32       = make_int_type(32, false);
-    const TempCell          out       = make_temp_cell(module_.pool.string_type, "pstr");
-    const TempCell          idx       = make_temp_cell(i32, "pstr_idx");
-    const TempCell          bound     = make_temp_cell(i32, "pstr_n");
-    const auto              str_const = [&](std::string_view s) { return b.constant(string_value_ref(s), l); };
-    const auto              append    = [&](ir::Index piece) {
-        const std::array<ir::Index, 2> parts{ b.load(out.lv(b, l), l), piece };
-        const ir::Place                dst    = out.lv(b, l);
-        const ir::Index                joined = b.concat(parts, l);
-        b.assign(dst, joined, l);
-    };
-
-    const ir::Place out_lv = out.lv(b, l);
-    const ir::Index open   = str_const("'{");
-    b.assign(out_lv, open, l);
-    const ir::Place bound_lv = bound.lv(b, l);
-    const ir::Index count    = b.convert(b.container_size(lv, l), i32, true, l);
-    b.assign(bound_lv, count, l);
-    const ir::Place idx_lv   = idx.lv(b, l);
-    const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-    b.assign(idx_lv, idx_init, l);
-
-    b.open_region();
-    const ir::Index      cur  = b.load(idx.lv(b, l), l);
-    const ir::Index      lim  = b.load(bound.lv(b, l), l);
-    const ir::Index      pred = b.binary(T::SLt, cur, lim, l);
-    const ir::ExtraSlice cond = b.close_region();
-
-    b.open_region();
-    const ir::Index k = b.load(idx.lv(b, l), l);
-    b.open_region();
-    append(str_const(", "));
-    const ir::ExtraSlice sep_r = b.close_region();
-    b.open_region();
-    const ir::ExtraSlice nosep_r = b.close_region();
-    b.cond(b.binary(T::Ne, k, b.constant(module_.pool.put_int(i32, 0), l), l), sep_r, nosep_r, l);
-    std::string            efrag;
-    std::vector<ir::FmtArg> eargs;
-    expand_p_lvalue(b.elem_select(lv, k, ty, l), t.element, est, efrag, eargs, b, l);
-    append(b.sformatf(efrag, eargs, l));
-    const ir::ExtraSlice body = b.close_region();
-
-    b.open_region();
-    const ir::Place slot = idx.lv(b, l);
-    const ir::Index sc   = b.load(idx.lv(b, l), l);
-    const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
-    const ir::Index next = b.binary(T::Add, sc, one, l);
-    b.assign(slot, next, l);
-    const ir::ExtraSlice step = b.close_region();
-
-    b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
-    append(str_const("}"));
-    return b.load(out.lv(b, l), l);
-}
-
-// `%p` of an associative array, as a string value: `'{k0:v0, k1:v1, ...}` over
-// the live entries in ascending key order (LRM 7.9.3's traversal order, which
-// 7.8.5 defines for integral and string keys and leaves implementation-defined
-// for the rest -- see docs/design/containers.md).
-//
-// Structurally build_container_p_string with the index space replaced by a key
-// walk: assoc_traverse(First) seeds, assoc_traverse(Next) advances, assoc_select
-// reads the entry -- exactly the shape lower_foreach_assoc_dim already uses for
-// `foreach`. That key walk is also why this cannot be a runtime formatter the way
-// a queue of flat elements is: a stored key is an order-preserving byte span and
-// has to be DENORMALIZED into a typed cell before it can be printed, which lives
-// in the backend's AssocFirst / AssocNext lowering, and a struct value or nested
-// container then renders through the ordinary aggregate expansion.
-ir::Index Lowerer::build_assoc_p_string(ir::Place               lv,
-                                        ir::Ref                 ty,
-                                        const ir::Type&         t,
-                                        const slang::ast::Type* sty,
-                                        hir::Builder&           b,
-                                        ir::SourceLoc           l) {
-    using Step = hir::Builder::AssocStep;
-    const slang::ast::AssociativeArrayType* ast =
-      sty != nullptr ? &sty->getCanonicalType().as<slang::ast::AssociativeArrayType>() : nullptr;
-    const slang::ast::Type* est = ast != nullptr ? &ast->elementType : nullptr;
-    // A wildcard `[*]` index has no slang index type, and its lowered key is a
-    // synthetic u64 placeholder, so it renders as a plain integral key.
-    const slang::ast::Type* kst = ast != nullptr ? ast->indexType : nullptr;
-    const ir::Ref           kr        = t.right != 0 ? make_int_type(64, false) : static_cast<ir::Ref>(t.fields_id);
-    const ir::Ref           bit1      = make_int_type(1, false);
-    const TempCell out  = make_temp_cell(module_.pool.string_type, "pstr");
-    const TempCell key  = make_temp_cell(kr, "pkey");
-    const TempCell ok   = make_temp_cell(bit1, "pstr_ok");
-    const TempCell more = make_temp_cell(bit1, "pstr_more");
-    const auto     str_const = [&](std::string_view s) { return b.constant(string_value_ref(s), l); };
-    const auto              append    = [&](ir::Index piece) {
-        const std::array<ir::Index, 2> parts{ b.load(out.lv(b, l), l), piece };
-        const ir::Place                dst    = out.lv(b, l);
-        const ir::Index                joined = b.concat(parts, l);
-        b.assign(dst, joined, l);
-    };
-    const ir::Place out_lv = out.lv(b, l);
-    const ir::Index open   = str_const("'{");
-    b.assign(out_lv, open, l);
-    // `more` is "an entry has already been emitted", i.e. the separator flag. A
-    // key walk has no index to compare against zero the way the queue loop does.
-    const ir::Place more_lv   = more.lv(b, l);
-    const ir::Index more_zero = b.constant(module_.pool.put_int(bit1, 0), l);
-    b.assign(more_lv, more_zero, l);
-    const ir::Place ok_lv    = ok.lv(b, l);
-    const ir::Index ok_first = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::First, ty, l), bit1, false, l);
-    b.assign(ok_lv, ok_first, l);
-
-    b.open_region();
-    const ir::Index      pred = b.load(ok.lv(b, l), l);
-    const ir::ExtraSlice cond = b.close_region();
-
-    b.open_region();
-    b.open_region();
-    append(str_const(", "));
-    const ir::ExtraSlice sep_r = b.close_region();
-    b.open_region();
-    const ir::ExtraSlice nosep_r = b.close_region();
-    b.cond(b.load(more.lv(b, l), l), sep_r, nosep_r, l);
-    const ir::Place more_set_lv = more.lv(b, l);
-    const ir::Index more_one    = b.constant(module_.pool.put_int(bit1, 1), l);
-    b.assign(more_set_lv, more_one, l);
-    std::string            efrag;
-    std::vector<ir::FmtArg> eargs;
-    // The key prints by the same leaf rules as any other %p element, so an enum
-    // key prints its name and a string key prints quoted. An unpacked struct /
-    // fixed array key has no plane value to Load, so it renders through the
-    // ordinary aggregate %p expansion instead: expand_p_scalar assumes a packed
-    // value and crashes (a slang assertion, casting an unpacked struct's type as
-    // packed) on anything else. A bare queue / dynamic-array / associative-array
-    // key (P2/P3) is left on the scalar path, which refuses it the same way a
-    // container-typed VALUE element already is -- expand_p_lvalue's container
-    // renderer works from a flat element descriptor a nested container has no
-    // image for (existing TODO, expand_p_scalar), a limitation orthogonal to
-    // which types are legal KEYS.
-    if (kst == nullptr) {
-        efrag += "%0d";
-        // A wildcard index (`[*]`) has no slang type; its keys are unsigned.
-        eargs.push_back({ b.load(key.lv(b, l), l), false });
-    } else if (is_agg_abi_ref(kr)) {
-        expand_p_lvalue(key.lv(b, l), kr, kst, efrag, eargs, b, l);
-    } else {
-        expand_p_scalar(b.load(key.lv(b, l), l), *kst, efrag, eargs, b, l);
-    }
-    efrag += ':';
-    expand_p_lvalue(b.assoc_select(lv, read(key.lv(b, l), kr, b, l), ty, l), t.element, est, efrag, eargs, b, l);
-    append(b.sformatf(efrag, eargs, l));
-    const ir::ExtraSlice body = b.close_region();
-
-    b.open_region();
-    const ir::Place ok_step_lv = ok.lv(b, l);
-    const ir::Index ok_next    = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::Next, ty, l), bit1, false, l);
-    b.assign(ok_step_lv, ok_next, l);
-    const ir::ExtraSlice step = b.close_region();
-
-    b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
-    append(str_const("}"));
-    return b.load(out.lv(b, l), l);
-}
-
-// Offset AND length of the first `%p` / `%0p` in `fmt` that is a real conversion,
-// skipping any `%%` escape. `%%p` is a literal percent followed by the letter p, so
-// its `%p` substring must not be spliced over — doing so both corrupts the escape
-// and leaves the actual specifier behind for the runtime formatter to reject.
-// Fragments already spliced for earlier `%p` args never contain a bare `%p`, so
-// scanning from the start always lands on the pending one.
-//
-// The length is returned rather than assumed because the token is 2 characters for
-// `%p` and 3 for the `%0p` shorter form; splicing a fixed 2 over the latter would
-// leave a stray `p` in the output.
-std::pair<size_t, size_t> Lowerer::find_p_spec(std::string_view fmt) {
-    for (size_t i = 0; i + 1 < fmt.size(); ++i) {
-        if (fmt[i] != '%') {
-            continue;
-        }
-        if (fmt[i + 1] == '%') {
-            ++i; // consume the escape, so its second % cannot start a match
-            continue;
-        }
-        const clotho::FormatSpec spec = clotho::parse_format_spec(fmt.substr(i + 1));
-        if (spec.ok && spec.conv == 'p') {
-            return { i, 1 + spec.len };
-        }
-    }
-    return { std::string::npos, 0 };
+    return { lower_expr(arg, b), ty, std::move(desc) };
 }
 
 // `lead_text` is format text that is not one of `format_args`: the constant a
@@ -3328,6 +2869,8 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
     // argument over the moment everything ahead of it has been matched.
     std::vector<PendingSpec> pending;
     size_t                   next = 0; // front of `pending`
+    // What a monitor compares in place of its %p texts, after the arguments of the format.
+    std::vector<ir::FmtArg>  compared;
     const auto               bind = [&] {
         while (next < pending.size() && pending[next].bound != ir::kNoIndex) {
             args.push_back(ir::FmtArg{ pending[next++].bound });
@@ -3381,19 +2924,14 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
                 fmt += conv;
             }
             if (conv == 'p') {
-                // Expand the aggregate operand into `'{...}` text plus a per-leaf
-                // value spec (LRM §21.2.1.6), splicing it in place of the `%p`
-                // token. The leaf args are pushed here, in the same order the
-                // spliced specs appear, so positional matching stays correct.
-                std::string frag;
-                const size_t first = args.size();
-                expand_p_arg(*arg, frag, args, b);
-                for (size_t k = first; k < args.size(); ++k) {
-                    args[k].is_time = is_time;
-                }
-                const auto [pos, len] = find_p_spec(fmt);
-                if (pos != std::string::npos) {
-                    fmt.replace(pos, len, frag);
+                const PrintArg      p  = lower_print_arg(*arg, b);
+                const ir::SourceLoc pl = loc(*arg);
+                // A monitor reacts to a change of the value, which two texts may not
+                // show, so it leaves the text out and compares the exact bytes.
+                args.push_back(
+                  { b.format_p(p.value, p.type, p.desc, ir::FormatPMode::Text, pl), false, is_time || monitor });
+                if (monitor && !is_time) {
+                    compared.push_back({ b.format_p(p.value, p.type, p.desc, ir::FormatPMode::Exact, pl), false });
                 }
                 continue;
             }
@@ -3473,6 +3011,7 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
     if (next < pending.size()) {
         unsupported("display format has more format specifiers than arguments (LRM 21.2.1.1)");
     }
+    args.insert(args.end(), compared.begin(), compared.end());
 }
 
 // Match a display-family task name against `base` plus an optional radix
@@ -3718,11 +3257,9 @@ ir::Index Lowerer::lower_dynamic_format(const Expression&                  fmt_e
         const slang::ast::Type& ct = arg.type->getCanonicalType();
         if (!ct.isIntegral() && !ct.isFloating() && !ct.isString()) {
             // TODO: an aggregate or container argument against a runtime format
-            // string. Clotho already has runtime container descriptors for %p
-            // of a queue / dynamic array (hir::Inst::Tag::ContainerFmtP ->
-            // rt_container_fmt_p), so a future version could pass a type
-            // descriptor alongside each rt_arg and let the renderer walk the
-            // value when it turns out to meet a %p. Refused rather than
+            // string. rt_format_p already prints any value from an rt_print_type,
+            // so a future version could pass one alongside each rt_arg and let the
+            // renderer walk the value when it turns out to meet a %p. Refused rather than
             // approximated: rt_arg has no image of an aggregate at all, so the
             // alternative is silently wrong text.
             unsupported(at + " is " + std::string(value_type_noun(ct)) +

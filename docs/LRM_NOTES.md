@@ -36,7 +36,7 @@ union one flat value as wide as its widest member, with every member overlaying
 the least significant bits: a member select is a low part-select, and a write to
 a narrower member leaves the bits above it untouched. Members must be integral.
 
-Code: `src/lower/Types.cpp` (`lower_type`), `src/lower/SystemTasks.cpp` (`expand_p_packed`). Tests: `tests/struct_test.cpp` ("unpacked union overlays members at the LSB (flat value, LRM 7.3)", "unpacked union: whole-union copy and nesting in an unpacked struct").
+Code: `src/lower/Types.cpp` (`lower_type`), `src/lower/SystemTasks.cpp` (`append_print_desc`). Tests: `tests/struct_test.cpp` ("unpacked union overlays members at the LSB (flat value, LRM 7.3)", "unpacked union: whole-union copy and nesting in an unpacked struct").
 
 ## 4. Reading an element that does not exist (7.4.5, 7.10.2, Table 7-1)
 
@@ -379,7 +379,7 @@ the implementation's, and Clotho separates them with `, `. A tagged union whose
 tag is x, z or names no member has no valid member, so its whole value prints as
 one decimal leaf.
 
-Code: `src/lower/SystemTasks.cpp` (`expand_p_lvalue`, `expand_p_packed`), `src/runtime/Containers.cpp` (`rt_tagged_format_p`). Tests: `tests/display_test.cpp` ("%p renders unpacked aggregates as assignment patterns (LRM 21.2.1.6)"), `tests/struct_test.cpp` ("%p of a tagged union whose tag is x falls back to the flat value"), `tests/lrm/display_formatting/pattern_struct.sv`. Design: `docs/design/data-model.md` (tagged unions).
+Code: `src/lower/SystemTasks.cpp` (`append_print_desc`), `src/runtime/Pattern.cpp` (`rt_format_p`). Tests: `tests/display_test.cpp` ("%p renders unpacked aggregates as assignment patterns (LRM 21.2.1.6)"), `tests/struct_test.cpp` ("%p of a tagged union whose tag is x falls back to the flat value"), `tests/lrm/display_formatting/pattern_struct.sv`. Design: `docs/design/data-model.md` (tagged unions).
 
 ## 33. Leading NUL bytes under `%s` (21.2.1.7)
 
@@ -4028,13 +4028,12 @@ Ruled by the LRM judges (Inferred).
 and not unpacked arrays: the bullets define the former and exclude only arrays. Against it, they
 "shall not be used with any unpacked aggregate type".
 - `%p` prints an untagged packed union as one number, `18` for `8'h12`, since it is singular.
-Against it, "only the first declared elements" is said of unions without qualification. Deviation:
-the first member is printed (#805).
+Against it, "only the first declared elements" is said of unions without qualification.
 - `%p` prints an empty array as `{}`, a structure holding one as `'{q:{}, n:1}`, and a `void` member
 as `'{Invalid}`: the output is "a legal interpretation of the assignment pattern syntax". Against
-it, `{}` alone is not a pattern. Deviation: an empty array prints as `'{}` (#804).
+it, `{}` alone is not a pattern.
 - `%p` escapes quotation marks, backslashes and newlines in strings, by the same rule. Against it,
-`%p` is to print the value. Deviation: they are copied raw (#806).
+`%p` is to print the value.
 
 Ruled by the LRM judges (Inferred).
 

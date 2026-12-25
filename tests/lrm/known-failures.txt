@@ -607,10 +607,6 @@ bug "array_ordering_and_reduction/sort_key_index" #718 `item.index` on a string 
 bug "array_ordering_and_reduction/sort_slice" #720 an assignment to a queue slice is silently dropped
 bug "array_ordering_and_reduction/sum_in_always_comb" #383 legal code rejected
 bug "array_ordering_and_reduction/sum_real_with" #383 legal code rejected
-bug "display_formatting/pattern_empty" #804 `%p` prints an empty array as `'{}` instead of `{}`
-bug "display_formatting/pattern_literal" #769 `%P` misprints or crashes on literals, enums and structs
-bug "display_formatting/pattern_packed_union" #805 `%p` prints an untagged packed union by its first member
-bug "display_formatting/pattern_string_escape" #806 `%p` does not escape quotes, backslashes or newlines in strings
 bug "display_formatting/real_c_flags" #383 legal code rejected
 bug "display_formatting/real_default_format" #807 a real with no format specification prints as `%#g`, not `%g`
 bug "display_formatting/scope_class_nested" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`

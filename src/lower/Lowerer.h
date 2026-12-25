@@ -4647,16 +4647,14 @@ private:
 
     std::vector<EnumMember> enum_members(const slang::ast::EnumType& et);
 
-    // An enum's name table for `enum_name`: each member's value as its three
-    // planes (enum_name_table) plus its source name. The value buffers must outlive the builder call,
-    // so they travel with the rows; `valbufs` is reserved up front so the spans in
-    // `rows` never dangle behind a reallocation.
-    struct EnumNameTable {
-        std::vector<std::vector<uint8_t>>     valbufs;
-        std::vector<hir::Builder::EnumNameRow> rows;
+    // An enum's enumerators for a PrintKind::Enum node: each value as its three planes
+    // (enum_name_table) plus its source name.
+    struct EnumNameRow {
+        std::vector<uint8_t> value;
+        std::string_view     name;
     };
 
-    EnumNameTable enum_name_table(const slang::ast::EnumType& et);
+    std::vector<EnumNameRow> enum_name_table(const slang::ast::EnumType& et);
 
     ir::Index lower_enum_method(std::string_view            name,
                                 const slang::ast::EnumType& et,
@@ -4763,53 +4761,19 @@ private:
                                std::vector<PendingSpec>& pending,
                                hir::Builder&             b);
 
-    void expand_p_arg(const Expression& arg, std::string& frag, std::vector<ir::FmtArg>& args, hir::Builder& b);
-
     static const Scope& union_scope(const slang::ast::Type& ct);
-
-    ir::Index packed_slice(ir::Index v, uint32_t lsb, ir::Ref fty, hir::Builder& b, ir::SourceLoc l);
-
-    bool expand_p_packed(ir::Index                v,
-                         const slang::ast::Type&  sty,
-                         std::string&             frag,
-                         std::vector<ir::FmtArg>& args,
-                         hir::Builder&            b,
-                         ir::SourceLoc            l);
 
     static std::optional<std::string_view> handle_p_name(const slang::ast::Type& ct);
 
-    ir::Index handle_p_render(ir::Index v, std::string_view name, hir::Builder& b, ir::SourceLoc l);
+    void append_print_desc(std::string& desc, const slang::ast::Type& sty);
 
-    void expand_p_scalar(ir::Index                v,
-                         const slang::ast::Type&  sty,
-                         std::string&             frag,
-                         std::vector<ir::FmtArg>& args,
-                         hir::Builder&            b,
-                         ir::SourceLoc            l);
-
-    void expand_p_lvalue(ir::Place                lv,
-                         ir::Ref                  ty,
-                         const slang::ast::Type*  sty,
-                         std::string&             frag,
-                         std::vector<ir::FmtArg>& args,
-                         hir::Builder&            b,
-                         ir::SourceLoc            l);
-
-    ir::Index build_container_p_string(ir::Place               lv,
-                                       ir::Ref                 ty,
-                                       const ir::Type&         t,
-                                       const slang::ast::Type* sty,
-                                       hir::Builder&           b,
-                                       ir::SourceLoc           l);
-
-    ir::Index build_assoc_p_string(ir::Place               lv,
-                                   ir::Ref                 ty,
-                                   const ir::Type&         t,
-                                   const slang::ast::Type* sty,
-                                   hir::Builder&           b,
-                                   ir::SourceLoc           l);
-
-    static std::pair<size_t, size_t> find_p_spec(std::string_view fmt);
+    // A %p argument, evaluated: the operand of its format_p.
+    struct PrintArg {
+        ir::Operand value;
+        ir::Ref     type;
+        std::string desc;
+    };
+    PrintArg lower_print_arg(const Expression& arg, hir::Builder& b);
 
     void build_format(std::span<const Expression* const> format_args,
                       std::string&                       fmt,

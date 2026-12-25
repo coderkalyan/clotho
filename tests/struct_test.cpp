@@ -436,8 +436,9 @@ TEST_CASE("%p of a nested tagged union / packed struct / enum (LRM 21.2.1.6)") {
 TEST_CASE("%p of a packed struct, a plain union, and an enum (LRM 21.2.1.6)") {
     // Three more `shall` clauses that the aggregate-ABI dispatch used to miss, all
     // rendering as a bare decimal before: "A packed structure data type shall print
-    // its value as an assignment pattern with named elements", "For unions, only the
-    // first declared elements shall be printed", and "An enumerated data type shall
+    // its value as an assignment pattern with named elements", "All other singular data
+    // types shall print their values as they would unformatted", which covers a packed
+    // union (6.4, unsigned by default, 7.3.1), and "An enumerated data type shall
     // print its value as an enumeration name if the value is valid for that type.
     // Otherwise the value shall print according to the base type" — so a value
     // matching no member of a `byte`-based enum prints as a signed decimal (the
@@ -464,14 +465,11 @@ TEST_CASE("%p of a packed struct, a plain union, and an enum (LRM 21.2.1.6)") {
                 $display("%p", sb);
             end
         endmodule
-    )") == "'{a:-85, b:42} '{a:-85}\nGREEN\n3\n-9\n");
+    )") == "'{a:-85, b:42} 171\nGREEN\n3\n-9\n");
 }
 
 TEST_CASE("%p of a queue of tagged unions names the tag") {
-    // LRM 21.2.1.6 requires `tag:value` for a tagged union, which the flat runtime
-    // container descriptor cannot express (it carries no member names). Such a
-    // container renders through the frontend's own element loop instead, so the
-    // member-named form is the same one a bare tagged union prints.
+    // LRM 21.2.1.6 requires `tag:value` for a tagged union, in a container as anywhere.
     CHECK(run_capture(R"(
         module m;
             typedef union tagged packed { void Invalid; int Valid; } opt_t;

@@ -1686,12 +1686,10 @@ struct ValueSweep {
                 case Inst::Tag::StrCmp:
                 case Inst::Tag::StrICmp:
                 case Inst::Tag::StrRepl:
-                case Inst::Tag::TaggedFmtP:
                 case Inst::Tag::StrUpper:
                 case Inst::Tag::StrLower:
                 case Inst::Tag::StrSubstr:
-                case Inst::Tag::EnumName:
-                case Inst::Tag::ContainerFmtP:
+                case Inst::Tag::FormatP:
                 case Inst::Tag::StrFromPacked:
                 case Inst::Tag::StrToPacked:
                 case Inst::Tag::StrAppendPacked:

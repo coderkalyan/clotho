@@ -188,7 +188,7 @@ private:
             // These read and write their operands through the layout of the operands' types.
             case Inst::Tag::AssocDefault:
             case Inst::Tag::ContainerDelete:
-            case Inst::Tag::ContainerFmtP:
+            case Inst::Tag::FormatP:
             case Inst::Tag::ContainerReset:
             case Inst::Tag::ContainerReverse:
             case Inst::Tag::ContainerShuffle:

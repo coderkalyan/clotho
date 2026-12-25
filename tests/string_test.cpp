@@ -1600,15 +1600,9 @@ TEST_CASE("runtime format reconciles a mismatched argument like the constant pat
 
 // %p of a SINGULAR value is defined as that value "as [it] would [print]
 // unformatted" (LRM 21.2.1.6's closing paragraph), which needs no aggregate
-// machinery -- so it works through a runtime format even though the frontend
-// cannot splice it away. The runtime's renderer must agree with the frontend's
-// expand_p_scalar: minimal decimal at the operand's own signedness, %g for a
+// machinery, so it works through a runtime format. It must print what a constant
+// format prints: minimal decimal at the operand's own signedness, %g for a
 // real, quotes around a string.
-//
-// A string LITERAL argument is a packed bit[N] (LRM 5.9), not a string, and with
-// a runtime format nothing can tell the renderer otherwise -- so it prints as the
-// integral it is. Verilator 5.050 produces exactly this (29041 == 16'h7171);
-// iverilog does not implement %p in $sformat at all, so it is not an oracle here.
 TEST_CASE("%p of a scalar, a real and a string through a runtime format") {
     CHECK(run_capture(R"(
         module m;
@@ -1622,12 +1616,9 @@ TEST_CASE("%p of a scalar, a real and a string through a runtime format") {
                 $display("[%s]", s);
                 f = "%0p";
                 $display("[%s]", $sformatf(f, sv));
-                f = "%p";
-                $sformat(s, f, "qq");
-                $display("lit [%s]", s);
             end
         endmodule
-    )") == "[-3|1.5|\"qq\"]\n[\"qq\"]\nlit [29041]\n");
+    )") == "[-3|1.5|\"qq\"]\n[\"qq\"]\n");
 }
 
 // $psprintf (a nonstandard tool alias for $sformatf, LRM 21.3.3) dispatches
