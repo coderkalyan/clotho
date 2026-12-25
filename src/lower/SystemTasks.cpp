@@ -3024,10 +3024,10 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
             if (next < pending.size()) {
                 conv = pending[next++].conv; // consumed by an earlier specifier
             } else if (fl) {
-                // Bare real: the "default decimal format" (LRM §21.2.1.1)
-                // is unpinned for reals; %#g (6 significant digits,
-                // trailing zeros kept) matches iverilog byte for byte.
-                fmt += "%#g";
+                // Bare real: LRM 21.2.1.1 prints it with the default decimal
+                // format, matching the 20.3.3 example ($monitor($realtime,,...):
+                // 0, 1.6, 3.2), i.e. %g without trailing zeros.
+                fmt += "%g";
             } else {
                 // Bare value default: the task's radix, auto-sized; a string or an
                 // array of byte formats as a string (LRM §21.2.1.1).
