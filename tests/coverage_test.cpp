@@ -459,6 +459,33 @@ TEST_CASE("an illegal_bins hit is a located run-time error (LRM 19.5.6)") {
     CHECK(r.module != nullptr);
 }
 
+// LRM 8.12: the handle of an embedded covergroup is null in a shallow copy, and reaching the
+// covergroup through it ends the run with a located error. Out of process, as the fatal exits.
+TEST_CASE("coverage: a method on the null covergroup handle of a shallow copy is a located fatal") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+          class C;
+            int x;
+            covergroup cg;
+              coverpoint x;
+            endgroup
+            function new(); cg = new; endfunction
+          endclass
+          initial begin
+            C a = new;
+            C b = new a;
+            $display("before");
+            $display("%f", b.cg.get_inst_coverage());
+            $display("after");
+          end
+        endmodule
+    )");
+
+    CHECK(run.out == "before\n");
+    CHECK(test::design_exit_code(run) != 0);
+    CHECK(run.err.find("fatal: use of a null covergroup handle") != std::string::npos);
+}
+
 // -- The report --------------------------------------------------------------
 
 // The report is the only user-visible output of a covergroup, so its shape is a

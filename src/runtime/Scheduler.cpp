@@ -15,7 +15,7 @@ using namespace rt_internal;
 namespace {
 
 const RuntimeWheel* unwrap(const rt_wheel* w) {
-    return reinterpret_cast<const RuntimeWheel*>(w->storage);
+    return &reinterpret_cast<const WheelState*>(w->storage)->wheel;
 }
 
 clotho::Timer& unwrap(rt_timer* t) {
@@ -600,11 +600,11 @@ extern "C" void rt_intra_reset(void) {
 }
 
 extern "C" void rt_wheel_init(rt_wheel* wheel) {
-    new (wheel->storage) RuntimeWheel;
+    new (wheel->storage) WheelState;
 }
 
 extern "C" void rt_wheel_deinit(rt_wheel* wheel) {
-    unwrap(wheel)->~RuntimeWheel();
+    state_of(wheel)->~WheelState();
 }
 
 extern "C" uint64_t rt_wheel_now(const rt_wheel* wheel) {
