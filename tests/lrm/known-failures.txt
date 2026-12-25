@@ -1996,7 +1996,6 @@ refused "array_ordering_and_reduction/result_struct_member" #424 select of a cal
 refused "array_ordering_and_reduction/select_after_with" #424 select of a call
 refused "array_ordering_and_reduction/sort_slice_outside" TODO: By-value aggregate and container values
 refused "array_ordering_and_reduction/sum_assoc" #717 reduction methods on an associative array are refused
-refused "display_formatting/byte_array_unformatted" TODO: By-value read of a whole unpacked struct or array
 refused "display_formatting/pattern_tagged_in_aggregate" #728 an unpacked union cannot be a dynamic array, queue or associative element
 refused "display_formatting/raw_aggregate" TODO: By-value read of a whole unpacked struct or array
 refused "display_formatting/scope_checker" #138 checkers
@@ -2010,14 +2009,9 @@ refused "display_formatting/strength_variable" TODO: %v strength format
 refused "display_formatting/strength_vector_bit" TODO: %v strength format
 refused "display_formatting/strength_vector" TODO: %v strength format
 refused "display_formatting/strength_vector_legal" TODO: %v strength format
-refused "display_formatting/string_byte_array" #770 a dynamic array or queue of `byte` does not print as a string, and TODO: By-value read of a whole unpacked struct or array
-refused "display_formatting/string_zero_bytes" TODO: By-value read of a whole unpacked struct or array
-refused "display_formatting/unformatted_array_legal" TODO: By-value read of a whole unpacked struct or array
-refused "strobe_and_monitor/monitor_byte_array" TODO: By-value read of a whole unpacked struct or array
 refused "strobe_and_monitor/monitor_sampled" TODO: Sampled value function outside an assertion expression
 refused "strobe_and_monitor/monitor_strength" TODO: %v strength format
 refused "strobe_and_monitor/monitor_static_task_argument" #175 static formals do not persist
-refused "strobe_and_monitor/strobe_non_integral" TODO: By-value read of a whole unpacked struct or array
 refused "strobe_and_monitor/strobe_static_task_argument" #175 static formals do not persist
 refused "strobe_and_monitor/strobe_sampled" TODO: Sampled value function outside an assertion expression
 refused "file_output_and_string_formatting/format_byte_array" #89 Non-literal `$sformat` / `$sformatf` format: the runtime renderer is incomplete
