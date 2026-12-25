@@ -940,6 +940,8 @@ int32_t scan_run(ScanSource& src, std::string_view fmt, uint32_t argc, const rt_
             break;
         }
         if (*p == '%') {
+            // LRM 21.3.4.3: white space leading a descriptor is ignored, and Table 21-7 lists %.
+            skip_ws(src);
             const int c = src.get();
             if (c != '%') {
                 if (c == EOF) {

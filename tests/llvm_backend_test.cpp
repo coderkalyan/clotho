@@ -3971,6 +3971,23 @@ TEST_CASE("$sscanf takes a null character as white space") {
     )") == "2 1 2\n2 a b\n2 1 A\n");
 }
 
+// LRM 21.3.4.3: "For all descriptors except the character c, white space leading an input field
+// is ignored", and Table 21-7 lists % among the descriptors.
+TEST_CASE("$sscanf skips white space before a % in the format") {
+    CHECK(run_capture(R"(
+        module m;
+            integer n, a;
+            initial begin
+                a = 0; n = $sscanf(" %7", "%%%d", a);      $display("%0d %0d", n, a);
+                a = 0; n = $sscanf("\t\n\f%7", "%%%d", a); $display("%0d %0d", n, a);
+                a = 0; n = $sscanf("%7", "%%%d", a);      $display("%0d %0d", n, a);
+                a = 0; n = $sscanf("  x", "%%");          $display("%0d %0d", n, a);
+                a = 0; n = $sscanf("  ", "%%%d", a);      $display("%0d %0d", n, a);
+            end
+        endmodule
+    )") == "1 7\n1 7\n1 7\n0 0\n-1 0\n");
+}
+
 // The offending character is left unread (LRM 21.3.4.3), and a null in a file is no white space.
 TEST_CASE("$fscanf leaves the character after a number and reads a null into a token") {
     const char* path = "clotho_fscanf_rest_test.txt";
