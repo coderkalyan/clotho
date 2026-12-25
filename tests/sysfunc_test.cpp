@@ -231,6 +231,26 @@ TEST_CASE("$typename prefixes a module's type with the instance path") {
     CHECK(out == "struct{int a;}top.u0.t|struct{int a;}top.u1.t|struct{int a;}top.ua[1].t\n");
 }
 
+// LRM 20.6.1: enum labels declared inside a struct or union are members of its scope,
+// not fields of the type.
+TEST_CASE("$typename skips non-field members of a struct or union") {
+    const std::string out = run_capture(prog("struct {enum {A, B} e;} s; struct packed {enum {C, D} e;} ps;"
+                                             " union {enum {E, F} e;} u; union packed {enum {G, H} e;} pu;"
+                                             " struct {struct {enum {I, J} e;} inner;} ns; struct {int a;} plain;",
+                                             "$display(\"%s\", $typename(s));"
+                                             "$display(\"%s\", $typename(ps));"
+                                             "$display(\"%s\", $typename(u));"
+                                             "$display(\"%s\", $typename(pu));"
+                                             "$display(\"%s\", $typename(ns));"
+                                             "$display(\"%s\", $typename(plain));"));
+    CHECK(out.find("struct{enum{A=32'sd0,B=32'sd1}") != std::string::npos);
+    CHECK(out.find("struct packed{enum{C=32'sd0,D=32'sd1}") != std::string::npos);
+    CHECK(out.find("union{enum{E=32'sd0,F=32'sd1}") != std::string::npos);
+    CHECK(out.find("union packed{enum{G=32'sd0,H=32'sd1}") != std::string::npos);
+    CHECK(out.find("struct{struct{enum{I=32'sd0,J=32'sd1}") != std::string::npos);
+    CHECK(out.find("struct{int a;}m.s$") != std::string::npos);
+}
+
 // -- $random(seed) / $dist_* / $urandom (LRM 20.15, 18.13) ------------------
 //
 // The $dist_* routines and seeded $random are the IEEE reference algorithm
