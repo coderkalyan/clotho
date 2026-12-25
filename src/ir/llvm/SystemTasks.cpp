@@ -1075,7 +1075,7 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
     llvm::Value*  right_addr =
       container && slice == kMemSliceNone ? b_.CreateSub(seq.len, b_.getInt64(1)) : b_.getInt64(loaded.right);
     llvm::Value*  first      = zero; // leaves from the start of the target
-    llvm::Value*  ring_first = seq.head;
+    llvm::Value*  ring_first = seq.ring ? seq.ring->head : zero;
     if (slice == kMemSliceQueue) {
         // LRM 7.10.1.
         llvm::Value* from = select_index(value_of(slice_base), type_of(slice_base));
@@ -1147,8 +1147,8 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
     t.right      = right_addr;
     t.lo_word    = lo;
     t.word_count = count;
-    t.ring_head  = queue ? ring_first : zero;
-    t.ring_cap   = queue ? seq.cap : zero;
+    t.ring_head  = ring_first;
+    t.ring_cap   = seq.ring ? seq.ring->cap : zero;
     t.place      = static_cast<const LValueInfo&>(g);
     t.container  = container;
     return t;

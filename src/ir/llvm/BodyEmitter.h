@@ -1811,13 +1811,16 @@ private:
     llvm::Value* container_len(llvm::Value* handle, Ref type);
 
     // What the handle of a queue or dynamic array says about where the elements are, as
-    // rt_internal::Sequence does in the runtime. `head` and `cap` are null for a dynamic
-    // array, whose element at position i is in slot i.
+    // rt_internal::Sequence does in the runtime. Only a queue is a ring: the element at
+    // position i of a dynamic array is in slot i.
     struct SequenceFields {
-        llvm::Value* data = nullptr;
-        llvm::Value* head = nullptr;
-        llvm::Value* len  = nullptr;
-        llvm::Value* cap  = nullptr;
+        struct Ring {
+            llvm::Value* head;
+            llvm::Value* cap;
+        };
+        llvm::Value*        data = nullptr;
+        llvm::Value*        len  = nullptr;
+        std::optional<Ring> ring;
     };
 
     SequenceFields load_sequence(llvm::Value* handle, Ref type);

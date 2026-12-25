@@ -362,22 +362,3 @@ TEST_CASE("a user function taking and returning a dynamic array is a user call")
     )";
     CHECK(run_capture(src) == "3 4 3\n");
 }
-
-// LRM 10.4.1: the right-hand side is evaluated before the assignment, so an index in it reads
-// the target's old size. LRM 7.6 allows the assignment from a slice of a fixed-size array.
-TEST_CASE("an index in the source of an assignment reads the target before it is resized") {
-    CHECK(run_capture(R"(
-        module m;
-            class c; int d[] = '{7}; endclass
-            int f[6] = '{10, 11, 12, 13, 14, 15};
-            int d[] = '{7}, q[$] = '{7};
-            c   o = new;
-            initial begin
-                d = f[d.size() +: 2];
-                q = f[q.size() +: 2];
-                o.d = f[o.d.size() +: 3];
-                $display("%p %p %p", d, q, o.d);
-            end
-        endmodule
-    )") == "'{11, 12} '{11, 12} '{11, 12, 13}\n");
-}

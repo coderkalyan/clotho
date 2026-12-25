@@ -811,10 +811,11 @@ BodyEmitter::SequenceFields BodyEmitter::load_sequence(llvm::Value* handle, Ref 
     };
     SequenceFields s;
     if (is_queue_type(type)) {
-        s.data = field(raw_ptr_ty(), queue_slot_ty(), rt_types::field_index<&rt_queue::base>);
-        s.head = field(b_.getInt64Ty(), queue_slot_ty(), rt_types::field_index<&rt_queue::head>);
-        s.len  = field(b_.getInt64Ty(), queue_slot_ty(), rt_types::field_index<&rt_queue::len>);
-        s.cap  = field(b_.getInt64Ty(), queue_slot_ty(), rt_types::field_index<&rt_queue::cap>);
+        s.data                  = field(raw_ptr_ty(), queue_slot_ty(), rt_types::field_index<&rt_queue::base>);
+        llvm::Value* const head = field(b_.getInt64Ty(), queue_slot_ty(), rt_types::field_index<&rt_queue::head>);
+        s.len                   = field(b_.getInt64Ty(), queue_slot_ty(), rt_types::field_index<&rt_queue::len>);
+        llvm::Value* const cap  = field(b_.getInt64Ty(), queue_slot_ty(), rt_types::field_index<&rt_queue::cap>);
+        s.ring                  = SequenceFields::Ring{ head, cap };
         return s;
     }
     s.data = field(raw_ptr_ty(), dynarr_slot_ty(), rt_types::field_index<&rt_dynarr::data>);
@@ -825,11 +826,11 @@ BodyEmitter::SequenceFields BodyEmitter::load_sequence(llvm::Value* handle, Ref 
 // The slot of position `idx`. In a queue, requires `idx < len <= cap`. No nuw/nsw so
 // out-of-range results stay defined.
 llvm::Value* BodyEmitter::sequence_slot(const SequenceFields& s, llvm::Value* idx) {
-    if (s.head == nullptr) {
+    if (!s.ring) {
         return idx;
     }
-    llvm::Value* sum = b_.CreateAdd(s.head, idx);
-    return b_.CreateSelect(b_.CreateICmpUGE(sum, s.cap), b_.CreateSub(sum, s.cap), sum);
+    llvm::Value* sum = b_.CreateAdd(s.ring->head, idx);
+    return b_.CreateSelect(b_.CreateICmpUGE(sum, s.ring->cap), b_.CreateSub(sum, s.ring->cap), sum);
 }
 
 // The element in slot `slot` of the buffer `data`.
