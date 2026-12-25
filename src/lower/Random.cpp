@@ -2103,6 +2103,11 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
         internal_error("internal: a rand_mode call without its random variable");
     }
     const Expression&         target = *args[0];
+    // LRM 18.8: "This form of rand_mode() only accepts singular variables".
+    if (args.size() == 1 && !target.type->isSingular()) {
+        cur_range_ = call.sourceRange;
+        illegal("rand_mode() query only accepts singular variables (LRM 18.8)");
+    }
     const slang::ast::Symbol* sym    = target.getSymbolReference();
     const auto*               prop   = sym != nullptr ? sym->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
     const bool                shared = prop != nullptr && prop->lifetime == slang::ast::VariableLifetime::Static;
