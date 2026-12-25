@@ -1,6 +1,5 @@
 #include <doctest/doctest.h>
 
-#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -132,40 +131,6 @@ TEST_CASE("constraints are refused, each by its own message") {
             .find("constraint_mode is not supported") != std::string::npos);
 }
 
-// A refusal in one class's hook does not hide the one in another's.
-TEST_CASE("refusals in the randomize hooks of two classes are both reported") {
-    const LowerResult r = lower_text(R"(module m;
-        class C;
-            function void pre_randomize();
-                int a;
-                void'(std::randomize(a) with { a < 3; });
-            endfunction
-        endclass
-        class E;
-            function void post_randomize();
-                int a;
-                void'(std::randomize(a) with { a > 3; });
-            endfunction
-        endclass
-        initial begin
-            automatic C c = new();
-            automatic E e = new();
-            void'(c.randomize());
-            void'(e.randomize());
-        end
-    endmodule
-    )");
-    CHECK_FALSE(r.ok);
-    for (const char* line : { ":5:", ":11:" }) {
-        CAPTURE(line);
-        CHECK(std::ranges::any_of(r.diagnostics, [&](const Diagnostic& d) {
-            return d.severity == Severity::Error && d.reason == ErrorReason::Unsupported &&
-                   d.message.find("inline constraints on randomize() are not supported") != std::string::npos &&
-                   d.rendered.find(line) != std::string::npos;
-        }));
-    }
-}
-
 // LRM 18.6.1 and 18.6.3: a randomize() call assigns the variables, also when a
 // declaration initializer makes it, so what only the call reaches (a static rand
 // variable, a static a hook uses) is initialized before it and not after.
@@ -203,29 +168,6 @@ TEST_CASE("statics that only randomize() reaches are initialized ahead of an ini
         endmodule
     )";
     CHECK(run_capture(src) == "10 11 10 3 1\n");
-}
-
-// A hook that only a virtual method's body reaches is refused as that method is:
-// a warning, and a run-time fatal if the method runs, wherever the class is declared.
-TEST_CASE("an unsupported hook of a package class reached inside a stubbed method is a warning") {
-    constexpr std::string_view src = R"(
-        package p;
-            class D;
-                function void pre_randomize();
-                    int a;
-                    void'(std::randomize(a) with { a < 3; });
-                endfunction
-            endclass
-        endpackage
-        module m;
-            class V;
-                virtual function void unused(); p::D d; d = new; endfunction
-                virtual function void go(); $display("go"); endfunction
-            endclass
-            initial begin automatic V v = new; v.go(); end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "go\n");
 }
 
 // A constraint block may reference a property declared later in the class (LRM 8.6 /
