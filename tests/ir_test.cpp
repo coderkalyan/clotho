@@ -786,6 +786,36 @@ TEST_CASE("--emit ir is linear in the class count") {
     CHECK(occurrences(large, "^") == 0);
 }
 
+// LRM 10.9.1, 10.10, 10.4.2: a write of a whole array, by a `default:`, a replication, a
+// concatenation of arrays or a nonblocking copy, is a loop or a copy for a large array, so its
+// IR is as long for any number of elements.
+TEST_CASE("--emit ir does not grow with the element count of a whole-array write") {
+    const auto writes = [](int n) {
+        const std::string count = std::to_string(n);
+        const std::string twice = std::to_string(2 * n);
+        return "module top;\n"
+               "  int a [" +
+               count + "], b [" + count + "], c [" + twice +
+               "], x = 1;\n"
+               "  initial begin\n"
+               "    a = '{default: x};\n"
+               "    b = '{ " +
+               count +
+               " {x}};\n"
+               "    b <= a;\n"
+               "    c = {a, b};\n"
+               "    c <= {b, a};\n"
+               "    #1 $display(a[x], b[x], c[x]);\n"
+               "  end\n"
+               "endmodule\n";
+    };
+
+    const std::string small = emit_ir(writes(1024));
+    const std::string large = emit_ir(writes(4096));
+
+    CHECK(large.size() < small.size() + small.size() / 10);
+}
+
 TEST_CASE("--emit ir describes a class reachable by two paths once") {
     const std::string ir = emit_ir(R"(
 class leaf; int x; endclass

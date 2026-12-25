@@ -1,0 +1,6 @@
+blocking: 250 0 1 198
+nonblocking: 251 250 0 197
+rows: 1 75 150
+structures: 900 901 0 97
+locals: 7 0 99
+locals again: 99 0 99

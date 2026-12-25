@@ -252,10 +252,11 @@ TEST_CASE("associative array literal: unsupported shapes are rejected") {
     )").find("aggregate value element") != std::string::npos);
 }
 
-// A blocking or nonblocking assignment evaluates its right side completely before the index
-// expressions of its target, also where one of those calls a function that writes what the
-// right side read. The LRM leaves the order of the elements of a pattern open (10.9);
-// Clotho's is left to right, so a later element's function does not change an earlier one.
+// The LRM leaves open whether a target's index or the right side is evaluated first (10.4.1,
+// 10.4.2), and in which order the elements of a pattern are (10.9). Clotho's choice, documented
+// at Lowerer::lower_whole_assign, is the right side before the target, and elements left to
+// right: a function called by a target's index or by a later element does not change what was
+// read before it. This case guards that choice.
 TEST_CASE("assignment: the right side is read before the target's index and before later elements run") {
     CHECK(run_capture(R"(
         module m;

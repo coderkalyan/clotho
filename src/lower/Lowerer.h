@@ -2017,7 +2017,7 @@ private:
 
     void store_value(ir::Place lhs, ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
 
-    ir::Place lower_whole_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when);
+    ir::Index lower_whole_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when);
 
     void emit_agg_store(ir::Place         lhs,
                         ir::Ref           type,
@@ -5047,11 +5047,11 @@ private:
 
     ir::Index lower_compound_rhs(const AssignmentExpression& a, const AssignTarget& target, hir::Builder& b);
 
-    ir::Operand lower_pattern_assign(const Expression& target,
-                                     const Expression& rhs_expr,
-                                     hir::Builder&     b,
-                                     ir::SourceLoc     l,
-                                     WriteWhen         when = {});
+    ir::Index lower_pattern_assign(const Expression& target,
+                                   const Expression& rhs_expr,
+                                   hir::Builder&     b,
+                                   ir::SourceLoc     l,
+                                   WriteWhen         when = {});
 
     // -- Expressions --
 

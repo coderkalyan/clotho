@@ -2766,9 +2766,9 @@ bool Lowerer::is_ref(uint32_t index) const {
 }
 
 void Lowerer::misused_value(ir::SourceLoc loc) {
-    throw LowerError{ ErrorReason::Internal,
-                      "internal: a struct, array or container value reached an instruction that takes none",
-                      { loc, loc } };
+    const slang::SourceLocation at = to_slang_location(loc);
+    cur_range_                     = { at, at };
+    internal_error("internal: a struct, array or container value reached an instruction that takes none");
 }
 
 } // namespace clotho::lower

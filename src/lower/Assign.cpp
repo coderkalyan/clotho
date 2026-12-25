@@ -170,13 +170,8 @@ void Lowerer::emit_field_defaults(ir::Place lv, const slang::ast::Type& sv_type,
     // A copy: the loop interns constants and lowers each element, and either can
     // grow the pool and move what a reference into it would point at.
     const ir::Type  t   = std::get<ir::Type>(module_.pool.get(ty));
-    const uint32_t  n   = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
-    for (uint32_t k = 0; k < n; ++k) {
-        const int32_t coord =
-          t.left <= t.right ? static_cast<int32_t>(t.left + k) : static_cast<int32_t>(t.left - k);
-        const ir::Index idx = b.constant(
-          module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
-        emit_field_defaults(b.elem_select(lv, idx, ty, l), arr.elementType, b, l);
+    for (uint32_t k = 0; k < ir::types::array_dim(t); ++k) {
+        emit_field_defaults(b.elem_select(lv, elem_coord_const(t, k, b, l), ty, l), arr.elementType, b, l);
     }
 }
 
@@ -258,8 +253,9 @@ ir::Index Lowerer::lower_value(const Expression& expr, hir::Builder& b, WriteWhe
             // Built in a temporary, since its arms are conditional (LRM 11.4.11).
             return b.load(lower_lvalue(e, b, Access::Read), l);
         case ExpressionKind::Assignment:
-            // LRM 11.3.6: the value of the left-hand side, after the assignment.
-            return b.load(std::get<ir::Place>(lower_assign(e.as<AssignmentExpression>(), b)), l);
+            // LRM 11.3.6: the value assigned, which the target does not hold where the write
+            // is dropped.
+            return ir::as_value(lower_assign(e.as<AssignmentExpression>(), b));
         case ExpressionKind::MinTypMax:
             return lower_value(e.as<slang::ast::MinTypMaxExpression>().selected(), b, when);
         default:
@@ -295,11 +291,38 @@ ir::Index Lowerer::lower_pattern_value(const Expression& expr, hir::Builder& b, 
         if (pat == nullptr) {
             internal_error("internal: an unpacked array concatenation targets a structure, which slang rejects");
         }
+        // By the members' symbols: slang's built-in option structures list no `fields`.
+        std::vector<const slang::ast::Type*> members;
+        for (const auto& field : expr.type->getCanonicalType()
+                                   .as<slang::ast::UnpackedStructType>()
+                                   .membersOfType<slang::ast::FieldSymbol>()) {
+            members.push_back(&field.getType());
+        }
+        values.reserve(members.size());
         // A replicated pattern holds one repetition of its items.
-        const size_t fields = module_.pool.struct_fields(t.fields_id).size();
-        values.reserve(fields);
-        for (size_t i = 0; i < fields; ++i) {
-            values.push_back(value_of(elems[i % elems.size()]));
+        const bool repeated = elems.size() < members.size();
+        for (size_t i = 0; i < members.size(); ++i) {
+            const Expression*       item   = elems[i % elems.size()];
+            const slang::ast::Type& member = *members[i];
+            if (!repeated || is_aggregate(member) || is_unpacked_container(member)) {
+                values.push_back(value_of(item));
+                continue;
+            }
+            // slang converts an item to the type of the first member it gives a value to; a
+            // replication gives it to others (LRM 10.9.2).
+            while (item->kind == ExpressionKind::Conversion && item->as<ConversionExpression>().isImplicit()) {
+                item = &item->as<ConversionExpression>().operand();
+            }
+            ir::Index v = value_of(item);
+            if (is_string_expr(*item) != member.isString()) {
+                v = member.isString() ? b.unary(hir::Inst::Tag::StrFromPacked, v, l)
+                                      : b.str_to_packed(v, lower_type(member), l);
+            } else if (!member.isString()) {
+                // `'0`, `'1`, `'x` and `'z` set every bit of the width they are given (LRM 5.7.1).
+                const bool fills = item->kind == ExpressionKind::UnbasedUnsizedIntegerLiteral;
+                v = coerce(v, *item->type, lower_type(member), b, l, fills ? std::optional(true) : std::nullopt);
+            }
+            values.push_back(v);
         }
         return b.make(values, type, l);
     }
@@ -308,10 +331,11 @@ ir::Index Lowerer::lower_pattern_value(const Expression& expr, hir::Builder& b, 
     if (pat == nullptr) {
         // LRM 10.10: an item is an element, or an array whose elements all join the result.
         const slang::ast::Type& element = *expr.type->getCanonicalType().getArrayElementType();
-        values.reserve(n);
+        uint32_t                count   = 0;
         for (const Expression* item : elems) {
             if (!item->type->isUnpackedArray() || item->type->isEquivalent(element)) {
                 values.push_back(value_of(item));
+                ++count;
                 continue;
             }
             if (!is_unpacked_array(*item)) {
@@ -320,12 +344,26 @@ ir::Index Lowerer::lower_pattern_value(const Expression& expr, hir::Builder& b, 
             }
             const ir::Ref   item_ty = lower_type(*item->type);
             const ir::Type  items   = std::get<ir::Type>(module_.pool.get(item_ty));
-            const ir::Place from    = hold_value(lower_value(*item, b, when), item_ty, b, l);
+            const ir::Index v       = value_of(item);
+            count += ir::types::array_dim(items);
+            if (items.element == t.element) {
+                // One operand, so that a copy of it is one instruction.
+                values.push_back(b.tag(v) == hir::Inst::Tag::Load ? v : b.load(hold_value(v, item_ty, b, l), l));
+                continue;
+            }
+            // Elements of an assignment compatible type are converted one by one; those of an
+            // equivalent aggregate type are copied.
+            const slang::ast::Type& from  = *item->type->getCanonicalType().getArrayElementType();
+            const ir::Place         place = hold_value(v, item_ty, b, l);
             for (uint32_t k = 0; k < ir::types::array_dim(items); ++k) {
-                values.push_back(b.load(b.elem_select(from, elem_coord_const(items, k, b, l), item_ty, l), l));
+                ir::Index of = b.load(b.elem_select(place, elem_coord_const(items, k, b, l), item_ty, l), l);
+                if (!is_aggregate(from) && !from.isString()) {
+                    of = coerce(of, from, t.element, b, l);
+                }
+                values.push_back(of);
             }
         }
-        if (values.size() != n) {
+        if (count != n) {
             unsupported("whole unpacked array assignment is not supported");
         }
         return b.make(values, type, l);
@@ -746,12 +784,8 @@ void Lowerer::emit_agg_cond_elementwise(ir::Place               lhs,
         internal_error("internal: an ambiguous aggregate conditional over an unpacked array with no "
                        "element type");
     }
-    const uint32_t n = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
-    for (uint32_t k = 0; k < n; ++k) {
-        const int32_t coord =
-          t.left <= t.right ? static_cast<int32_t>(t.left + k) : static_cast<int32_t>(t.left - k);
-        const ir::Index idx = b.constant(
-          module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
+    for (uint32_t k = 0; k < ir::types::array_dim(t); ++k) {
+        const ir::Index idx     = elem_coord_const(t, k, b, l);
         const ir::Place sa      = b.elem_select(ta, idx, type, l);
         const ir::Place sb      = b.elem_select(tb, idx, type, l);
         const ir::Index matched = agg_cond_elem_match(sa, sb, t.element, b, l);
@@ -898,14 +932,9 @@ void Lowerer::emit_table7_1_default(ir::Place               lv,
             if (est == nullptr) {
                 internal_error("internal: a Table 7-1 default over an unpacked array with no element type");
             }
-            const uint32_t n = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
-            for (uint32_t k = 0; k < n; ++k) {
-                const int32_t coord =
-                  t.left <= t.right ? static_cast<int32_t>(t.left + k) : static_cast<int32_t>(t.left - k);
-                const ir::Index idx = b.constant(
-                  module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(coord))),
-                  l);
-                emit_table7_1_default(b.elem_select(lv, idx, ty, l), t.element, *est, b, l, when);
+            for (uint32_t k = 0; k < ir::types::array_dim(t); ++k) {
+                emit_table7_1_default(
+                  b.elem_select(lv, elem_coord_const(t, k, b, l), ty, l), t.element, *est, b, l, when);
             }
             return;
         }
@@ -1117,12 +1146,8 @@ void Lowerer::emit_agg_copy(ir::Place     lhs,
     if (t.kind == ir::Type::Kind::UnpackedArray) {
         // A nonblocking copy decomposes to one `assign` per element: each element
         // write into the array rides the backend's deferred array-NBA queue.
-        const uint32_t n = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
-        for (uint32_t e = 0; e < n; ++e) {
-            const int32_t coord =
-              t.left <= t.right ? static_cast<int32_t>(t.left + e) : static_cast<int32_t>(t.left - e);
-            const ir::Index idx = b.constant(
-              module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
+        for (uint32_t e = 0; e < ir::types::array_dim(t); ++e) {
+            const ir::Index idx = elem_coord_const(t, e, b, l);
             const ir::Place dst = b.elem_select(lhs, idx, type, l);
             const ir::Place src = b.elem_select(rhs, idx, type, l);
             emit_agg_copy(dst, src, t.element, b, l, when);
@@ -2067,9 +2092,9 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
 
 // Assign an unpacked struct or fixed-size unpacked array, or a slice of one (LRM 7.6, 10.9).
 // The right side is evaluated before the target's indexes and before anything is written.
-// Returns the place holding what was assigned: the target's, or for a slice with no place of
-// its own the temporary its positions were written from.
-ir::Place Lowerer::lower_whole_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when) {
+// Returns the value assigned; where the arms of a conditional write the target themselves,
+// what the target reads.
+ir::Index Lowerer::lower_whole_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when) {
     const ir::SourceLoc l    = loc(a);
     const ir::Ref       type = lower_type(*a.left().type);
     // A slice whose positions are run-time indices has no place to write through; it is
@@ -2090,7 +2115,7 @@ ir::Place Lowerer::lower_whole_assign(const AssignmentExpression& a, hir::Builde
         // first.
         const ir::Place dst = lower_lvalue(a.left(), b, Access::Write);
         emit_agg_store(dst, type, a.right(), b, l, when);
-        return dst;
+        return b.load(dst, l);
     }
     ir::Index v;
     {
@@ -2101,11 +2126,10 @@ ir::Place Lowerer::lower_whole_assign(const AssignmentExpression& a, hir::Builde
     if (positional) {
         const ir::Place from = hold_value(v, type, b, l);
         emit_indexed_slice_copy(a.left().as<RangeSelectExpression>(), from, /*into_slice=*/true, b, l, when);
-        return from;
+        return v;
     }
-    const ir::Place dst = lower_lvalue(a.left(), b, Access::Write);
-    store_value(dst, v, type, b, l, when);
-    return dst;
+    store_value(lower_lvalue(a.left(), b, Access::Write), v, type, b, l, when);
+    return v;
 }
 
 // Lower the right-hand side slang synthesized for `lhs op= rhs` (LRM 11.4.1)
@@ -2144,11 +2168,11 @@ ir::Index Lowerer::lower_compound_assign(const AssignmentExpression& a, hir::Bui
 // right-hand side is rejected outright — the pattern's positional
 // correspondence needs a statically-known element count, which those types
 // do not have.
-ir::Operand Lowerer::lower_pattern_assign(const Expression& target,
-                                          const Expression& rhs_expr,
-                                          hir::Builder&     b,
-                                          ir::SourceLoc     l,
-                                          WriteWhen         when) {
+ir::Index Lowerer::lower_pattern_assign(const Expression& target,
+                                        const Expression& rhs_expr,
+                                        hir::Builder&     b,
+                                        ir::SourceLoc     l,
+                                        WriteWhen         when) {
     if (is_queue(rhs_expr) || is_dyn_array(rhs_expr) || is_assoc(rhs_expr)) {
         unsupported("an assignment-pattern lvalue with a queue, dynamic array or associative "
                     "array right-hand value is not supported (no statically known element count)");
@@ -2165,7 +2189,7 @@ ir::Operand Lowerer::lower_pattern_assign(const Expression& target,
     // 10.4.1).
     const ir::Place from = hold_value(lower_value(rhs_expr, b), rty, b, l);
     write_target_from(bind_target(target, b), from, *rhs_expr.type, b, l, when);
-    return from;
+    return b.load(from, l);
 }
 
 } // namespace clotho::lower

@@ -2,7 +2,13 @@ four-state: x1z0 x1z0 x1z0
 two dimensions: 840
 structures: 4 1x 4 1x
 negative bounds: 9 9 657
-own element: 11 11 11
+own element: 12 12 12
 initializer: 384
 before: 3
 after: 4 4
+top of int: 1 1
+bottom of int: 2 2
+copied: 1 1
+index key: 2 1 2 2
+replication: 7 8 7 8
+members: 3 3 3 3

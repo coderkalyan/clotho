@@ -70,14 +70,6 @@ public:
     using BasicBuilder::mark;
     using BasicBuilder::rollback;
 
-    // The tag and payload of an instruction already emitted, for lowering to look back at
-    // an lvalue it built.
-    [[nodiscard]] Tag tag(ir::Index i) const {
-        return tags_[static_cast<uint32_t>(i)];
-    }
-    [[nodiscard]] const ir::InstPayload& payload(ir::Index i) const {
-        return payloads_[static_cast<uint32_t>(i)];
-    }
     // The instruction at the root of `p`'s select chain (lvalue_root).
     [[nodiscard]] ir::Index root(ir::Place p) const {
         return ir::lvalue_root(*this, ir::place_as_value(p)).root;
@@ -89,7 +81,8 @@ public:
     ir::Index assign(ir::Place place, ir::Index value, ir::SourceLoc loc, When when = When::Now);
 
     // The struct or array of `type` whose members or elements are `values`, in declaration
-    // order or from the left bound.
+    // order or from the left bound. A value of an array may be an array of its elements, all
+    // of which join it (LRM 10.10); it is a load.
     ir::Index make(std::span<const ir::Index> values, ir::Ref type, ir::SourceLoc loc);
     // The array of `type` whose elements all have the value `value`.
     ir::Index fill(ir::Index value, ir::Ref type, ir::SourceLoc loc);

@@ -1,0 +1,5 @@
+shifted: 1 12 12
+element: a long enough name to live on the heap x y 2 3 4
+property: a long enough name to live on the heap x y 2 3 4
+queue element: a long enough name to live on the heap x y 2 3 4
+copy: a long enough name to live on the heap x y 2 3 4

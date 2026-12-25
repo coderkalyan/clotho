@@ -1,0 +1,4 @@
+integer and real: 3 3.0
+narrow and wide: 44 300
+unsized ones: ff ffff
+bits and string: 6162 ab
