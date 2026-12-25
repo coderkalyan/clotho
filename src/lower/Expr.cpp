@@ -752,7 +752,7 @@ ir::Index Lowerer::lower_real_int_cmp(hir::Inst::Tag tag,
     }
     const ir::Ref   log1  = make_int_type(1, true);
     const ir::Index x_bit = b.constant(svint_to_ref(slang::SVInt::createFillX(1, false), log1), l);
-    const ir::Index unk   = b.binary(T::CaseEq, b.unary(T::RedXor, iv, l), x_bit, l);
+    const ir::Index unk   = b.unary(T::IsUnknown, iv, l);
     const ir::Index iv_f  = b.float_cvt(int_signed ? T::SItoF : T::UItoF, iv, fty, l);
     const ir::Index cmp   = b.convert(b.binary(tag, fv, iv_f, l), log1, false, l);
     if (tag != T::FEq && tag != T::FNe) {
