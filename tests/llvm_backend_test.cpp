@@ -1114,8 +1114,9 @@ TEST_CASE("$printtimescale reports the unitless base when the design sets no tim
 
 // $unit and $root are the two non-instance scopes the argument accepts (LRM
 // §20.4). The compilation unit carries the timeunit/timeprecision declared at
-// file scope; $root declares none of its own, so it reports the unitless base.
-// iverilog rejects both forms, so the text follows Clotho's own shape.
+// file scope. $root reports the global precision, the smallest timeprecision of the design, as its
+// unit and precision (LRM 3.14.3, 20.4.2); the module here inherits $unit's 1ps. iverilog rejects
+// both forms, so the text follows Clotho's own shape.
 TEST_CASE("$printtimescale names the $unit and $root scopes") {
     const std::string out = run_capture(R"(timeunit 1ns;
         timeprecision 1ps;
@@ -1128,7 +1129,32 @@ TEST_CASE("$printtimescale names the $unit and $root scopes") {
     )");
 
     CHECK(out == "Time scale of ($unit) is 1ns / 1ps\n"
-                 "Time scale of ($root) is 1s / 1s\n");
+                 "Time scale of ($root) is 1ps / 1ps\n");
+}
+
+// $root shows the simulation time unit, which is the global time precision, as both the unit and
+// the precision (LRM 20.4.2, 3.14.3). The precision is the smallest of the design's, whichever
+// module it comes from, and it may be a 1, 10 or 100 multiple of its unit.
+TEST_CASE("$printtimescale($root) shows the global precision as unit and precision") {
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module top;
+            initial $printtimescale($root);
+        endmodule
+    )") == "Time scale of ($root) is 1ps / 1ps\n");
+    CHECK(run_capture(R"(`timescale 1ns / 100ps
+        module top;
+            initial $printtimescale($root);
+        endmodule
+    )") == "Time scale of ($root) is 100ps / 100ps\n");
+    CHECK(run_capture(R"(`timescale 1ns / 1ns
+        module top;
+            leaf u ();
+            initial $printtimescale($root);
+        endmodule
+        `timescale 1us / 10ps
+        module leaf;
+        endmodule
+    )") == "Time scale of ($root) is 10ps / 10ps\n");
 }
 
 // A `timescale directive does not set `$unit`'s time scale (LRM 3.14.2.3), so a

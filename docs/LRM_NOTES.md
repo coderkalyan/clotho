@@ -4286,7 +4286,7 @@ Against it, the VPI speaks of the instantiated design. Deviation: an unused dire
 precision". Against it, a delay is rounded to the module's precision, which would make it 0.
 Deviation: refused (#454).
 - `$printtimescale` prints the full hierarchical name, `top.c1`, as the example prints `b_dat.c1`.
-Against it, `<design_element_name>` could mean the module. Deviation: `$root` shows 1s / 1s (#792).
+Against it, `<design_element_name>` could mean the module.
 
 Ruled by the LRM judges (Inferred).
 
