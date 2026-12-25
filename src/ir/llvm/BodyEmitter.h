@@ -1404,6 +1404,8 @@ private:
     void emit_divzero_check(llvm::Value* divisor_zero);
 
     void lower_tagged_check(Index i);
+    void lower_report_if(Index i);
+    void emit_report_when(llvm::Value* hit, llvm::FunctionCallee report, Index at);
 
     llvm::Constant* tagged_site_global(const SourceText& at, const TaggedCheckInfo& info);
 

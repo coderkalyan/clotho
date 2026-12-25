@@ -4338,7 +4338,8 @@ Ruled by the LRM judges (Inferred).
 "for a definition of legal types", which has none of them. A packed or `soft` union gives its
 largest member, plus its tag. Against it, the example of 6.24.1 takes `$bits` of a structure with
 such members. Deviation: accepted (#504).
-- Strings, resizable arrays, class handles and anything that contains one are dynamically sized:
+- For `$bits` (note 981 has the array queries), strings, resizable arrays, class handles and
+anything that contains one are dynamically sized:
 `$bits` of such a type name is an error and of a variable is legal. Annex P includes "data types
 that include such data types". Against it, `typedef int T[3][];` has a fixed first dimension.
 Deviation: a call returning one is accepted (#333).
@@ -4361,7 +4362,7 @@ a packed struct alone reports 1.
 - A scalar has the range `[0:0]`: an n-bit type is treated as `[n-1:0]`. Against it, a scalar has
 no range. Deviation: it has no dimension (#781).
 - A string answers like a dynamic array of bytes: `$left`, `$right`, `$size` and `$increment` of
-`"abc"` give 0, 2, 3 and -1. Against it, 6.24.3 says so for casts. Deviation: refused (#119).
+`"abc"` give 0, 2, 3 and -1. Against it, 6.24.3 says so for casts.
 - `$dimensions` of an array with a string index is legal: the ban is on "use on associative array
 dimensions", and it names none. Against it, "these functions" could include it.
 
@@ -4370,20 +4371,47 @@ Ruled by the LRM judges (Inferred).
 ## 252. Bounds and dimension arguments of the array query functions (20.7)
 
 - A dimension argument with an x or z bit gives x, as an unknown index is treated like one out of
-bounds. Against it, 20.7 does not mention unknown values. Deviation: a constant one is an error
-(#167).
+bounds. Against it, 20.7 does not mention unknown values.
 - A part-select or an operator result has the range `[n-1:0]`, and an unpacked slice `[0:n-1]`:
 they are bounds of a type, which is fixed at elaboration while the position need not be. Against
 it, 21.4 speaks of "the bounds of the slice's range". Deviation: the selected indices are kept
 (#815).
 - The functions that ask about one dimension are illegal on a wildcard index, since `*` is no
-"index types with integral values". Against it, the indices are integral. A run-time dimension
-crashes (#166).
+"index types with integral values". Against it, the indices are integral.
 - A bound that does not fit the 32-bit result keeps its low bits, so an `int unsigned` key of
 `32'hF0000000` makes `$high` negative. Against it, the result is then not the highest index.
-Deviation: the result has the index type (#777).
+The maintainer's decision below covers wider index types.
 
 Ruled by the LRM judges (Inferred).
+
+Maintainer's decisions:
+
+- A run-time dimension number that selects an associative dimension without an integral index
+type gives x, where a constant one is an error. `--sanitize=bounds` reports it. Inside a
+constant function, such a run-time number is an error at elaboration, as the constant is.
+- A query on an associative dimension whose index type is wider than 32 bits returns a 4-state
+value of that width and signedness, a deliberate departure from "The return type is integer":
+the same clause asks for the lowest and highest allocated index, which an `integer` cannot
+hold. For an unsigned index type, the -1 of `$increment` is then all ones.
+- Extending that decision, not yet signed off: with a dimension number only known at run time,
+such an array's query returns a signed 4-state type that holds each value of the index type,
+one bit wider than an unsigned one, so that -3 and -1 of another dimension keep their value.
+
+## 981. When an array query is a constant expression (20.7, 11.2.1)
+
+- A query on a variable is a constant only if the outermost dimension of its first argument is
+fixed, whatever the element types, the inner dimensions and the function: 20.7 asks that the
+type operator on the argument "return some fixed-size type". `$size(names)` of `string
+names[3]` is 3, while `$size(dd, 2)` and `$dimensions(dd)` of `int dd[][3]` are no constants,
+although neither value can change, and no query on a plain `string` variable is one. Against
+it, `$bits` counts an array of strings as dynamically sized.
+- A query on a constant, such as a parameter that is a dynamic array, is a constant. Against it,
+20.7 states its conditions without separating constants from variables.
+- A type name follows the same line: with `typedef int T[3][];`, `$size(T)` is 3.
+
+Ruled by the LRM judges. Inferred, not yet signed off: that a fixed outermost dimension is
+enough with strings, class handles, events, `chandle`s, virtual interfaces or variable-sized
+dimensions inside it, that a query on a constant is a constant, and the rule for type names.
 
 ## 253. `$random`, seeds and `$dist_*` (18.13, 20.14, Annex N)
 

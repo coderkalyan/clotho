@@ -454,6 +454,10 @@ typedef struct rt_null_site {
 // goes quiet after a few reports from one `site`.
 void rt_divzero_report(const rt_loc* site, uint64_t now);
 
+// --sanitize=bounds: an array query function whose run-time dimension number selects an
+// associative dimension without an integral index (LRM 20.7). The query gives x.
+void rt_query_dim_report(const rt_loc* site, uint64_t now);
+
 // A 4-state value whose planes break the encoding's invariants (must & ~may == 0,
 // z only on unknown bits), caught by a check generated only under
 // CLOTHO_EXTRA_ASSERTS. A Clotho bug, not the design's: prints a located internal

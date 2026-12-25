@@ -1281,6 +1281,31 @@ endmodule
     CHECK_MESSAGE(contains(r.err, "a[i + 0] = 3;\n  |     - ^^^^^\n"), r.err);
 }
 
+// LRM 20.7: a run-time dimension number that selects an associative dimension without an
+// integral index gives x, which --sanitize=bounds reports where the call is.
+TEST_CASE("cli: --sanitize=bounds reports an array query on a non-integral associative dimension") {
+    const Scratch  s;
+    const fs::path design = s.write("query.sv", R"(module top;
+  int aw[*];
+  integer n;
+  initial begin
+    n = 2;
+    $display("%0d", $size(aw, n));
+    n = 1;
+    $display("%0d", $size(aw, n));
+  end
+endmodule
+)");
+    const Result   on     = s.run(std::format("run --sanitize=bounds \"{}\"", design.string()));
+    CHECK(on.code == 0);
+    CHECK(on.out == "32\nx\n");
+    CHECK_MESSAGE(contains(on.err, "query.sv:8:"), on.err);
+    CHECK_FALSE(contains(on.err, "query.sv:6:"));
+    const Result off = s.run(std::format("run \"{}\"", design.string()));
+    CHECK(off.out == "32\nx\n");
+    CHECK_FALSE(contains(off.err, "array query"));
+}
+
 // LRM 21.3.3, 5.9: text shorter than the array is left-justified, so nothing is out of bounds.
 TEST_CASE("cli: --sanitize=bounds says nothing of text shorter than its array of byte") {
     const Scratch  s;

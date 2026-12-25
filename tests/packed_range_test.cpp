@@ -6,6 +6,7 @@
 
 #include <doctest/doctest.h>
 
+#include <format>
 #include <string>
 #include <string_view>
 
@@ -404,43 +405,200 @@ TEST_CASE("a constant x index into a one-bit vector reads x and writes nothing (
           "0\n");
 }
 
-// A dimension argument out of range for the operand's total dimension count
-// is a slang FRONTEND diagnostic ("N is not a valid dimension for '...'"),
-// not a runtime 'x, for a dynamically-sized operand exactly as for a fixed
-// one -- verified directly against clotho and unaffected by the runtime
-// path above (checkArguments / checkDim run during binding, before Clotho
-// ever lowers the call). Pinned here so a change to that boundary is caught.
-// TODO(#167): LRM 20.7 returns 'x for an out-of-range dimension; slang rejects it.
-TEST_CASE("array query functions (LRM 20.7): an out-of-range dimension on a dynamic operand is unsupported") {
-    const LowerResult r = lower_text(R"(
+// LRM 20.7: a dimension number that is only known at run time. It counts as the number it
+// is, whatever its width and sign; a dimension the operand does not have, a variable-sized
+// one past the first (20.7.1) and an associative one without an integral index give x.
+TEST_CASE("array query functions (LRM 20.7): a run-time dimension number") {
+    constexpr std::string_view src = R"(
+        module sub;
+            int f [3][4];
+        endmodule
         module t;
-            int d[];
+            sub u();
+            string s = "abc";
+            bit dd [][3];
+            int as [string][3];
+            int aw [*];
+            int ia [3][string];
+            integer n;
+            bit b;
+            real r;
+            int i = 1;
+            bit signed [1:0] neg;
+            logic [69:0] big;
+            `define SHOW(x, n) $display("%0d %0d %0d %0d %0d %0d", $left(x, n), \
+                $right(x, n), $low(x, n), $high(x, n), $increment(x, n), $size(x, n))
             initial begin
-                d = new [4];
-                $display("%0d", $left(d, 3));
+                dd = new [5];
+                for (n = 1; n <= 2; n++) begin
+                    `SHOW(s, n);
+                    `SHOW(dd, n);
+                    `SHOW(as, n);
+                    `SHOW(aw, n);
+                    `SHOW(ia, n);
+                end
+                b = 0; $display("%0d", $size(dd, b));
+                neg = -2; $display("%0d", $size(dd, neg));
+                big = {1'b1, 69'd1}; $display("%0d", $size(dd, big));
+                $display("%0d %0d %0d", $size(aw, 2), $dimensions(u.f), $unpacked_dimensions(u.f));
+                // The number is evaluated even where no dimension can answer.
+                $display("%0d %0d", $size(r, i++), i);
             end
         endmodule
-    )");
-    clotho::test::check_error(r, ErrorReason::Unsupported, "not a valid dimension");
+    )";
+    CHECK(run_capture(src) == "0 2 0 2 -1 3\n"
+                              "0 4 0 4 -1 5\n"
+                              "x x x x x x\n"
+                              "x x x x x x\n"
+                              "0 2 0 2 -1 3\n"
+                              "x x x x x x\n"
+                              "0 2 0 2 -1 3\n"
+                              "0 2 0 2 -1 3\n"
+                              "31 0 0 31 1 32\n"
+                              "x x x x x x\n"
+                              "x\nx\nx\n"
+                              "32 3 2\n"
+                              "x 2\n");
 }
 
-// A dimension argument that is not itself a compile-time constant cannot be
-// resolved by Clotho's runtime lowering either (LRM 20.7.1 only defines the
-// dim-absent/dim=1 and fixed-inner-dimension shapes, both of which fold);
-// refused loudly rather than silently treated as dim 1.
-TEST_CASE("array query functions (LRM 20.7): a non-constant dimension argument on a dynamic operand is refused") {
-    const LowerResult r = lower_text(R"(
+// docs/LRM_NOTES.md note 252: a query on an associative dimension returns integer, but a
+// 4-state value of the index type where that is wider than 32 bits.
+TEST_CASE("array query functions (LRM 20.7): the result type of an associative dimension") {
+    constexpr std::string_view src = R"(
         module t;
-            int d[];
+            int w [longint];
+            int m [byte];
+            integer n = 1;
             initial begin
-                int k;
-                d = new [4];
-                k = 1;
-                $display("%0d", $left(d, k));
+                $display("%0d %0d %0d %0d", $low(w), $high(w, n), $low(m), $bits($high(w)));
+                w[-5] = 1;
+                w[64'sd1099511627776] = 1;
+                $display("%0d %0d %0d %0d", $low(w), $high(w, n), $right(w), $size(w));
+                $display("%0d %0d %0d", $typename($low(m)) == "integer", $increment(m), $bits($low(m, n)));
             end
         endmodule
-    )");
-    clotho::test::check_error(r, ErrorReason::Unsupported, "non-constant dimension argument");
+    )";
+    CHECK(run_capture(src) == "x x x 64\n"
+                              "-5 1099511627776 9223372036854775807 2\n"
+                              "1 -1 32\n");
+}
+
+// docs/LRM_NOTES.md note 252: with a number only known at run time, the type over an
+// unsigned index wider than 32 bits still holds the bounds of the other dimensions.
+TEST_CASE("array query functions (LRM 20.7): a run-time number on a fixed dimension under a wide index") {
+    constexpr std::string_view src = R"(
+        module t;
+            int a [longint unsigned][-3:3];
+            int n = 2;
+            initial $display("%0d %0d %0d", $left(a, n), $increment(a, n), $left(a, n) < 0);
+        endmodule
+    )";
+    CHECK(run_capture(src) == "-3 -1 1\n");
+}
+
+// A constant function and the running design give one value of one width.
+TEST_CASE("array query functions (LRM 20.7): a constant function answers as at run time") {
+    constexpr std::string_view src = R"(
+        module t;
+            function automatic logic [79:0] f(int n);
+                int a [longint][3];
+                return {8'hAA, $size(a, n)};
+            endfunction
+            localparam logic [79:0] C2 = f(2), C9 = f(9);
+            int two = 2, nine = 9;
+            initial begin
+                $display("%h %h", C2, C9);
+                $display("%h %h", f(two), f(nine));
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "00aa0000000000000003 00aaxxxxxxxxxxxxxxxx\n"
+                              "00aa0000000000000003 00aaxxxxxxxxxxxxxxxx\n");
+}
+
+// LRM 20.7 (docs/LRM_NOTES.md, note 981): a query on a variable is a constant only if the
+// outermost dimension of its first argument is fixed, whatever the number and function.
+TEST_CASE("array query functions (LRM 20.7): a constant query of a variable-sized operand is an error") {
+    for (const std::string_view call : { "$size(aw, 2)",
+                                         "$size(q, 5)",
+                                         "$size(q, 2)",
+                                         "$size(dd, 2)",
+                                         "$size(ai, 2)",
+                                         "$dimensions(dd)",
+                                         "$size(s)" }) {
+        CAPTURE(call);
+        const LowerResult r = lower_text(std::format(
+          "module t; int aw[*]; int q[$]; int dd[][3]; int ai[int][3]; string s; localparam X = {}; endmodule",
+          call));
+        CHECK_FALSE(r.ok);
+        CHECK(r.diagnostic_text().find("not allowed in a constant expression") != std::string::npos);
+    }
+}
+
+// The elements and inner dimensions of an operand with a fixed outermost dimension do not
+// matter, and a query on a constant is a constant.
+TEST_CASE("array query functions (LRM 20.7): which queries are constants") {
+    constexpr std::string_view src = R"(
+        interface bus_if; endinterface
+        module t;
+            class C; endclass
+            string names [3];
+            C cs [4];
+            string s2 [2][5];
+            event e [3];
+            chandle h [4];
+            virtual bus_if v [5];
+            int f2 [3][];
+            int dd [][3];
+            int ai [int][3];
+            localparam int P [] = '{1, 2};
+            typedef int T [3][];
+            localparam int N1 = $size(names), N2 = $size(cs), N3 = $size(s2, 2);
+            localparam int N4 = $size(e), NH = $size(h), NV = $size(v);
+            localparam int N7 = $size(f2), NP = $size(P), NT = $size(T);
+            localparam integer NX = $size(f2, 5);
+            // How many dimensions a string element adds is #816.
+            localparam integer NA = $dimensions(names);
+            initial begin
+                dd = new [3];
+                $display("%0d %0d %0d %0d %0d %0d", N1, N2, N3, N4, NH, NV);
+                $display("%0d %0d %0d %0d", N7, NP, NT, NX);
+                $display("%0d %0d %0d %0d", $size(dd, 2), $size(ai, 2), $dimensions(dd), $unpacked_dimensions(dd));
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "3 4 5 3 4 5\n3 2 3 x\n3 3 3 2\n");
+}
+
+// In a constant function an answer the type gives evaluates no operand, as at run time.
+TEST_CASE("array query functions (LRM 20.7): a constant function evaluates the operand as run time does") {
+    constexpr std::string_view src = R"(
+        module t;
+            function automatic int f();
+                int q[$][$];
+                int i = 0;
+                int s = $left(q[i++]);
+                return i;
+            endfunction
+            localparam int C = f();
+            initial $display("%0d %0d", C, f());
+        endmodule
+    )";
+    CHECK(run_capture(src) == "0 0\n");
+}
+
+// LRM 20.7: the return type is integer. A constant number types the call the same way in
+// a branch that a constant rules out as in any other.
+TEST_CASE("array query functions (LRM 20.7): the type does not depend on whether the branch is taken") {
+    constexpr std::string_view src = R"(
+        module t;
+            int w [longint unsigned][-3:3];
+            localparam Z = 0;
+            int z = 0;
+            initial $display("%0d %0d", $bits(Z ? $left(w, 2) : 5), $bits(z ? $left(w, 2) : 5));
+        endmodule
+    )";
+    CHECK(run_capture(src) == "32 32\n");
 }
 
 // The `iff` guard (LRM 9.4.2.3) must be honored, not dropped: a posedge with the
