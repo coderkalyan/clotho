@@ -1361,9 +1361,10 @@ Decided by the project owner. The types are slang's; `map` itself is not lowered
 
 The standard does not say when such an argument is evaluated. Clotho evaluates it in the Postponed
 region, where no thread of an initial or always procedure makes the call and no side effect is
-allowed, so calling a function there that forks or schedules an event is an error.
+allowed, so reaching a statement there that forks or schedules an event is an error.
 
-Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`check_spawn_roots`). Tests:
+Ruled by the LRM judges (Inferred). Code: `src/ir/Schedules.cpp` (`caller_of`),
+`src/lower/Lower.cpp` (`check_spawn_roots`). Tests:
 `tests/fork_test.cpp`.
 
 ## 83. A forking function exported through DPI (13.4.4, 35.2.1, 35.7)

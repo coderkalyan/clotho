@@ -79,10 +79,18 @@ A function may fork too, but only `join_none` (LRM 13.4.4); the children belong
 to the calling process and start when it next blocks. LRM 13.4.4 also limits who
 may call a function that forks, or schedules an event by `<=`, `->>` or a
 clocking drive (not a static initializer, a continuous assignment, a `final`
-block or `$strobe`/`$monitor`); a DPI export may not fork. Clotho checks that
-once over the design's call graph after lowering, and refuses a call only when
-every method it can run schedules an event. A virtual call that reaches such a
-method and one that schedules nothing is accepted, whichever runs.
+block or `$strobe`/`$monitor`); a DPI export may not fork.
+
+One pass over the design's call graph after lowering (`check_spawn_roots`)
+decides which calls such a thread makes. A call that reaches a scheduling
+statement whatever path it takes, through every method it can run, is a
+compile-time error. One that may reach such a statement is accepted and checked
+as it runs: around each call, the forbidden body names its thread in the wheel
+(`rt_caller_swap`), and each statement it may reach tests the name before it
+schedules anything (`rt_schedule_check`). Functions do not suspend, so one name
+for the running thread is enough. Only the bodies the call graph links this way
+carry either instruction. `ir/Schedules.h` says which statements and which
+threads these are, for both errors.
 
 ## Bounding the scheduler's buffers
 

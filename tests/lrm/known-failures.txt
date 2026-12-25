@@ -772,8 +772,6 @@ bug "query_functions/bits_class_nested" #383 legal code rejected, and TODO: Non-
 bug "query_functions/bits_class_name_illegal" #814 `$bits` of a class name is accepted
 bug "query_functions/bits_constant_string_illegal" #504 illegal code accepted
 bug "query_functions/bits_containers" #164 `$+1` as an index
-bug "query_functions/bits_function_string_illegal" #333 `$bits` of a call returning a queue or string is accepted
-bug "query_functions/bits_function_queue_illegal" #333 `$bits` of a call returning a queue or string is accepted
 bug "query_functions/bits_real_illegal" #504 illegal code accepted
 bug "query_functions/bits_unpacked_union_illegal" #504 illegal code accepted
 bug "query_functions/bounds_associative_empty" #777 array queries on an associative array return the index type, and #778 `$right` of an associative array with a signed index is -1
