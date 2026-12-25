@@ -239,10 +239,10 @@ llvm::GlobalVariable* BodyEmitter::caller_record(CallerKind kind) {
       env_->llmod, init->getType(), /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, name);
 }
 
-llvm::Value* BodyEmitter::emit_schedule_guard(Index i) {
+std::optional<llvm::Value*> BodyEmitter::emit_schedule_guard(Index i) {
     const Inst::Tag t     = ir_->tag(i);
     const bool      fork  = t == Inst::Tag::Fork;
-    llvm::Value*    outer = nullptr;
+    std::optional<llvm::Value*> outer;
     if (member_.caller != CallerKind::Allowed && (fork || tag_info(t).calls)) {
         outer = b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, caller_record(member_.caller) });
     }
