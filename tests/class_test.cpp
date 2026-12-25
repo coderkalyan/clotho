@@ -2013,3 +2013,57 @@ TEST_CASE("extern function new with default inherits base constructor arguments 
     CHECK_MESSAGE(no_base.diagnostic_text().find("does not have a super class") != std::string::npos,
                   no_base.diagnostic_text());
 }
+
+// LRM 8.23: `A::f()` names A's version of the method, as `super.f()` does (LRM 8.15), so it
+// does not dispatch on the object. `f()` and `this.f()` stay virtual, and so does a call through
+// a handle, which `super.obj.f()` is: the handle's object decides.
+TEST_CASE("a call through a class scope runs the named class's method, not the override") {
+    CHECK(run_capture(R"(
+        module m;
+            class A;
+                virtual function string f(); return "A"; endfunction
+                virtual task t(); $display("tA"); endtask
+            endclass
+            class B extends A;
+            endclass
+            class C extends B;
+                virtual function string f(); return "C"; endfunction
+                virtual task t(); $display("tC"); endtask
+                function string by_class(); return A::f(); endfunction
+                function string by_base(); return B::f(); endfunction
+                function string bare(); return f(); endfunction
+                function string via_this(); return this.f(); endfunction
+                task t_by_class(); A::t(); endtask
+                task t_bare(); t(); endtask
+            endclass
+            class P#(type T = int);
+                virtual function string f(); return "P"; endfunction
+            endclass
+            class Q extends P#(int);
+                virtual function string f(); return "Q"; endfunction
+                function string base_f(); return P#(int)::f(); endfunction
+            endclass
+            class I extends A;
+                virtual function string f(); return "I"; endfunction
+            endclass
+            class Holder;
+                A obj;
+            endclass
+            class Sub extends Holder;
+                function string via(); return super.obj.f(); endfunction
+            endclass
+            initial begin
+                C c = new;
+                Q q = new;
+                Sub s = new;
+                I i = new;
+                s.obj = i;
+                $display("%s %s %s %s", c.by_class(), c.by_base(), c.bare(), c.via_this());
+                c.t_by_class();
+                c.t_bare();
+                $display("%s", q.base_f());
+                $display("%s", s.via());
+            end
+        endmodule
+    )") == "A A C C\ntA\ntC\nP\nI\n");
+}

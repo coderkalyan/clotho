@@ -49,7 +49,7 @@ represents a pure method as a prototype that is not linked to the methods that
 implement it, so there is no override chain to follow. A virtual task's slot holds
 the entry point of its coroutine, and a call through it behaves like a direct task
 call. An abstract class's unimplemented slot holds a stub with the right
-signature that is never executed. `super.f()` binds statically.
+signature that is never executed. `super.f()` and `Class::f()` bind statically.
 
 **Parameterized classes** need nothing of their own: slang produces a separate,
 fully substituted class for each specialization, and each is lowered as an
