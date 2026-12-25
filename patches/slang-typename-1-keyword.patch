@@ -1,0 +1,57 @@
+diff --git a/include/slang/ast/types/TypePrinter.h b/include/slang/ast/types/TypePrinter.h
+index 9b2fe5cb9..99e030cd5 100644
+--- a/include/slang/ast/types/TypePrinter.h
++++ b/include/slang/ast/types/TypePrinter.h
+@@ -51,6 +51,10 @@ struct SLANG_EXPORT TypePrintingOptions {
+     /// Print the constant range of integral types for packed non-array objects
+     bool printIntegralRange = false;
+ 
++    /// Print the type name that $typename returns (LRM 20.6.1) instead of the source's
++    /// spelling. Diagnostics and Type::toString keep the source's names.
++    bool typenameStyle = false;
++
+     /// Selects a style for anonymous types, either the system ID name
+     /// or a more human-friendly name.
+     enum AnonymousTypeStyle { SystemName, FriendlyName } anonymousTypeStyle = SystemName;
+diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs.cpp
+index 45fdcc670..75c584ae2 100644
+--- a/source/ast/builtins/QueryFuncs.cpp
++++ b/source/ast/builtins/QueryFuncs.cpp
+@@ -237,6 +237,7 @@ public:
+             return nullptr;
+ 
+         TypePrinter printer;
++        printer.options.typenameStyle = true;
+         printer.append(*args[0]->type);
+ 
+         return printer.toString();
+diff --git a/source/ast/types/TypePrinter.cpp b/source/ast/types/TypePrinter.cpp
+index f8629f544..1997227b3 100644
+--- a/source/ast/types/TypePrinter.cpp
++++ b/source/ast/types/TypePrinter.cpp
+@@ -87,7 +87,11 @@ std::string TypePrinter::toString() const {
+ }
+ 
+ void TypePrinter::visit(const ScalarType& type, std::string_view) {
+-    buffer->append(type.name);
++    // LRM 6.11.2: reg and logic denote the same type.
++    if (options.typenameStyle && type.scalarKind == ScalarType::Reg)
++        buffer->append("logic");
++    else
++        buffer->append(type.name);
+     if (type.isSigned)
+         buffer->append(" signed");
+ }
+@@ -99,7 +103,11 @@ void TypePrinter::visit(const PredefinedIntegerType& type, std::string_view) {
+ }
+ 
+ void TypePrinter::visit(const FloatingType& type, std::string_view) {
+-    buffer->append(type.name);
++    // LRM 6.12: realtime declarations are treated synonymously with real.
++    if (options.typenameStyle && type.floatKind == FloatingType::RealTime)
++        buffer->append("real");
++    else
++        buffer->append(type.name);
+ }
+ 
+ void TypePrinter::visit(const EnumType& type, std::string_view overrideName) {

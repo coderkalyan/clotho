@@ -720,14 +720,9 @@ bug "query_functions/isunbounded_variable_illegal" #504 illegal code accepted
 bug "query_functions/query_dynamic_member" #164 `$+1` as an index
 bug "query_functions/size_constant_element_illegal" #504 illegal code accepted
 bug "query_functions/size_inner_dynamic_type_illegal" #504 illegal code accepted
-bug "query_functions/typename_anonymous" #782 `$typename` differs for variables of one anonymous struct declaration
-bug "query_functions/typename_class" #817 `$typename` omits the package of a class
 bug "query_functions/typename_constant_element_illegal" #504 illegal code accepted
 bug "query_functions/typename_enum_base" #818 `$typename` omits the base type of an enum
-bug "query_functions/typename_instance" #819 `$typename` prefixes a module's type with the module, not the instance
 bug "query_functions/typename_operator" #820 an operator on two operands of one type keeps that type, not `[n-1:0]`
-bug "query_functions/typename_synonym" #821 `$typename` prints `reg` and `realtime` instead of `logic` and `real`
-bug "query_functions/typename_typedef_struct" #783 `$typename` prints a typedef alias of a struct or enum by the alias name
 bug "math_and_bit_functions/bit_vector_associative" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 bug "math_and_bit_functions/bit_vector_class" #784 `$countones` and `$countbits` do not count the bits of aggregate operands, and #475 the handle is streamed
 bug "math_and_bit_functions/bit_vector_dynamic" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
