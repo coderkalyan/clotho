@@ -339,6 +339,7 @@ inline int zero_fd_error = 0;
 void io_ensure_init();
 
 std::string unpack_ascii(const char* buf, uint32_t len);
+std::string unpack_string(const char* buf, uint32_t len);
 
 // -- SystemVerilog string representation --
 //

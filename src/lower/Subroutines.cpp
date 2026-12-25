@@ -153,17 +153,13 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         return;
     }
     if (name == "$fflush") {
-        // No-argument form flushes every open output buffer; the runtime reads
-        // a 0 descriptor as "flush all" (LRM §21.3.6). The single-argument form
-        // flushes one MCD / FD.
-        ir::Index handle;
+        // No-argument form flushes every open stream; descriptor 0 names none (LRM 21.3.6).
         if (call.arguments().empty()) {
             const ir::Ref u32 = make_int_type(32, false);
-            handle            = b.constant(module_.pool.put_int(u32, 0), loc(call));
+            b.fflush(b.constant(module_.pool.put_int(u32, 0), loc(call)), /*has_arg=*/0, loc(call));
         } else {
-            handle = lower_expr(*call.arguments()[0], b);
+            b.fflush(lower_expr(*call.arguments()[0], b), /*has_arg=*/1, loc(call));
         }
-        b.fflush(handle, loc(call));
         return;
     }
     if (name == "$printtimescale") {

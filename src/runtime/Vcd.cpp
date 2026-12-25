@@ -798,7 +798,7 @@ extern "C" void rt_vcd_open(const char* path_buf,
                             uint32_t    forward,
                             const char* call_buf,
                             uint32_t    call_len) {
-    g_vcd.path          = forward != 0 ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
+    g_vcd.path          = forward != 0 ? std::string(path_buf, path_len) : unpack_string(path_buf, path_len);
     g_vcd.dumpfile_call = call_len != 0 ? std::string(call_buf, call_len) : std::string();
 }
 
