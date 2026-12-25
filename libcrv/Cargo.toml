@@ -1,0 +1,23 @@
+[package]
+name = "libcrv"
+version = "0.0.0"
+description = "Constrained random values with the distribution IEEE 1800 requires"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[lib]
+name = "crv"
+
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"

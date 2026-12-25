@@ -7,10 +7,11 @@ on:
   push:
     # A documentation-only push should not spend five platforms' worth of
     # minutes. GitHub skips the run only when every changed path matches.
-    # v2/ (the Rust rewrite) has its own workflow, v2.yml.
-    paths-ignore: ["docs/**", "**/*.md", "v2/**", ".github/workflows/v2.yml"]
+    # v2/ (the Rust rewrite) and libcrv/ (the constraint solver, which nothing in
+    # the simulator uses yet) have their own workflows, v2.yml and libcrv.yml.
+    paths-ignore: ["docs/**", "**/*.md", "v2/**", ".github/workflows/v2.yml", "libcrv/**", ".github/workflows/libcrv.yml"]
   pull_request:
-    paths-ignore: ["v2/**", ".github/workflows/v2.yml"]
+    paths-ignore: ["v2/**", ".github/workflows/v2.yml", "libcrv/**", ".github/workflows/libcrv.yml"]
   schedule:
     - cron: "0 7 * * *"
   workflow_dispatch:
