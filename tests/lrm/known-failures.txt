@@ -558,7 +558,6 @@ bug "dynamic_arrays/new_size_unsigned" #731 `new[]` drops the carry of its size 
 bug "dynamic_arrays/read_invalid_struct_init" #225 member initializers ignored in array elements
 bug "array_assignment_and_arguments/assign_cast_size" #726 $cast to a fixed-size array reports success and stores wrong values
 bug "array_assignment_and_arguments/assign_overlap_queue" #720 an assignment to a queue slice is silently dropped
-bug "array_assignment_and_arguments/illegal_ref_slice" #729 a slice passed by ref is reported at a line inside the subroutine
 bug "array_assignment_and_arguments/assign_nonblocking_converts" #733 `d <= f` from a fixed array crashes, and from a queue empties `d`, and TODO: Whole queue or dynamic array from a literal, a fixed array or another container kind
 bug "array_assignment_and_arguments/return_to_fixed" #725 a return between a fixed-size array and a queue or dynamic array fails
 bug "associative_arrays/alloc_inout_missing" #841 a missing associative element passed as `inout` is created only at the return
