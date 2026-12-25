@@ -221,6 +221,16 @@ TEST_CASE("$typename gives the declarators of one anonymous type one name") {
     CHECK(out == "1|0|1|1|0|1\n");
 }
 
+// LRM 20.6.1 f, 6.22: each instance creates its own types, so a type of a module is prefixed
+// with the path of the instance that holds it.
+TEST_CASE("$typename prefixes a module's type with the instance path") {
+    const std::string out =
+      run_capture("module sub; typedef struct {int a;} t; t v; string s; initial s = $typename(v); endmodule\n"
+                  "module top; sub u0(); sub u1(); sub ua [2] ();\n"
+                  "initial begin #1; $display(\"%s|%s|%s\", u0.s, u1.s, ua[1].s); end endmodule\n");
+    CHECK(out == "struct{int a;}top.u0.t|struct{int a;}top.u1.t|struct{int a;}top.ua[1].t\n");
+}
+
 // -- $random(seed) / $dist_* / $urandom (LRM 20.15, 18.13) ------------------
 //
 // The $dist_* routines and seeded $random are the IEEE reference algorithm
