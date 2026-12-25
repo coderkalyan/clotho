@@ -545,11 +545,17 @@ LValue BodyEmitter::dyn_agg_elem_lvalue(const LValueInfo& container,
     return sel;
 }
 
-Guarded BodyEmitter::element_select(const LValue& el, const LValueInfo& named, Index at, Index idx_expr,
-                                llvm::Value* inrange, llvm::Value* unknown, llvm::Value* extent) {
+Guarded BodyEmitter::element_select(const LValue&     el,
+                                    const LValueInfo& named,
+                                    Index             at,
+                                    Index             idx_expr,
+                                    llvm::Value*      inrange,
+                                    llvm::Value*      unknown,
+                                    llvm::Value*      extent,
+                                    bool              appends) {
     Guarded g(el);
     g.require(b_, inrange);
-    add_elem_bounds_check(g, at, named, idx_expr, inrange, unknown, extent);
+    add_elem_bounds_check(g, at, named, idx_expr, inrange, unknown, extent, 0, 0, appends);
     return g;
 }
 
@@ -666,7 +672,7 @@ void BodyEmitter::lower_queue_pop(Index i, bool front) {
 void BodyEmitter::lower_queue_insert(Index i) {
     const auto&   p     = ir_->payload(i).op_extra;
     const auto    qi     = ir_->extra_data<QueueInsertInfo>(p.extra);
-    llvm::Value*  idx   = cast(must_of(qi.idx), 64, false);
+    llvm::Value*  idx    = queue_method_index(cast(must_of(qi.idx), 64, false), qi.idx);
     const Guarded qlv    = place(p.op, Access::Create);
     const DynElem e      = design_.dynarr_elem(qlv.type);
     llvm::Value*  ops    = design_.elem_ops_global(qlv.type);
@@ -698,7 +704,7 @@ void BodyEmitter::lower_queue_insert(Index i) {
 void BodyEmitter::lower_queue_delete_idx(Index i) {
     const auto&   p      = ir_->payload(i).op_extra;
     const auto    qa     = ir_->extra_data<QueueArg>(p.extra);
-    llvm::Value*  idx    = cast(must_of(qa.arg), 64, false);
+    llvm::Value*  idx    = queue_method_index(cast(must_of(qa.arg), 64, false), qa.arg);
     const Guarded qlv    = place(p.op, Access::Existing);
     llvm::Value*  handle = lv_handle_ptr(qlv, HandleUse::Mutate);
     emit_queue_bounds_check(i, handle, qa.arg, qlv, /*allow_append=*/false);

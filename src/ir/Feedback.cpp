@@ -117,6 +117,11 @@ private:
         for (const Index i : region) {
             reach = step(i, std::move(reach), ex);
         }
+        // In an `attempt` body the count may be unknown here (step); what encloses the
+        // region takes it.
+        if (!reach && attempts_ != 0 && !region.empty()) {
+            return probe(region.back(), ProbeKind::After);
+        }
         return reach;
     }
 
@@ -161,6 +166,12 @@ private:
         }
         out_.sites.push_back(BranchSite{ .inst = i, .kind = BranchKind::Loop, .edges = { cont, *exits } });
         return add(exits, inner.brk);
+    }
+
+    // The count reaching the jump `i`, which where it goes to needs. An `attempt` body can
+    // leave it unknown.
+    Flow at_jump(Index i, const Flow& reach) {
+        return reach || attempts_ == 0 ? reach : Flow(probe(i, ProbeKind::Reach));
     }
 
     Flow step(Index i, Flow reach, Exits& ex) {
@@ -208,13 +219,13 @@ private:
                 // A body that a failed check left goes on here too.
                 return probe(i, ProbeKind::After);
             case Inst::Tag::Break:
-                ex.brk = add(ex.brk, reach);
+                ex.brk = add(ex.brk, at_jump(i, reach));
                 return Expr{};
             case Inst::Tag::Continue:
-                ex.cont = add(ex.cont, reach);
+                ex.cont = add(ex.cont, at_jump(i, reach));
                 return Expr{};
             case Inst::Tag::Disable:
-                ex.disable(p.label, reach);
+                ex.disable(p.label, at_jump(i, reach));
                 return Expr{};
             default:
                 if (ends_body(ir_.tag(i))) {
@@ -228,9 +239,13 @@ private:
                     }
                     out_.reach.emplace_back(i, *reach);
                 }
-                // In an `attempt` body a check can leave at any instruction.
-                if (tag_info(ir_.tag(i)).suspends || may_end_run_(i) || attempts_ != 0) {
+                // In an `attempt` body a check can leave at any instruction. The count after one is
+                // left unknown, for what needs it to probe.
+                if (tag_info(ir_.tag(i)).suspends || may_end_run_(i)) {
                     return probe(i, ProbeKind::After);
+                }
+                if (attempts_ != 0) {
+                    return std::nullopt;
                 }
                 return reach;
         }

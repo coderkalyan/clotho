@@ -67,8 +67,8 @@ enum class ProbeKind : uint8_t {
     Edge,
     // Executions that continue past `inst`: an op that can park (it resumed, and no
     // `kill` or `disable` ended the activation there), a call that can end the
-    // run (it returned and the run goes on), an instruction of an `attempt` body
-    // (no check left the body) or an `attempt`.
+    // run (it returned and the run goes on), the end of a region in an
+    // `attempt` body (no check left the body) or an `attempt`.
     After,
     // Arrivals at the end of the named block `inst`, which a remote `disable` can
     // reach from outside the block's own flow.

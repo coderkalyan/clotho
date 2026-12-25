@@ -255,26 +255,29 @@ void BodyEmitter::lower_assoc_traverse(Index i, Inst::Tag tag) {
            "a traversal's key operand is a compiler cell");
     // LRM 7.9.6, 7.9.7, 7.8.4, 7.8.6. An invalid probe returns 0 and leaves the argument unchanged.
     const bool probes        = tag == Inst::Tag::AssocNext || tag == Inst::Tag::AssocPrev;
-    const auto check_invalid = [&](llvm::Value* valid) {
-        if (valid == nullptr || !checks_bounds()) {
-            return;
-        }
-        const Guarded arr = place(p.op, Access::Read);
-        emit_bounds_report(
-          BoundsCheck{
-            .inrange = valid,
-            .index   = b_.getInt64(0),
-            .unknown = b_.getInt1(true),
-            .extent  = b_.getInt64(0),
-            .site    = bounds_site_global(loc_text(i), loc_text(i), bounds_name(arr), BoundsWhat::AssocKey, 0, 0),
+    const auto check_invalid = [&](auto&& valid) {
+        std::optional<Guarded> arr;
+        check_index(
+          /*is_write=*/false,
+          [&] {
+              llvm::Value* const ok = valid();
+              arr.emplace(place(p.op, Access::Read));
+              return ok;
           },
-          /*is_write=*/false);
+          [&] {
+              return BoundsCheck{
+                  .index   = b_.getInt64(0),
+                  .unknown = b_.getInt1(true),
+                  .extent  = b_.getInt64(0),
+                  .site = bounds_site_global(loc_text(i), loc_text(i), bounds_name(*arr), BoundsWhat::AssocKey, 0, 0),
+              };
+          });
     };
     const AssocKeyInfo info = assoc_key_info(map.type);
     if (info.is_agg) {
         const AssocKey key = raw_key(key_lv, info.key_ty);
-        if (probes && key.fallible && checks_bounds()) {
-            check_invalid(raw_key_valid(key));
+        if (probes && key.fallible) {
+            check_invalid([&] { return raw_key_valid(key); });
         }
         // The call writes the key it finds, whose handles the collector has to learn of. A
         // barrier for a key that is then not found costs the collector a look, no more.
@@ -304,7 +307,9 @@ void BodyEmitter::lower_assoc_traverse(Index i, Inst::Tag tag) {
         const AssocKey cur = normalize_assoc_key_lvalue(key_lv, map.type);
         status = b_.CreateCall(tag == Inst::Tag::AssocPrev ? RUNTIME_FN(rt_assoc_prev) : RUNTIME_FN(rt_assoc_next),
                                { handle, cur.ptr, cur.desc, outptr, outlen });
-        check_invalid(cur.valid);
+        if (cur.valid != nullptr) {
+            check_invalid([&] { return cur.valid; });
+        }
         if (cur.valid != nullptr) {
             status = b_.CreateSelect(cur.valid, status, zero(32));
         }

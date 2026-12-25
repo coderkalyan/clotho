@@ -192,6 +192,29 @@ TEST_CASE("queue methods take an element of the same queue, of every kind of typ
 }
 
 // foreach iterates 0..size-1 (LRM 12.7.3).
+// An index with an x or z bit makes insert() and delete() have no effect (LRM 7.10.2.2,
+// 7.10.2.3).
+TEST_CASE("queue insert and delete with an unknown index do nothing") {
+    CHECK(run_capture(R"(
+        module m;
+            int     q[$] = '{1, 2, 3};
+            integer i;
+            initial begin
+                q.delete(i);
+                q.insert(i, 9);
+                $display("%p", q);
+                i = 'bz;
+                q.delete(i);
+                q.insert(i, 9);
+                $display("%p", q);
+                i = 1;
+                q.insert(i, 9);
+                q.delete(i);
+                $display("%p", q);
+            end
+        endmodule)") == "'{1, 2, 3}\n'{1, 2, 3}\n'{1, 2, 3}\n");
+}
+
 TEST_CASE("queue foreach") {
     constexpr std::string_view src = R"(
         module m;

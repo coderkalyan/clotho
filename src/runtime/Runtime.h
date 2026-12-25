@@ -572,9 +572,9 @@ typedef struct rt_ref_witness {
 // stamps.
 void rt_ref_check(const rt_ref_site* site, const rt_ref_witness* chain, const void* wheel);
 
-// 1 if a level of the chain is no longer current. Reports nothing: an `attempt` body is left
-// instead.
-int rt_ref_moved(const rt_ref_witness* chain);
+// 1 if a level of the chain is no longer current. Reports nothing of it: an `attempt` body is
+// left instead. An epoch that ran backwards ends the run, as in rt_ref_check.
+int rt_ref_moved(const rt_ref_site* site, const rt_ref_witness* chain, const void* wheel);
 
 // -- Tagged-union member access inconsistent with the current tag (LRM 11.9) --
 

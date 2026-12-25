@@ -905,36 +905,40 @@ extern "C" void rt_ref_epoch_regress(const rt_ref_site* site, const void* epoch,
                       "with the source line above (docs/design/data-model.md)" } });
 }
 
-extern "C" void rt_ref_check(const rt_ref_site* site, const rt_ref_witness* chain, const void* wheel) {
-    // Outermost first: level n's epoch lives in level n-1's buffer, so it may be
-    // read only once level n-1 is proven current. The first level that moved is
-    // reported and ends the walk -- in warn mode rt_ref_stale returns, and the
-    // deeper witnesses live in storage the reported restructuring may have
-    // released.
+namespace {
+
+// The outermost level of the chain that has moved, or null. Outermost first: level n's epoch
+// lives in level n-1's buffer, so it may be read only once level n-1 is proven current.
+const rt_ref_witness* first_moved(const rt_ref_site* site, const rt_ref_witness* chain, const void* wheel) {
     for (; chain->epoch != nullptr; ++chain) {
         const uint64_t actual = *chain->epoch;
         if (actual == chain->expect) {
             continue;
         }
-        const uint64_t now = rt_wheel_now(static_cast<const rt_wheel*>(wheel));
         // Epochs only ever advance, so a current value BELOW the expected one means
         // the epoch plumbing itself is wrong, not the design.
         if (actual < chain->expect) {
-            rt_ref_epoch_regress(site, chain->epoch, chain->expect, actual, now);
+            rt_ref_epoch_regress(
+              site, chain->epoch, chain->expect, actual, rt_wheel_now(static_cast<const rt_wheel*>(wheel)));
         }
-        rt_ref_stale(site, chain->epoch, chain->expect, actual, now);
-        return;
+        return chain;
+    }
+    return nullptr;
+}
+
+} // namespace
+
+extern "C" void rt_ref_check(const rt_ref_site* site, const rt_ref_witness* chain, const void* wheel) {
+    // The first level that moved is reported and ends the walk -- in warn mode rt_ref_stale
+    // returns, and the deeper witnesses live in storage the reported restructuring may have
+    // released.
+    if (const rt_ref_witness* at = first_moved(site, chain, wheel)) {
+        rt_ref_stale(site, at->epoch, at->expect, *at->epoch, rt_wheel_now(static_cast<const rt_wheel*>(wheel)));
     }
 }
 
-extern "C" int rt_ref_moved(const rt_ref_witness* chain) {
-    // Outermost first, as rt_ref_check: a level is read only once those around it are current.
-    for (; chain->epoch != nullptr; ++chain) {
-        if (*chain->epoch != chain->expect) {
-            return 1;
-        }
-    }
-    return 0;
+extern "C" int rt_ref_moved(const rt_ref_site* site, const rt_ref_witness* chain, const void* wheel) {
+    return first_moved(site, chain, wheel) != nullptr ? 1 : 0;
 }
 
 extern "C" void rt_tagged_access(const rt_tagged_site* site, uint64_t tag, uint32_t tag_unknown,
