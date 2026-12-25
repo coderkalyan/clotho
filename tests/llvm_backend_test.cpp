@@ -2841,6 +2841,8 @@ TEST_CASE("$writemem writes what a read of its array gives") {
                 $writememh("clotho_writemem_kept.hex", mem, unknown);
                 $writememh("clotho_writemem_kept.hex", rows[r], 2);
                 $writememh("clotho_writemem_kept.hex", d, 0);
+                $writememh("clotho_writemem_kept.hex", mem[1:3], 0);
+                $writememh("clotho_writemem_kept.hex", mem[1:3], 1, 4);
                 $writememh("/nonexistent/clotho.hex", mem);
                 $display("%0d %0d", nest.num(), queues.num());
             end
@@ -2865,6 +2867,8 @@ TEST_CASE("$writemem writes what a read of its array gives") {
     }
     const std::string err = run_capture_stderr(design);
     CHECK(err.find("$writememh: finish address 4 is outside the memory range [0:3]") != std::string::npos);
+    CHECK(err.find("$writememh: start address 0 is outside the slice range [1:3]") != std::string::npos);
+    CHECK(err.find("$writememh: finish address 4 is outside the slice range [1:3]") != std::string::npos);
     CHECK(err.find("$writememh: the start or finish address has an x or z bit") != std::string::npos);
     CHECK(err.find("$writememh: start address 2 is outside the memory range [0:1]") != std::string::npos);
     CHECK(err.find("$writememh: cannot open file '/nonexistent/clotho.hex'") != std::string::npos);
@@ -2930,6 +2934,46 @@ TEST_CASE("$writemem orders the addresses of an associative array as its index d
     std::remove("clotho_writemem_kept.hex");
 }
 
+// A queue slice is clipped to the queue (LRM 7.10.1), unlike a slice of a fixed array, and a digit
+// with only some bits unknown is written as %h shows it (21.2.1.3). The task reads its array, so a
+// net array, a parameter and a memory another process drives are all legal.
+TEST_CASE("$writemem writes a clipped queue slice and arrays that nothing may assign") {
+    CHECK(run_capture(R"(
+        module m;
+            logic [7:0] q [$] = '{8'h11, 8'h22, 8'h33};
+            localparam logic [3:0] P [0:1] = '{4'b1x0z, 4'h2};
+            wire [3:0] net [0:1];
+            assign net[0] = 4'h3, net[1] = 4'h4;
+            task automatic show();
+                int fd;
+                string line;
+                fd = $fopen("clotho_writemem_q.hex", "r");
+                while ($fgets(line, fd) != 0) $write("%s", line);
+                $fclose(fd);
+                $display("-");
+            endtask
+            initial begin
+                #1;
+                $writememh("clotho_writemem_q.hex", q[1:5]);
+                show();
+                $writememh("clotho_writemem_q.hex", q[2:1]);
+                show();
+                $writememh("clotho_writemem_q.hex", P);
+                show();
+                $writememh("clotho_writemem_q.hex", net);
+                show();
+            end
+        endmodule
+    )") == "22\n33\n-\n-\nX\n2\n-\n3\n4\n-\n");
+    std::remove("clotho_writemem_q.hex");
+}
+
+// $writemem takes the arrays $readmem does (LRM 21.5, 7.4.3).
+TEST_CASE("$writemem rejects a packed variable and an array of reals") {
+    CHECK_FALSE(lower_text(R"(module m; logic [7:0] v; initial $writememh("f", v); endmodule)").ok);
+    CHECK_FALSE(lower_text(R"(module m; real r [0:1]; initial $writememh("f", r); endmodule)").ok);
+}
+
 // An address is judged as the whole argument, with its own width and sign: cut to 64 bits it
 // would select other words.
 TEST_CASE("$writemem rejects an address that 64 bits do not hold") {
@@ -2961,7 +3005,7 @@ TEST_CASE("$writemem rejects an address that 64 bits do not hold") {
 // Clotho's `@` addresses are 64-bit numbers (#973): an index without one is warned of and left
 // out rather than written as another.
 TEST_CASE("$writemem warns of an associative index that no address holds") {
-    const std::string err = run_capture_stderr(R"(
+    const std::string design = R"(
         module m;
             logic [7:0] a [bit signed [71:0]], b [bit signed [71:0]];
             initial begin
@@ -2969,12 +3013,13 @@ TEST_CASE("$writemem warns of an associative index that no address holds") {
                 a[72'h10_0000_0000_0000_0000] = 8'h07;
                 $writememh("clotho_writemem_wide.hex", a);
                 $readmemh("clotho_writemem_wide.hex", b);
-                if (b.num() != 1 || b[-1] != 8'h5a) $fatal(0);
+                $display("%0d %h", b.num(), b[-1]);
             end
         endmodule
-    )");
+    )";
+    CHECK(run_capture(design) == "1 5a\n");
+    const std::string err = run_capture_stderr(design);
     CHECK(err.find("$writememh: an index of the array has no 64-bit address") != std::string::npos);
-    CHECK(err.find("fatal") == std::string::npos);
     std::remove("clotho_writemem_wide.hex");
 }
 
