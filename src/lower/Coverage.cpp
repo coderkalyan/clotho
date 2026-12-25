@@ -1582,6 +1582,22 @@ ir::Index Lowerer::lower_cover_option_field(const CoverOptRef&      r,
     return b.convert(v, ty, true, l);
 }
 
+// Lower a whole option / type_option struct as an lvalue when `e` names one.
+// Whole writes are refused cleanly instead of falling through to class property lowering.
+std::optional<ir::Place> Lowerer::try_lower_cover_option_lvalue(const Expression& e,
+                                                                hir::Builder&     b,
+                                                                Access            access,
+                                                                ir::SourceLoc     l) {
+    const std::optional<CoverOptRef> opt = cover_option_struct(e);
+    if (!opt) {
+        return std::nullopt;
+    }
+    if (access != Access::Read) {
+        unsupported("assigning a whole coverage option structure is not supported");
+    }
+    return materialize_cover_option(*opt, *e.type, b, l);
+}
+
 // Materialize a whole option / type_option struct into a temporary by reading
 // each member through lower_cover_option_field (LRM 19.10).
 ir::Place Lowerer::materialize_cover_option(const CoverOptRef&      r,

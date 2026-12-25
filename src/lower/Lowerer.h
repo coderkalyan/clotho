@@ -6462,6 +6462,11 @@ private:
                                        hir::Builder&           b,
                                        ir::SourceLoc           l);
 
+    std::optional<ir::Place> try_lower_cover_option_lvalue(const Expression& e,
+                                                           hir::Builder&     b,
+                                                           Access            access,
+                                                           ir::SourceLoc     l);
+
     ir::Place materialize_cover_option(const CoverOptRef&      r,
                                        const slang::ast::Type& sty,
                                        hir::Builder&           b,
