@@ -1,0 +1,48 @@
+diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
+index e78e7618c..daf3e8ab1 100644
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -2602,11 +2602,13 @@ ConstantValue ValueRangeExpression::checkInside(EvalContext& context,
+     };
+ 
+     if (rangeKind != ValueRangeKind::Simple) {
++        // Each form gives a tolerance and its type: B, or A*B/100.0 as a real.
+         auto& comp = context.getCompilation();
++        auto& lt = *left().type;
++        const Type* tolType = right().type;
+         if (rangeKind == ValueRangeKind::RelativeTolerance) {
+             // Convert both sides to the common type so we can scale them together.
+             auto l = cvl;
+-            auto& lt = *left().type;
+             auto common = OpInfo::binaryType(comp, &lt, right().type, false);
+             l = convert(lt, *common, left().sourceRange, std::move(l));
+             cvr = convert(*right().type, *common, right().sourceRange, std::move(cvr));
+@@ -2615,20 +2617,17 @@ ConstantValue ValueRangeExpression::checkInside(EvalContext& context,
+             // cvr = left'(common'(cvl) * common'(cvr) / 100.0);
+             cvr = OpInfo::eval(BinaryOperator::Multiply, l, cvr).convertToReal();
+             cvr = OpInfo::eval(BinaryOperator::Divide, cvr, real_t(100.0));
++            tolType = &comp.getRealType();
++        }
+ 
+-            // Special case for the conversion: LRM says that real -> int truncates
+-            // instead of rounding unlike every other case in the language. shrug?
+-            if (lt.isIntegral()) {
+-                cvr = SVInt::fromDouble(lt.getBitWidth(), cvr.real(), lt.isSigned(),
+-                                        /* round */ false);
+-            }
+-            else {
+-                cvr = convert(comp.getRealType(), lt, right().sourceRange, std::move(cvr));
+-            }
++        // Then to the type of A. IEEE 1800-2023 11.4.13: "For real to integral
++        // conversions of the tolerance, truncation occurs instead of rounding."
++        if (lt.isIntegral() && tolType->isFloating()) {
++            cvr = SVInt::fromDouble(lt.getBitWidth(), cvr.convertToReal().real(), lt.isSigned(),
++                                    /* round */ false);
+         }
+         else {
+-            // Convert the rhs to the lhs type.
+-            cvr = convert(*right().type, *left().type, right().sourceRange, std::move(cvr));
++            cvr = convert(*tolType, lt, right().sourceRange, std::move(cvr));
+         }
+ 
+         // Form the range, [A - B : A + B], swapping A and B if needed
