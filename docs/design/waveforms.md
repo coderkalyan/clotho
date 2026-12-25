@@ -188,7 +188,10 @@ runtime, which writes the header from it and sets up the marks and shadows.
   name for every scope, so an unnamed block becomes `unnamedblk1`,
   `unnamedblk2` and so on.
 - **Packages and `$unit`.** Their variables belong to no instance. Each package,
-  and `$unit`, is a `module` scope of its own after the top modules.
+  and `$unit`, is a `module` scope of its own after the top modules. A
+  `$dumpvars` that lists the top modules asks for them and what is below, so
+  packages and `$unit` are dumped only when some call in the design lists no
+  scope.
 - **Automatic variables** are not dumped (21.7.5), including those of a block in
   a static process, such as a `for` loop's counter.
 - **Names that share storage.** The optimizer can make a plain

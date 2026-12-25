@@ -88,7 +88,9 @@ void Lowerer::lower_dumpvars(const CallExpression& call, hir::Builder& b) {
         }
     }
     dumps_vcd_ = true;
-    b.dump_vars(loc(call));
+    // 21.7.1.2: with no scope listed the call dumps "all the variables in the
+    // model"; a list of the top modules leaves the packages and `$unit` out.
+    b.dump_vars(args.size() <= 1, loc(call));
 }
 
 // A $readmem start / finish address or a $fread start / count, as the 64-bit value

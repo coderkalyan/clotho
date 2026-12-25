@@ -536,8 +536,9 @@ private:
 
     void vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc);
     void vcd_plan_packages(VcdRows& rows);
-    // Whether a package's or `$unit`'s variable of `type` can be dumped.
+    // Whether the dump takes a package's or `$unit`'s variable of `type`.
     bool vcd_package_form(Ref type) const;
+    bool vcd_dumps_packages() const;
     void vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a);
 
     void vcd_plan_var(VcdRows& rows, Signal sig, bool hidden = false);
@@ -639,6 +640,7 @@ private:
 
     // -1 when the signal is not a touched scalar.
     bool                  design_uses_vcd_ = false;
+    bool                  vcd_packages_    = false;
     // Whole-design analysis results, computed once at the top of run() and read by every stage.
     DesignFacts        facts_;
     const InstanceTree tree_;

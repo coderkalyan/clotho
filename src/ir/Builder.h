@@ -703,7 +703,9 @@ public:
     Index dump_file(Index filename, SourceLoc loc);
     // $dumpvars (whole-design form): begin dumping every dumpable signal. The
     // backend supplies the signal set; this node carries no operands.
-    Index dump_vars(SourceLoc loc);
+    // `packages`: the call lists no scope, so it covers the packages and `$unit`
+    // and not only the module instances.
+    Index dump_vars(bool packages, SourceLoc loc);
     // $dumplimit: stop dumping once the file reaches `bytes` bytes.
     Index dump_limit(Index bytes, SourceLoc loc);
     // $dumpoff / $dumpon / $dumpall / $dumpflush, as `ctl` selects.
