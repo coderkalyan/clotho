@@ -490,7 +490,6 @@ private:
             case OverrideKind::ForceState:
             case OverrideKind::AssignState:
             case OverrideKind::SiteState:
-            case OverrideKind::SiteRelease:
                 ok = ok && ir_.tag(ir_.payload(at).binary.l) == Tag::Signal && mark.state == kNoIndex &&
                      mark.shadow == kNoIndex;
                 break;
@@ -498,11 +497,9 @@ private:
             case OverrideKind::AssignApply:
                 ok = ok && signal_before(mark.state) && mark.shadow == kNoIndex;
                 break;
-            case OverrideKind::SiteApply:
-                ok = ok && signal_before(mark.state) && signal_before(mark.shadow);
-                break;
             case OverrideKind::Resolve:
-                ok = ok && mark.state == kNoIndex && mark.shadow == kNoIndex;
+                ok = ok && (ir_.tag(at) == Tag::AggCopy ? mark.state == kNoIndex && mark.shadow == kNoIndex
+                                                        : signal_before(mark.state) && signal_before(mark.shadow));
                 break;
         }
         if (!ok) {

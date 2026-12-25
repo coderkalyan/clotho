@@ -365,14 +365,12 @@ struct InertSite {
 
 // -- Force, release, assign and deassign (R14) --
 
-// A forced segment of a net: the bits [lo, lo + n) of the net that its value signal holds. `flag` is its mask, at
-// least 32 bits wide: bit lo + i is forced while bit i is set.
+// The forced bits of a net: bit i is forced while bit i of the mask at `flag` is set, and is then bit i of the
+// value at `val`.
 struct OvSite {
     uintptr_t             flag      = 0;
     uintptr_t             val       = 0;
     const rt_trace_shape* val_shape = nullptr;
-    uint32_t              lo        = 0;
-    uint32_t              n         = 0;
 };
 
 // A variable or a net that an override owns or has owned, by the storage of the target.
@@ -399,11 +397,9 @@ struct ApplyOwed {
     const rt_trace_control* by;
 };
 
-// A release of the bits [lo, lo + n) of a net, which its resolver has not stored since (R14.3).
+// A store to a net's mask of forced bits, at `flag`, after which its resolver has not stored the net (R14.3).
 struct ResolveOwed {
-    uintptr_t               x;
-    uint32_t                lo;
-    uint32_t                n;
+    uintptr_t               flag;
     const rt_trace_control* by;
 };
 
@@ -563,12 +559,9 @@ const char* control_name(uint32_t kind) {
         case RT_TRACE_OVR_FORCE_STATE: return "store of a variable's force state";
         case RT_TRACE_OVR_ASSIGN_STATE: return "store of a variable's assign state";
         case RT_TRACE_OVR_SITE_STATE:
-            return "force's store of a net force site's mask";
-        case RT_TRACE_OVR_SITE_RELEASE:
-            return "release's store of a net force site's mask";
+            return "store of a net's mask of forced bits";
         case RT_TRACE_OVR_FORCE_APPLY: return "store of a forced value into a variable";
         case RT_TRACE_OVR_ASSIGN_APPLY: return "store of an assigned value into a variable";
-        case RT_TRACE_OVR_SITE_APPLY: return "store of a forced value into a net";
         case RT_TRACE_OVR_RESOLVE: return "store of a forced net by its resolver";
     }
     return "?";
@@ -895,7 +888,7 @@ std::string rec_text(const Rec& r) {
         case Ev::Override:
             out += ": " + control_text(r.c);
             if (r.cause == RT_TRACE_OVR_FORCE_STATE || r.cause == RT_TRACE_OVR_ASSIGN_STATE ||
-                r.cause == RT_TRACE_OVR_SITE_STATE || r.cause == RT_TRACE_OVR_SITE_RELEASE) {
+                r.cause == RT_TRACE_OVR_SITE_STATE) {
                 appendf(out, ", the state at 0x%llx now %llu", static_cast<unsigned long long>(r.a), static_cast<unsigned long long>(r.x));
             } else {
                 out += ", target " + signal_text(reinterpret_cast<const void*>(r.a));
@@ -1831,7 +1824,7 @@ std::string bits_text(const rt_trace_shape* s, const std::vector<uint8_t>& v, ui
     return n > 64 ? out + "..." : out;
 }
 
-bool site_owns(const OvSite& s, uint32_t i) {
+bool is_forced(const OvSite& s, uint32_t i) {
     return (reinterpret_cast<const uint8_t*>(s.flag)[i / 8] >> (i % 8)) & 1;
 }
 
@@ -1847,7 +1840,7 @@ std::string net_bits_text(uintptr_t x, uint32_t lo, uint32_t n) {
     return out;
 }
 
-// R14.2: the bits of a net that a force site owns hold the site's forced value, as of `when`; `by` is the store
+// R14.2: the forced bits of a net hold their forced value, as of `when`; `by` is the store
 // being checked, or null at a poll. True when that fails.
 bool check_site(const Own& o, const OvSite& s, const char* when, const rt_trace_control* by) {
     if (o.shape == nullptr || s.val_shape == nullptr) {
@@ -1857,20 +1850,22 @@ bool check_site(const Own& o, const OvSite& s, const char* when, const rt_trace_
     std::vector<uint8_t> want;
     read_value(reinterpret_cast<const void*>(o.x), o.shape, cur);
     read_value(reinterpret_cast<const void*>(s.val), s.val_shape, want);
-    for (uint32_t i = 0; i < s.n; ++i) {
-        const uint32_t pos = s.lo + i;
-        if (!site_owns(s, i)) {
+    const uint32_t n = s.val_shape->width;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!is_forced(s, i)) {
             continue;
         }
         for (int plane = 0; plane < 3; ++plane) {
-            if (value_bit(o.shape, cur, plane, pos) == value_bit(s.val_shape, want, plane, i)) {
+            if (value_bit(o.shape, cur, plane, i) == value_bit(s.val_shape, want, plane, i)) {
                 continue;
             }
             std::string what = "the bits of a forced net do not hold the value their force gives them: ";
-            what += net_bits_text(o.x, s.lo, s.n);
-            appendf(what, " reads %s where its force holds %s", bits_text(o.shape, cur, s.lo, s.n).c_str(),
-                    bits_text(s.val_shape, want, 0, s.n).c_str());
-            std::string cause = std::string("checked when ") + when + "; the force owns the bit";
+            what += net_bits_text(o.x, 0, n);
+            appendf(what,
+                    " reads %s where its force holds %s",
+                    bits_text(o.shape, cur, 0, n).c_str(),
+                    bits_text(s.val_shape, want, 0, n).c_str());
+            std::string cause = std::string("checked when ") + when + "; the bit is forced";
             if (by != nullptr) {
                 cause += ", and the store that left the net so is " + control_text(by);
             }
@@ -1946,11 +1941,10 @@ void settle_overrides() {
                ", and the next dispatch, park or region came with no store of the value");
         return;
     }
-    const ResolveOwed& r    = resolve.front();
-    std::string        what = "a release of a net did not give it the value of its drivers at once: ";
-    what += net_bits_text(r.x, r.lo, r.n) + " was not resolved";
-    fail("R14.3", what, 0,
-         "released by " + control_text(r.by) +
+    fail("R14.3",
+         "a force or a release of a net did not give it its value at once: the net was not resolved",
+         0,
+         "by " + control_text(resolve.front().by) +
            ", and the next dispatch, park or region came with no store of the net by its resolver");
 }
 
@@ -3600,20 +3594,8 @@ extern "C" void rt_trace_override_state(const rt_trace_control* site, const void
     const uint32_t  kind = site->kind;
     const uint32_t* at   = g.own_of_state.find(state);
     if (kind == RT_TRACE_OVR_SITE_STATE) {
-        // A force of a net is followed by the net's own store of its value.
-        g.apply_owed.push_back(ApplyOwed{ state, site });
-        return;
-    }
-    if (kind == RT_TRACE_OVR_SITE_RELEASE) {
-        // A release owes the net a resolution.
-        if (at != nullptr) {
-            const Own& o = g.owns[*at - 1];
-            for (const OvSite& s : o.sites) {
-                if (s.flag == state) {
-                    g.resolve_owed.push_back(ResolveOwed{ o.x, s.lo, s.n, site });
-                }
-            }
-        }
+        // A force and a release of a net owe it a resolution.
+        g.resolve_owed.push_back(ResolveOwed{ state, site });
         return;
     }
     const bool force = kind == RT_TRACE_OVR_FORCE_STATE;
@@ -3636,9 +3618,13 @@ extern "C" void rt_trace_override_state(const rt_trace_control* site, const void
     }
 }
 
-extern "C" void rt_trace_override_apply(const rt_trace_control* site, const void* state_, const void* x_, const char* name,
-                                        const rt_trace_shape* shape, uint32_t lo, uint32_t n, const void* val_,
-                                        const rt_trace_shape* val_shape) {
+extern "C" void rt_trace_override_apply(const rt_trace_control* site,
+                                        const void*             state_,
+                                        const void*             x_,
+                                        const char*             name,
+                                        const rt_trace_shape*   shape,
+                                        uint32_t                lo,
+                                        uint32_t                n) {
     if (g.halted) {
         return;
     }
@@ -3665,32 +3651,13 @@ extern "C" void rt_trace_override_apply(const rt_trace_control* site, const void
         return;
     }
     const uint32_t kind      = site->kind;
-    const uint32_t idx       = own_index(x, shape, kind == RT_TRACE_OVR_SITE_APPLY);
+    const uint32_t idx       = own_index(x, shape, false);
     g.own_of_state.at(state) = idx;
     Own& o                   = g.owns[idx - 1];
     o.by                     = site;
     if (load_u32(state) == 0) {
         fail("R14.1", "a store applied an override that is not in force: its state is zero", 0,
              "the store is " + control_text(site) + " into " + signal_text(x_));
-        return;
-    }
-    if (kind == RT_TRACE_OVR_SITE_APPLY) {
-        OvSite* of = nullptr;
-        for (OvSite& s : o.sites) {
-            if (s.flag == state) {
-                of = &s;
-            }
-        }
-        if (of == nullptr) {
-            o.sites.emplace_back();
-            of       = &o.sites.back();
-            of->flag = state;
-        }
-        of->val       = reinterpret_cast<uintptr_t>(val_);
-        of->val_shape = val_shape;
-        of->lo        = lo;
-        of->n         = n;
-        check_site(o, *of, "its force statement stored the net", site);
         return;
     }
     if (kind == RT_TRACE_OVR_FORCE_APPLY) {
@@ -3712,15 +3679,21 @@ extern "C" void rt_trace_override_apply(const rt_trace_control* site, const void
     }
 }
 
-extern "C" void rt_trace_override_resolve(const rt_trace_control* site, const void* x_, const char* name,
-                                          const rt_trace_shape* shape) {
+extern "C" void rt_trace_override_resolve(const rt_trace_control* site,
+                                          const void*             x_,
+                                          const char*             name,
+                                          const rt_trace_shape*   shape,
+                                          const void*             mask_,
+                                          const void*             val_,
+                                          const rt_trace_shape*   val_shape) {
     if (g.halted) {
         return;
     }
     touch_run();
     ++g.run.override_resolves;
     ++g.total.override_resolves;
-    const uintptr_t x = reinterpret_cast<uintptr_t>(x_);
+    const uintptr_t x    = reinterpret_cast<uintptr_t>(x_);
+    const uintptr_t mask = reinterpret_cast<uintptr_t>(mask_);
     record(Ev::Override, x, 0, site, static_cast<uint8_t>(site->kind), 0);
     if (name != nullptr && x != 0) {
         g.names.at(x) = name;
@@ -3728,18 +3701,27 @@ extern "C" void rt_trace_override_resolve(const rt_trace_control* site, const vo
     if (g.finished || x == 0) {
         return;
     }
-    // The resolution a release owes the net has come.
+    // The resolution a force or a release owes the net has come.
     for (size_t i = g.resolve_owed.size(); i-- > 0;) {
-        if (g.resolve_owed[i].x == x) {
+        if (g.resolve_owed[i].flag == mask) {
             g.resolve_owed.erase(g.resolve_owed.begin() + static_cast<std::ptrdiff_t>(i));
         }
     }
-    const Own& o = g.owns[own_index(x, shape, true) - 1];
-    for (const OvSite& s : o.sites) {
-        if (check_site(o, s, "its resolver stored the net", site)) {
-            return;
+    Own&    o  = g.owns[own_index(x, shape, true) - 1];
+    OvSite* of = nullptr;
+    for (OvSite& s : o.sites) {
+        if (s.flag == mask) {
+            of = &s;
         }
     }
+    if (of == nullptr) {
+        o.sites.emplace_back();
+        of       = &o.sites.back();
+        of->flag = mask;
+    }
+    of->val       = reinterpret_cast<uintptr_t>(val_);
+    of->val_shape = val_shape;
+    check_site(o, *of, "its resolver stored the net", site);
 }
 
 extern "C" int32_t rt_trace_halted(void) {

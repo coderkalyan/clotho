@@ -2648,17 +2648,24 @@ private:
 
     // Force and release of a net (LRM 10.6.2). A net has no procedural writers to
     // gate; instead its resolver lays the forced bits over the value of its drivers
-    // (emit_wire_resolvers). The forced state is kept per segment: a run of the
-    // net's bits that every `force` statement of the net covers wholly or not at
-    // all. So a statement costs what it covers, however many other statements
-    // force the same bits.
-    struct NetForceSegment {
+    // (emit_wire_resolvers, the one place that does). The forced state is kept for
+    // each packed leaf of the net that a `force` statement reaches: the whole of a
+    // packed net, or one element or member of an unpacked one.
+    struct NetForceLeaf {
         uint64_t   lo    = 0; // first bit of the net, numbered as NetBits does
         uint32_t   width = 0;
-        ir::Signal owner{ 0 }; // 2-state i32: the statement forcing it, as 1 + its index in `sites`
-        ir::Signal owned{ 0 }; // 2-state, at least 32 wide: bit i set while bit `lo + i` is forced
-        ir::Signal val{ 0 };   // `width`-wide forced value
-        ir::Signal bit{ 0 };   // 2-state i32: the net's counter for a copy bit by bit
+        ir::Signal val{ 0 };    // `width`-wide: the value of the forced bits
+        ir::Signal forced{ 0 }; // 2-state, at least 32 wide: bit i set while bit `lo + i` is forced
+        ir::Signal owner{ 0 };  // 2-state i32 [width-1:0]: which statement forced each bit last
+        ir::Signal bit{ 0 };    // 2-state i32: the counter of a loop over the bits
+        ir::Signal found{ 0 };  // 2-state i32: whether a statement still owns a bit
+        ir::Ref    owner_type{};
+    };
+    // One `force` statement of a net. Its id in `owner` is 1 + its index.
+    struct NetForceSite {
+        NetBits    bits;     // what its select refers to
+        uint32_t   leaf = 0; // index into ForcedNet::leaves
+        ir::Signal rhs{ 0 }; // `bits.width`-wide: its right-hand side as it was last evaluated
     };
     // A net with both a net delay (LRM 28.16) and a force site. The delay is the
     // drivers' and the force is the net's (LRM 10.6.2), so the delayed fold cannot
@@ -2675,9 +2682,9 @@ private:
     // A net with a `force` statement.
     struct ForcedNet {
         const slang::ast::Type*       type = nullptr; // of the net
-        std::vector<NetBits>          sites;          // the bits each statement forces
-        std::vector<NetForceSegment>  segments;       // by `lo`; cut on first use (force_segments)
-        std::optional<NetDelayShadow> delay;          // with a net delay
+        std::vector<NetForceSite>     sites;
+        std::vector<NetForceLeaf>     leaves;
+        std::optional<NetDelayShadow> delay; // with a net delay
     };
     // Keyed by net handle.
     ankerl::unordered_dense::map<uint32_t, ForcedNet> forced_nets_;
@@ -2695,14 +2702,9 @@ private:
     // nullopt when the statement's select has no bit of the net.
     ankerl::unordered_dense::map<const void*, std::optional<std::pair<uint32_t, uint32_t>>> stmt_force_site_;
 
-    // The segments of a forced net. Cuts them at the first call, which follows
-    // Classify and so the registration of every force of the net.
-    std::span<const NetForceSegment> force_segments(uint32_t net);
-
-    // Those of `segments` that share a bit with [lo, lo + width).
-    static std::span<const NetForceSegment> segments_within(std::span<const NetForceSegment> segments,
-                                                            uint64_t                         lo,
-                                                            uint64_t                         width);
+    // The index in `forced.leaves` of the leaf of the net that holds bit `bit`,
+    // made at the first force that reaches it.
+    uint32_t force_leaf(ForcedNet& forced, ir::Signal net, uint64_t bit);
 
     // Bits [from, from + width) of `value`, a `value_width`-wide 4-state value.
     ir::Index value_bits(ir::Index     value,
@@ -2720,33 +2722,42 @@ private:
                            hir::Builder&  b,
                            ir::SourceLoc  l);
 
-    // A `seg.owned` constant: bits [first, first + count) set and the others
+    // A `leaf.forced` constant: bits [first, first + count) set and the others
     // clear with `inside`, the reverse without it.
-    ir::Index owned_bits_const(const NetForceSegment& seg,
-                               uint32_t               first,
-                               uint32_t               count,
-                               bool                   inside,
-                               hir::Builder&          b,
-                               ir::SourceLoc          l);
+    ir::Index forced_mask(const NetForceLeaf& leaf,
+                          uint32_t            first,
+                          uint32_t            count,
+                          bool                inside,
+                          hir::Builder&       b,
+                          ir::SourceLoc       l);
 
-    // For each bit i of [first, first + count) of `seg` that is forced, bit i of
-    // `dst()` takes bit i of `src()`; both give a place of the segment's width.
+    // `body(i)` for each i of [first, first + count), a loop at run time.
+    template<typename Body>
+    void for_each_bit(const NetForceLeaf& leaf,
+                      uint32_t            first,
+                      uint32_t            count,
+                      Body                body,
+                      hir::Builder&       b,
+                      ir::SourceLoc       l);
+
+    // For each bit i of [first, first + count) of `leaf` that is forced, bit i of
+    // `dst()` takes bit i of `src()`; both give a place of the leaf's width.
     template<typename Dst, typename Src>
-    void copy_owned_bits(const NetForceSegment& seg,
-                         uint32_t               first,
-                         uint32_t               count,
-                         Dst                    dst,
-                         Src                    src,
-                         hir::Builder&          b,
-                         ir::SourceLoc          l);
+    void copy_forced_bits(const NetForceLeaf& leaf,
+                          uint32_t            first,
+                          uint32_t            count,
+                          Dst                 dst,
+                          Src                 src,
+                          hir::Builder&       b,
+                          ir::SourceLoc       l);
 
     // The process that keeps the right-hand side of the net force `id` in the value
-    // of the segments it still forces.
-    void add_net_force_reeval(const AssignmentExpression&      a,
-                              std::span<const NetForceSegment> segments,
-                              const NetBits&                   bits,
-                              uint32_t                         id,
-                              ir::SourceLoc                    l);
+    // of the bits it still owns.
+    void add_net_force_reeval(const AssignmentExpression& a,
+                              const NetForceLeaf&         leaf,
+                              const NetForceSite&         site,
+                              uint32_t                    id,
+                              ir::SourceLoc               l);
 
     const ValueSymbol* force_target(const Expression& lhs, bool* is_net);
 

@@ -2929,38 +2929,30 @@ namespace {
 const rt_trace_control kForceSt{ "design.sv:20:5", RT_TRACE_OVR_FORCE_STATE };
 const rt_trace_control kAssignSt{ "design.sv:21:5", RT_TRACE_OVR_ASSIGN_STATE };
 const rt_trace_control kSiteSt{ "design.sv:22:5", RT_TRACE_OVR_SITE_STATE };
-const rt_trace_control kSiteRel{ "design.sv:23:5", RT_TRACE_OVR_SITE_RELEASE };
 const rt_trace_control kForceAp{ "design.sv:20:17", RT_TRACE_OVR_FORCE_APPLY };
 const rt_trace_control kAssignAp{ "design.sv:21:17", RT_TRACE_OVR_ASSIGN_APPLY };
-const rt_trace_control kSiteAp{ "design.sv:22:17", RT_TRACE_OVR_SITE_APPLY };
 const rt_trace_control kResolve{ "design.sv:30:3", RT_TRACE_OVR_RESOLVE };
 
-// A 2-state 32-bit variable, an 8-bit 4-state net (its must|may word of 16 bits and its z word of 8) and the 4-bit
-// 4-state value signal of a force site of the net.
+// A 2-state 32-bit variable and an 8-bit 4-state net (its must|may word of 16 bits and its z word of 8), which the
+// value signal of its forced bits is laid out as.
 struct Net8 {
     uint16_t mm;
     uint8_t  z;
 };
-struct Val4 {
-    uint8_t mm;
-    uint8_t z;
-};
 const rt_trace_shape kVarShape{ 32, 32, 0, 0, sizeof(uint32_t), 1 };
 const rt_trace_shape kNetShape{ 8, 16, 8, offsetof(Net8, z), sizeof(Net8), 1 };
-const rt_trace_shape kValShape{ 4, 8, 4, offsetof(Val4, z), sizeof(Val4), 1 };
 
-// The variable and the state of its force and assign layers; the net, a site's mask and value, and a second site's.
+// The variable and the state of its force and assign layers; the net, its mask of forced bits and their value.
 uint32_t var, force_site, assign_site;
 Net8     net;
-uint32_t flag, flag2;
-Val4     val, val2;
+uint32_t forced;
+Net8     val;
 
 void reset_overrides() {
     var = force_site = assign_site = 0;
     net                            = Net8{ 0, 0 };
-    flag = flag2 = 0;
-    val          = Val4{ 0, 0 };
-    val2         = Val4{ 0, 0 };
+    forced                         = 0;
+    val                            = Net8{ 0, 0 };
 }
 
 // `force v = value`, `release v`, `assign v = value`, `deassign v`.
@@ -2968,7 +2960,7 @@ void force_var(uint32_t id, uint32_t value) {
     force_site = id;
     rt_trace_override_state(&kForceSt, &force_site);
     var = value;
-    rt_trace_override_apply(&kForceAp, &force_site, &var, "v", &kVarShape, 0, 32, nullptr, nullptr);
+    rt_trace_override_apply(&kForceAp, &force_site, &var, "v", &kVarShape, 0, 32);
 }
 
 void release_var() {
@@ -2980,7 +2972,7 @@ void assign_var(uint32_t id, uint32_t value) {
     assign_site = id;
     rt_trace_override_state(&kAssignSt, &assign_site);
     var = value;
-    rt_trace_override_apply(&kAssignAp, &assign_site, &var, "v", &kVarShape, 0, 32, nullptr, nullptr);
+    rt_trace_override_apply(&kAssignAp, &assign_site, &var, "v", &kVarShape, 0, 32);
 }
 
 void deassign_var() {
@@ -2988,50 +2980,38 @@ void deassign_var() {
     rt_trace_override_state(&kAssignSt, &assign_site);
 }
 
-// The bits `mask` of a 4-bit 0/1 value into the bits [lo, lo + 4) of the net, in both planes of its must|may word,
-// with no z.
-void put_bits(uint32_t lo, uint32_t v, uint32_t mask = 0xf) {
+// The bits `mask` of a 4-bit 0/1 value into the bits [lo, lo + 4) of `to`, in both planes of its must|may word, with
+// no z.
+void put_bits(Net8& to, uint32_t lo, uint32_t v, uint32_t mask = 0xf) {
     const uint16_t m = static_cast<uint16_t>(mask << lo);
     v &= mask;
-    net.mm           = static_cast<uint16_t>((net.mm & ~(m | (m << 8))) | ((v << lo) | ((v << lo) << 8)));
-    net.z            = static_cast<uint8_t>(net.z & ~m);
+    to.mm = static_cast<uint16_t>((to.mm & ~(m | (m << 8))) | ((v << lo) | ((v << lo) << 8)));
+    to.z  = static_cast<uint8_t>(to.z & ~m);
 }
 
-void put_val(Val4& dst, uint32_t v) {
-    dst.mm = static_cast<uint8_t>(v | (v << 4));
-    dst.z  = 0;
-}
-
-// `force w[5:2] = v`: the mask, the value, and the store into the net that the statement itself makes. The second
-// site is the same on bits [7:4].
-void force_net(uint32_t v) {
-    flag = 0xf;
-    rt_trace_override_state(&kSiteSt, &flag);
-    put_val(val, v);
-    put_bits(2, v);
-    rt_trace_override_apply(&kSiteAp, &flag, &net, "w", &kNetShape, 2, 4, &val, &kValShape);
-}
-
-void force_net2(uint32_t v) {
-    flag2 = 0xf;
-    rt_trace_override_state(&kSiteSt, &flag2);
-    put_val(val2, v);
-    put_bits(4, v);
-    rt_trace_override_apply(&kSiteAp, &flag2, &net, "w", &kNetShape, 4, 4, &val2, &kValShape);
-}
-
-void release_net() {
-    flag = 0;
-    rt_trace_override_state(&kSiteRel, &flag);
-}
-
-// The resolver's store of the net: the fold of its drivers, with the owned bits over it.
+// The resolver's store of the net: the fold of its drivers, with the forced bits over it.
 void resolve_net(uint8_t fold) {
     net.mm = static_cast<uint16_t>(fold | (fold << 8));
     net.z  = 0;
-    put_bits(2, val.mm & 0xfu, flag);
-    put_bits(4, val2.mm & 0xfu, flag2);
-    rt_trace_override_resolve(&kResolve, &net, "w", &kNetShape);
+    put_bits(net, 2, val.mm >> 2, forced >> 2);
+    rt_trace_override_resolve(&kResolve, &net, "w", &kNetShape, &forced, &val, &kNetShape);
+}
+
+// `force w[5:2] = v` and `release w[5:2]` up to the resolver's store, which the statement calls for next.
+void force_state(uint32_t v) {
+    put_bits(val, 2, v);
+    forced |= 0x3c;
+    rt_trace_override_state(&kSiteSt, &forced);
+}
+
+void release_state() {
+    forced &= ~0x3cU;
+    rt_trace_override_state(&kSiteSt, &forced);
+}
+
+void force_net(uint32_t v) {
+    force_state(v);
+    resolve_net(0x00);
 }
 
 // The statements a design's NBAs to the variable come from: one the force can drop, one it cannot.
@@ -3063,7 +3043,7 @@ TEST_CASE("trace check: a variable a force or an assign owns holds its value, an
     force_var(3, 77);
     release_var();
     var = 30;
-    rt_trace_override_apply(&kAssignAp, &assign_site, &var, "v", &kVarShape, 0, 32, nullptr, nullptr);
+    rt_trace_override_apply(&kAssignAp, &assign_site, &var, "v", &kVarShape, 0, 32);
     rt_trace_slot_end();
     CHECK(rt_trace_halted() == 0);
     deassign_var();
@@ -3183,7 +3163,7 @@ TEST_CASE("trace check: an override stores only while it is in force, and a forc
     force_var(1, 7);
     release_var();
     var = 8;
-    rt_trace_override_apply(&kForceAp, &force_site, &var, "v", &kVarShape, 0, 32, nullptr, nullptr);
+    rt_trace_override_apply(&kForceAp, &force_site, &var, "v", &kVarShape, 0, 32);
     CHECK(rule() == "R14.1");
     CHECK(has(rt_trace_report(), "not in force"));
 
@@ -3194,12 +3174,12 @@ TEST_CASE("trace check: an override stores only while it is in force, and a forc
     assign_var(1, 10);
     force_var(1, 77);
     var = 30;
-    rt_trace_override_apply(&kAssignAp, &assign_site, &var, "v", &kVarShape, 0, 32, nullptr, nullptr);
+    rt_trace_override_apply(&kAssignAp, &assign_site, &var, "v", &kVarShape, 0, 32);
     CHECK(rule() == "R14.1");
     CHECK(has(rt_trace_report(), "force overrides assign"));
 }
 
-TEST_CASE("trace check: the bits a force lays over a net hold its value after the force and after each store of the resolver (R14.2)") {
+TEST_CASE("trace check: the bits a force lays over a net hold its value after each store of the resolver (R14.2)") {
     rt_trace_counts before{};
     rt_trace_totals(&before);
     rt_trace_begin();
@@ -3207,19 +3187,18 @@ TEST_CASE("trace check: the bits a force lays over a net hold its value after th
     rt_trace_region(RT_TRACE_REG_ACTIVE);
     resolve_net(0x00);
     force_net(0xa);
-    // A driver changes under the force: the resolver stores the fold with the site over it, and nothing of the forced
-    // bits changes.
+    // A driver changes under the force: the resolver stores the fold with the forced bits over it, and nothing of
+    // them changes.
     resolve_net(0x81);
     resolve_net(0xc3);
-    release_net();
+    release_state();
     resolve_net(0xc3);
     rt_trace_slot_end();
     CHECK(rt_trace_halted() == 0);
     CHECK(rule().empty());
     rt_trace_counts after{};
     rt_trace_totals(&after);
-    CHECK(after.override_resolves == before.override_resolves + 4);
-    CHECK(after.override_applies == before.override_applies + 1);
+    CHECK(after.override_resolves == before.override_resolves + 5);
 }
 
 // B33: the resolver stored the fold into the net, and then the forced bits over it. The first store is the one a
@@ -3231,26 +3210,10 @@ TEST_CASE("trace check: a resolver that stores the fold before it lays the force
     force_net(0xa);
     net.mm = 0x8181;
     net.z  = 0;
-    rt_trace_override_resolve(&kResolve, &net, "w", &kNetShape);
+    rt_trace_override_resolve(&kResolve, &net, "w", &kNetShape, &forced, &val, &kNetShape);
     CHECK(rule() == "R14.2");
-    CHECK(has(rt_trace_report(), "the bits of a forced net do not hold the value their force gives them: w[5:2]"));
-    CHECK(has(rt_trace_report(), "w[5:2] reads 0000 where its force holds 1010"));
+    CHECK(has(rt_trace_report(), "the bits of a forced net do not hold the value their force gives them: w[7:0]"));
     CHECK(has(rt_trace_report(), "store of a forced net by its resolver at design.sv:30:3"));
-}
-
-// The force statement's own store into the net must leave the forced bits as its value says; a net that took the
-// value in another position, or not at all, is not forced.
-TEST_CASE("trace check: a force that stores the wrong bits of the net is found (R14.2)") {
-    rt_trace_begin();
-    reset_overrides();
-    rt_trace_region(RT_TRACE_REG_ACTIVE);
-    flag = 0xf;
-    rt_trace_override_state(&kSiteSt, &flag);
-    put_val(val, 0xa);
-    put_bits(4, 0xa);
-    rt_trace_override_apply(&kSiteAp, &flag, &net, "w", &kNetShape, 2, 4, &val, &kValShape);
-    CHECK(rule() == "R14.2");
-    CHECK(has(rt_trace_report(), "its force statement stored the net"));
 }
 
 // B36's landing of a delayed driver over a force, and any store of the net no mark reports: the forced bits are
@@ -3260,49 +3223,56 @@ TEST_CASE("trace check: a forced net that changed with no store of the resolver 
     reset_overrides();
     rt_trace_region(RT_TRACE_REG_ACTIVE);
     force_net(0xa);
-    put_bits(2, 0x5);
+    put_bits(net, 2, 0x5);
     rt_trace_slot_end();
     CHECK(rule() == "R14.2");
     CHECK(has(rt_trace_report(), "the slot ends"));
 
-    // Only the bits a site owns are checked: not those a later force took, nor those released.
+    // Only the forced bits are checked.
     rt_trace_begin();
     reset_overrides();
     rt_trace_region(RT_TRACE_REG_ACTIVE);
     force_net(0xa);
-    flag = 0x3;
-    force_net2(0x3);
-    rt_trace_slot_end();
-    CHECK(rt_trace_halted() == 0);
-    release_net();
+    forced = 0x20;
+    rt_trace_override_state(&kSiteSt, &forced);
     resolve_net(0x00);
-    put_bits(0, 0x5);
+    put_bits(net, 2, 0x7, 0x7);
     rt_trace_slot_end();
     CHECK(rt_trace_halted() == 0);
-    flag2 = 0x8;
-    rt_trace_override_state(&kSiteRel, &flag2);
-    resolve_net(0x00);
-    put_bits(4, 0x7, 0x7);
-    rt_trace_slot_end();
-    CHECK(rt_trace_halted() == 0);
-    put_bits(4, 0x8);
+    put_bits(net, 2, 0x0);
     rt_trace_slot_end();
     CHECK(rule() == "R14.2");
 }
 
-// B10: the net took the forced value when the resolver next ran, a delta later, so the next statement of the forcing
-// process read the old one.
-TEST_CASE("trace check: a force of a net that stores nothing into it at once is found (R14.3, B10)") {
+// B10, B26: a `force` or a `release` left the net to its resolver process, so the next statement of the process
+// read the old value.
+TEST_CASE("trace check: a force or a release of a net that the resolver does not store at once is found (R14.3, B10, B26)") {
     rt_trace_begin();
     reset_overrides();
     rt_trace_region(RT_TRACE_REG_ACTIVE);
-    flag = 0xf;
-    rt_trace_override_state(&kSiteSt, &flag);
-    put_val(val, 0xa);
+    force_state(0xa);
     parked(&proc_a);
     CHECK(rule() == "R14.3");
-    CHECK(has(rt_trace_report(), "a force took no effect at once"));
-    CHECK(has(rt_trace_report(), "force's store of a net force site's mask at design.sv:22:5"));
+    CHECK(has(rt_trace_report(), "a force or a release of a net did not give it its value at once"));
+    CHECK(has(rt_trace_report(), "store of a net's mask of forced bits at design.sv:22:5"));
+
+    rt_trace_begin();
+    reset_overrides();
+    rt_trace_region(RT_TRACE_REG_ACTIVE);
+    force_net(0xa);
+    release_state();
+    parked(&proc_a);
+    CHECK(rule() == "R14.3");
+
+    // With the resolver's store in the statement, nothing is owed.
+    rt_trace_begin();
+    reset_overrides();
+    rt_trace_region(RT_TRACE_REG_ACTIVE);
+    force_net(0xa);
+    release_state();
+    resolve_net(0xc3);
+    parked(&proc_b);
+    CHECK(rt_trace_halted() == 0);
 
     // A variable's force is the same: the store of the state puts it in force, and the value follows in its statement.
     rt_trace_begin();
@@ -3312,38 +3282,6 @@ TEST_CASE("trace check: a force of a net that stores nothing into it at once is 
     rt_trace_override_state(&kForceSt, &force_site);
     rt_trace_region(RT_TRACE_REG_INACTIVE);
     CHECK(rule() == "R14.3");
-}
-
-// B26: `release` left the net to its resolver process, so the next statement read the forced value.
-TEST_CASE("trace check: a release of a net that the resolver does not store at once is found (R14.3, B26)") {
-    rt_trace_begin();
-    reset_overrides();
-    rt_trace_region(RT_TRACE_REG_ACTIVE);
-    resolve_net(0x00);
-    force_net(0xa);
-    release_net();
-    parked(&proc_a);
-    CHECK(rule() == "R14.3");
-    CHECK(has(rt_trace_report(), "a release of a net did not give it the value of its drivers at once"));
-    CHECK(has(rt_trace_report(), "w[5:2] was not resolved"));
-
-    // With the resolver's store in the statement, nothing is owed; and a release of a site that was never forced
-    // (nothing known of it) owes nothing.
-    rt_trace_begin();
-    reset_overrides();
-    rt_trace_region(RT_TRACE_REG_ACTIVE);
-    resolve_net(0x00);
-    force_net(0xa);
-    release_net();
-    resolve_net(0xc3);
-    parked(&proc_b);
-    CHECK(rt_trace_halted() == 0);
-    rt_trace_begin();
-    reset_overrides();
-    rt_trace_region(RT_TRACE_REG_ACTIVE);
-    release_net();
-    parked(&proc_a);
-    CHECK(rt_trace_halted() == 0);
 }
 
 namespace {
@@ -3409,7 +3347,7 @@ TEST_CASE("trace check: a design that forces, releases, assigns and deassigns ru
     rt_trace_counts after{};
     rt_trace_totals(&after);
     CHECK(after.override_states > before.override_states + 10);
-    CHECK(after.override_applies > before.override_applies + 5);
+    CHECK(after.override_applies > before.override_applies + 1);
     CHECK(after.override_resolves > before.override_resolves);
 }
 #endif // CLOTHO_EXTRA_ASSERTS

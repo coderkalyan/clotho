@@ -30,12 +30,10 @@ Their sorted runtime range set overlaid at settle time is built for a static
 per-cycle schedule. Force state must be runtime (conditional/impure RHS), which
 we adopt, but clotho's continuous drivers are already processes and multi-driver
 nets already resolve through a generated resolver process, so force fits that
-machinery. A flat per-signal override state plus a generated process is cheaper
-for the whole-signal case, and constant selects give compile-time ranges, so a
-per-site `{active, val}` pair with a positioned store is exact; a range vector
-would be needed only for runtime-variable bounds, which 10.6.2 forbids. A design
-with no force/assign pays exactly zero (no state, gate or branch): overhead is
-scoped to the statically known forceable set.
+machinery. A flat per-signal override state plus a generated process
+is enough, since a net's force selects are constant (10.6.2) and so is the range
+each statement writes. A design with no force/assign pays exactly zero (no
+state, gate or branch): overhead is scoped to the statically known forceable set.
 
 ## Variables
 
@@ -90,20 +88,19 @@ scoped to the statically known forceable set.
   release, drivers, output ports and gate terminals all use it; `bits_place`
   turns a range of those bits back into a place.
 - A forced net always resolves through `emit_wire_resolvers` (even
-  single-driver or undriven). The resolver builds the value in a cell (a frame
-  cell; a hidden `<net>$next` signal for an unpacked net, which the stack may not
-  hold) — the driven value, then the forced bits (positioned stores; a bitwise
-  mask/or would corrupt z) — and the net takes the cell in **one**
-  store, since two stores would show readers the driven value for an instant (an
-  edge and a change the force forbids).
-- **Forced state.** The net is cut at the ends of the bits of all its `force`
-  statements into segments, each covered by a statement wholly or not at all.
-  A segment has `owner` (the statement in charge), `owned` (one bit per bit,
-  set while forced) and `val`. A force fills the segments it covers, so the force
-  executed last has each bit; `release` clears the bits it names from `owned`;
-  the re-evaluation process of a statement writes only the segments it still
-  owns. So code grows with what each statement covers, and not with the number of
-  other statements on the same bits.
+  single-driver or undriven), the one place that lays forced bits over the
+  driven value. The resolver builds the value in a cell (a frame cell; a hidden
+  `<net>$next` signal for an unpacked net, which the stack may not hold) and the
+  net takes the cell in **one** store, since two stores would show readers the
+  driven value for an instant (an edge and a change the force forbids).
+- **Forced state**, for each packed leaf a `force` reaches (the whole of a
+  packed net, or an element or member of an unpacked one): `val`, the value of
+  the forced bits; `forced`, one bit per bit; and `owner`, for each bit the
+  statement that forced it last. A force writes `val` and `owner` over its bits,
+  sets them in `forced` and calls the resolver; a release clears them in
+  `forced` and calls it; the re-evaluation process of a statement writes the bits
+  of `val` it still owns. A statement's code does not depend on the other
+  statements of the net. Partly forced leaves are copied bit by bit in a loop.
 - **Where the driven value is.** A packed net's drivers write driver slots, which
   the resolver folds. An unpacked net is not folded: its drivers write
   `<net>$driven`, a hidden signal of the net's type, in place of the net
@@ -113,7 +110,7 @@ scoped to the statically known forceable set.
   between drivers and net value; the force sits on the net value past it, so a
   force and a release take effect at once and an in-flight driver change lands
   under an active force without disturbing it. With both delay and force
-  (`net_delay_shadow_`), the resolver keeps hidden `$fold` (undelayed) and
+  (`ForcedNet::delay`), the resolver keeps hidden `$fold` (undelayed) and
   `$delayed` (through the inertial store, which compares against `$delayed`,
   not the net); the net is `$delayed` with the forced bits overlaid, stored once.
   A release overwrites freed bits of `$delayed` with `$fold` and re-stores

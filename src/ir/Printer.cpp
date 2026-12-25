@@ -226,12 +226,8 @@ private:
                 return "force_apply";
             case OverrideKind::AssignApply:
                 return "assign_apply";
-            case OverrideKind::SiteApply:
-                return "site_apply";
             case OverrideKind::Resolve:
                 return "resolve";
-            case OverrideKind::SiteRelease:
-                return "site_release";
         }
         return "?";
     }

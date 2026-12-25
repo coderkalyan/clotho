@@ -1281,8 +1281,8 @@ void Lowerer::emit_wire_resolvers() {
         // The overlay is built in a frame cell of the resolver function instead.
         const auto                             fs_it = forced_nets_.find(net_u);
         const ForcedNet*                       fn    = fs_it != forced_nets_.end() ? &fs_it->second : nullptr;
-        const std::span<const NetForceSegment> segments =
-          fn != nullptr ? force_segments(net_u) : std::span<const NetForceSegment>();
+        const std::span<const NetForceLeaf>    leaves =
+          fn != nullptr ? std::span<const NetForceLeaf>(fn->leaves) : std::span<const NetForceLeaf>();
         const ir::Ref                       net_ty = module_.signal(net).type;
         // The net's value as the overlay builds it, a fresh lvalue per use: a frame
         // cell, or for an unpacked net, which the stack may not hold, a signal.
@@ -1326,19 +1326,29 @@ void Lowerer::emit_wire_resolvers() {
             } else {
                 b.agg_copy(cell(), b.signal(driven->second, l), net_ty, l);
             }
-            for (const NetForceSegment& seg : segments) {
-                copy_owned_bits(
-                  seg,
+            for (const NetForceLeaf& leaf : leaves) {
+                copy_forced_bits(
+                  leaf,
                   0,
-                  seg.width,
-                  [&] { return bits_place(cell(), *fn->type, seg.lo, seg.width, b, l); },
-                  [&] { return b.signal(seg.val, l); },
+                  leaf.width,
+                  [&] { return bits_place(cell(), *fn->type, leaf.lo, leaf.width, b, l); },
+                  [&] { return b.signal(leaf.val, l); },
                   b,
                   l);
             }
+            // The trace checker reads a packed net's mask and value.
+            std::optional<ir::Place> flag, val;
+            if (fn->type->isIntegral()) {
+                flag = b.signal(leaves.front().forced, l);
+                val  = b.signal(leaves.front().val, l);
+            }
             const ir::Index store = stored ? b.agg_copy(b.signal(net, l), cell(), net_ty, l)
                                            : b.assign(b.signal(net, l), b.load(cell(), l), l);
-            b.mark_override(store, ir::OverrideKind::Resolve);
+            if (flag) {
+                b.mark_override(store, ir::OverrideKind::Resolve, *flag, *val);
+            } else {
+                b.mark_override(store, ir::OverrideKind::Resolve);
+            }
         } else if (!delayed) {
             // An unpacked array net reaches here only when nothing drives it (a
             // driver's slot is refused for one), and the pull, or the z, of a
@@ -1347,16 +1357,16 @@ void Lowerer::emit_wire_resolvers() {
         }
 
         std::vector<ir::WaitEvent> wait_events;
-        wait_events.reserve(slots.size() + segments.size() * 2 + 2);
+        wait_events.reserve(slots.size() + leaves.size() * 2 + 2);
         for (const ir::Signal s : slots) {
             wait_events.push_back(ir::WaitEvent{ .signal = s, .edge = ir::Edge::Any });
         }
         if (stored) {
             wait_events.push_back(ir::WaitEvent{ .signal = driven->second, .edge = ir::Edge::Any });
         }
-        for (const NetForceSegment& seg : segments) {
-            wait_events.push_back(ir::WaitEvent{ .signal = seg.owned, .edge = ir::Edge::Any });
-            wait_events.push_back(ir::WaitEvent{ .signal = seg.val, .edge = ir::Edge::Any });
+        for (const NetForceLeaf& leaf : leaves) {
+            wait_events.push_back(ir::WaitEvent{ .signal = leaf.forced, .edge = ir::Edge::Any });
+            wait_events.push_back(ir::WaitEvent{ .signal = leaf.val, .edge = ir::Edge::Any });
         }
         if (delayed && forced) {
             // The delayed fold landing changes the net, which is built from it.
@@ -1789,8 +1799,13 @@ void Lowerer::register_net_force_site(const ProceduralAssignStatement& s,
     }
     ForcedNet& forced    = forced_nets_[net_u];
     forced.type          = &root.getType();
-    stmt_force_site_[&s] = std::pair{ net_u, static_cast<uint32_t>(forced.sites.size()) };
-    forced.sites.push_back(bits);
+    const auto idx       = static_cast<uint32_t>(forced.sites.size());
+    stmt_force_site_[&s] = std::pair{ net_u, idx };
+    NetForceSite site{ .bits = bits, .leaf = force_leaf(forced, sit->second, bits.lo) };
+    site.rhs = companion_signal(sit->second,
+                                "$force_rhs" + std::to_string(idx),
+                                make_int_type(static_cast<uint32_t>(bits.width), /*four_state=*/true));
+    forced.sites.push_back(site);
     if (net_delay_.contains(net_u)) {
         if (!forced.delay) {
             const std::string net_name = module_.signal(sit->second).name;
@@ -1896,49 +1911,51 @@ ir::Index Lowerer::site_const(uint32_t id, hir::Builder& b, ir::SourceLoc l) {
     return b.constant(module_.pool.put_int(make_int_type(32, false), id), l);
 }
 
-std::span<const Lowerer::NetForceSegment> Lowerer::force_segments(uint32_t net) {
-    ForcedNet& forced = forced_nets_.at(net);
-    if (!forced.segments.empty()) {
-        return forced.segments;
-    }
-    // Sweep the ends of the sites: a segment lies between two neighbouring ones,
-    // where some site covers the bits.
-    std::vector<std::pair<uint64_t, int>> ends;
-    ends.reserve(forced.sites.size() * 2);
-    for (const NetBits& site : forced.sites) {
-        ends.emplace_back(site.lo, 1);
-        ends.emplace_back(site.lo + site.width, -1);
-    }
-    std::sort(ends.begin(), ends.end());
-    int covering = 0;
-    for (size_t i = 0; i + 1 < ends.size(); ++i) {
-        covering += ends[i].second;
-        const uint64_t lo = ends[i].first, hi = ends[i + 1].first;
-        if (covering == 0 || lo == hi) {
-            continue;
+uint32_t Lowerer::force_leaf(ForcedNet& forced, ir::Signal net, uint64_t bit) {
+    // Walk to the packed value that holds `bit`, as bits_place does.
+    const slang::ast::Type* type = forced.type;
+    uint64_t                lo   = 0;
+    for (;;) {
+        const slang::ast::Type& t = type->getCanonicalType();
+        if (const auto* arr = t.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
+            const uint64_t w = flat_width(arr->elementType);
+            lo += (bit - lo) / w * w;
+            type = &arr->elementType;
+        } else if (t.isUnpackedStruct()) {
+            for (const FieldSymbol& f : t.as<Scope>().membersOfType<FieldSymbol>()) {
+                const uint64_t w = flat_width(f.getType());
+                type             = &f.getType();
+                if (bit < lo + w) {
+                    break;
+                }
+                lo += w;
+            }
+        } else {
+            break;
         }
-        NetForceSegment seg{ .lo = lo, .width = static_cast<uint32_t>(hi - lo) };
-        const auto      signal = static_cast<ir::Signal>(net);
-        const auto      state  = [&](const char* tag, ir::Ref type) {
-            return companion_signal(signal, tag + std::to_string(forced.segments.size()), type);
-        };
-        seg.owner = state("$force_owner", make_int_type(32, false));
-        seg.owned = state("$force_owned", make_int_type(std::max(seg.width, 32U), false));
-        seg.val   = state("$force_val", make_int_type(seg.width, /*four_state=*/true));
-        seg.bit   = companion_signal(signal, "$force_bit", make_int_type(32, false));
-        forced.segments.push_back(seg);
     }
-    return forced.segments;
-}
+    for (uint32_t i = 0; i < forced.leaves.size(); ++i) {
+        if (forced.leaves[i].lo == lo) {
+            return i;
+        }
+    }
 
-std::span<const Lowerer::NetForceSegment> Lowerer::segments_within(std::span<const NetForceSegment> segments,
-                                                                   uint64_t                         lo,
-                                                                   uint64_t                         width) {
-    const auto first =
-      std::ranges::partition_point(segments, [&](const NetForceSegment& s) { return s.lo + s.width <= lo; });
-    const auto last = std::ranges::partition_point(std::ranges::subrange(first, segments.end()),
-                                                   [&](const NetForceSegment& s) { return s.lo < lo + width; });
-    return { first, last };
+    NetForceLeaf  leaf{ .lo = lo, .width = static_cast<uint32_t>(flat_width(*type)) };
+    const ir::Ref i32 = make_int_type(32, false);
+    ir::Type      owners;
+    owners.kind      = ir::Type::Kind::UnpackedArray;
+    owners.element   = i32;
+    owners.left      = static_cast<int32_t>(leaf.width - 1);
+    owners.right     = 0;
+    leaf.owner_type  = module_.pool.put(ir::Item{ owners });
+    const auto state = [&](const char* tag, ir::Ref ty) { return companion_signal(net, tag + std::to_string(lo), ty); };
+    leaf.val         = state("$force_val", make_int_type(leaf.width, /*four_state=*/true));
+    leaf.forced      = state("$force_mask", make_int_type(std::max(leaf.width, 32U), false));
+    leaf.owner       = state("$force_owner", leaf.owner_type);
+    leaf.bit         = state("$force_bit", i32);
+    leaf.found       = state("$force_found", i32);
+    forced.leaves.push_back(leaf);
+    return static_cast<uint32_t>(forced.leaves.size() - 1);
 }
 
 ir::Index Lowerer::value_bits(ir::Index     value,
@@ -1962,13 +1979,13 @@ ir::Index Lowerer::landing_bits(ir::Index      value,
     return value_bits(value, select_width, bits.skip, static_cast<uint32_t>(bits.width), b, l);
 }
 
-ir::Index Lowerer::owned_bits_const(const NetForceSegment& seg,
-                                    uint32_t               first,
-                                    uint32_t               count,
-                                    bool                   inside,
-                                    hir::Builder&          b,
-                                    ir::SourceLoc          l) {
-    const uint32_t w   = std::max(seg.width, 32U);
+ir::Index Lowerer::forced_mask(const NetForceLeaf& leaf,
+                               uint32_t            first,
+                               uint32_t            count,
+                               bool                inside,
+                               hir::Builder&       b,
+                               ir::SourceLoc       l) {
+    const uint32_t w   = std::max(leaf.width, 32U);
     const auto     run = [](uint32_t n, bool one) {
         slang::SVInt v(n, 0, /*isSigned=*/false);
         if (one) {
@@ -1988,70 +2005,50 @@ ir::Index Lowerer::owned_bits_const(const NetForceSegment& seg,
     return b.constant(svint_to_ref(v, make_int_type(w, false)), l);
 }
 
-void Lowerer::add_net_force_reeval(const AssignmentExpression&      a,
-                                   std::span<const NetForceSegment> segments,
-                                   const NetBits&                   bits,
-                                   uint32_t                         id,
-                                   ir::SourceLoc                    l) {
-    hir::Builder rb(module_);
-    // Whether this statement still forces a bit of the segment.
-    const auto holds = [&](const NetForceSegment& seg) {
-        const ir::Index owner = site_is(seg.owner, id, rb, l);
-        const ir::Index owned = rb.load(rb.signal(seg.owned, l), l);
-        const ir::Index some =
-          rb.binary(hir::Inst::Tag::Ne, owned, owned_bits_const(seg, 0, seg.width, /*inside=*/false, rb, l), l);
-        return rb.binary(hir::Inst::Tag::Land, owner, some, l);
-    };
-    ir::Index pred = holds(segments.front());
-    for (const NetForceSegment& seg : segments.subspan(1)) {
-        pred = rb.binary(hir::Inst::Tag::Lor, pred, holds(seg), l);
-    }
-    rb.open_region();
-    const auto      select_w = static_cast<uint32_t>(a.left().type->getBitWidth());
-    const ir::Index value    = landing_bits(lower_expr(a.right(), rb), select_w, bits, rb, l);
-    const auto      store    = [&](const NetForceSegment& seg) {
-        const ir::Index part = value_bits(
-          value, static_cast<uint32_t>(bits.width), static_cast<uint32_t>(seg.lo - bits.lo), seg.width, rb, l);
-        rb.assign(rb.signal(seg.val, l), part, l);
-    };
-    if (segments.size() == 1) {
-        store(segments.front());
-    } else {
-        for (const NetForceSegment& seg : segments) {
-            const ir::Index mine = holds(seg);
-            rb.open_region();
-            store(seg);
-            const ir::ExtraSlice then_r = rb.close_region();
-            rb.open_region();
-            const ir::ExtraSlice else_r = rb.close_region();
-            rb.cond(mine, then_r, else_r, l);
-        }
-    }
-    const ir::ExtraSlice then_r = rb.close_region();
-    rb.open_region();
-    const ir::ExtraSlice else_r = rb.close_region();
-    rb.cond(pred, then_r, else_r, l);
-    add_continuous_process(continuous_events(a.right()), l, rb);
+template<typename Body>
+void Lowerer::for_each_bit(const NetForceLeaf& leaf,
+                           uint32_t            first,
+                           uint32_t            count,
+                           Body                body,
+                           hir::Builder&       b,
+                           ir::SourceLoc       l) {
+    const ir::Ref i32 = make_int_type(32, false);
+    const auto    bit = [&] { return b.signal(leaf.bit, l); };
+    b.assign(bit(), iconst(i32, first, b, l), l);
+
+    b.open_region();
+    const ir::Index      pred   = b.binary(hir::Inst::Tag::ULt, b.load(bit(), l), iconst(i32, first + count, b, l), l);
+    const ir::ExtraSlice cond_r = b.close_region();
+
+    b.open_region();
+    body(b.load(bit(), l));
+    const ir::ExtraSlice body_r = b.close_region();
+
+    b.open_region();
+    b.assign(bit(), b.binary(hir::Inst::Tag::Add, b.load(bit(), l), iconst(i32, 1, b, l), l), l);
+    const ir::ExtraSlice step_r = b.close_region();
+
+    b.loop(cond_r, pred, body_r, step_r, /*bottom_test=*/false, l);
 }
 
 // All the bits go in one store when all of them are forced.
 template<typename Dst, typename Src>
-void Lowerer::copy_owned_bits(const NetForceSegment& seg,
-                              uint32_t               first,
-                              uint32_t               count,
-                              Dst                    dst,
-                              Src                    src,
-                              hir::Builder&          b,
-                              ir::SourceLoc          l) {
-    const auto masked = [&] {
-        const ir::Index owned = b.load(b.signal(seg.owned, l), l);
-        return b.binary(hir::Inst::Tag::Band, owned, owned_bits_const(seg, first, count, /*inside=*/true, b, l), l);
-    };
+void Lowerer::copy_forced_bits(const NetForceLeaf& leaf,
+                               uint32_t            first,
+                               uint32_t            count,
+                               Dst                 dst,
+                               Src                 src,
+                               hir::Builder&       b,
+                               ir::SourceLoc       l) {
     const auto part = [&](ir::Place p) {
-        return count == seg.width ? p : b.part_select(p, first + count - 1, first, l);
+        return count == leaf.width ? p : b.part_select(p, first + count - 1, first, l);
     };
+    const ir::Index mask = b.binary(hir::Inst::Tag::Band,
+                                    b.load(b.signal(leaf.forced, l), l),
+                                    forced_mask(leaf, first, count, /*inside=*/true, b, l),
+                                    l);
     const ir::Index all =
-      b.binary(hir::Inst::Tag::CaseEq, masked(), owned_bits_const(seg, first, count, /*inside=*/true, b, l), l);
+      b.binary(hir::Inst::Tag::CaseEq, mask, forced_mask(leaf, first, count, /*inside=*/true, b, l), l);
 
     b.open_region();
     b.assign(part(dst()), b.load(part(src()), l), l);
@@ -2059,40 +2056,78 @@ void Lowerer::copy_owned_bits(const NetForceSegment& seg,
 
     b.open_region();
     if (count > 1) {
-        const ir::Index some =
-          b.binary(hir::Inst::Tag::Ne, masked(), owned_bits_const(seg, 0, seg.width, /*inside=*/false, b, l), l);
-        b.open_region();
-        const ir::Ref i32 = make_int_type(32, false);
-        const auto    bit = [&] { return b.signal(seg.bit, l); };
-        b.assign(bit(), iconst(i32, first, b, l), l);
-
-        b.open_region();
-        const ir::Index pred = b.binary(hir::Inst::Tag::ULt, b.load(bit(), l), iconst(i32, first + count, b, l), l);
-        const ir::ExtraSlice cond_r = b.close_region();
-
-        b.open_region();
-        const ir::Index owns = b.load(b.bit_select(b.signal(seg.owned, l), b.load(bit(), l), l), l);
-        b.open_region();
-        const ir::Index from = b.load(b.bit_select(src(), b.load(bit(), l), l), l);
-        b.assign(b.bit_select(dst(), b.load(bit(), l), l), from, l);
-        const ir::ExtraSlice copy_r = b.close_region();
-        b.open_region();
-        const ir::ExtraSlice skip_r = b.close_region();
-        b.cond(owns, copy_r, skip_r, l);
-        const ir::ExtraSlice body_r = b.close_region();
-
-        b.open_region();
-        b.assign(bit(), b.binary(hir::Inst::Tag::Add, b.load(bit(), l), iconst(i32, 1, b, l), l), l);
-        const ir::ExtraSlice step_r = b.close_region();
-
-        b.loop(cond_r, pred, body_r, step_r, /*bottom_test=*/false, l);
-        const ir::ExtraSlice loop_r = b.close_region();
-        b.open_region();
-        const ir::ExtraSlice none_r = b.close_region();
-        b.cond(some, loop_r, none_r, l);
+        const auto one_bit = [&](ir::Index i) {
+            const ir::Index forced = b.load(b.bit_select(b.signal(leaf.forced, l), i, l), l);
+            b.open_region();
+            b.assign(b.bit_select(dst(), i, l), b.load(b.bit_select(src(), i, l), l), l);
+            const ir::ExtraSlice copy_r = b.close_region();
+            b.open_region();
+            const ir::ExtraSlice skip_r = b.close_region();
+            b.cond(forced, copy_r, skip_r, l);
+        };
+        for_each_bit(leaf, first, count, one_bit, b, l);
     }
     const ir::ExtraSlice part_r = b.close_region();
     b.cond(all, whole_r, part_r, l);
+}
+
+void Lowerer::add_net_force_reeval(const AssignmentExpression& a,
+                                   const NetForceLeaf&         leaf,
+                                   const NetForceSite&         site,
+                                   uint32_t                    id,
+                                   ir::SourceLoc               l) {
+    hir::Builder  rb(module_);
+    const ir::Ref i32   = make_int_type(32, false);
+    const auto    first = static_cast<uint32_t>(site.bits.lo - leaf.lo);
+    const auto    count = static_cast<uint32_t>(site.bits.width);
+    const auto    owns  = [&](ir::Index i) {
+        const ir::Index who = rb.load(rb.elem_select(rb.signal(leaf.owner, l), i, leaf.owner_type, l), l);
+        return rb.binary(hir::Inst::Tag::CaseEq, who, site_const(id, rb, l), l);
+    };
+    const auto when = [&](ir::Index pred, auto then) {
+        rb.open_region();
+        then();
+        const ir::ExtraSlice then_r = rb.close_region();
+        rb.open_region();
+        const ir::ExtraSlice else_r = rb.close_region();
+        rb.cond(pred, then_r, else_r, l);
+    };
+
+    // Whether this statement still forces a bit: once it does not, its right-hand
+    // side is not evaluated.
+    rb.assign(rb.signal(leaf.found, l), iconst(i32, 0, rb, l), l);
+    for_each_bit(
+      leaf,
+      first,
+      count,
+      [&](ir::Index i) {
+          const ir::Index forced = rb.load(rb.bit_select(rb.signal(leaf.forced, l), i, l), l);
+          when(rb.binary(hir::Inst::Tag::Land, owns(i), forced, l),
+               [&] { rb.assign(rb.signal(leaf.found, l), iconst(i32, 1, rb, l), l); });
+      },
+      rb,
+      l);
+    const ir::Index found =
+      rb.binary(hir::Inst::Tag::CaseEq, rb.load(rb.signal(leaf.found, l), l), iconst(i32, 1, rb, l), l);
+    when(found, [&] {
+        const auto      select_w = static_cast<uint32_t>(a.left().type->getBitWidth());
+        const ir::Index value    = landing_bits(lower_expr(a.right(), rb), select_w, site.bits, rb, l);
+        rb.assign(rb.signal(site.rhs, l), value, l);
+        for_each_bit(
+          leaf,
+          first,
+          count,
+          [&](ir::Index i) {
+              when(owns(i), [&] {
+                  const ir::Index from = rb.binary(hir::Inst::Tag::Sub, i, iconst(i32, first, rb, l), l);
+                  const ir::Index bit  = rb.load(rb.bit_select(rb.signal(site.rhs, l), from, l), l);
+                  rb.assign(rb.bit_select(rb.signal(leaf.val, l), i, l), bit, l);
+              });
+          },
+          rb,
+          l);
+    });
+    add_continuous_process(continuous_events(a.right()), l, rb);
 }
 
 // `force_site === id` (CaseEq never yields x; the site is 2-state anyway). `state_lv`, when
@@ -2281,32 +2316,40 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
                 lower_expr(a.right(), b);
                 return;
             }
-            const auto [net_u, idx]                         = *it->second;
-            const std::span<const NetForceSegment> all      = force_segments(net_u);
-            const ForcedNet&                       fn       = forced_nets_.at(net_u);
-            const NetBits&                         bits     = fn.sites[idx];
-            const std::span<const NetForceSegment> mine     = segments_within(all, bits.lo, bits.width);
-            const auto                             net      = static_cast<ir::Signal>(net_u);
-            const uint32_t                         id       = idx + 1;
-            const auto                             select_w = static_cast<uint32_t>(a.left().type->getBitWidth());
-            const ir::Index                        rhs = landing_bits(lower_expr(a.right(), b), select_w, bits, b, l);
-            for (const NetForceSegment& seg : mine) {
-                const ir::Index part = value_bits(
-                  rhs, static_cast<uint32_t>(bits.width), static_cast<uint32_t>(seg.lo - bits.lo), seg.width, b, l);
-                // The force executed last has the segment.
-                b.assign(b.signal(seg.owner, l), site_const(id, b, l), l);
-                const ir::Place flag = b.signal(seg.owned, l);
-                const ir::Index on   = owned_bits_const(seg, 0, seg.width, /*inside=*/true, b, l);
-                b.mark_override(b.assign(flag, on, l), ir::OverrideKind::SiteState);
-                const ir::Place val_lv = b.signal(seg.val, l);
-                b.assign(val_lv, part, l);
-                // Eager positioned apply so a same-instant read (`force n=v; if
-                // (n===v)`) sees it — the resolver would otherwise update n one delta
-                // later. The resolver re-affirms the same value when it runs.
-                const ir::Place net_lv = bits_place(b.signal(net, l), *fn.type, seg.lo, seg.width, b, l);
-                b.mark_override(b.assign(net_lv, part, l), ir::OverrideKind::SiteApply, flag, val_lv);
+            const auto [net_u, idx]      = *it->second;
+            const ForcedNet&    fn       = forced_nets_.at(net_u);
+            const NetForceSite& site     = fn.sites[idx];
+            const NetForceLeaf& leaf     = fn.leaves[site.leaf];
+            const auto          first    = static_cast<uint32_t>(site.bits.lo - leaf.lo);
+            const auto          count    = static_cast<uint32_t>(site.bits.width);
+            const auto          select_w = static_cast<uint32_t>(a.left().type->getBitWidth());
+            const ir::Index     rhs      = landing_bits(lower_expr(a.right(), b), select_w, site.bits, b, l);
+            const ir::Place     val      = b.signal(leaf.val, l);
+            b.assign(count == leaf.width ? val : b.part_select(val, first + count - 1, first, l), rhs, l);
+            // The force executed last has each bit.
+            for_each_bit(
+              leaf,
+              first,
+              count,
+              [&](ir::Index i) {
+                  b.assign(b.elem_select(b.signal(leaf.owner, l), i, leaf.owner_type, l), site_const(idx + 1, b, l), l);
+              },
+              b,
+              l);
+            const ir::Place flag = b.signal(leaf.forced, l);
+            const ir::Index on   = b.binary(hir::Inst::Tag::Bor,
+                                            b.load(b.signal(leaf.forced, l), l),
+                                            forced_mask(leaf, first, count, /*inside=*/true, b, l),
+                                            l);
+            const ir::Index mark = b.assign(flag, on, l);
+            // The trace checker follows packed nets.
+            if (fn.type->isIntegral()) {
+                b.mark_override(mark, ir::OverrideKind::SiteState);
             }
-            add_net_force_reeval(a, mine, bits, id, l);
+            // The net takes the value at once, so that a read in the same instant
+            // (`force n = v; if (n === v)`) sees it.
+            b.call(net_resolver_fn(net_u), {}, l);
+            add_net_force_reeval(a, leaf, site, idx + 1, l);
             return;
         }
         const ir::ForceState* fs = force_state_of(*sym);
@@ -2463,26 +2506,32 @@ void Lowerer::release_net(const Expression& lv, const ValueSymbol& root, hir::Bu
     // through the net delay as usual: the inertial store compares with `$delayed`. Only
     // the bits a site OWNS move; releasing what is not forced leaves the delay alone. The
     // resolver call below folds the drivers once more and stores the net once.
-    const std::span<const NetForceSegment> all      = force_segments(net_u);
-    const ForcedNet&                       fn       = forced_nets_.at(net_u);
-    bool                                   released = false;
-    for (const NetForceSegment& seg : segments_within(all, bits.lo, bits.width)) {
-        const uint64_t from  = std::max(seg.lo, bits.lo);
-        const uint64_t to    = std::min(seg.lo + seg.width, bits.lo + bits.width);
-        const auto     first = static_cast<uint32_t>(from - seg.lo);
-        const auto     count = static_cast<uint32_t>(to - from);
+    const ForcedNet& fn       = forced_nets_.at(net_u);
+    bool             released = false;
+    for (const NetForceLeaf& leaf : fn.leaves) {
+        const uint64_t from = std::max(leaf.lo, bits.lo);
+        const uint64_t to   = std::min(leaf.lo + leaf.width, bits.lo + bits.width);
+        if (from >= to) {
+            continue;
+        }
+        const auto first = static_cast<uint32_t>(from - leaf.lo);
+        const auto count = static_cast<uint32_t>(to - from);
         if (fn.delay) {
             const auto part = [&](ir::Signal sig) {
-                return bits_place(b.signal(sig, l), *fn.type, seg.lo, seg.width, b, l);
+                return bits_place(b.signal(sig, l), *fn.type, leaf.lo, leaf.width, b, l);
             };
-            copy_owned_bits(
-              seg, first, count, [&] { return part(fn.delay->delayed); }, [&] { return part(fn.delay->fold); }, b, l);
+            copy_forced_bits(
+              leaf, first, count, [&] { return part(fn.delay->delayed); }, [&] { return part(fn.delay->fold); }, b, l);
         }
-        const ir::Place flag  = b.signal(seg.owned, l);
-        const ir::Index owned = b.load(b.signal(seg.owned, l), l);
-        const ir::Index kept =
-          b.binary(hir::Inst::Tag::Band, owned, owned_bits_const(seg, first, count, /*inside=*/false, b, l), l);
-        b.mark_override(b.assign(flag, kept, l), ir::OverrideKind::SiteRelease);
+        const ir::Place flag = b.signal(leaf.forced, l);
+        const ir::Index kept = b.binary(hir::Inst::Tag::Band,
+                                        b.load(b.signal(leaf.forced, l), l),
+                                        forced_mask(leaf, first, count, /*inside=*/false, b, l),
+                                        l);
+        const ir::Index mark = b.assign(flag, kept, l);
+        if (fn.type->isIntegral()) {
+            b.mark_override(mark, ir::OverrideKind::SiteState);
+        }
         released = true;
     }
     if (released) {
