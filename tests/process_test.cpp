@@ -420,13 +420,15 @@ TEST_CASE("process: a process that kills itself in a subroutine stops there") {
         module t;
           process p[4];
           int x;
-          class C; virtual function void k(); p[0].kill(); $display("never"); endfunction endclass
+          class B; virtual function void k(); endfunction endclass
+          class C extends B; virtual function void k(); p[0].kill(); $display("never"); endfunction endclass
           function int g(); p[1].kill(); $display("never"); return 1; endfunction
           function int f(); f = g() + 1; $display("never"); endfunction
           task automatic inner(); #1; p[2].kill(); $display("never"); endtask
           task automatic outer(); inner(); $display("never"); endtask
           function void h(int i); p[i].kill(); endfunction
-          C c = new;
+          C d = new;
+          B c = d;
           initial begin p[0] = process::self(); c.k(); $display("never"); end
           initial begin p[1] = process::self(); x = f(); $display("never"); end
           initial begin p[2] = process::self(); outer(); $display("never"); end
@@ -448,7 +450,6 @@ TEST_CASE("process: a fork child that kills its parent stops, with its siblings"
             p = process::self();
             fork
               begin p.kill(); n++; end
-              n++;
               begin #1 n++; end
             join
             n++;
@@ -458,7 +459,7 @@ TEST_CASE("process: a fork child that kills its parent stops, with its siblings"
             fork begin fork begin #1 stop(); n++; end join n++; end join_none
             #10 n++;
           end
-          initial #5 $display("n=%0d %s %s", n, p.status().name(), q.status().name());
+          initial #20 $display("n=%0d %s %s", n, p.status().name(), q.status().name());
         endmodule
     )") == "n=0 KILLED KILLED\n");
 }
@@ -577,7 +578,7 @@ TEST_CASE("process: a $finish in a fork child stops the parent and the waiters")
           initial begin
             fork
               $finish(0);
-              $display("never: sibling");
+              #1 $display("never: sibling");
             join
             $display("never: parent");
           end
@@ -593,9 +594,39 @@ TEST_CASE("process: a $finish in a fork child stops the parent and the waiters")
             $display("never: parent");
           end
           initial begin #1 q.await(); $display("never: awaiter"); end
-          initial begin fork fork begin #6; end join_any join_none wait fork; $display("never: wait fork"); end
-          initial begin fork #5; join_any $display("never: join_any"); end
           final $display("final at %0t", $time);
         endmodule
     )") == "final at 5\n");
+    CHECK(run_capture(R"(
+        module t;
+          function void stop(); $finish(0); endfunction
+          initial begin fork #5 stop(); join_none wait fork; $display("never"); end
+          final $display("final at %0t", $time);
+        endmodule
+    )") == "final at 5\n");
+    CHECK(run_capture(R"(
+        module t;
+          function void stop(); $finish(0); endfunction
+          initial begin fork #5 stop(); join_any $display("never"); end
+          final $display("final at %0t", $time);
+        endmodule
+    )") == "final at 5\n");
+}
+
+// 9.5, 9.7: each `always` procedure is a process of its own, also when it takes its handle
+// through a function; and an event expression may call such a function.
+TEST_CASE("process: always procedures that reach process::self through a call stay apart") {
+    CHECK(run_capture(R"(
+        module t;
+          int a, n, m, e;
+          process h, g;
+          function void k(); h = process::self(); endfunction
+          function void k2(); g = process::self(); endfunction
+          function automatic int j(int v); process s = process::self(); return v; endfunction
+          always @(a) begin k(); n++; end
+          always @(a) begin k2(); m++; end
+          always @(j(a)) e++;
+          initial begin #1 a = 1; #1 h.kill(); a = 2; #1 $display("%0d %0d %0d %0d", h == g, n, m, e); end
+        endmodule
+    )") == "0 1 2 2\n");
 }

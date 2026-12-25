@@ -502,7 +502,7 @@ void BodyEmitter::emit_resume_polls() {
         emit_task_abort_poll();
     }
     if (design_.design_uses_process_) {
-        emit_proc_abort_poll();
+        emit_kill_check();
     }
 }
 
@@ -708,7 +708,7 @@ llvm::Value* BodyEmitter::proc_obj_pcb_slot(Ref class_ref, llvm::Value* obj) {
     return b_.CreateStructGEP(design_.members_ty(class_ref), obj, design_.member_element(class_ref, 0));
 }
 
-// Wake every thread parked in `p.await()`. Reads `next` before the wake; uses the scheduled flag.
+// Wake the threads of a waiter list. Reads `next` before the wake; uses the scheduled flag.
 void BodyEmitter::emit_wake_list(llvm::Value* head, llvm::function_ref<void(llvm::Value* thread)> push) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* nty  = event_node_ty();
@@ -759,7 +759,7 @@ void BodyEmitter::emit_proc_wake_waiters(llvm::Value* head, llvm::Value* who) {
 // Past a `$finish` nothing more runs (LRM 20.2), so an ending thread wakes nobody: the
 // waiters' frames are destroyed with the run.
 llvm::BasicBlock* BodyEmitter::emit_unless_finishing() {
-    if (!design_.queries_->design_has_finish() && !design_.queries_->has_program_initial()) {
+    if (!design_.queries_->design_has_finish()) {
         return nullptr;
     }
     auto* fn   = b_.GetInsertBlock()->getParent();
@@ -893,22 +893,6 @@ void BodyEmitter::emit_kill_check() {
     b_.CreateCondBr(b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_ABORT)), b_.getInt32(0)),
                     leave_blocks(0, exit), alive);
     b_.SetInsertPoint(alive);
-}
-
-void BodyEmitter::emit_proc_abort_poll() {
-    llvm::BasicBlock* exit = proc_abort_exit();
-    if (pcb_ == nullptr || exit == nullptr) {
-        return;
-    }
-    auto*        fn   = b_.GetInsertBlock()->getParent();
-    llvm::Value* ctl  = b_.CreateLoad(b_.getInt32Ty(), pcb_field<&rt_proc::ctl>(pcb_));
-    llvm::Value* kill = b_.CreateAnd(ctl, b_.getInt32(RT_PROC_ABORT));
-    auto*        cont = llvm::BasicBlock::Create(ctx_, "proc.alive", fn);
-    b_.CreateCondBr(b_.CreateICmpNE(kill, b_.getInt32(0)), leave_blocks(0, exit), cont);
-    b_.SetInsertPoint(cont);
-    // Suspended while we were parked (LRM 9.7): park again, remembering that the
-    // wake already arrived, until `resume`.
-    emit_proc_park_while_suspended();
 }
 
 // Polls after a park in a design that can suspend threads (LRM 9.7). Tests suspension before
@@ -1062,35 +1046,6 @@ void BodyEmitter::lower_proc_query(Index i) {
         default:
             internal_error("internal: non-query op on a proc_query");
     }
-}
-
-// Park while SUSPENDED (LRM 9.7). The source stays armed; `resume` pushes the thread when the
-// condition fires or the delay expires. This loop is dead in a design that never suspends.
-void BodyEmitter::emit_proc_park_while_suspended() {
-    if (pcb_ == nullptr || !coro_.has_value()) {
-        return;
-    }
-    auto* i32  = b_.getInt32Ty();
-    auto* fn    = b_.GetInsertBlock()->getParent();
-    auto* test  = llvm::BasicBlock::Create(ctx_, "susp.test", fn);
-    auto* park  = llvm::BasicBlock::Create(ctx_, "susp.park", fn);
-    auto* done  = llvm::BasicBlock::Create(ctx_, "susp.done", fn);
-    b_.CreateBr(test);
-
-    b_.SetInsertPoint(test);
-    llvm::Value* ctlp = pcb_field<&rt_proc::ctl>(pcb_);
-    llvm::Value* ctl  = b_.CreateLoad(i32, ctlp);
-    llvm::Value* susp =
-      b_.CreateICmpEQ(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_STATE_MASK)), b_.getInt32(RT_PROC_SUSPENDED));
-    b_.CreateCondBr(susp, park, done);
-
-    b_.SetInsertPoint(park);
-    // Record that the wake was delivered so `resume` pushes rather than waiting.
-    b_.CreateStore(b_.CreateOr(b_.CreateLoad(i32, ctlp), b_.getInt32(RT_PROC_WAKE_PENDING)), ctlp);
-    emit_suspend("susp.resume", { .kind = RT_TRACE_CTL_SUSPENDED });
-    b_.CreateBr(test);
-
-    b_.SetInsertPoint(done);
 }
 
 // `p.suspend()` (LRM 9.7). On another thread, one store. On this thread, parks immediately.

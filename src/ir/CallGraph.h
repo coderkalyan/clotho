@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -42,6 +43,17 @@ constexpr EdgeKind operator|(EdgeKind a, EdgeKind b) {
 constexpr bool intersects(EdgeKind a, EdgeKind b) {
     return (static_cast<uint8_t>(a) & static_cast<uint8_t>(b)) != 0;
 }
+
+// What running an instruction can do to the thread that runs it, besides go on.
+enum class Stop : uint8_t {
+    Run     = 1 << 0, // $finish, $stop, a fatal $fatal
+    Thread  = 1 << 1, // `kill`, `$exit`
+    Block   = 1 << 2, // `disable` of a block the thread may be in
+    Suspend = 1 << 3, // `suspend`
+};
+
+// The one Stop `i` can do, or nothing.
+std::optional<Stop> stop_of(const Ir& ir, Index i);
 
 // No function.
 inline constexpr FunctionId kNoFunction{ UINT32_MAX };

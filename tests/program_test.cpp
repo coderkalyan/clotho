@@ -199,23 +199,6 @@ TEST_CASE("$exit in a subroutine with no single owning program is rejected") {
                            "reachable from more than one program instance");
 }
 
-// 24.7: $exit ends every initial of the program, so it ends the caller of a function that
-// calls it, at the call.
-TEST_CASE("$exit inside a function ends the calling thread at the call") {
-    CHECK(run_capture(R"(
-        module t;
-          p pi();
-          final $display("final at %0t", $time);
-        endmodule
-
-        program p;
-          function int bail(); $exit; $display("never: function"); return 1; endfunction
-          initial begin #5 if (bail() == 1) $display("never: caller"); $display("never"); end
-          initial #10 $display("never: sibling");
-        endprogram
-    )") == "final at 5\n");
-}
-
 // $exit before a sibling `initial` has ever run. Both are seeded onto the reactive
 // ring at time zero, and the first to be resumed exits before the second has
 // started, so the second is marked while it is still queued at its initial

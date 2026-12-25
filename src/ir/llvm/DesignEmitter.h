@@ -515,6 +515,10 @@ private:
 
     // -- System tasks --
 
+    // Whether process `k` is an `always` that may share a thread with others, or run with
+    // none: its body is simple, and nothing it calls acts on the thread running it.
+    bool needs_no_thread(uint32_t k) const;
+
     // The head of the list of threads parked at `expect` monitor `monitor`.
     llvm::GlobalVariable* expect_queue(uint32_t monitor);
 

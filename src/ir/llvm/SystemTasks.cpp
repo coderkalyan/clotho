@@ -175,7 +175,7 @@ void BodyEmitter::lower_reactive_pend(Index i) {
     emit_reactive_push(b_, hdl);
 }
 
-// LRM 16.17. Drained whole and reset to zero (not a ring).
+// LRM 16.17. Drained whole and emptied (not a ring).
 llvm::GlobalVariable* DesignEmitter::expect_queue(uint32_t monitor) {
     if (const auto it = decls_.expect_queue.find(monitor); it != decls_.expect_queue.end()) {
         return it->second;

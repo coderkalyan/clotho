@@ -2044,8 +2044,6 @@ private:
 
     llvm::BasicBlock* proc_abort_exit() const;
 
-    void emit_proc_abort_poll();
-
     void emit_polls_with_suspend();
 
     void emit_proc_wake_marked(llvm::Value* chain);
@@ -2055,8 +2053,6 @@ private:
     llvm::Value* proc_wait_node();
 
     void lower_proc_query(Index i);
-
-    void emit_proc_park_while_suspended();
 
     void emit_proc_suspend(llvm::Value* pcb);
 

@@ -274,37 +274,38 @@ bool DesignQueries::any_proc_draws_rng() const {
 
 bool DesignQueries::ir_finishes(const Ir& ir) {
     for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-        if (ir.tag(static_cast<Index>(k)) == Inst::Tag::Finish) {
+        if (stop_of(ir, static_cast<Index>(k)) == Stop::Run) {
             return true;
         }
     }
     return false;
 }
 
-// Which subroutines can reach a $finish, and which a `kill` or `$exit`.
+// Which subroutines can reach a $finish, which a `kill` or `$exit`, and which act on the
+// thread running them.
 void DesignQueries::build_may_stop() {
     const size_t            nf = mod_.function_count();
     std::vector<FunctionId> finishing;
     std::vector<FunctionId> killing;
     std::vector<FunctionId> own_thread;
     for (size_t f = 0; f < nf; ++f) {
-        const auto id = static_cast<FunctionId>(f);
-        const Ir&  ir = mod_.function(id).ir;
-        if (ir_finishes(ir)) {
-            finishing.push_back(id);
-        }
-        bool kills = false;
-        bool acts  = false;
+        const auto id       = static_cast<FunctionId>(f);
+        const Ir&  ir       = mod_.function(id).ir;
+        bool       finishes = false;
+        bool       kills    = false;
+        bool       acts     = false;
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-            const auto      i = static_cast<Index>(k);
-            const Inst::Tag t = ir.tag(i);
-            if (t == Inst::Tag::ProgramExit) {
-                kills = true;
-            } else if (t == Inst::Tag::ProcCtl || t == Inst::Tag::ProcQuery) {
+            const auto                i    = static_cast<Index>(k);
+            const std::optional<Stop> stop = stop_of(ir, i);
+            finishes                       = finishes || stop == Stop::Run;
+            kills                          = kills || stop == Stop::Thread;
+            if (const Inst::Tag t = ir.tag(i); t == Inst::Tag::ProcCtl || t == Inst::Tag::ProcQuery) {
                 const ProcOp op = ir.extra_data<ProcCtlInfo>(ir.payload(i).extra).op;
-                kills           = kills || op == ProcOp::Kill;
                 acts            = acts || op == ProcOp::Self || op == ProcOp::DisableFork;
             }
+        }
+        if (finishes) {
+            finishing.push_back(id);
         }
         if (kills) {
             killing.push_back(id);
@@ -317,14 +318,18 @@ void DesignQueries::build_may_stop() {
     any_fn_may_kill_   = !killing.empty();
     // A DPI import's C code can call any export, hence EdgeKind::DpiExport.
     may_finish_ = calls_.reached_by(finishing, EdgeKind::Calls | EdgeKind::DpiExport);
-    may_kill_     = calls_.reached_by(killing, EdgeKind::Calls | EdgeKind::DpiExport);
-    needs_thread_ = calls_.reached_by(own_thread, EdgeKind::Calls | EdgeKind::DpiExport);
+    may_kill_   = calls_.reached_by(killing, EdgeKind::Calls | EdgeKind::DpiExport);
+    if (!own_thread.empty()) {
+        needs_thread_ = calls_.reached_by(own_thread, EdgeKind::Calls | EdgeKind::DpiExport);
+    }
 }
 
 bool DesignQueries::proc_needs_thread(const Process& p) const {
-    std::vector<FunctionId> callees;
-    calls_.callees(p, EdgeKind::Calls, callees);
-    return std::ranges::any_of(callees, [&](FunctionId f) { return needs_thread_[static_cast<uint32_t>(f)]; });
+    return !needs_thread_.empty() && std::ranges::any_of(calls_.sites(p), [&](const CallSite& site) {
+        return intersects(site.kind, EdgeKind::Calls) && std::ranges::any_of(calls_.targets(site), [&](FunctionId f) {
+                   return needs_thread_[static_cast<uint32_t>(f)];
+               });
+    });
 }
 
 size_t DesignQueries::fork_child_count() const {

@@ -18,21 +18,9 @@ namespace clotho::ir {
 
 namespace {
 
-// Whether `i` itself can keep a caller of its body from going on: it ends the run, ends the
-// thread, or disables a block that may be the caller's.
+// Whether `i` itself can keep a caller of its body from going on.
 bool stops_caller(const Ir& ir, Index i) {
-    switch (ir.tag(i)) {
-        case Inst::Tag::Finish:
-        case Inst::Tag::ProgramExit:
-        case Inst::Tag::DisableRemote:
-            return true;
-        case Inst::Tag::ProcCtl: {
-            const ProcOp op = ir.extra_data<ProcCtlInfo>(ir.payload(i).extra).op;
-            return op == ProcOp::Kill || op == ProcOp::Suspend;
-        }
-        default:
-            return false;
-    }
+    return stop_of(ir, i).has_value();
 }
 
 // What a certain call or statement is decided from: the edges a call is followed over, and
