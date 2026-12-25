@@ -759,6 +759,7 @@ TEST_CASE("virtual interface: always_comb follows the reads of a function called
                               "8 8 8 -1 8 8 7 4\n"
                               "8 8 8 3 8 8 7 4\n"
                               "8 8 8 4 8 8 7 4\n");
+}
 
 // -- Subroutines through virtual interfaces (LRM 25.9) --
 //

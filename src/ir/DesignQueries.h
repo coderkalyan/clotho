@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -121,8 +122,9 @@ public:
         return any_fn_may_finish_;
     }
 
-    // Whether instruction `i` is a call that can reach a $finish. A virtual one can wherever any
-    // subroutine does.
+    // Whether instruction `i` is a call that can reach a $finish. A virtual method call can
+    // wherever any subroutine does, a call through a virtual interface where one of the bodies
+    // it can run does.
     bool call_may_finish(const Ir& ir, Index i) const {
         switch (ir.tag(i)) {
             case Inst::Tag::Call:
@@ -130,8 +132,13 @@ public:
             case Inst::Tag::TaskCall:
                 return may_finish(ir.extra_data<TaskCallInfo>(ir.payload(i).extra).func);
             case Inst::Tag::CallVirtual:
-            case Inst::Tag::TaskCallVirtual:
-                return any_fn_may_finish();
+            case Inst::Tag::TaskCallVirtual: {
+                const VirtualCallInfo vci = ir.extra_data<VirtualCallInfo>(ir.payload(i).extra);
+                if (!vci.via_handle()) {
+                    return any_fn_may_finish();
+                }
+                return std::ranges::any_of(mod_.vif_methods[vci.slot], [&](FunctionId f) { return may_finish(f); });
+            }
             default:
                 return false;
         }
