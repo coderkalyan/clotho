@@ -187,7 +187,7 @@ index c3beab2..9a61531 100644
                  },
                  [](DiagCode, size_t, size_t, std::optional<char>) {});
 diff --git a/source/ast/SFormat.cpp b/source/ast/SFormat.cpp
-index 4e966b1..3f1de27 100644
+index b9c1e5c..31b49c9 100644
 --- a/source/ast/SFormat.cpp
 +++ b/source/ast/SFormat.cpp
 @@ -7,7 +7,9 @@
@@ -216,7 +216,7 @@ index 4e966b1..3f1de27 100644
                  break;
              case 'c':
              case 'u':
-@@ -646,6 +655,82 @@ static std::string packedToStr(const SVInt& val) {
+@@ -644,6 +653,82 @@ static std::string packedToStr(const SVInt& raw) {
      return result;
  }
  

@@ -892,7 +892,10 @@ TEST_CASE("%s handles interior NUL bytes identically in constant and run-time $s
             localparam string CB = $sformatf("%s", B);
             localparam string CB5 = $sformatf("%5s", B);
             localparam string CP4 = $sformatf("%4s", PAD);
-            string r, r5, rt, rb, rb5, rp4, sf;
+            localparam string CX = $sformatf("%5s", 32'h41xx_4243);
+            localparam string CZ = $sformatf("%5s", 32'h41zz_4243);
+            localparam string CL = $sformatf("%-5s", "ab");
+            string r, r5, rt, rb, rb5, rp4, rx, rz, rl, sf;
             reg [31:0] rv;
             byte ba[5] = '{0, "A", 0, "B", 0};
             byte pa[5] = '{"h", "i", 0, 0, 0};
@@ -903,6 +906,9 @@ TEST_CASE("%s handles interior NUL bytes identically in constant and run-time $s
                 rb = $sformatf("%s", ba);
                 rb5 = $sformatf("%5s", ba);
                 rp4 = $sformatf("%4s", pa);
+                rx = $sformatf("%5s", 32'h41xx_4243);
+                rz = $sformatf("%5s", 32'h41zz_4243);
+                rl = $sformatf("%-5s", "ab");
                 $sformat(sf, "%s", 32'h00410042);
                 $sformat(rv, "%s", 32'h00410042);
                 $display("%0d %0d %0d", C.len(), r.len(), sf.len());
@@ -912,6 +918,9 @@ TEST_CASE("%s handles interior NUL bytes identically in constant and run-time $s
                 $display("%0d %0d [%s][%s]", CB.len(), rb.len(), CB, rb);
                 $display("%0d %0d [%s][%s]", CB5.len(), rb5.len(), CB5, rb5);
                 $display("%0d %0d [%s][%s]", CP4.len(), rp4.len(), CP4, rp4);
+                $display("%0d %0d [%s][%s]", CX.len(), rx.len(), CX, rx);
+                $display("%0d %0d [%s][%s]", CZ.len(), rz.len(), CZ, rz);
+                $display("[%s][%s]", CL, rl);
                 $display("%08h", rv);
                 $display("%0d", $sformatf("%s", 32'h00410042).len());
             end
@@ -924,6 +933,9 @@ TEST_CASE("%s handles interior NUL bytes identically in constant and run-time $s
                  "2 2 [AB][AB]\n"
                  "4 4 [  AB][  AB]\n"
                  "4 4 [  hi][  hi]\n"
+                 "4 4 [ ABC][ ABC]\n"
+                 "4 4 [ ABC][ ABC]\n"
+                 "[ab   ][ab   ]\n"
                  "00410042\n"
                  "2\n");
 }

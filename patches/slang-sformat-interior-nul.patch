@@ -1,8 +1,26 @@
 diff --git a/source/ast/SFormat.cpp b/source/ast/SFormat.cpp
-index 16956c5..4e966b1 100644
+index 16956c5..b9c1e5c 100644
 --- a/source/ast/SFormat.cpp
 +++ b/source/ast/SFormat.cpp
-@@ -597,7 +597,7 @@ void formatPattern(std::string& result, const ConstantValue& arg, const Type& ty
+@@ -254,13 +254,11 @@ static void formatChar(std::string& result, const SVInt& value) {
+ 
+ static void formatString(std::string& result, const std::string& value,
+                          const FormatOptions& options) {
+-    if (options.width) {
+-        uint32_t width = *options.width;
+-        if (value.size() < width)
+-            result.append(width - value.size(), ' ');
+-    }
+-
++    if (options.width && !options.leftJustify && value.size() < *options.width)
++        result.append(*options.width - value.size(), ' ');
+     result.append(value);
++    if (options.width && options.leftJustify && value.size() < *options.width)
++        result.append(*options.width - value.size(), ' ');
+ }
+ 
+ static void formatRaw2(std::string& result, const ConstantValue& value) {
+@@ -597,7 +595,7 @@ void formatPattern(std::string& result, const ConstantValue& arg, const Type& ty
  }
  
  // LRM 21.2.1.7: %s accepts an unpacked array of byte (fixed, dynamic, or queue),
@@ -11,7 +29,7 @@ index 16956c5..4e966b1 100644
  static std::string byteArrayToStr(const ConstantValue& value) {
      auto append = [](std::string& out, const auto& elems) {
          out.reserve(elems.size());
-@@ -609,6 +609,8 @@ static std::string byteArrayToStr(const ConstantValue& value) {
+@@ -609,6 +607,8 @@ static std::string byteArrayToStr(const ConstantValue& value) {
                  continue;
              out.push_back(c);
          }
@@ -20,30 +38,30 @@ index 16956c5..4e966b1 100644
      };
  
      std::string result;
-@@ -619,6 +621,31 @@ static std::string byteArrayToStr(const ConstantValue& value) {
+@@ -619,6 +619,31 @@ static std::string byteArrayToStr(const ConstantValue& value) {
      return result;
  }
  
-+// LRM 21.2.1.7: %s drops only leading zero bytes of a packed value, keeping
-+// later zero bytes so field-width padding matches the run-time formatter.
-+static std::string packedToStr(const SVInt& val) {
++// LRM 21.2.1.7: %s drops only leading zero bytes of a packed value, treating unknown bits
++// as 0 and keeping later zero bytes so field-width padding matches the run-time formatter.
++static std::string packedToStr(const SVInt& raw) {
++    SVInt val = raw;
++    val.flattenUnknowns();
 +    int32_t msb = int32_t(val.getBitWidth() - 1);
 +    int32_t extraBits = int32_t(val.getBitWidth() % 8);
 +    std::string result;
 +    result.reserve((val.getBitWidth() + 7) / 8);
-+    auto push = [&](std::optional<uint8_t> c) {
-+        if (!c)
++    auto push = [&](uint8_t c) {
++        if (c == 0 && result.empty())
 +            return;
-+        if (*c == 0 && result.empty())
-+            return;
-+        result.push_back(char(*c));
++        result.push_back(char(c));
 +    };
 +    if (extraBits) {
-+        push(val.slice(msb, msb - extraBits + 1).as<uint8_t>());
++        push(uint8_t(val.slice(msb, msb - extraBits + 1).getRawPtr()[0] & 0xff));
 +        msb -= extraBits;
 +    }
 +    while (msb >= 7) {
-+        push(val.slice(msb, msb - 7).as<uint8_t>());
++        push(uint8_t(val.slice(msb, msb - 7).getRawPtr()[0] & 0xff));
 +        msb -= 8;
 +    }
 +    return result;
@@ -52,7 +70,7 @@ index 16956c5..4e966b1 100644
  void formatArg(std::string& result, const ConstantValue& arg, const Type& type, char specifier,
                 const FormatOptions& options, bool isStringLiteral) {
      switch (charToLower(specifier)) {
-@@ -664,7 +691,10 @@ void formatArg(std::string& result, const ConstantValue& arg, const Type& type,
+@@ -664,7 +689,10 @@ void formatArg(std::string& result, const ConstantValue& arg, const Type& type,
              return;
          case 's':
              formatString(result,
