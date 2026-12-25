@@ -60,7 +60,7 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 - Two reserved vtable slots, filled for every class (rand-less ones get trivial
   bodies: `$randomize` returns 1, `$randops` returns 0), exactly like the
   existing copy slot, so slot numbers are design-wide constants: `"$randomize"`
-  `(this, mask, static_mask)` and `"$randops"` `(this, op, arg)`. One opcode-dispatched
+  `(this, mask, static_mask, named)` and `"$randops"` `(this, op, arg)`. One opcode-dispatched
   `$randops` serves `srandom`, `rand_mode` set/query and the randstate codec:
   these are rare operations, not worth four slots. Every class currently pays 16
   descriptor bytes plus two small functions; measured +1 KB `--emit llvm` on a
@@ -68,14 +68,14 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 - `randomize` stays a genuine virtual (LRM requires it). The per-property form
   `obj.x.rand_mode(0)` resolves the ordinal statically; only the block's
   address is dynamic.
-- The generated body: `pre_randomize` (18.6.2) → the active set, each named
-  variable whose `rand_mode` is on (18.8), taken once → solve region →
-  `post_randomize` → return 1. **The masks are filters, not the active set**: the
-  body reads each variable's own mode, so a caller that does not know the
-  callee's dynamic type (recursion into a `rand` handle, plain
-  `obj.randomize()`) passes all-ones and still honours modes only the callee can
-  address. `randomize(x, y)` passes the subset, `randomize(null)` passes zero:
-  one body serves all three forms.
+- The generated body: `pre_randomize` (18.6.2) → the active set, taken once →
+  solve region → `post_randomize` → return 1. **With `named` 0 the masks are
+  filters, not the active set**: the body reads each variable's own `rand_mode`
+  (18.8), so a caller that does not know the callee's dynamic type (recursion
+  into a `rand` handle, plain `obj.randomize()`) passes all-ones and still
+  honours modes only the callee can address. `randomize(x, y)` passes the subset
+  and `randomize(null)` zero, with `named` 1: the arguments are the whole active
+  set, whatever `rand_mode` says (18.11). One body serves all three forms.
 - Step 1's solve region is straight-line `if active[k]: <field rule k>` in
   ordinal order, never folded away (the argument form varies the mask per call
   site).
