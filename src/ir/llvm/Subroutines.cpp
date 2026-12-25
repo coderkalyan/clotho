@@ -490,11 +490,10 @@ void BodyEmitter::pass_value(CallArgs& call, const Formal& formal, Plane value) 
 
 void BodyEmitter::pass_actuals(CallArgs& call, const std::string& callee, std::span<const Index> actuals) {
     if (actuals.size() != call.sig.formals.size()) {
-        throw BackendError{ ErrorReason::Internal,
-                            std::format("internal: call to '{}' passes {} arguments for {} formals",
-                                        callee,
-                                        actuals.size(),
-                                        call.sig.formals.size()) };
+        internal_error(std::format("internal: call to '{}' passes {} arguments for {} formals",
+                                   callee,
+                                   actuals.size(),
+                                   call.sig.formals.size()));
     }
     // A container is written through its address, so what waits on it is woken at the return
     // (LRM 9.4.3).
@@ -654,9 +653,8 @@ llvm::Function* Emitter::declare_dpi_import(FunctionId id) {
     auto  callee = env_->llmod.getOrInsertFunction(f.extern_name, fnty);
     auto* fn     = llvm::dyn_cast<llvm::Function>(callee.getCallee());
     if (fn == nullptr) {
-        throw BackendError{ ErrorReason::Unsupported,
-                            "DPI import '" + f.extern_name +
-                              "' conflicts with an existing symbol of a different type" };
+        refuse("DPI import '" + f.extern_name + "' conflicts with an existing symbol of a different type");
+        fn = llvm::Function::Create(fnty, llvm::GlobalValue::ExternalLinkage, "dpi.refused", env_->llmod);
     }
     if (f.is_pure) {
         fn->setDoesNotAccessMemory();

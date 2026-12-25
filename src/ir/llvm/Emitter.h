@@ -70,6 +70,7 @@
 
 namespace clotho::ir::backend {
 
+// An error the backend reports against the source.
 struct BackendError {
     BackendError(ErrorReason reason, std::string message, SourceSpan span = {})
       : reason(reason)
@@ -147,6 +148,8 @@ struct EmitShared {
     // Renders a SourceLoc for a sanitizer report baked into the emitted code.
     // Empty for a caller with no SourceContext (the tests); see loc_text.
     const LocResolver& resolve;
+    // The first design or option the backend refused; see Emitter::refuse.
+    std::optional<BackendError> refusal{};
 };
 
 // What the design and a body are both emitted with: types, constants, and the declarations of
@@ -163,11 +166,17 @@ protected:
       , runtime_uses_(s.runtime_uses)
       , config_(s.config)
       , resolve_(s.resolve)
+      , refusal_(s.refusal)
       , b_(s.ctx) {}
     virtual ~Emitter() = default;
 
     Emitter(const Emitter&)            = delete;
     Emitter& operator=(const Emitter&) = delete;
+
+    // The design, or an option, is one the backend does not handle. The modules of a refused
+    // design are dropped, but emission goes on, so the caller returns a value that later code can
+    // use, or returns early.
+    void refuse(std::string msg, ErrorReason reason = ErrorReason::Unsupported);
 
     // A bug in Clotho: report it at `span`, or else at current_span(), and abort.
     [[noreturn]] void internal_error(std::string msg, SourceSpan span = {}) const;
@@ -186,6 +195,7 @@ protected:
     ankerl::unordered_dense::map<std::string_view, RuntimeSymbol>& runtime_uses_;
     const SimulationConfig& config_;
     const LocResolver&      resolve_;
+    std::optional<BackendError>&                                   refusal_;
     // Each emitter's own: one body can be emitted in the middle of another.
     LlvmBuilder b_;
 
@@ -348,7 +358,8 @@ protected:
         Signal sig;
         bool   whole;
     };
-    NbaTarget nba_target(const Ir& ir, Index lv) const;
+    // Empty, with a refusal, for an lvalue that no nonblocking assignment can write.
+    std::optional<NbaTarget> nba_target(const Ir& ir, Index lv);
 
     std::vector<llvm::Value*> path_indices(const LValue& lv);
     LValue slot_lvalue(const LValueInfo& sel, llvm::Value* slot);

@@ -255,20 +255,17 @@ void BodyEmitter::lower_program_exit(Index i) {
     }
     if (cur_program_inst_ == kAmbiguousProgramInst) {
         // TODO: `$exit` in a subroutine reached by multiple thread origins (LRM 24.7).
-        throw BackendError{ ErrorReason::Unsupported,
-                            "`$exit` in a subroutine reachable from more than one program "
-                            "instance's `initial` procedures, or from an `initial` and from "
-                            "code that is not one, is not supported: LRM 24.7 answers by "
-                            "where the calling thread originates and this body is lowered "
-                            "once for every caller" };
+        refuse("`$exit` in a subroutine reachable from more than one program instance's `initial` procedures, "
+               "or from an `initial` and from code that is not one, is not supported: LRM 24.7 answers by "
+               "where the calling thread originates and this body is lowered once for every caller");
+        return;
     }
     llvm::BasicBlock* exit = proc_abort_exit();
     if (exit == nullptr) {
         // TODO: `$exit` inside a function (needs a caller poll like callee_may_finish).
-        throw BackendError{ ErrorReason::Unsupported,
-                            "`$exit` inside a function is not supported: the function has no "
-                            "abort exit, so its caller would keep running past the point "
-                            "LRM 24.7 ends the thread" };
+        refuse("`$exit` inside a function is not supported: the function has no abort exit, so its caller "
+               "would keep running past the point LRM 24.7 ends the thread");
+        return;
     }
     if (pcb_ == nullptr) {
         internal_error("internal: `$exit` with no thread control block");

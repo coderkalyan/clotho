@@ -217,9 +217,8 @@ llvm::Value* BodyEmitter::build_dpi_dynarray_desc(const LValue& lv, Ref arr_ref,
     const bool    named_scalar = elem_ct == DpiCType::Byte || elem_ct == DpiCType::Shortint ||
                               elem_ct == DpiCType::Int || elem_ct == DpiCType::Longint;
     if (!named_scalar || e.four_state) {
-        throw BackendError{ ErrorReason::Unsupported,
-                            "DPI open-array over a dynamic array supports only "
-                            "byte/shortint/int/longint (zero-copy) elements so far" };
+        refuse("DPI open-array over a dynamic array supports only byte/shortint/int/longint (zero-copy) "
+               "elements so far");
     }
     llvm::Value* handle = lv.base; // &rt_dynarr { data, len }
     llvm::Value* data =
@@ -246,9 +245,8 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                       
     }
     if (at.kind != Type::Kind::UnpackedArray) {
         // TODO: queue open-array actuals.
-        throw BackendError{ ErrorReason::Unsupported,
-                            "DPI open-array actual must be a fixed-size unpacked "
-                            "array or dynamic array (queue deferred)" };
+        refuse("DPI open-array actual must be a fixed-size unpacked array or dynamic array (queue deferred)");
+        return llvm::ConstantPointerNull::get(raw_ptr_ty());
     }
     if (lv.is_agg || lv.slot_ty == nullptr) {
         internal_error("internal: DPI open-array actual is not a whole memory");

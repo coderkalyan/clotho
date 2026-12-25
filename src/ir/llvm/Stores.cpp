@@ -12,17 +12,18 @@ Index plain_nba_lvalue(const Ir& ir, Index store) {
 
 } // namespace
 
-Emitter::NbaTarget Emitter::nba_target(const Ir& ir, Index lv) const {
+std::optional<Emitter::NbaTarget> Emitter::nba_target(const Ir& ir, Index lv) {
     const LvalueRoot r = lvalue_root(ir, lv);
     // A member through a virtual interface uses the representative's shadow fields;
     // the instance is resolved at runtime from the handle.
     if (ir.tag(r.root) == Inst::Tag::IfaceSignal) {
-        return { ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal, r.whole };
+        return NbaTarget{ ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal, r.whole };
     }
     if (ir.tag(r.root) != Inst::Tag::Signal) {
-        throw BackendError{ ErrorReason::Unsupported, "unsupported nonblocking-assignment lvalue" };
+        refuse("unsupported nonblocking-assignment lvalue");
+        return std::nullopt;
     }
-    return { ir.payload(r.root).signal, r.whole };
+    return NbaTarget{ ir.payload(r.root).signal, r.whole };
 }
 
 void DesignEmitter::classify_intra_target(const NbaTarget& t) {
@@ -46,10 +47,10 @@ void DesignEmitter::classify_ordered_plain(const Ir& ir) {
         if (ir.tag(idx) != Inst::Tag::StoreNb && ir.tag(idx) != Inst::Tag::StoreNbGated) {
             continue;
         }
-        const Index     lv_idx = plain_nba_lvalue(ir, idx);
-        const NbaTarget t      = nba_target(ir, lv_idx);
-        if (is_intra_target(t.sig) && !is_string_type(place_type(mod_, nullptr, ir, lv_idx))) {
-            classify_intra_target(t);
+        const Index                    lv_idx = plain_nba_lvalue(ir, idx);
+        const std::optional<NbaTarget> t      = nba_target(ir, lv_idx);
+        if (t && is_intra_target(t->sig) && !is_string_type(place_type(mod_, nullptr, ir, lv_idx))) {
+            classify_intra_target(*t);
         }
     }
 }
@@ -65,19 +66,24 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
         // LRM 10.3.3: value held in a deferred record on the wheel, not the shadow.
         if (ir.tag(idx) == Inst::Tag::StoreNbDelay ||
             ir.tag(idx) == Inst::Tag::StoreInertialDelay) {
-            const NbaTarget t = nba_target(ir, ir.payload(idx).op_extra.op);
-            classify_intra_target(t);
+            const std::optional<NbaTarget> t = nba_target(ir, ir.payload(idx).op_extra.op);
+            if (!t) {
+                continue;
+            }
+            classify_intra_target(*t);
             if (ir.tag(idx) == Inst::Tag::StoreInertialDelay &&
-                std::find(inertial_sigs_.begin(), inertial_sigs_.end(), t.sig) ==
-                  inertial_sigs_.end()) {
-                inertial_sigs_.push_back(t.sig);
+                std::find(inertial_sigs_.begin(), inertial_sigs_.end(), t->sig) == inertial_sigs_.end()) {
+                inertial_sigs_.push_back(t->sig);
             }
             continue;
         }
         // Target is an intra target (deferred record + NBA-region commit).
         if (ir.tag(idx) == Inst::Tag::StoreNbEvent) {
-            const NbaTarget t = nba_target(ir, ir.payload(idx).op_extra.op);
-            classify_intra_target(t);
+            const std::optional<NbaTarget> t = nba_target(ir, ir.payload(idx).op_extra.op);
+            if (!t) {
+                continue;
+            }
+            classify_intra_target(*t);
             // Every listed trigger needs its own dense id even when no other process is sensitive to it.
             const auto trigs = ir.intra_trigs(ir.payload(idx).op_extra.extra);
             for (const IntraTrigger& tr : trigs) {
@@ -93,7 +99,7 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
                     tid = static_cast<int32_t>(n_triggers_++);
                 }
             }
-            SignalSlot& ts = slots_[static_cast<uint32_t>(t.sig)];
+            SignalSlot& ts = slots_[static_cast<uint32_t>(t->sig)];
             ts.intra_trigs = std::max(ts.intra_trigs, static_cast<uint32_t>(trigs.size()));
             continue;
         }
@@ -121,10 +127,9 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
             continue;
         }
         if (ir.tag(idx) == Inst::Tag::HandleCopyNb) {
-            const NbaTarget t = nba_target(ir, ir.payload(idx).binary.l);
-            if (std::find(handle_nba_sigs_.begin(), handle_nba_sigs_.end(), t.sig) ==
-                handle_nba_sigs_.end()) {
-                handle_nba_sigs_.push_back(t.sig);
+            const std::optional<NbaTarget> t = nba_target(ir, ir.payload(idx).binary.l);
+            if (t && std::find(handle_nba_sigs_.begin(), handle_nba_sigs_.end(), t->sig) == handle_nba_sigs_.end()) {
+                handle_nba_sigs_.push_back(t->sig);
                 // The type of the container written, not the signal's: the signal may be an array of containers.
                 handle_nba_types_.push_back(place_type(mod_, nullptr, ir, ir.payload(idx).binary.l));
             }
@@ -133,19 +138,22 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
         if (ir.tag(idx) != Inst::Tag::StoreNb && ir.tag(idx) != Inst::Tag::StoreNbGated) {
             continue;
         }
-        const Index     lv_idx = plain_nba_lvalue(ir, idx);
-        const NbaTarget t      = nba_target(ir, lv_idx);
+        const Index                    lv_idx = plain_nba_lvalue(ir, idx);
+        const std::optional<NbaTarget> t      = nba_target(ir, lv_idx);
+        if (!t) {
+            continue;
+        }
         if (is_string_type(place_type(mod_, nullptr, ir, lv_idx))) {
-            queue(string_nba_sigs_, t.sig);
+            queue(string_nba_sigs_, t->sig);
             continue;
         }
-        if (nba_.of(t.sig)[nba_.leaf_of(ir, lv_idx)].route == NbaRoute::Shadow) {
+        if (nba_.of(t->sig)[nba_.leaf_of(ir, lv_idx)].route == NbaRoute::Shadow) {
             continue;
         }
-        queue(slots_[static_cast<uint32_t>(t.sig)].is_agg ? agg_nba_sigs_ : array_nba_sigs_, t.sig);
+        queue(slots_[static_cast<uint32_t>(t->sig)].is_agg ? agg_nba_sigs_ : array_nba_sigs_, t->sig);
         if (ir.tag(idx) == Inst::Tag::StoreNbGated) {
             const NbaHold hold        = nba_hold_of(ir, idx);
-            const auto [it, inserted] = arr_hold_.try_emplace(static_cast<uint32_t>(t.sig), hold);
+            const auto [it, inserted] = arr_hold_.try_emplace(static_cast<uint32_t>(t->sig), hold);
             if (!inserted && it->second != hold) {
                 internal_error("internal: the writers of one member name different force state");
             }
@@ -1385,9 +1393,9 @@ void BodyEmitter::fill_intra_payload(const LValue& lv, Plane rhs, llvm::StructTy
     }
     if (lv.wide_dyn) {
         // TODO: runtime-offset select on a very wide vector cannot be encoded in the deferred record.
-        throw BackendError{ ErrorReason::Unsupported,
-                            "nonblocking intra-assignment timing on a runtime-offset "
-                            "select of a very wide vector is not supported" };
+        refuse("nonblocking intra-assignment timing on a runtime-offset select of a very wide vector is not "
+               "supported");
+        return;
     }
     if (s.is_agg) {
         fill_intra_agg_payload(lv, rhs, rt, rec);
@@ -1477,10 +1485,9 @@ void BodyEmitter::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* t
 void BodyEmitter::emit_intra_nba_ordered(const LValue& lv, Plane rhs) {
     if (lv.wide_dyn) {
         // TODO: runtime-offset select of a very wide vector cannot be encoded in the deferred record.
-        throw BackendError{ ErrorReason::Unsupported,
-                            "nonblocking assignment to a runtime-offset select of a very wide "
-                            "vector that also takes a timed nonblocking assignment is not "
-                            "supported" };
+        refuse("nonblocking assignment to a runtime-offset select of a very wide vector that also takes a "
+               "timed nonblocking assignment is not supported");
+        return;
     }
     auto* fn    = b_.GetInsertBlock()->getParent();
     auto* probe = llvm::BasicBlock::Create(ctx_, "intraord.probe", fn);
