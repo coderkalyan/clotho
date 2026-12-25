@@ -790,7 +790,7 @@ enum class ProcOp : uint32_t {
     DisableFork,  // `disable fork` (LRM 9.6.3): kill every descendant of self
     // ProcWait.
     Await,        // p.await(): park until p completes
-    WaitFork,     // `wait fork`: park until every descendant completes
+    WaitFork,     // `wait fork`: park until every immediate child completes
 };
 
 // Extra payload for the three `process` tags.

@@ -92,3 +92,50 @@ TEST_CASE("package shared across files and across multiple importing modules") {
 
     CHECK(out == "m1 W=8 b=fe double=8\nm2 W=8 double=10\n");
 }
+
+// LRM 26.3: once a reference imports a wildcard symbol into a scope, a later
+// declaration or explicit import from another package is reported there, not at the use.
+TEST_CASE("wildcard import collision is reported at the later declaration") {
+    const LowerResult direct = lower_text(R"(package p; int x; endpackage
+module t;
+  import p::*;
+  initial x = 1;
+  int x;
+endmodule
+)");
+    REQUIRE(!direct.ok);
+    CHECK(direct.diagnostic_text().find(":5:7: error: import of 'x' collides") != std::string::npos);
+
+    const LowerResult nested = lower_text(R"(package p; int x; endpackage
+module t;
+  import p::*;
+  if (1) begin : b
+    initial x = 1;
+  end
+  int x;
+endmodule
+)");
+    REQUIRE(!nested.ok);
+    CHECK(nested.diagnostic_text().find(":7:7: error: import of 'x' collides") != std::string::npos);
+
+    const LowerResult explicit_imp = lower_text(R"(package p; int c; endpackage
+package q; int c; endpackage
+module t;
+  import q::*;
+  initial $display(c);
+  import p::c;
+endmodule
+)");
+    REQUIRE(!explicit_imp.ok);
+    CHECK(explicit_imp.diagnostic_text().find(":6:13: error: import of 'c' collides") != std::string::npos);
+
+    // Legal: explicit import from the same package after a wildcard use (LRM 26.3).
+    const LowerResult same_pkg = lower_text(R"(package p; int x = 7; endpackage
+module t;
+  import p::*;
+  initial $display("%0d", x);
+  import p::x;
+endmodule
+)");
+    REQUIRE_MESSAGE(same_pkg.ok, same_pkg.diagnostic_text());
+}
