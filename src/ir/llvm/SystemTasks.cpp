@@ -1341,19 +1341,27 @@ void BodyEmitter::lower_readmem(Index i) {
                            (t.four_state ? 8u : 0u) | (fname_is_str ? 16u : 0u) | (!t.four_state ? 32u : 0u) |
                            (info.slice != kMemSliceNone ? 64u : 0u) | (write ? 512u : 0u) |
                            (write && fixed ? 1024u : 0u);
-    // An x or z bit in an address is an error of a write (bit11).
-    const auto with_unknown = [&](uint32_t bits) -> llvm::Value* {
+    // For a write, an address with an x or z bit, or one that 64 bits do not hold, is an error
+    // (bit11). The addresses of an unsigned associative index are unsigned numbers.
+    const bool unsigned_index = t.assoc && !t.key_signed;
+    const auto with_bad       = [&](uint32_t bits) -> llvm::Value* {
         llvm::Value* f = b_.getInt32(bits);
         for (const Index at : { info.start, info.finish }) {
-            if (write && at != kNoIndex) {
-                f = b_.CreateOr(f, b_.CreateSelect(any_unknown(at), b_.getInt32(2048), b_.getInt32(0)));
+            if (!write || at == kNoIndex) {
+                continue;
             }
+            llvm::Value* const v    = must_of(at);
+            llvm::Value* const fits = unsigned_index
+                                        ? b_.CreateIsNull(b_.CreateLShr(v, 64))
+                                        : b_.CreateICmpEQ(b_.CreateSExt(cast(v, 64, true), v->getType()), v);
+            llvm::Value* const bad  = b_.CreateOr(any_unknown(at), b_.CreateNot(fits));
+            f                       = b_.CreateOr(f, b_.CreateSelect(bad, b_.getInt32(2048), b_.getInt32(0)));
         }
         return f;
     };
 
     if (t.assoc) {
-        llvm::Value* aflags = with_unknown(flags | (t.key_signed ? 128u : 0u));
+        llvm::Value* aflags = with_bad(flags | (t.key_signed ? 128u : 0u));
         // An entry that is not there reads as an empty array (LRM Table 7-1), so a write
         // empties the file; a load has nothing to fill.
         if (!write && t.assoc_valid != nullptr) {
@@ -1398,7 +1406,7 @@ void BodyEmitter::lower_readmem(Index i) {
                                            t.ring_cap,
                                            start,
                                            finish,
-                                           with_unknown(flags),
+                                           with_bad(flags),
                                            loc_global(loc_text(i)) });
     if (!write) {
         finish_mem_load(t, changed, "readmem");

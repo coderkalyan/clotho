@@ -1256,7 +1256,8 @@ addresses of it, in the order a load takes (21.4): `start` through `finish`, des
 
 Ruled by the LRM judges (Inferred):
 
-- A `start` or `finish` outside the selected array, or with an x or z bit, is a run-time error:
+- A `start` or `finish` outside the selected array (too large for a 64-bit address included), or
+  with an x or z bit, is a run-time error:
   nothing is written and an existing file is left as it was (notes 69 and 73 for a load).
 - A slice partly outside its array has a word for each of its addresses, x (0 if 2-state) where
   there is no element, as a read gives it (7.4.5, note 5). No error.

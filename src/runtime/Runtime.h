@@ -976,12 +976,12 @@ void rt_fflush(int32_t desc);
 // bit3=four_state, bit4=path_forward, bit5=narrow (a 2-state memory of bare iW leaves),
 // bit6=slice (`start` and `finish` have to lie in the declared range, or nothing is loaded),
 // bit9=write, and for a write bit10=fixed-size array or indexed slice, bit11=`start` or
-// `finish` has an x or z bit.
+// `finish` has an x or z bit or is too large for an address.
 // A write is $writememh / $writememb (LRM 21.5): the same words are written to the file, one
 // leaf per line in the digits of $display, `start` to `finish` in that order, `start` upward
 // when only it is given, else all from the lowest address. No `@` lines. The file is created
 // or emptied even for an array of no words. With bit10 an address with no storage is written
-// as x (0 in a 2-state array). A `start` or `finish` outside the range or unknown is an error,
+// as x (0 in a 2-state array). A `start` or `finish` outside the range, unknown or too large is an error,
 // and the file is left alone. Returns 0.
 // An `@` address of the file outside the range the task names ends the load with an error,
 // the words before it staying loaded (LRM 21.4); `site` locates that and the load's other

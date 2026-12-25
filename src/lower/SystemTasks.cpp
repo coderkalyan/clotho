@@ -91,13 +91,15 @@ void Lowerer::lower_dumpvars(const CallExpression& call, hir::Builder& b) {
     b.dump_vars(loc(call));
 }
 
-// A $readmem start / finish address or a $fread start / count, as the 64-bit value
-// the runtime takes. The operand widens by its own signedness (LRM 11.8.3, as
-// coerce does): an unsigned `reg [7:0]` holding 200 is address 200, not -56. It
-// keeps its domain, so the backend can still see an x or z bit.
+// A start / finish address of a memory task or a $fread start / count, as a signed number that
+// holds the whole argument, 65 bits or more. The operand widens by its own signedness (LRM
+// 11.8.3, as coerce does): an unsigned `reg [7:0]` holding 200 is address 200, not -56. It
+// keeps its domain, so the backend can still see an x or z bit, and a value that a 64-bit
+// address cannot hold.
 ir::Index Lowerer::lower_address_arg(const Expression& expr, hir::Builder& b) {
-    const ir::Ref i64 = make_int_type(64, expr.type->isFourState());
-    return coerce(lower_expr(expr, b), *expr.type, i64, b, loc(expr));
+    const auto    width = std::max(static_cast<uint32_t>(expr.type->getBitWidth()), 64u) + 1;
+    const ir::Ref wide  = make_int_type(width, expr.type->isFourState());
+    return coerce(lower_expr(expr, b), *expr.type, wide, b, loc(expr));
 }
 
 // Whether the memory argument of $readmem / $fread names what the load can fill

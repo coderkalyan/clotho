@@ -2930,6 +2930,34 @@ TEST_CASE("$writemem orders the addresses of an associative array as its index d
     std::remove("clotho_writemem_kept.hex");
 }
 
+// An address is judged as the whole argument, with its own width and sign: cut to 64 bits it
+// would select other words.
+TEST_CASE("$writemem rejects an address that 64 bits do not hold") {
+    write_file("clotho_writemem_kept.hex", "stale\n");
+    const std::string err = run_capture_stderr(R"(
+        module m;
+            logic [7:0] mem [0:3], n [-2:2];
+            logic [7:0] a [bit [71:0]], s [bit signed [71:0]];
+            initial begin
+                $writememh("clotho_writemem_kept.hex", mem, 65'h1_0000_0000_0000_0001);
+                $writememh("clotho_writemem_kept.hex", n, 64'hffff_ffff_ffff_ffff);
+                $writememh("clotho_writemem_kept.hex", mem, {1'bx, 64'h2});
+                a[1] = 1;
+                $writememh("clotho_writemem_kept.hex", a, 0, 72'h10_0000_0000_0000_0001);
+                s[72'h80_0000_0000_0000_0000] = 9;
+                s[4] = 4;
+                $writememh("clotho_writemem_high.hex", s, 0);
+            end
+        endmodule
+    )");
+    CHECK(read_file("clotho_writemem_kept.hex") == "stale\n");
+    CHECK(read_file("clotho_writemem_high.hex") == "@4\n04\n");
+    CHECK(count_substr(err, "has an x or z bit or is too large for an address") == 4);
+    CHECK(err.find("has no 64-bit address") == std::string::npos);
+    std::remove("clotho_writemem_kept.hex");
+    std::remove("clotho_writemem_high.hex");
+}
+
 // Clotho's `@` addresses are 64-bit numbers (#973): an index without one is warned of and left
 // out rather than written as another.
 TEST_CASE("$writemem warns of an associative index that no address holds") {

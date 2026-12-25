@@ -1367,6 +1367,11 @@ public:
         return fits && (!key_signed_ || (bits >> 63) == (negative ? 1u : 0u));
     }
 
+    // Whether the index of `key` is below zero.
+    bool negative(const uint8_t* key) const {
+        return key_signed_ && ((key[0] >> ((key_width_ - 1) % 8)) & 1u) == 0;
+    }
+
     // Whether `addr`, the 64 bits of a task's argument, is a value of the index type, and where
     // it comes in the order of the indices: that of unsigned numbers for an unsigned index.
     bool has_address(int64_t addr) const {
@@ -1735,10 +1740,13 @@ private:
     std::string           buf_;
 };
 
-// Report that a write's `start` or `finish` has x or z bits.
-void unknown_address_report(const std::string& task, const rt_loc* site) {
+// Report that a write's `start` or `finish` is no address: unknown, or too large for one.
+void bad_address_report(const std::string& task, const rt_loc* site) {
     mem_load_report(
-      site, true, fmt::format("{}: the start or finish address has an x or z bit", task), "nothing was written");
+      site,
+      true,
+      fmt::format("{}: the start or finish address has an x or z bit or is too large for an address", task),
+      "nothing was written");
 }
 
 // The words of an unpacked array, written so that a load with the same arguments puts each back:
@@ -1800,8 +1808,9 @@ void write_assoc_words(AssocWords& sink, RowOrder& order, const LoadArgs& a) {
     sink.for_each_key(down, [&](const uint8_t* key, uint32_t len) {
         int64_t addr = 0;
         if (!sink.decode(key, len, addr)) {
-            // A finish address bounds the write to 64-bit addresses.
-            if (!a.has_finish) {
+            // It is above every 64-bit address or below them all: in the range only without a
+            // bound on that side.
+            if (!a.has_start || (!a.has_finish && !sink.negative(key))) {
                 mem_load_report(a.site,
                                 false,
                                 fmt::format("{}: an index of the array has no 64-bit address", a.task),
@@ -1916,7 +1925,7 @@ int32_t read_words(Sink&         sink,
 // `flags` bit9 makes it $writememh / $writememb (LRM 21.5): the same array and addresses are
 // written to the file (write_words) and nothing is loaded; 0 is returned. bit10 (writes only)
 // says the array is fixed-size or an indexed slice, so an address without storage is written as
-// x. bit11 (writes only) says `start` or `finish` has an x or z bit.
+// x. bit11 (writes only) says `start` or `finish` has an x or z bit or is too large.
 //
 // A memory of several unpacked dimensions is a run of words of its highest dimension,
 // each a row of leaves (LRM 21.4.3): `decl_left` / `decl_right` are that dimension's
@@ -2003,7 +2012,7 @@ extern "C" uint32_t rt_readmem(const char*    path_buf,
             return true;
         };
         if ((flags & 2048u) != 0) {
-            unknown_address_report(task, site);
+            bad_address_report(task, site);
             return 0;
         }
         if (outside(has_start, start, "start") || outside(has_finish, finish, "finish")) {
@@ -2142,7 +2151,7 @@ extern "C" uint32_t rt_readmem_assoc(const char*          path_buf,
     const std::string task = std::string(write ? "$writemem" : "$readmem") + (hex ? "h" : "b");
     const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
     if ((flags & 2048u) != 0) {
-        unknown_address_report(task, site);
+        bad_address_report(task, site);
         return 0;
     }
 
