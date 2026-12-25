@@ -682,7 +682,6 @@ bug "memory_files/short_numbers_x_z" #389 `$readmem` loads text that is no numbe
 bug "memory_files/start_unknown" #799 `$fread` with an x or z `start` loads from address 0
 bug "memory_files/wide_words" #389 `$readmem` loads text that is no number, and addresses wider than 64 bits, without a message
 bug "vcd_files/dumpfile_integral" #383 legal code rejected, and #62 `$dumpvars` dumps only the whole design
-bug "vcd_files/escaped_name" #833 VCD: an escaped identifier loses its backslash
 bug "vcd_files/event_merge" #832 VCD: a dumped event keeps the object it named at `$dumpvars`
 bug "vcd_files/scope_function" #1032 VCD: the return variable of a static function is missing when the body only writes it
 bug "vcd_files/undone_change" #839 VCD: a variable that changes and returns in a step is not written
@@ -2021,7 +2020,6 @@ bug "query_functions/dimensions_constant_enum" #816 array queries count a dimens
 bug "tasks_and_arguments/default_label_from_outside" #911 a default argument sees the labels of an enum declared in its own subroutine's header
 bug "tasks_and_arguments/default_own_label_illegal" #911 a default argument sees the labels of an enum declared in its own subroutine's header
 refused "vcd_files/array_argument" #62 `$dumpvars` dumps only the whole design
-refused "vcd_files/dumpfile_no_name" #831 `$dumpfile` without a file name is refused
 refused "vcd_files/levels_mixed" #62 `$dumpvars` dumps only the whole design
 refused "vcd_files/levels_only" #62 `$dumpvars` dumps only the whole design
 refused "vcd_files/levels_one" #62 `$dumpvars` dumps only the whole design

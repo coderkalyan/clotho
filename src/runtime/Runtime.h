@@ -1060,11 +1060,13 @@ uint32_t rt_readmem(const char*    path_buf,
 // pulse `1<id>` at each trigger; `mm` is the address of the event variable rather
 // than a value slot, and `z` is null), bit 3 hidden (registered for the identifier
 // code an alias row names, with no `$var` line of its own: storage only an alias
-// declares).
+// declares), bit 4 escaped (an ARRAY's leaf is an escaped identifier, LRM 5.6.1, so each
+// element is written `\<leaf> [<addr>]`).
 #define RT_VCD_FLAG_FOUR_STATE 1u
 #define RT_VCD_FLAG_REAL       2u
 #define RT_VCD_FLAG_EVENT      4u
 #define RT_VCD_FLAG_HIDDEN     8u
+#define RT_VCD_FLAG_ESCAPED    16u
 
 // The scope_type of a `$scope` (LRM 21.7.2.1).
 #define RT_VCD_SCOPE_MODULE   0u
@@ -1081,7 +1083,8 @@ uint32_t rt_readmem(const char*    path_buf,
 //            `mm` its packed must|may plane pointer, `z` its z plane pointer (null
 //            for a never-z or 2-state slot), `index`
 //   ARRAY    a whole unpacked array (memory), one $var per element, named
-//            `<name>[<addr>]` over the declared address range [left:right]. Element
+//            `<name>[<addr>]` (`\<name> [<addr>]` with RT_VCD_FLAG_ESCAPED) over the
+//            declared address range [left:right]. Element
 //            k's planes sit at `mm + k*stride` (and `z + k*stride`, or z null).
 //            `width` / `flags` describe one element, `index` is the first's. One row
 //            keeps the emitted design independent of the array size.
@@ -1161,14 +1164,15 @@ void rt_vcd_all(void);
 void rt_vcd_dumpflush(void);
 
 // $dumplimit (LRM §21.7.1.5): stop dumping once the file reaches `bytes` bytes.
-// 0 means unlimited. May be called before or after $dumpvars. The writer checks
-// the count at instant boundaries, so the file never ends mid-instant: it holds
-// the last whole instant that fit plus a `$comment` recording the cutoff, and
+// 0 means unlimited. May be called before or after $dumpvars. The writer admits
+// each unit of text (a header line, a time marker, a section, a value change)
+// against the count, so the file never exceeds it: the dump stops before the first
+// unit that would not fit with the cutoff comment, which records the cutoff, and
 // dumping stays off for the rest of the run ($dumpon / $dumpall do not resume).
 void rt_vcd_limit(uint64_t bytes);
 
 // Final flush of the in-progress instant + output buffer, then close the file.
-// Called on normal simulation end and when a $finish stops the drain.
+// Called by rt_sim_run after the final blocks, however the run ended. The fatal exits call it too.
 void rt_vcd_close(void);
 
 // Called by a fatal signal's handler before the process ends: the file gets every

@@ -155,14 +155,17 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         return;
     }
     if (name == "$dumpfile") {
-        // $dumpfile(name) (LRM §21.7.1.1): set the output path.
+        // $dumpfile(name) (LRM §21.7.1.1): set the output path. Without one, the
+        // path is "dump.vcd", the default the clause gives.
+        if (call.arguments().size() > 1) {
+            illegal("$dumpfile takes at most one filename argument (LRM 21.7.1.1, Syntax 21-14)");
+        }
+        const ir::SourceLoc l = loc(call);
         if (call.arguments().empty()) {
-            unsupported("$dumpfile without a filename is not supported (LRM 21.7.1.1 defaults it to \"dump.vcd\")");
+            b.dump_file(b.constant(string_value_ref("dump.vcd"), l), l);
+            return;
         }
-        if (call.arguments().size() != 1) {
-            illegal("$dumpfile requires one filename argument (LRM 21.7.1.1, Syntax 21-14)");
-        }
-        b.dump_file(lower_expr(*call.arguments()[0], b), loc(call));
+        b.dump_file(lower_expr(*call.arguments()[0], b), l);
         return;
     }
     if (name == "$dumpvars") {

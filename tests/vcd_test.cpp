@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <map>
 #include <set>
@@ -658,12 +659,12 @@ TEST_CASE("vcd: real memories and nonblocking real targets are dumped per change
     CHECK(changes_of(vcd) == "#0\n0!\nr0.5 \"\nr-1 #\nr0 $\n#5\n1!\nr2.5 $\n");
 }
 
-TEST_CASE("vcd: $dumplimit stops the dump at an instant boundary and says so") {
-    // LRM §21.7.1.5: dumping stops when the file reaches the limit and a comment
-    // records it. The cap is tested at instant boundaries, so the file holds whole
-    // instants only -- byte-identical to the uncapped dump up to the cut. Once cut,
-    // nothing resumes it: the trailing $dumpon / $dumpall add nothing.
-    const std::string capped_src = R"(
+TEST_CASE("vcd: $dumplimit cuts the dump at the first write that would pass the limit") {
+    // LRM 21.7.1.5: when the file reaches the limit, dumping stops and a comment records it.
+    // Each write is checked, so the file never exceeds the limit, and it ends on a whole line.
+    // Once cut, nothing resumes it: the trailing $dumpon / $dumpall add nothing.
+    const std::string_view note         = "$comment Dump file limit (300 bytes) reached. $end\n";
+    const std::string      capped_src   = R"(
         module top;
           reg [7:0] a = 0;
           always #5 a = a + 1;
@@ -693,13 +694,162 @@ TEST_CASE("vcd: $dumplimit stops the dump at an instant boundary and says so") {
     const std::string capped   = run_vcd(capped_src);
     const std::string uncapped = run_vcd(uncapped_src);
 
-    const std::string_view note = "$comment Dump file limit (300 bytes) reached. $end\n";
     REQUIRE(capped.ends_with(note));
+    REQUIRE(capped.size() <= 300);
     const std::string kept = capped.substr(0, capped.size() - note.size());
-    CHECK(uncapped.starts_with(kept));      // whole instants, identical content
-    CHECK(kept.size() >= 300);              // cut at the first boundary past the cap
-    CHECK(kept.size() < uncapped.size());   // and the run really was truncated
+    CHECK(uncapped.starts_with(kept));    // identical content up to the cut
+    CHECK(kept.ends_with("\n"));          // no value cut short
+    CHECK(kept.size() < uncapped.size()); // and the run really was truncated
+    // The cut is as late as the limit allows: the reserved $end and comment, and at most
+    // one more line of this design (a time marker or a one-bit change, six bytes at most),
+    // would not both fit.
+    CHECK(capped.size() + 12 > 300);
 }
+
+TEST_CASE("vcd: $dumplimit does not write a value that does not fit whole") {
+    // A 64-bit value is one write. A limit inside it leaves it out rather than cutting it
+    // short, and the file still stops within the limit.
+    for (int cap = 180; cap <= 280; cap += 4) {
+        const std::string note = std::format("$comment Dump file limit ({} bytes) reached. $end\n", cap);
+        const std::string src  = std::format(R"(
+            module top;
+              logic [63:0] v = 0;
+              initial begin
+                $dumpfile("OUT.vcd");
+                $dumplimit({});
+                $dumpvars;
+                #1 v = '1;
+                #1 $finish;
+              end
+            endmodule
+        )",
+                                             cap);
+        const std::string vcd  = run_vcd(src);
+        REQUIRE(vcd.size() <= static_cast<size_t>(cap));
+        REQUIRE(vcd.ends_with(note));
+        CHECK(vcd.substr(0, vcd.size() - note.size()).ends_with("\n"));
+    }
+}
+
+TEST_CASE("vcd: $dumplimit counts the header") {
+    // The header is writes too: a limit smaller than its first line stops the dump before
+    // that line, so the file is the comment alone.
+    const std::string src = R"(
+        module top; logic a = 1;
+          initial begin $dumpfile("OUT.vcd"); $dumplimit(60); $dumpvars; end
+        endmodule
+    )";
+    CHECK(run_vcd(src) == "$comment Dump file limit (60 bytes) reached. $end\n");
+}
+
+// Runs `source` in a fresh directory, and returns the file it wrote there as dump.vcd, the
+// name a $dumpfile without one gives (LRM 21.7.1.1).
+std::string run_default_name(const std::string& source) {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / test::detail::unique_stem();
+    std::filesystem::create_directories(dir);
+    const std::filesystem::path before = std::filesystem::current_path();
+    std::filesystem::current_path(dir);
+    const LowerResult r = lower_text(source);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    REQUIRE(r.module != nullptr);
+
+    std::fflush(stdout);
+    const int  saved = dup(fileno(stdout));
+    std::FILE* null  = std::fopen("/dev/null", "w");
+    if (null != nullptr) {
+        dup2(fileno(null), fileno(stdout));
+    }
+    ir::run_jit(*r.module, nullptr, {});
+    std::fflush(stdout);
+    dup2(saved, fileno(stdout));
+    close(saved);
+    if (null != nullptr) {
+        std::fclose(null);
+    }
+
+    std::ifstream     in(dir / "dump.vcd");
+    std::stringstream ss;
+    ss << in.rdbuf();
+    std::filesystem::current_path(before);
+    std::filesystem::remove_all(dir);
+    return ss.str();
+}
+
+TEST_CASE("vcd: $dumpfile without a file name dumps to dump.vcd") {
+    // LRM 21.7.1.1: the file name is optional and defaults to "dump.vcd", with or without
+    // parentheses.
+    for (const std::string form : { "", "()" }) {
+        const std::string src = "module t; logic a = 1; initial begin $dumpfile" + form + "; $dumpvars; end endmodule";
+        CHECK(changes_of(run_default_name(src)) == "#0\n1!\n");
+    }
+}
+
+TEST_CASE("vcd: an escaped name keeps its backslash, and a dot in it is part of the name") {
+    // LRM 5.6.1 and 21.7.2.1: a reference is an identifier, and an escaped one keeps its
+    // backslash. A dot inside it is not a level of the hierarchy.
+    const std::string src = R"(
+        module sub;
+          logic \c.d ;
+          initial \c.d = 1;
+        endmodule
+        module top;
+          logic \a+b , \x.y , plain;
+          logic [1:0] \m+n [0:1];
+          sub u();
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+          end
+        endmodule
+    )";
+    CHECK(declarations(run_vcd(src)) == "scope top\n"
+                                        "reg 1 \\a+b\n"
+                                        "reg 1 \\x.y\n"
+                                        "reg 1 plain\n"
+                                        "reg 2 \\m+n [0] [1:0]\n"
+                                        "reg 2 \\m+n [1] [1:0]\n"
+                                        "scope u\n"
+                                        "reg 1 \\c.d\n"
+                                        "upscope\n"
+                                        "upscope\n");
+}
+
+TEST_CASE("vcd: an event triggered before $dumpoff in the same step is written") {
+    // LRM 21.7.1.4: while dumping is on, the dump records the changes of the time step,
+    // and an event's trigger is one. The $dumpoff checkpoint then shows k as x.
+    const std::string src = R"(
+        module top; reg k; event e;
+          initial begin $dumpfile("OUT.vcd"); k = 0; $dumpvars; #1 k = 1; ->e; $dumpoff; end
+        endmodule
+    )";
+    CHECK(changes_of(run_vcd(src)) == "#0\n0!\n#1\nx!\n1\"\n");
+}
+
+TEST_CASE("vcd: $dumpall in a final procedure is dumped at the end time") {
+    // LRM 21.7.1.4: $dumpall makes a checkpoint of the current values. The final
+    // procedures run at the end time (9.2.3), so their checkpoint is written there.
+    const std::string src = R"(
+        module top; reg r = 0;
+          initial begin $dumpfile("OUT.vcd"); $dumpvars; #1 r = 1; #1 r <= 0; end
+          final $dumpall;
+        endmodule
+    )";
+    CHECK(changes_of(run_vcd(src)) == "#0\n0!\n#1\n1!\n#2\n0!\n0!\n");
+}
+
+TEST_CASE("vcd: a $dumpall in a final procedure after $finish is dumped at the finish time") {
+    // $finish ends the time step without its postponed region. The dump closes after the
+    // final blocks, and the $dumpall they make checkpoints the value the step ended with.
+    const std::string src = R"(
+        module top; reg r = 0;
+          initial begin $dumpfile("OUT.vcd"); $dumpvars; #1 r = 1; $finish; end
+          final $dumpall;
+        endmodule
+    )";
+    CHECK(body_of(run_vcd(src)) == "#0\n$dumpvars\n0!\n$end\n#1\n$dumpall\n1!\n$end\n");
+}
+
+// LRM 21.7.1.2: the execution of all $dumpvars tasks shall be at the same simulation time. The
 
 TEST_CASE("vcd: $dumplimit(0) leaves the dump uncapped") {
     const std::string src = R"(

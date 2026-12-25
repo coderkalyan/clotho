@@ -8,6 +8,7 @@
 
 #include "RuntimeInternal.h"
 
+#include <charconv>
 #include <deque>
 #include <span>
 
@@ -97,12 +98,15 @@ struct VcdEngine {
     // one byte per variable and never the fat VcdVar struct.
     std::vector<uint8_t> epoch;
     // Bytes already handed to the FILE. With the pending iobuf they are the file's
-    // size, which the writer tests against the $dumplimit cap (vcd_limit_reached).
+    // size, which the writer tests against the $dumplimit cap (vcd_admit).
     uint64_t written = 0;
     uint32_t max_nwords = 1;    // widest variable, in words (sizes scratch / buffers)
     uint32_t next_id    = 0;    // next VCD identifier index (assigned per registration)
     bool     started    = false; // header finished ($enddefinitions written)
     uint64_t start_tick             = 0;     // simulation time of the first $dumpvars
+    // The time of the last instant that wrote records: a flush at that time continues it
+    // rather than marking it again (the close after the final blocks may be at that time).
+    uint64_t last_tick              = ~uint64_t{ 0 };
     bool     late_dumpvars_reported = false;
     // The sections the next flush writes, in order (vcd_queue_section).
     std::array<VcdSection, 4> sections{};
@@ -178,6 +182,78 @@ void vcd_put_dec(uint64_t v) {
     }
 }
 
+// The decimal text of `v`, written into `buf`.
+std::string_view vcd_dec_text(uint64_t v, char (&buf)[20]) {
+    const auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), v);
+    return { buf, static_cast<size_t>(end - buf) };
+}
+
+// -- $dumplimit (LRM §21.7.1.5) --
+//
+// The cap and the "cap reached" flag are the only VCD state both threads see: the sim
+// thread sets the cap at the $dumplimit call, and the writer, which knows how many bytes
+// the text takes, admits each write against the cap and sets the flag when it cuts the dump.
+// Both are reset at close.
+std::atomic<uint64_t> vcd_limit{ 0 };
+std::atomic<bool>     vcd_limit_hit{ false };
+// Whether a section keyword has been written whose `$end` is not. A cut closes it, so the
+// file stays well formed.
+bool vcd_in_section = false;
+
+constexpr std::string_view kVcdCutoffHead = "$comment Dump file limit (";
+constexpr std::string_view kVcdCutoffTail = " bytes) reached. $end\n";
+
+// Bytes a cut writes after the last admitted write: the `$end` of an open section, and the
+// comment. Every admitted write leaves this many bytes under the cap.
+size_t vcd_cutoff_reserve(uint64_t cap) {
+    char buf[20];
+    return 5 + kVcdCutoffHead.size() + vcd_dec_text(cap, buf).size() + kVcdCutoffTail.size();
+}
+
+// Whether `n` more bytes may be written: the file is what is written plus what is pending,
+// and the cap is reached when a write would leave no room for the cutoff. Then the dump is
+// cut: the open section is closed, the comment is written, and every later write is dropped,
+// so the file never exceeds the cap. Returns false for a write that must not happen.
+bool vcd_admit(size_t n) {
+    if (vcd_limit_hit.load(std::memory_order_acquire)) {
+        return false;
+    }
+    const uint64_t cap = vcd_limit.load(std::memory_order_relaxed);
+    if (cap == 0 || g_vcd.written + g_vcd.out_len + n + vcd_cutoff_reserve(cap) <= cap) {
+        return true;
+    }
+    if (vcd_in_section) {
+        vcd_puts("$end\n");
+        vcd_in_section = false;
+    }
+    vcd_puts(kVcdCutoffHead);
+    vcd_put_dec(cap);
+    vcd_puts(kVcdCutoffTail);
+    vcd_limit_hit.store(true, std::memory_order_release);
+    std::fprintf(stderr, "$dumplimit: dump file limit (%" PRIu64 " bytes) reached; dumping stopped\n", cap);
+    return false;
+}
+
+// Writes one header line from `parts`, when the cap admits all of it.
+void vcd_header(std::initializer_list<std::string_view> parts) {
+    size_t n = 0;
+    for (const std::string_view p : parts) {
+        n += p.size();
+    }
+    if (!vcd_admit(n)) {
+        return;
+    }
+    for (const std::string_view p : parts) {
+        vcd_puts(p);
+    }
+}
+
+// Bytes of a second identifier code's value change (VcdCodes), which vcd_emit writes after the
+// first one's.
+size_t vcd_other_len(const VcdVar& v) {
+    return v.other_suffix.empty() ? 0 : (v.scalar ? 2 : 1) + v.other_suffix.size();
+}
+
 // Dense VCD identifier from a variable index: base-94 over the printable range
 // 33..126. Uniqueness is all VCD requires; the exact spelling is unspecified.
 std::string vcd_idcode(uint32_t n) {
@@ -202,18 +278,17 @@ void vcd_write_timescale(uint64_t tick_fs) {
     if (tick_fs == 0) {
         tick_fs = 1;
     }
+    uint64_t    magnitude = tick_fs;
+    const char* suffix    = "fs";
     for (const Unit& u : units) {
         if (tick_fs % u.fs == 0) {
-            vcd_puts("$timescale\n\t");
-            vcd_put_dec(tick_fs / u.fs);
-            vcd_puts(u.suffix);
-            vcd_puts("\n$end\n");
-            return;
+            magnitude = tick_fs / u.fs;
+            suffix    = u.suffix;
+            break;
         }
     }
-    vcd_puts("$timescale\n\t");
-    vcd_put_dec(tick_fs);
-    vcd_puts("fs\n$end\n");
+    char digits[20];
+    vcd_header({ "$timescale\n\t", vcd_dec_text(magnitude, digits), suffix, "\n$end\n" });
 }
 
 // Mask keeping the significant bits of a plane's top word (all bits when the width
@@ -305,7 +380,7 @@ void vcd_read_planes(const VcdVar& v, uint64_t* out) {
 // A real has no x/z, so the only way `may` can differ from `must` is the all-x
 // $dumpoff section (vcd_scan_section), which prints as NaN -- iverilog's spelling,
 // and the one value no real can otherwise round-trip to.
-void vcd_emit_real(const VcdVar& v, const uint64_t* must, const uint64_t* may) {
+bool vcd_emit_real(const VcdVar& v, const uint64_t* must, const uint64_t* may) {
     char   buf[40];
     size_t len = 0;
     if (must[0] != may[0]) {
@@ -317,9 +392,13 @@ void vcd_emit_real(const VcdVar& v, const uint64_t* must, const uint64_t* may) {
                            : std::bit_cast<double>(must[0]);
         len            = fmt::format_to_n(buf, sizeof(buf), "{:.16g}", d).size;
     }
+    if (!vcd_admit(1 + len + v.suffix.size())) {
+        return false;
+    }
     vcd_put('r');
     vcd_puts(std::string_view(buf, len));
     vcd_puts(v.suffix);
+    return true;
 }
 
 // Emit one variable's value-change line for the given planes (each `v.nwords`
@@ -330,7 +409,7 @@ void vcd_emit_real(const VcdVar& v, const uint64_t* must, const uint64_t* may) {
 // (Table 21-9: 0X10 is b0X10), a leading run of x or z drops to one, and a 1-MSB
 // cannot be shortened. A real prints `r<decimal> <id>`, and a named event the bare
 // pulse `1<id>`.
-void vcd_emit(const VcdVar& v, const uint64_t* must, const uint64_t* may, const uint64_t* z) {
+bool vcd_emit(const VcdVar& v, const uint64_t* must, const uint64_t* may, const uint64_t* z) {
     const auto bitc = [&](uint32_t i) -> char {
         const uint64_t m = 1ull << (i & 63);
         const uint32_t w = i >> 6;
@@ -343,8 +422,7 @@ void vcd_emit(const VcdVar& v, const uint64_t* must, const uint64_t* may, const 
         return (must[w] & m) != 0 ? '1' : 'x';
     };
     if (v.is_real) {
-        vcd_emit_real(v, must, may);
-        return;
+        return vcd_emit_real(v, must, may);
     }
     if (v.is_event) {
         // An event occurrence has no value and no complement: VCD writes `1<id>`
@@ -352,9 +430,12 @@ void vcd_emit(const VcdVar& v, const uint64_t* must, const uint64_t* may, const 
         // triggers within one instant collapse into this single pulse, which is
         // all the format can express (LRM §21.7.2.1 declares the `event` var
         // type; iverilog writes the same line).
+        if (!vcd_admit(1 + v.suffix.size())) {
+            return false;
+        }
         vcd_put('1');
         vcd_puts(v.suffix);
-        return;
+        return true;
     }
     // Append the digits of bits [0, n), high first, a buffer's worth at a time: a
     // vector may be wider than the buffer. No per-character bounds check.
@@ -372,24 +453,33 @@ void vcd_emit(const VcdVar& v, const uint64_t* must, const uint64_t* may, const 
         }
     };
     if (v.scalar) {
+        if (!vcd_admit(1 + v.suffix.size() + vcd_other_len(v))) {
+            return false;
+        }
         vcd_put(bitc(0));
     } else {
-        vcd_put('b');
-        const char msb = bitc(v.width - 1);
-        if (msb == '1') {
-            put_bits(v.width);
-        } else {
+        // All `width` bits when the msb is 1; otherwise the bits below the leading run of
+        // `msb`, with the msb written too when the reader needs it.
+        const char msb  = bitc(v.width - 1);
+        uint32_t   n    = v.width;
+        bool       lead = false;
+        if (msb != '1') {
             // `n` bits lie below the leading run of `msb`. One `msb` stands for the
             // run, except a 0 above a 1, which the reader's left-extension gives.
-            uint32_t n = v.width - 1;
+            n = v.width - 1;
             while (n != 0 && bitc(n - 1) == msb) {
                 --n;
             }
-            if (msb != '0' || n == 0 || bitc(n - 1) != '1') {
-                vcd_put(msb);
-            }
-            put_bits(n);
+            lead = msb != '0' || n == 0 || bitc(n - 1) != '1';
         }
+        if (!vcd_admit(1 + (lead ? 1 : 0) + n + v.suffix.size() + vcd_other_len(v))) {
+            return false;
+        }
+        vcd_put('b');
+        if (lead) {
+            vcd_put(msb);
+        }
+        put_bits(n);
     }
     // Precomputed suffix: scalar idcode+"\n", vector " "+idcode+"\n".
     vcd_puts(v.suffix);
@@ -400,6 +490,7 @@ void vcd_emit(const VcdVar& v, const uint64_t* must, const uint64_t* may, const 
         vcd_put(bitc(0));
         vcd_puts(v.other_suffix);
     }
+    return true;
 }
 
 // -- Producer / sink seam --
@@ -471,9 +562,13 @@ bool vcd_scan_section(VcdSection s) {
     for (uint32_t i = 0; i < nvars; ++i) {
         VcdVar& v = g_vcd.vars[i];
         if (s == VcdSection::Off) {
-            // An event has no value to make unknown, and `1<id>` here would read as
-            // a trigger that never happened.
+            // An event has no value to make unknown. One that triggered in this step while
+            // the dump was on did trigger (21.7.1.4 records what changes while dumping is
+            // on), so its pulse is written; one that did not trigger is not.
             if (v.is_event) {
+                if (g_vcd.epoch[i] != 0) {
+                    any |= vcd_scan_var(i, false);
+                }
                 continue;
             }
             const uint32_t nw = v.nwords;
@@ -527,36 +622,11 @@ void vcd_queue_section(VcdSection s) {
 // Writer-thread scratch for the aligned plane copy (only the writer touches it).
 std::vector<uint64_t> vcd_writer_scratch;
 
-// -- $dumplimit (LRM §21.7.1.5) --
-//
-// The cap and the "cap reached" edge are the only VCD state both threads see: the
-// sim thread sets the cap at the $dumplimit call and reads the edge at the next
-// flush; the writer, which is the only thread that knows how many bytes the text
-// actually takes, tests the cap and publishes the edge. Both are reset at close.
-std::atomic<uint64_t> vcd_limit{ 0 };
-std::atomic<bool>     vcd_limit_hit{ false };
-
-// Writer-side test, run at instant boundaries only, so the dump never ends
-// mid-instant: the file keeps the last whole instant that fit, then the comment
-// the LRM asks for. Everything after it is dropped. The console notice goes out
-// here, the one place the edge is taken -- a small dump reaches its cap only when
-// the writer drains at close, too late for the sim thread to report it.
-bool vcd_limit_reached() {
-    const uint64_t cap = vcd_limit.load(std::memory_order_relaxed);
-    if (cap == 0 || g_vcd.written + g_vcd.out_len < cap) {
-        return false;
-    }
-    vcd_puts("$comment Dump file limit (");
-    vcd_put_dec(cap);
-    vcd_puts(" bytes) reached. $end\n");
-    vcd_limit_hit.store(true, std::memory_order_release);
-    std::fprintf(stderr, "$dumplimit: dump file limit (%" PRIu64 " bytes) reached; dumping stopped\n", cap);
-    return true;
-}
-
 // Format one record byte buffer to the output file. Reads only the record bytes
 // and the read-only var table (no diff / shadow state), so it runs on the writer
-// thread while the sim thread fills the next buffer.
+// thread while the sim thread fills the next buffer. Each unit (a time marker, a
+// section keyword or end, a value change) is admitted against $dumplimit before it is
+// written, and the first one not admitted ends the dump: the rest of the buffer is dropped.
 void vcd_write_records(std::span<const uint8_t> buf) {
     if (vcd_limit_hit.load(std::memory_order_relaxed)) {
         return; // capped: a buffer may begin inside the instant that was dropped
@@ -565,18 +635,29 @@ void vcd_write_records(std::span<const uint8_t> buf) {
     while (p < buf.size()) {
         const uint8_t tag = buf[p++];
         if (tag == 1) {
-            if (vcd_limit_reached()) {
-                return;   // capped: this instant and everything after it is dropped
-            }
             uint64_t tick = 0;
             std::memcpy(&tick, &buf[p], sizeof(tick));
             p += sizeof(tick);
+            char                   digits[20];
+            const std::string_view text = vcd_dec_text(tick, digits);
+            if (!vcd_admit(1 + text.size() + 1)) {
+                return;
+            }
             vcd_put('#');
-            vcd_put_dec(tick);
+            vcd_puts(text);
             vcd_put('\n');
         } else if (tag == 2) {
-            vcd_puts(kVcdSectionKeyword[buf[p++]]);
+            const std::string_view keyword = kVcdSectionKeyword[buf[p++]];
+            if (!vcd_admit(keyword.size())) {
+                return;
+            }
+            vcd_in_section = true;
+            vcd_puts(keyword);
         } else if (tag == 3) {
+            if (!vcd_admit(5)) {
+                return;
+            }
+            vcd_in_section = false;
             vcd_puts("$end\n");
         } else {
             uint32_t idx = 0, nw = 0;
@@ -589,7 +670,9 @@ void vcd_write_records(std::span<const uint8_t> buf) {
             std::memcpy(vcd_writer_scratch.data(), &buf[p], static_cast<size_t>(3) * nw * 8);
             p += static_cast<size_t>(3) * nw * 8;
             const uint64_t* planes = vcd_writer_scratch.data();
-            vcd_emit(g_vcd.vars[idx], planes, planes + nw, planes + 2 * nw);
+            if (!vcd_emit(g_vcd.vars[idx], planes, planes + nw, planes + 2 * nw)) {
+                return;
+            }
         }
     }
 }
@@ -730,8 +813,8 @@ static bool vcd_begin(void* wheel, uint64_t tick_fs) {
     std::setvbuf(g_vcd.file, nullptr, _IONBF, 0);
     g_vcd.wheel = static_cast<rt_wheel*>(wheel);
 
-    vcd_puts("$date\n\tClotho simulation\n$end\n");
-    vcd_puts("$version\n\tClotho VCD dump\n$end\n");
+    vcd_header({ "$date\n\tClotho simulation\n$end\n" });
+    vcd_header({ "$version\n\tClotho VCD dump\n$end\n" });
     vcd_write_timescale(tick_fs);
     return true;
 }
@@ -742,30 +825,17 @@ static void vcd_scope(std::string_view name, uint32_t kind) {
                        : kind == RT_VCD_SCOPE_FUNCTION ? "function"
                        : kind == RT_VCD_SCOPE_TASK     ? "task"
                                                        : "module";
-    vcd_puts("$scope ");
-    vcd_puts(type);
-    vcd_put(' ');
-    vcd_puts(name);
-    vcd_puts(" $end\n");
+    vcd_header({ "$scope ", type, " ", name, " $end\n" });
 }
 
 // `$var var_type size identifier_code reference [range] $end` (LRM 21.7.2.1).
 static void vcd_var_line(const rt_vcd_row& r, std::string_view ref, std::string_view idcode) {
-    vcd_puts("$var ");
-    vcd_puts(r.var_type);
-    vcd_put(' ');
     // A real's value is a decimal, not a bit string, so a reader has no use for
     // its size: always 64, a shortreal's too.
-    vcd_put_dec((r.flags & RT_VCD_FLAG_REAL) != 0 ? 64 : r.width);
-    vcd_put(' ');
-    vcd_puts(idcode);
-    vcd_put(' ');
-    vcd_puts(ref);
-    if (r.range[0] != '\0') {
-        vcd_put(' ');
-        vcd_puts(r.range);
-    }
-    vcd_puts(" $end\n");
+    char                   size[20];
+    const std::string_view width = vcd_dec_text((r.flags & RT_VCD_FLAG_REAL) != 0 ? 64 : r.width, size);
+    const std::string_view range = r.range;
+    vcd_header({ "$var ", r.var_type, " ", width, " ", idcode, " ", ref, range.empty() ? "" : " ", range, " $end\n" });
 }
 
 // Whether a row's name takes its values as scalar value changes (21.7.2.2).
@@ -921,11 +991,13 @@ extern "C" void rt_vcd_touch_range(uint32_t base, uint32_t count) {
 
 static void vcd_array(const rt_vcd_row& r, const VcdCodes& codes) {
     const std::string_view leaf(r.name, r.name_len);
+    const bool             escaped = (r.flags & RT_VCD_FLAG_ESCAPED) != 0;
     for (uint32_t k = 0; k < r.count; ++k) {
         // Storage index k maps to declared address left+k (ascending range) or
         // left-k (descending), matching the element-select normalization.
-        const int64_t addr    = r.left <= r.right ? r.left + static_cast<int64_t>(k) : r.left - static_cast<int64_t>(k);
-        const std::string ref = std::string(leaf) + "[" + fmt::to_string(addr) + "]";
+        const int64_t addr = r.left <= r.right ? r.left + static_cast<int64_t>(k) : r.left - static_cast<int64_t>(k);
+        const std::string ref =
+          (escaped ? "\\" + std::string(leaf) + " [" : std::string(leaf) + "[") + fmt::to_string(addr) + "]";
         const uint8_t*    mm  = r.mm + static_cast<size_t>(k) * r.stride;
         const uint8_t*    z   = r.z != nullptr ? r.z + static_cast<size_t>(k) * r.stride : nullptr;
         vcd_register(r, ref, mm, z, codes);
@@ -939,7 +1011,7 @@ static void vcd_row(const rt_vcd_row& r, const VcdCodes& codes) {
             vcd_scope(name, r.flags);
             return;
         case RT_VCD_ROW_UPSCOPE:
-            vcd_puts("$upscope $end\n");
+            vcd_header({ "$upscope $end\n" });
             return;
         case RT_VCD_ROW_VAR:
             assert(r.index == g_vcd.vars.size() && "the design and the runtime number dump variables differently");
@@ -958,7 +1030,7 @@ static void vcd_row(const rt_vcd_row& r, const VcdCodes& codes) {
 
 // Finish the header, size the buffers and start the writer thread.
 static void vcd_start() {
-    vcd_puts("$enddefinitions $end\n");
+    vcd_header({ "$enddefinitions $end\n" });
     // The scan scratch holds one variable's 3*nwords planes plus, in its tail,
     // the raw 2W-bit must|may read buffer (up to 2*max_nwords+1 words).
     g_vcd.scratch.assign(static_cast<size_t>(5) * g_vcd.max_nwords + 2, 0);
@@ -1039,7 +1111,9 @@ extern "C" void rt_vcd_flush(uint64_t tick) {
     // set marked. No per-instant sort: index order is byte-identical to a full scan
     // for free, and the epoch check skips the expensive read/diff for the rest.
     const size_t mark = g_vcd.recbuf.size();
-    vcd_rec_time(tick);
+    if (tick != g_vcd.last_tick) {
+        vcd_rec_time(tick);
+    }
     bool any = false;
     if (g_vcd.nsections != 0) {
         for (uint8_t k = 0; k < g_vcd.nsections; ++k) {
@@ -1065,6 +1139,8 @@ extern "C" void rt_vcd_flush(uint64_t tick) {
     }
     if (!any) {
         g_vcd.recbuf.resize(mark);
+    } else {
+        g_vcd.last_tick = tick;
     }
     vcd_sealed.store(g_vcd.recbuf.size(), std::memory_order_release);
     // Hand the batch to the writer once it is large enough; small instants
@@ -1096,9 +1172,9 @@ extern "C" void rt_vcd_all(void) {
 }
 
 extern "C" void rt_vcd_limit(uint64_t bytes) {
-    // Legal before or after $dumpvars; the writer picks the new cap up at its next
-    // instant boundary. A cap already passed is honoured there, not here, so the
-    // cutoff comment is always written by the thread that owns the file.
+    // Legal before or after $dumpvars; the writer admits the new cap at its next unit. A cap
+    // already passed is honoured there, not here, so the cutoff comment is always written by the
+    // thread that owns the file.
     vcd_limit.store(bytes, std::memory_order_relaxed);
 }
 
@@ -1156,6 +1232,7 @@ static void vcd_shutdown_writer() {
     // with the rest of the cross-thread state.
     vcd_limit.store(0, std::memory_order_relaxed);
     vcd_limit_hit.store(false, std::memory_order_relaxed);
+    vcd_in_section = false;
 }
 
 extern "C" void rt_vcd_close(void) {

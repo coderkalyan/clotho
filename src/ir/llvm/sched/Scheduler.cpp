@@ -1387,9 +1387,6 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
     b_.CreateBr(wdone);
 
     b_.SetInsertPoint(wdone);
-    if (uses_vcd) {
-        b_.CreateCall(RUNTIME_FN(rt_vcd_close), {});
-    }
 }
 
 // Global so function bodies (which have no wheel parameter) can read the clock.
