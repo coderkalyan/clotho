@@ -420,7 +420,7 @@ llvm::Value* BodyEmitter::own_field(RecordPart part, uint32_t k) {
 
 llvm::Constant* DesignEmitter::storage_address(const SignalSlot& s) {
     if (!s.stored) {
-        throw BackendError{ ErrorReason::Internal, "internal: address of a local net outside its comb group" };
+        internal_error("internal: address of a local net outside its comb group");
     }
     const std::array<llvm::Constant*, 2> idx{ b_.getInt32(0), b_.getInt32(s.element) };
     return llvm::ConstantExpr::getInBoundsGetElementPtr(state_ty(s.anchor), sym(state_gv(s.anchor)), idx);
@@ -491,7 +491,7 @@ llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
         }
     }
     if (!s.stored) {
-        throw BackendError{ ErrorReason::Internal, "internal: storage of a local net outside its comb group" };
+        internal_error("internal: storage of a local net outside its comb group");
     }
     // A record's state pointer and its bindings are filled at start-up and never
     // written again, so their loads are invariant: every access of a group body
@@ -523,7 +523,7 @@ llvm::Value* BodyEmitter::vif_head_ptr(Signal sig, uint32_t edge) {
     const SignalSlot& s    = design_.slot_of(sig);
     const uint32_t    head = design_.layout_->head(sig, edge);
     if (head == StateLayout::none) {
-        throw BackendError{ ErrorReason::Internal, "internal: no virtual-interface waiter head for this member" };
+        internal_error("internal: no virtual-interface waiter head for this member");
     }
     if (llvm::Value* port = bound_port(s); port != nullptr && design_.port_of(s)->vif[edge] != no_port_elem) {
         const PortLayout& pl = *design_.port_of(s);

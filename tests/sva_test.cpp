@@ -4575,3 +4575,35 @@ TEST_CASE("cover sequence of a sequence that can never match counts no match") {
     )");
     CHECK_MESSAGE(r.ok, r.diagnostic_text());
 }
+
+TEST_CASE("an assertion item declared in a clocking block is refused") {
+    for (const std::string_view item : { "property p; d; endproperty", "sequence p; d; endsequence" }) {
+        CAPTURE(item);
+        const std::string source = "module m; bit clk, d; clocking cb @(posedge clk); " + std::string(item) +
+                                   " endclocking assert property (cb.p); endmodule";
+        refuses(source, "declared in a clocking block is not supported");
+    }
+}
+
+// `triggered` names a sequence with a clock, which does not clock the assertion.
+TEST_CASE("an assertion with no clocking event is illegal") {
+    for (const std::string_view property : { "d", "s.triggered" }) {
+        CAPTURE(property);
+        const std::string source = "module m; bit c, d; sequence s; @(posedge c) d; endsequence assert property (" +
+                                   std::string(property) + "); endmodule";
+        refuses(source, "clocking event");
+    }
+}
+
+TEST_CASE("an `expect` in a function is refused with assertion control too") {
+    refuses(R"(
+        module m;
+            bit c;
+            initial begin
+                randsequence(s) s : { expect (@(posedge c) c); }; endsequence
+            end
+            initial $assertoff;
+        endmodule
+    )",
+            "an `expect` inside a task or function");
+}

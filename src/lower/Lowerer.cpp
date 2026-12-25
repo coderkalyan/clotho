@@ -35,8 +35,19 @@ void Lowerer::unsupported(std::string msg) {
     throw LowerError{ ErrorReason::Unsupported, std::move(msg), to_source_span(cur_range_) };
 }
 
+void Lowerer::unresolved_reference() {
+    unsupported("a reference into a module that was not found is not supported");
+}
+
 void Lowerer::internal_error(std::string msg) {
-    throw LowerError{ ErrorReason::Internal, std::move(msg), to_source_span(cur_range_) };
+    diags_.push_back({ .origin  = DiagnosticOrigin::Lowering,
+                       .reason  = ErrorReason::Internal,
+                       .code    = std::string(error_tag(ErrorReason::Internal)),
+                       .message = std::move(msg),
+                       .span    = to_source_span(cur_range_) });
+    // With the errors found so far: the process ends here.
+    std::fputs(render(diags_, &sources_).c_str(), stderr);
+    std::abort();
 }
 
 void Lowerer::disabled(std::string msg) {

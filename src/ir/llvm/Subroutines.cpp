@@ -395,9 +395,8 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     } else if (design_.waits_at_head(proc_index)) {
         // LRM 9.2.2, 9.4.2. Never fused, continuously active, or reactive-home.
         if (members.size() != 1 || proc.self_start || proc.starts_after_procedures || proc.reactive_home) {
-            throw BackendError{ ErrorReason::Internal,
-                                "internal: a fused, continuously active or reactive-home process parks at an "
-                                "intra-body control" };
+            internal_error("internal: a fused, continuously active or reactive-home process parks at an "
+                           "intra-body control");
         }
         std::vector<WaitEdge> head;
         head.reserve(proc.wait_events.size());
@@ -626,9 +625,9 @@ llvm::Type* Emitter::dpi_c_llvm_ty(DpiCType t) {
         case DpiCType::BitVec:
         case DpiCType::LogicVec:
         case DpiCType::OpenArray:
-            throw BackendError{ ErrorReason::Internal, "internal: DPI vec / open array has no by-value C type" };
+            internal_error("internal: DPI vec / open array has no by-value C type");
     }
-    throw BackendError{ ErrorReason::Internal, "internal: unknown DPI C type" };
+    internal_error("internal: unknown DPI C type");
 }
 
 bool Emitter::is_dpi_vec(DpiCType ct) {

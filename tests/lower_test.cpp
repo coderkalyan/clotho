@@ -1730,3 +1730,15 @@ endmodule
                    4, 17);
     }
 }
+
+// The language server lowers one file, whose submodules may be elsewhere.
+TEST_CASE("a reference into a module that was not found is reported") {
+    for (const std::string_view item : { "assign y = u.q;",
+                                         "covergroup g; coverpoint u.q; endgroup g c = new;",
+                                         "covergroup g; option.weight = u.q; coverpoint y; endgroup g c = new;" }) {
+        CAPTURE(item);
+        const LowerResult r =
+          lower_buffer("/work/m.sv", "module m(output logic y); foo u(); " + std::string(item) + " endmodule");
+        CHECK(r.diagnostic_text().find("module that was not found") != std::string::npos);
+    }
+}
