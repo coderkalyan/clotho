@@ -25,10 +25,12 @@ use crate::set::Range;
 /// left. A choice beyond the values that are left misses. So every tuple of distinct
 /// values comes out with probability `1 / (c_1 c_2 ...)`, without any fraction to
 /// compute.
+#[derive(Clone, Debug)]
 pub(super) struct Unique {
     members: Vec<Member>,
 }
 
+#[derive(Clone, Debug)]
 struct Member {
     variable: Expr,
     parts: Parts,
@@ -124,6 +126,7 @@ fn lies_in(inner: &Parts, outer: &Parts) -> bool {
 /// one offset in an interval is a difference of its entries, and a value is found by
 /// bisection. The running sums wrap around 2^128; every difference that is used is a
 /// count of combinations of the step, which fits, so it is exact.
+#[derive(Clone, Debug)]
 pub(super) struct Sum {
     terms: Vec<Term>,
     /// The offsets may add up to `low..=high`.
@@ -137,6 +140,7 @@ pub(super) struct Sum {
     count: u128,
 }
 
+#[derive(Clone, Debug)]
 struct Term {
     variable: Expr,
     parts: Parts,

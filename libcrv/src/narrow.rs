@@ -11,12 +11,12 @@
 
 use std::collections::VecDeque;
 use std::ops::Range;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use smallvec::SmallVec;
 
 use crate::evaluate::evaluate;
-use crate::model::{Expr, Model};
+use crate::model::{Expr, Model, Node};
 use crate::request::Value;
 use crate::rules::{Domain, Possibility, backward, cost, forward};
 use crate::set::Set;
@@ -81,21 +81,23 @@ struct Graph {
 }
 
 impl Graph {
-    fn new(model: &Model, values: &[Value], constraints: &[Expr]) -> Graph {
+    /// The graph of the part of `model` in `within`: expressions in ascending order
+    /// that include the `constraints` and every operand of one of them.
+    fn new(model: &Model, values: &[Value], constraints: &[Expr], within: &[Expr]) -> Graph {
         let mut needed = vec![false; model.nodes().len()];
         let known = |expr: Expr| match values[expr.index()] {
             Value::Known(value) => Some(value),
             Value::Random | Value::Error => None,
         };
-        let random = |expr: &&Expr| values[expr.index()] == Value::Random;
-        for expr in constraints
-            .iter()
-            .chain(model.variables().iter().filter(random))
-        {
+        let random = |expr: &&Expr| {
+            matches!(model.node(**expr), Node::Variable(_)) && values[expr.index()] == Value::Random
+        };
+        for expr in constraints.iter().chain(within.iter().filter(random)) {
             needed[expr.index()] = true;
         }
         // Users come after their operands, so one pass downward reaches everything.
-        for index in (0..needed.len()).rev() {
+        for &expr in within.iter().rev() {
+            let index = expr.index();
             if needed[index] && values[index] == Value::Random {
                 for operand in model.nodes()[index].0.relevant_operands(known) {
                     needed[operand.index()] = true;
@@ -108,7 +110,8 @@ impl Graph {
             users: Vec::new(),
         };
         let mut positions = vec![0; needed.len()];
-        for (index, (node, _)) in model.nodes().iter().enumerate() {
+        for &expr in within {
+            let (index, node) = (expr.index(), model.node(expr));
             if !needed[index] {
                 continue;
             }
@@ -180,7 +183,7 @@ impl Queue {
 /// A clone shares the graph and copies the domains.
 #[derive(Clone, Debug)]
 pub(crate) struct Narrowed {
-    graph: Rc<Graph>,
+    graph: Arc<Graph>,
     /// One per expression of the graph.
     domains: Vec<Domain>,
     /// What the work of one narrowing is limited in proportion to: the number of
@@ -209,17 +212,22 @@ impl Narrowed {
     /// Narrows the problem in which each expression has the value that settling gave
     /// it in `values`, and every one of `constraints` has to be 1. `None`: there is no
     /// solution.
-    pub(crate) fn new(
+    ///
+    /// Only the expressions of `within` are looked at: they are in ascending order and
+    /// include the `constraints` and every operand of one of them. `values` has an
+    /// element for every expression of the model, of which those of `within` count.
+    pub(crate) fn within(
         model: &Model,
         values: &[Value],
         constraints: &[Expr],
+        within: &[Expr],
         work: &mut Work,
     ) -> Option<Narrowed> {
-        let graph = Rc::new(Graph::new(model, values, constraints));
+        let graph = Arc::new(Graph::new(model, values, constraints, within));
         let used = work.used;
         let mut narrowed = Narrowed {
             domains: Vec::with_capacity(graph.expressions.len()),
-            graph: Rc::clone(&graph),
+            graph: Arc::clone(&graph),
             size: 0,
         };
         for (position, &expr) in graph.expressions.iter().enumerate() {
@@ -244,6 +252,25 @@ impl Narrowed {
         let every_rule = 0..graph.expressions.len();
         narrowed.require_all(model, constraints, &holds, every_rule, work, stop)?;
         Some(narrowed)
+    }
+
+    /// The number of expressions.
+    pub(crate) fn len(&self) -> usize {
+        self.graph.expressions.len()
+    }
+
+    /// [`within`](Self::within) the whole model.
+    #[cfg(test)]
+    pub(crate) fn new(
+        model: &Model,
+        values: &[Value],
+        constraints: &[Expr],
+        work: &mut Work,
+    ) -> Option<Narrowed> {
+        let all: Vec<Expr> = (0..model.nodes().len())
+            .map(|index| model.expression(index))
+            .collect();
+        Narrowed::within(model, values, constraints, &all, work)
     }
 
     /// Requires `expr`, one that [`domain`](Self::domain) accepts, to have a
@@ -349,7 +376,7 @@ impl Narrowed {
                 backward(node, &self.domains[position], &mut operands);
                 // Two positions can hold the same expression; restricting it once for
                 // each intersects what both allow.
-                let graph = Rc::clone(&self.graph);
+                let graph = Arc::clone(&self.graph);
                 for (&operand, allowed) in graph.operands[position].iter().zip(&operands) {
                     self.restrict(operand, allowed, queue)?;
                 }
@@ -375,7 +402,7 @@ impl Narrowed {
     /// leads down to a variable. The pass is one evaluation per expression, outside
     /// the work limit.
     fn evaluate_decided(&mut self, model: &Model, queue: &mut Queue) -> Option<()> {
-        let graph = Rc::clone(&self.graph);
+        let graph = Arc::clone(&self.graph);
         for (position, operands) in graph.operands.iter().enumerate() {
             let open = |at: usize| self.domains[at].as_only().is_none();
             if operands.is_empty() || self.relevant(model, position).any(open) {
@@ -435,7 +462,7 @@ impl Narrowed {
     pub(crate) fn groups(&self, model: &Model) -> Vec<Group> {
         let graph = &*self.graph;
         let length = graph.expressions.len();
-        let mut sets = DisjointSets((0..length).collect());
+        let mut sets = DisjointSets::new(length);
         let mut evaluated = vec![false; length];
         let mut unsettled = vec![false; length];
         let mut reached = vec![false; length];
@@ -463,13 +490,12 @@ impl Narrowed {
         let mut groups: Vec<Group> = Vec::new();
         // The group of each set, at the position that represents it.
         let mut group_of = vec![None; length];
-        for &variable in model.variables() {
-            let Some(position) = graph
-                .position(variable)
-                .filter(|&at| self.domains[at].as_only().is_none())
-            else {
+        for (position, &variable) in graph.expressions.iter().enumerate() {
+            if !matches!(model.node(variable), Node::Variable(_))
+                || self.domains[position].as_only().is_some()
+            {
                 continue;
-            };
+            }
             let group = *group_of[sets.find(position)].get_or_insert_with(|| {
                 groups.push(Group {
                     variables: Vec::new(),
@@ -494,10 +520,15 @@ impl Narrowed {
 }
 
 /// Sets of positions, each position linked towards the one that represents its set.
-struct DisjointSets(Vec<usize>);
+pub(crate) struct DisjointSets(Vec<usize>);
 
 impl DisjointSets {
-    fn find(&mut self, mut position: usize) -> usize {
+    /// Every position in a set of its own.
+    pub(crate) fn new(length: usize) -> DisjointSets {
+        DisjointSets((0..length).collect())
+    }
+
+    pub(crate) fn find(&mut self, mut position: usize) -> usize {
         while self.0[position] != position {
             // Halving the path keeps later searches short.
             self.0[position] = self.0[self.0[position]];
@@ -506,7 +537,7 @@ impl DisjointSets {
         position
     }
 
-    fn join(&mut self, first: usize, second: usize) {
+    pub(crate) fn join(&mut self, first: usize, second: usize) {
         let (first, second) = (self.find(first), self.find(second));
         self.0[first] = second;
     }

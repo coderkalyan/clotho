@@ -121,24 +121,18 @@ pub(crate) struct Drawing<'a, C: Choose> {
 }
 
 impl<C: Choose> Drawing<'_, C> {
-    /// Whether the variables of `group` are solved in more than one step.
-    pub(crate) fn is_ordered(&self, group: &Group) -> bool {
-        let mut heights = group.variables.iter().map(|&v| self.height(v));
-        let first = heights.next();
-        heights.any(|height| Some(height) != first)
-    }
-
     /// Writes into the solution values for the variables of `group`, one of
     /// `narrowed.groups(model)`, in the steps that the orderings give.
     pub(crate) fn steps(&mut self, narrowed: &Narrowed, group: &Group) -> Drawn {
-        if !self.is_ordered(group) {
+        if !is_ordered(self.model, self.heights, group) {
             return self.plain(narrowed, group);
         }
-        let top = group.variables.iter().map(|&v| self.height(v)).max();
+        let height_of = |v: Expr| height(self.model, self.heights, v);
+        let top = group.variables.iter().map(|&v| height_of(v)).max();
         let (step, rest): (Vec<Expr>, Vec<Expr>) = group
             .variables
             .iter()
-            .partition(|&&v| Some(self.height(v)) == top);
+            .partition(|&&v| Some(height_of(v)) == top);
         let checks = step_group(self.model, narrowed, group, step);
         let Some(plan) = Plan::new(self.model, narrowed, &checks) else {
             return Drawn::NoSolution;
@@ -178,7 +172,7 @@ impl<C: Choose> Drawing<'_, C> {
         plan: &Plan,
         rest: &[Expr],
     ) -> Option<Narrowed> {
-        let found = plan.attempt(self.buffer, &mut self.choose);
+        let found = plan.attempt(self.model, self.buffer, &mut self.choose);
         self.work.spend(plan.cost());
         if !found {
             return None;
@@ -211,9 +205,14 @@ impl<C: Choose> Drawing<'_, C> {
         let Some(plan) = Plan::new(self.model, narrowed, group) else {
             return Drawn::NoSolution;
         };
+        self.planned(&plan)
+    }
+
+    /// The draw of the group that `plan` is for, in one step.
+    pub(crate) fn planned(&mut self, plan: &Plan) -> Drawn {
         self.work.spend(plan.build_cost());
         loop {
-            let found = plan.attempt(self.buffer, &mut self.choose);
+            let found = plan.attempt(self.model, self.buffer, &mut self.choose);
             self.work.spend(plan.cost());
             if found {
                 break;
@@ -237,13 +236,18 @@ impl<C: Choose> Drawing<'_, C> {
             }
         }
     }
+}
 
-    fn height(&self, variable: Expr) -> usize {
-        self.heights
-            .get(number(self.model, variable))
-            .copied()
-            .unwrap_or(0)
-    }
+/// The height of a variable, of [`heights`].
+fn height(model: &Model, heights: &[usize], variable: Expr) -> usize {
+    heights.get(number(model, variable)).copied().unwrap_or(0)
+}
+
+/// Whether the variables of `group` are solved in more than one step.
+pub(crate) fn is_ordered(model: &Model, heights: &[usize], group: &Group) -> bool {
+    let mut heights = group.variables.iter().map(|&v| height(model, heights, v));
+    let first = heights.next();
+    heights.any(|height| Some(height) != first)
 }
 
 fn number(model: &Model, variable: Expr) -> usize {

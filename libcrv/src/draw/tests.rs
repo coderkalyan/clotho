@@ -173,7 +173,7 @@ fn check_group(
     let bound = plan.bound().filter(|&bound| bound <= MAX_LEAVES as u128)?;
     let solutions = group_solutions(model, narrowed, group);
     let tree = walk(|decisions| {
-        plan.attempt(&mut buffer, decisions)
+        plan.attempt(model, &mut buffer, decisions)
             .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })?;
     if let Err(problem) = check_tree(&tree, &solutions, bound) {
@@ -243,7 +243,7 @@ fn check_listed(model: &Model, constraints: usize, expected: &[u64]) {
     let mut buffer = vec![None; model.nodes().len()];
     let plan = Plan::new(model, &narrowed, group).expect("values to draw");
     let tree = walk(|decisions| {
-        plan.attempt(&mut buffer, decisions)
+        plan.attempt(model, &mut buffer, decisions)
             .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })
     .expect("a small tree");
@@ -347,7 +347,7 @@ fn check_bytes(listed: usize, variables: usize, constrain: Constrain, solutions:
     let mut buffer = vec![None; model.nodes().len()];
     let plan = Plan::new(&model, &narrowed, group).expect("values to draw");
     let tree = walk(|decisions| {
-        plan.attempt(&mut buffer, decisions)
+        plan.attempt(&model, &mut buffer, decisions)
             .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })
     .expect("a small tree");
@@ -796,7 +796,7 @@ fn sum_counts_near_the_largest_are_exact() {
     let mut choose = Uniform::new(&mut source);
     let mut sums = [0u64; 18];
     for _ in 0..200 {
-        assert!(plan.attempt(&mut buffer, &mut choose));
+        assert!(plan.attempt(&model, &mut buffer, &mut choose));
         assert_eq!(plan.values(&buffer).sum::<u64>(), 1000);
         for (sum, value) in sums.iter_mut().zip(plan.values(&buffer)) {
             *sum += value;
@@ -862,7 +862,7 @@ fn two_states_share_a_buffer() {
     for _ in 0..3 {
         for (value, plan) in &parts {
             decisions.made = 0;
-            assert!(plan.attempt(&mut buffer, &mut decisions));
+            assert!(plan.attempt(&model, &mut buffer, &mut decisions));
             let got: Vec<u64> = plan.values(&buffer).collect();
             assert!(model.accepts(&[*value, got[0], got[1]]), "{value}: {got:?}");
         }
@@ -937,7 +937,7 @@ fn the_exact_check_finds_faults() {
                 fault,
                 first: true,
             };
-            plan.attempt(&mut buffer, &mut faulty)
+            plan.attempt(&model, &mut buffer, &mut faulty)
                 .then(|| plan.values(&buffer).collect::<Vec<_>>())
         })
         .expect("a small tree");
@@ -948,7 +948,7 @@ fn the_exact_check_finds_faults() {
     unchecked.unsettled.pop();
     let plan = Plan::new(&model, &narrowed, &unchecked).expect("values to draw");
     let tree = walk(|decisions| {
-        plan.attempt(&mut buffer, decisions)
+        plan.attempt(&model, &mut buffer, decisions)
             .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })
     .expect("a small tree");

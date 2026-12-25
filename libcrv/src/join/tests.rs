@@ -28,7 +28,7 @@ struct Side {
 }
 
 /// `model` with up to two orderings between random variables, circles among them.
-fn with_orderings(model: &Model, seed: u64) -> Model {
+pub(crate) fn with_orderings(model: &Model, seed: u64) -> Model {
     let mut random = SplitMix64(seed.wrapping_add(0x5eed));
     let mut builder = ModelBuilder::new();
     builder.append(model, |_| None);
@@ -258,7 +258,7 @@ fn split_problems_have_the_solutions_of_the_whole() {
             // The joined model has exactly these solutions.
             let models = sides.each_ref().map(|side| side.model.clone());
             let call_parts = parts(&sides, [ModelId(0), ModelId(1)], &problem.enabled);
-            let joined = join(&models, &call_parts);
+            let joined = join(|id: ModelId| &models[id.index()], &call_parts);
             let mut values = Vec::new();
             let all = sides.iter().flat_map(|side| &side.values);
             for (&number, &value) in joined.variables.iter().zip(all) {

@@ -18,6 +18,7 @@ use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::request::{Request, Value};
 
 /// What the values of a call leave to be solved.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Settled {
     /// An enabled constraint is false whatever the random variables are.
@@ -42,38 +43,78 @@ pub(crate) struct InvalidConstraint(pub(crate) ConstraintId);
 /// is one, even if an earlier constraint is false.
 ///
 /// Panics if `request` does not fit `model`, as described at [`Request`].
+#[cfg(test)]
 pub(crate) fn settle(model: &Model, request: Request) -> Result<Settled, InvalidConstraint> {
     check(model, request);
-    let values = values(model, request.values);
-    let mut constraints = Vec::new();
-    let mut is_false = false;
-    let enabled = model
+    let within: Vec<Expr> = (0..model.nodes().len())
+        .map(|index| model.expression(index))
+        .collect();
+    let constraints: Vec<(ConstraintId, Expr)> = model
         .constraints()
-        .filter(|&(id, _)| request.enabled[model.block(id).index()]);
-    for (id, expr) in enabled {
+        .filter(|&(id, _)| request.enabled[model.block(id).index()])
+        .collect();
+    let declared: Vec<Expr> = (model.declared().iter())
+        .filter(|&&(number, _)| request.values[number] == Value::Random)
+        .map(|&(_, inside)| inside)
+        .collect();
+    let mut values = vec![Value::Random; within.len()];
+    let open = settle_within(
+        model,
+        request.values,
+        &within,
+        &constraints,
+        &declared,
+        &mut values,
+    )?;
+    Ok(match open {
+        None => Settled::NoSolution,
+        Some(constraints) => Settled::Open {
+            values,
+            constraints,
+        },
+    })
+}
+
+/// [`settle`] for a part of a model: the expressions of `within`, which are in
+/// ascending order and include every operand of one of them, the enabled constraints
+/// among them, and the [`Model::declared`] among them that are in force. Writes the
+/// value of each expression of `within` into `values`, which has one element for
+/// every expression of the model, and returns the constraints that are left to be
+/// solved, or `None` if one is false.
+pub(crate) fn settle_within(
+    model: &Model,
+    variables: &[Value],
+    within: &[Expr],
+    constraints: &[(ConstraintId, Expr)],
+    declared: &[Expr],
+    values: &mut [Value],
+) -> Result<Option<Vec<Expr>>, InvalidConstraint> {
+    for &expr in within {
+        values[expr.index()] = match model.node(expr) {
+            Node::Variable(number) => variables[*number],
+            node => {
+                let operand = |expr: Expr| (model.width(expr), values[expr.index()]);
+                evaluate_state(node, model.width(expr), operand)
+            }
+        };
+    }
+    let mut open = Vec::new();
+    let mut is_false = false;
+    for &(id, expr) in constraints {
         match values[expr.index()] {
             Value::Error => return Err(InvalidConstraint(id)),
             Value::Known(0) => is_false = true,
             Value::Known(_) => {}
-            Value::Random => constraints.push(expr),
+            Value::Random => open.push(expr),
         }
     }
-    let declared = model.declared().iter();
-    let random = declared.filter(|&&(number, _)| request.values[number] == Value::Random);
-    constraints.extend(random.map(|&(_, inside)| inside));
-    Ok(if is_false {
-        Settled::NoSolution
-    } else {
-        Settled::Open {
-            values,
-            constraints,
-        }
-    })
+    open.extend_from_slice(declared);
+    Ok((!is_false).then_some(open))
 }
 
 /// Panics unless there is one value per variable, each known value fits its variable,
 /// and there is one flag per block.
-fn check(model: &Model, request: Request) {
+pub(crate) fn check(model: &Model, request: Request) {
     let variables = model.variables();
     assert_eq!(
         request.values.len(),
@@ -91,22 +132,6 @@ fn check(model: &Model, request: Request) {
         model.blocks(),
         "wrong number of enable flags"
     );
-}
-
-/// The value of every expression, given those of the variables.
-fn values(model: &Model, variables: &[Value]) -> Vec<Value> {
-    let mut values: Vec<Value> = Vec::with_capacity(model.nodes().len());
-    for (node, width) in model.nodes() {
-        let value = match node {
-            Node::Variable(number) => variables[*number],
-            _ => {
-                let operand = |expr: Expr| (model.width(expr), values[expr.index()]);
-                evaluate_state(node, *width, operand)
-            }
-        };
-        values.push(value);
-    }
-    values
 }
 
 #[cfg(test)]

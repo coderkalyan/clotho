@@ -86,6 +86,7 @@
 //! are a model of their own.
 
 mod bytes;
+mod cache;
 mod draw;
 mod evaluate;
 mod join;
