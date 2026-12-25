@@ -2,7 +2,8 @@
 
 Scope: `force`/`release` (10.6.2) on variables and nets, `assign`/`deassign`
 (10.6.1) on variables. Normative. Status: landed for whole-scalar variables
-(writes of any shape gated) and for nets (whole, plus constant bit/part-select).
+(writes of any shape gated) and for nets (whole, or any constant select, packed
+or unpacked).
 
 ## Semantics
 
@@ -83,25 +84,34 @@ scoped to the statically known forceable set.
 
 ## Nets
 
+- **Which bits.** `Lowerer::net_bits` gives the bits a chain of constant selects
+  refers to, numbering the net as one vector (elements, then members, then
+  packed bits), each select clipped to what its base has (LRM 11.5.1). Force,
+  release, drivers, output ports and gate terminals all use it; `bits_place`
+  turns a range of those bits back into a place.
 - A forced net always resolves through `emit_wire_resolvers` (even
   single-driver or undriven). The resolver builds the value in a frame cell —
-  the driver fold, then per site `if (active) cell[hi:lo] = val` (a positioned
-  store; a bitwise mask/or would corrupt z) — and the net takes the cell in
-  **one** store, since two stores would show readers the fold for an instant
-  (an edge and a change the force forbids). `force_site`/`force_val` are in the
-  resolver's sensitivity; a released site is skipped, so a re-run reverts
-  those bits.
-- Each net `force` (whole or constant select) registers a `NetForceSite
-  {active, val, [lo,hi]}`; `release net[hi:lo]` clears every site whose range
-  it covers. Simultaneously active overlapping partial forces are
-  order-dependent (LRM-unspecified).
+  the driven value, then each site's owned bits of `val` (positioned stores; a
+  bitwise mask/or would corrupt z) — and the net takes the cell in **one**
+  store, since two stores would show readers the driven value for an instant (an
+  edge and a change the force forbids).
+- Each net `force` statement registers a `NetForceSite {owned, val, lo, width}`.
+  `owned` has one bit per bit of the site. A force takes all of its site's bits
+  and clears them in every other site, so the force executed last has each bit;
+  `release` clears the bits it names. `owned` and `val` are in the resolver's
+  sensitivity.
+- **Where the driven value is.** A packed net's drivers write driver slots, which
+  the resolver folds. An unpacked net is not folded: its drivers write
+  `<net>$driven`, a hidden signal of the net's type, in place of the net
+  (`ir::Module::net_driver_storage`). `hir::Builder::finish` redirects every
+  unmarked write, so no code that lowers a driver has to know about forces.
 - **Net with a net delay** (LRM 10.6.2, 10.3.3, 28.16): the delay is a stage
   between drivers and net value; the force sits on the net value past it, so a
   force and a release take effect at once and an in-flight driver change lands
   under an active force without disturbing it. With both delay and force
   (`net_delay_shadow_`), the resolver keeps hidden `$fold` (undelayed) and
   `$delayed` (through the inertial store, which compares against `$delayed`,
-  not the net); the net is `$delayed` with active sites overlaid, stored once.
+  not the net); the net is `$delayed` with the owned bits overlaid, stored once.
   A release overwrites freed bits of `$delayed` with `$fold` and re-stores
   (10.6.2: "immediately assigned the value determined by the drivers"; 28.16
   times a driver change, which a release is not). `docs/LRM_NOTES.md` note 49.

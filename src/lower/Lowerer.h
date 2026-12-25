@@ -2348,7 +2348,7 @@ private:
     ir::Signal register_signal(ir::SignalInfo info);
     ir::Signal register_hidden_signal(ir::SignalInfo info);
     ir::Signal register_hidden_signal_in(ir::InstanceScope& node, ir::SignalInfo info);
-    ir::Signal companion_signal(ir::Signal of, std::string_view suffix, ir::Ref type);
+    ir::Signal companion_signal(ir::Signal of, std::string_view suffix, ir::Ref type, bool is_net = false);
 
     ir::Signal signal_of(const ValueSymbol& sym);
 
@@ -2382,23 +2382,34 @@ private:
 
     static uint8_t net_pull_strength(NetType::NetKind kind);
 
-    // A driven region of a net: an unpacked-array element band crossed with a
-    // packed bit range within one element. A packed (non-array) net uses the
-    // single element band [0, 0]; a whole-element or whole-net driver uses the
-    // full bit range [0, UINT32_MAX].
-    struct NetRegion {
-        uint64_t elem_lo, elem_hi; // linearized unpacked-element ordinals
-        uint32_t bit_lo, bit_hi;   // packed bit range within one element
-        bool     operator==(const NetRegion&) const = default;
-        // Two regions share a bit iff their element bands and their bit ranges intersect.
-        bool overlaps(const NetRegion& o) const {
-            return elem_lo <= o.elem_hi && o.elem_lo <= elem_hi && bit_lo <= o.bit_hi && o.bit_lo <= bit_hi;
+    // The bits of a net (or variable) that a chain of selects and members refers
+    // to (LRM 11.5). Its bits are numbered as one vector: unpacked array elements
+    // from the right bound of the range, unpacked struct members in declaration
+    // order, and the bits of a packed value from the LSB.
+    struct NetBits {
+        enum class Kind : uint8_t {
+            Fixed,   // exactly the bits [lo, lo + width)
+            None,    // no bit: out of range, or an index with x or z (LRM 11.5.1)
+            RunTime, // an index that is not constant: somewhere in [lo, lo + width)
+        };
+        Kind     kind  = Kind::RunTime;
+        uint64_t lo    = 0;
+        uint64_t width = UINT64_MAX;
+        // Low bits of the selected value that lie below the first bit that exists.
+        uint32_t skip = 0;
+
+        [[nodiscard]] bool overlaps(const NetBits& o) const {
+            return kind != Kind::None && o.kind != Kind::None && lo < o.lo + std::min(o.width, UINT64_MAX - o.lo) &&
+                   o.lo < lo + std::min(width, UINT64_MAX - lo);
         }
     };
 
-    static constexpr NetRegion kWholeNet{ 0, UINT64_MAX, 0, UINT32_MAX };
+    // Somewhere in all of the net (NetBits' defaults).
+    static NetBits whole_net() {
+        return NetBits{};
+    }
 
-    void record_net_driver_region(const ValueSymbol& raw, const NetRegion& reg);
+    void record_net_driver_region(const ValueSymbol& raw, const NetBits& reg);
 
     void record_net_driver_whole(const ValueSymbol& sym);
 
@@ -2414,9 +2425,18 @@ private:
 
     void record_net_driver(const Expression& lhs);
 
-    NetRegion net_region_of(const Expression& lhs, const ValueSymbol& root);
+    // The bits of `root` that `lhs`, a chain of selects and members rooted at it,
+    // refers to. `mode` is how an index is folded.
+    NetBits net_bits(const Expression& lhs, const ValueSymbol& root, Fold mode = Fold::Required);
 
-    std::optional<std::pair<uint32_t, uint32_t>> packed_bit_range(const Expression& step);
+    // The place of bits [lo, lo + width) of `whole`, a value of `type`, numbered as
+    // NetBits does. They lie within one packed leaf.
+    ir::Place bits_place(ir::Place               whole,
+                         const slang::ast::Type& type,
+                         uint64_t                lo,
+                         uint64_t                width,
+                         hir::Builder&           b,
+                         ir::SourceLoc           l);
 
     // -- Multi-driver net resolution (LRM 6.6.1, wire/tri, no strengths) --
     //
@@ -2620,19 +2640,21 @@ private:
     PcaTargets  own_pca_;
     PcaTargets* pca_ = &own_pca_;
 
-    // One `force` of a net (LRM 10.6.2), whole or a constant bit/part-select. A net
-    // has no procedural writers to gate; instead each force site contributes a
-    // range [lo, hi] whose bits the net's resolver overlays with `val` while
-    // `active` != 0 (emit_wire_resolvers). `val` is exactly range-wide. Per-site
-    // (not a single net force_val) so disjoint partial forces coexist and each
-    // releases independently.
+    // One `force` statement of a net (LRM 10.6.2), whole or a constant select. A net
+    // has no procedural writers to gate; instead the net's resolver overlays, for
+    // each force site, the bits of `val` that the site still owns
+    // (emit_wire_resolvers). A later force takes the bits it names from the other
+    // sites, and a release clears the bits it names, so each bit has at most one
+    // owner.
     struct NetForceSite {
-        ir::Signal active{ 0 }; // 2-state i32, 0 = inactive
-        ir::Signal val{ 0 };    // (hi - lo + 1)-wide forced value
-        uint32_t   lo = 0, hi = 0;
+        ir::Signal              owned{ 0 }; // 2-state, at least 32 wide: bit i set while the site owns bit `lo + i`
+        ir::Signal              val{ 0 };   // `width`-wide forced value
+        uint64_t                lo    = 0;  // first bit of the net, numbered as NetBits does
+        uint32_t                width = 0;
+        uint32_t                skip  = 0;       // low bits of the right-hand side that fall below the net
+        const slang::ast::Type* type  = nullptr; // of the net
     };
-    // Net handle -> its force sites (in registration order; the resolver blends
-    // them in that order, exact for disjoint ranges).
+    // Net handle -> its force sites.
     ankerl::unordered_dense::map<uint32_t, std::vector<NetForceSite>> net_force_sites_;
     // A net with both a net delay (LRM 28.16) and a force site. The delay is the
     // drivers' and the force is the net's (LRM 10.6.2), so the delayed fold cannot
@@ -2657,8 +2679,42 @@ private:
 
     ir::FunctionId net_resolver_fn(uint32_t net);
     // A `force` statement -> (net handle, index into net_force_sites_) so the Emit
-    // lowering reuses the site the Classify scan (scan_force_targets) created.
-    ankerl::unordered_dense::map<const void*, std::pair<uint32_t, uint32_t>> stmt_force_site_;
+    // lowering reuses the site the Classify scan (scan_force_targets) created, or
+    // nullopt when the statement's select has no bit of the net.
+    ankerl::unordered_dense::map<const void*, std::optional<std::pair<uint32_t, uint32_t>>> stmt_force_site_;
+
+    // The bits of `site` within [lo, lo + width) of the net, as {first, count} of
+    // the site's own bits.
+    static std::pair<uint32_t, uint32_t> site_overlap(const NetForceSite& site, uint64_t lo, uint64_t width);
+
+    // The value a net force site holds: the right-hand side of `a`, 4-state, without
+    // the bits that fall outside the net.
+    ir::Index force_value(const AssignmentExpression& a, const NetForceSite& site, hir::Builder& b, ir::SourceLoc l);
+
+    // A `site.owned` constant: bits [first, first + count) set and the others
+    // clear with `inside`, the reverse without it.
+    ir::Index owned_bits_const(const NetForceSite& site,
+                               uint32_t            first,
+                               uint32_t            count,
+                               bool                inside,
+                               hir::Builder&       b,
+                               ir::SourceLoc       l);
+
+    ir::Index owned_mask(const NetForceSite& site, uint32_t first, uint32_t count, hir::Builder& b, ir::SourceLoc l);
+
+    // `site.owned` without bits [first, first + count).
+    ir::Index owned_without(const NetForceSite& site, uint32_t first, uint32_t count, hir::Builder& b, ir::SourceLoc l);
+
+    ir::Index site_owns_bits(const NetForceSite& site, hir::Builder& b, ir::SourceLoc l);
+
+    template<typename Dst, typename Src>
+    void copy_owned_bits(const NetForceSite& site,
+                         uint32_t            first,
+                         uint32_t            count,
+                         Dst                 dst,
+                         Src                 src,
+                         hir::Builder&       b,
+                         ir::SourceLoc       l);
 
     const ValueSymbol* force_target(const Expression& lhs, bool* is_net);
 
@@ -2707,19 +2763,20 @@ private:
     // applies an override to a variable (`apply` ForceApply or AssignApply) is marked with the
     // state lvalue `state_lv` names, which `pred_fn` sets (site_is) when it reads the layer's
     // state; a store into a net site's value signal is no apply and takes no mark.
-    template<typename PredFn>
+    template<typename PredFn, typename ValueFn>
     void add_pca_reeval(const AssignmentExpression&     a,
                         ir::Signal                      v,
                         ir::SourceLoc                   l,
                         std::vector<ir::WaitEvent>      extra,
                         std::optional<ir::OverrideKind> apply,
                         const std::optional<ir::Place>& state_lv,
-                        PredFn                          pred_fn) {
+                        PredFn                          pred_fn,
+                        ValueFn                         value_fn) {
         hir::Builder    rb(module_);
         const ir::Index pred = pred_fn(rb);
         rb.open_region();
         const ir::Place dst   = rb.signal(v, l);
-        const ir::Index rhs   = lower_expr(a.right(), rb);
+        const ir::Index rhs   = value_fn(rb);
         const ir::Index store = rb.assign(dst, rhs, l);
         if (apply) {
             rb.mark_override(store, *apply, state_lv);
@@ -2787,7 +2844,8 @@ private:
 
     std::optional<ir::Signal> gate_select_base(const Expression& value);
 
-    std::optional<uint32_t> gate_select_bit(const Expression& value, const Expression& index, Fold mode);
+    // The bit of its signal that bit 0 of `term`, a select of a whole signal, is.
+    std::optional<uint32_t> gate_select_bit(const Expression& term, const Expression& base, Fold mode);
 
     // `mode` is how a bit-select index is folded: Required for an output terminal
     // (a net_lvalue takes a constant_select, LRM A.8.5), Runtime for an input,
@@ -6685,10 +6743,9 @@ private:
     // the PortSymbol and not on the variable, so declaration_initializer finds it
     // here. Filled by collect_signals for every instance body.
     ankerl::unordered_dense::map<const Symbol*, const PortSymbol*> port_initializers_;
-    // Continuous-driver coverage per net signal: the closed regions already
-    // driven, checked for overlap by record_net_driver_region (NetRegion defined
-    // in the net-driver-tracking section).
-    ankerl::unordered_dense::map<uint32_t, std::vector<NetRegion>> net_driven_;
+    // Continuous-driver coverage per net signal: the bits already driven, checked
+    // for overlap by record_net_driver_region.
+    ankerl::unordered_dense::map<uint32_t, std::vector<NetBits>> net_driven_;
     // Which lowering pass is running; the driver-producing members lower in both
     // Classify (record driver regions) and Emit (store / route), and branch on
     // this. Meaningful only inside lower_members and the driver functions.

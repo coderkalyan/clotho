@@ -302,11 +302,10 @@ void Lowerer::check_value_port_nets(const PortSymbol& p, const Expression& expr)
                 to_source_span(expr.sourceRange));
 }
 
-// Record that `reg` of a net gained a continuous driver; fail on overlap
-// with a previously recorded driver. Two regions overlap iff their element
-// bands intersect AND their bit ranges intersect. Non-net symbols are
+// Record that bits `reg` of a net gained a continuous driver; a driver that
+// overlaps a previously recorded one makes the net resolved. Non-net symbols are
 // ignored (slang already rejects multiple continuous drivers on variables).
-void Lowerer::record_net_driver_region(const ValueSymbol& raw, const NetRegion& reg) {
+void Lowerer::record_net_driver_region(const ValueSymbol& raw, const NetBits& reg) {
     // Canonicalize first: a net driven through an interface modport output
     // (`assign p.sig = …`) arrives as a ModportPort proxy (kind != Net) that
     // would otherwise bypass driver tracking — the underlying interface net
@@ -328,7 +327,7 @@ void Lowerer::record_net_driver_region(const ValueSymbol& raw, const NetRegion& 
     const bool has_pull = net_pull_value(kind).has_value();
     auto&      regions  = net_driven_[net];
     bool       resolve  = has_pull;
-    for (const NetRegion& p : regions) {
+    for (const NetBits& p : regions) {
         if (reg.overlaps(p)) {
             // Emit routes every driver of a resolved net to its own slot and
             // folds them through the net-kind's reducer (wire -> X on
@@ -347,7 +346,7 @@ void Lowerer::record_net_driver_region(const ValueSymbol& raw, const NetRegion& 
 // init): covers every element and every bit, so it conflicts with any other
 // driver of the same net.
 void Lowerer::record_net_driver_whole(const ValueSymbol& sym) {
-    record_net_driver_region(sym, kWholeNet);
+    record_net_driver_region(sym, whole_net());
 }
 
 // Force a net to resolve through a resolver process even with a single driver
@@ -449,7 +448,7 @@ ir::Place Lowerer::select_base_lvalue(const Expression& base, hir::Builder& b, i
 
 // Record the net-driver coverage of one continuous-assignment lvalue. A
 // concatenation drives each operand; any other rooted lvalue drives the
-// region computed by net_region_of.
+// bits net_bits gives.
 void Lowerer::record_net_driver(const Expression& lhs) {
     switch (lhs.kind) {
         case ExpressionKind::Concatenation:
@@ -471,20 +470,57 @@ void Lowerer::record_net_driver(const Expression& lhs) {
     // A contribution through an aliasing port is full width (contribute), so
     // it overlaps every other driver of the net, and a net with one is resolved
     // the moment it has a second driver, disjoint or not.
-    record_net_driver_region(*root, contribution_port(lhs) != nullptr ? kWholeNet : net_region_of(lhs, *root));
+    record_net_driver_region(*root, contribution_port(lhs) != nullptr ? whole_net() : net_bits(lhs, *root));
 }
 
-// Compute the driven region of a rooted continuous-assign lvalue: an
-// unpacked-array element band crossed with a packed bit range within one
-// element. Constant element-selects consume the outer unpacked dimensions
-// (so distinct constant indices are disjoint, and a partial select spans
-// the remaining dimensions); a trailing constant bit/part/member select
-// narrows the bit range. Any dynamic index or unsupported shape falls back
-// to the whole net, which conflicts with every other driver.
-Lowerer::NetRegion Lowerer::net_region_of(const Expression& lhs, const ValueSymbol& root) {
-    // Collect select steps leaf-first, then reverse to root-first — the
-    // order that consumes outer unpacked dimensions before inner packed bits
-    // (`mem[i][bit]` nests the unpacked select below the packed one).
+namespace {
+// The number of bits of a value of `type`, numbered as Lowerer::NetBits does, or 0
+// when the type, or a part of it, has no fixed number of bits.
+uint64_t flat_width(const slang::ast::Type& type) {
+    const slang::ast::Type& t = type.getCanonicalType();
+    if (const auto* arr = t.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
+        return arr->range.fullWidth() * flat_width(arr->elementType);
+    }
+    if (t.isUnpackedStruct() || t.isUnpackedUnion()) {
+        uint64_t total = 0;
+        for (const FieldSymbol& f : t.as<Scope>().membersOfType<FieldSymbol>()) {
+            const uint64_t w = flat_width(f.getType());
+            if (w == 0) {
+                return 0;
+            }
+            total = t.isUnpackedStruct() ? total + w : std::max(total, w);
+        }
+        return total;
+    }
+    return t.isIntegral() || t.isFloating() ? t.getBitWidth() : 0;
+}
+
+// Where the bits of the member `field` of the struct or union `type` begin.
+uint64_t member_offset(const slang::ast::Type& type, const FieldSymbol& field) {
+    const slang::ast::Type& t = type.getCanonicalType();
+    if (t.isUnpackedUnion()) {
+        return 0;
+    }
+    if (!t.isUnpackedStruct()) {
+        return field.bitOffset; // LRM 7.2.1
+    }
+    uint64_t at = 0;
+    for (const FieldSymbol& f : t.as<Scope>().membersOfType<FieldSymbol>()) {
+        if (&f == &field) {
+            break;
+        }
+        at += flat_width(f.getType());
+    }
+    return at;
+}
+} // namespace
+
+// Every select of the chain is a window on what the one before selected, and only
+// the bits that are there count (LRM 11.5.1). So the chain is followed from the
+// root outward, each window intersected with the bits its base has: a window that
+// reaches past an element does not spill into the one beside it.
+Lowerer::NetBits Lowerer::net_bits(const Expression& lhs, const ValueSymbol& root, Fold mode) {
+    // Collect select steps leaf-first; they are applied root-first.
     slang::SmallVector<const Expression*, 4> steps;
     for (const Expression* cur = &lhs;;) {
         if (cur->kind == ExpressionKind::ElementSelect) {
@@ -502,135 +538,142 @@ Lowerer::NetRegion Lowerer::net_region_of(const Expression& lhs, const ValueSymb
             break;
         }
     }
-    std::reverse(steps.begin(), steps.end());
 
-    // Unpacked dimensions of the net, outermost first.
-    slang::SmallVector<slang::ConstantRange, 4> dims;
-    const slang::ast::Type*                     et = &root.getType().getCanonicalType();
-    while (const auto* arr = et->as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
-        dims.push_back(arr->range);
-        et = &arr->elementType.getCanonicalType();
+    const uint64_t total = flat_width(root.getType());
+    if (total == 0) {
+        return whole_net();
     }
-    const size_t m = dims.size();
+    int64_t       start = 0; // where the selected value begins, which may be outside the bits that exist
+    int64_t       lo = 0, hi = static_cast<int64_t>(total);
+    const NetBits none{ .kind = NetBits::Kind::None, .lo = 0, .width = 0 };
+    for (const Expression* step : std::views::reverse(steps)) {
+        const NetBits run_time{ .kind  = NetBits::Kind::RunTime,
+                                .lo    = static_cast<uint64_t>(lo),
+                                .width = static_cast<uint64_t>(hi - lo) };
 
-    // Suffix products: sp[k] = product of dim widths k..m-1, sp[m] = 1. Dim
-    // k index p contributes p * sp[k+1] to the ordinal; a select consuming
-    // t dims leaves an sp[t]-element band.
-    std::vector<uint64_t> sp(m + 1, 1);
-    for (size_t k = m; k-- > 0;) {
-        sp[k] = sp[k + 1] * static_cast<uint64_t>(dims[k].width());
-    }
-
-    uint64_t base    = 0;
-    size_t   t       = 0; // unpacked dims consumed so far
-    uint32_t bit_lo  = 0;
-    uint32_t bit_hi  = UINT32_MAX;
-    bool     bit_set = false;
-    for (const Expression* step : steps) {
-        if (t < m) {
-            if (step->kind != ExpressionKind::ElementSelect) {
-                return kWholeNet;
+        int64_t offset = 0; // of the window from the start of its base
+        int64_t width  = 0;
+        if (const auto* ma = step->as_if<MemberAccessExpression>()) {
+            const auto* field = ma->member.as_if<FieldSymbol>();
+            if (field == nullptr) {
+                return run_time;
             }
-            const std::optional<int32_t> c =
-              try_const_int(step->as<ElementSelectExpression>().selector(), Fold::Required);
-            if (!c) {
-                return kWholeNet;
-            }
-            base += static_cast<uint64_t>(dims[t].translateIndex(*c)) * sp[t + 1];
-            ++t;
-            continue;
-        }
-        // Trailing packed select(s) on the element. Constant selects compose:
-        // each narrows within the sub-vector the previous select isolated
-        // (`v[level][bit]` -> bit `level*W + i`), so the range accumulates
-        // relative to the current window base (bit_lo). A non-constant select
-        // cannot pin a static range and widens to the whole element (a
-        // conservative reject downstream via packed_const).
-        if (const auto br = packed_bit_range(*step)) {
-            const uint32_t base_bit = bit_set ? bit_lo : 0;
-            bit_lo                  = base_bit + br->first;
-            bit_hi                  = base_bit + br->second;
+            offset = static_cast<int64_t>(member_offset(*ma->value().type, *field));
+            width  = static_cast<int64_t>(flat_width(*ma->type));
         } else {
-            bit_lo = 0;
-            bit_hi = UINT32_MAX;
-        }
-        bit_set = true;
-    }
+            const auto*       es    = step->as_if<ElementSelectExpression>();
+            const auto*       rs    = step->as_if<RangeSelectExpression>();
+            const Expression& value = es != nullptr ? es->value() : rs->value();
 
-    return NetRegion{ base, base + sp[t] - 1, bit_lo, bit_hi };
-}
+            const slang::ast::Type& vt  = value.type->getCanonicalType();
+            const auto*             arr = vt.as_if<slang::ast::FixedSizeUnpackedArrayType>();
+            if (arr == nullptr && !vt.isIntegral()) {
+                return run_time;
+            }
+            // The width of one element: of an unpacked array, of a packed array (a
+            // whole sub-vector of a multi-dimensional one), or 1 bit.
+            const auto*                pa    = vt.as_if<slang::ast::PackedArrayType>();
+            const int64_t              w     = arr != nullptr  ? static_cast<int64_t>(flat_width(arr->elementType))
+                                               : pa != nullptr ? static_cast<int64_t>(pa->elementType.getBitWidth())
+                                                               : 1;
+            const slang::ConstantRange range = arr != nullptr ? arr->range : vt.getFixedRange();
 
-// Constant packed bit range of a trailing select on an element: a 1-bit
-// element-select -> one bit; a simple part-select -> [min, max]; a struct
-// member -> its declared field offset span (LRM 7.2.1). nullopt for a
-// dynamic or unsupported shape (the caller then covers the whole element).
-std::optional<std::pair<uint32_t, uint32_t>> Lowerer::packed_bit_range(const Expression& step) {
-    switch (step.kind) {
-        case ExpressionKind::ElementSelect: {
-            const ElementSelectExpression& es = step.as<ElementSelectExpression>();
-            // A constant element select of a packed vector (a 1-bit select) or
-            // of a multi-dimensional packed array (a whole W-bit sub-vector at
-            // stride W). `es.type` is the selected element's width — 1 for a
-            // bit select, W for a sub-vector — so ordinal * W is its low bit.
-            if (!es.value().type->isIntegral()) {
-                return std::nullopt;
-            }
-            if (const std::optional<int32_t> c = try_const_int(es.selector(), Fold::Required)) {
-                const auto w   = static_cast<uint32_t>(es.type->getBitWidth());
-                const auto ord = static_cast<uint32_t>(packed_range_of(es.value()).translateIndex(*c));
-                return std::make_pair(ord * w, ord * w + w - 1);
-            }
-            return std::nullopt;
-        }
-        case ExpressionKind::RangeSelect: {
-            const RangeSelectExpression& rs = step.as<RangeSelectExpression>();
-            if (!rs.value().type->isIntegral()) {
-                return std::nullopt;
-            }
-            // Element bit width (W): >1 for a multi-dim packed array slice, 1
-            // for an ordinary vector. Bit offsets scale by W, mirroring
-            // lower_range_select.
-            const auto*    pa = rs.value().type->getCanonicalType().as_if<slang::ast::PackedArrayType>();
-            const uint32_t w  = pa != nullptr ? static_cast<uint32_t>(pa->elementType.getBitWidth()) : 1;
-            const slang::ConstantRange range = packed_range_of(rs.value());
-            if (rs.getSelectionKind() == RangeSelectionKind::Simple) {
-                const std::optional<int32_t> left  = try_const_int(rs.left(), Fold::Required);
-                const std::optional<int32_t> right = try_const_int(rs.right(), Fold::Required);
-                if (!left || !right) {
+            // An index as a distance in elements from the right bound of the range,
+            // or nullopt when it has x or z, or does not fit, and so names nothing.
+            // `run` is set when it is not a constant.
+            bool       run = false;
+            const auto at  = [&](const Expression& index) -> std::optional<int64_t> {
+                const slang::ConstantValue cv = fold_const(index, mode);
+                if (!cv.isInteger()) {
+                    run = true;
                     return std::nullopt;
                 }
-                const auto a = static_cast<uint32_t>(range.translateIndex(*left)) * w;
-                const auto b = static_cast<uint32_t>(range.translateIndex(*right)) * w;
-                return std::make_pair(std::min(a, b), std::max(a, b) + w - 1);
+                const std::optional<int32_t> v = cv.integer().as<int32_t>();
+                if (!v) {
+                    return std::nullopt;
+                }
+                return range.isDescending() ? int64_t{ *v } - range.right : range.right - int64_t{ *v };
+            };
+
+            int64_t                first = 0, count = 1;
+            std::optional<int64_t> a, z;
+            if (es != nullptr) {
+                a = z = at(es->selector());
+            } else if (rs->getSelectionKind() == RangeSelectionKind::Simple) {
+                a = at(rs->left());
+                z = at(rs->right());
+            } else {
+                // An indexed part-select (`+:` / `-:`) with a constant base: `count`
+                // elements, from the base element away from or towards the right bound.
+                count = static_cast<int64_t>(const_uint(rs->right(), "an indexed part-select width (LRM 11.5.1)"));
+                a     = at(rs->left());
+                if (a) {
+                    const bool down = rs->getSelectionKind() == RangeSelectionKind::IndexedDown;
+                    if (down == range.isDescending()) {
+                        *a -= count - 1;
+                    }
+                    z = *a + count - 1;
+                }
             }
-            // Indexed part-select (`+:` / `-:`, LRM 11.5.1) with a constant
-            // base is a static bit range: the base element's offset (biased by
-            // count-1 when the window extends away from the LSB end) scaled by
-            // W, spanning count*W bits. A non-constant base is not slot-able.
-            const std::optional<int32_t> base = try_const_int(rs.left(), Fold::Required);
-            if (!base) {
-                return std::nullopt;
+            if (run) {
+                return run_time;
             }
-            const auto    count = static_cast<uint32_t>(
-              const_uint(rs.right(), "an indexed part-select width (LRM 11.5.1)"));
-            const bool    down  = rs.getSelectionKind() == RangeSelectionKind::IndexedDown;
-            const int32_t bias  = down == range.isDescending() ? static_cast<int32_t>(count) - 1 : 0;
-            const auto    lo    = static_cast<uint32_t>(range.translateIndex(*base) - bias) * w;
-            return std::make_pair(lo, lo + count * w - 1);
+            if (!a || !z) {
+                return none;
+            }
+            first  = std::min(*a, *z);
+            count  = std::max(*a, *z) - first + 1;
+            offset = first * w;
+            width  = count * w;
         }
-        case ExpressionKind::MemberAccess: {
-            const MemberAccessExpression& ma    = step.as<MemberAccessExpression>();
-            const auto*                   field = ma.member.as_if<FieldSymbol>();
-            if (field == nullptr) {
-                return std::nullopt;
-            }
-            const auto lsb = static_cast<uint32_t>(field->bitOffset);
-            const auto msb = lsb + static_cast<uint32_t>(ma.type->getBitWidth()) - 1;
-            return std::make_pair(lsb, msb);
+        start += offset;
+        lo = std::max(lo, start);
+        hi = std::min(hi, start + width);
+        if (lo >= hi) {
+            return none;
         }
-        default:
-            return std::nullopt;
     }
+
+    return NetBits{ .kind  = NetBits::Kind::Fixed,
+                    .lo    = static_cast<uint64_t>(lo),
+                    .width = static_cast<uint64_t>(hi - lo),
+                    .skip  = static_cast<uint32_t>(lo - start) };
+}
+
+// The place of bits [lo, lo + width) of `whole`, a value of `type`, numbered as
+// NetBits does. They lie within one packed leaf. The members of an unpacked union
+// share their storage in no bit order, so a union is not looked into.
+ir::Place Lowerer::bits_place(ir::Place               whole,
+                              const slang::ast::Type& type,
+                              uint64_t                lo,
+                              uint64_t                width,
+                              hir::Builder&           b,
+                              ir::SourceLoc           l) {
+    const slang::ast::Type& t = type.getCanonicalType();
+    if (const auto* arr = t.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
+        const uint64_t  w     = flat_width(arr->elementType);
+        const auto      k     = static_cast<int64_t>(lo / w);
+        const int64_t   index = arr->range.isDescending() ? arr->range.right + k : arr->range.right - k;
+        const ir::Place element =
+          b.elem_select(whole, iconst(make_int_type(32, false), static_cast<uint32_t>(index), b, l), lower_type(t), l);
+        return bits_place(element, arr->elementType, lo % w, width, b, l);
+    }
+    if (t.isUnpackedStruct()) {
+        uint64_t at = 0;
+        for (const FieldSymbol& f : t.as<Scope>().membersOfType<FieldSymbol>()) {
+            const uint64_t w = flat_width(f.getType());
+            if (lo < at + w) {
+                const ir::Place member = b.member_select(whole, f.fieldIndex, lower_type(t), l);
+                return bits_place(member, f.getType(), lo - at, width, b, l);
+            }
+            at += w;
+        }
+        internal_error("internal: a bit past the members of a struct");
+    }
+    if (lo == 0 && width == flat_width(t)) {
+        return whole;
+    }
+    return b.part_select(whole, static_cast<uint32_t>(lo + width - 1), static_cast<uint32_t>(lo), l);
 }
 
 // Whether an lvalue is a whole-net reference (the entire net, no element /
@@ -821,11 +864,9 @@ const Lowerer::AliasSymbol* Lowerer::contribution_port(const Expression& left) {
     if (port == nullptr || is_whole_net_lvalue(left)) {
         return port;
     }
-    const ValueSymbol& sym   = canonical_value_symbol(*root);
-    const NetRegion    reg   = net_region_of(left, sym);
-    const uint32_t     net_w = module_.pool.layout(module_.signal(signal_of(sym)).type).width;
+    const ValueSymbol& sym = canonical_value_symbol(*root);
     const bool         packed_const =
-      reg.elem_lo == 0 && reg.elem_hi == 0 && reg.bit_hi != UINT32_MAX && reg.bit_lo <= reg.bit_hi && reg.bit_hi < net_w;
+      sym.getType().getCanonicalType().isIntegral() && net_bits(left, sym).kind == NetBits::Kind::Fixed;
     return packed_const ? port : nullptr;
 }
 
@@ -945,13 +986,9 @@ ir::Index Lowerer::build_driver_slot_value(ir::Signal        net,
     if (is_whole_net_lvalue(left)) {
         return b.convert(driven, net_ty, root != nullptr && root->getType().isSigned(), l);
     }
-    const NetRegion reg = root != nullptr ? net_region_of(left, *root) : kWholeNet;
-    // A constant packed sub-range: one element band [0,0], a bounded bit
-    // range strictly inside the net. Anything else (dynamic index, unpacked-
-    // array element, whole-net via select) is not a slot-able partial.
-    const bool packed_const = reg.elem_lo == 0 && reg.elem_hi == 0 && reg.bit_hi != UINT32_MAX &&
-                              reg.bit_lo <= reg.bit_hi && reg.bit_hi < net_w;
-    if (!packed_const) {
+    const NetBits reg = root != nullptr ? net_bits(left, *root) : whole_net();
+    // Anything but constant bits of the net is not a slot-able partial.
+    if (reg.kind == NetBits::Kind::RunTime) {
         // TODO: dynamic-index / unpacked-array-element partial drivers (a
         // runtime-varying region needs a per-activation Z refill or a
         // per-element resolver).
@@ -968,16 +1005,28 @@ ir::Index Lowerer::build_driver_slot_value(ir::Signal        net,
         // driver of a 4-state net and takes the path below.
         internal_error("internal: resolved net storage is not 4-state");
     }
-    const uint32_t  region_w = reg.bit_hi - reg.bit_lo + 1;
-    const ir::Index rhs      = b.convert(driven, make_int_type(region_w, true), false, l);
+    if (reg.kind == NetBits::Kind::None) {
+        return b.constant(z_constant_ref(net_w), l);
+    }
+    const auto lo       = static_cast<uint32_t>(reg.lo);
+    const auto region_w = static_cast<uint32_t>(reg.width);
+    ir::Index  rhs      = driven;
+    if (reg.skip != 0) {
+        // The select begins below the net: the low bits of the value go nowhere.
+        const auto      select_w = static_cast<uint32_t>(left.type->getBitWidth());
+        const ir::Ref   select_t = make_int_type(select_w, true);
+        const ir::Index shift    = iconst(make_int_type(32, false), reg.skip, b, l);
+        rhs                      = b.binary(hir::Inst::Tag::Srl, b.convert(rhs, select_t, false, l), shift, l);
+    }
+    rhs = b.convert(rhs, make_int_type(region_w, true), false, l);
     // Concatenation is MSB-first: { Z above the range, the value, Z below }.
     std::vector<ir::Index> parts;
-    if (reg.bit_hi < net_w - 1) {
-        parts.push_back(b.constant(z_constant_ref(net_w - 1 - reg.bit_hi), l));
+    if (lo + region_w < net_w) {
+        parts.push_back(b.constant(z_constant_ref(net_w - lo - region_w), l));
     }
     parts.push_back(rhs);
-    if (reg.bit_lo > 0) {
-        parts.push_back(b.constant(z_constant_ref(reg.bit_lo), l));
+    if (lo > 0) {
+        parts.push_back(b.constant(z_constant_ref(lo), l));
     }
     return parts.size() == 1 ? parts.front() : b.concat(parts, l);
 }
@@ -1033,15 +1082,19 @@ void Lowerer::store_driver_slot(ir::Signal        net,
         // refused every region that is not a constant packed one.
         const ValueSymbol* root = lvalue_root(left);
         assert(root != nullptr && "a partial driver slot is rooted at a net");
-        const NetRegion reg   = net_region_of(left, *root);
-        const uint32_t  net_w = module_.pool.layout(module_.signal(net).type).width;
+        const NetBits             reg      = net_bits(left, *root);
+        const uint32_t            net_w    = module_.pool.layout(module_.signal(net).type).width;
+        const auto                lo       = static_cast<uint32_t>(reg.lo);
+        const auto                region_w = static_cast<uint32_t>(reg.width); // 0 for a select outside the net
         std::vector<slang::SVInt> parts;
-        if (reg.bit_hi < net_w - 1) {
-            parts.push_back(slang::SVInt::createFillZ(net_w - 1 - reg.bit_hi, false));
+        if (lo + region_w < net_w) {
+            parts.push_back(slang::SVInt::createFillZ(net_w - lo - region_w, false));
         }
-        parts.push_back(slang::SVInt::createFillX(reg.bit_hi - reg.bit_lo + 1, false));
-        if (reg.bit_lo > 0) {
-            parts.push_back(slang::SVInt::createFillZ(reg.bit_lo, false));
+        if (region_w != 0) {
+            parts.push_back(slang::SVInt::createFillX(region_w, false));
+        }
+        if (lo > 0) {
+            parts.push_back(slang::SVInt::createFillZ(lo, false));
         }
         const slang::SVInt seed = parts.size() == 1 ? parts.front() : slang::SVInt::concat(parts);
         if (!preinit_) {
@@ -1141,6 +1194,10 @@ void Lowerer::emit_wire_resolvers() {
         const std::span<const ir::Signal> slots =
           si != resolved_slots_.end() ? std::span<const ir::Signal>(si->second) : std::span<const ir::Signal>();
         const auto pi = net_pull_.find(net_u);
+        // An unpacked net with a force site: its drivers write `driven` in place of
+        // the net, and there is nothing to fold.
+        const auto driven = module_.net_driver_storage.find(net_u);
+        const bool stored = driven != module_.net_driver_storage.end();
 
         const ir::SourceLoc l     = !slots.empty()          ? resolved_loc_[net_u]
                                     : pi != net_pull_.end() ? pi->second.loc
@@ -1171,10 +1228,12 @@ void Lowerer::emit_wire_resolvers() {
         hir::Builder b(module_);
         // Fold the driver slots (a driverless tri0/tri1 net seeds all-Z, so
         // the pull sees only Z and fills the whole net with its pull value).
-        ir::Index acc;
+        ir::Index acc           = ir::kNoIndex;
         bool      pull_injected = false;
         if (slots.empty()) {
-            acc = b.constant(z_constant_ref(net_w), l);
+            if (!stored || pi != net_pull_.end()) {
+                acc = b.constant(z_constant_ref(net_w), l);
+            }
         } else if (use_strength) {
             if (op != hir::Inst::Tag::WireRes) {
                 // Wired-AND / wired-OR nets combine drivers by value, not by
@@ -1264,19 +1323,26 @@ void Lowerer::emit_wire_resolvers() {
             b.store_inertial_delay(dst, acc, ticks, l);
         }
         if (forced) {
-            b.assign(cell(), value, l);
-            for (const NetForceSite& site : sites) {
-                const ir::Place part =
-                  (site.lo == 0 && site.hi == net_w - 1) ? cell() : b.part_select(cell(), site.hi, site.lo, l);
-                b.open_region();
-                b.assign(part, b.load(b.signal(site.val, l), l), l);
-                const ir::ExtraSlice then_r = b.close_region();
-                b.open_region();
-                const ir::ExtraSlice else_r = b.close_region();
-                b.cond(site_is(site.active, 1, b, l), then_r, else_r, l);
+            if (!stored) {
+                b.assign(cell(), value, l);
+            } else if (pi != net_pull_.end()) {
+                store_every_element(cell(), net_ty, acc, b, l);
+            } else {
+                b.agg_copy(cell(), b.signal(driven->second, l), net_ty, l);
             }
-            const ir::Index result = b.load(cell(), l);
-            b.mark_override(b.assign(b.signal(net, l), result, l), ir::OverrideKind::Resolve);
+            for (const NetForceSite& site : sites) {
+                copy_owned_bits(
+                  site,
+                  0,
+                  site.width,
+                  [&] { return bits_place(cell(), *site.type, site.lo, site.width, b, l); },
+                  [&] { return b.signal(site.val, l); },
+                  b,
+                  l);
+            }
+            const ir::Index store = stored ? b.agg_copy(b.signal(net, l), cell(), net_ty, l)
+                                           : b.assign(b.signal(net, l), b.load(cell(), l), l);
+            b.mark_override(store, ir::OverrideKind::Resolve);
         } else if (!delayed) {
             // An unpacked array net reaches here only when nothing drives it (a
             // driver's slot is refused for one), and the pull, or the z, of a
@@ -1289,8 +1355,11 @@ void Lowerer::emit_wire_resolvers() {
         for (const ir::Signal s : slots) {
             wait_events.push_back(ir::WaitEvent{ .signal = s, .edge = ir::Edge::Any });
         }
+        if (stored) {
+            wait_events.push_back(ir::WaitEvent{ .signal = driven->second, .edge = ir::Edge::Any });
+        }
         for (const NetForceSite& site : sites) {
-            wait_events.push_back(ir::WaitEvent{ .signal = site.active, .edge = ir::Edge::Any });
+            wait_events.push_back(ir::WaitEvent{ .signal = site.owned, .edge = ir::Edge::Any });
             wait_events.push_back(ir::WaitEvent{ .signal = site.val, .edge = ir::Edge::Any });
         }
         if (delayed && forced) {
@@ -1511,6 +1580,13 @@ void Lowerer::add_continuous_process(std::vector<ir::WaitEvent> wait_events,
     for (const ir::Signal site : b.force_sites()) {
         wait_events.push_back(ir::WaitEvent{ .signal = site, .edge = ir::Edge::Any });
     }
+    // A program's driver of a forced unpacked net makes its resolver run in the
+    // Reactive region too (LRM 24.3.2), as alloc_slot_in does for a driver slot.
+    if (reactive_home || in_program_) {
+        for (const ir::Signal net : b.redirected_nets()) {
+            program_driven_nets_.insert(static_cast<uint32_t>(net));
+        }
+    }
     add_process(ir::Process{ .activation    = ir::Activation::Always,
                              .caller_kind   = ir::CallerKind::Continuous,
                              .wait_events   = std::move(wait_events),
@@ -1703,34 +1779,49 @@ void Lowerer::register_net_force_site(const ProceduralAssignStatement& s,
         // TODO: force / release of an unpacked-aggregate net.
         return;
     }
-    const auto     net_u = static_cast<uint32_t>(sit->second);
-    const uint32_t net_w = module_.pool.layout(module_.signal(sit->second).type).width;
+    const auto net_u = static_cast<uint32_t>(sit->second);
 
-    uint32_t lo = 0, hi = net_w - 1;
-    if (lhs.kind != ExpressionKind::NamedValue && lhs.kind != ExpressionKind::HierarchicalValue) {
-        const auto r = packed_bit_range(lhs);
-        if (!r) {
-            return; // dynamic / unsupported select: guarded loud at lowering
+    // The members of an unpacked union share their storage in no bit order (bits_place).
+    for (const Expression* cur = &lhs; cur != nullptr;) {
+        if (const auto* ma = cur->as_if<MemberAccessExpression>()) {
+            if (ma->value().type->getCanonicalType().isUnpackedUnion()) {
+                return;
+            }
+            cur = &ma->value();
+        } else if (const auto* es = cur->as_if<ElementSelectExpression>()) {
+            cur = &es->value();
+        } else if (const auto* rs = cur->as_if<RangeSelectExpression>()) {
+            cur = &rs->value();
+        } else {
+            cur = nullptr;
         }
-        lo = r->first;
-        hi = r->second;
     }
-    NetForceSite   site;
+    const NetBits bits = net_bits(lhs, root);
+    if (bits.kind == NetBits::Kind::RunTime) {
+        return; // guarded loud at lowering
+    }
+    if (bits.kind == NetBits::Kind::None) {
+        stmt_force_site_[&s] = std::nullopt;
+        return;
+    }
+    NetForceSite site;
+    site.type  = &root.getType();
+    site.lo    = bits.lo;
+    site.width = static_cast<uint32_t>(bits.width);
+    site.skip  = bits.skip;
     ir::SignalInfo ainfo;
-    ainfo.name  = prefix_ + "$force_active." + std::string(root.name) + "." + std::to_string(next_temp_id());
-    ainfo.type  = make_int_type(32, false);
-    site.active = register_hidden_signal(std::move(ainfo));
-    site.lo     = lo;
-    site.hi     = hi;
+    ainfo.name = prefix_ + "$force_owned." + std::string(root.name) + "." + std::to_string(next_temp_id());
+    ainfo.type = make_int_type(std::max(site.width, 32U), false);
+    site.owned = register_hidden_signal(std::move(ainfo));
     ir::SignalInfo vinfo;
     vinfo.name = prefix_ + "$force_val." + std::string(root.name) + "." + std::to_string(next_temp_id());
-    vinfo.type = make_int_type(hi - lo + 1, /*four_state=*/true);
+    vinfo.type = make_int_type(site.width, /*four_state=*/true);
     site.val   = register_hidden_signal(std::move(vinfo));
 
     auto&          sites = net_force_sites_[net_u];
     const uint32_t idx   = static_cast<uint32_t>(sites.size());
     sites.push_back(site);
-    stmt_force_site_[&s] = { net_u, idx };
+    stmt_force_site_[&s] = std::pair{ net_u, idx };
     if (net_delay_.contains(net_u)) {
         const auto [shadow, fresh] = net_delay_shadow_.try_emplace(net_u);
         if (fresh) {
@@ -1747,7 +1838,12 @@ void Lowerer::register_net_force_site(const ProceduralAssignStatement& s,
             shadow->second.fold    = hidden("$fold");
         }
     }
-    if (resolved_nets_.insert(net_u).second) {
+    if (!root.getType().getCanonicalType().isIntegral()) {
+        // An unpacked net is not folded from driver slots: its drivers write a
+        // signal of their own, which the resolver lays the forces over.
+        module_.net_driver_storage.try_emplace(
+          net_u, companion_signal(sit->second, "$driven", module_.signal(sit->second).type, /*is_net=*/true));
+    } else if (resolved_nets_.insert(net_u).second) {
         // Collect has not met every port yet, so for a net an inout port reaches
         // this is the kind folded so far; finalize_sim_nets sets the final one.
         net_resolve_op_[net_u] = net_resolve_tag(simulated_kind(canonical_value_symbol(root).as<NetSymbol>(), sit->second));
@@ -1755,7 +1851,7 @@ void Lowerer::register_net_force_site(const ProceduralAssignStatement& s,
     if (in_program_) {
         // A `force` from program code drives this net as surely as a
         // continuous assignment does -- the resolver overlays the site on the
-        // fold (LRM 10.6.2) -- and the site's `active` / `val` are written by
+        // fold (LRM 10.6.2) -- and the site's `owned` / `val` are written by
         // the program's Reactive thread. Without this the resolver would
         // re-fold them in the next Active, a region later than LRM 24.3.2
         // allows, which is the same defect the driver slots would have.
@@ -1831,6 +1927,138 @@ void Lowerer::join_pca_targets() {
 // Constant of the force_site signal's type (2-state i32).
 ir::Index Lowerer::site_const(uint32_t id, hir::Builder& b, ir::SourceLoc l) {
     return b.constant(module_.pool.put_int(make_int_type(32, false), id), l);
+}
+
+std::pair<uint32_t, uint32_t> Lowerer::site_overlap(const NetForceSite& site, uint64_t lo, uint64_t width) {
+    const uint64_t from = std::max(site.lo, lo);
+    const uint64_t to   = std::min(site.lo + site.width, lo + width);
+    if (from >= to) {
+        return { 0, 0 };
+    }
+    return { static_cast<uint32_t>(from - site.lo), static_cast<uint32_t>(to - from) };
+}
+
+ir::Index Lowerer::owned_bits_const(const NetForceSite& site,
+                                    uint32_t            first,
+                                    uint32_t            count,
+                                    bool                inside,
+                                    hir::Builder&       b,
+                                    ir::SourceLoc       l) {
+    const uint32_t w   = std::max(site.width, 32U);
+    const auto     run = [](uint32_t n, bool one) {
+        slang::SVInt v(n, 0, /*isSigned=*/false);
+        if (one) {
+            v.setAllOnes();
+        }
+        return v;
+    };
+    std::vector<slang::SVInt> parts; // MSB first
+    if (first + count < w) {
+        parts.push_back(run(w - first - count, !inside));
+    }
+    parts.push_back(run(count, inside));
+    if (first > 0) {
+        parts.push_back(run(first, !inside));
+    }
+    const slang::SVInt v = parts.size() == 1 ? parts.front() : slang::SVInt::concat(parts);
+    return b.constant(svint_to_ref(v, make_int_type(w, false)), l);
+}
+
+ir::Index Lowerer::owned_mask(const NetForceSite& site,
+                              uint32_t            first,
+                              uint32_t            count,
+                              hir::Builder&       b,
+                              ir::SourceLoc       l) {
+    return owned_bits_const(site, first, count, /*inside=*/true, b, l);
+}
+
+ir::Index Lowerer::owned_without(const NetForceSite& site,
+                                 uint32_t            first,
+                                 uint32_t            count,
+                                 hir::Builder&       b,
+                                 ir::SourceLoc       l) {
+    const ir::Index owned = b.load(b.signal(site.owned, l), l);
+    return b.binary(hir::Inst::Tag::Band, owned, owned_bits_const(site, first, count, /*inside=*/false, b, l), l);
+}
+
+ir::Index Lowerer::site_owns_bits(const NetForceSite& site, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Index owned = b.load(b.signal(site.owned, l), l);
+    return b.binary(hir::Inst::Tag::Ne, owned, owned_bits_const(site, 0, site.width, /*inside=*/false, b, l), l);
+}
+
+ir::Index Lowerer::force_value(const AssignmentExpression& a,
+                               const NetForceSite&         site,
+                               hir::Builder&               b,
+                               ir::SourceLoc               l) {
+    const auto select_w = static_cast<uint32_t>(a.left().type->getBitWidth());
+    ir::Index  value    = b.convert(lower_expr(a.right(), b), make_int_type(select_w, true), false, l);
+    if (site.skip != 0) {
+        value = b.binary(hir::Inst::Tag::Srl, value, iconst(make_int_type(32, false), site.skip, b, l), l);
+    }
+    return b.convert(value, make_int_type(site.width, true), false, l);
+}
+
+// For each bit i of [first, first + count) that the site owns, bit i of `dst()`
+// takes bit i of `src()`; both give a place of the site's width. All of them go
+// in one store when the site owns them all.
+template<typename Dst, typename Src>
+void Lowerer::copy_owned_bits(const NetForceSite& site,
+                              uint32_t            first,
+                              uint32_t            count,
+                              Dst                 dst,
+                              Src                 src,
+                              hir::Builder&       b,
+                              ir::SourceLoc       l) {
+    const auto masked = [&] {
+        const ir::Index owned = b.load(b.signal(site.owned, l), l);
+        return b.binary(hir::Inst::Tag::Band, owned, owned_mask(site, first, count, b, l), l);
+    };
+    const auto part = [&](ir::Place p) {
+        return count == site.width ? p : b.part_select(p, first + count - 1, first, l);
+    };
+    const ir::Index all = b.binary(hir::Inst::Tag::CaseEq, masked(), owned_mask(site, first, count, b, l), l);
+
+    b.open_region();
+    b.assign(part(dst()), b.load(part(src()), l), l);
+    const ir::ExtraSlice whole_r = b.close_region();
+
+    b.open_region();
+    if (count > 1) {
+        const ir::Index some =
+          b.binary(hir::Inst::Tag::Ne, masked(), owned_bits_const(site, 0, site.width, /*inside=*/false, b, l), l);
+        b.open_region();
+        const ir::Ref  i32 = make_int_type(32, false);
+        const TempCell bit = make_temp_cell(i32, "force_bit");
+        b.assign(bit.lv(b, l), iconst(i32, first, b, l), l);
+
+        b.open_region();
+        const ir::Index pred =
+          b.binary(hir::Inst::Tag::ULt, b.load(bit.lv(b, l), l), iconst(i32, first + count, b, l), l);
+        const ir::ExtraSlice cond_r = b.close_region();
+
+        b.open_region();
+        const ir::Index owns = b.load(b.bit_select(b.signal(site.owned, l), b.load(bit.lv(b, l), l), l), l);
+        b.open_region();
+        const ir::Index from = b.load(b.bit_select(src(), b.load(bit.lv(b, l), l), l), l);
+        b.assign(b.bit_select(dst(), b.load(bit.lv(b, l), l), l), from, l);
+        const ir::ExtraSlice copy_r = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice skip_r = b.close_region();
+        b.cond(owns, copy_r, skip_r, l);
+        const ir::ExtraSlice body_r = b.close_region();
+
+        b.open_region();
+        b.assign(bit.lv(b, l), b.binary(hir::Inst::Tag::Add, b.load(bit.lv(b, l), l), iconst(i32, 1, b, l), l), l);
+        const ir::ExtraSlice step_r = b.close_region();
+
+        b.loop(cond_r, pred, body_r, step_r, /*bottom_test=*/false, l);
+        const ir::ExtraSlice loop_r = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice none_r = b.close_region();
+        b.cond(some, loop_r, none_r, l);
+    }
+    const ir::ExtraSlice part_r = b.close_region();
+    b.cond(all, whole_r, part_r, l);
 }
 
 // `force_site === id` (CaseEq never yields x; the site is 2-state anyway). `state_lv`, when
@@ -1994,7 +2222,7 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
             if (selects_packed_bits(a.left())) {
                 const ValueSymbol* root = lvalue_root(a.left());
                 const bool         net  = root != nullptr && canonical_value_symbol(*root).kind == SymbolKind::Net;
-                if (!net || !packed_bit_range(a.left())) {
+                if (!net || net_bits(a.left(), *root).kind == NetBits::Kind::RunTime) {
                     illegal("force of a bit-select or part-select of a variable, or of a non-constant one of a "
                             "net, is illegal: the left-hand side \"shall not be a bit-select or a part-select "
                             "of a variable\", and a net's select is \"a constant bit-select\" or \"a constant "
@@ -2005,36 +2233,51 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
                         "net (LRM 10.6.2); a concatenation, an aggregate and other types are not yet supported");
         }
         if (is_net || stmt_force_site_.contains(&s)) {
-            // Net force (LRM 10.6.2), whole or a constant bit/part-select: set the
-            // site's `active` flag and range-wide `val`; the net's resolver
-            // overlays those bits while active, and reverts on release
-            // (emit_wire_resolvers). Track the RHS into `val` while active.
+            // Net force (LRM 10.6.2), whole or a constant select: the site takes
+            // the bits it names and `val` takes the value; the net's resolver
+            // overlays the owned bits, and reverts them on release
+            // (emit_wire_resolvers). Track the RHS into `val` while any is owned.
             const auto it = stmt_force_site_.find(&s);
             if (it == stmt_force_site_.end()) {
                 // A select with no site was refused above, so this is a whole net.
                 unsupported(kUnregisteredForce);
             }
-            const auto [net_u, idx]   = it->second;
-            const NetForceSite& site  = net_force_sites_[net_u][idx];
-            const auto          net   = static_cast<ir::Signal>(net_u);
-            const uint32_t      net_w = module_.pool.layout(module_.signal(net).type).width;
-            const ir::Index     rhs   = lower_expr(a.right(), b);
-            const ir::Place     flag  = b.signal(site.active, l);
-            const ir::Index     on    = site_const(1, b, l);
-            b.mark_override(b.assign(flag, on, l), ir::OverrideKind::SiteState);
+            if (!it->second) {
+                // A select of no bit of the net: a write of none (LRM 11.5.1).
+                lower_expr(a.right(), b);
+                return;
+            }
+            const auto [net_u, idx]  = *it->second;
+            const NetForceSite& site = net_force_sites_[net_u][idx];
+            const auto          net  = static_cast<ir::Signal>(net_u);
+            const ir::Index     rhs  = force_value(a, site, b, l);
+            // Each bit belongs to the force executed last.
+            for (const NetForceSite& other : net_force_sites_[net_u]) {
+                const auto [first, count] = site_overlap(other, site.lo, site.width);
+                if (&other != &site && count != 0) {
+                    b.assign(b.signal(other.owned, l), owned_without(other, first, count, b, l), l);
+                }
+            }
+            const ir::Place flag = b.signal(site.owned, l);
+            const ir::Index all  = owned_mask(site, 0, site.width, b, l);
+            b.mark_override(b.assign(flag, all, l), ir::OverrideKind::SiteState);
             const ir::Place val_lv = b.signal(site.val, l);
             b.assign(val_lv, rhs, l);
             // Eager positioned apply so a same-instant read (`force n=v; if
             // (n===v)`) sees it — the resolver would otherwise update n one delta
             // later. The resolver re-affirms the same value when it runs.
-            const ir::Place net_lv = (site.lo == 0 && site.hi == net_w - 1)
-                                       ? b.signal(net, l)
-                                       : b.part_select(b.signal(net, l), site.hi, site.lo, l);
+            const ir::Place net_lv = bits_place(b.signal(net, l), *site.type, site.lo, site.width, b, l);
             b.mark_override(b.assign(net_lv, rhs, l), ir::OverrideKind::SiteApply, flag, val_lv);
             // The value signal's store is no apply: the resolver lays it over the net.
-            add_pca_reeval(a, site.val, l, {}, std::nullopt, std::nullopt, [&](hir::Builder& rb) {
-                return site_is(site.active, 1, rb, l);
-            });
+            add_pca_reeval(
+              a,
+              site.val,
+              l,
+              {},
+              std::nullopt,
+              std::nullopt,
+              [&](hir::Builder& rb) { return site_owns_bits(site, rb, l); },
+              [&](hir::Builder& rb) { return force_value(a, site, rb, l); });
             return;
         }
         const ir::ForceState* fs = force_state_of(*sym);
@@ -2058,9 +2301,15 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
         const ir::Index rhs = lower_expr(a.right(), b);
         b.mark_override(b.assign(dst, rhs, l), ir::OverrideKind::ForceApply, site_lv);
         std::optional<ir::Place> reeval_state;
-        add_pca_reeval(a, v, l, {}, ir::OverrideKind::ForceApply, reeval_state, [&](hir::Builder& rb) {
-            return site_is(site, id, rb, l, &reeval_state);
-        });
+        add_pca_reeval(
+          a,
+          v,
+          l,
+          {},
+          ir::OverrideKind::ForceApply,
+          reeval_state,
+          [&](hir::Builder& rb) { return site_is(site, id, rb, l, &reeval_state); },
+          [&](hir::Builder& rb) { return lower_expr(a.right(), rb); });
         return;
     }
 
@@ -2098,17 +2347,19 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
         b.cond(pred, then_r, else_r, l);
     }
     std::optional<ir::Place> reeval_state;
-    add_pca_reeval(a,
-                   v,
-                   l,
-                   { ir::WaitEvent{ .signal = force_site, .edge = ir::Edge::Any } },
-                   ir::OverrideKind::AssignApply,
-                   reeval_state,
-                   [&](hir::Builder& rb) {
-                       const ir::Index assigned = site_is(assign_site, id, rb, l, &reeval_state);
-                       const ir::Index unforced = site_is(force_site, 0, rb, l);
-                       return rb.binary(hir::Inst::Tag::Land, assigned, unforced, l);
-                   });
+    add_pca_reeval(
+      a,
+      v,
+      l,
+      { ir::WaitEvent{ .signal = force_site, .edge = ir::Edge::Any } },
+      ir::OverrideKind::AssignApply,
+      reeval_state,
+      [&](hir::Builder& rb) {
+          const ir::Index assigned = site_is(assign_site, id, rb, l, &reeval_state);
+          const ir::Index unforced = site_is(force_site, 0, rb, l);
+          return rb.binary(hir::Inst::Tag::Land, assigned, unforced, l);
+      },
+      [&](hir::Builder& rb) { return lower_expr(a.right(), rb); });
 }
 
 void Lowerer::lower_proc_deassign(const ProceduralDeassignStatement& s, hir::Builder& b) {
@@ -2161,9 +2412,9 @@ void Lowerer::lower_proc_deassign(const ProceduralDeassignStatement& s, hir::Bui
     }
 }
 
-// `release net` / `release net[hi:lo]` (LRM 10.6.2): clear every active force
-// site of the net whose range is covered by the release range; the resolver
-// reverts those bits to the driver value. Whole-net release covers all sites.
+// `release net` / `release net[hi:lo]` (LRM 10.6.2): every force site of the net
+// gives up the bits the release names; the resolver reverts them to the driver
+// value.
 void Lowerer::release_net(const Expression& lv, const ValueSymbol& root, hir::Builder& b, ir::SourceLoc l) {
     const auto sit = sigmap_.find(&canonical_value_symbol(root));
     if (sit == sigmap_.end()) {
@@ -2173,45 +2424,13 @@ void Lowerer::release_net(const Expression& lv, const ValueSymbol& root, hir::Bu
     if (fs == net_force_sites_.end()) {
         return; // net never forced: no-op
     }
-    const uint32_t net_w = module_.pool.layout(module_.signal(sit->second).type).width;
-    uint32_t       rlo = 0, rhi = net_w - 1;
-    if (lv.kind != ExpressionKind::NamedValue && lv.kind != ExpressionKind::HierarchicalValue) {
-        const auto r = packed_bit_range(lv);
-        if (!r) {
-            if (selects_packed_bits(lv)) {
-                illegal("release of a non-constant net bit-select or part-select is illegal: only \"a constant "
-                        "bit-select\" or \"a constant part-select\" of a vector net is allowed (LRM 10.6.2)");
-            }
-            unsupported("release of this net select is not supported (only a constant select, LRM 10.6.2)");
+    const NetBits bits = net_bits(lv, root);
+    if (bits.kind == NetBits::Kind::RunTime) {
+        if (selects_packed_bits(lv)) {
+            illegal("release of a non-constant net bit-select or part-select is illegal: only \"a constant "
+                    "bit-select\" or \"a constant part-select\" of a vector net is allowed (LRM 10.6.2)");
         }
-        rlo = r->first;
-        rhi = r->second;
-    }
-    // A force site is one `force` statement's whole range, active as a unit. A
-    // release of part of an ACTIVE site (LRM 10.6.2: the released bits take their
-    // drivers' value, the rest stay forced) has no representation, so it stops the
-    // run with a diagnostic instead of releasing all of it, or none. Whether the
-    // site is active is a run-time fact: a release that only overlaps a site not
-    // forced at that moment (ivtest force_release_wire_pv forces [2:1] after it has
-    // released [3:2]) is exact.
-    // TODO: per-bit release of a wider force site (needs per-segment active flags
-    // fixed at Collect, from every release range of the net).
-    for (const NetForceSite& site : fs->second) {
-        if (site.lo <= rhi && rlo <= site.hi && !(site.lo >= rlo && site.hi <= rhi)) {
-            const std::string banner = banner_at(lv.sourceRange.start());
-            b.open_region();
-            emit_report(b,
-                        static_cast<uint32_t>(ir::Severity::Fatal),
-                        banner,
-                        "release of part of an active force is not supported (LRM 10.6.2) [unsupported-construct]",
-                        {},
-                        l);
-            b.finish(banner + "release", 1, l);
-            const ir::ExtraSlice then_r = b.close_region();
-            b.open_region();
-            const ir::ExtraSlice else_r = b.close_region();
-            b.cond(site_is(site.active, 1, b, l), then_r, else_r, l, /*unlikely=*/true);
-        }
+        unsupported("release of this net select is not supported (only a constant select, LRM 10.6.2)");
     }
     // A net with a net delay (LRM 28.16): the freed bits take what the drivers say NOW,
     // `$fold`, at once, not what the net delay has delivered so far, `$delayed`. 10.6.2:
@@ -2221,35 +2440,32 @@ void Lowerer::release_net(const Expression& lv, const ValueSymbol& root, hir::Bu
     // SystemVerilog procedural force)"). `$delayed` takes the fold for those bits, so a
     // driver change still in flight lands as a no-op when it matches, and a later one goes
     // through the net delay as usual: the inertial store compares with `$delayed`. Only
-    // the bits of a site that is ACTIVE move; releasing what is not forced leaves the delay
-    // alone. The resolver call below folds the drivers once more and stores the net once.
-    if (const auto sh = net_delay_shadow_.find(static_cast<uint32_t>(sit->second)); sh != net_delay_shadow_.end()) {
-        for (const NetForceSite& site : fs->second) {
-            if (site.lo < rlo || site.hi > rhi) {
-                continue;
-            }
-            const auto bits = [&](ir::Signal sig) {
-                return (site.lo == 0 && site.hi == net_w - 1) ? b.signal(sig, l)
-                                                              : b.part_select(b.signal(sig, l), site.hi, site.lo, l);
-            };
-            const ir::Place delayed = bits(sh->second.delayed);
-            const ir::Place fold    = bits(sh->second.fold);
-            b.open_region();
-            b.assign(delayed, b.load(fold, l), l);
-            const ir::ExtraSlice then_r = b.close_region();
-            b.open_region();
-            const ir::ExtraSlice else_r = b.close_region();
-            b.cond(site_is(site.active, 1, b, l), then_r, else_r, l);
-        }
-    }
-    bool released = false;
+    // the bits a site OWNS move; releasing what is not forced leaves the delay alone. The
+    // resolver call below folds the drivers once more and stores the net once.
+    const auto sh       = net_delay_shadow_.find(static_cast<uint32_t>(sit->second));
+    bool       released = false;
     for (const NetForceSite& site : fs->second) {
-        if (site.lo >= rlo && site.hi <= rhi) {
-            const ir::Place flag = b.signal(site.active, l);
-            const ir::Index off  = site_const(0, b, l);
-            b.mark_override(b.assign(flag, off, l), ir::OverrideKind::SiteState);
-            released = true;
+        const auto [first, count] = site_overlap(site, bits.lo, bits.width);
+        if (count == 0) {
+            continue;
         }
+        if (sh != net_delay_shadow_.end()) {
+            const auto part = [&](ir::Signal sig) {
+                return bits_place(b.signal(sig, l), *site.type, site.lo, site.width, b, l);
+            };
+            copy_owned_bits(
+              site,
+              first,
+              count,
+              [&] { return part(sh->second.delayed); },
+              [&] { return part(sh->second.fold); },
+              b,
+              l);
+        }
+        const ir::Place flag = b.signal(site.owned, l);
+        const ir::Index kept = owned_without(site, first, count, b, l);
+        b.mark_override(b.assign(flag, kept, l), ir::OverrideKind::SiteRelease);
+        released = true;
     }
     if (released) {
         // LRM 10.6.2: "when released, the net shall immediately be assigned the
@@ -2468,21 +2684,14 @@ std::optional<ir::Signal> Lowerer::gate_select_base(const Expression& value) {
     return signal_of(sym);
 }
 
-// Normalize a declared index into `value`'s packed range to an LSB-relative
-// bit position (translateIndex maps both descending and ascending ranges to
-// distance from the LSB end), so non-zero-based and ascending ranges resolve
-// correctly.
-std::optional<uint32_t> Lowerer::gate_select_bit(const Expression& value, const Expression& index, Fold mode) {
-    const std::optional<int32_t> idx = try_const_int(index, mode);
-    if (!idx) {
-        return std::nullopt;
-    }
-    const slang::ConstantRange r = value.type->getCanonicalType().getFixedRange();
-    if (!r.containsPoint(*idx)) {
+// The bit of the whole signal `base` that `term`, a 1-bit select of it, refers to.
+std::optional<uint32_t> Lowerer::gate_select_bit(const Expression& term, const Expression& base, Fold mode) {
+    const NetBits bits = net_bits(term, *lvalue_root(base), mode);
+    if (bits.kind != NetBits::Kind::Fixed || bits.width != 1) {
         return std::nullopt;
     }
 
-    return static_cast<uint32_t>(r.translateIndex(*idx));
+    return static_cast<uint32_t>(bits.lo);
 }
 
 // Resolve a terminal expression to a static (signal, bit) location if it is a
@@ -2507,7 +2716,7 @@ std::optional<Lowerer::GateTerm> Lowerer::gate_static_term(const Expression& e, 
             return std::nullopt;
         }
         const auto sig = gate_select_base(es.value());
-        const auto bit = sig ? gate_select_bit(es.value(), es.selector(), mode) : std::nullopt;
+        const auto bit = sig ? gate_select_bit(base, es.value(), mode) : std::nullopt;
         if (!bit) {
             return std::nullopt;
         }
@@ -2521,7 +2730,7 @@ std::optional<Lowerer::GateTerm> Lowerer::gate_static_term(const Expression& e, 
             return std::nullopt;
         }
         const auto sig = gate_select_base(rs.value());
-        const auto bit = sig ? gate_select_bit(rs.value(), rs.right(), Fold::Required) : std::nullopt;
+        const auto bit = sig ? gate_select_bit(base, rs.value(), Fold::Required) : std::nullopt;
         if (!bit) {
             return std::nullopt;
         }
@@ -2628,8 +2837,8 @@ void Lowerer::check_gate_output_width(const Expression& left) {
 }
 
 // A bit of a packed net or variable reached through packed-struct members and
-// constant selects (`s.lo[0]`, `s.f[3:3]`): the region net_region_of gives a
-// multiply driven net's partial driver, when it is one bit of an integral root.
+// constant selects (`s.lo[0]`, `s.f[3:3]`): what net_bits gives a multiply driven
+// net's partial driver, when it is one bit of an integral root.
 std::optional<Lowerer::GateTerm> Lowerer::gate_packed_term(const Expression& lhs) {
     const Expression* base = &lhs;
     for (;;) {
@@ -2653,15 +2862,11 @@ std::optional<Lowerer::GateTerm> Lowerer::gate_packed_term(const Expression& lhs
         !sym.getType().getCanonicalType().isIntegral()) {
         return std::nullopt;
     }
-    const NetRegion reg = net_region_of(lhs, sym);
-    if (reg.elem_lo != 0 || reg.elem_hi != 0 || reg.bit_hi == UINT32_MAX || reg.bit_lo != reg.bit_hi) {
+    const NetBits bits = net_bits(lhs, sym);
+    if (bits.kind != NetBits::Kind::Fixed || bits.width != 1) {
         return std::nullopt;
     }
-    const ir::Signal sig = signal_of(sym);
-    if (reg.bit_hi >= module_.pool.layout(module_.signal(sig).type).width) {
-        return std::nullopt;
-    }
-    return GateTerm{ .sig = sig, .bit = reg.bit_lo };
+    return GateTerm{ .sig = signal_of(sym), .bit = static_cast<uint32_t>(bits.lo) };
 }
 
 // A pullup (drives constant 1) / pulldown (drives constant 0) source (LRM
@@ -2717,7 +2922,7 @@ void Lowerer::emit_pull_driver(
     if (cur_pass_ == Pass::Classify) {
         if (part != nullptr) {
             const ValueSymbol* root = lvalue_root(*part);
-            record_net_driver_region(*root, contribution_port(*part) != nullptr ? kWholeNet : net_region_of(*part, *root));
+            record_net_driver_region(*root, contribution_port(*part) != nullptr ? whole_net() : net_bits(*part, *root));
         } else {
             record_net_driver_whole(sym);
         }
@@ -2745,10 +2950,9 @@ void Lowerer::emit_pull_driver(
     } else {
         // The pull fills the bits it selects, as a pull on a whole vector fills all
         // of it. build_driver_slot_value refuses a region it cannot slot.
-        const NetRegion reg  = net_region_of(*part, *lvalue_root(*part));
-        const uint32_t  fill = reg.bit_hi == UINT32_MAX ? 1 : reg.bit_hi - reg.bit_lo + 1;
-        val                  = build_driver_slot_value(net, *part, b.constant(def_constant_ref(fill, up), l), b, l);
-        slot                 = driver_slot(net, *part, l, strength, program_driver);
+        const uint32_t fill = part->type->isIntegral() ? static_cast<uint32_t>(part->type->getBitWidth()) : 1;
+        val                 = build_driver_slot_value(net, *part, b.constant(def_constant_ref(fill, up), l), b, l);
+        slot                = driver_slot(net, *part, l, strength, program_driver);
     }
     b.assign(b.signal(slot, l), val, l);
     // A permanent source: self-starting, never re-evaluated (empty sensitivity).

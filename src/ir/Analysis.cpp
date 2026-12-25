@@ -34,7 +34,7 @@ namespace {
 // coordinates of the root's storage: for a packed net, the bit within the
 // vector; for a fixed unpacked array of packed elements, `leaf ordinal * element
 // width + bit within the element`, leaves in row-major order (the backend's flat
-// array storage model). Mirrors the frontend's net_region_of.
+// array storage model). Mirrors the frontend's Lowerer::net_bits.
 //
 // `whole` marks a store whose bits cannot be pinned (a run-time index, an
 // unpacked-struct member): the caller then marks every bit driven. `empty` marks

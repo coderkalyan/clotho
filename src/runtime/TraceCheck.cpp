@@ -365,8 +365,8 @@ struct InertSite {
 
 // -- Force, release, assign and deassign (R14) --
 
-// One `force` statement of a net: the bits [lo, lo + n) of the net that its value signal holds while its flag is
-// set.
+// One `force` statement of a net: the bits [lo, lo + n) of the net that its value signal holds. `flag` is its
+// mask, at least 32 bits wide: the site owns bit lo + i while bit i is set.
 struct OvSite {
     uintptr_t             flag      = 0;
     uintptr_t             val       = 0;
@@ -562,7 +562,10 @@ const char* control_name(uint32_t kind) {
         case RT_TRACE_ORG_FINAL: return "final block";
         case RT_TRACE_OVR_FORCE_STATE: return "store of a variable's force state";
         case RT_TRACE_OVR_ASSIGN_STATE: return "store of a variable's assign state";
-        case RT_TRACE_OVR_SITE_STATE: return "store of a net force site's flag";
+        case RT_TRACE_OVR_SITE_STATE:
+            return "force's store of a net force site's mask";
+        case RT_TRACE_OVR_SITE_RELEASE:
+            return "release's store of a net force site's mask";
         case RT_TRACE_OVR_FORCE_APPLY: return "store of a forced value into a variable";
         case RT_TRACE_OVR_ASSIGN_APPLY: return "store of an assigned value into a variable";
         case RT_TRACE_OVR_SITE_APPLY: return "store of a forced value into a net";
@@ -891,7 +894,8 @@ std::string rec_text(const Rec& r) {
         case Ev::Join: out += " past the join of the record at " + address_text(r.x); break;
         case Ev::Override:
             out += ": " + control_text(r.c);
-            if (r.cause == RT_TRACE_OVR_FORCE_STATE || r.cause == RT_TRACE_OVR_ASSIGN_STATE || r.cause == RT_TRACE_OVR_SITE_STATE) {
+            if (r.cause == RT_TRACE_OVR_FORCE_STATE || r.cause == RT_TRACE_OVR_ASSIGN_STATE ||
+                r.cause == RT_TRACE_OVR_SITE_STATE || r.cause == RT_TRACE_OVR_SITE_RELEASE) {
                 appendf(out, ", the state at 0x%llx now %llu", static_cast<unsigned long long>(r.a), static_cast<unsigned long long>(r.x));
             } else {
                 out += ", target " + signal_text(reinterpret_cast<const void*>(r.a));
@@ -1827,15 +1831,8 @@ std::string bits_text(const rt_trace_shape* s, const std::vector<uint8_t>& v, ui
     return n > 64 ? out + "..." : out;
 }
 
-// Whether an active site of the net other than `self` also lays a value over bit `pos`: the later one wins, and which
-// one is later is not in the trace.
-bool overlapped(const Own& o, const OvSite* self, uint32_t pos) {
-    for (const OvSite& s : o.sites) {
-        if (&s != self && load_u32(s.flag) != 0 && pos >= s.lo && pos - s.lo < s.n) {
-            return true;
-        }
-    }
-    return false;
+bool site_owns(const OvSite& s, uint32_t i) {
+    return (reinterpret_cast<const uint8_t*>(s.flag)[i / 8] >> (i % 8)) & 1;
 }
 
 // "w[5:2]": the bits of the net at `x`, by its declared name when the trace has it, else by its address.
@@ -1850,10 +1847,10 @@ std::string net_bits_text(uintptr_t x, uint32_t lo, uint32_t n) {
     return out;
 }
 
-// R14.2: the bits of a net that an active force site lays over hold the site's forced value, as of `when`; `by` is
-// the store being checked, or null at a poll. True when that fails.
+// R14.2: the bits of a net that a force site owns hold the site's forced value, as of `when`; `by` is the store
+// being checked, or null at a poll. True when that fails.
 bool check_site(const Own& o, const OvSite& s, const char* when, const rt_trace_control* by) {
-    if (load_u32(s.flag) == 0 || o.shape == nullptr || s.val_shape == nullptr) {
+    if (o.shape == nullptr || s.val_shape == nullptr) {
         return false;
     }
     std::vector<uint8_t> cur;
@@ -1862,7 +1859,7 @@ bool check_site(const Own& o, const OvSite& s, const char* when, const rt_trace_
     read_value(reinterpret_cast<const void*>(s.val), s.val_shape, want);
     for (uint32_t i = 0; i < s.n; ++i) {
         const uint32_t pos = s.lo + i;
-        if (overlapped(o, &s, pos)) {
+        if (!site_owns(s, i)) {
             continue;
         }
         for (int plane = 0; plane < 3; ++plane) {
@@ -1873,7 +1870,7 @@ bool check_site(const Own& o, const OvSite& s, const char* when, const rt_trace_
             what += net_bits_text(o.x, s.lo, s.n);
             appendf(what, " reads %s where its force holds %s", bits_text(o.shape, cur, s.lo, s.n).c_str(),
                     bits_text(s.val_shape, want, 0, s.n).c_str());
-            std::string cause = std::string("checked when ") + when + "; the force is active (its flag is nonzero)";
+            std::string cause = std::string("checked when ") + when + "; the force owns the bit";
             if (by != nullptr) {
                 cause += ", and the store that left the net so is " + control_text(by);
             }
@@ -3603,10 +3600,13 @@ extern "C" void rt_trace_override_state(const rt_trace_control* site, const void
     const uint32_t  kind = site->kind;
     const uint32_t* at   = g.own_of_state.find(state);
     if (kind == RT_TRACE_OVR_SITE_STATE) {
-        // A force of a net is followed by the net's own store of its value; a release owes the net a resolution.
-        if (now != 0) {
-            g.apply_owed.push_back(ApplyOwed{ state, site });
-        } else if (at != nullptr) {
+        // A force of a net is followed by the net's own store of its value.
+        g.apply_owed.push_back(ApplyOwed{ state, site });
+        return;
+    }
+    if (kind == RT_TRACE_OVR_SITE_RELEASE) {
+        // A release owes the net a resolution.
+        if (at != nullptr) {
             const Own& o = g.owns[*at - 1];
             for (const OvSite& s : o.sites) {
                 if (s.flag == state) {
