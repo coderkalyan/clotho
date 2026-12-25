@@ -14,27 +14,76 @@ namespace rt_internal {
 
 TimeFormat timeformat;
 
+// The decimal digits of `v`, without leading zeros ("0" for zero).
+std::string decimal_digits(unsigned __int128 v) {
+    std::string s;
+    do {
+        s.insert(s.begin(), static_cast<char>('0' + static_cast<int>(v % 10)));
+        v /= 10;
+    } while (v != 0);
+    return s;
+}
+
 // Render a tick-valued time `ticks` per the current $timeformat, appending the
 // unpadded number + suffix to `out` (LRM §20.4.3). The tick value scales to
 // femtoseconds, then to the display unit (10^units s); since fs = 10^-15 s, a
 // display unit of 10^units s is 10^(units+15) fs. The number is printed with
-// `precision` fractional digits. Field justification (to $timeformat's
-// min_width or an explicit %t width) is the caller's job. `negative` makes the
-// time minus `ticks`, written with a leading `-` that counts toward the field
-// width, as a negative %d does.
+// `precision` fractional digits, rounded to nearest with an exact half going to the even
+// digit. Field justification (to $timeformat's min_width or an explicit %t width) is the
+// caller's job. `negative` makes the time minus `ticks`, written
+// with a leading `-` that counts toward the field width, as a negative %d does.
+//
+// The digits are exact: the femtosecond count is a 128-bit integer and the
+// display unit only moves the decimal point, so no tick count loses low bits.
 void render_time(std::string& out, uint64_t ticks, bool negative) {
-    const double fs      = static_cast<double>(ticks) * static_cast<double>(timeformat.tick_fs);
-    double       divisor = 1.0;
-    for (int32_t k = 0; k < timeformat.units + 15; ++k) {
-        divisor *= 10.0;
+    const std::string digits = decimal_digits(static_cast<unsigned __int128>(ticks) * timeformat.tick_fs);
+    const auto        size   = static_cast<int64_t>(digits.size());
+    // Digits before the decimal point: the count shifted left by units + 15 places.
+    const int64_t point = size - (static_cast<int64_t>(timeformat.units) + 15);
+    std::string   whole;
+    std::string   frac;
+    if (point <= 0) {
+        whole = "0";
+        frac  = std::string(static_cast<size_t>(-point), '0') + digits;
+    } else if (point >= size) {
+        whole = digits + std::string(static_cast<size_t>(point - size), '0');
+    } else {
+        whole = digits.substr(0, static_cast<size_t>(point));
+        frac  = digits.substr(static_cast<size_t>(point));
     }
-    const double value = negative ? -(fs / divisor) : fs / divisor;
 
-    const int32_t prec = timeformat.precision < 0 ? 0 : timeformat.precision;
-    char          numbuf[64];
-    std::snprintf(numbuf, sizeof(numbuf), "%.*f", prec, value);
+    const auto prec = static_cast<size_t>(timeformat.precision < 0 ? 0 : timeformat.precision);
+    // The digit past `prec` decides the rounding. An exact half rounds to an even last digit.
+    bool up = false;
+    if (frac.size() > prec) {
+        const char first = frac[prec];
+        const bool rest  = frac.find_first_not_of('0', prec + 1) != std::string::npos;
+        const char kept  = prec > 0 ? frac[prec - 1] : whole.back();
+        up               = first > '5' || (first == '5' && (rest || (kept - '0') % 2 == 1));
+    }
+    frac.resize(prec, '0');
+    std::string all = whole + frac;
+    if (up) {
+        size_t k = all.size();
+        while (k > 0 && all[k - 1] == '9') {
+            all[--k] = '0';
+        }
+        if (k == 0) {
+            all.insert(0, 1, '1');
+        } else {
+            ++all[k - 1];
+        }
+    }
 
-    out += numbuf;
+    const size_t split = all.size() - prec;
+    if (negative) {
+        out += '-';
+    }
+    out.append(all, 0, split);
+    if (prec > 0) {
+        out += '.';
+        out.append(all, split, std::string::npos);
+    }
     out += timeformat.suffix;
 }
 

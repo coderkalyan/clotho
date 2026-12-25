@@ -1329,14 +1329,53 @@ TEST_CASE("%t of an operand with an x or z bit prints one character, in a consta
                  "[ z ns] [Z ns] [X ns     ]\n");
 }
 
+// A tick count above 2**53 keeps every digit. The renderer used to scale the count as a double,
+// which holds 53 bits, so 2**53 + 1 printed as 2**53. This design has no time scale, so a tick is
+// the display unit, and the text is the count itself (LRM 20.4.3).
+TEST_CASE("%t prints every digit of a tick count above 2**53") {
+    const std::string out = run_capture(R"(
+        module m;
+          time t;
+          string f;
+          initial begin
+            t = 64'd9007199254740993;
+            f = "%0t";
+            $display("%0t %0d", t, t);
+            $display("%s", $sformatf(f, t));
+          end
+        endmodule
+    )");
+    CHECK(out == "9007199254740993 9007199254740993\n"
+                 "9007199254740993\n");
+}
+
+// The same count scaled to a display unit: a time variable holds 9007199254740993 ns, which is
+// 9007199254740993000 ps, under a 1ps tick. Scaling and the three digits shown are exact, so the
+// text is the count with the decimals written out (LRM 20.4.3, 3.14.1).
+TEST_CASE("%t scales a tick count above 2**53 to the display unit exactly") {
+    const std::string out = run_capture(R"(`timescale 1ns/1ps
+        module m;
+          time t;
+          string f;
+          initial #0.001 ;
+          initial begin
+            t = 64'd9007199254740993;
+            f = "%t";
+            $timeformat(-9, 3, " ns", 0);
+            $display("[%t] [%s]", t, $sformatf(f, t));
+          end
+        endmodule
+    )");
+    CHECK(out == "[9007199254740993.000 ns] [9007199254740993.000 ns]\n");
+}
+
 // A %t time whose tick count does not fit 64 bits cannot be shown exactly, and the
 // LRM does not say what it means (docs/LRM_NOTES.md, note 40). A constant-format
 // real saturated (26cd52aa), but an integral operand wrapped: 2**61 ns over a 1ps
 // tick is 2**61 * 1000 ticks, whose low 64 bits are 0, so it printed 0, as did
 // every 128-bit operand whose low word is 0, and a runtime format wrapped a huge
 // real into a meaningless count where the constant one saturated. Every kind now
-// prints the largest count of its sign, 2**63 - 1 ticks, which the renderer shows
-// as 9223372036854775808 (the nearest double), and a count in range is exact.
+// prints the largest count of its sign, 2**63 - 1 ticks, and a count in range is exact.
 // Oracle: the in-range lines are iverilog 13's text; for the saturated ones it
 // prints the exact, unbounded count, so those expectations are the decision.
 // `fine` pins the design tick to 1ps under m's 1ns unit.
@@ -1377,16 +1416,16 @@ TEST_CASE("%t of a time beyond 2**63 ticks saturates in a constant and in a runt
           end
         endmodule
     )");
-    CHECK(out == "2**61 unsigned   [9223372036854775808] [9223372036854775808]\n"
-                 "-2**61 signed    [-9223372036854775808] [-9223372036854775808]\n"
-                 "2**64 wide       [9223372036854775808] [9223372036854775808]\n"
-                 "-2**100 wide     [-9223372036854775808] [-9223372036854775808]\n"
+    CHECK(out == "2**61 unsigned   [9223372036854775807] [9223372036854775807]\n"
+                 "-2**61 signed    [-9223372036854775807] [-9223372036854775807]\n"
+                 "2**64 wide       [9223372036854775807] [9223372036854775807]\n"
+                 "-2**100 wide     [-9223372036854775807] [-9223372036854775807]\n"
                  "5 wide           [5000] [5000]\n"
                  "-5 wide          [-5000] [-5000]\n"
                  "9e12 unsigned    [9000000000000000] [9000000000000000]\n"
                  "int max          [2147483647000] [2147483647000]\n"
-                 "real 1e30        [9223372036854775808] [9223372036854775808]\n"
-                 "real -1e30       [-9223372036854775808] [-9223372036854775808]\n");
+                 "real 1e30        [9223372036854775807] [9223372036854775807]\n"
+                 "real -1e30       [-9223372036854775807] [-9223372036854775807]\n");
 }
 
 TEST_CASE("repeated instantiation emits distinct process symbols") {
