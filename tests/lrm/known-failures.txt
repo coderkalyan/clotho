@@ -780,7 +780,6 @@ bug "compiler_directives/argument_expanded_late" #786 macro arguments are expand
 bug "compiler_directives/comment_is_space" #824 a comment inside `" `" text leaves no space
 bug "compiler_directives/current_line_in_usage" #825 `__LINE__` in macro text gives the first line of the usage
 bug "compiler_directives/default_nettype_none_port" #504 illegal code accepted
-bug "compiler_directives/default_nettype_supply" #790 a rejected directive argument is also reported as a syntax error
 bug "compiler_directives/define_keyword_name" #504 illegal code accepted
 bug "compiler_directives/directive_in_directive" #504 illegal code accepted
 bug "compiler_directives/directive_over_lines" #504 illegal code accepted
@@ -791,7 +790,6 @@ bug "compiler_directives/keywords_missing_interface" #791 an identifier like `en
 bug "compiler_directives/line_after_text" #504 illegal code accepted
 bug "compiler_directives/line_with_comment" #504 illegal code accepted
 bug "compiler_directives/line_number_zero" #504 illegal code accepted
-bug "compiler_directives/unconnected_drive_supply" #790 a rejected directive argument is also reported as a syntax error
 bug "dpi/call_named_unnamed" #794 binding an unnamed formal by name crashes the compiler
 bug "dpi/export_of_import" #383 legal code rejected
 bug "dpi/export_property" #795 a property on a DPI declaration causes errors on later lines

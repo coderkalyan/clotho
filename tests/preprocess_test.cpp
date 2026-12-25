@@ -267,3 +267,63 @@ endmodule
           "inner.v 1\nouter.v 20\nthird.v 100\na_much_longer_virtual_filename_beyond_sso.v 200\n");
 }
 
+// -- invalid directive arguments (LRM 22.8, 22.9) -----------------------
+
+TEST_CASE("invalid `default_nettype and `unconnected_drive arguments report one error") {
+    ScratchDir dir;
+
+    SUBCASE("default_nettype supply0") {
+        const auto        top = dir.write("dn_supply.sv", "`default_nettype supply0\nmodule t;\nendmodule\n");
+        const std::string tp  = top.string();
+        std::vector<std::string_view> views = { tp };
+        const LowerResult             r     = lower_sources(views);
+        CHECK_FALSE(r.ok);
+        const std::string diag = r.diagnostic_text();
+        CHECK_MESSAGE(diag.find("expected net type specifier") != std::string::npos, diag);
+        CHECK_MESSAGE(diag.find("expected a declaration name") == std::string::npos, diag);
+    }
+
+    SUBCASE("default_nettype missing at newline does not swallow module") {
+        const auto                    top   = dir.write("dn_missing.sv", "`default_nettype\nmodule t;\nendmodule\n");
+        const std::string             tp    = top.string();
+        std::vector<std::string_view> views = { tp };
+        const LowerResult             r     = lower_sources(views);
+        CHECK_FALSE(r.ok);
+        const std::string diag = r.diagnostic_text();
+        CHECK_MESSAGE(diag.find("expected net type specifier") != std::string::npos, diag);
+        CHECK_MESSAGE(diag.find("expected a declaration name") == std::string::npos, diag);
+    }
+
+    SUBCASE("unconnected_drive supply1") {
+        const auto        top = dir.write("ud_supply.sv", "`unconnected_drive supply1\nmodule t;\nendmodule\n");
+        const std::string tp  = top.string();
+        std::vector<std::string_view> views = { tp };
+        const LowerResult             r     = lower_sources(views);
+        CHECK_FALSE(r.ok);
+        const std::string diag = r.diagnostic_text();
+        CHECK_MESSAGE(diag.find("expected pull1 or pull0 strength") != std::string::npos, diag);
+        CHECK_MESSAGE(diag.find("expected a declaration name") == std::string::npos, diag);
+    }
+
+    SUBCASE("valid default_nettype wire still compiles") {
+        const auto top = dir.write("dn_wire.sv", R"(
+`default_nettype wire
+module t;
+  initial $display("ok");
+endmodule
+)");
+        CHECK(run_args({ top.string() }) == "ok\n");
+    }
+
+    SUBCASE("default_nettype bad arg on same line as module still parses module") {
+        const auto        top = dir.write("dn_same_line.sv", "`default_nettype supply0 module t;\nendmodule\n");
+        const std::string tp  = top.string();
+        std::vector<std::string_view> views = { tp };
+        const LowerResult             r     = lower_sources(views);
+        CHECK_FALSE(r.ok);
+        const std::string diag = r.diagnostic_text();
+        CHECK_MESSAGE(diag.find("expected net type specifier") != std::string::npos, diag);
+        CHECK_MESSAGE(diag.find("expected a declaration name") == std::string::npos, diag);
+    }
+}
+
