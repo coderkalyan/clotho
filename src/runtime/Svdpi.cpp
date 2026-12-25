@@ -15,6 +15,7 @@
 
 #include "Runtime.h" // rt_svopen
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
@@ -222,10 +223,10 @@ void svPutPartselLogic(svLogicVecVal* d, const svLogicVecVal s, int i, int w) {
 
 namespace {
 
-// SV index -> linear element position 0..nelem-1 (handles descending [left:right]), or -1 when
-// `i` is outside the range (H.12.4).
+// The C position of SV index `i` (H.7.3): element min(L,R) is 0, whichever way the range runs.
+// -1 when `i` is outside the range (H.12.4).
 int64_t open_pos(const rt_svopen* a, int i) {
-    const int64_t p = a->left <= a->right ? int64_t{ i } - a->left : int64_t{ a->left } - i;
+    const int64_t p = static_cast<int64_t>(i) - std::min(a->left, a->right);
     return p >= 0 && p < a->nelem ? p : -1;
 }
 

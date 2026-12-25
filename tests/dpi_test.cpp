@@ -162,6 +162,37 @@ int dpi_oa_empty_queries(const svOpenArrayHandle h) {
            ((svGetArrElemPtr1(h, 0) == nullptr) << 3);
 }
 
+// The first two elements of the array as the raw C pointer shows them: p[0] * 100 + p[2].
+int dpi_oa_raw_order(const svOpenArrayHandle h) {
+    const int* p = static_cast<const int*>(svGetArrayPtr(h));
+    return p[0] * 100 + p[2];
+}
+
+// The number of elements whose svGetArrElemPtr1 is not the raw pointer plus the C index
+// (H.7.3: element min(L,R) has C index 0).
+int dpi_oa_elem_vs_raw(const svOpenArrayHandle h) {
+    int* const p   = static_cast<int*>(svGetArrayPtr(h));
+    const int  low = svLow(h, 1);
+    int        bad = 0;
+    for (int i = low; i <= svHigh(h, 1); ++i) {
+        bad += static_cast<int*>(svGetArrElemPtr1(h, i)) != p + (i - low);
+    }
+    return bad;
+}
+
+// inout: add k + 1 to the element of C index k, through the raw pointer.
+void dpi_oa_raw_bump(const svOpenArrayHandle h) {
+    int* p = static_cast<int*>(svGetArrayPtr(h));
+    for (int k = 0; k < svSize(h, 1); ++k) {
+        p[k] += k + 1;
+    }
+}
+
+// The first chunk of element 0 in C order, through the raw pointer.
+unsigned dpi_oa_raw_first_bitvec(const svOpenArrayHandle h) {
+    return static_cast<const svBitVecVal*>(svGetArrayPtr(h))[0];
+}
+
 } // extern "C"
 
 namespace {
@@ -430,6 +461,53 @@ TEST_CASE("DPI import: queries of an empty dynamic array") {
           initial $display("%0d", dpi_oa_empty_queries(da));
         endmodule)";
     CHECK(run_capture(src) == "15\n");
+}
+
+// A descending open array is laid out from its lowest index (H.7.3): the raw pointer's p[0] is
+// f[2] and p[2] is f[4] for `int f[4:2]`, and every element pointer agrees with it.
+TEST_CASE("DPI import: a descending open array is laid out from its lowest index") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_raw_order(input int a[]);
+          import "DPI-C" function int dpi_oa_elem_vs_raw(input int a[]);
+          int f[4:2];
+          initial begin
+            f[2] = 20; f[3] = 30; f[4] = 40;
+            $display("%0d", dpi_oa_raw_order(f));   // 20 * 100 + 40
+            $display("%0d", dpi_oa_elem_vs_raw(f)); // 0 mismatches
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "2040\n0\n");
+}
+
+// An inout descending array: C adds k + 1 to the element of C index k through the raw pointer,
+// so the copy back must put each value in the element that C index names (H.7.3).
+TEST_CASE("DPI import: an inout descending array is copied back to the right elements") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function void dpi_oa_raw_bump(inout int a[]);
+          int f[4:2];
+          initial begin
+            f[2] = 20; f[3] = 30; f[4] = 40;
+            dpi_oa_raw_bump(f);
+            $display("%0d %0d %0d", f[2], f[3], f[4]);  // 21 32 43
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "21 32 43\n");
+}
+
+// A packed element of a descending array: the raw chunk of C index 0 is bv[2], the lowest index.
+TEST_CASE("DPI import: a descending packed open array is laid out from its lowest index") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_raw_first_bitvec(input bit [15:0] a[]);
+          bit [15:0] bv[4:2];
+          initial begin
+            bv[2] = 16'd1; bv[3] = 16'd2; bv[4] = 16'd3;
+            $display("%0d", dpi_oa_raw_first_bitvec(bv));  // 1
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "1\n");
 }
 
 // Every formal is named, so arguments can be bound by name (LRM 35.6).

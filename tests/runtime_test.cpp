@@ -806,12 +806,12 @@ TEST_CASE("svdpi open array: 1-D descriptor accessors") {
 }
 
 TEST_CASE("svdpi open array: descending bounds normalize the element index") {
-    int       data[3] = { 100, 200, 300 };
-    rt_svopen a{ data, 2, 0, 3, sizeof(int), 32, 0 }; // int a[2:0]: a[2] is elem 0
+    int       data[3] = { 300, 200, 100 };            // C order: a[0], a[1], a[2] (H.7.3)
+    rt_svopen a{ data, 2, 0, 3, sizeof(int), 32, 0 }; // int a[2:0]
     auto*     h = static_cast<svOpenArrayHandle>(&a);
     CHECK(svIncrement(h, 1) == 1); // left >= right
-    CHECK(*static_cast<int*>(svGetArrElemPtr1(h, 2)) == 100); // a[2] -> pos 0
-    CHECK(*static_cast<int*>(svGetArrElemPtr1(h, 0)) == 300); // a[0] -> pos 2
+    CHECK(*static_cast<int*>(svGetArrElemPtr1(h, 2)) == 100); // a[2] -> C index 2
+    CHECK(*static_cast<int*>(svGetArrElemPtr1(h, 0)) == 300); // a[0] -> C index 0
 }
 
 // The element pack/unpack marshal (any width, 2-state / 4-state, x/z, z-elided

@@ -2377,6 +2377,20 @@ void rt_dpi_unpack_logicvec(const uint32_t* in, uint32_t nchunks, uint32_t* must
     }
 }
 
+void rt_dpi_oa_reverse_copy(void*       dst,
+                            uint32_t    dst_stride,
+                            const void* src,
+                            uint32_t    src_stride,
+                            uint32_t    n,
+                            uint32_t    elem_bytes) {
+    auto*       d = static_cast<char*>(dst);
+    const auto* s = static_cast<const char*>(src);
+    for (uint32_t k = 0; k < n; ++k) {
+        std::memcpy(
+          d + static_cast<size_t>(n - 1 - k) * dst_stride, s + static_cast<size_t>(k) * src_stride, elem_bytes);
+    }
+}
+
 void rt_dpi_str_out(rt_string* dst, const char* p, const rt_alloc_site* site) {
     rt_string_assign_bytes(dst, p, p != nullptr ? std::strlen(p) : 0, site);
 }

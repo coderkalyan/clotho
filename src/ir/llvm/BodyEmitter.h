@@ -1635,7 +1635,8 @@ private:
 
     Plane dpi_vec_copyout(DpiCType ct, llvm::Value* scratch, uint32_t w);
 
-    // The svVecVal scratch C wrote for a fixed array, to be unpacked into its slots.
+    // The C copy of a fixed array's elements, unpacked into its slots when C returns. `reverse`
+    // is a descending range; `scalar` is a named scalar, copied as its C type.
     struct OaMarshal {
         llvm::Value*      buf;
         llvm::StructType* slot; // element slot type
@@ -1644,6 +1645,8 @@ private:
         uint32_t          nch;
         bool              has_z;
         bool              is_logic;
+        bool              reverse;
+        bool              scalar;
     };
 
     // An `output` / `inout` open-array actual, finished when C returns.
@@ -1660,11 +1663,25 @@ private:
 
     llvm::Value* dpi_oa_buf_elem(llvm::Value* buf, uint32_t total, bool is_logic, llvm::Value* flat);
 
-    void emit_dpi_oa_pack_ir(llvm::Value* storage, llvm::Value* buf, llvm::StructType* slot,
-                             uint32_t n, uint32_t ew, uint32_t nch, bool has_z, bool is_logic);
+    void emit_dpi_oa_pack_ir(llvm::Value*      storage,
+                             llvm::Value*      buf,
+                             llvm::StructType* slot,
+                             uint32_t          n,
+                             uint32_t          ew,
+                             uint32_t          nch,
+                             bool              has_z,
+                             bool              is_logic,
+                             bool              reverse);
 
-    void emit_dpi_oa_unpack_ir(llvm::Value* buf, llvm::Value* storage, llvm::StructType* slot,
-                               uint32_t n, uint32_t ew, uint32_t nch, bool has_z, bool is_logic);
+    void emit_dpi_oa_unpack_ir(llvm::Value*      buf,
+                               llvm::Value*      storage,
+                               llvm::StructType* slot,
+                               uint32_t          n,
+                               uint32_t          ew,
+                               uint32_t          nch,
+                               bool              has_z,
+                               bool              is_logic,
+                               bool              reverse);
 
     llvm::Value* emit_svopen(llvm::Value* data, llvm::Value* left, llvm::Value* right,
                              llvm::Value* nelem, llvm::Value* elem_bytes, llvm::Value* ew,

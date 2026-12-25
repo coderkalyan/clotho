@@ -56,13 +56,14 @@ llvm::Value* BodyEmitter::dpi_oa_buf_elem(llvm::Value* buf, uint32_t total, bool
 }
 
 void BodyEmitter::emit_dpi_oa_pack_ir(llvm::Value*      storage,
-                                  llvm::Value*      buf,
-                                  llvm::StructType* slot,
-                                  uint32_t          n,
-                                  uint32_t          ew,
-                                  uint32_t          nch,
-                                  bool              has_z,
-                                  bool              is_logic) {
+                                      llvm::Value*      buf,
+                                      llvm::StructType* slot,
+                                      uint32_t          n,
+                                      uint32_t          ew,
+                                      uint32_t          nch,
+                                      bool              has_z,
+                                      bool              is_logic,
+                                      bool              reverse) {
     auto* iW    = int_ty(ew);
     auto* i32   = b_.getInt32Ty();
     auto* arrty = llvm::ArrayType::get(slot, n);
@@ -95,7 +96,8 @@ void BodyEmitter::emit_dpi_oa_pack_ir(llvm::Value*      storage,
         auto* raw = b_.CreateLoad(slot->getElementType(0), b_.CreateStructGEP(slot, slotptr, 0));
         aval      = b_.CreateZExtOrTrunc(raw, iW);
     }
-    auto* base = b_.CreateMul(k, b_.getInt32(nch));
+    auto* pos  = reverse ? b_.CreateSub(b_.getInt32(n - 1), k) : k; // C index (H.7.3)
+    auto* base = b_.CreateMul(pos, b_.getInt32(nch));
     for (uint32_t c = 0; c < nch; ++c) {
         auto* flat  = b_.CreateAdd(base, b_.getInt32(c));
         auto* eptr  = dpi_oa_buf_elem(buf, n * nch, is_logic, flat);
@@ -117,13 +119,14 @@ void BodyEmitter::emit_dpi_oa_pack_ir(llvm::Value*      storage,
 }
 
 void BodyEmitter::emit_dpi_oa_unpack_ir(llvm::Value*      buf,
-                                    llvm::Value*      storage,
-                                    llvm::StructType* slot,
-                                    uint32_t          n,
-                                    uint32_t          ew,
-                                    uint32_t          nch,
-                                    bool              has_z,
-                                    bool              is_logic) {
+                                        llvm::Value*      storage,
+                                        llvm::StructType* slot,
+                                        uint32_t          n,
+                                        uint32_t          ew,
+                                        uint32_t          nch,
+                                        bool              has_z,
+                                        bool              is_logic,
+                                        bool              reverse) {
     auto* iW    = int_ty(ew);
     auto* i32   = b_.getInt32Ty();
     auto* arrty = llvm::ArrayType::get(slot, n);
@@ -140,7 +143,8 @@ void BodyEmitter::emit_dpi_oa_unpack_ir(llvm::Value*      buf,
     b_.SetInsertPoint(body);
 
     auto*        i32x2 = llvm::StructType::get(ctx_, { i32, i32 });
-    auto*        base  = b_.CreateMul(k, b_.getInt32(nch));
+    auto*        pos   = reverse ? b_.CreateSub(b_.getInt32(n - 1), k) : k; // C index (H.7.3)
+    auto*        base  = b_.CreateMul(pos, b_.getInt32(nch));
     llvm::Value* aval  = llvm::ConstantInt::get(iW, 0);
     llvm::Value* bval  = llvm::ConstantInt::get(iW, 0);
     for (uint32_t c = 0; c < nch; ++c) {
@@ -263,12 +267,14 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                     a,
     const uint32_t  ew   = leaf.width;     // element bit width
     const uint32_t  nch  = (ew + 31) / 32; // svVecVal words per marshalled element
     const bool      pack_in = dir != ArgDir::Out; // input / inout read the actual
+    // A descending range is laid out from its lowest index up (H.7.3), so C reads storage in reverse.
+    const bool reverse = at.left > at.right;
 
     llvm::StructType* slot   = leaf.slot_ty;
     const auto        stride = static_cast<uint32_t>(layout_of(slot).extent().bytes);
 
-    llvm::Value*                storage = slot_ptr(lv);
-    std::optional<llvm::Value*> marshal; // what C writes, when that is not `storage`
+    llvm::Value*             storage = slot_ptr(lv);
+    std::optional<OaMarshal> marshal; // the C copy, when that is not `storage` itself
     llvm::Value* data;
     uint32_t     elem_bytes;
     uint32_t     is_logic;
@@ -277,28 +283,34 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                     a,
         case DpiCType::Shortint:
         case DpiCType::Int:
         case DpiCType::Longint: {
-            if (!leaf.four_state && stride == ew / 8) {
+            if (!reverse && !leaf.four_state && stride == ew / 8) {
                 data       = storage;
                 elem_bytes = ew / 8;
                 is_logic   = 0;
                 break;
             }
-            auto* buf = entry_alloca(llvm::ArrayType::get(b_.getInt32Ty(), n * nch), "dpi.oa.bit");
-            if (pack_in) {
-                emit_dpi_oa_pack_ir(storage, buf, slot, n, ew, nch, /*has_z=*/false, /*is_logic=*/false);
+            // A named scalar is its C type, so its copy keeps ew/8 bytes an element.
+            if (leaf.four_state || stride != ew / 8) {
+                internal_error("internal: DPI open-array named scalar has a non-C layout");
             }
-            marshal = buf;
+            auto* buf = entry_alloca(llvm::ArrayType::get(int_ty(ew), n), "dpi.oa.bit");
+            if (pack_in) {
+                b_.CreateCall(
+                  RUNTIME_FN(rt_dpi_oa_reverse_copy),
+                  { buf, b_.getInt32(ew / 8), storage, b_.getInt32(stride), b_.getInt32(n), b_.getInt32(ew / 8) });
+            }
+            marshal    = OaMarshal{ buf, slot, ew, n, nch, false, false, true, true };
             data       = buf;
-            elem_bytes = 4 * nch;
+            elem_bytes = ew / 8;
             is_logic   = 0;
             break;
         }
         case DpiCType::BitVec: {
             auto* buf = entry_alloca(llvm::ArrayType::get(b_.getInt32Ty(), n * nch), "dpi.oa.bit");
             if (pack_in) {
-                emit_dpi_oa_pack_ir(storage, buf, slot, n, ew, nch, /*has_z=*/false, /*is_logic=*/false);
+                emit_dpi_oa_pack_ir(storage, buf, slot, n, ew, nch, /*has_z=*/false, /*is_logic=*/false, reverse);
             }
-            marshal = buf;
+            marshal    = OaMarshal{ buf, slot, ew, n, nch, false, false, reverse, false };
             data       = buf;
             elem_bytes = 4 * nch; // svBitVecVal[nch]
             is_logic   = 0;
@@ -308,9 +320,9 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                     a,
             auto* svl = llvm::StructType::get(ctx_, { b_.getInt32Ty(), b_.getInt32Ty() });
             auto* buf = entry_alloca(llvm::ArrayType::get(svl, n * nch), "dpi.oa.logic");
             if (pack_in) {
-                emit_dpi_oa_pack_ir(storage, buf, slot, n, ew, nch, leaf.has_z, /*is_logic=*/true);
+                emit_dpi_oa_pack_ir(storage, buf, slot, n, ew, nch, leaf.has_z, /*is_logic=*/true, reverse);
             }
-            marshal = buf;
+            marshal    = OaMarshal{ buf, slot, ew, n, nch, leaf.has_z, true, reverse, false };
             data       = buf;
             elem_bytes = 8 * nch; // svLogicVecVal[nch] {aval,bval}
             is_logic   = 1;
@@ -323,9 +335,7 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                     a,
     if (dir != ArgDir::In) {
         OaWriteBack back = dpi_oa_written(lv, storage, b_.getInt64(storage_.extent(lv.type).bytes));
         back.leaves      = n;
-        if (marshal) {
-            back.marshal = OaMarshal{ *marshal, slot, ew, n, nch, leaf.has_z, is_logic != 0 };
-        }
+        back.marshal     = marshal;
         backs.push_back(back);
     }
     return emit_svopen(data, b_.getInt32(static_cast<uint32_t>(left)),
@@ -419,8 +429,7 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f)
             argv.push_back(b_.CreateCall(RUNTIME_FN(rt_string_data), { str_of(a) }));
         } else if (ct == DpiCType::OpenArray) {
             // LRM 35.5.6.2.
-            argv.push_back(
-              build_dpi_open_array_desc(a, f.dpi_arg_elem_ctypes[k], dir, oa_backs));
+            argv.push_back(build_dpi_open_array_desc(a, f.dpi_arg_elem_ctypes[k], dir, oa_backs));
         } else if (is_dpi_vec(ct)) {
             llvm::Value* scratch = dpi_vec_alloca(ct, dpi_nchunks(w));
             if (dir == ArgDir::In) {
@@ -475,7 +484,18 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f)
     for (const OaWriteBack& o : oa_backs) {
         if (o.marshal) {
             const OaMarshal& m = *o.marshal;
-            emit_dpi_oa_unpack_ir(m.buf, o.data, m.slot, m.n, m.ew, m.nch, m.has_z, m.is_logic);
+            if (m.scalar) {
+                const auto stride = static_cast<uint32_t>(layout_of(m.slot).extent().bytes);
+                b_.CreateCall(RUNTIME_FN(rt_dpi_oa_reverse_copy),
+                              { o.data,
+                                b_.getInt32(stride),
+                                m.buf,
+                                b_.getInt32(m.ew / 8),
+                                b_.getInt32(m.n),
+                                b_.getInt32(m.ew / 8) });
+            } else {
+                emit_dpi_oa_unpack_ir(m.buf, o.data, m.slot, m.n, m.ew, m.nch, m.has_z, m.is_logic, m.reverse);
+            }
         }
         const CtxOverride ov(*this, o.actual.vif_ctx, design_.lvalue_ctx_anchor(o.actual));
         if (o.old) {
