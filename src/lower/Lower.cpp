@@ -337,7 +337,7 @@ void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vect
         // TODO: an unpacked struct / array of structs could dump as one $var per leaf.
         // A container has no fixed-width form at all: its size changes during the
         // run, which VCD cannot express.
-        const char* what = ir::types::vcd_element_refusal(ir::types::vcd_form(m.pool, info.type));
+        const char* what = ir::types::vcd_element_refusal(ir::types::vcd_form(m.pool, info.type, info.vcd.var_type));
         if (what == nullptr) {
             continue;
         }
@@ -362,7 +362,7 @@ void warn_package_structs(const ir::Module& m, std::vector<Diagnostic>& out) {
         const ir::SignalInfo& info = m.signal(static_cast<ir::Signal>(i));
         if (!info.declared_static() || info.dump_scope.empty() ||
             info.dump_scope.front().kind != ir::DumpScope::Kind::Package ||
-            ir::types::vcd_form(m.pool, info.type) != ir::types::VcdForm::UnpackedStruct) {
+            ir::types::vcd_form(m.pool, info.type, info.vcd.var_type) != ir::types::VcdForm::UnpackedStruct) {
             continue;
         }
         if (first == nullptr) {
@@ -397,11 +397,14 @@ void report_violation(const ir::ScheduleViolation& v, std::vector<Diagnostic>& o
                         .diagnostic());
         return;
     }
+    // `at` is the statement itself when the thread writes it (site == at), else the call.
+    const std::string what = "nonblocking assignment, `->>`, clocking drive or fork..join_none; LRM 13.4.4";
+    const std::string tail =
+      std::string(ir::describe(kind).name) + ", which is not a thread of an initial or always procedure";
     Diagnostic d = LowerError{
         ErrorReason::Illegal,
-        "a function that schedules an event (nonblocking assignment, `->>`, clocking drive or "
-        "fork..join_none; LRM 13.4.4) is called from " +
-          std::string(ir::describe(kind).name) + ", which is not a thread of an initial or always procedure",
+        site == at ? "a statement that schedules an event (" + what + ") is in " + tail
+                   : "a function that schedules an event (" + what + ") is called from " + tail,
         ir::SourceSpan{ at, at }
     }.diagnostic();
     if (site != at) {
@@ -713,6 +716,13 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         }
     }
     const uint64_t tick_fs = any_explicit ? prec_fs : 0;
+
+    // The global precision (LRM 3.14.3) counts every directive and declaration in the
+    // source, used or not (docs/LRM_NOTES.md, note 247). It sets the default %t unit and
+    // $root, not the tick.
+    if (const uint64_t p = source_min_precision_fs(comp); p != 0 && (min_prec_fs == 0 || p < min_prec_fs)) {
+        min_prec_fs = p;
+    }
 
     // %t needs the real tick size (fs). In unitless mode (no `timescale anywhere)
     // a tick is one second, matching the seconds base the LRM and iverilog use

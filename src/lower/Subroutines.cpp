@@ -107,17 +107,45 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         // once (9.2.3) and keeps the other final procedures from running.
         //
         // The optional 0/1/2 argument selects the exit-message verbosity
-        // (LRM Table 20-1); slang guarantees it is a constant, defaulting to
-        // 1 when omitted. The runtime prints the banner (time + location) for
-        // level >= 1.
-        uint32_t level = 1;
-        if (!call.arguments().empty()) {
-            const slang::ConstantValue cv = fold_const(*call.arguments()[0], Fold::Required);
-            if (cv.isInteger()) {
-                level = cv.integer().as<uint32_t>().value_or(1);
-            }
+        // (LRM Table 20-1). The runtime prints the banner (time + location) for
+        // level >= 1. A constant is folded. Any other argument is read at run
+        // time: 0 and 2 select their levels, and every other value, x included,
+        // selects 1 (docs/LRM_NOTES.md, note 248).
+        const std::string banner = finish_banner(call, name);
+        const bool        stop   = name == "$stop";
+        if (call.arguments().empty()) {
+            b.finish(banner, 1, loc(call), stop);
+            return;
         }
-        b.finish(finish_banner(call, name), level, loc(call), name == "$stop");
+        const Expression&          arg = *call.arguments()[0];
+        const slang::ConstantValue cv  = fold_const(arg, Fold::Required);
+        if (cv.isInteger()) {
+            b.finish(banner, cv.integer().as<uint32_t>().value_or(1), loc(call), stop);
+            return;
+        }
+        const ir::SourceLoc l = loc(call);
+        if (!arg.type->isIntegral()) {
+            b.finish(banner, 1, l, stop);
+            return;
+        }
+        // Compared at 64 bits, so no value truncates onto 0 or 2. A 4-state level
+        // keeps its x bits, and a branch on an x result takes the else path.
+        const ir::Ref   wide  = make_int_type(64, arg.type->isFourState());
+        const ir::Index level = coerce(lower_expr(arg, b), *arg.type, wide, b, l);
+        const auto      is = [&](uint64_t k) { return b.binary(hir::Inst::Tag::Eq, level, iconst(wide, k, b, l), l); };
+        b.open_region();
+        b.finish(banner, 0, l, stop);
+        const ir::ExtraSlice zero = b.close_region();
+        b.open_region();
+        b.open_region();
+        b.finish(banner, 2, l, stop);
+        const ir::ExtraSlice two = b.close_region();
+        b.open_region();
+        b.finish(banner, 1, l, stop);
+        const ir::ExtraSlice one = b.close_region();
+        b.cond(is(2), two, one, l);
+        const ir::ExtraSlice other = b.close_region();
+        b.cond(is(0), zero, other, l);
         return;
     }
     if (name == "$info" || name == "$warning" || name == "$error" || name == "$fatal") {
@@ -125,17 +153,13 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         return;
     }
     if (name == "$fflush") {
-        // No-argument form flushes every open output buffer; the runtime reads
-        // a 0 descriptor as "flush all" (LRM §21.3.6). The single-argument form
-        // flushes one MCD / FD.
-        ir::Index handle;
+        // No-argument form flushes every open stream; descriptor 0 names none (LRM 21.3.6).
         if (call.arguments().empty()) {
             const ir::Ref u32 = make_int_type(32, false);
-            handle            = b.constant(module_.pool.put_int(u32, 0), loc(call));
+            b.fflush(b.constant(module_.pool.put_int(u32, 0), loc(call)), /*has_arg=*/0, loc(call));
         } else {
-            handle = lower_expr(*call.arguments()[0], b);
+            b.fflush(lower_expr(*call.arguments()[0], b), /*has_arg=*/1, loc(call));
         }
-        b.fflush(handle, loc(call));
         return;
     }
     if (name == "$printtimescale") {
@@ -155,14 +179,31 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         return;
     }
     if (name == "$dumpfile") {
-        // $dumpfile(name) (LRM §21.7.1.1): set the output path.
+        // $dumpfile(name) (LRM §21.7.1.1): set the output path. Without one, the
+        // path is "dump.vcd", the default the clause gives. Record the call text
+        // as written for the $version section (LRM §21.7.2.3).
+        if (call.arguments().size() > 1) {
+            illegal("$dumpfile takes at most one filename argument (LRM 21.7.1.1, Syntax 21-14)");
+        }
+        std::string call_text = "$dumpfile";
+        if (call.syntax != nullptr) {
+            call_text        = call.syntax->toString();
+            const auto first = call_text.find_first_not_of(" \t\r\n");
+            if (first != std::string::npos) {
+                call_text.erase(0, first);
+            }
+            const auto last = call_text.find_last_not_of(" \t\r\n");
+            if (last != std::string::npos) {
+                call_text.erase(last + 1);
+            }
+        }
+        const ir::SourceLoc l    = loc(call);
+        const ir::Index     text = b.constant(string_value_ref(call_text), l);
         if (call.arguments().empty()) {
-            unsupported("$dumpfile without a filename is not supported (LRM 21.7.1.1 defaults it to \"dump.vcd\")");
+            b.dump_file(b.constant(string_value_ref("dump.vcd"), l), text, l);
+            return;
         }
-        if (call.arguments().size() != 1) {
-            illegal("$dumpfile requires one filename argument (LRM 21.7.1.1, Syntax 21-14)");
-        }
-        b.dump_file(lower_expr(*call.arguments()[0], b), loc(call));
+        b.dump_file(lower_expr(*call.arguments()[0], b), text, l);
         return;
     }
     if (name == "$dumpvars") {
@@ -948,7 +989,7 @@ std::string Lowerer::dpi_scope_text(const Scope& scope) {
         const Symbol& sym = s->asSymbol();
         switch (sym.kind) {
             case SymbolKind::InstanceBody:
-                return generate_path(&scope);
+                return plain_generate_path(&scope);
             case SymbolKind::Package:
                 return std::string(sym.name);
             case SymbolKind::CompilationUnit:
@@ -1847,7 +1888,7 @@ ir::Signal Lowerer::declare_static_return(const SubroutineSymbol& sub) {
     const std::optional<Home> home = home_of(sub.getParentScope());
     ir::SignalInfo            info;
     info.name            = subroutine_static_prefix(home, &sub) + std::string(rv.name);
-    info.dump_scope      = dump_scope_of(&sub, rv.getType());
+    describe_declaration(info, rv, &sub);
     info.type            = lower_type(rv.getType());
     info.dir             = ir::SignalInfo::Direction::Internal;
     const ir::Signal sig = register_declared_signal(home, std::move(info));
@@ -1860,15 +1901,20 @@ ir::Signal Lowerer::declare_static_return(const SubroutineSymbol& sub) {
 // whole-design dump shows it (21.7.1.2), in the subroutine's own scope (21.7.2.1).
 // An automatic subroutine's formals live and die with one call, and a class
 // method's would land in the instance's scope, where its name collides with the
-// instance's own. A `ref` formal is the caller's variable. Only a formal that is
-// a plain integral or floating-point value is mirrored.
+// instance's own. A `ref` formal is the caller's variable. Integral, floating,
+// and 1-D fixed-size unpacked arrays of those are mirrored.
 bool Lowerer::static_formal_dumped(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa) {
     if (!design_dumps_vcd_ || sub.defaultLifetime != slang::ast::VariableLifetime::Static ||
         fa.direction == slang::ast::ArgumentDirection::Ref) {
         return false;
     }
     const slang::ast::Type& type = fa.getType().getCanonicalType();
-    if (!type.isIntegral() && !type.isFloating()) {
+    if (type.kind == SymbolKind::FixedSizeUnpackedArrayType) {
+        const slang::ast::Type& elem = type.getArrayElementType()->getCanonicalType();
+        if (!elem.isIntegral() && !elem.isFloating()) {
+            return false;
+        }
+    } else if (!type.isIntegral() && !type.isFloating()) {
         return false;
     }
     const Scope* owner = sub.getParentScope();
@@ -1886,14 +1932,14 @@ std::optional<ir::Signal> Lowerer::declare_static_formal(const SubroutineSymbol&
     if (!static_formal_dumped(sub, fa)) {
         return std::nullopt;
     }
-    if (const auto it = sigmap_.find(&fa); it != sigmap_.end()) {
+    if (const auto it = formal_mirror_sigs_.find(&fa); it != formal_mirror_sigs_.end()) {
         return it->second;
     }
     const std::optional<Home> home = home_of(sub.getParentScope());
     ir::SignalInfo            info;
     info.name            = subroutine_static_prefix(home, &sub) + std::string(fa.name);
     info.loc             = to_source_loc(fa.location);
-    info.dump_scope      = dump_scope_of(&sub, fa.getType());
+    describe_declaration(info, fa, &sub);
     info.type            = lower_type(fa.getType());
     info.dir             = ir::SignalInfo::Direction::Internal;
     const ir::Signal sig = register_declared_signal(home, std::move(info));
@@ -1909,8 +1955,12 @@ void Lowerer::sync_formal_mirrors(hir::Builder& b, ir::SourceLoc l) {
         return;
     }
     for (const auto& [fa, sig] : fn_ctx_->formal_mirrors) {
-        const ir::Index value = b.load(value_lvalue(*fa, b, l), l);
-        b.assign(b.signal(sig, l), value, l);
+        if (fa->getType().getCanonicalType().isUnpackedArray()) {
+            b.agg_copy(b.signal(sig, l), value_lvalue(*fa, b, l), lower_type(fa->getType()), l);
+        } else {
+            const ir::Index value = b.load(value_lvalue(*fa, b, l), l);
+            b.assign(b.signal(sig, l), value, l);
+        }
     }
 }
 
@@ -2089,7 +2139,7 @@ std::optional<ir::Operand> Lowerer::lower_user_call(const CallExpression& call, 
         lower_task_call(call, sub, b, this_val);
         return std::nullopt;
     }
-    const bool is_virtual = this_val && is_user_virtual(sub) && !is_super_call(call);
+    const bool is_virtual = this_val && is_user_virtual(sub) && !names_class_version(call);
     // Resolve (and lazily lower) a direct callee up front — this also surfaces
     // formal-side guards (e.g. ref-arg restrictions) before arg marshaling. A
     // virtual call instead sources its callee from the vtable below, never
@@ -2156,7 +2206,7 @@ void Lowerer::lower_task_call(const CallExpression&    call,
     // virtual task's callee is slang's degenerate associated subroutine, which has
     // no body to lower — its prototype stub supplies the signature instead
     // (virtual_sig_id).
-    const bool is_virtual = this_val && is_user_virtual(sub) && !is_super_call(call);
+    const bool is_virtual = this_val && is_user_virtual(sub) && !names_class_version(call);
     // LRM 16.4.2: a wait inside the task is a flush point of the PROCESS that called it. The
     // backend threads the calling thread's report generation through the call (a published
     // global, read at the task's entry), and a task that waits flushes it where it resumes

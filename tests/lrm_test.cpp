@@ -219,7 +219,9 @@ Outcome judge_files(const fs::path& design, std::string_view child) {
     if (!lowering.ok) {
         return { lowering_failure(lowering), "rejected:\n" + lowering.text };
     }
-    const test::DesignRun run = test::run_design_captured(read_file(design));
+    fs::path              args = design;
+    const std::string     env  = fs::exists(args.replace_extension(".args")) ? "CLOTHO_TEST_ARGS=" + args.string() : "";
+    const test::DesignRun run  = test::run_design_captured(read_file(design), env);
     require_started(run);
     return judge_run(run, read_file(expected), *reports);
 }
@@ -325,7 +327,7 @@ TEST_CASE("lrm runner: every file of a suite is a design or belongs to one") {
         INFO(file.string());
         const fs::path ext    = file.extension();
         fs::path       design = file;
-        CHECK((ext == ".sv" || ext == ".expected" || ext == ".illegal" || ext == ".warns"));
+        CHECK((ext == ".sv" || ext == ".expected" || ext == ".illegal" || ext == ".warns" || ext == ".args"));
         CHECK(fs::exists(design.replace_extension(".sv")));
     }
 }

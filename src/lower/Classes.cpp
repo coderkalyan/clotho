@@ -215,7 +215,6 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
             return cached->second;
         }
     }
-    check_default_base_ctor(clt);
     t.element         = base_ref;
     const ir::Ref ref = module_.pool.put(ir::Item{ t });
     bind_class_type(clt, ref);
@@ -1039,12 +1038,13 @@ ir::FunctionId Lowerer::virtual_sig_id(const slang::ast::SubroutineSymbol& sub) 
     return pure_stub_id(*proto);
 }
 
-// True if `call` is a `super.method(...)` call (LRM 8.20): a super call binds
-// STATICALLY to the base method, bypassing virtual dispatch. slang lowers it
-// with a null `thisClass` (an implicit `this`), indistinguishable from a bare
-// in-method call at the AST level, so detect it syntactically: the callee name
-// is a scoped name whose left-most component is the `super` handle.
-bool Lowerer::is_super_call(const slang::ast::CallExpression& call) {
+// True if `call` names one class's version of the method, which binds STATICALLY
+// to that method and bypasses virtual dispatch (LRM 8.20): `super.method()`
+// (LRM 8.15) and `Class::method()` (LRM 8.23). slang lowers either with a null
+// `thisClass` (an implicit `this`), indistinguishable from a bare in-method call
+// at the AST level, so detect it syntactically from the callee name. `obj.method()`,
+// `this.method()` and a bare `method()` stay virtual.
+bool Lowerer::names_class_version(const slang::ast::CallExpression& call) {
     const slang::syntax::SyntaxNode* s = call.syntax;
     if (s == nullptr) {
         return false;
@@ -1052,10 +1052,19 @@ bool Lowerer::is_super_call(const slang::ast::CallExpression& call) {
     if (s->kind == slang::syntax::SyntaxKind::InvocationExpression) {
         s = s->as<slang::syntax::InvocationExpressionSyntax>().left;
     }
-    while (s != nullptr && s->kind == slang::syntax::SyntaxKind::ScopedName) {
-        s = s->as<slang::syntax::ScopedNameSyntax>().left;
+    if (s == nullptr || s->kind != slang::syntax::SyntaxKind::ScopedName) {
+        return false;
     }
-    return s != nullptr && s->kind == slang::syntax::SyntaxKind::SuperHandle;
+    const auto& scoped = s->as<slang::syntax::ScopedNameSyntax>();
+    if (scoped.separator.kind == slang::parsing::TokenKind::DoubleColon) {
+        return true;
+    }
+    // `this.super.method` is `super.method` too.
+    const slang::syntax::SyntaxNode* qualifier = scoped.left;
+    if (qualifier != nullptr && qualifier->kind == slang::syntax::SyntaxKind::ScopedName) {
+        qualifier = qualifier->as<slang::syntax::ScopedNameSyntax>().right;
+    }
+    return qualifier != nullptr && qualifier->kind == slang::syntax::SyntaxKind::SuperHandle;
 }
 
 // Lower a class `new` expression (LRM 8.7): allocate + power-on the object body
@@ -1321,37 +1330,6 @@ void Lowerer::emit_construction_start(const slang::ast::ClassType&       clt,
         emit_ctor_call(*base.base, base.ctor, base.actuals, handle, b, l);
     }
     emit_class_property_inits(clt, handle, b);
-}
-
-// 8.18 hides a local constructor from subclasses, so the class cannot be extended
-// (8.17 NOTE 1). slang checks every way of reaching it but `default`.
-void Lowerer::check_default_base_ctor(const slang::ast::ClassType& clt) {
-    const slang::ast::SubroutineSymbol* const own = clt.getConstructor();
-    if (own == nullptr || !own->flags.has(slang::ast::MethodFlags::DefaultedSuperArg)) {
-        return;
-    }
-    const slang::ast::ClassType&              base = *base_class_of(clt);
-    const slang::ast::SubroutineSymbol* const ctor = base.getConstructor();
-    if (ctor == nullptr || ctor->visibility != slang::ast::Visibility::Local ||
-        slang::ast::Lookup::isVisibleFrom(*ctor, clt)) {
-        return;
-    }
-    // The `default` is in the extends specifier or in the written argument list.
-    const auto&        extends = *clt.getSyntax()->as<slang::syntax::ClassDeclarationSyntax>().extendsClause;
-    slang::SourceRange where   = extends.sourceRange();
-    if (extends.defaultedArg != nullptr) {
-        where = extends.defaultedArg->sourceRange();
-    } else if (const auto* syntax = own->getSyntax()) {
-        for (const auto* port : syntax->as<slang::syntax::FunctionDeclarationSyntax>().prototype->portList->ports) {
-            if (port->kind == slang::syntax::SyntaxKind::DefaultFunctionPort) {
-                where = port->sourceRange();
-            }
-        }
-    }
-    throw LowerError{ ErrorReason::Illegal,
-                      "'default' cannot call the constructor of class '" + std::string(base.name) +
-                        "': it is declared 'local' (LRM 8.18)",
-                      to_source_span(where) };
 }
 
 bool is_embedded(const slang::ast::CovergroupType& cgt) {

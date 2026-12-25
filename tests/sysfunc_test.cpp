@@ -158,10 +158,9 @@ TEST_CASE("$typename names the aggregate and container kinds") {
       "$write(\"%s|%s|\", $typename(k), $typename(pk));"
       "$display(\"%s|%s|%s|%s|%s\", $typename(q), $typename(d), $typename(aa),"
       " $typename(ch), $typename(ev));"));
-    CHECK(out ==
-          "enum{A=32'sd0,B=32'sd1}m.e|struct packed{logic a;}m.sp|union{int i;byte b;}m.un|"
-          "C|P#(byte)|"
-          "int$[$]|int$[]|int$[string]|chandle|event\n");
+    CHECK(out == "enum{A=32'sd0,B=32'sd1}m.e|struct packed{logic a;}m.sp|union{int i;byte b;}m.un|"
+                 "m.C|m.P#(byte)|"
+                 "int$[$]|int$[]|int$[string]|chandle|event\n");
 }
 
 // 20.6.1 gives an anonymous type an implementation-generated name, and the clause is
@@ -174,6 +173,82 @@ TEST_CASE("$typename gives distinct anonymous types distinct names") {
       run_capture(prog("struct {int a;} p; struct {int a;} q;",
                        "$display(\"%s|%s\", $typename(p), $typename(q));"));
     CHECK(out == "struct{int a;}m.s$1|struct{int a;}m.s$2\n");
+}
+
+// LRM 6.11.2 and 6.12: reg denotes logic and realtime denotes real, so $typename spells
+// them so, through a typedef, in an array, and in an elaboration-time constant, which
+// must match the run-time string.
+TEST_CASE("$typename spells reg and realtime as logic and real") {
+    const std::string out =
+      run_capture(prog("typedef reg rr; rr x; reg r; logic l; realtime t; realtime a[2]; reg [3:0] v;"
+                       " localparam string K = $typename(r);",
+                       "$display(\"%s|%s|%s|%s|%s|%s|%0d\", $typename(r), $typename(x), $typename(t),"
+                       " $typename(a), $typename(v), K, $typename(r) == $typename(l));"));
+    CHECK(out == "logic|logic|real|real$[0:1]|logic[3:0]|logic|1\n");
+}
+
+// LRM 20.6.1 f: a class name carries the package or class that defines it, or the module
+// it is declared in. A class of $unit has no prefix.
+TEST_CASE("$typename prefixes a class with the scope that defines it") {
+    const std::string out = run_capture("package p; class C; endclass class G #(type T = int); endclass"
+                                        " class O; class I; endclass endclass endpackage\n"
+                                        "class U; endclass\n" +
+                                        prog("class M; endclass p::C c; p::G #(byte) g; p::O::I i; U u; M mm;",
+                                             "$display(\"%s|%s|%s|%s|%s\", $typename(c), $typename(g), $typename(i),"
+                                             " $typename(u), $typename(mm));"));
+    CHECK(out == "p::C|p::G#(byte)|p::O::I|U|m.M\n");
+}
+
+// LRM 20.6.1 a: a typedef of a typedef resolves to the type it names, so an anonymous
+// struct or enum takes the name of its innermost typedef.
+TEST_CASE("$typename names an anonymous struct or enum by its innermost typedef") {
+    const std::string out =
+      run_capture(prog("typedef struct {int x;} pair_t; typedef pair_t pair_again; pair_again h; pair_t a;"
+                       " typedef enum {A, B} e_t; typedef e_t e_again; e_again q;",
+                       "$display(\"%s|%s|%0d\", $typename(h), $typename(q), $typename(h) == $typename(a));"));
+    CHECK(out == "struct{int x;}m.pair_t|enum{A=32'sd0,B=32'sd1}m.e_t|1\n");
+}
+
+// LRM 6.22.1: the declarators of one anonymous struct, union or enum declaration match one
+// another and no other type, so they share one $typename. Another declaration does not.
+TEST_CASE("$typename gives the declarators of one anonymous type one name") {
+    const std::string out = run_capture(prog("struct {int a;} x, y; struct {int a;} z; union {int a;} ux, uy;"
+                                             " union packed {int a;} px, py; enum {A, B} ex, ey;",
+                                             "$display(\"%0d|%0d|%0d|%0d|%0d|%0d\", $typename(x) == $typename(y),"
+                                             " $typename(x) == $typename(z), $typename(ux) == $typename(uy),"
+                                             " $typename(px) == $typename(py), $typename(x) == $typename(px),"
+                                             " $typename(ex) == $typename(ey));"));
+    CHECK(out == "1|0|1|1|0|1\n");
+}
+
+// LRM 20.6.1 f, 6.22: each instance creates its own types, so a type of a module is prefixed
+// with the path of the instance that holds it.
+TEST_CASE("$typename prefixes a module's type with the instance path") {
+    const std::string out =
+      run_capture("module sub; typedef struct {int a;} t; t v; string s; initial s = $typename(v); endmodule\n"
+                  "module top; sub u0(); sub u1(); sub ua [2] ();\n"
+                  "initial begin #1; $display(\"%s|%s|%s\", u0.s, u1.s, ua[1].s); end endmodule\n");
+    CHECK(out == "struct{int a;}top.u0.t|struct{int a;}top.u1.t|struct{int a;}top.ua[1].t\n");
+}
+
+// LRM 20.6.1: enum labels declared inside a struct or union are members of its scope,
+// not fields of the type.
+TEST_CASE("$typename skips non-field members of a struct or union") {
+    const std::string out = run_capture(prog("struct {enum {A, B} e;} s; struct packed {enum {C, D} e;} ps;"
+                                             " union {enum {E, F} e;} u; union packed {enum {G, H} e;} pu;"
+                                             " struct {struct {enum {I, J} e;} inner;} ns; struct {int a;} plain;",
+                                             "$display(\"%s\", $typename(s));"
+                                             "$display(\"%s\", $typename(ps));"
+                                             "$display(\"%s\", $typename(u));"
+                                             "$display(\"%s\", $typename(pu));"
+                                             "$display(\"%s\", $typename(ns));"
+                                             "$display(\"%s\", $typename(plain));"));
+    CHECK(out.find("struct{enum{A=32'sd0,B=32'sd1}") != std::string::npos);
+    CHECK(out.find("struct packed{enum{C=32'sd0,D=32'sd1}") != std::string::npos);
+    CHECK(out.find("union{enum{E=32'sd0,F=32'sd1}") != std::string::npos);
+    CHECK(out.find("union packed{enum{G=32'sd0,H=32'sd1}") != std::string::npos);
+    CHECK(out.find("struct{struct{enum{I=32'sd0,J=32'sd1}") != std::string::npos);
+    CHECK(out.find("struct{int a;}m.s$") != std::string::npos);
 }
 
 // -- $random(seed) / $dist_* / $urandom (LRM 20.15, 18.13) ------------------
@@ -319,4 +394,66 @@ TEST_CASE("each fork child gets its own stream, seeded from the parent's") {
 TEST_CASE("a system function whose result is discarded lowers and runs") {
     const std::string out = run_capture(prog("", "  void'($clog2(10));\n  $urandom;\n  $display(\"ok\");"));
     CHECK(out == "ok\n");
+}
+
+// LRM 20.9: a bit query counts the stream of its operand, which is the bit-stream type's bits
+// (LRM 6.24.3): the bits of every element of a container, of every field of a struct, and of
+// every character of a string, with an empty queue contributing nothing.
+TEST_CASE("bit queries count the stream of an aggregate or a string operand") {
+    const std::string out = run_capture(R"(
+module top;
+  bit [7:0] q[$] = '{3, 5};
+  bit [7:0] d[] = '{3, 5, 6};
+  bit [7:0] fa[3] = '{1, 2, 4};
+  bit [7:0] eq[$];
+  logic [7:0] lq[$] = '{8'h01, 8'hx0};
+  bit [7:0] one[$] = '{8'h00, 8'h10};
+  bit [7:0] two[$] = '{8'h03};
+  string s = "ab";
+  typedef struct { bit [3:0] a; bit [3:0] b; } us_t;
+  us_t us = '{4'h1, 4'h3};
+  bit [127:0] wq[$] = '{128'hffffffffffffffffffffffffffffffff, 128'h1};
+  bit [3:0] m[2][2] = '{'{4'hf, 4'h0}, '{4'h1, 4'h3}};
+  initial begin
+    $display("%0d %0d %0d %0d", $countones(q), $countones(d), $countones(fa), $countones(eq));
+    $display("%0d %0d %0d", $countbits(q, '1), $countbits(q, '0), $countbits(q, '1, '0));
+    $display("%0d %0d %0d", $onehot(eq), $onehot0(eq), $onehot(one));
+    $display("%0d %0d %0d", $onehot(two), $onehot0(one), $onehot(lq));
+    $display("%0d %0d %0d", $isunknown(lq), $countbits(lq, 'x), $isunknown(q));
+    $display("%0d %0d", $countones(s), $countbits(s, '0));
+    $display("%0d %0d %0d", $countones(us), $countones(wq), $countones(m));
+  end
+endmodule
+)");
+    CHECK(out == "4 6 3 0\n4 12 16\n0 1 1\n0 1 1\n1 4 0\n6 10\n3 129 7\n");
+}
+
+// LRM 20.6.3: $isunbounded accepts a hierarchical_parameter_identifier.
+TEST_CASE("$isunbounded accepts hierarchical parameter references") {
+    constexpr std::string_view src = R"(
+        module leaf #(parameter int P = 5, parameter Q = 1);
+        endmodule
+        module top;
+            leaf u0();
+            leaf #(.P($), .Q($)) u1();
+            leaf arr[2]();
+            localparam bit LP0 = $isunbounded(u0.P);
+            localparam bit LP1 = $isunbounded(u1.P);
+            initial $display("%b %b %b %b %b %b %b",
+                $isunbounded(u0.P), $isunbounded(u1.P),
+                $isunbounded(u0.Q), $isunbounded(u1.Q),
+                $isunbounded(arr[0].P), LP0, LP1);
+        endmodule
+    )";
+    CHECK(run_capture(src) == "0 1 0 1 0 0 1\n");
+
+    const LowerResult bad = lower_text(R"(
+        module leaf; int v; endmodule
+        module top;
+            leaf u0();
+            initial $display("%b", $isunbounded(u0.v));
+        endmodule
+    )");
+    CHECK(!bad.ok);
+    CHECK(bad.diagnostic_text().find("parameter") != std::string::npos);
 }

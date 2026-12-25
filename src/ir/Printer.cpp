@@ -226,8 +226,6 @@ private:
                 return "force_apply";
             case OverrideKind::AssignApply:
                 return "assign_apply";
-            case OverrideKind::SiteApply:
-                return "site_apply";
             case OverrideKind::Resolve:
                 return "resolve";
         }
@@ -413,7 +411,7 @@ private:
                     func(info.func);
                     break;
                 }
-                if (tag == Inst::Tag::ExpectWait) {
+                if (tag == Inst::Tag::ExpectWait || tag == Inst::Tag::ExpectWaiting) {
                     const auto info = ir_.extra_data<ExpectInfo>(p.extra);
                     os_ << "mon" << info.monitor;
                     break;

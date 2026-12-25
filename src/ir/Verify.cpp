@@ -485,7 +485,7 @@ private:
         const auto signal_before = [&](Index x) {
             return x != kNoIndex && static_cast<uint32_t>(x) < static_cast<uint32_t>(at) && ir_.tag(x) == Tag::Signal;
         };
-        bool ok = ir_.tag(at) == Tag::Store;
+        bool ok = ir_.tag(at) == Tag::Store || (mark.kind == OverrideKind::Resolve && ir_.tag(at) == Tag::AggCopy);
         switch (mark.kind) {
             case OverrideKind::ForceState:
             case OverrideKind::AssignState:
@@ -497,11 +497,9 @@ private:
             case OverrideKind::AssignApply:
                 ok = ok && signal_before(mark.state) && mark.shadow == kNoIndex;
                 break;
-            case OverrideKind::SiteApply:
-                ok = ok && signal_before(mark.state) && signal_before(mark.shadow);
-                break;
             case OverrideKind::Resolve:
-                ok = ok && mark.state == kNoIndex && mark.shadow == kNoIndex;
+                ok = ok && (ir_.tag(at) == Tag::AggCopy ? mark.state == kNoIndex && mark.shadow == kNoIndex
+                                                        : signal_before(mark.state) && signal_before(mark.shadow));
                 break;
         }
         if (!ok) {

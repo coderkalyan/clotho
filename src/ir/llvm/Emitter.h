@@ -98,6 +98,8 @@ struct ModuleEnv {
     // By key type, the signedness of a bare integral one, and the slot of a flat array's elements.
     std::map<std::tuple<Ref, bool, llvm::StructType*>, llvm::Constant*> key_tables;
     ankerl::unordered_dense::map<llvm::Constant*, llvm::Constant*>      key_tables_by_rows;
+    // By PrintKind byte string, storage type and the length of an array slice, else 0.
+    std::map<std::tuple<std::string, Ref, uint64_t>, llvm::Constant*> print_types;
     llvm::GlobalVariable* str_sink  = nullptr;
     llvm::GlobalVariable* str_empty = nullptr;
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> handle_sinks;
@@ -215,8 +217,6 @@ protected:
         Emitter&   e_;
         ModuleEnv* saved_;
     };
-
-    std::string unit_symbol(const Instance& inst) const;
 
     // -- LLVM type helpers --
 
@@ -413,12 +413,6 @@ protected:
 
     static std::string normalize_shape(llvm::Function* fn, llvm::ModuleSlotTracker* mst = nullptr,
                                        bool number_inst_symbols = true);
-
-    // -- Branch feedback --
-
-    // The prefix of the symbols of root's own code (what belongs to no unit, and
-    // the link glue): a unit named like the design cannot collide with it.
-    static constexpr std::string_view kRootSymbol = "clotho.root";
 
     llvm::Constant* block_not_queued();
 
@@ -686,12 +680,6 @@ protected:
 
     // -- State --
 
-    // Each thunk group's activation counter, by group: an owner and a slot, or
-    // slot -1 for none.
-    struct FeedbackCounter {
-        uint32_t owner = 0;
-        int64_t  slot  = -1;
-    };
     // The program instance whose exit a body reaches (LRM 24.3), or one of these.
     static constexpr uint32_t kNoProgramInst = ~0u;
     // LRM 24.7. Refused when reached by multiple program instances or design code.

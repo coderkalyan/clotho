@@ -12,6 +12,7 @@
 #include "ir/Ir.h"
 #include "ir/Module.h"
 #include "ir/llvm/LValue.h"
+#include "ir/plan/FeedbackPlan.h"
 #include "ir/plan/InstanceTree.h"
 #include "ir/plan/NbaPlan.h"
 #include "ir/plan/RecordLayout.h"
@@ -114,8 +115,6 @@ struct NbaHold {
 
     bool operator==(const NbaHold&) const = default;
 };
-
-inline constexpr uint64_t kExpectHandlesOffset = 8;
 
 inline constexpr uint32_t kListHeader = 1;
 

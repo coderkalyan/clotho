@@ -204,7 +204,7 @@ TEST_CASE("a severity report joins the instance path to the scope text after it"
                                    "  leaf \\v%s ();\n"
                                    "endmodule\n");
     CHECK(contains(c.err, "ERROR: source:5: top.an_instance_name_well_past_thirty_bytes_long.g.t.blk at 0 s: deep\n"));
-    CHECK(contains(c.err, "ERROR: source:5: top.v%s.g.t.blk at 0 s: deep\n"));
+    CHECK(contains(c.err, "ERROR: source:5: top.\\v%s .g.t.blk at 0 s: deep\n"));
     CHECK_EQ(count_occ(c.err, "ERROR: "), 2u);
 }
 

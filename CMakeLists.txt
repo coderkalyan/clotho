@@ -491,6 +491,28 @@ FetchContent_Declare(
   # it and it cannot name one. slang looked in the subroutine first. The labels of an
   # enum type that a formal declares inline stay visible. Not upstream.
   #
+  # slang-matching-type-hash: LRM 8.25 makes specializations over matching types
+  # (6.22.1) one class. slang compared their hashes first, which told `int` from
+  # `bit signed [31:0]` and one declaration of `virtual I` from another. It also checked
+  # as one two instances whose type arguments `$typename` or a struct's fields tell
+  # apart. `logic` and `logic [0:0]`, which slang also calls matching, stay separate
+  # classes. Not upstream.
+  #
+  # slang-const-eval-struct-default: LRM 7.2.2 initializes variables of an unpacked
+  # struct type with each member's default value. Constant evaluation used Table 7-1
+  # defaults instead, ignoring member defaults for locals and implicit return variables.
+  # Not upstream.
+  #
+  # slang-matching-type-struct-identity: LRM 6.22.1 d) and 25.9 keep structs and unions
+  # from separate declarations distinct. `Type::isSameElaboration` compared them field by
+  # field, which merged `virtual I#(a_t)` with `virtual I#(b_t)` and skipped elaboration
+  # checks on a second module instance. Not upstream.
+  #
+  # slang-type-param-default-inline: LRM 8.25 makes `S#()` the one specialization using
+  # default parameter values. Resolving an unoverridden inline struct, union, or enum
+  # default inside each trial `ClassType` gave every `S#()` a distinct type and elaborated
+  # enum defaults before `populate()` set the class syntax. Not upstream.
+  #
   # slang-for-type-reference: Annex A footnote 18, a type reference in a variable
   # declaration needs `var`; slang did not ask for it in a `for` initializer. Not
   # upstream.
@@ -528,6 +550,13 @@ FetchContent_Declare(
   # slang-module-item-assertion: LRM Syntax 16-1 admits no simple immediate assertion as
   # a module item. slang refused one only without a label, and refused a legal one in the
   # action of an unlabeled module-item concurrent assertion (16.14.1). Not upstream.
+  #
+  # slang-instance-array-part-select: LRM 23.3.3.5 gives each instance of an array a
+  # part-select of a packed connection, "iterating through the rightmost dimension
+  # first". slang scaled the offset by the size of the dimension before instead, so
+  # with unequal sizes two instances took one part and some bits reached none. It also
+  # split only a packed array, so an `int` or a packed struct was truncated in each
+  # instance (28.3.6 goes by bit length). Not upstream.
   #
   PATCH_COMMAND  ${CMAKE_COMMAND} "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches"
                  "-DPATCH_SET_HASH=${clotho_slang_patch_hash}"
@@ -690,6 +719,7 @@ add_library(clotho_runtime STATIC
   src/runtime/Containers.cpp
   src/runtime/Format.cpp
   src/runtime/Io.cpp
+  src/runtime/Pattern.cpp
   src/runtime/Queue.cpp
   src/runtime/Random.cpp
   src/runtime/Reports.cpp
@@ -771,6 +801,7 @@ add_library(clotho_ir_core STATIC
   src/ir/SinkEager.cpp
   src/ir/SelfWaits.cpp
   src/ir/Partition.cpp
+  src/ir/plan/FeedbackPlan.cpp
   src/ir/plan/InstanceTree.cpp
   src/ir/plan/NbaPlan.cpp
   src/ir/plan/RecordLayout.cpp
@@ -833,6 +864,7 @@ add_library(clotho_ir STATIC
   src/ir/llvm/GcEmit.cpp
   src/ir/llvm/Inst.cpp
   src/ir/llvm/KeyTables.cpp
+  src/ir/llvm/PrintTables.cpp
   src/ir/llvm/Ops.cpp
   src/ir/llvm/Peepholes.cpp
   src/ir/llvm/Places.cpp
@@ -1116,6 +1148,7 @@ add_library(clotho_runtime_exe STATIC
   src/runtime/Containers.cpp
   src/runtime/Format.cpp
   src/runtime/Io.cpp
+  src/runtime/Pattern.cpp
   src/runtime/Queue.cpp
   src/runtime/Random.cpp
   src/runtime/Reports.cpp
@@ -1683,13 +1716,13 @@ if(NOT WIN32)
   endforeach()
 endif()
 
-# The C sides of the svScope tests in tests/dpi_test.cpp: native code that selects an
-# instance with svSetScope and calls an export several scopes share. Only a relocatable
+# The C sides of the tests in tests/dpi_test.cpp whose native code calls an export, after
+# selecting an instance with svSetScope or in the calling thread. Only a relocatable
 # object can reach an export, so those tests link one into the JIT; dpi_test.cpp learns
 # its path from the definitions below, which are set on that file alone so that the
 # rest of the suite does not rebuild with them.
 if(NOT WIN32)
-  foreach(name IN ITEMS dpi_scope dpi_scope_task)
+  foreach(name IN ITEMS dpi_scope dpi_scope_task dpi_stop)
     add_library(clotho_${name}_object OBJECT tests/dpi_scope/${name}.c)
     set_target_properties(clotho_${name}_object PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(clotho_${name}_object PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime")
@@ -1701,7 +1734,7 @@ if(NOT WIN32)
   target_include_directories(clotho_dpi_scope_archive PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime")
   add_dependencies(clotho_test clotho_dpi_scope_archive)
   set_source_files_properties(tests/dpi_test.cpp PROPERTIES COMPILE_DEFINITIONS
-    "CLOTHO_DPI_SCOPE_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_scope_object>\";CLOTHO_DPI_SCOPE_TASK_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_scope_task_object>\";CLOTHO_DPI_SCOPE_ARCHIVE=\"$<TARGET_FILE:clotho_dpi_scope_archive>\"")
+    "CLOTHO_DPI_SCOPE_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_scope_object>\";CLOTHO_DPI_SCOPE_TASK_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_scope_task_object>\";CLOTHO_DPI_SCOPE_ARCHIVE=\"$<TARGET_FILE:clotho_dpi_scope_archive>\";CLOTHO_DPI_STOP_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_stop_object>\"")
 endif()
 
 # A --dpi-lib definition wins over a same-named libc symbol, under the JIT and

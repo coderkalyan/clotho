@@ -94,6 +94,29 @@ private:
 
 } // namespace
 
+std::optional<Stop> stop_of(const Ir& ir, Index i) {
+    switch (ir.tag(i)) {
+        case Inst::Tag::Finish:
+            return Stop::Run;
+        case Inst::Tag::ProgramExit:
+            return Stop::Thread;
+        case Inst::Tag::DisableRemote:
+            return Stop::Block;
+        case Inst::Tag::ProcCtl: {
+            const ProcOp op = ir.extra_data<ProcCtlInfo>(ir.payload(i).extra).op;
+            if (op == ProcOp::Kill) {
+                return Stop::Thread;
+            }
+            if (op == ProcOp::Suspend) {
+                return Stop::Suspend;
+            }
+            return std::nullopt;
+        }
+        default:
+            return std::nullopt;
+    }
+}
+
 CallGraph::CallGraph(const Module& mod)
   : mod_(mod) {
     const Dispatch dispatch{ mod };

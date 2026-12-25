@@ -175,15 +175,52 @@ void BodyEmitter::lower_reactive_pend(Index i) {
     emit_reactive_push(b_, hdl);
 }
 
-// LRM 16.17. Drained whole and reset to zero (not a ring).
+// LRM 21.2.3. $monitoron displays the active list at once. rt_monitor_on returns the
+// body of that list, or null when none is set up; the body runs here, as the
+// Postponed drain runs it (monitor bodies never suspend), and its emit prints it
+// unconditionally. The flag is set even when no body runs.
+void BodyEmitter::lower_monitor_on() {
+    llvm::Value* ramp = b_.CreateCall(RUNTIME_FN(rt_monitor_on), {});
+    if (!design_.design_uses_monitor_) {
+        return;
+    }
+    auto*        fn      = b_.GetInsertBlock()->getParent();
+    auto*        run_bb  = llvm::BasicBlock::Create(ctx_, "monitoron.run", fn);
+    auto*        cont_bb = llvm::BasicBlock::Create(ctx_, "monitoron.cont", fn);
+    auto*        ptr_ty  = llvm::PointerType::getUnqual(ctx_);
+    llvm::Value* null    = llvm::ConstantPointerNull::get(ptr_ty);
+    b_.CreateCondBr(b_.CreateICmpNE(ramp, null), run_bb, cont_bb);
+    b_.SetInsertPoint(run_bb);
+    // Same caller as the Postponed drain's monitor run, rather than this process's.
+    const Caller caller{
+        .rng = design_.sym(design_.rng_global_), .wheel = wheel_, .process = null, .home = b_.getInt8(0)
+    };
+    // The body never suspends, so the call needs no coroutine slot: an always body that is not a
+    // coroutine has none.
+    llvm::Value* record = entry_alloca(ptr_ty, "monitor.record");
+    b_.CreateStore(null, record);
+    // CallArgs refers to its signature, so the signature is a named local.
+    const Signature sig    = plain_task_convention(mod_);
+    CallArgs        call   = begin_call(sig, caller, record);
+    llvm::Value*    active = b_.CreateCall(RUNTIME_FN(rt_monitor_active_record), {});
+    llvm::Value*    hdl    = emit_call(call, ramp, active);
+    emit_trace_spawn(b_, hdl, RT_TRACE_ORG_MONITOR, trace_here(), in_coroutine_body() ? coro().handle : nullptr);
+    emit_trace_dispatch(b_, hdl, RT_TRACE_INLINE);
+    b_.CreateCall(coro_intr(llvm::Intrinsic::coro_resume), { hdl });
+    b_.CreateCall(coro_intr(llvm::Intrinsic::coro_destroy), { hdl });
+    b_.CreateBr(cont_bb);
+    b_.SetInsertPoint(cont_bb);
+}
+
+// LRM 16.17. Drained whole and emptied (not a ring).
 llvm::GlobalVariable* DesignEmitter::expect_queue(uint32_t monitor) {
     if (const auto it = decls_.expect_queue.find(monitor); it != decls_.expect_queue.end()) {
         return it->second;
     }
     ensure_reactive_queue();
-    auto* ty = expect_queue_ty();
+    auto* ty = llvm::PointerType::getUnqual(ctx_);
     auto* gv = new llvm::GlobalVariable(root_env_.llmod, ty, false, llvm::GlobalValue::InternalLinkage,
-                                        llvm::ConstantAggregateZero::get(ty),
+                                        llvm::ConstantPointerNull::get(ty),
                                         "clotho.expect" + std::to_string(monitor));
     decls_.expect_queue.emplace(monitor, gv);
     return gv;
@@ -212,17 +249,6 @@ llvm::Value* BodyEmitter::expect_trace_id(uint32_t monitor) {
     return expect_queue_ptr(monitor);
 }
 
-llvm::StructType* DesignEmitter::expect_queue_ty() {
-    return llvm::StructType::get(ctx_, { llvm::Type::getInt32Ty(ctx_), sched_state_.queue_arr_ty });
-}
-
-llvm::Value* BodyEmitter::expect_handle_slot(llvm::Value* queue, llvm::Value* idx) {
-    assert(root_env_.llmod.getDataLayout().getStructLayout(design_.expect_queue_ty())->getElementOffset(1) ==
-           kExpectHandlesOffset);
-    auto* handles = b_.CreateInBoundsGEP(b_.getInt8Ty(), queue, b_.getInt64(kExpectHandlesOffset));
-    return b_.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), handles, idx);
-}
-
 // LRM 16.17. Stored untagged because lower_expect_wake always pushes to the reactive ring.
 void BodyEmitter::lower_expect_wait(Index i) {
     if (in_subroutine()) {
@@ -234,15 +260,23 @@ void BodyEmitter::lower_expect_wait(Index i) {
     const auto info = ir_->extra_data<ExpectInfo>(ir_->payload(i).extra);
     llvm::Value* q  = expect_queue_ptr(info.monitor);
 
-    auto*        i32  = b_.getInt32Ty();
-    llvm::Value* sp   = b_.CreateLoad(i32, q);
-    llvm::Value* slot = expect_handle_slot(q, sp);
-    b_.CreateStore(coro().handle, slot);
-    b_.CreateStore(b_.CreateAdd(sp, b_.getInt32(1)), q);
+    auto*        ptr  = llvm::PointerType::getUnqual(ctx_);
+    auto*        null = llvm::ConstantPointerNull::get(ptr);
+    llvm::Value* node = proc_wait_node();
+    auto*        park = llvm::BasicBlock::Create(ctx_, "expect.park", fn_);
+    auto*        done = llvm::BasicBlock::Create(ctx_, "expect.over", fn_);
+    // Untagged: the wake pushes onto the reactive ring whatever region the thread runs in.
+    emit_wait_link(node, q, coro().handle);
+    b_.CreateBr(park);
+
+    b_.SetInsertPoint(park);
     // Clear scheduled flag so a later event wake is not dropped.
     emit_arm_wake_word();
     emit_suspend("expect.resume", { .kind = RT_TRACE_CTL_EXPECT, .rec = trace_on() ? expect_trace_id(info.monitor) : nullptr });
+    llvm::Value* owner = b_.CreateLoad(ptr, b_.CreateStructGEP(event_node_ty(), node, kNodeOwner));
+    emit_proc_wait_woken(b_.CreateICmpEQ(owner, null), [&] { emit_proc_unlink_node(node); }, park, done);
 
+    b_.SetInsertPoint(done);
     // LRM 24.3.1. Update home region after the suspend so subsequent parks stay in Reactive.
     b_.CreateStore(b_.getInt8(kReactiveHomeTag), home_ptr());
 }
@@ -250,12 +284,9 @@ void BodyEmitter::lower_expect_wait(Index i) {
 // Pushed after the step's action blocks so `expect` actions run before waiters resume.
 void BodyEmitter::lower_expect_wake(Index i) {
     const auto&  p      = ir_->payload(i).op_monitor;
-    auto*        i32    = b_.getInt32Ty();
     auto*        ptr_ty = llvm::PointerType::getUnqual(ctx_);
 
     auto* drain = llvm::BasicBlock::Create(ctx_, "expect.drain", fn_);
-    auto* head  = llvm::BasicBlock::Create(ctx_, "expect.drain.head", fn_);
-    auto* body  = llvm::BasicBlock::Create(ctx_, "expect.drain.body", fn_);
     auto* done  = llvm::BasicBlock::Create(ctx_, "expect.drain.done", fn_);
 
     b_.CreateCondBr(b_.CreateICmpNE(must_of(p.op), zero(1)), drain, done);
@@ -263,24 +294,14 @@ void BodyEmitter::lower_expect_wake(Index i) {
     b_.SetInsertPoint(drain);
     llvm::Value* q        = expect_queue_ptr(p.monitor);
     llvm::Value* trace_id = trace_on() ? expect_trace_id(p.monitor) : nullptr;
-    llvm::Value* n = b_.CreateLoad(i32, q);
-    // Clear the count before pushing so a woken process re-entering `expect` is not swallowed.
-    b_.CreateStore(b_.getInt32(0), q);
-    b_.CreateBr(head);
-
-    b_.SetInsertPoint(head);
-    llvm::PHINode* idx = b_.CreatePHI(i32, 2, "waiter");
-    idx->addIncoming(b_.getInt32(0), drain);
-    b_.CreateCondBr(b_.CreateICmpULT(idx, n), body, done);
-
-    b_.SetInsertPoint(body);
-    llvm::Value* slot   = expect_handle_slot(q, idx);
-    llvm::Value* parked = b_.CreateLoad(ptr_ty, slot);
-    emit_trace_wake(b_, parked, { .kind = RT_TRACE_EXPECT, .obj = trace_id, .ring = b_.getInt32(RT_TRACE_QUEUE_REACTIVE) });
-    emit_reactive_push(b_, parked);
-    llvm::Value* next = b_.CreateAdd(idx, b_.getInt32(1));
-    idx->addIncoming(next, b_.GetInsertBlock());
-    b_.CreateBr(head);
+    llvm::Value* first    = b_.CreateLoad(ptr_ty, q);
+    // Empty the list before waking, so a woken process re-entering `expect` is not swallowed.
+    b_.CreateStore(llvm::ConstantPointerNull::get(ptr_ty), q);
+    emit_wake_list(first, [&](llvm::Value* parked) {
+        emit_trace_wake(b_, parked, { .kind = RT_TRACE_EXPECT, .obj = trace_id, .ring = b_.getInt32(RT_TRACE_QUEUE_REACTIVE) });
+        emit_reactive_push(b_, parked);
+    });
+    b_.CreateBr(done);
 
     b_.SetInsertPoint(done);
 }
@@ -300,6 +321,7 @@ llvm::Value* DesignEmitter::pend_record_slot() {
 }
 
 void BodyEmitter::emit_finish_exit() {
+    has_finish_exit_ = true;
     if (!in_subroutine()) {
         if (coro_.has_value()) {
             b_.CreateBr(leave_blocks(0, coro().final_bb));
@@ -320,29 +342,27 @@ void BodyEmitter::emit_finish_exit() {
         b_.CreateBr(leave_blocks(0, coro().epilogue_bb));
         return;
     }
-    b_.CreateBr(fn_exit_->teardown_bb);
+    b_.CreateBr(leave_blocks(0, fn_exit_->teardown_bb));
 }
 
-void BodyEmitter::emit_finish_check(bool callee_may_finish) {
-    if (!callee_may_finish) {
-        return;
+void BodyEmitter::emit_stop_check(DesignQueries::Stops stops) {
+    if (stops.finish) {
+        emit_finish_check();
     }
-    auto* leave = llvm::BasicBlock::Create(ctx_, "finish.leave", fn_);
-    auto* go    = llvm::BasicBlock::Create(ctx_, "finish.cont", fn_);
+    if (stops.kill) {
+        emit_kill_check();
+    }
+}
+
+void BodyEmitter::emit_finish_check() {
+    auto* fn    = b_.GetInsertBlock()->getParent();
+    auto* leave = llvm::BasicBlock::Create(ctx_, "finish.leave", fn);
+    auto* go    = llvm::BasicBlock::Create(ctx_, "finish.cont", fn);
     b_.CreateCondBr(
       b_.CreateICmpNE(b_.CreateLoad(b_.getInt8Ty(), finishing_gv()), b_.getInt8(0)), leave, go);
     b_.SetInsertPoint(leave);
     emit_finish_exit();
     b_.SetInsertPoint(go);
-}
-
-bool DesignEmitter::callee_may_finish(FunctionId id) const {
-    return queries_->may_finish(id);
-}
-
-// Any virtual call is treated as may-finish when any may-finish subroutine exists.
-bool DesignEmitter::virtual_call_may_finish() const {
-    return queries_->any_fn_may_finish();
 }
 
 void BodyEmitter::lower_finish(Index i) {
@@ -464,8 +484,10 @@ void BodyEmitter::lower_severity(Index i) {
 }
 
 void BodyEmitter::lower_fflush(Index i) {
-    llvm::Value* desc = cast(must_of(ir_->payload(i).unary), 32, true);
-    b_.CreateCall(RUNTIME_FN(rt_fflush), { desc });
+    const auto&  p       = ir_->payload(i).op_imm;
+    llvm::Value* desc    = cast(must_of(p.op), 32, true);
+    llvm::Value* has_arg = b_.getInt32(p.imm != 0 ? 1 : 0);
+    b_.CreateCall(RUNTIME_FN(rt_fflush), { desc, has_arg });
 }
 
 void BodyEmitter::lower_fopen_fd(Index i) {
@@ -762,6 +784,9 @@ BodyEmitter::TaskDest BodyEmitter::task_dest(Index i) {
         return StringDest{ lv_string_ptr(lv, StringUse::Write) };
     }
     llvm::Value* const mm = lv_mm_ptr(lv);
+    if (const ValueType type = type_of(i); type.is_real) {
+        return RealDest{ mm, type.width };
+    }
     llvm::Value* const z =
       lv.has_z ? lv_z_ptr(lv) : llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     return VectorDest{ mm, z, lv.store_width, !lv.four_state };
@@ -839,8 +864,8 @@ void BodyEmitter::lower_ferror(Index i) {
     set_value(i, two_val(r));
 }
 
-// Fills the rt_scan_arg at `arg`: flags bit0 marks a 2-state target, which takes only the
-// value (parsed x/z digits drop to 0, LRM 6.3.1), and bit1 a string.
+// Fills the rt_scan_arg at `arg`. A 2-state target is narrow: it takes only the value (parsed
+// x/z digits drop to 0, LRM 6.3.1).
 void BodyEmitter::store_scan_arg(Index i, llvm::Value* arg, const TaskDest& dst) {
     llvm::StructType* const sty   = scan_arg_struct_ty();
     llvm::Value* const      none  = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
@@ -856,10 +881,12 @@ void BodyEmitter::store_scan_arg(Index i, llvm::Value* arg, const TaskDest& dst)
         store(rt_types::field_index<&rt_scan_arg::site>, site);
     };
     if (const auto* s = std::get_if<StringDest>(&dst)) {
-        fill({ none, none, 0, false }, 2u, s->str, alloc_site_global(loc_text(i), "string"));
+        fill({ none, none, 0, false }, rt_scan_string, s->str, alloc_site_global(loc_text(i), "string"));
+    } else if (const auto* r = std::get_if<RealDest>(&dst)) {
+        fill({ r->real, none, r->width, false }, rt_scan_real, none, none);
     } else {
         const auto& v = std::get<VectorDest>(dst);
-        fill(v, v.two_state ? 1u : 0u, none, none);
+        fill(v, v.two_state ? rt_scan_narrow : 0, none, none);
     }
 }
 
@@ -916,17 +943,9 @@ void BodyEmitter::lower_value_plusargs(Index i) {
     const std::string prefix     = ir_->extra_bytes(info.prefix, info.prefix_len);
     const TextArg     text       = const_text(prefix);
     llvm::Value*      conv       = b_.getInt32(info.conv);
-    const TaskDest    dst        = task_dest(ir_->payload(i).op_extra.op);
-    llvm::Value*      r          = nullptr;
-    if (const auto* s = std::get_if<StringDest>(&dst)) {
-        r = b_.CreateCall(RUNTIME_FN(rt_value_plusargs_str),
-                          { text.ptr, text.len, conv, s->str, alloc_site_global(loc_text(i), "string") });
-    } else {
-        llvm::Value* arg = entry_alloca(scan_arg_struct_ty(), "plusarg_val");
-        store_scan_arg(i, arg, dst);
-        r = b_.CreateCall(RUNTIME_FN(rt_value_plusargs), { text.ptr, text.len, conv, arg });
-    }
-    set_value(i, two_val(r));
+    llvm::Value*      arg        = entry_alloca(scan_arg_struct_ty(), "plusarg_val");
+    store_scan_arg(i, arg, task_dest(ir_->payload(i).op_extra.op));
+    set_value(i, two_val(b_.CreateCall(RUNTIME_FN(rt_value_plusargs), { text.ptr, text.len, conv, arg })));
 }
 
 std::pair<llvm::Value*, uint32_t> BodyEmitter::spill_ascii(Index v, const char* name) {
@@ -1219,16 +1238,22 @@ void BodyEmitter::lower_fread_mem(Index i) {
     const MemTarget t    = resolve_mem_target(
       info.target, info.type, info.base_type, info.slice, info.slice_base, info.slice_end, "$fread", Access::Create);
 
-    llvm::Value*   fd     = cast(must_of(fdi), 32, true);
-    const auto     i64_of = [&](Index idx) { return cast(must_of(idx), 64, true); };
-    const bool     has_start = info.start != kNoIndex;
-    const bool     has_count = info.count != kNoIndex;
-    llvm::Value*   start     = has_start ? i64_of(info.start) : b_.getInt64(0);
-    llvm::Value*   cnt       = has_count ? i64_of(info.count) : b_.getInt64(0);
-    const uint32_t flags     = (has_start ? 1u : 0u) | (has_count ? 2u : 0u) | (!t.four_state ? 4u : 0u);
+    llvm::Value* fd        = cast(must_of(fdi), 32, true);
+    const auto   i64_of    = [&](Index idx) { return cast(must_of(idx), 64, true); };
+    const bool   has_start = info.start != kNoIndex;
+    const bool   has_count = info.count != kNoIndex;
+    llvm::Value* start     = has_start ? i64_of(info.start) : b_.getInt64(0);
+    // docs/LRM_NOTES.md note 55: an x or z bit in count reads as 0; an x or z bit
+    // in start names no element (flag bit 6), so nothing is read and 0 is returned.
+    llvm::Value* cnt =
+      has_count ? b_.CreateSelect(any_unknown(info.count), b_.getInt64(0), i64_of(info.count)) : b_.getInt64(0);
+    llvm::Value* flags = b_.getInt32((has_start ? 1u : 0u) | (has_count ? 2u : 0u) | (!t.four_state ? 4u : 0u));
+    if (has_start) {
+        flags = b_.CreateOr(flags, b_.CreateSelect(any_unknown(info.start), b_.getInt32(64u), b_.getInt32(0u)));
+    }
 
     if (t.assoc) {
-        llvm::Value* aflags = b_.getInt32(flags | (t.four_state ? 8u : 0u) | (t.key_signed ? 16u : 0u));
+        llvm::Value* aflags = b_.CreateOr(flags, b_.getInt32((t.four_state ? 8u : 0u) | (t.key_signed ? 16u : 0u)));
         if (t.assoc_valid != nullptr) {
             aflags = b_.CreateOr(aflags, b_.CreateSelect(t.assoc_valid, b_.getInt32(0), b_.getInt32(32)));
         }
@@ -1270,7 +1295,7 @@ void BodyEmitter::lower_fread_mem(Index i) {
                                        t.ring_cap,
                                        start,
                                        cnt,
-                                       b_.getInt32(flags),
+                                       flags,
                                        loc_global(loc_text(i)),
                                        now });
     finish_mem_load(t, r, "fread");
