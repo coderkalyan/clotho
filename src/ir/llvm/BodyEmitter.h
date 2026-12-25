@@ -1326,13 +1326,13 @@ private:
 
     // The rt_bounds_what enum (Runtime.h), which picks the report's wording.
     enum class BoundsWhat : int32_t {
-        Element  = 0,
-        Bit      = 1,
-        Part     = 2,
-        Char     = 3,
-        QueueOp  = 4,
-        EmptyPop = 5,
-        AssocKey = 6,
+        Element   = 0,
+        Bit       = 1,
+        Part      = 2,
+        Char      = 3,
+        QueueOp   = 4,
+        EmptyPop  = 5,
+        AssocKey  = 6,
     };
 
     // -- Places --
