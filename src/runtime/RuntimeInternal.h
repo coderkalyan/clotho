@@ -246,14 +246,16 @@ struct Stream {
     }
 
     // Changes between input and output, with the call C needs in between (C23
-    // 7.23.5.3): before output, a move to where it goes.
+    // 7.23.5.3). Output after input, or to an append file, first moves to where it
+    // goes; any other output is already there, and a move would take stdout, which
+    // two Streams and child processes write, back to where the library last saw it.
     void enter(Access next) {
         if (last == next) {
             return;
         }
-        if (next == Access::Wrote) {
+        if (next == Access::Wrote && (append || last == Access::Read)) {
             reposition(0, append ? SEEK_END : SEEK_CUR); // fails on a pipe
-        } else if (last == Access::Wrote) {
+        } else if (next == Access::Read && last == Access::Wrote) {
             std::fflush(file);
         }
         last = next;
