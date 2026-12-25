@@ -1,0 +1,59 @@
+--- a/source/ast/symbols/ClassSymbols.cpp
++++ b/source/ast/symbols/ClassSymbols.cpp
+@@ -584,9 +584,34 @@
+     bool constructorHasDefault = false;
+     auto ourConstructor = getConstructor();
+     if (ourConstructor) {
+-        auto checkForSuperNew = [&](const Statement& stmt) {
+-            if (stmt.kind == StatementKind::ExpressionStatement) {
+-                auto& expr = stmt.as<ExpressionStatement>().expr;
++        // The first statement executed may be nested in begin-end blocks (a labelled
++        // statement is one), which the parser lets super.new be (LRM 8.15).
++        auto checkForSuperNew = [&](const Statement& first) {
++            const Statement* stmt = &first;
++            while (stmt) {
++                if (stmt->kind == StatementKind::Block) {
++                    auto& block = stmt->as<BlockStatement>();
++                    if (block.blockKind != StatementBlockKind::Sequential)
++                        return;
++                    stmt = &block.body;
++                }
++                else if (stmt->kind == StatementKind::List) {
++                    const Statement* next = nullptr;
++                    for (auto item : stmt->as<StatementList>().list) {
++                        if (item->kind != StatementKind::VariableDeclaration) {
++                            next = item;
++                            break;
++                        }
++                    }
++                    stmt = next;
++                }
++                else {
++                    break;
++                }
++            }
++
++            if (stmt && stmt->kind == StatementKind::ExpressionStatement) {
++                auto& expr = stmt->as<ExpressionStatement>().expr;
+                 if (expr.kind == ExpressionKind::NewClass &&
+                     expr.as<NewClassExpression>().isSuperClass) {
+                     callExpr = &expr;
+@@ -601,17 +626,7 @@
+         if (body.bad())
+             return nullptr;
+ 
+-        if (body.kind != StatementKind::List) {
+-            checkForSuperNew(body);
+-        }
+-        else {
+-            for (auto stmt : body.as<StatementList>().list) {
+-                if (stmt->kind != StatementKind::VariableDeclaration) {
+-                    checkForSuperNew(*stmt);
+-                    break;
+-                }
+-            }
+-        }
++        checkForSuperNew(body);
+     }
+ 
+     ASTContext context(*this, LookupLocation(this, uint32_t(headerIndex)));

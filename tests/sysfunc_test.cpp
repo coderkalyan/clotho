@@ -52,6 +52,37 @@ TEST_CASE("$bits of a dynamically sized operand") {
     CHECK(out == "0 0 0 0\n64 24 96 40\n48\n128 96\n40\n144\n12\n");
 }
 
+// LRM 20.6.2: "It shall be an error to enclose a function that returns a dynamically sized
+// data type".
+TEST_CASE("$bits of a call that returns a dynamically sized type is rejected") {
+    for (const char* operand : { "f()", "(f())", "g()" }) {
+        CAPTURE(operand);
+        const LowerResult r = lower_text(prog("typedef int q_t[$]; q_t q;"
+                                              "function automatic q_t f(); return q; endfunction "
+                                              "function automatic string g(); return \"ab\"; endfunction",
+                                              "$display(\"%0d\", $bits(" + std::string(operand) + "));"));
+        CHECK_FALSE(r.ok);
+        CHECK_MESSAGE(r.diagnostic_text().find("$bits") != std::string::npos, r.diagnostic_text());
+    }
+}
+
+// LRM 6.16.9: the conversion takes leading digits and underscores, no sign, and what does not
+// fit an `integer` is truncated; `atoreal` reads no `inf`, `nan` or hexadecimal real (LRM_NOTES
+// 89). A constant expression has the value the run has.
+TEST_CASE("the string conversions have one value in constants and at run time") {
+    const std::string out   = run_capture(prog(
+      "localparam string N = \"-5\", B = \"4294967301\", I = \"inf\";"
+      "localparam integer K = N.atoi(), L = B.atoi();"
+      "localparam integer H = B.atohex(), O = B.atooct(), Z = B.atobin();"
+      "localparam real R = I.atoreal();"
+      "string n = N, b = B, i = I;",
+      "$display(\"%0d %0d %0d %0d %0d %g\", K, L, H, O, Z, R);"
+      "$display(\"%0d %0d %0d %0d %0d %g\", n.atoi(), b.atoi(), b.atohex(), b.atooct(), b.atobin(), i.atoreal());"));
+    const std::string first = out.substr(0, out.find('\n') + 1);
+    CHECK(out == first + first);
+    CHECK(first.starts_with("0 5 "));
+}
+
 // `$bits` of an operand that is, or holds, a class handle counts the bits of the objects
 // the handles refer to: a derived class's members after its base's, nothing for a null
 // handle (LRM 20.6.2 over 11.4.14.1). The size of the handle's declared class is none of
