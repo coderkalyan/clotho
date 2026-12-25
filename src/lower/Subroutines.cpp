@@ -180,16 +180,30 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
     }
     if (name == "$dumpfile") {
         // $dumpfile(name) (LRM §21.7.1.1): set the output path. Without one, the
-        // path is "dump.vcd", the default the clause gives.
+        // path is "dump.vcd", the default the clause gives. Record the call text
+        // as written for the $version section (LRM §21.7.2.3).
         if (call.arguments().size() > 1) {
             illegal("$dumpfile takes at most one filename argument (LRM 21.7.1.1, Syntax 21-14)");
         }
-        const ir::SourceLoc l = loc(call);
+        std::string call_text = "$dumpfile";
+        if (call.syntax != nullptr) {
+            call_text        = call.syntax->toString();
+            const auto first = call_text.find_first_not_of(" \t\r\n");
+            if (first != std::string::npos) {
+                call_text.erase(0, first);
+            }
+            const auto last = call_text.find_last_not_of(" \t\r\n");
+            if (last != std::string::npos) {
+                call_text.erase(last + 1);
+            }
+        }
+        const ir::SourceLoc l    = loc(call);
+        const ir::Index     text = b.constant(string_value_ref(call_text), l);
         if (call.arguments().empty()) {
-            b.dump_file(b.constant(string_value_ref("dump.vcd"), l), l);
+            b.dump_file(b.constant(string_value_ref("dump.vcd"), l), text, l);
             return;
         }
-        b.dump_file(lower_expr(*call.arguments()[0], b), l);
+        b.dump_file(lower_expr(*call.arguments()[0], b), text, l);
         return;
     }
     if (name == "$dumpvars") {
@@ -1897,15 +1911,20 @@ ir::Signal Lowerer::declare_static_return(const SubroutineSymbol& sub) {
 // whole-design dump shows it (21.7.1.2), in the subroutine's own scope (21.7.2.1).
 // An automatic subroutine's formals live and die with one call, and a class
 // method's would land in the instance's scope, where its name collides with the
-// instance's own. A `ref` formal is the caller's variable. Only a formal that is
-// a plain integral or floating-point value is mirrored.
+// instance's own. A `ref` formal is the caller's variable. Integral, floating,
+// and 1-D fixed-size unpacked arrays of those are mirrored.
 bool Lowerer::static_formal_dumped(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa) {
     if (!design_dumps_vcd_ || sub.defaultLifetime != slang::ast::VariableLifetime::Static ||
         fa.direction == slang::ast::ArgumentDirection::Ref) {
         return false;
     }
     const slang::ast::Type& type = fa.getType().getCanonicalType();
-    if (!type.isIntegral() && !type.isFloating()) {
+    if (type.kind == SymbolKind::FixedSizeUnpackedArrayType) {
+        const slang::ast::Type& elem = type.getArrayElementType()->getCanonicalType();
+        if (!elem.isIntegral() && !elem.isFloating()) {
+            return false;
+        }
+    } else if (!type.isIntegral() && !type.isFloating()) {
         return false;
     }
     const Scope* owner = sub.getParentScope();
@@ -1923,7 +1942,7 @@ std::optional<ir::Signal> Lowerer::declare_static_formal(const SubroutineSymbol&
     if (!static_formal_dumped(sub, fa)) {
         return std::nullopt;
     }
-    if (const auto it = sigmap_.find(&fa); it != sigmap_.end()) {
+    if (const auto it = formal_mirror_sigs_.find(&fa); it != formal_mirror_sigs_.end()) {
         return it->second;
     }
     const std::optional<Home> home = home_of(sub.getParentScope());
@@ -1946,8 +1965,12 @@ void Lowerer::sync_formal_mirrors(hir::Builder& b, ir::SourceLoc l) {
         return;
     }
     for (const auto& [fa, sig] : fn_ctx_->formal_mirrors) {
-        const ir::Index value = b.load(value_lvalue(*fa, b, l), l);
-        b.assign(b.signal(sig, l), value, l);
+        if (fa->getType().getCanonicalType().isUnpackedArray()) {
+            b.agg_copy(b.signal(sig, l), value_lvalue(*fa, b, l), lower_type(fa->getType()), l);
+        } else {
+            const ir::Index value = b.load(value_lvalue(*fa, b, l), l);
+            b.assign(b.signal(sig, l), value, l);
+        }
     }
 }
 

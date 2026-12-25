@@ -407,3 +407,48 @@ TEST_CASE("a user function taking and returning a dynamic array is a user call")
     )";
     CHECK(run_capture(src) == "3 4 3\n");
 }
+
+// The size operand of new[] is a longint (LRM 7.5.1), so an arithmetic size is computed at 64 bits:
+// a carry past the operands' 4 bits counts. Covers the statement, initializer and new[n](...) forms.
+TEST_CASE("new[] size is computed at longint width (LRM 7.5.1)") {
+    constexpr std::string_view src = R"(
+        module m;
+            logic [3:0] a = 15, b = 2;
+            int d[];
+            initial begin
+                int e[] = new[a + b];
+                d = new[a + b];
+                $display("%0d", d.size());
+                $display("%0d", e.size());
+                d = new[a + b]('{1, 2});
+                $display("%0d %0d", d.size(), d[1]);
+                d = new[a];
+                $display("%0d", d.size());
+                $finish;
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "17\n"
+                              "17\n"
+                              "17 2\n"
+                              "15\n");
+}
+
+// The size is a longint, so an unsigned difference below zero is the negative longint -1 (LRM 7.5.1:
+// "It shall be an error if the value of this operand is negative"), not a 4-bit wraparound to 15.
+TEST_CASE("new[] of an unsigned difference below zero is a negative size (LRM 7.5.1)") {
+    constexpr std::string_view src = "module m;\n"
+                                     "    int arr[];\n"
+                                     "    logic [3:0] a = 2, b = 3;\n"
+                                     "    initial begin\n"
+                                     "        arr = new[a - b];\n"
+                                     "        $display(\"unreachable\");\n"
+                                     "    end\n"
+                                     "endmodule\n";
+
+    const test::DesignRun run = test::run_design_captured(src);
+
+    CHECK(run.out.empty());
+    CHECK(test::design_exit_code(run) != 0);
+    CHECK(run.err.find("invalid negative size for this dynamic array: -1") != std::string::npos);
+}

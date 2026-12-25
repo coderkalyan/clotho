@@ -1204,8 +1204,8 @@ Index BasicBuilder<I>::timeformat(Index units, Index precision, Index suffix_val
 }
 
 template<class I>
-Index BasicBuilder<I>::dump_file(Index filename, SourceLoc loc) {
-    return emit({ Tag::DumpFile, builder_detail::pay(&InstPayload::unary, filename) }, loc);
+Index BasicBuilder<I>::dump_file(Index filename, Index call_text, SourceLoc loc) {
+    return emit({ Tag::DumpFile, InstPayload{ .binary = { filename, call_text } } }, loc);
 }
 
 template<class I>

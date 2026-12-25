@@ -652,14 +652,11 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
     std::optional<ir::Place> res;
     TempCell  acc;
     if (is_red) {
-        // The fold's identity, so a one-element array reduces to that element:
-        // 0 for sum / or / xor, 1 for product, all ones for and. An EMPTY array
-        // does not yield the identity though -- see the return below.
-        acc                      = make_temp_cell(rty, "arrm_acc");
-        const ir::Index seed     = b.constant(module_.pool.put_int(rty, name == "product" ? 1 : 0), l);
-        const ir::Place acc_lv   = acc.lv(b, l);
-        const ir::Index acc_init = name == "and" ? b.unary(T::Bnot, seed, l) : seed;
-        b.assign(acc_lv, acc_init, l);
+        // The first element starts the fold: LRM 7.12.3 returns the operator applied to all
+        // the elements, which for one element is that element. The zero is read only by the
+        // empty-array return below; a non-empty array overwrites it on its first element.
+        acc = make_temp_cell(rty, "arrm_acc");
+        b.assign(acc.lv(b, l), b.constant(module_.pool.put_int(rty, 0), l), l);
     } else {
         res = make_arg_temp(rty, b, l);
         b.container_delete(*res, l);
@@ -690,7 +687,8 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
             const ir::Index acc_now = b.load(acc.lv(b, l), l);
             const ir::Index widened = b.convert(v, rty, call.type->isSigned(), l);
             const ir::Index folded  = b.binary(op, acc_now, widened, l);
-            b.assign(acc_lv, folded, l);
+            const ir::Index first   = b.binary(T::Eq, k, b.constant(module_.pool.put_int(i32, 0), l), l);
+            b.assign(acc_lv, b.select(first, widened, folded, l), l);
         } else if (minmax) {
             const ir::Index key        = walk_key(w, k, b, l);
             const bool      key_signed = kty.isSigned();
@@ -785,9 +783,8 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
     if (!is_red) {
         return *res;
     }
-    // An empty array reduces to 0, not to the fold's identity -- LRM 7.12.3 does
-    // not say, and Verilator answers 0 for all five, including `product` and
-    // `and` (docs/LRM_NOTES.md, note 8).
+    // An empty array reduces to 0 -- LRM 7.12.3 does not say, and Verilator answers
+    // 0 for all five, including `product` and `and` (docs/LRM_NOTES.md, note 8).
     const ir::Index n     = b.load(w.bound.lv(b, l), l);
     const ir::Index empty = b.binary(T::Eq, n, b.constant(module_.pool.put_int(i32, 0), l), l);
     const ir::Index zero  = b.constant(module_.pool.put_int(rty, 0), l);
