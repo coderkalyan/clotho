@@ -408,6 +408,10 @@ private:
 
     void lower_wait_edges(std::span<const WaitEdge> events, const SourceText* where = nullptr);
 
+    // Emit `body` for a wait edge, behind a test of the virtual-interface handle of an
+    // edge that may carry a null one.
+    void emit_where_bound(const WaitEdge& e, llvm::function_ref<void()> body);
+
     void emit_arm_wake_word();
 
     void emit_run_once(Activation which, llvm::Value* wheel, const std::vector<llvm::Function*>& procs);
