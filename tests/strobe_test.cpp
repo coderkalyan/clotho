@@ -83,3 +83,30 @@ TEST_CASE("$monitor and $strobe in a design that uses process control") {
         endmodule
     )") == "s 1\nm 0 1\nm 1 1\n");
 }
+
+// LRM 21.2.3. A $monitor call with no arguments sets up no list, so the active list runs on,
+// with or without the empty parentheses.
+TEST_CASE("a $monitor without arguments leaves the active list running") {
+    CHECK(run_capture(R"(
+        module m;
+          int a;
+          initial begin
+            $monitor("a=%0d", a);
+            #1 $monitor;
+            #1 a = 1;
+            #1 $finish(0);
+          end
+        endmodule
+    )") == "a=0\na=1\n");
+    CHECK(run_capture(R"(
+        module m;
+          int a;
+          initial begin
+            $monitor("a=%0d", a);
+            #1 $monitor();
+            #1 a = 1;
+            #1 $finish(0);
+          end
+        endmodule
+    )") == "a=0\na=1\n");
+}

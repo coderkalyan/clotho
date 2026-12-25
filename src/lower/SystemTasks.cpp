@@ -3456,6 +3456,12 @@ void Lowerer::lower_strobe(const CallExpression& call, hir::Builder& b, char def
 // (runtime change-detection, rt_monitor_emit). A new
 // $monitor replaces the previous; $monitoron/$monitoroff enable/disable.
 void Lowerer::lower_monitor(const CallExpression& call, hir::Builder& b, char default_conv, bool fd_arg) {
+    // LRM 21.2.3: a list is set up by a call "with one or more arguments". A call
+    // without any (for $fmonitor, without one after the descriptor) leaves the
+    // active list as it is.
+    if (call.arguments().size() == (fd_arg ? 1u : 0u)) {
+        return;
+    }
     const ir::FunctionId fid =
       build_deferred_body(call.arguments(), default_conv, loc(call), fd_arg, /*monitor=*/true);
     b.monitor_set(fid, loc(call));
