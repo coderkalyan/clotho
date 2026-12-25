@@ -720,8 +720,7 @@ bug "vcd_files/scope_task" #766 VCD: every variable is typed reg or wire, whatev
 bug "vcd_files/undone_change" #839 VCD: a variable that changes and returns in a step is not written
 bug "vcd_files/version_literal" #768 VCD: $version does not show the $dumpfile call
 bug "vcd_files/verilog_types" #766 VCD: every variable is typed reg or wire, whatever its declared type
-bug "time_and_simulation_control/finish_out_of_range" #826 `$finish` ignores a non-constant argument and accepts values above 2
-bug "time_and_simulation_control/finish_statistics" #826 `$finish` ignores a non-constant argument and accepts values above 2
+bug "time_and_simulation_control/finish_out_of_range" #826 `$finish(3)` is accepted with a warning, not refused
 bug "time_and_simulation_control/printtimescale_root_unit" #792 `$printtimescale($root)` prints 1s / 1s
 bug "time_and_simulation_control/t_digits" #828 `%t` rounds a tie to even, not away from zero
 bug "time_and_simulation_control/timeformat_out_of_range" #576 `$timeformat` accepts units and precision numbers outside the legal range
