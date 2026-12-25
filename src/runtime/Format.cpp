@@ -28,9 +28,9 @@ std::string decimal_digits(unsigned __int128 v) {
 // unpadded number + suffix to `out` (LRM §20.4.3). The tick value scales to
 // femtoseconds, then to the display unit (10^units s); since fs = 10^-15 s, a
 // display unit of 10^units s is 10^(units+15) fs. The number is printed with
-// `precision` fractional digits, rounded to nearest with an exact half going to the even
-// digit. Field justification (to $timeformat's min_width or an explicit %t width) is the
-// caller's job. `negative` makes the time minus `ticks`, written
+// `precision` fractional digits, rounded half away from zero as a real converted to
+// an integer is (LRM 6.12.1). Field justification (to $timeformat's min_width or an
+// explicit %t width) is the caller's job. `negative` makes the time minus `ticks`, written
 // with a leading `-` that counts toward the field width, as a negative %d does.
 //
 // The digits are exact: the femtosecond count is a 128-bit integer and the
@@ -53,14 +53,8 @@ void render_time(std::string& out, uint64_t ticks, bool negative) {
     }
 
     const auto prec = static_cast<size_t>(timeformat.precision < 0 ? 0 : timeformat.precision);
-    // The digit past `prec` decides the rounding. An exact half rounds to an even last digit.
-    bool up = false;
-    if (frac.size() > prec) {
-        const char first = frac[prec];
-        const bool rest  = frac.find_first_not_of('0', prec + 1) != std::string::npos;
-        const char kept  = prec > 0 ? frac[prec - 1] : whole.back();
-        up               = first > '5' || (first == '5' && (rest || (kept - '0') % 2 == 1));
-    }
+    // The first digit past `prec` decides the rounding: 5 or more rounds the magnitude up.
+    const bool up = frac.size() > prec && frac[prec] >= '5';
     frac.resize(prec, '0');
     std::string all = whole + frac;
     if (up) {

@@ -482,8 +482,7 @@ text, and so does iverilog.
 A real operand is rounded once, from its exact value, to the digits shown, ties away from zero:
 3.14.1 rounds delays only, and "The time precision does not cause rounding of these values"
 (20.3.1). Against it, 3.14.1 says "time values" are accurate to within the precision. Deviation:
-Clotho rounds it to a tick of the global precision first, and a tie in the last digit shown goes
-to even (#828). Ruled by the LRM judges (Inferred).
+Clotho rounds it to a tick of the global precision first. Ruled by the LRM judges (Inferred).
 
 A time whose tick count (the operand times the module's ticks per unit) does not
 fit 63 bits is shown as the largest count of its sign, +-(2**63 - 1) ticks, for an
@@ -4259,7 +4258,6 @@ Ruled by the LRM judges (Inferred).
 
 - The digits that `%t` drops are rounded once, from the exact value, ties away from zero: 1.25 ns
 with one digit is `1.3 ns`. Times are exact until a delay is used. Against it, C's `%.1f` gives 1.2.
-Deviation: a tie goes to even (#828).
 - `%0t` prints without padding whatever `$timeformat` set: 16.3 shows its `%0t` printing "assert
 failed at time 10." under the default width of 20. Against it, the width is set "for all %t
 formats".

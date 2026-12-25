@@ -1369,6 +1369,44 @@ TEST_CASE("%t scales a tick count above 2**53 to the display unit exactly") {
     CHECK(out == "[9007199254740993.000 ns] [9007199254740993.000 ns]\n");
 }
 
+// A tie in the last digit shown rounds away from zero, as a real converted to an integer does
+// (LRM 6.12.1), for a real, a negative real and an integral time, under a constant and a runtime
+// format (docs/LRM_NOTES.md, note 246). The digit that decides is the first one dropped.
+TEST_CASE("%t rounds a tie in the last digit away from zero") {
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module t;
+          initial begin
+            $timeformat(-9, 1, " ns", 0);
+            #1.25 $display("%t", $realtime);
+            $display("%t %t", 2.25, -1.25);
+          end
+        endmodule
+    )") == "1.3 ns\n2.3 ns -1.3 ns\n");
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module t;
+          string f;
+          initial begin
+            f = "%t";
+            $timeformat(-9, 1, " ns", 0);
+            #1.25 $display("[%s]", $sformatf(f, $realtime));
+            $display("[%s]", $sformatf(f, -1.25));
+          end
+        endmodule
+    )") == "[1.3 ns]\n[-1.3 ns]\n");
+    CHECK(run_capture(R"(`timescale 1ps / 1ps
+        module t;
+          time q;
+          initial begin
+            q = 1250;
+            $timeformat(-9, 1, " ns", 0);
+            $display("%t", q);
+            $timeformat(-9, 0, " ns", 0);
+            $display("%t", 2500);
+          end
+        endmodule
+    )") == "1.3 ns\n3 ns\n");
+}
+
 // A %t time whose tick count does not fit 64 bits cannot be shown exactly, and the
 // LRM does not say what it means (docs/LRM_NOTES.md, note 40). A constant-format
 // real saturated (26cd52aa), but an integral operand wrapped: 2**61 ns over a 1ps
