@@ -647,10 +647,8 @@ std::vector<const VariableSymbol*> Lowerer::static_locals_of(const SubroutineSym
 // An interface instance declares the statics of its subroutines with its other
 // signals, in member order, and runs their initializers in its own PreInit
 // segment, so the instances of one interface agree on their layout and on their
-// start values however each was reached: a call through a handle runs the
-// representative's body against another instance's record, and an instance
-// nothing called directly has neither the storage nor the initializer its twin
-// got from the call. The body, when it is built, finds them already declared.
+// start values, also for a subroutine that is called on some of them only. The
+// body, when it is built, finds them already declared.
 void Lowerer::declare_interface_statics(const SubroutineSymbol& sub, bool collect) {
     const std::vector<const VariableSymbol*> statics = static_locals_of(sub);
     if (collect) {
