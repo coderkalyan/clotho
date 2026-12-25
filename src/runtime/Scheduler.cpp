@@ -840,10 +840,6 @@ void finish_report(const char* banner, uint64_t now, int32_t arg) {
         std::fputs(line.c_str(), stderr);
         std::fflush(stderr);
     }
-    // Flush and close the VCD while the design's stack (state + wheel the engine
-    // points at) is still live: the drain stops before its own close at
-    // wheel-drain. A no-op when no dump is open.
-    rt_vcd_close();
 }
 
 } // namespace
@@ -1142,6 +1138,9 @@ extern "C" void rt_sim_run(void* state, void* wheel, void (*drain)(void*, void*)
         rt_finishing = 0;
         finals(state, wheel);
     }
+    // The dump closes after the final blocks, so what they write (a $dumpall, a value they change)
+    // is dumped at the end time (LRM 9.2.3). The fatal exits close it themselves.
+    rt_vcd_close();
 #ifdef CLOTHO_EXTRA_ASSERTS
     // A final block is a trace too, so the checker is asked again.
     const bool traced = rt_trace_halted() != 0;
@@ -1161,7 +1160,7 @@ extern "C" void rt_sim_run(void* state, void* wheel, void (*drain)(void*, void*)
     // model. An interrupted run reports what it covered so far.
     rt_cover_report();
     if (halt != Halt::None || traced) {
-        // The dump is closed by the drain; this is every other open file, which the
+        // The dump was closed above; this is every other open file, which the
         // process would flush on exit but a host that keeps running would not.
         std::fflush(nullptr);
     }

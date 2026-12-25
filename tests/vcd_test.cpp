@@ -784,6 +784,30 @@ TEST_CASE("vcd: an event triggered before $dumpoff in the same step is written")
     CHECK(changes_of(run_vcd(src)) == "#0\n0!\n#1\nx!\n1\"\n");
 }
 
+TEST_CASE("vcd: $dumpall in a final procedure is dumped at the end time") {
+    // LRM 21.7.1.4: $dumpall makes a checkpoint of the current values. The final
+    // procedures run at the end time (9.2.3), so their checkpoint is written there.
+    const std::string src = R"(
+        module top; reg r = 0;
+          initial begin $dumpfile("OUT.vcd"); $dumpvars; #1 r = 1; #1 r <= 0; end
+          final $dumpall;
+        endmodule
+    )";
+    CHECK(changes_of(run_vcd(src)) == "#0\n0!\n#1\n1!\n#2\n0!\n0!\n");
+}
+
+TEST_CASE("vcd: a $dumpall in a final procedure after $finish is dumped at the finish time") {
+    // $finish ends the time step without its postponed region. The dump closes after the
+    // final blocks, and the $dumpall they make checkpoints the value the step ended with.
+    const std::string src = R"(
+        module top; reg r = 0;
+          initial begin $dumpfile("OUT.vcd"); $dumpvars; #1 r = 1; $finish; end
+          final $dumpall;
+        endmodule
+    )";
+    CHECK(changes_of(run_vcd(src)) == "#0\n0!\n#1\n1!\n");
+}
+
 TEST_CASE("vcd: $dumplimit(0) leaves the dump uncapped") {
     const std::string src = R"(
         module top;

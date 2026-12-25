@@ -132,8 +132,8 @@ again by the time the writer reads the record. The writer therefore never reads
 the design's variables, and the only lock is the one around handing over buffers.
 
 `$dumpflush` waits for the writer to catch up. `$finish`, a normal end, Ctrl-C and
-`--stop-time` all close the dump after the last time step that ran, so the file
-ends with a complete step. `$dumplimit` is checked by the writer, which knows the
+`--stop-time` all close the dump after the final blocks have run, so what they
+write is dumped at the end time. `$dumplimit` is checked by the writer, which knows the
 length of the text, and it also stops between two steps or two sections.
 
 ## After a crash

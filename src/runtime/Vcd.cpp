@@ -103,6 +103,9 @@ struct VcdEngine {
     uint32_t next_id    = 0;    // next VCD identifier index (assigned per registration)
     bool     started    = false; // header finished ($enddefinitions written)
     uint64_t start_tick             = 0;     // simulation time of the first $dumpvars
+    // The time of the last instant that wrote records: a flush at that time continues it
+    // rather than marking it again (the close after the final blocks may be at that time).
+    uint64_t last_tick              = ~uint64_t{ 0 };
     bool     late_dumpvars_reported = false;
     // The sections the next flush writes, in order (vcd_queue_section).
     std::array<VcdSection, 4> sections{};
@@ -1045,7 +1048,9 @@ extern "C" void rt_vcd_flush(uint64_t tick) {
     // set marked. No per-instant sort: index order is byte-identical to a full scan
     // for free, and the epoch check skips the expensive read/diff for the rest.
     const size_t mark = g_vcd.recbuf.size();
-    vcd_rec_time(tick);
+    if (tick != g_vcd.last_tick) {
+        vcd_rec_time(tick);
+    }
     bool any = false;
     if (g_vcd.nsections != 0) {
         for (uint8_t k = 0; k < g_vcd.nsections; ++k) {
@@ -1071,6 +1076,8 @@ extern "C" void rt_vcd_flush(uint64_t tick) {
     }
     if (!any) {
         g_vcd.recbuf.resize(mark);
+    } else {
+        g_vcd.last_tick = tick;
     }
     vcd_sealed.store(g_vcd.recbuf.size(), std::memory_order_release);
     // Hand the batch to the writer once it is large enough; small instants

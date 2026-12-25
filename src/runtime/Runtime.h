@@ -1169,7 +1169,7 @@ void rt_vcd_dumpflush(void);
 void rt_vcd_limit(uint64_t bytes);
 
 // Final flush of the in-progress instant + output buffer, then close the file.
-// Called on normal simulation end and when a $finish stops the drain.
+// Called by rt_sim_run after the final blocks, however the run ended. The fatal exits call it too.
 void rt_vcd_close(void);
 
 // Called by a fatal signal's handler before the process ends: the file gets every
