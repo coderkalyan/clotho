@@ -1664,13 +1664,17 @@ void SensitivityCollector::mark_stable_handles() {
 // `always_comb`, handle included. In an initializer or a `with` clause, a handle is named
 // only if the park can evaluate it: it holds nothing local to the process, whose scope the
 // park is outside, and evaluating it has no effect and cannot fail (is_speculation_safe),
-// since the body may never have evaluated it.
+// since the body may never have evaluated it. A parameter or an enum value never changes,
+// so only the handle it is reached through is read.
 void SensitivityCollector::handle(const MemberAccessExpression& ma) {
     const auto unnameable = [this](const Expression& h) {
         return in_inner_expression && (names_local(h) || !is_speculation_safe(h));
     };
     if (ma.value().type->getCanonicalType().isVirtualInterface()) {
-        if (!ma.type->isEvent() && !unnameable(ma.value())) {
+        const SymbolKind kind = ma.member.kind;
+        const bool       constant =
+          kind == SymbolKind::Parameter || kind == SymbolKind::Specparam || kind == SymbolKind::EnumValue;
+        if (!constant && !ma.type->isEvent() && !unnameable(ma.value())) {
             const auto same = std::ranges::find_if(
               handles.vif, [&](const HandleReads::Vif& h) { return same_member_read(*h.read, ma); });
             if (same == handles.vif.end()) {

@@ -641,3 +641,23 @@ TEST_CASE("virtual interface: an initializer's handle index takes its effect onc
     )");
     CHECK(out == "1\n");
 }
+
+// A parameter read through a virtual interface (LRM 25.9, 25.10) never changes, so there is
+// nothing of it to wait on.
+TEST_CASE("virtual interface: a parameter read in an inferred sensitivity") {
+    const std::string out = run_capture(R"(
+        interface ifc; parameter int W = 4; endinterface
+        module top;
+            ifc i0();
+            virtual ifc v = i0;
+            int k = 1, y, z;
+            always_comb y = v.W + k;
+            always_comb begin automatic int t = v.W; z = t + k; end
+            initial begin
+                #1 k = 2;
+                #1 $display("%0d %0d", y, z);
+            end
+        endmodule
+    )");
+    CHECK(out == "6 6\n");
+}
