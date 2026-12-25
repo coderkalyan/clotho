@@ -3357,8 +3357,7 @@ randsequence").
 
 - `'sh8000_0000` is positive 2147483648 and at least 33 bits wide: an unsized number has "at least
 the minimum width needed to properly represent the value, including a sign bit". Against it, the
-`s` designator leaves the bit pattern alone, and `4'shf` is -1. Deviation: Clotho reads it as
-negative (#752).
+`s` designator leaves the bit pattern alone, and `4'shf` is -1.
 - `{'1, 1'b0}` is legal and equals `2'b10`: the unsized numbers of 11.4.12 are those of 5.7.1, "a
 simple decimal number or a number with a base specifier but no size specification", and `'1` is
 neither. Against it, 5.7.1 also calls `'1` "an unsized unsigned single-bit value".

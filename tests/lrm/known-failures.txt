@@ -491,7 +491,6 @@ bug "coverage_computation/point_zero_denominator" #709 a type query of a coverpo
 bug "coverage_computation/stop_clocking_event" #659 a covergroup's clocking event samples in Observed, not at the event
 bug "deferred_assertions/legal_ref_static_formal" #383 legal code rejected
 bug "literal_constants/int_illegal_decimal_mixed_x" #504 illegal code accepted
-bug "literal_constants/int_unsized_signed_hex" #752 an unsized signed literal with bit 31 set is negative
 bug "literal_constants/string_cast_to_byte_array" #383 legal code rejected
 bug "literal_constants/string_illegal_hex_z_digit" #504 illegal code accepted
 bug "literal_constants/string_illegal_octal_x_digit" #504 illegal code accepted
