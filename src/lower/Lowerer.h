@@ -4701,16 +4701,33 @@ private:
 
     ir::Index lower_string_method(std::string_view name, const CallExpression& call, hir::Builder& b);
 
+    // A packed value whose tagged union tag names no member, or whose enum part is no member
+    // of the enum, is not a value of the type ($cast, docs/LRM_NOTES.md note 76).
+    bool      packed_needs_check(const slang::ast::Type& ct, bool enums);
+    ir::Index packed_valid(ir::Index               v,
+                           const slang::ast::Type& ct,
+                           bool                    four,
+                           bool                    enums,
+                           hir::Builder&           b,
+                           ir::SourceLoc           l);
+    ir::Index enum_member_test(ir::Index                   v,
+                               ir::Ref                     ty,
+                               const slang::ast::EnumType& et,
+                               hir::Builder&               b,
+                               ir::SourceLoc               l);
+    ir::Index enum_source_valid(ir::Index               sv,
+                                const slang::ast::Type& st,
+                                const slang::ast::Type& dt,
+                                hir::Builder&           b,
+                                ir::SourceLoc           l);
+    ir::Index string_fits(ir::Index s, uint32_t width, hir::Builder& b, ir::SourceLoc l);
+
     // How the hierarchical name of the scope being lowered (LRM 21.2.1.3) is spelled.
     // Code that belongs to one instance starts the name with that instance's path and
     // reads it at run time (Inst::Tag::InstPath), so the code is the same in every
     // instance of its specialization; `text` is then what follows the path. Anywhere
     // else the whole name is static text: package and `$unit` code, which sits under
     // no instance, and a subroutine reached through a virtual interface, which serves
-    // A packed value holding a packed tagged union whose tag names no member is not a value
-    // of the type ($cast, docs/LRM_NOTES.md note 76).
-    bool      packed_has_tagged_union(const slang::ast::Type& ct);
-    ir::Index packed_tags_valid(ir::Index v, const slang::ast::Type& ct, hir::Builder& b, ir::SourceLoc l);
     // every instance.
     struct ScopeName {
         bool        in_instance = false;
@@ -5415,6 +5432,12 @@ private:
                              WriteWhen                               when = {});
 
     ir::Index lower_converted(const Expression&       operand,
+                              const slang::ast::Type& to,
+                              bool                    sign_extend,
+                              hir::Builder&           b,
+                              ir::SourceLoc           l);
+    ir::Index convert_lowered(ir::Index               v,
+                              const Expression&       operand,
                               const slang::ast::Type& to,
                               bool                    sign_extend,
                               hir::Builder&           b,

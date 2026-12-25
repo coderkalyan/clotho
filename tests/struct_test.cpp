@@ -229,6 +229,53 @@ TEST_CASE("$cast task form into a packed tagged union with a tag that names no m
     CHECK(run.err.find("$cast: the source is not assignment compatible with the destination") != std::string::npos);
 }
 
+TEST_CASE("$cast into a packed structure checks its enum parts (LRM 6.24.2, docs/LRM_NOTES.md note 76)") {
+    // Oracle: LRM-derived. A packed struct's enum part holds a member or nothing (6.24.2 asks
+    // whether the value lies within the enumeration values). The check reaches a nested struct and
+    // an array element, and an x bit of an enum part is no member. A 4-state struct does not make
+    // a 2-state enum part accept an x bit.
+    CHECK(run_capture(R"(
+        module m;
+            typedef enum logic [1:0] {A = 0, B = 1} e_t;
+            typedef enum bit [1:0] {X = 2, Y = 3} b_t;
+            typedef struct packed { logic [3:0] v; e_t e; } s_t;
+            typedef struct packed { s_t inner; logic [1:0] p; } nest_t;
+            typedef struct packed { e_t [1:0] a; logic [3:0] pad; } arr_t;
+            typedef struct packed { logic pad; b_t t; } four_t;
+            s_t s; nest_t n; arr_t ar; four_t f; int ok;
+            initial begin
+                s = '0;
+                ok = $cast(s, 6'b111111); $display("e 11: %0d %b", ok, s);
+                ok = $cast(s, 6'b110001); $display("e 01: %0d %b", ok, s);
+                ok = $cast(s, 6'bxxxx01); $display("x in v: %0d %b", ok, s);
+                ok = $cast(s, 6'bxxxx0x); $display("x in e: %0d %b", ok, s);
+                n = '0;
+                ok = $cast(n, 8'b0000_1100); $display("nested 11: %0d %b", ok, n);
+                ok = $cast(n, 8'b0000_0100); $display("nested 01: %0d %b", ok, n);
+                ar = '0;
+                ok = $cast(ar, 8'b11_00_0000); $display("element 1 11: %0d %b", ok, ar);
+                ok = $cast(ar, 8'b01_01_0000); $display("element 01 01: %0d %b", ok, ar);
+                ok = $cast(ar, 8'b01_10_0000); $display("element 0 10: %0d %b", ok, ar);
+                f = '0;
+                ok = $cast(f, 3'b0x1); $display("4-state struct, x in 2-state enum: %0d %b", ok, f);
+                ok = $cast(f, 3'bx11); $display("4-state struct, Y: %0d %b", ok, f);
+                ok = $cast(f, 3'b001); $display("4-state struct, not a member: %0d %b", ok, f);
+            end
+        endmodule
+    )") == "e 11: 0 000000\n"
+           "e 01: 1 110001\n"
+           "x in v: 1 xxxx01\n"
+           "x in e: 0 xxxx01\n"
+           "nested 11: 0 00000000\n"
+           "nested 01: 1 00000100\n"
+           "element 1 11: 0 00000000\n"
+           "element 01 01: 1 01010000\n"
+           "element 0 10: 0 01010000\n"
+           "4-state struct, x in 2-state enum: 0 000\n"
+           "4-state struct, Y: 1 x11\n"
+           "4-state struct, not a member: 0 x11\n");
+}
+
 TEST_CASE("unpacked union overlays members at the LSB (flat value, LRM 7.3)") {
     // An unpacked union lowers to a flat plane value sized to the widest member,
     // every member overlaying the low bits. A narrower member write leaves the

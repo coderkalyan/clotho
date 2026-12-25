@@ -397,7 +397,16 @@ void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
             if (e.kind == ExpressionKind::Assignment) {
                 lower_assign(e.as<AssignmentExpression>(), b);
             } else if (e.kind == ExpressionKind::Call) {
-                lower_call(e.as<CallExpression>(), b);
+                const CallExpression& call = e.as<CallExpression>();
+                // `void'($cast(...))` is the function form (LRM 13.4.1, 6.24.2): it answers 0 and
+                // never reports. slang binds it as this statement's call, so the statement's syntax
+                // tells it from a bare `$cast(...);`, the task form.
+                if (call.isSystemCall() && call.getSubroutineName() == "$cast" && stmt.syntax != nullptr &&
+                    stmt.syntax->kind == slang::syntax::SyntaxKind::VoidCastedCallStatement) {
+                    (void)lower_cast(call, b, /*task_form=*/false);
+                } else {
+                    lower_call(call, b);
+                }
             } else if (e.kind == ExpressionKind::UnaryOp) {
                 // A bare `i++;` / `--i;` statement: bump and discard the value.
                 lower_unary(e.as<UnaryExpression>(), b);

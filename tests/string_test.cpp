@@ -23,6 +23,63 @@ using test::run_capture;
 // arr[i].len() (returns a wrong length) and prints a spurious space for an
 // unassigned string array element, so those cases follow the LRM directly.
 
+TEST_CASE("$cast between an integral type and a string needs a string of the type's width") {
+    // Oracle: LRM-derived. A string is a dynamic array of bytes, so it converts to an integral type
+    // of 8 * length bits, and a size mismatch is not a valid assignment (LRM 6.24.3, 6.24.2). An
+    // integral value converts to a string of any width (LRM 6.16). The failed casts leave the
+    // destination as it was.
+    CHECK(run_capture(R"(
+        module m;
+            string s;
+            int i, ok;
+            byte b;
+            bit [15:0] h;
+            longint l;
+            initial begin
+                i = 7; s = "ABCD"; ok = $cast(i, s); $display("ABCD: %0d %h", ok, i);
+                i = 7; s = "AB"; ok = $cast(i, s); $display("AB: %0d %h", ok, i);
+                i = 7; s = "ABCDE"; ok = $cast(i, s); $display("ABCDE: %0d %h", ok, i);
+                i = 7; s = ""; ok = $cast(i, s); $display("empty: %0d %h", ok, i);
+                b = 0; s = "A"; ok = $cast(b, s); $display("A: %0d %h", ok, b);
+                h = 0; s = "A"; ok = $cast(h, s); $display("A to 16 bits: %0d %h", ok, h);
+                h = 0; s = "AB"; ok = $cast(h, s); $display("AB to 16 bits: %0d %h", ok, h);
+                l = 0; s = "ABCD"; ok = $cast(l, s); $display("ABCD to 64 bits: %0d %h", ok, l);
+                ok = $cast(s, 32'h45464748); $display("to string: %0d %s", ok, s);
+                ok = $cast(s, 24'h414243); $display("24-bit to string: %0d %s", ok, s);
+            end
+        endmodule
+    )") == "ABCD: 1 41424344\n"
+           "AB: 0 00000007\n"
+           "ABCDE: 0 00000007\n"
+           "empty: 0 00000007\n"
+           "A: 1 41\n"
+           "A to 16 bits: 0 0000\n"
+           "AB to 16 bits: 1 4142\n"
+           "ABCD to 64 bits: 0 0000000000000000\n"
+           "to string: 1 EFGH\n"
+           "24-bit to string: 1 ABC\n");
+}
+
+TEST_CASE("$cast of a string to an enum fails, even when its bits are a member (LRM 6.22.5, 6.24.2)") {
+    // Oracle: LRM-derived. No casting rule converts a string to an enum, so the types are cast
+    // incompatible (6.22.5) and the function-form $cast answers 0. The string's bits are the member
+    // P, and the destination keeps Q.
+    CHECK(run_capture(R"(
+        module m;
+            typedef enum bit [31:0] {P = 32'h41424344, Q = 32'h1} pe_t;
+            pe_t pe;
+            string s;
+            int ok;
+            initial begin
+                pe = Q;
+                s = "ABCD";
+                ok = $cast(pe, s);
+                $display("%0d %h", ok, pe);
+            end
+        endmodule
+    )") == "0 00000001\n");
+}
+
 TEST_CASE("string concatenation and replication, including self-append") {
     constexpr std::string_view src = R"(
         module m;
