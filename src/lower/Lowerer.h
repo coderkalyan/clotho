@@ -4837,13 +4837,6 @@ private:
                                  hir::Builder&                         b,
                                  ir::SourceLoc                         l);
 
-    void emit_fixed_array_into_dynarr(ir::Place         dst,
-                                      const Expression& src,
-                                      ir::Ref           dst_ty,
-                                      uint32_t          n,
-                                      hir::Builder&     b,
-                                      ir::SourceLoc     l);
-
     void emit_fixed_place_into_dynarr(ir::Place     dst,
                                       ir::Place     src_lv,
                                       ir::Ref       src_ty,
@@ -4864,12 +4857,6 @@ private:
                                          const Expression& src,
                                          hir::Builder&     b,
                                          ir::SourceLoc     l);
-
-    void emit_fixed_array_into_queue(ir::Place         dst,
-                                     const Expression& src,
-                                     ir::Ref           queue_ty,
-                                     hir::Builder&     b,
-                                     ir::SourceLoc     l);
 
     ir::Place lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b);
 

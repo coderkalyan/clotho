@@ -223,17 +223,19 @@ llvm::Value* BodyEmitter::build_dpi_dynarray_desc(const LValue&             lv,
                             "DPI open-array over a dynamic array supports only "
                             "byte/shortint/int/longint (zero-copy) elements so far" };
     }
-    llvm::Value* handle = container_ptr(lv, lv.type, HandleUse::Read);
-    llvm::Value* data =
-      b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(dynarr_slot_ty(), handle, 0));
-    llvm::Value* len64 = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(dynarr_slot_ty(), handle, 1));
-    llvm::Value* len   = b_.CreateZExtOrTrunc(len64, b_.getInt32Ty());
-    const uint32_t ew = e.width;
+    const SequenceFields seq = load_sequence(container_ptr(lv, lv.type, HandleUse::Read), lv.type);
+    llvm::Value* const   len = b_.CreateZExtOrTrunc(seq.len, b_.getInt32Ty());
+    const uint32_t       ew  = e.width;
     if (dir != ArgDir::In) {
-        backs.push_back(dpi_oa_written(lv, data, b_.CreateMul(len64, b_.getInt64(ew / 8))));
+        backs.push_back(dpi_oa_written(lv, seq.data, b_.CreateMul(seq.len, b_.getInt64(ew / 8))));
     }
-    return emit_svopen(data, b_.getInt32(0), b_.CreateSub(len, b_.getInt32(1)), len,
-                       b_.getInt32(ew / 8), b_.getInt32(ew), b_.getInt32(0));
+    return emit_svopen(seq.data,
+                       b_.getInt32(0),
+                       b_.CreateSub(len, b_.getInt32(1)),
+                       len,
+                       b_.getInt32(ew / 8),
+                       b_.getInt32(ew),
+                       b_.getInt32(0));
 }
 
 // LRM 35.5.6.1. Named-scalar arrays are zero-copy; packed arrays marshal via svVecVal. `a` is
