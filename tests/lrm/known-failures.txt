@@ -93,13 +93,11 @@ bug "event_control/star_task_argument" #460 an `output` argument is missing from
 bug "event_control/star_wait_and_delay_inside" #461 the condition of an inner `wait` is in `@*`
 bug "event_control/vif_itself" #504 illegal code accepted
 bug "event_control/vif_replaced" #457 a re-pointed handle is ignored
-bug "process_control/kill_finished_descendants" #455 the children of a finished process are lost or adopted
 bug "process_control/kill_parent" #275 a killed process runs on
 bug "process_control/kill_self_in_function" #256 the caller runs on
 bug "process_control/suspend_misses_change" #320 an event during the suspension is lost or wakes the process
 bug "process_control/suspend_misses_event" #320 an event during the suspension is lost or wakes the process
 bug "process_control/suspend_in_queue" #465 a waiter behind the first one is never served
-bug "process_control/wait_fork_not_descendants" #455 the children of a finished process are lost or adopted
 bug "semaphores_and_mailboxes/handover_is_immediate" #464 the key or message can be taken by another process
 bug "semaphores_and_mailboxes/mailbox_peek_after_get" #466 `peek` overtakes an earlier `get`
 bug "semaphores_and_mailboxes/semaphore_small_request_passes" #465 a waiter behind the first one is never served
