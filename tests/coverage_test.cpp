@@ -336,6 +336,67 @@ TEST_CASE("a custom sample method is refused by name (LRM 19.8.1)") {
     CHECK(d.find("custom sample method") != std::string::npos);
 }
 
+// LRM 13.5.3: a default is evaluated in the scope containing the subroutine declaration, so
+// a formal of a `with function sample` may name a type, a parameter, a variable, a class
+// property or an enum label declared outside the covergroup. Clotho refuses the custom
+// sample method (LRM 19.8.1), so the test checks that refusal and no name lookup error.
+TEST_CASE("covergroup sample formals: types and defaults resolve in the containing scope") {
+    constexpr std::string_view designs[] = {
+        "module m; covergroup cg with function sample(enum bit {SA,SB} e = SB);\n"
+        "  coverpoint e; endgroup\n"
+        "  cg c = new;\n"
+        "  initial begin c.sample(); $finish; end\n"
+        "endmodule\n",
+        "module m; localparam P = 2;\n"
+        "  covergroup cg with function sample(int e = P); coverpoint e; endgroup\n"
+        "  cg c = new;\n"
+        "  initial begin c.sample(); $finish; end\n"
+        "endmodule\n",
+        "module m; typedef bit [1:0] word_t;\n"
+        "  covergroup cg with function sample(word_t e = 1); coverpoint e; endgroup\n"
+        "  cg c = new;\n"
+        "  initial begin c.sample(); $finish; end\n"
+        "endmodule\n",
+        "module m; localparam W = 4;\n"
+        "  covergroup cg with function sample(logic [W-1:0] e = 0); coverpoint e; endgroup\n"
+        "  cg c = new;\n"
+        "  initial begin c.sample(); $finish; end\n"
+        "endmodule\n",
+        "module m; int mv = 3;\n"
+        "  covergroup cg with function sample(int e = mv); coverpoint e; endgroup\n"
+        "  cg c = new;\n"
+        "  initial begin c.sample(); $finish; end\n"
+        "endmodule\n",
+        "module m;\n"
+        "  class C; int p = 2;\n"
+        "    covergroup cg with function sample(int e = p); coverpoint e; endgroup\n"
+        "    function new(); cg = new; endfunction\n"
+        "  endclass\n"
+        "  C o = new;\n"
+        "  initial begin o.cg.sample(); $finish; end\n"
+        "endmodule\n",
+    };
+    for (const auto design : designs) {
+        const std::string d = reject(design);
+        CHECK_MESSAGE(d.find("custom sample method") != std::string::npos, d);
+        CHECK_MESSAGE(d.find("undeclared") == std::string::npos, d);
+    }
+}
+
+// A default that names nothing declared anywhere is still an error.
+TEST_CASE("covergroup sample formals: an undeclared default is still an error") {
+    const std::string d = reject(R"(
+        module m;
+          covergroup cg with function sample(int e = NOPE);
+             coverpoint e;
+          endgroup
+          cg c = new;
+          initial begin c.sample(); $finish; end
+        endmodule
+    )");
+    CHECK(d.find("undeclared identifier 'NOPE'") != std::string::npos);
+}
+
 // A coverpoint of a real expression (LRM 19.5, 2023) needs a second bin algebra
 // over floats: real bins partition a range into type_option.real_interval-wide
 // intervals with their own inclusive/exclusive naming. Refused by clotho's own
