@@ -132,6 +132,12 @@ struct InstanceScope {
     uint32_t id = 0;
     // Instance name (the top module's name for a top scope).
     std::string name;
+    // Hierarchical name segment for `%m` (LRM 5.6.1, 23.6), keeping `\name ` on escaped names;
+    // empty when equal to `name`.
+    std::string hier_name;
+    const std::string& escaped_name() const {
+        return hier_name.empty() ? name : hier_name;
+    }
     // Module definition name. Instances of one definition with the same
     // parameterization declare identical signal type sequences, so the backend
     // keys state-type deduplication on this (verified against field types).
@@ -1181,6 +1187,12 @@ public:
     // Keyed by flat signal. Lowering fills it before it finishes any body that assigns one of
     // these variables (hir::Builder::finish reads it). Empty in a design that forces nothing.
     ankerl::unordered_dense::map<uint32_t, ForceState> force_states;
+
+    // An unpacked net that a `force` targets -> the signal its drivers write in place of
+    // it (LRM 10.6.2); the net's resolver stores the net from that signal and the forces.
+    // Keyed by flat signal. Lowering fills it before it finishes any body that drives one
+    // (hir::Builder::finish redirects the writes). Empty in a design that forces none.
+    ankerl::unordered_dense::map<uint32_t, Signal> net_driver_storage;
 
     // The state of `s`, or null when no `force` or procedural `assign` targets it.
     [[nodiscard]] const ForceState* force_state(Signal s) const {
