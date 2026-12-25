@@ -744,7 +744,8 @@ void CalleeReadScan::take(const slang::ast::Symbol& sym) {
     }
 }
 
-void CalleeReadScan::enter(const SubroutineSymbol& sub, const CalleeScope& inner) {
+void CalleeReadScan::enter(const SubroutineSymbol& sub, const CalleeScope& called) {
+    CalleeScope inner = called;
     if (!enter_body(entered, sub, inner)) {
         return;
     }
@@ -1662,7 +1663,7 @@ void SensitivityCollector::handle(const CallExpression& c) {
     if (sub.subroutineKind != SubroutineKind::Function) {
         return;
     }
-    const CalleeScope inner = scope.enter(c, sub);
+    CalleeScope inner = scope.enter(c, sub);
     // A body reached only from an initializer or a clause keeps their rule for its handles,
     // so one also called elsewhere is walked again.
     const bool        walked = std::ranges::any_of(
@@ -1721,9 +1722,7 @@ void SensitivityCollector::note_call_writes(const CallExpression& c) {
     }
 }
 
-// Whether `e` names something that lives only inside part of a process: an automatic
-// variable or formal, or the variable of a `foreach` or of a `with` clause.
-static bool names_local(const Expression& e) {
+static bool names_iterator(const Expression& e) {
     struct Scan : slang::ast::ASTVisitor<Scan, slang::ast::VisitFlags::AllGood> {
         bool found = false;
         void handle(const NamedValueExpression& nv) {
@@ -1732,7 +1731,13 @@ static bool names_local(const Expression& e) {
     };
     Scan scan;
     e.visit(scan);
-    return scan.found || names_automatic_variable(e);
+    return scan.found;
+}
+
+// Whether `e` names something that lives only inside part of a process: an automatic
+// variable or formal, or the variable of a `foreach` or of a `with` clause.
+static bool names_local(const Expression& e) {
+    return names_iterator(e) || names_automatic_variable(e);
 }
 
 // The instance body `sym` is declared in, or null when it is local to a subroutine or a
@@ -1800,6 +1805,15 @@ HandleRef CalleeScope::resolve(const Expression& e) const {
     // and after a body that may not have evaluated the handle, takes only what cannot
     // fail; a `wait` takes any expression from its test.
     const bool own_frame = !in_callee && !inferred;
+    // The iterator of a `with` clause holds an element only while the clause runs.
+    if (names_iterator(h)) {
+        return {};
+    }
+    // The park evaluates the base of a path again, so only one that can be.
+    const auto extends = [&](const HandleRef& object) {
+        return object.known() &&
+               (object.base == nullptr || is_variable(*object.base) || evaluable(*object.base) != nullptr);
+    };
     if (h.kind == ExpressionKind::NamedValue) {
         const ValueSymbol& sym = h.as<NamedValueExpression>().symbol;
         if (in_callee) {
@@ -1817,14 +1831,11 @@ HandleRef CalleeScope::resolve(const Expression& e) const {
         if (h.kind == ExpressionKind::MemberAccess) {
             const auto& ma     = h.as<MemberAccessExpression>();
             HandleRef   object = resolve(ma.value());
-            // The park evaluates the base of a path again.
-            if (object.base != nullptr && !is_variable(*object.base) && evaluable(*object.base) == nullptr) {
+            if (!extends(object)) {
                 return {};
             }
-            if (object.known()) {
-                object.path.push_back({ .prop = prop, .object = ma.value().type });
-                object.type = nullptr;
-            }
+            object.path.push_back({ .prop = prop, .object = ma.value().type });
+            object.type = nullptr;
             return object;
         }
         if (in_callee) {
@@ -1833,7 +1844,7 @@ HandleRef CalleeScope::resolve(const Expression& e) const {
             HandleRef object = self;
             const slang::ast::Type* type =
               object.type != nullptr ? object.type : (object.base != nullptr ? object.base->type : nullptr);
-            if (!object.known() || type == nullptr || !class_has(*type, *prop)) {
+            if (!extends(object) || type == nullptr || !class_has(*type, *prop)) {
                 return {};
             }
             object.path.push_back({ .prop = prop, .object = type });
@@ -1921,7 +1932,15 @@ CalleeScope CalleeScope::enter(const CallExpression& call, const SubroutineSymbo
     return inner;
 }
 
-bool enter_body(EnteredBodies& entered, const SubroutineSymbol& sub, const CalleeScope& scope) {
+bool enter_body(EnteredBodies& entered, const SubroutineSymbol& sub, CalleeScope& scope) {
+    // A chain of calls with different arguments at each level has exponentially many
+    // scopes. Past a few, a body is walked with no handle known, which covers them all.
+    constexpr auto kScopesPerBody = 8;
+    if (std::ranges::count_if(entered, [&](const auto& b) { return b.first == &sub; }) >= kScopesPerBody) {
+        scope.handle = {};
+        scope.self   = {};
+        scope.bound.clear();
+    }
     if (std::ranges::any_of(entered,
                             [&](const auto& b) { return b.first == &sub && b.second.same_reads(scope); })) {
         return false;

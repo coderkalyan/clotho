@@ -735,3 +735,38 @@ TEST_CASE("wait and @ follow the instance a method or a formal reads through") {
     )";
     CHECK(run_capture(src) == "2 2 2 3 2\n");
 }
+
+// The receiver of a call is evaluated as written: once for each test, and not at all where
+// the condition skips it (LRM 11.3.5), though the method reads through it. The iterator
+// of a `with` clause passed to a function holds nothing where the process parks.
+TEST_CASE("wait evaluates the receiver of a method as written") {
+    constexpr std::string_view src = R"(
+        interface I; int a; endinterface
+        module m;
+          I i0(), i1();
+          virtual I vs[$];
+          class C;
+            virtual I v;
+            function int rd(); return v.a; endfunction
+          endclass
+          class H; C arr[1]; endclass
+          H h;
+          C q[$], c = new;
+          function automatic int get(virtual I x); return x.a; endfunction
+          int t1, t2, t3;
+          initial begin
+            c.v = i0; vs.push_back(i0); vs.push_back(i1);
+            q.push_back(c); q.push_back(c);
+            fork
+              begin @(q.pop_front().rd()); t1 = int'($time); end
+              begin wait (h != null && h.arr[0].rd() == 3); t2 = int'($time); end
+              begin wait (vs.sum() with (get(item)) == 3); t3 = int'($time); end
+            join_none
+            #1 h = new; h.arr[0] = c; $display("%0d", q.size());
+            #1 i0.a = 3;
+            #1 $display("%0d %0d %0d", t1, t2, t3);
+          end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1\n2 2 2\n");
+}

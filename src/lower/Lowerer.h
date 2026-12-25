@@ -518,8 +518,9 @@ private:
 
 // The bodies a walk has entered, each in the scope it was walked in.
 using EnteredBodies = std::vector<std::pair<const SubroutineSymbol*, CalleeScope>>;
-// Add the pair unless one with the same reads is there.
-bool enter_body(EnteredBodies& entered, const SubroutineSymbol& sub, const CalleeScope& scope);
+// Add the pair unless one with the same reads is there, after widening `scope` for a body
+// already walked in many.
+bool enter_body(EnteredBodies& entered, const SubroutineSymbol& sub, CalleeScope& scope);
 
 // What an `@` or `wait` expression depends on through the subroutines it calls. LRM
 // 9.4.2: "Changing the value of object data members, aggregate elements, or the size
