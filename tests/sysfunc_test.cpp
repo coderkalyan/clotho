@@ -376,6 +376,38 @@ TEST_CASE("a system function whose result is discarded lowers and runs") {
     CHECK(out == "ok\n");
 }
 
+// LRM 20.9: a bit query counts the stream of its operand, which is the bit-stream type's bits
+// (LRM 6.24.3): the bits of every element of a container, of every field of a struct, and of
+// every character of a string, with an empty queue contributing nothing.
+TEST_CASE("bit queries count the stream of an aggregate or a string operand") {
+    const std::string out = run_capture(R"(
+module top;
+  bit [7:0] q[$] = '{3, 5};
+  bit [7:0] d[] = '{3, 5, 6};
+  bit [7:0] fa[3] = '{1, 2, 4};
+  bit [7:0] eq[$];
+  logic [7:0] lq[$] = '{8'h01, 8'hx0};
+  bit [7:0] one[$] = '{8'h00, 8'h10};
+  bit [7:0] two[$] = '{8'h03};
+  string s = "ab";
+  typedef struct { bit [3:0] a; bit [3:0] b; } us_t;
+  us_t us = '{4'h1, 4'h3};
+  bit [127:0] wq[$] = '{128'hffffffffffffffffffffffffffffffff, 128'h1};
+  bit [3:0] m[2][2] = '{'{4'hf, 4'h0}, '{4'h1, 4'h3}};
+  initial begin
+    $display("%0d %0d %0d %0d", $countones(q), $countones(d), $countones(fa), $countones(eq));
+    $display("%0d %0d %0d", $countbits(q, '1), $countbits(q, '0), $countbits(q, '1, '0));
+    $display("%0d %0d %0d", $onehot(eq), $onehot0(eq), $onehot(one));
+    $display("%0d %0d %0d", $onehot(two), $onehot0(one), $onehot(lq));
+    $display("%0d %0d %0d", $isunknown(lq), $countbits(lq, 'x), $isunknown(q));
+    $display("%0d %0d", $countones(s), $countbits(s, '0));
+    $display("%0d %0d %0d", $countones(us), $countones(wq), $countones(m));
+  end
+endmodule
+)");
+    CHECK(out == "4 6 3 0\n4 12 16\n0 1 1\n0 1 1\n1 4 0\n6 10\n3 129 7\n");
+}
+
 // LRM 20.6.3: $isunbounded accepts a hierarchical_parameter_identifier.
 TEST_CASE("$isunbounded accepts hierarchical parameter references") {
     constexpr std::string_view src = R"(

@@ -306,14 +306,37 @@ endmodule
 )") == "1000.5\n1.5\n1e+30\n2.36124e-10\n0\n1\n1\n");
 }
 
-// LRM 6.16.9: digits and underscores only, whatever else a number may hold elsewhere.
+// LRM 6.16.9: digits and underscores only, whatever else a number may hold elsewhere. atoi reads
+// decimal digits only, so x and ? stop it.
 TEST_CASE("atoi family stops at a character that is no digit") {
     CHECK(run_capture(R"(
 module m;
   string a = "1x", b = "1?", c = "+5", d = "_12";
-  initial $display("%0d %0d %0d %0d", a.atohex(), b.atobin(), c.atoi(), d.atoi());
+  initial $display("%0d %0d %0d %0d", a.atoi(), b.atoi(), c.atoi(), d.atoi());
 endmodule
 )") == "1 1 0 12\n");
+}
+
+// LRM 6.16.9 takes the digits of 5.7.1 for atohex, atooct and atobin, and those include x, X, z,
+// Z and ? (x_digit and z_digit). Each digit is 4, 3 or 1 unknown bits in base 16, 8 or 2. The
+// result keeps the low 32 bits. A constant expression has the value the run has.
+TEST_CASE("atohex, atooct and atobin read x and z digits, in constants and at run time") {
+    const std::string line = "0000001x 0000001z 0000001z 00000x1f 0000000x "
+                             "0000000000000000000000000000001x 00000000000000000000000000111xxx\n";
+    CHECK(run_capture(R"(
+module m;
+  localparam string L1 = "1x", L2 = "1z", L3 = "1?", L4 = "0x1F", L5 = "f00000000x";
+  localparam string L6 = "1x", L7 = "7x";
+  localparam integer C1 = L1.atohex(), C2 = L2.atohex(), C3 = L3.atohex(), C4 = L4.atohex();
+  localparam integer C5 = L5.atohex(), C6 = L6.atobin(), C7 = L7.atooct();
+  string s1 = "1x", s2 = "1z", s3 = "1?", s4 = "0x1F", s5 = "f00000000x", s6 = "1x", s7 = "7x";
+  initial begin
+    $display("%h %h %h %h %h %b %b", C1, C2, C3, C4, C5, C6, C7);
+    $display("%h %h %h %h %h %b %b", s1.atohex(), s2.atohex(), s3.atohex(), s4.atohex(),
+             s5.atohex(), s6.atobin(), s7.atooct());
+  end
+endmodule
+)") == line + line);
 }
 
 // itoa/hextoa/octtoa/bintoa (LRM 6.16.11-6.16.14): sign + magnitude in the

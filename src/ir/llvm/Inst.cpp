@@ -914,15 +914,18 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::StrAtohex:
         case Inst::Tag::StrAtooct:
         case Inst::Tag::StrAtobin: {
-            using T          = Inst::Tag;
-            const T tag      = ir_->tag(i);
-            auto    fn       = tag == T::StrAtoi    ? RUNTIME_FN(rt_string_atoi)
-                              : tag == T::StrAtohex ? RUNTIME_FN(rt_string_atohex)
-                              : tag == T::StrAtooct ? RUNTIME_FN(rt_string_atooct)
-                                                    : RUNTIME_FN(rt_string_atobin);
-            llvm::Value* v = b_.CreateCall(fn, { str_of(p.unary) });
-            // LRM 6.16.9: the result is an `integer`, 4-state though never x or z.
-            set_value(i, known_plane(v, type_of(i).four_state));
+            using T            = Inst::Tag;
+            const T       tag  = ir_->tag(i);
+            const int32_t base = tag == T::StrAtoi ? 10 : tag == T::StrAtohex ? 16 : tag == T::StrAtooct ? 8 : 2;
+            // LRM 6.16.9: the result is a 4-state `integer`; the runtime writes its planes.
+            llvm::Value* must = entry_alloca(b_.getInt32Ty(), "str.atoi.must");
+            llvm::Value* may  = entry_alloca(b_.getInt32Ty(), "str.atoi.may");
+            llvm::Value* z    = entry_alloca(b_.getInt32Ty(), "str.atoi.z");
+            b_.CreateCall(RUNTIME_FN(rt_string_atoi_base), { str_of(p.unary), b_.getInt32(base), must, may, z });
+            set_value(i,
+                      packed(b_.CreateLoad(b_.getInt32Ty(), must),
+                             b_.CreateLoad(b_.getInt32Ty(), may),
+                             b_.CreateLoad(b_.getInt32Ty(), z)));
             return;
         }
         case Inst::Tag::StrAtoreal: {

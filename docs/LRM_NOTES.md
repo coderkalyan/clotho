@@ -3514,8 +3514,7 @@ Ruled by the LRM judges (Inferred; the hierarchical name is Text).
 
 - `atohex`, `atooct` and `atobin` take x, z and `?` as digits, and `atoi` does not: 6.16.9 scans
 "digits", and those of 5.7.1 include them. `"0x1F".atohex()` is `32'h00000x1f`. Against it,
-`$sscanf` and `$readmemh` list x and z explicitly and 6.16.9 does not. Deviation: Clotho stops at
-them (#755).
+`$sscanf` and `$readmemh` list x and z explicitly and 6.16.9 does not.
 - A value that does not fit keeps its low 32 bits: `atoi("4294967297")` is 1. "Truncation is
 possible without warning" (6.16.9), and truncation drops high bits. Against it, the clause does not
 say which bits.
@@ -3889,8 +3888,7 @@ Against it, 7.12.4 numbers the higher dimensions.
 `i` too. Deviation: Clotho rejects it (#383).
 - `a[5:3].find_index` returns indices of `a`, 3 to 5: a slice is a selection of the array's
 elements, and 7.12.4 speaks of "the actual array indices". A queue slice is a new queue and counts
-from 0. Against it, numbering every slice from 0 would give one rule. Deviation: a constant
-function gets positions (#735).
+from 0. Against it, numbering every slice from 0 would give one rule.
 
 Ruled by the LRM judges (Inferred).
 

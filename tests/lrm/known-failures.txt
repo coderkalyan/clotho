@@ -466,7 +466,6 @@ bug "literal_constants/string_illegal_hex_z_digit" #504 illegal code accepted
 bug "literal_constants/string_illegal_octal_x_digit" #504 illegal code accepted
 bug "literal_constants/string_to_byte_array" #383 legal code rejected
 bug "integer_and_real_types/real_without_integer_value" #754 infinity and NaN convert to numbers, not x
-bug "strings/atohex_unknown_digits" #755 `atohex`, `atooct` and `atobin` stop at x, z and `?` digits
 bug "strings/hextoa" #741 `hextoa`, `octtoa` and `bintoa` write a sign and magnitude, not the bits
 bug "strings/itoa_unknown" #741 `hextoa`, `octtoa` and `bintoa` write a sign and magnitude, not the bits
 bug "strings/repl_zero" #383 legal code rejected
@@ -596,7 +595,6 @@ bug "queues/write_invalid_struct" #730 warnings the LRM requires for invalid con
 bug "queues/write_invalid_wide" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "queues/write_invalid_unknown" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "array_locator_methods/continuous_assignment" #383 legal code rejected
-bug "array_locator_methods/constant_function" #735 a constant function's index locators return positions, not indices
 bug "array_locator_methods/index_name_without_with" #383 legal code rejected
 bug "array_locator_methods/index_renamed_only" #383 legal code rejected
 bug "array_locator_methods/index_old_name" #504 illegal code accepted
@@ -693,10 +691,8 @@ bug "query_functions/typename_enum_base" #818 `$typename` omits the base type of
 bug "query_functions/typename_operator" #820 an operator on two operands of one type keeps that type, not `[n-1:0]`
 bug "math_and_bit_functions/bit_vector_associative" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 bug "math_and_bit_functions/bit_vector_class" #784 `$countones` and `$countbits` do not count the bits of aggregate operands, and #475 the handle is streamed
-bug "math_and_bit_functions/bit_vector_dynamic" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 bug "math_and_bit_functions/discarded_without_cast" #843 no warning for a discarded system function result
 bug "math_and_bit_functions/rtoi_out_of_range" #754 infinity and NaN convert to numbers, not x
-bug "math_and_bit_functions/bit_vector_string" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 bug "compiler_directives/argument_expanded_late" #786 macro arguments are expanded before substitution
 bug "compiler_directives/default_nettype_none_port" #504 illegal code accepted
 bug "compiler_directives/define_keyword_name" #504 illegal code accepted
@@ -2022,9 +2018,6 @@ refused "query_functions/bits_implementing_class" TODO: Non-integral leaf or ele
 refused "query_functions/bits_local_property_illegal" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "query_functions/bits_null_handle" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "query_functions/bits_this" TODO: Non-integral leaf or element in a streamed aggregate or container
-refused "math_and_bit_functions/bit_vector_nested" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
-refused "math_and_bit_functions/bit_vector_sensitivity" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
-refused "math_and_bit_functions/bit_vector_unpacked" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 refused "compiler_directives/default_nettype_trireg" TODO: trireg nets
 refused "compiler_directives/keywords_current" TODO: Constraint blocks
 refused "compiler_directives/unconnected_drive_port_types" #75 an undriven input of another kind

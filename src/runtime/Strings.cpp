@@ -273,15 +273,6 @@ extern "C" uint32_t rt_string_getc(const rt_string* s, int32_t i) {
 }
 namespace {
 
-// The atoi family (LRM 6.16.9): the leading digits and underscores of `s`. No sign or leading
-// white space, and only the low 32 bits of the value.
-int32_t str_atoi_base(const rt_string* s, int base) {
-    uint64_t     value = 0;
-    NumberReader number(base, NumberReader::kLeadingUnderscore, { &value, nullptr, nullptr, 1 });
-    number.read(str_data(s), str_data(s) + str_len(s));
-    return static_cast<int32_t>(static_cast<uint32_t>(value));
-}
-
 // dst = sign + magnitude of `i` in `base`, lowercase digits (LRM §6.16.11-
 // 6.16.14). std::to_chars natively formats a negative signed integer as '-'
 // followed by the magnitude in any base, matching iverilog's convention for
@@ -466,17 +457,19 @@ double parse_double(const char* first, const char* last) {
 
 } // namespace
 
-extern "C" int32_t rt_string_atoi(const rt_string* s) {
-    return str_atoi_base(s, 10);
-}
-extern "C" int32_t rt_string_atohex(const rt_string* s) {
-    return str_atoi_base(s, 16);
-}
-extern "C" int32_t rt_string_atooct(const rt_string* s) {
-    return str_atoi_base(s, 8);
-}
-extern "C" int32_t rt_string_atobin(const rt_string* s) {
-    return str_atoi_base(s, 2);
+// The atoi family (LRM 6.16.9): the leading digits and '_' separators of `s`, read in `base`. The
+// result is the low 32 bits of the value, as 4-state planes. The reader works in 64-bit planes.
+extern "C" void rt_string_atoi_base(const rt_string* s, int32_t base, uint32_t* must, uint32_t* may, uint32_t* z) {
+    uint64_t      must64 = 0;
+    uint64_t      may64  = 0;
+    uint64_t      z64    = 0;
+    const uint8_t accepts =
+      static_cast<uint8_t>(NumberReader::kLeadingUnderscore | (base == 10 ? 0 : NumberReader::kUnknown));
+    NumberReader number(base, accepts, { &must64, &may64, &z64, 1 });
+    number.read(str_data(s), str_data(s) + str_len(s));
+    *must = static_cast<uint32_t>(must64);
+    *may  = static_cast<uint32_t>(may64);
+    *z    = static_cast<uint32_t>(z64);
 }
 
 extern "C" double rt_string_atoreal(const rt_string* s) {
