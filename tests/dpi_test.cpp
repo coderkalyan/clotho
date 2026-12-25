@@ -135,6 +135,10 @@ void dpi_oa_increment(const svOpenArrayHandle h) {
 // inout: change nothing.
 void dpi_oa_keep(const svOpenArrayHandle) {}
 
+int dpi_sub(int x, int y) {
+    return x - y;
+}
+
 } // extern "C"
 
 namespace {
@@ -365,6 +369,16 @@ TEST_CASE("DPI import: empty dynamic-array actual reads as size 0") {
     CHECK(run_capture(src) == "0\n");
 }
 
+// Every formal is named, so arguments can be bound by name (LRM 35.6).
+TEST_CASE("DPI import: named arguments bind when every formal is named") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_sub(input int x, input int y);
+          initial $display("%0d", dpi_sub(.y(2), .x(9)));   // 9 - 2
+        endmodule)";
+    CHECK(run_capture(src) == "7\n");
+}
+
 // Out-of-scope constructs must fail loudly with a TODO, never silently miscompile
 // (PRINCIPLES.md). Each is a distinct guard in build_dpi_import.
 TEST_CASE("DPI import: unsupported forms are rejected") {
@@ -410,6 +424,22 @@ TEST_CASE("DPI import: unsupported forms are rejected") {
               initial void'(f(q));
             endmodule)";
         CHECK(lower_fail(src).find("open-array element type") != std::string::npos);
+    }
+    SUBCASE("a named argument to an unnamed formal (LRM 35.6)") {
+        constexpr std::string_view src = R"(
+            module m;
+              import "DPI-C" function void f(input int);
+              initial f(.a(1));
+            endmodule)";
+        CHECK(lower_fail(src).find("cannot be bound by name") != std::string::npos);
+    }
+    SUBCASE("a named argument with an unnamed formal beside it (LRM 35.6)") {
+        constexpr std::string_view src = R"(
+            module m;
+              import "DPI-C" function void f(input int, input int b);
+              initial f(1, .b(2));
+            endmodule)";
+        CHECK(lower_fail(src).find("cannot be bound by name") != std::string::npos);
     }
 }
 
