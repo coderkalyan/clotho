@@ -935,14 +935,18 @@ static void vcd_start() {
     g_vcd.started = true;
 }
 
+// The simulation time of the wheel the dump runs on, or 0 when it has none (a call without one).
+static uint64_t vcd_now() {
+    return g_vcd.wheel != nullptr ? unwrap(g_vcd.wheel)->now() : 0;
+}
+
 extern "C" void rt_vcd_dumpvars(void* wheel, uint64_t tick_fs, const rt_vcd_row* rows, uint32_t n) {
     // Only the first call starts the dump. A later one changes nothing: a dump that
     // $dumpoff suspended is resumed by $dumpon alone (21.7.1.3), and the variables of
     // a running one are all dumped already. A call at a later time, which 21.7.1.2
     // does not allow, is ignored the same way, and reported once.
-    rt_wheel* w = static_cast<rt_wheel*>(wheel);
     if (g_vcd.started) {
-        if (unwrap(w)->now() != g_vcd.start_tick && !g_vcd.late_dumpvars_reported) {
+        if (vcd_now() != g_vcd.start_tick && !g_vcd.late_dumpvars_reported) {
             g_vcd.late_dumpvars_reported = true;
             std::fprintf(stderr,
                          "$dumpvars: called at a later simulation time than the first $dumpvars; "
@@ -953,7 +957,7 @@ extern "C" void rt_vcd_dumpvars(void* wheel, uint64_t tick_fs, const rt_vcd_row*
     if (!vcd_begin(wheel, tick_fs)) {
         return;
     }
-    g_vcd.start_tick = unwrap(w)->now();
+    g_vcd.start_tick = vcd_now();
     for (uint32_t i = 0; i < n; ++i) {
         vcd_row(rows[i]);
     }
