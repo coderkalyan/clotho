@@ -107,6 +107,8 @@ struct LowerError {
     ErrorReason    reason;
     std::string    message;
     ir::SourceSpan span;
+    // Set when rethrowing a cached failure whose diagnostic is already in diags_.
+    bool already_reported = false;
 
     [[nodiscard]] Diagnostic diagnostic(Severity severity = Severity::Error) const {
         return Diagnostic{ .severity = severity,
@@ -1752,13 +1754,8 @@ private:
             // %m and, worse, make a later `disable` believe it is inside a block
             // it is not (lower_disable searches this stack).
             named_blocks_.clear();
-            const Diagnostic d   = e.diagnostic();
-            const bool       dup = std::ranges::any_of(diags_, [&](const Diagnostic& prev) {
-                return prev.severity == d.severity && prev.span.start == d.span.start && prev.code == d.code &&
-                       prev.message == d.message;
-            });
-            if (!dup) {
-                diags_.push_back(d);
+            if (!e.already_reported) {
+                diags_.push_back(e.diagnostic());
             }
             poisoned_ = true;
         }

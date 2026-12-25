@@ -1289,7 +1289,7 @@ TEST_CASE("covergroup definition errors are reported at their own line") {
         CHECK(r.diagnostic_text().find(":6:") != std::string::npos);
     }
 
-    SUBCASE("parameterized module instantiated twice reports one error at the bin") {
+    SUBCASE("parameterized module instantiated twice reports each error at the bin") {
         const LowerResult r = lower_text("module sub #(parameter int W = 4);\n"
                                          "  bit [W-1:0] a;\n"
                                          "  int lim = 3;\n"
@@ -1306,8 +1306,10 @@ TEST_CASE("covergroup definition errors are reported at their own line") {
                                          "  sub #(4) u2();\n"
                                          "endmodule\n");
         REQUIRE(!r.ok);
-        CHECK(error_count(r) == 1);
-        CHECK(r.diagnostic_text().find(":6:") != std::string::npos);
+        CHECK(error_count(r) == 2);
+        const std::string d = r.diagnostic_text();
+        CHECK(d.find(":6:") != std::string::npos);
+        CHECK(d.find(":10:") == std::string::npos);
     }
 
     SUBCASE("embedded covergroup error points inside the class definition") {
