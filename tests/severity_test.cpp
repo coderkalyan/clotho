@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cstdio>
+#include <format>
 #include <string>
 #include <string_view>
 
@@ -1021,4 +1022,19 @@ TEST_CASE("a module-level deferred assertion is checked like an always_comb") {
     CHECK(count_occ(c.err, "low") == 2);
     CHECK(contains(c.err, "at 0 s: low"));
     CHECK(contains(c.err, "at 2 s: low"));
+}
+
+// LRM Syntax 16-1: only a deferred immediate assertion is a module item, and a
+// label does not make a simple one legal. In a procedure, and in the action of
+// a concurrent assertion (16.14.1), a simple one is legal.
+TEST_CASE("a simple immediate assertion is not a module item") {
+    for (const char* const item : { "assert (a);", "S: assert (a);", "C: cover (a);" }) {
+        const LowerResult r = lower_text(std::format("module m; logic a = 0; {} endmodule", item));
+        INFO(item);
+        CHECK_FALSE(r.ok);
+        CHECK(r.diagnostic_text().find("procedural") != std::string::npos);
+    }
+    CHECK(lower_text("module m; logic a = 0, clk = 0; initial S: assert (a); "
+                     "assert property (@(posedge clk) a) else assert (a); endmodule")
+            .ok);
 }

@@ -421,7 +421,7 @@ TEST_CASE("nonblocking assignment to a task output argument is rejected") {
             initial t(r);
         endmodule
     )";
-    CHECK(reject(src).find("subroutine-local variable") != std::string::npos);
+    CHECK(reject(src).find("subroutine formal") != std::string::npos);
 }
 
 // A nonblocking write to an unpacked-array element from a task defers through the

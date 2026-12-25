@@ -469,3 +469,22 @@ TEST_CASE("->> repeat of no count triggers in the current time step") {
         endmodule
     )") == "zero t=1\nnegative t=2\nunknown t=3\n");
 }
+
+// LRM 9.4.5: the trigger waits for the number of occurrences the count names,
+// one beyond any width of countdown included.
+TEST_CASE("->> repeat of a huge count keeps waiting") {
+    CHECK(run_capture(R"(
+        module top;
+          bit clk;
+          event wide, real_count;
+          initial @(wide) $display("wide");
+          initial @(real_count) $display("real");
+          initial begin
+            ->> repeat (64'h1_0000_0000) @(clk) wide;
+            ->> repeat (1e30) @(clk) real_count;
+            repeat (4) #1 clk = !clk;
+            $display("done");
+          end
+        endmodule
+    )") == "done\n");
+}

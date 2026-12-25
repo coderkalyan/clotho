@@ -1615,7 +1615,7 @@ bool Lowerer::intra_nb_delay_is_const_zero(const Expression& delay_expr) {
 }
 
 // Refuses the nonblocking targets that are legal and have no storage for the update to
-// commit to: a property that lives in an object, and a local or formal of a subroutine.
+// commit to: a property that lives in an object, and a formal of a subroutine.
 // slang rejects the illegal ones (LRM 6.21, 10.4.2).
 void Lowerer::check_nba_target(const Expression& lhs) {
     // TODO: nonblocking assignment to a property that lives in an object. The aggregate
@@ -1670,8 +1670,8 @@ void Lowerer::check_nba_target(const Expression& lhs) {
             const ValueSymbol& symbol = lhs.as<ValueExpressionBase>().symbol;
             check_property(symbol);
             if (fn_ctx_ != nullptr && fn_ctx_->localmap.contains(&symbol)) {
-                // TODO: nonblocking assignment to a static subroutine local / formal argument.
-                unsupported("nonblocking assignment to a subroutine-local variable is not supported");
+                // TODO: nonblocking assignment to a formal argument of a static subroutine.
+                unsupported("nonblocking assignment to a subroutine formal is not supported");
             }
             return;
         }
