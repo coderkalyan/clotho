@@ -349,3 +349,25 @@ endmodule
     CHECK(run_args({ top.string() }) == "a b\na b\na b\np q\n");
 }
 
+// -- `__LINE__` in multi-line macro usages (LRM 22.13, 22.2) ------------
+
+TEST_CASE("`__LINE__ in macro text expands to the last line of the usage") {
+    ScratchDir dir;
+    const auto top = dir.write("top.sv", R"(
+`define SHOW(x) $display("text %0d, arg %0d", `__LINE__, x)
+`define INNER `__LINE__
+`define OUTER(x) $display("nested %0d, arg %0d", `INNER, x)
+module t;
+  initial begin
+    `SHOW(
+      `__LINE__
+    );
+    `OUTER(
+      `__LINE__
+    );
+    `SHOW(`__LINE__);
+  end
+endmodule
+)");
+    CHECK(run_args({ top.string() }) == "text 9, arg 8\nnested 12, arg 11\ntext 13, arg 13\n");
+}

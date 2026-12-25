@@ -777,7 +777,6 @@ bug "math_and_bit_functions/random_upper_limit" #822 `$random` gives -2147483648
 bug "math_and_bit_functions/rtoi_out_of_range" #754 infinity and NaN convert to numbers, not x
 bug "math_and_bit_functions/bit_vector_string" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 bug "compiler_directives/argument_expanded_late" #786 macro arguments are expanded before substitution
-bug "compiler_directives/current_line_in_usage" #825 `__LINE__` in macro text gives the first line of the usage
 bug "compiler_directives/default_nettype_none_port" #504 illegal code accepted
 bug "compiler_directives/define_keyword_name" #504 illegal code accepted
 bug "compiler_directives/directive_in_directive" #504 illegal code accepted
