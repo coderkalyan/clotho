@@ -253,7 +253,6 @@ bug "class_inheritance/default_name_clash" #562 a name clash is reported at the 
 bug "class_inheritance/local_name_outer" #383 legal code rejected
 bug "class_inheritance/override_const_ref" #504 illegal code accepted
 bug "class_inheritance/scoped_pure_virtual" #382 a call of a pure virtual method is accepted
-bug "class_inheritance/super_new_not_first" #561 an extra error for the base arguments
 bug "class_inheritance/super_pure_redeclared" #382 a call of a pure virtual method is accepted
 bug "class_inheritance/super_pure_virtual" #382 a call of a pure virtual method is accepted
 bug "class_inheritance/super_virtual_chain" #667 the call is dispatched virtually
