@@ -966,3 +966,30 @@ TEST_CASE("data model: an output port copies into a 2-state member of a 4-state 
         endmodule
     )") == "9000005036\n");
 }
+
+// LRM 13.5.2: the copy-out through a `ref` formal checks the reference when it is made, after
+// the callee has had its chance to restructure the queue.
+TEST_CASE("an output through a ref that the callee outdates is a located fatal") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module t;
+          string q[$];
+          function automatic void set(output string s); q.push_back("b"); s = "new"; endfunction
+          function automatic void via(ref string s); set(s); endfunction
+          initial begin q = '{"old"}; via(q[0]); $display("%p", q); end
+        endmodule)");
+    CHECK(test::design_exit_code(run) != 0);
+    CHECK(run.err.find("is stale") != std::string::npos);
+}
+
+// LRM 4.9.3, 7.6: the right-hand side of a copy is taken before the target is written, also
+// where the two slices reach one array through two names.
+TEST_CASE("an overlapping slice copy through a ref port reads the old values") {
+    CHECK(test::run_design_captured(R"(
+        module sub(ref int p[4]);
+          initial begin #1 p[1:3] = top.r[0:2]; $display("%p", p); end
+        endmodule
+        module top;
+          int r[4] = '{1,2,3,4};
+          sub u(r);
+        endmodule)").out == "'{1, 1, 2, 3}\n");
+}

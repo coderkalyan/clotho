@@ -1227,7 +1227,7 @@ TEST_CASE("a signed narrow or very wide index into a queue is compared at its ow
 //
 // The rt_queue_* functions are linked into a design as bitcode when this build has it
 // (ir::runtime_bitcode_available): push and pop are inlined with the element
-// descriptor folded to constants, insert / delete / append_range are copied once per
+// descriptor folded to constants, insert and delete are copied once per
 // descriptor and left out of line, and so are the functions that copy and destroy an
 // element that owns heap. Without the bitcode a design calls the runtime's own
 // functions, which are the same code, so these cases look at the IR both ways; what the queue computes is held

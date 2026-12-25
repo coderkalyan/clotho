@@ -1626,6 +1626,11 @@ public:
     [[nodiscard]] std::span<const Diagnostic> recovered_diags() const {
         return diags_;
     }
+    // The first port that only the missing --allow-port-coercion refuses. Raised once
+    // every instance has passed, so a port that cannot be coerced is reported as that.
+    [[nodiscard]] const std::optional<LowerError>& port_needs_flag() const {
+        return port_needs_flag_;
+    }
     [[nodiscard]] bool poisoned() const {
         return poisoned_;
     }
@@ -2274,6 +2279,9 @@ private:
     void init_global_scope_signals(const Scope& scope);
 
     void build_inout_aliases(const InstanceSymbol& inst);
+
+    enum class PortShare : uint8_t { Ok, SelectPort, OtherWidth, NotWholeSignal };
+    static PortShare port_share(const PortSymbol& p, const Expression& conn);
 
     bool needs_port_coercion(const PortConnection& pc, const PortSymbol& p);
 
@@ -4833,13 +4841,6 @@ private:
                                  hir::Builder&                         b,
                                  ir::SourceLoc                         l);
 
-    void emit_fixed_array_into_dynarr(ir::Place         dst,
-                                      const Expression& src,
-                                      ir::Ref           dst_ty,
-                                      uint32_t          n,
-                                      hir::Builder&     b,
-                                      ir::SourceLoc     l);
-
     void emit_fixed_place_into_dynarr(ir::Place     dst,
                                       ir::Place     src_lv,
                                       ir::Ref       src_ty,
@@ -4860,12 +4861,6 @@ private:
                                          const Expression& src,
                                          hir::Builder&     b,
                                          ir::SourceLoc     l);
-
-    void emit_fixed_array_into_queue(ir::Place         dst,
-                                     const Expression& src,
-                                     ir::Ref           queue_ty,
-                                     hir::Builder&     b,
-                                     ir::SourceLoc     l);
 
     ir::Place lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b);
 
@@ -5491,7 +5486,9 @@ private:
 
     static bool is_array_lvalue_shape(const Expression& e);
 
-    bool array_copy_may_overlap(const Expression& dst, const Expression& src);
+    static bool selects_property(const Expression& e);
+
+    bool may_share_storage(const Expression& a, const Expression& b);
 
     ir::Place array_copy_source(const Expression& dst,
                                 const Expression& src,
@@ -6588,6 +6585,7 @@ private:
         // this_object_ where the actual was built: a default one is evaluated in the
         // scope of the subroutine's declaration then and now (LRM 13.5.3).
         std::optional<ThisObject> this_object;
+        bool                      only_if_changed = false; // a container, assigned if it differs
     };
 
     std::vector<ir::Operand> build_call_args(std::span<const FormalArgumentSymbol* const> formals,
@@ -6603,7 +6601,20 @@ private:
 
     bool place_in_container_payload(const Expression& e);
 
-    bool container_actual_needs_temp(const Expression& actual, ir::Ref actual_ty, ir::Ref formal_ty);
+    bool passes_own_storage(std::span<const FormalArgumentSymbol* const> formals,
+                            std::span<const Expression* const>           actuals,
+                            size_t                                       i,
+                            ir::Ref                                      formal_ty);
+
+    static const Expression& argument_source(const Expression& actual);
+
+    static bool selects_entry(const Expression& e);
+
+    static bool is_dpi_import(const FormalArgumentSymbol& formal);
+
+    bool import_may_take_storage(std::span<const FormalArgumentSymbol* const> formals,
+                                 std::span<const Expression* const>           actuals,
+                                 size_t                                       i);
 
     void emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
@@ -7095,6 +7106,7 @@ private:
     const InferredClockMap* inferred_clocks_ = nullptr;
     // Port coercion (LRM 23.3.3.1); see set_allow_port_coercion.
     bool allow_port_coercion_ = false;
+    std::optional<LowerError> port_needs_flag_;
     // See set_merge_ports.
     bool merge_ports_ = true;
     // The ports build_inout_aliases coerced to inout: wire_ports copies nothing for them.
