@@ -666,7 +666,6 @@ bug "file_input/fread_range" #799 `$fread` with an x or z `start` loads from add
 bug "file_input/fread_struct_memory" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets, and #383 legal code rejected
 bug "file_input/fread_struct" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets, and #383 legal code rejected
 bug "file_input/fread_union" #383 legal code rejected
-bug "file_input/ftell_ungetc" #800 `$ftell` returns -1 after `$ungetc` at the start of a file
 bug "file_input/scan_invalid_queue_element" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "file_input/scan_percent_space" #763 `$sscanf` and `$fscanf` do not skip white space before `%%`
 bug "file_input/scan_vertical_tab" #801 `$sscanf` and `$fscanf` skip a vertical tab as white space

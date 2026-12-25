@@ -3635,6 +3635,180 @@ TEST_CASE("$fgetc / $ungetc / $feof") {
     std::remove(path);
 }
 
+// LRM 21.3.5: a file has one position, the byte read or written next, and $ungetc
+// moves it back by one.
+TEST_CASE("reads, writes and $ungetc share one file position") {
+    const char* path = "clotho_position_test.txt";
+    write_file(path, "12 abcdef");
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, code, n;
+            string s;
+            initial begin
+                fd = $fopen(")") + path + R"(", "r+");
+                code = $fscanf(fd, "%d", n);   // the scan stops before the space
+                $display("%0d %0d", n, $ftell(fd));
+                code = $fseek(fd, 1, 1);
+                code = $ungetc("_", fd);
+                $fwrite(fd, "-");              // over the space, where $ftell is
+                code = $fgetc(fd);
+                $display("%c %0d", code, $ftell(fd));
+                code = $ungetc("x", fd);
+                $display("%0d", $ftell(fd));
+                $fflush;                       // keeps the pushed back character
+                code = $fseek(fd, 1, 1);       // 1 past where $ftell is now
+                code = $fgetc(fd);
+                $display("%c", code);
+                code = $fseek(fd, 0, 2);
+                code = $fgetc(fd);
+                code = $ungetc("z", fd);
+                $display("%0d", $feof(fd));
+                $fclose(fd);
+
+                fd = $fopen(")" + path + R"(", "a+");
+                code = $rewind(fd);
+                code = $fgetc(fd);
+                $fwrite(fd, "g");              // appended, wherever the position was
+                $display("%c %0d", code, $ftell(fd));
+                code = $rewind(fd);
+                code = $fgets(s, fd);
+                $display("%s", s);
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "12 2\na 4\n3\nb\n0\n1 10\n12-abcdefg\n");
+    std::remove(path);
+}
+
+// Only output moves the position (LRM 21.3.5): a write of nothing, and one that
+// fails, leave it and the pushed back character. A file opened for append starts at
+// its end (Table 21-6).
+TEST_CASE("only a successful output moves a file's position") {
+    const char* path = "clotho_no_output_test.txt";
+    write_file(path, "abc");
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, code;
+            string s, empty;
+            initial begin
+                fd = $fopen(")") + path + R"(", "r");
+                code = $ungetc("Z", fd);
+                $fwrite(fd, "q");
+                code = $fgetc(fd);
+                $display("%c", code);
+                $fclose(fd);
+                fd = $fopen(")" + path + R"(", "a+");
+                $display("%0d", $ftell(fd));
+                code = $rewind(fd);
+                code = $ungetc("Z", fd);
+                $fwrite(fd, "%s", empty);
+                code = $fgetc(fd);
+                $display("%c %0d", code, $ftell(fd));
+                $fwrite(fd, "d");
+                code = $rewind(fd);
+                code = $fgets(s, fd);
+                $display("%s", s);
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "Z\n3\nZ 0\nabcd\n");
+    std::remove(path);
+}
+
+// LRM 21.3.5: output to a file opened for append moves the position to the end of
+// the output, which drops a pushed back character. A write is no $fseek, so $feof
+// stays (LRM 21.3.8).
+TEST_CASE("output drops a pushed back character and keeps the end of file") {
+    const char* path = "clotho_append_unget_test.txt";
+    std::remove(path);
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, code;
+            initial begin
+                fd = $fopen(")") + path + R"(", "a+");
+                code = $fgetc(fd);
+                $fwrite(fd, "ab");
+                $display("%0d", $feof(fd) != 0);
+                code = $ungetc("Z", fd);
+                $fwrite(fd, "c");
+                $write("%0d ", $ftell(fd));
+                $display("%0d", $fgetc(fd));
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1\n3 -1\n");
+    std::remove(path);
+}
+
+// Table 21-6 opens "a" and "a+" at EOF, and "r+" at the start.
+TEST_CASE("$fopen leaves a file at the position its type says") {
+    struct Row {
+        const char* type;
+        const char* text; // of the file beforehand, or no file
+        const char* printed;
+    };
+    const char* path = "clotho_open_position_test.txt";
+    for (const Row& row : { Row{ "a", "abc", "3 -1\n" },
+                            Row{ "a", "", "0 -1\n" },
+                            Row{ "a", nullptr, "0 -1\n" },
+                            Row{ "a+", "abc", "3 -1\n" },
+                            Row{ "a+", "", "0 -1\n" },
+                            Row{ "a+", nullptr, "0 -1\n" },
+                            Row{ "r+", "abc", "0 97\n" },
+                            Row{ "r+", "", "0 -1\n" },
+                            Row{ "r+", nullptr, "-1 -1\n" } }) {
+        CAPTURE(row.type);
+        CAPTURE(row.printed);
+        std::remove(path);
+        if (row.text != nullptr) {
+            write_file(path, row.text);
+        }
+        const std::string src = std::string(R"(
+            module m;
+                integer fd;
+                initial begin
+                    fd = $fopen(")") +
+                                path + R"(", ")" + row.type + R"(");
+                    $write("%0d ", $ftell(fd));
+                    $display("%0d", $fgetc(fd));
+                    $fclose(fd); // Windows cannot remove an open file
+                end
+            endmodule
+        )";
+        CHECK(run_capture(src) == row.printed);
+    }
+    std::remove(path);
+}
+
+// LRM 21.3.4: only a file opened for reading can be read, so there is nothing to
+// push a character back onto.
+TEST_CASE("$ungetc fails on a file opened for writing only") {
+    const char* path = "clotho_ungetc_write_test.txt";
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, code;
+            string s;
+            initial begin
+                fd = $fopen(")") + path + R"(", "w");
+                $fwrite(fd, "ab");
+                code = $ungetc("X", fd);
+                $display("%0d %0d", code, $ftell(fd));
+                $fwrite(fd, "c");
+                $fclose(fd);
+                fd = $fopen(")" + path + R"(", "r");
+                code = $fgets(s, fd);
+                $display("%s", s);
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "-1 2\nabc\n");
+    std::remove(path);
+}
+
 // $ferror reports a clear stream as code 0 (the message write-back path).
 TEST_CASE("$ferror on a clear stream returns 0") {
     const char* path = "clotho_ferror_test.txt";
