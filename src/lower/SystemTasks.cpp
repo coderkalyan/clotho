@@ -1126,9 +1126,7 @@ static bool holds_class_handle(const slang::ast::Type& t) {
 //
 // The place to read is the operand's own storage when it names one, and otherwise
 // a temporary the expression is built into by the ordinary whole-value store (a
-// concatenation, a conditional, a slice). A function that returns a dynamically
-// sized type is an error in the LRM ("It shall be an error to enclose a function
-// that returns a dynamically sized data type"), as it would have to be evaluated.
+// concatenation, a conditional, a slice).
 //
 // An operand that is, or holds, a class handle is refused before its type's size is
 // taken: the bits are those of the objects the handles refer to (11.4.14.1), which no type
@@ -1154,6 +1152,10 @@ ir::Index Lowerer::bits_of_expr(const Expression& e, hir::Builder& b, ir::Source
     if (is_struct_lvalue_shape(bare)) {
         return bitstream_width(lower_lvalue(bare, b, Access::Read), t, b, l);
     }
+    // slang rejects a dynamically sized call that is itself the operand
+    // (patches/slang-bits-dynamic-call.patch), so a call found here is under a cast. One
+    // that is not a constant is refused. A `string'` cast does not get here
+    // (lower_bit_query) and runs its call, against 20.6.2 (#640).
     if (bare.kind == ExpressionKind::Call) {
         if (bare.type->isFixedSize()) {
             unsupported("$bits of a call converted to a dynamically sized type is not supported");

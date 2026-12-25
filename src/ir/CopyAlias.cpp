@@ -94,7 +94,7 @@ std::optional<Copy> pure_copy(const InternPool& pool, const Unit& u, uint32_t k)
     // would anticipate; a program's continuous assignment runs in the Reactive
     // region (reactive_home, LRM 24.3.1), which an alias would leave.
     if (p.activation != Activation::Always || !p.self_start || p.starts_after_procedures || p.reactive_home ||
-        p.spawn_root || p.wait_events.size() != 1 || ir.inst_count() != 4) {
+        p.caller_kind == CallerKind::Allowed || p.wait_events.size() != 1 || ir.inst_count() != 4) {
         return std::nullopt;
     }
     const WaitEvent& w = p.wait_events[0];
