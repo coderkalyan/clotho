@@ -2465,7 +2465,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 args.push_back(agg_input_actual(src, pty, b, l));
                 continue;
             }
-            if (dir == slang::ast::ArgumentDirection::In && !flat) {
+            if (passes_own_storage(src, dir, pty)) {
                 args.push_back(lower_lvalue(src, b, Access::Read));
                 continue;
             }
@@ -2517,25 +2517,17 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 continue;
             }
             if (dir == slang::ast::ArgumentDirection::In) {
-                if (is_handle_expr(src)) {
-                    const ir::Ref        src_ty      = lower_type(*src.type);
-                    const ir::Type::Kind src_kind    = std::get<ir::Type>(module_.pool.get(src_ty)).kind;
-                    const ir::Type::Kind formal_kind = std::get<ir::Type>(module_.pool.get(pty)).kind;
-                    if (src_kind != formal_kind) {
-                        // A queue formal bound to a dynamic array or the reverse (LRM
-                        // 7.5.1, 7.10.2): the callee copies in from a handle of its
-                        // formal's kind, so the actual is assigned to one first.
-                        const ir::Place temp = make_arg_temp(pty, b, l);
-                        b.container_copy(temp, lower_lvalue(src, b, Access::Read), l);
-                        args.push_back(temp);
-                        continue;
-                    }
+                if (is_handle_expr(src) && !passes_own_storage(src, dir, pty)) {
+                    const ir::Place temp = make_arg_temp(pty, b, l);
+                    b.container_copy(temp, lower_lvalue(src, b, Access::Read), l);
+                    args.push_back(temp);
+                    continue;
                 }
                 args.push_back(lower_lvalue(*actual, b, Access::Read));
                 continue;
             }
-            const ir::Ref src_ty = lower_type(*src.type);
-            if (container_actual_needs_temp(src, src_ty, pty)) {
+            if (!passes_own_storage(src, dir, pty)) {
+                const ir::Ref src_ty = lower_type(*src.type);
                 // Hand the callee a temp of its formal's type and assign the temp to
                 // the actual after the call (LRM 13.5: copy-out is an assignment).
                 const ir::Place temp = make_arg_temp(pty, b, l);
@@ -2651,10 +2643,17 @@ bool Lowerer::place_in_container_payload(const Expression& e) {
     }
 }
 
-// Whether a container output / inout formal cannot be handed its actual's own
-// handle. The callee copies its formal back through the handle it is given when
-// it returns, as a container of its formal's type, so the actual has to be one
-// of that kind, at an address that is still the actual's then:
+// Whether a subroutine is handed the storage of an aggregate or container actual itself,
+// rather than a temporary of its formal's type.
+//
+// An aggregate callee copies its formal in from the pointer it is given, so an `input` of
+// canonical aggregate storage (a type that holds a struct) goes by its own pointer. A flat
+// array's module storage may lack the z plane the formal has (mark_never_z), and an `output`
+// or `inout` write has to reach the actual as an assignment, or its waiters do not wake.
+//
+// A container callee copies in from, and back out through, the handle it is given, as a
+// container of its formal's type, so the actual has to be one of that kind. For an `output`
+// or `inout` it also has to stay where it is until the callee returns:
 //
 //   - A bounded queue actual: the callee knows only its formal's bound, and the
 //     copy-out truncates to the actual's (LRM 7.10.5).
@@ -2662,13 +2661,18 @@ bool Lowerer::place_in_container_payload(const Expression& e) {
 //     the two handles are different records.
 //   - An actual inside another container's payload (`qq[0]`, `sq[i].q`): a task
 //     can suspend, and the payload can have moved by the time it returns.
-bool Lowerer::container_actual_needs_temp(const Expression& actual, ir::Ref actual_ty, ir::Ref formal_ty) {
+bool Lowerer::passes_own_storage(const Expression& actual, slang::ast::ArgumentDirection dir, ir::Ref formal_ty) {
+    const bool in = dir == slang::ast::ArgumentDirection::In;
+    if (!is_handle_ref(formal_ty)) {
+        return in && contains_struct_ref(formal_ty);
+    }
+    const ir::Ref        actual_ty   = lower_type(*actual.type);
     const auto&          at          = std::get<ir::Type>(module_.pool.get(actual_ty));
     const ir::Type::Kind formal_kind = std::get<ir::Type>(module_.pool.get(formal_ty)).kind;
-    if (at.kind != formal_kind || (at.kind == ir::Type::Kind::Queue && at.left != 0)) {
-        return true;
+    if (at.kind != formal_kind) {
+        return false;
     }
-    return place_in_container_payload(actual);
+    return in || ((at.kind != ir::Type::Kind::Queue || at.left == 0) && !place_in_container_payload(actual));
 }
 
 // Copy the value at place `src` into place `dst`, both of `type`, with assignment's

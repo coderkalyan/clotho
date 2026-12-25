@@ -6538,7 +6538,7 @@ private:
 
     bool place_in_container_payload(const Expression& e);
 
-    bool container_actual_needs_temp(const Expression& actual, ir::Ref actual_ty, ir::Ref formal_ty);
+    bool passes_own_storage(const Expression& actual, slang::ast::ArgumentDirection dir, ir::Ref formal_ty);
 
     void emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
