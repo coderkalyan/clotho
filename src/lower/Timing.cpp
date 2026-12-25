@@ -1329,6 +1329,7 @@ bool Lowerer::skew_delay_is_zero(const Expression& delay) {
     }
     const slang::ConstantValue cv = fold_const(delay, Fold::Required);
     if (!cv.isInteger() || cv.integer().hasUnknown() || (cv.integer().isSigned() && cv.integer().isNegative())) {
+        cur_range_ = delay.sourceRange;
         illegal("a clocking skew delay must be a time literal or a constant that evaluates to a non-negative "
                 "integer (LRM 14.3)");
     }
@@ -1413,6 +1414,16 @@ void Lowerer::collect_clocking_block(const ClockingBlockSymbol& cb) {
                     "scheduler to iterate back around the outer loop through Observed), so it would "
                     "sample a full time slot late -- clock it from a design signal, which is what LRM "
                     "24.4 asks for anyway");
+    }
+
+    // A block's `default` skews are checked whether or not a clockvar takes them: LRM 14.3 gives
+    // their delay the same rule, and zero_input_skew and check_output_skew reach a default only
+    // through a clockvar. The value is not needed here; the call refuses an illegal delay.
+    for (const ClockingSkew& skew : { cb.getDefaultInputSkew(), cb.getDefaultOutputSkew() }) {
+        if (skew.hasValue() && skew.edge == slang::ast::EdgeKind::None &&
+            skew.delay->kind == TimingControlKind::Delay) {
+            skew_delay_is_zero(skew.delay->as<DelayControl>().expr);
+        }
     }
 
     ClockingBlockState st;

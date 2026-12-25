@@ -184,18 +184,25 @@ TEST_CASE("an edge-based skew is refused") {
 
 // LRM 14.3: the skew is "either a time literal or a constant expression that evaluates to a
 // non-negative integer value". An x or z bit and a real without a unit are neither, so each is
-// illegal, for an input and for an output.
+// illegal, for an input, an output and a default, which a block without clockvars also refuses.
 TEST_CASE("a clocking skew that is no time literal or non-negative integer is illegal") {
-    for (const std::string skew : { "input #(4'bx) d;", "output #(4'bx) d;", "input #1.5 d;" }) {
+    for (const std::string skew : { "input #(4'bx) d;",
+                                    "output #(4'bx) d;",
+                                    "input #1.5 d;",
+                                    "default input #1.5;",
+                                    "default output #(4'bx);" }) {
         INFO(skew);
         const LowerResult r = lower_text(std::string("module t;\n"
                                                      "  bit clk = 0, d = 0;\n"
-                                                     "  clocking cb @(posedge clk); ") +
+                                                     "  clocking cb @(posedge clk);\n"
+                                                     "    ") +
                                          skew +
-                                         " endclocking\n"
+                                         "\n"
+                                         "  endclocking\n"
                                          "  initial #1 $finish;\n"
                                          "endmodule\n");
-        clotho::test::check_error(r, ErrorReason::Illegal, "non-negative integer");
+        const Diagnostic& e = clotho::test::check_error(r, ErrorReason::Illegal, "non-negative integer");
+        CHECK(e.rendered.find(":4:") != std::string::npos);
     }
 }
 
