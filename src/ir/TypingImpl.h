@@ -101,6 +101,7 @@ ValueType compute_type(const Module& m, const BasicIrView<I>& ir, Index i, std::
             // All overrides share the statically-resolved method's return type.
             return value_type_of(pool, m.function(ir.template extra_data<VirtualCallInfo>(p.extra).func).return_type);
         case Tag::ClassNew:
+        case Tag::ClassNewBare:
             return value_type_of(pool, p.ref);
         case Tag::BitSelect:
             return { 1, of(p.binary.l).four_state };

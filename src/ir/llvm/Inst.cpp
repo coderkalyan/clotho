@@ -240,7 +240,8 @@ void BodyEmitter::lower_inst(Index i) {
             set_lvalue(i, lv);
             return;
         }
-        case Inst::Tag::ClassNew: {
+        case Inst::Tag::ClassNew:
+        case Inst::Tag::ClassNewBare: {
             // The allocator returns the object's first byte already zeroed, so no memset is needed.
             const Ref       class_ref = p.ref;
             llvm::Value*    body      = nullptr;
@@ -257,7 +258,7 @@ void BodyEmitter::lower_inst(Index i) {
             // LRM 8.20, 8.16. Store the descriptor before initializing the body because event
             // initialization can collect, and rt_gc_find_object recognizes objects by this word.
             b_.CreateStore(design_.class_vptr(class_ref), b_.CreateStructGEP(design_.members_ty(class_ref), body, 0));
-            emit_class_body_init(class_ref, body);
+            emit_class_body_init(class_ref, body, ir_->tag(i) == Inst::Tag::ClassNewBare);
             set_value(i, two_val(b_.CreatePtrToInt(body, b_.getInt64Ty())));
             return;
         }

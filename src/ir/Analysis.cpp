@@ -1160,6 +1160,7 @@ struct ValueSweep {
                     break;
 
                 case Inst::Tag::ClassNew:
+                case Inst::Tag::ClassNewBare:
                     // The object handle is a 2-state 64-bit pointer; never x/z.
                     val_z[raw] = 0;
                     val_x[raw] = 0;

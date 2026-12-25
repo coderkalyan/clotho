@@ -296,7 +296,7 @@ private:
                 break;
             case Inst::PayloadKind::Ref:
                 // ClassNew's ref is the class *type*, not an interned value.
-                if (tag == Inst::Tag::ClassNew) {
+                if (tag == Inst::Tag::ClassNew || tag == Inst::Tag::ClassNewBare) {
                     render_type(p.ref);
                 } else {
                     render_constant(p.ref);

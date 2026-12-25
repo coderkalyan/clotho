@@ -126,11 +126,17 @@ private:
     enum class GcRootOp : uint8_t { Add, Remove };
     void emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base);
 
-    void emit_class_body_init(Ref class_ref, llvm::Value* body_ptr);
+    // `events_only`: the events alone, leaving the rest zero for emit_class_reset.
+    void emit_class_body_init(Ref class_ref, llvm::Value* body_ptr, bool events_only = false);
 
-    // Members [first, first + count) of the object at `body_ptr` back to their power-on
-    // values, releasing what they own (LRM 8.7).
+    // Members [first, first + count) of the object at `body_ptr` to their power-on
+    // values, releasing what they own (LRM 8.7). Events keep the object they name.
     void emit_class_reset(Ref class_ref, llvm::Value* body_ptr, uint32_t first, uint32_t count);
+
+    // emit_class_reset of one value that holds an event or a container, leaf by leaf: an
+    // event is left alone, and a container is emptied in place, as delete() does, so that
+    // a ref to one of its elements stays valid (LRM 13.5.2).
+    void emit_leaf_reset(Ref type, llvm::Value* base, std::vector<llvm::Value*>& path, llvm::Type* root_ty);
 
     void emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref type);
 

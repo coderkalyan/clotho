@@ -6155,19 +6155,12 @@ private:
 
     void build_randops_body(const slang::ast::ClassType& clt, ir::Ref class_ref, ir::FunctionId id);
 
-    // `constructing`: the arguments are written in a constructor of the object, so
-    // evaluating them can reach it.
     void emit_ctor_call(const slang::ast::ClassType&       clt,
                         const SubroutineSymbol*            ctor,
                         std::span<const Expression* const> actuals,
                         ir::Index                          handle,
                         hir::Builder&                      b,
-                        ir::SourceLoc                      l,
-                        bool                               constructing = false);
-
-    // Puts the properties that `clt` itself declares back to their uninitialized
-    // values (LRM 8.7).
-    void reset_class_properties(const slang::ast::ClassType& clt, ir::Index handle, hir::Builder& b);
+                        ir::SourceLoc                      l);
 
     void emit_construction_start(const slang::ast::ClassType&       clt,
                                  ir::Index                          handle,
@@ -6177,7 +6170,12 @@ private:
 
     void check_default_base_ctor(const slang::ast::ClassType& clt);
 
-    void emit_class_property_inits(const slang::ast::ClassType& clt, ir::Index handle, hir::Builder& b);
+    // `initialized`: class_new left the properties their uninitialized values and
+    // nothing has run since.
+    void emit_class_property_inits(const slang::ast::ClassType& clt,
+                                   ir::Index                    handle,
+                                   hir::Builder&                b,
+                                   bool                         initialized = false);
 
     // What `this` means where lowering stands (LRM 8.11): the object of the
     // innermost default argument value or property initializer, else the method's

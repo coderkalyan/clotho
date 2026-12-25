@@ -39,8 +39,11 @@ OPCODE(IfaceSignal,           "iface_signal",             OpExtra,     fx::none,
 // LRM 8.7: allocates and power-on initializes the object, yields its handle. The constructor is a
 // separate Call, with the handle spliced as `this`.
 OPCODE(ClassNew,              "class_new",                Ref,         fx::none,    ty::custom)
-// LRM 8.7: op is an object body's lvalue. Puts a range of its members back to their uninitialized
-// values, releasing what they own. The change notifiers in the range stay.
+// As class_new, but the body is all zero except its events and change notifiers. The class_reset
+// of each class of the chain must follow (LRM 8.7).
+OPCODE(ClassNewBare,          "class_new_bare",           Ref,         fx::none,    ty::custom)
+// LRM 8.7: op is an object body's lvalue. Gives a range of its members their uninitialized values,
+// releasing what they own. An event keeps the object it names.
 OPCODE(ClassReset,            "class_reset",              OpExtra,     fx::none,    ty::none,      ClassResetInfo)
 // The one op that turns a reference handle into a body lvalue.
 OPCODE(HandleDeref,           "handle_deref",             OpType,      fx::none,    ty::none)
