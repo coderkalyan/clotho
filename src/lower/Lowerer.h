@@ -4763,6 +4763,8 @@ private:
 
     static std::string escape_sv_ident(std::string_view text);
 
+    static std::string build_generate_path(const Scope* scope, bool escape);
+
     static std::string generate_path(const Scope* scope);
 
     // Unescaped generate-block path for signal prefixes and DPI scope names.

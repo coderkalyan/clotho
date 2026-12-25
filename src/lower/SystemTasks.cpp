@@ -2587,7 +2587,7 @@ std::string Lowerer::escape_sv_ident(std::string_view text) {
     return out;
 }
 
-static std::string build_generate_path(const Scope* scope, bool escape) {
+std::string Lowerer::build_generate_path(const Scope* scope, bool escape) {
     std::string path;
     for (const Scope* s = scope; s != nullptr; s = s->asSymbol().getParentScope()) {
         const Symbol& sym = s->asSymbol();
@@ -2601,8 +2601,8 @@ static std::string build_generate_path(const Scope* scope, bool escape) {
         const Scope*      up    = sym.getParentScope();
         const bool        entry = up != nullptr && up->asSymbol().kind == SymbolKind::GenerateBlockArray;
         const std::string seg =
-          entry ? Lowerer::gen_entry_name(up->asSymbol().as<GenerateBlockArraySymbol>(), block, escape)
-                : (escape ? Lowerer::escape_sv_ident(block.getExternalName()) : std::string(block.getExternalName()));
+          entry ? gen_entry_name(up->asSymbol().as<GenerateBlockArraySymbol>(), block, escape)
+                : (escape ? escape_sv_ident(block.getExternalName()) : std::string(block.getExternalName()));
         path.insert(0, "." + seg);
     }
     return path;
