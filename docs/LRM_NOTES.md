@@ -3885,8 +3885,7 @@ value or array of values", and a queue of elements is an array of values. Deviat
 the locators (#65) and the reductions (#717) on associative arrays.
 - `item.index` can be asked only about dimension 1, and another dimension is an error, at run time
 if the number is not constant: a method visits the elements of one dimension, so it has one index.
-Against it, 7.12.4 numbers the higher dimensions. Deviation: a constant one is reported as
-unsupported (#738).
+Against it, 7.12.4 numbers the higher dimensions.
 - `q.min(, i)` is legal and `i` is unused: the syntax allows it, and only an iterator argument
 "without also specifying a with clause" is banned. Against it, the reason for that ban applies to
 `i` too. Deviation: Clotho rejects it (#383).
@@ -3901,7 +3900,7 @@ Ruled by the LRM judges (Inferred).
 
 - `unique`, `min` and `max` without `with` are illegal on class handles and unpacked structures:
 the clause may be omitted only "if the relational operators (<, >, ==) are defined" for the element
-type. No passage speaks against it. Deviation: Clotho accepts class handles (#736).
+type. No passage speaks against it.
 - `unique` and `unique_index` compare bit for bit, x and z included; each NaN is its own entry and
 0.0 and -0.0 are one. The result has one entry "for each of the expression values found", and x is
 a value. Against it, 7.12.1 names `==`, not `===`.
@@ -3977,7 +3976,8 @@ Ruled by the LRM judges (Inferred).
 
 - `%s` of zero prints nothing, and the zero bytes that pad a byte array on the right are not
 printed: `byte b[0:4]` holding `hi` prints `hi`, since "leading zeros are never printed" and 5.9
-pads that side of an array. Against it, the `$value$plusargs` example shows padding.
+pads that side of an array. Against it, the `$value$plusargs` example shows padding. A zero
+  element between two characters prints as a zero byte does in a packed value (note 33).
 - `%c` prints the low byte of its argument, `B` for `16'h4142`: a conversion to fewer bits drops the
 upper ones. Against it, no sentence covers nonzero upper bits.
 - A string literal that supplies the value of a `%s` is plain text: `$display("%s", "100%d")` prints
@@ -4272,7 +4272,7 @@ formats".
 - `precision_number` counts fractional digits, and a negative one is an error: the example calls 5
 "five fractional digits". Against it, the range is stated for it and `units_number` alike.
 - `$timeformat` takes four arguments or none: the syntax brackets them as one group. Against it, the
-table gives a default for each. Deviation: two are reported as unsupported (#829).
+table gives a default for each.
 - An out-of-range argument is an error, and that call changes nothing: units "shall be integers in
 the range from 2 to -15". Against it, the clause never says "error". Deviation: not checked (#576).
 - The default unit of `%t` is the global precision, whichever construct set it. Against it, the
