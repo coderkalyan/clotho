@@ -6516,13 +6516,11 @@ private:
 
     // One output / inout argument's copy-back record: the caller temp holding the
     // formal's value, the actual to assign it to at completion, and the formal's type.
+    // The actual is bound before the call, so its indices are evaluated once (LRM 13.5).
     struct CopyOutArg {
         ir::Place               temp;
-        const Expression*       actual;
+        AssignTarget            target;
         const slang::ast::Type* formal_ty;
-        // default_arg_this_ where the actual was built: a default one is evaluated in the
-        // scope of the subroutine's declaration then and now (LRM 13.5.3).
-        std::optional<CtorThis> default_this;
     };
 
     std::vector<ir::Operand> build_call_args(std::span<const FormalArgumentSymbol* const> formals,

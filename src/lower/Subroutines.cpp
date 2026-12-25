@@ -2442,7 +2442,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 }
                 const ir::Place temp = make_canonical_agg_temp(pty, b, l);
                 args.push_back(temp);
-                outs.push_back(CopyOutArg{ temp, &src, formal_ty, default_arg_this_ });
+                outs.push_back(CopyOutArg{ temp, bind_target(src, b), formal_ty });
                 continue;
             }
             // A slice is a legal whole-array actual (LRM 7.4.5): same element
@@ -2470,6 +2470,10 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 continue;
             }
             const ir::Place temp = make_canonical_agg_temp(pty, b, l);
+            std::optional<AssignTarget> target;
+            if (dir != slang::ast::ArgumentDirection::In) {
+                target = bind_target(src, b);
+            }
             if (dir != slang::ast::ArgumentDirection::Out) {
                 // An indexed slice fills the temp position-wise (it has no
                 // anchored lvalue to copy from); anything else copies whole.
@@ -2480,11 +2484,13 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                                             b,
                                             l);
                 } else {
-                    emit_agg_copy(temp, lower_lvalue(src, b, Access::Read), pty, b, l);
+                    const ir::Place from =
+                      target ? std::get<ir::Place>(target->storage) : lower_lvalue(src, b, Access::Read);
+                    emit_agg_copy(temp, from, pty, b, l);
                 }
             }
-            if (dir != slang::ast::ArgumentDirection::In) {
-                outs.push_back(CopyOutArg{ temp, &src, formal_ty, default_arg_this_ });
+            if (target) {
+                outs.push_back(CopyOutArg{ temp, *target, formal_ty });
             }
             args.push_back(temp);
             continue;
@@ -2530,12 +2536,13 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 const ir::Ref src_ty = lower_type(*src.type);
                 // Hand the callee a temp of its formal's type and assign the temp to
                 // the actual after the call (LRM 13.5: copy-out is an assignment).
-                const ir::Place temp = make_arg_temp(pty, b, l);
+                const ir::Place    temp   = make_arg_temp(pty, b, l);
+                const AssignTarget target = bind_target(src, b);
                 if (dir == slang::ast::ArgumentDirection::InOut) {
-                    b.container_copy(temp, lower_lvalue(src, b, Access::Read), l);
+                    b.container_copy(temp, std::get<ir::Place>(target.storage), l);
                 }
                 args.push_back(temp);
-                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), default_arg_this_ });
+                outs.push_back(CopyOutArg{ temp, target, &formals[i]->getType() });
                 continue;
             }
             args.push_back(lower_lvalue(src, b, Access::Write));
@@ -2565,16 +2572,16 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             // `coerce` (a plane resize) nor a plain `assign` performs.
             illegal("an output/inout string argument requires a string actual (LRM 6.16)");
         }
-        const ir::Place temp = make_arg_temp(pty, b, l);
+        const ir::Place    temp   = make_arg_temp(pty, b, l);
+        const AssignTarget target = bind_target(*actual, b);
         if (dir == slang::ast::ArgumentDirection::InOut) {
             // Copy-in: temp = (parameter type) actual. A string handle passes with
             // no resize (the write deep-copies it), like the In case above.
-            const ir::Index in = is_string_ref(pty) ? lower_expr(*actual, b)
-                                                    : coerce(lower_expr(*actual, b), *actual->type, pty, b, l);
-            b.assign(temp, in, l);
+            const ir::Index value = narrow_to_declared(read_target(target, b, l), *actual->type, b, l);
+            b.assign(temp, is_string_ref(pty) ? value : coerce(value, *actual->type, pty, b, l), l);
         }
         args.push_back(temp);
-        outs.push_back(CopyOutArg{ temp, actual, &formals[i]->getType(), default_arg_this_ });
+        outs.push_back(CopyOutArg{ temp, target, &formals[i]->getType() });
     }
     return args;
 }
@@ -2615,8 +2622,7 @@ ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, hir::Bui
 // Assign each output / inout temp to its actual after the call (LRM 13.5).
 void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, hir::Builder& b, ir::SourceLoc l) {
     for (const CopyOutArg& oc : outs) {
-        const Restore<std::optional<CtorThis>> scope(default_arg_this_, oc.default_this);
-        write_target_from(bind_target(*oc.actual, b), oc.temp, *oc.formal_ty, b, l);
+        write_target_from(oc.target, oc.temp, *oc.formal_ty, b, l);
     }
 }
 
