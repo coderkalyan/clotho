@@ -684,6 +684,28 @@ void event_keep(rt_event* e);
 // Queue.cpp. Grow the ring, if it has to, so that it holds `need` elements.
 void queue_reserve(rt_queue* h, uint64_t need, uint64_t stride, const rt_alloc_site* site);
 
+// Containers.cpp. Default-constructs elements [first, count) of `buf`, rooting `buf`
+// while constructing elements that allocate from the collector.
+void elem_init_unpublished(const rt_elem_ops* o, uint8_t* buf, uint64_t first, uint64_t count);
+
+// Hand what `src` owns to `dst`, which gives up what it had, and leave `src` empty. A
+// nonblocking assignment commits this way: its value was deep-copied into `src` in the
+// Active region, so the NBA region makes no second copy. Both containers changed, so both
+// epochs advance, `dst`'s in `clear_handle`, which empties a container and frees its buffer.
+template<typename Handle, typename Clear>
+void move_contents(Handle* dst, Handle* src, Clear clear_handle) {
+    if (dst == src) {
+        return;
+    }
+    clear_handle(dst);
+    const uint64_t dst_epoch = dst->epoch;
+    const uint64_t src_epoch = src->epoch;
+    *dst                     = *src;
+    dst->epoch               = dst_epoch;
+    *src                     = Handle{};
+    src->epoch               = src_epoch + 1;
+}
+
 } // namespace rt_internal
 
 // Defined in Io.cpp, set by rt_run in Scheduler.cpp.
