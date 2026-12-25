@@ -1160,8 +1160,8 @@ Index BasicBuilder<I>::report_if(Index predicate, ReportKind kind, SourceLoc loc
 }
 
 template<class I>
-Index BasicBuilder<I>::fflush(Index handle, SourceLoc loc) {
-    return emit({ Tag::Fflush, builder_detail::pay(&InstPayload::unary, handle) }, loc);
+Index BasicBuilder<I>::fflush(Index handle, uint32_t has_arg, SourceLoc loc) {
+    return emit({ Tag::Fflush, InstPayload{ .op_imm = { handle, has_arg } } }, loc);
 }
 
 template<class I>

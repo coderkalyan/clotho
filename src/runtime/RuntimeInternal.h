@@ -339,6 +339,7 @@ inline int zero_fd_error = 0;
 void io_ensure_init();
 
 std::string unpack_ascii(const char* buf, uint32_t len);
+std::string unpack_string(const char* buf, uint32_t len);
 
 // -- SystemVerilog string representation --
 //
@@ -505,8 +506,10 @@ void real_to_words(double v, uint64_t* out, uint32_t words);
 double wide_to_double(const uint64_t* val, uint32_t width, bool is_signed);
 float  wide_to_float(const uint64_t* val, uint32_t width, bool is_signed);
 
+// LRM 21.3.4.3 a): blanks, tabs, newlines and formfeeds. A carriage return is part of a newline, and a
+// vertical tab is no white space (docs/LRM_NOTES.md, note 69).
 inline bool scan_ws(int c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
 }
 
 void append_finish_time(std::string& out, uint64_t now);

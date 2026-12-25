@@ -1712,8 +1712,13 @@ ir::Signal Lowerer::declare_local(const ValueSymbol& vs) {
     }
 
     ir::SignalInfo info;
-    info.name       = prefix_ + std::string(vs.name);
-    info.loc        = to_source_loc(vs.location);
+    // Temp variables (array-method iterators, pattern variables) can share a name in
+    // one package or module scope, so give their signal storage a unique internal name
+    // while leaving `info.vcd.name` unchanged.
+    const bool is_temp = vs.kind == SymbolKind::Iterator || vs.kind == SymbolKind::PatternVar;
+    info.name =
+      is_temp ? prefix_ + "__" + std::string(vs.name) + std::to_string(next_temp_id()) : prefix_ + std::string(vs.name);
+    info.loc = to_source_loc(vs.location);
     describe_declaration(info, vs, vs.getParentScope());
     info.type       = lower_type(vs.getType());
     info.dir        = ir::SignalInfo::Direction::Internal;

@@ -662,9 +662,9 @@ public:
                    uint32_t                defer = 0,
                    Index                   path  = kNoIndex,
                    std::string_view        tail  = {});
-    // $fflush: flush the descriptor `handle`'s output buffers. The no-argument
-    // form passes a constant 0 (the runtime flushes every open stream).
-    Index fflush(Index handle, SourceLoc loc);
+    // $fflush: flush the descriptor `handle`'s output buffers when `has_arg` is
+    // 1, or every open stream when `has_arg` is 0 (LRM 21.3.6).
+    Index fflush(Index handle, uint32_t has_arg, SourceLoc loc);
     // Report an event of `kind` at `loc` when the 1-bit `predicate` is true.
     Index report_if(Index predicate, ReportKind kind, SourceLoc loc);
     // $readmemh / $readmemb: load the file `filename` names into the array at

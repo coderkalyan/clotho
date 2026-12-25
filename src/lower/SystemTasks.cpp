@@ -636,11 +636,13 @@ ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, hir::
     }
     const std::string_view  fmt      = fmt_e->as<StringLiteral>().getValue();
     const std::vector<char> convs    = scan_conversion_chars(fmt);
-    const auto              out_args = args.subspan(2);
-    if (out_args.size() != convs.size()) {
+    const auto              outputs  = args.subspan(2);
+    if (outputs.size() < convs.size()) {
         unsupported("$fscanf / $sscanf has " + std::to_string(convs.size()) + " conversion(s) but " +
-                    std::to_string(out_args.size()) + " output argument(s)");
+                    std::to_string(outputs.size()) + " output argument(s)");
     }
+    // LRM 21.3.4.3: excess arguments are ignored; only those with a conversion are lowered.
+    const auto out_args = outputs.first(convs.size());
     // The source lowers as a value (FD) or a packed string ($sscanf).
     const ir::Index         source = is_sscanf ? lower_string_arg(*args[0], b) : lower_expr(*args[0], b);
     std::vector<AssignTarget> targets;
@@ -2281,10 +2283,10 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
             const MemTarget  mem       = lower_mem_target(target, b, Access::Write);
             ir::Index        start     = ir::kNoIndex;
             ir::Index        cnt       = ir::kNoIndex;
-            if (args.size() >= 3) {
+            if (args.size() >= 3 && args[2]->kind != ExpressionKind::EmptyArgument) {
                 start = lower_address_arg(*args[2], b, /*write=*/false);
             }
-            if (args.size() >= 4) {
+            if (args.size() >= 4 && args[3]->kind != ExpressionKind::EmptyArgument) {
                 cnt = lower_address_arg(*args[3], b, /*write=*/false);
             }
             const ir::FreadMemInfo info{ .start      = start,
@@ -2296,10 +2298,8 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
                                          .slice      = mem.slice };
             return b.fread_mem(fd, *mem.target, info, l);
         }
-        if (args.size() != 2) {
-            unsupported("$fread into a scalar variable takes exactly two arguments");
-        }
-        // NOTE: as for $fgets, a read that gets nothing leaves the target alone (21.3.4.4).
+        // NOTE: start and count are ignored for integral/packed targets (LRM 21.3.4.4).
+        // As for $fgets, a read that gets nothing leaves the target alone.
         // TODO: a select whose width is not a whole number of bytes: the LRM does not say
         // which byte loses its bits (21.3.4.4).
         if (is_packed_select(target) && target.type->getBitWidth() % 8 != 0) {

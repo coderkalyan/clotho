@@ -483,11 +483,9 @@ bug "unions_and_pattern_matching/default_in_union" #504 illegal code accepted
 bug "unions_and_pattern_matching/if_z_is_no_wildcard" #383 legal code rejected
 bug "unions_and_pattern_matching/nonvoid_pattern_omitted" #504 illegal code accepted
 bug "unions_and_pattern_matching/soft_array" #383 legal code rejected
-bug "unions_and_pattern_matching/tagged_constant_function" #774 a tagged pattern in a constant function stops with an internal error
 bug "unions_and_pattern_matching/tagged_parameter" #504 illegal code accepted
 bug "unions_and_pattern_matching/tagged_value_not_primary" #504 illegal code accepted
 bug "unions_and_pattern_matching/void_member_nested_pattern" #504 illegal code accepted
-bug "unions_and_pattern_matching/x_z_match_themselves" #775 a `matches` constant loses its x and z bits against a 2-state value
 bug "unions_and_pattern_matching/pattern_real_constant" #746 a real or string constant pattern in `matches` crashes or is accepted
 bug "packed_and_unpacked_arrays/illegal_packed_named_int" #504 illegal code accepted
 bug "packed_and_unpacked_arrays/invalid_read_struct_member_default" #272 the default value of a type is computed in eight places that disagree
@@ -620,18 +618,11 @@ bug "file_output_and_string_formatting/output_byte_types" #383 legal code reject
 bug "file_output_and_string_formatting/runtime_pattern_enum" #772 `%p` in a run-time format prints an enum or packed struct as a number
 bug "file_output_and_string_formatting/runtime_pattern_singular" #772 `%p` in a run-time format prints an enum or packed struct as a number
 bug "file_output_and_string_formatting/sformat_to_enum" #504 illegal code accepted
-bug "file_input/byte_values" #624 `$ungetc` returns the character instead of 0
-bug "file_input/fread_range" #799 `$fread` with an x or z `start` loads from address 0
 bug "file_input/fread_struct_memory" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets, and #383 legal code rejected
 bug "file_input/fread_struct" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets, and #383 legal code rejected
 bug "file_input/fread_union" #383 legal code rejected
 bug "file_input/scan_invalid_queue_element" #730 warnings the LRM requires for invalid container indices are off or missing
-bug "file_input/scan_percent_space" #763 `$sscanf` and `$fscanf` do not skip white space before `%%`
-bug "file_input/scan_vertical_tab" #801 `$sscanf` and `$fscanf` skip a vertical tab as white space
 bug "file_input/scan_xz_padding" #802 `$sscanf` and `$fscanf` pad a leading x or z digit with zeros
-bug "file_input/ungetc_at_eof" #624 `$ungetc` returns the character instead of 0
-bug "file_input/two_descriptors" #624 `$ungetc` returns the character instead of 0
-bug "file_input/ungetc_next" #624 `$ungetc` returns the character instead of 0
 bug "memory_files/assoc_entry_unknown_key" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "memory_files/assoc_enum_index_gap" #797 `$readmem` misreads negative and unnamed indices of an associative array
 bug "memory_files/assoc_enum_index_unnamed" #797 `$readmem` misreads negative and unnamed indices of an associative array
@@ -1935,10 +1926,7 @@ refused "file_output_and_string_formatting/output_dynamic_array" #365 text into 
 refused "file_output_and_string_formatting/output_empty_result" #365 text into a dynamic array or queue of `byte` is refused
 refused "file_output_and_string_formatting/runtime_pattern_struct" #89 Non-literal `$sformat` / `$sformatf` format: the runtime renderer is incomplete
 refused "file_input/fgets_partial_byte" #85 system task output arguments refuse a part-select or non-byte-multiple target
-refused "file_input/fread_count_only" #761 `$fread` refuses an omitted `start` before `count`
-refused "file_input/fread_integral_start" #762 `$fread` into an integral variable refuses `start` and `count`
 refused "file_input/illegal_scan_logic_array" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
-refused "file_input/scan_excess_arguments" #764 `$fscanf` and `$sscanf` refuse excess output arguments
 refused "file_input/scan_native_endian" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/scan_path" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/scan_string_bytes" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused

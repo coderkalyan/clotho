@@ -1,0 +1,51 @@
+diff --git a/source/ast/Patterns.cpp b/source/ast/Patterns.cpp
+index 72613a2..0a35427 100644
+--- a/source/ast/Patterns.cpp
++++ b/source/ast/Patterns.cpp
+@@ -11,6 +11,7 @@
+ #include "slang/ast/ASTVisitor.h"
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/EvalContext.h"
++#include "slang/ast/types/AllTypes.h"
+ #include "slang/diagnostics/ExpressionsDiags.h"
+ #include "slang/diagnostics/LookupDiags.h"
+ #include "slang/syntax/AllSyntax.h"
+@@ -333,6 +334,38 @@ ConstantValue TaggedPattern::evalImpl(EvalContext& context, const ConstantValue&
+     if (value.bad())
+         return nullptr;
+ 
++    if (value.isInteger()) {
++        // A packed tagged union holds its tag in the upper bits and the member value
++        // in the lower bits (IEEE 1800-2023 7.3.2, 11.9, 12.6).
++        auto& cvi = value.integer();
++        auto& unionType = member.getParentScope()->asSymbol().as<PackedUnionType>();
++        uint32_t tagBits = unionType.tagBits;
++        if (tagBits != 0) {
++            bitwidth_t bits = cvi.getBitWidth();
++            SVInt tag = cvi.slice(int32_t(bits - 1), int32_t(bits - tagBits));
++            SVInt expected(tagBits, member.fieldIndex, false);
++            bool tagMatched;
++            if (conditionKind == CaseStatementCondition::WildcardJustZ)
++                tagMatched = caseZWildcardEqual(expected, tag);
++            else if (conditionKind == CaseStatementCondition::WildcardXOrZ)
++                tagMatched = caseXWildcardEqual(expected, tag);
++            else
++                tagMatched = exactlyEqual(tag, expected);
++
++            if (!tagMatched)
++                return SVInt(1, 0, false);
++        }
++
++        if (!valuePattern)
++            return SVInt(1, 1, false);
++
++        auto& fieldType = member.getType();
++        ConstantValue memberVal = cvi.slice(int32_t(fieldType.getBitWidth() - 1), 0);
++        memberVal = memberVal.convertToInt(fieldType.getBitWidth(), fieldType.isSigned(),
++                                           fieldType.isFourState());
++        return valuePattern->eval(context, memberVal, conditionKind);
++    }
++
+     // Check if the union's active member matches the one in our pattern.
+     auto& unionVal = value.unionVal();
+     if (unionVal->activeMember != member.fieldIndex)
