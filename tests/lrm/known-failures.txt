@@ -634,10 +634,7 @@ bug "file_output_and_string_formatting/fopen_vector_arguments" #383 legal code r
 bug "file_output_and_string_formatting/output_byte_types" #383 legal code rejected
 bug "file_output_and_string_formatting/runtime_pattern_enum" #772 `%p` in a run-time format prints an enum or packed struct as a number
 bug "file_output_and_string_formatting/runtime_pattern_singular" #772 `%p` in a run-time format prints an enum or packed struct as a number
-bug "file_output_and_string_formatting/sformatf_too_few" #773 a wrong argument count for a run-time format is fatal or silent
 bug "file_output_and_string_formatting/sformat_to_enum" #504 illegal code accepted
-bug "file_output_and_string_formatting/sformat_too_many" #773 a wrong argument count for a run-time format is fatal or silent
-bug "file_output_and_string_formatting/sformat_too_few" #773 a wrong argument count for a run-time format is fatal or silent
 bug "file_input/byte_values" #624 `$ungetc` returns the character instead of 0
 bug "file_input/fread_range" #799 `$fread` with an x or z `start` loads from address 0
 bug "file_input/fread_struct_memory" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets, and #383 legal code rejected
