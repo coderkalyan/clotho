@@ -1072,8 +1072,10 @@ ir::Index Lowerer::lower_new_class(const slang::ast::NewClassExpression& nc, hir
         // rejects this.
         internal_error("internal: cannot instantiate an abstract (virtual) class");
     }
-    const ir::Ref   class_ref = lower_type(*nc.type);
-    const ir::Index handle    = b.class_new(class_ref, l);
+    const ir::Ref class_ref = lower_type(*nc.type);
+    // Each class of the chain gives its own properties their values
+    // (emit_class_property_inits), and a built-in class's fields are zero at power-on.
+    const ir::Index handle = b.class_new_bare(class_ref, l);
     if (is_sync_class(clt)) {
         std::span<const Expression* const> bound;
         if (const Expression* cc = nc.constructorCall()) {
@@ -1083,12 +1085,6 @@ ir::Index Lowerer::lower_new_class(const slang::ast::NewClassExpression& nc, hir
         return handle;
     }
     emit_object_rng_seed(clt, handle, class_ref, b, l);
-    // Non-static property default initializers run at construction, in
-    // declaration order, BEFORE any constructor body (LRM 8.8). slang attaches
-    // them to the property (not the constructor body); apply the whole
-    // inheritance chain's defaults here, base-first, up front. Constructor
-    // bodies then run via emit_ctor_call.
-    emit_class_property_inits(clt, handle, class_ref, b);
     const SubroutineSymbol*            ctor = nullptr;
     std::span<const Expression* const> actuals;
     if (const Expression* cc = nc.constructorCall()) {
@@ -1163,7 +1159,12 @@ ir::Index Lowerer::lower_copy_class(const slang::ast::CopyClassExpression& cc, h
 // into one field table with the base's properties as a prefix, so this single
 // flat loop covers inherited and own properties in body order; static properties
 // are not in the body (they are shared, LRM 8.9) and so are correctly untouched.
-void Lowerer::emit_class_body_copy(ir::Index dst, ir::Index src, ir::Ref class_ref, hir::Builder& b, ir::SourceLoc l) {
+void Lowerer::emit_class_body_copy(const slang::ast::ClassType& clt,
+                                   ir::Index                    dst,
+                                   ir::Index                    src,
+                                   ir::Ref                      class_ref,
+                                   hir::Builder&                b,
+                                   ir::SourceLoc                l) {
     const ir::Place dst_body = b.handle_deref(dst, class_ref, l);
     const ir::Place src_body = b.handle_deref(src, class_ref, l);
     const ir::Type  t        = std::get<ir::Type>(module_.pool.get(class_ref));
@@ -1185,8 +1186,19 @@ void Lowerer::emit_class_body_copy(ir::Index dst, ir::Index src, ir::Ref class_r
             }
         }
     }
+    // LRM 8.12: the handle of an embedded covergroup is null in the copy, which is
+    // what the new object's field already holds.
+    std::vector<bool> embedded(n);
+    for (const slang::ast::ClassType* k = &clt; k; k = base_class_of(*k)) {
+        for (const auto& prop : k->membersOfType<slang::ast::ClassPropertySymbol>()) {
+            const slang::ast::Type& type = prop.getType().getCanonicalType();
+            if (type.kind == SymbolKind::CovergroupType && is_embedded(type.as<slang::ast::CovergroupType>())) {
+                embedded[class_prop_index_.at(&prop)] = true;
+            }
+        }
+    }
     for (uint32_t i = 0; i < n; ++i) {
-        if (notifier[i]) {
+        if (notifier[i] || embedded[i]) {
             continue;
         }
         // Re-read the row each iteration: emit_agg_copy can intern a type and
@@ -1234,7 +1246,7 @@ void Lowerer::build_copy_thunk(const slang::ast::ClassType& clt, ir::Ref class_r
     const ir::SourceLoc     el  = to_source_loc(clt.location);
     const ir::Index         src = b.load(b.local(0, class_ref, el), el);
     const ir::Index         dst = b.class_new(class_ref, el);
-    emit_class_body_copy(dst, src, class_ref, b, el);
+    emit_class_body_copy(clt, dst, src, class_ref, b, el);
     b.ret(dst, el);
     module_.set_function(id,
                          ir::Function{ .name        = std::string(clt.name) + ".copy",
@@ -1248,11 +1260,10 @@ void Lowerer::build_copy_thunk(const slang::ast::ClassType& clt, ir::Ref class_r
 
 // Run class `clt`'s constructor `ctor` (may be null) against object `handle`
 // with the given actual argument expressions (LRM 8.7). A non-null ctor is
-// called directly; its OWN base construction is emitted at its entry (implicit)
-// or by its body's `super.new` — not here. A null ctor (the class declares no
-// `new`) still constructs the class's base, since a ctor-less class contributes
-// its base construction plus its property defaults (the latter already applied
-// at allocation). Mutually recursive with emit_base_construction.
+// called directly and starts the construction itself (emit_construction_start,
+// at its entry). Without a constructor body (no `new`, or
+// an implicit one) the start of the construction is all there is, and is emitted
+// here. Mutually recursive with emit_construction_start.
 void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
                              const SubroutineSymbol*            ctor,
                              std::span<const Expression* const> actuals,
@@ -1275,8 +1286,7 @@ void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
         return;
     }
     if (ctor == nullptr || is_implicit_default_ctor(*ctor)) {
-        // The class adds no constructor body: only its base part needs constructing.
-        emit_base_construction(clt, handle, b, l, actuals);
+        emit_construction_start(clt, handle, b, l, actuals);
         return;
     }
     const ir::FunctionId id      = function_id(*ctor); // splices `this` as formal 0
@@ -1289,27 +1299,27 @@ void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
     // construction (LRM 8.7 + 13.5.3): its implicit `this` is `handle`, typed
     // as the class DECLARING the constructor — a base ctor's default sees the
     // base class, not the most-derived one being built.
-    std::vector<ir::Operand> args =
-      build_call_args(formals, actuals, outs, b, l, CtorThis{ .handle = handle, .cls = lower_type(clt) });
+    std::vector<ir::Operand> args = build_call_args(
+      formals, actuals, outs, b, l, ThisObject{ .handle = handle, .cls = lower_type(clt), .names_this = true });
     args.insert(args.begin(), handle);
     b.call(id, args, l); // the constructor is void
     emit_call_copyouts(outs, b, l);
 }
 
-// Construct the base-class part of an object during class `clt`'s construction
-// (LRM 8.15), as base_construction says. Runs the base constructor against the same
-// `handle`. Emitted either at a constructor's entry (where an argument naming a ctor
-// formal is in scope) or from emit_ctor_call when recursing through a class that adds
-// no constructor body. `passed` is what `clt`'s constructor was given.
-void Lowerer::emit_base_construction(const slang::ast::ClassType&       clt,
-                                     ir::Index                          handle,
-                                     hir::Builder&                      b,
-                                     ir::SourceLoc                      l,
-                                     std::span<const Expression* const> passed) {
+// What class `clt`'s construction does before the code of its constructor (LRM 8.7):
+// the base constructor, as base_construction says, then the properties of `clt`.
+// Emitted at the constructor's entry, or from emit_ctor_call for a class without a
+// constructor body. `passed` is what `clt`'s constructor was given.
+void Lowerer::emit_construction_start(const slang::ast::ClassType&       clt,
+                                      ir::Index                          handle,
+                                      hir::Builder&                      b,
+                                      ir::SourceLoc                      l,
+                                      std::span<const Expression* const> passed) {
     const BaseConstruction base = base_construction(clt, passed);
     if (base.base != nullptr) {
         emit_ctor_call(*base.base, base.ctor, base.actuals, handle, b, l);
     }
+    emit_class_property_inits(clt, handle, b);
 }
 
 // 8.18 hides a local constructor from subclasses, so the class cannot be extended
@@ -1343,44 +1353,53 @@ void Lowerer::check_default_base_ctor(const slang::ast::ClassType& clt) {
                       to_source_span(where) };
 }
 
-// Apply a class's non-static property default initializers to a freshly-new'd
-// object `handle` (LRM 8.8): a store per property that has an initializer, in
-// declaration order. Lowered at the `new` site rather than inside a constructor
-// body, so `ctor_this_` carries the object under construction for the duration:
-// LRM 8.7 runs these initializers as part of construction, which makes a bare
-// `f()` here an ordinary call on `this` (resolve_method_this). A bare reference
-// to ANOTHER property is still a documented V1 gap, failing loudly via signal_of.
-void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt,
-                                        ir::Index                    handle,
-                                        ir::Ref                      class_ref,
-                                        hir::Builder&                b) {
-    // Re-installed identically by the base-class recursion below, and restored on
-    // the throwing path, so a nested `new` in an initializer (whose own inits run
-    // against ITS object) cannot leak the wrong handle back out.
-    const Restore<std::optional<CtorThis>> ctor(ctor_this_, CtorThis{ .handle = handle, .cls = class_ref });
-    // Base-class defaults first (LRM 8.8 / 8.13 declaration order runs the base
-    // part before the derived part). `class_ref` stays the *derived* (allocated)
-    // type so class_member_lvalue derefs the full body; an inherited property's
-    // prefix index (class_prop_index_) then addresses the right slot.
-    if (const slang::ast::Type* base = clt.getBaseClass()) {
-        emit_class_property_inits(base->getCanonicalType().as<slang::ast::ClassType>(), handle, class_ref, b);
+bool is_embedded(const slang::ast::CovergroupType& cgt) {
+    const slang::ast::Scope* owner = cgt.getParentScope();
+    return owner != nullptr && owner->asSymbol().kind == SymbolKind::ClassType;
+}
+
+// Initialize the non-static properties that class `clt` itself declares in the
+// object `handle` (LRM 8.7): all of them first get their uninitialized value, as
+// variables hold it before any declaration initializer runs (6.8), whatever the
+// base constructor or an argument wrote there; then the initializers run in
+// declaration order. An event keeps the object class_new gave it, which code may
+// already hold. `this_object_` carries the object, which makes a bare `f()` in an
+// initializer an ordinary call on `this`.
+void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt, ir::Index handle, hir::Builder& b) {
+    const ir::Ref class_ref = lower_type(clt);
+    // Restored on the throwing path too, so a nested `new` in an initializer (whose
+    // own inits run against ITS object) cannot leak the wrong handle back out.
+    const Restore<std::optional<ThisObject>> object(this_object_, ThisObject{ .handle = handle, .cls = class_ref });
+    const auto                               is_static = [](const slang::ast::ClassPropertySymbol& prop) {
+        return prop.lifetime == slang::ast::VariableLifetime::Static;
+    };
+    std::optional<uint32_t> first;
+    uint32_t                last = 0;
+    for (const auto& prop : clt.membersOfType<slang::ast::ClassPropertySymbol>()) {
+        if (!is_static(prop)) {
+            last = class_prop_index_.at(&prop);
+            first.emplace(first.value_or(last));
+        }
+    }
+    if (first) {
+        const ir::SourceLoc cl = to_source_loc(clt.location);
+        b.class_reset(b.handle_deref(handle, class_ref, cl), *first, last - *first + 1, cl);
+    }
+    // A struct-typed property with no initializer of its own takes the field-level
+    // defaults its struct type declares (LRM 7.2.2), as a variable of the type does
+    // (7.2.2 does not mention class properties).
+    for (const auto& prop : clt.membersOfType<slang::ast::ClassPropertySymbol>()) {
+        if (!is_static(prop) && prop.getInitializer() == nullptr && aggregate_has_field_defaults(prop.getType())) {
+            const ir::SourceLoc pl = to_source_loc(prop.location);
+            emit_field_defaults(class_member_lvalue(handle, prop, class_ref, b, pl), prop.getType(), b, pl);
+        }
     }
     for (const auto& prop : clt.membersOfType<slang::ast::ClassPropertySymbol>()) {
         // A static property is not per-object: it has one shared slot,
         // initialized once at time zero in PreInit (declare_static_prop), not on
         // every `new`.
-        if (prop.lifetime == slang::ast::VariableLifetime::Static) {
-            continue;
-        }
         const Expression* init = prop.getInitializer();
-        if (init == nullptr) {
-            // A struct-typed property with no initializer of its own still takes
-            // the field-level defaults its struct type declares (LRM 7.2.2), as a
-            // variable of the type does (7.2.2 does not mention class properties).
-            if (aggregate_has_field_defaults(prop.getType())) {
-                const ir::SourceLoc pl = to_source_loc(prop.location);
-                emit_field_defaults(class_member_lvalue(handle, prop, class_ref, b, pl), prop.getType(), b, pl);
-            }
+        if (is_static(prop) || init == nullptr) {
             continue;
         }
         const ir::SourceLoc il = loc(*init);

@@ -734,20 +734,27 @@ extern "C" void rt_null_handle(const rt_null_site* site, uint64_t now) {
     // error; the untrapped alternative is an inttoptr to address zero and a
     // segfault carrying nothing that points back at the design.
     const bool        iface = site->kind == RT_NULL_IFACE;
+    const bool        cover = site->kind == RT_NULL_COVERGROUP;
     const std::string when  = time_text(now);
     fatal_report(
       { .kind     = ReportKind::Fatal,
-        .headline = iface ? "use of a null virtual interface" : "dereference of a null class handle",
+        .headline = iface   ? "use of a null virtual interface"
+                    : cover ? "use of a null covergroup handle"
+                            : "dereference of a null class handle",
         .loc      = site->loc,
-        .notes    = { iface ? fmt::format("the handle names no interface instance at {} -- it was never assigned "
-                                          "one, or was assigned null",
-                                          when)
-                            : fmt::format("the handle holds no object at {} -- it was never assigned one, or was "
-                                          "assigned null",
-                                          when),
-                      iface ? "assign an elaborated interface instance to the handle before reaching a member "
-                              "through it (LRM 25.9)"
-                            : "construct the object with `new` before reaching a member through it (LRM 8.4)" } });
+        .notes    = { iface   ? fmt::format("the handle names no interface instance at {} -- it was never assigned "
+                                            "one, or was assigned null",
+                                            when)
+                      : cover ? fmt::format("the handle holds no covergroup at {} -- it was never constructed, was "
+                                            "assigned null, or belongs to a shallow copy (LRM 8.12)",
+                                            when)
+                              : fmt::format("the handle holds no object at {} -- it was never assigned one, or was "
+                                            "assigned null",
+                                            when),
+                      iface   ? "assign an elaborated interface instance to the handle before reaching a member "
+                                "through it (LRM 25.9)"
+                      : cover ? "construct the covergroup with `new` before using it (LRM 19.4)"
+                              : "construct the object with `new` before reaching a member through it (LRM 8.4)" } });
 }
 
 // ---- A 4-state value that breaks the encoding's invariants ----

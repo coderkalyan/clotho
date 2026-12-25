@@ -353,11 +353,8 @@ std::pair<ir::Index, ir::Ref> Lowerer::builtin_receiver(const CallExpression& ca
     if (const Expression* recv = call.thisClass(); recv != nullptr) {
         return { lower_expr(*recv, b), lower_type(*recv->type) };
     }
-    if (ctor_this_) {
-        return { ctor_this_->handle, ctor_this_->cls };
-    }
-    if (fn_ctx_ != nullptr && fn_ctx_->has_this) {
-        return { this_handle(b, loc(call)), fn_ctx_->this_class };
+    if (const std::optional<ThisObject> object = current_object(b, loc(call))) {
+        return { object->handle, object->cls };
     }
     // slang resolves a non-static method call against an object or not at all.
     internal_error("internal: built-in method '" + std::string(call.getSubroutineName()) + "' called on no object");
