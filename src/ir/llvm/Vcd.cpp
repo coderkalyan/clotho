@@ -66,15 +66,13 @@ DumpNode dump_tree(const Module& mod, const InstanceScope& sc) {
 }
 
 // The variables of the packages and `$unit`, one child per package. No instance
-// scope lists them. A variable of a type VCD has no form for, or of more than one
-// unpacked dimension, is left out: LRM 21.7.5 gives a mapping to some types only.
-DumpNode dump_package_tree(const Module& mod, llvm::function_ref<bool(Ref)> has_form) {
+// scope lists them; lowering gives the package's scope to those the dump takes.
+DumpNode dump_package_tree(const Module& mod) {
     DumpNode root;
     for (uint32_t i = 0; i < mod.signals().size(); ++i) {
         const Signal      sig{ i };
         const SignalInfo& info = mod.signal(sig);
-        if (info.dump_scope.empty() || info.dump_scope.front().kind != DumpScope::Kind::Package ||
-            !has_form(info.type)) {
+        if (info.dump_scope.empty() || info.dump_scope.front().kind != DumpScope::Kind::Package) {
             continue;
         }
         dump_node(root, info.dump_scope).items.push_back({ .sig = sig, .alias = nullptr });
@@ -125,31 +123,6 @@ void BodyEmitter::emit_guarded_vcd_touch(llvm::FunctionCallee                   
     b_.SetInsertPoint(cont);
 }
 
-// Whether some $dumpvars of the design lists no scope. The header is written
-// once, so one such call brings the packages into the dump.
-bool DesignEmitter::vcd_dumps_packages() const {
-    const auto scan = [](const Ir& ir) {
-        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-            const auto i = static_cast<Index>(k);
-            if (ir.tag(i) == Inst::Tag::DumpVars && ir.payload(i).imm != 0) {
-                return true;
-            }
-        }
-        return false;
-    };
-    for (const Process& p : mod_.processes()) {
-        if (scan(p.ir)) {
-            return true;
-        }
-    }
-    for (uint32_t f = 0; f < mod_.function_count(); ++f) {
-        if (scan(mod_.function(static_cast<FunctionId>(f)).ir)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // Scan function bodies too because $dumpfile/$dumpvars may live in a task.
 bool Emitter::design_uses_vcd() const {
     const auto scan = [](const Ir& ir) {
@@ -177,18 +150,6 @@ bool Emitter::design_uses_vcd() const {
         }
     }
     return false;
-}
-
-bool DesignEmitter::vcd_package_form(Ref type) const {
-    if (!vcd_packages_) {
-        return false;
-    }
-    const Type& t = std::get<Type>(mod_.pool.get(type));
-    if (t.kind == Type::Kind::UnpackedArray &&
-        std::get<Type>(mod_.pool.get(t.element)).kind == Type::Kind::UnpackedArray) {
-        return false;
-    }
-    return vcd_unrepresentable(type) == nullptr;
 }
 
 // Must stay in lockstep with vcd_register_fn.
@@ -221,7 +182,6 @@ void DesignEmitter::build_vcd_index() {
         for (const InstanceScope& top : tops) {
             vcd_index_scope(top, next);
         }
-        vcd_packages_            = vcd_dumps_packages();
         const auto index_package = [&](auto&& self, const DumpNode& n) -> void {
             for (const DumpNode::Item& item : n.items) {
                 vcd_index_signal(item.sig, next);
@@ -230,7 +190,7 @@ void DesignEmitter::build_vcd_index() {
                 self(self, sub);
             }
         };
-        index_package(index_package, dump_package_tree(mod_, [&](Ref type) { return vcd_package_form(type); }));
+        index_package(index_package, dump_package_tree(mod_));
     }
 }
 
@@ -579,7 +539,7 @@ void DesignEmitter::vcd_plan_packages(VcdRows& rows) {
             rows.add({ .kind = RT_VCD_ROW_UPSCOPE });
         }
     };
-    plan_node(plan_node, dump_package_tree(mod_, [&](Ref type) { return vcd_package_form(type); }));
+    plan_node(plan_node, dump_package_tree(mod_));
 }
 
 void DesignEmitter::vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc) {

@@ -574,8 +574,7 @@ TEST_CASE("vcd: high-activity trace stays ordered through the writer thread") {
 TEST_CASE("vcd: reals dump as $var real with decimal values") {
     // A real/shortreal has no bit representation in the file: it declares as
     // `$var real` and each change is `r<decimal> <id>` (LRM §21.7.2.1). The
-    // decimals are the shortest round-tripping form, so 1/3 keeps all 16 digits a
-    // double needs and -0.125 stays exact.
+    // decimals are `%.16g`, so 1/3 has 16 digits and -0.125 stays exact.
     const std::string src = R"(
         module top;
           real r;

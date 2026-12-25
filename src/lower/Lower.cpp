@@ -975,12 +975,19 @@ LowerResult lower_design(slang::ast::Compilation&                            com
     RngReceiverScan rng_scan;
     rng_scan.out = &rng_classes;
     root.visit(rng_scan);
-    // Whether the design calls $dumpvars anywhere (instance, package or class),
-    // known before anything lowers (Lowerer::set_design_dumps_vcd).
+    // Whether the design calls $dumpvars anywhere (instance, package or class), and
+    // whether some call lists no scope, known before anything lowers
+    // (Lowerer::set_design_dumps_vcd).
     struct DumpvarsScan : slang::ast::ASTVisitor<DumpvarsScan, slang::ast::VisitFlags::AllGood> {
-        bool found = false;
+        bool found    = false;
+        bool packages = false;
         void handle(const slang::ast::CallExpression& call) {
-            found = found || (call.isSystemCall() && call.getSubroutineName() == "$dumpvars");
+            if (call.isSystemCall() && call.getSubroutineName() == "$dumpvars") {
+                found = true;
+                // 21.7.1.2: with no scope listed the call dumps "all the variables
+                // in the model", packages' and `$unit`'s included.
+                packages = packages || call.arguments().size() <= 1;
+            }
             visitDefault(call);
         }
     };
@@ -1017,7 +1024,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
     try {
         Lowerer globals(*module, *result.sources, tick_fs, allow_system);
         globals.set_events_merge(events_merge);
-        globals.set_design_dumps_vcd(dumpvars_scan.found);
+        globals.set_design_dumps_vcd(dumpvars_scan.found, dumpvars_scan.packages);
         globals.set_class_ids(&class_ids);
         globals.set_iface_ids(&iface_ids);
         globals.set_vif_defs(&vif_defs);
@@ -1041,7 +1048,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             lw.set_vif_defs(&vif_defs);
             lw.set_pca_targets(&pca_targets);
             lw.set_events_merge(events_merge);
-            lw.set_design_dumps_vcd(dumpvars_scan.found);
+            lw.set_design_dumps_vcd(dumpvars_scan.found, dumpvars_scan.packages);
             lw.set_waited_props(&waited_props);
             lw.set_shared_notifiers(&shared_notifiers);
             lw.set_rng_classes(&rng_classes);

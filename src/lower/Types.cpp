@@ -852,7 +852,7 @@ void Lowerer::register_global_scope_signals(const Scope& scope) {
         info.type     = lower_type(vs.getType());
         info.is_event = vs.getType().isEvent();
         info.dir      = ir::SignalInfo::Direction::Internal;
-        info.dump_scope = dump_scope_of(&scope);
+        info.dump_scope = dump_scope_of(&scope, vs.getType());
 
         sigmap_[&vs] = register_signal(std::move(info));
     }
@@ -1485,7 +1485,7 @@ void Lowerer::collect_scope_signals(
                 }
                 info.name       = prefix + std::string(vs.name);
                 info.loc        = to_source_loc(vs.location);
-                info.dump_scope = dump_scope_of(&scope);
+                info.dump_scope = dump_scope_of(&scope, vs.getType());
                 info.type       = lower_type(vs.getType());
                 info.is_event   = vs.getType().isEvent();
                 info.dir        = ir::SignalInfo::Direction::Internal;
@@ -1690,7 +1690,7 @@ ir::Signal Lowerer::declare_local(const ValueSymbol& vs) {
     ir::SignalInfo info;
     info.name       = prefix_ + std::string(vs.name);
     info.loc        = to_source_loc(vs.location);
-    info.dump_scope = dump_scope_of(vs.getParentScope());
+    info.dump_scope = dump_scope_of(vs.getParentScope(), vs.getType());
     info.type       = lower_type(vs.getType());
     // Every site that registers a *declared variable* must derive is_event from
     // the type: the backend allocates an event's trigger-timestamp global only
@@ -1717,7 +1717,12 @@ ir::Signal Lowerer::declare_local(const ValueSymbol& vs) {
 // dumped as `unnamedblk<N>`, N the block's position among the unnamed blocks of
 // its scope. A class method's variables stay in the instance's scope: scope_type
 // has no class.
-std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope* decl) {
+//
+// A package's or `$unit`'s variable gets no scopes, which leaves it out of the
+// dump, when no $dumpvars asks for the packages or VCD has no form for `type`.
+// LRM 21.7.5 maps some types only; refusing the others, as for a module's
+// variable, would refuse a design for importing a package that has one.
+std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope* decl, const slang::ast::Type& type) {
     using Kind = ir::DumpScope::Kind;
     std::vector<ir::DumpScope> path;
     for (const Scope* s = decl; s != nullptr; s = s->asSymbol().getParentScope()) {
@@ -1745,11 +1750,24 @@ std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope* decl) {
             path.push_back({ Kind::Generate,
                              entry ? gen_entry_name(up->asSymbol().as<slang::ast::GenerateBlockArraySymbol>(), block)
                                    : std::string(block.getExternalName()) });
-        } else if (sym.kind == SymbolKind::Package) {
-            path.push_back({ Kind::Package, std::string(sym.name) });
-            break;
-        } else if (sym.kind == SymbolKind::CompilationUnit) {
-            path.push_back({ Kind::Package, "$unit" });
+        } else if (sym.kind == SymbolKind::Package || sym.kind == SymbolKind::CompilationUnit) {
+            const slang::ast::Type& canonical = type.getCanonicalType();
+            const slang::ast::Type& leaf      = canonical.kind == SymbolKind::FixedSizeUnpackedArrayType
+                                                  ? canonical.getArrayElementType()->getCanonicalType()
+                                                  : canonical;
+            const bool              event     = canonical.isEvent();
+            if (!design_dumps_packages_ || !(event || leaf.isIntegral() || leaf.isFloating())) {
+                return {};
+            }
+            std::string name(sym.name);
+            if (sym.kind == SymbolKind::CompilationUnit) {
+                // A -v library file is a compilation unit of its own (LRM 3.12.1),
+                // so each unit after the first is numbered.
+                const auto units = s->getCompilation().getRoot().compilationUnits;
+                const auto n     = std::ranges::find(units, &sym) - units.begin();
+                name             = n == 0 ? "$unit" : "$unit_" + std::to_string(n);
+            }
+            path.push_back({ Kind::Package, std::move(name) });
             break;
         } else if (sym.kind != SymbolKind::GenerateBlockArray) {
             break;
@@ -1910,7 +1928,7 @@ ir::Signal Lowerer::declare_static_local(const ValueSymbol& vs) {
     ir::SignalInfo            info;
     info.name            = subroutine_static_prefix(home, vs.getParentScope()) + std::string(vs.name);
     info.loc             = to_source_loc(vs.location);
-    info.dump_scope      = dump_scope_of(vs.getParentScope());
+    info.dump_scope      = dump_scope_of(vs.getParentScope(), vs.getType());
     info.type            = lower_type(vs.getType());
     info.is_event        = vs.getType().isEvent(); // see declare_local
     info.dir             = ir::SignalInfo::Direction::Internal;

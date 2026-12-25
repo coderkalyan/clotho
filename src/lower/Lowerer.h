@@ -1523,8 +1523,10 @@ public:
     // Whether the design calls $dumpvars anywhere (DumpvarsScan), known before
     // anything lowers: a static subroutine's formals are declared as dumpable
     // variables only then, so a design that never dumps pays nothing for them.
-    void set_design_dumps_vcd(bool v) {
-        design_dumps_vcd_ = v;
+    // `packages`: the variables of packages and `$unit` are dumped too.
+    void set_design_dumps_vcd(bool v, bool packages) {
+        design_dumps_vcd_      = v;
+        design_dumps_packages_ = packages;
     }
 
     // Point this Lowerer at the design-wide waited-on-property table (WaitPropScan).
@@ -2307,7 +2309,7 @@ private:
 
     // The scopes below its instance that a variable declared in `decl` is dumped
     // in (SignalInfo::dump_scope), outermost first.
-    std::vector<ir::DumpScope> dump_scope_of(const Scope* decl);
+    std::vector<ir::DumpScope> dump_scope_of(const Scope* decl, const slang::ast::Type& type);
     uint32_t                   unnamed_block_ordinal(const slang::ast::StatementBlockSymbol& block);
 
     static bool is_const_table_symbol(const ValueSymbol& s);
@@ -2860,7 +2862,8 @@ private:
     // event variable. `@(ev[i])`, `@(obj.e)`, `@(s.e)` and `@(<formal>)` are the
     // cases; each names an object that no signal identifies.
     bool events_merge_ = false;
-    bool design_dumps_vcd_ = false;
+    bool design_dumps_vcd_      = false;
+    bool design_dumps_packages_ = false;
 
     bool event_wait_needs_handle(const Expression& e);
 

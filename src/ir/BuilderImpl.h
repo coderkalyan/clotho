@@ -1232,8 +1232,8 @@ Index BasicBuilder<I>::dump_file(Index filename, SourceLoc loc) {
 }
 
 template<class I>
-Index BasicBuilder<I>::dump_vars(bool packages, SourceLoc loc) {
-    return emit({ Tag::DumpVars, builder_detail::pay(&InstPayload::imm, static_cast<uint32_t>(packages)) }, loc);
+Index BasicBuilder<I>::dump_vars(SourceLoc loc) {
+    return emit({ Tag::DumpVars, builder_detail::pay(&InstPayload::none, 0u) }, loc);
 }
 
 template<class I>
