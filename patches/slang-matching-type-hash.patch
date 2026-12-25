@@ -1,0 +1,238 @@
+--- a/include/slang/ast/types/Type.h
++++ b/include/slang/ast/types/Type.h
+@@ -279,6 +279,16 @@
+     /// same names and types in the same order.
+     bool isIdenticalStructUnion(const Type& rhs) const;
+ 
++    /// Determines whether type arguments of this type and the given one make one class
++    /// specialization: matching types that also agree on queue bounds and on being a
++    /// scalar, at every depth.
++    bool isSameSpecialization(const Type& rhs) const;
++
++    /// Determines whether instances with type arguments of this type and the given one can
++    /// be checked as one. Unlike isSameSpecialization the two must also read the same in
++    /// $typename, except that structs and unions declared apart are compared field by field.
++    bool isSameElaboration(const Type& rhs) const;
++
+     /// Gets a combination of flags for integral types; for non-integral types,
+     /// this returns all zeros.
+     bitmask<IntegralFlags> getIntegralFlags() const;
+--- a/source/ast/InstanceCacheKey.cpp
++++ b/source/ast/InstanceCacheKey.cpp
+@@ -93,7 +93,7 @@
+         else {
+             auto& lt = lp->symbol.as<TypeParameterSymbol>().targetType.getType();
+             auto& rt = rp->symbol.as<TypeParameterSymbol>().targetType.getType();
+-            if (!lt.isMatching(rt) && !lt.isIdenticalStructUnion(rt))
++            if (!lt.isSameElaboration(rt))
+                 return false;
+         }
+     }
+--- a/source/ast/symbols/ClassSymbols.cpp
++++ b/source/ast/symbols/ClassSymbols.cpp
+@@ -1199,7 +1199,7 @@
+         const Type* l = *lit;
+         const Type* r = *rit;
+         if (l && r) {
+-            if (!l->isMatching(*r))
++            if (!l->isSameSpecialization(*r))
+                 return false;
+         }
+         else {
+--- a/source/ast/types/Type.cpp
++++ b/source/ast/types/Type.cpp
+@@ -11,6 +11,9 @@
+ #include "slang/ast/Bitstream.h"
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/TypeProvider.h"
++#include "slang/ast/symbols/ClassSymbols.h"
++#include "slang/ast/symbols/InstanceSymbols.h"
++#include "slang/ast/symbols/ParameterSymbols.h"
+ #include "slang/ast/types/AllTypes.h"
+ #include "slang/ast/types/TypePrinter.h"
+ #include "slang/diagnostics/LookupDiags.h"
+@@ -75,6 +78,47 @@
+     return rit == rr.end();
+ }
+ 
++// Whether two structs or unions of one kind have the same fields, comparing their types
++// with `sameType`.
++template<typename TSameType>
++bool haveSameFields(const Type& lt, const Type& rt, TSameType&& sameType) {
++    auto lr = lt.as<Scope>().membersOfType<FieldSymbol>();
++    auto rr = rt.as<Scope>().membersOfType<FieldSymbol>();
++
++    auto lit = lr.begin();
++    auto rit = rr.begin();
++    while (lit != lr.end()) {
++        if (rit == rr.end() || lit->name != rit->name || lit->randMode != rit->randMode ||
++            lit->flags != rit->flags) {
++            return false;
++        }
++
++        if (!sameType(lit->getType(), rit->getType()))
++            return false;
++
++        ++lit;
++        ++rit;
++    }
++
++    if (rit != rr.end())
++        return false;
++
++    if (lt.kind == SymbolKind::UnpackedUnionType) {
++        auto& lu = lt.as<UnpackedUnionType>();
++        auto& ru = rt.as<UnpackedUnionType>();
++        if (lu.isTagged != ru.isTagged)
++            return false;
++    }
++    else if (lt.kind == SymbolKind::PackedUnionType) {
++        auto& lu = lt.as<PackedUnionType>();
++        auto& ru = rt.as<PackedUnionType>();
++        if (lu.isTagged != ru.isTagged || lu.isSoft != ru.isSoft)
++            return false;
++    }
++
++    return true;
++}
++
+ } // namespace
+ 
+ bitwidth_t Type::getBitWidth() const {
+@@ -768,45 +812,82 @@
+     if (!lt.isStruct() && !lt.isUnion())
+         return false;
+ 
+-    auto lr = lt.as<Scope>().membersOfType<FieldSymbol>();
+-    auto rr = rt.as<Scope>().membersOfType<FieldSymbol>();
++    return haveSameFields(lt, rt, [](const Type& l, const Type& r) {
++        return l.isMatching(r) || l.isIdenticalStructUnion(r);
++    });
++}
+ 
+-    auto lit = lr.begin();
+-    auto rit = rr.begin();
+-    while (lit != lr.end()) {
+-        if (rit == rr.end() || lit->name != rit->name || lit->randMode != rit->randMode ||
+-            lit->flags != rit->flags) {
++bool Type::isSameSpecialization(const Type& rhs) const {
++    if (!isMatching(rhs))
++        return false;
++
++    const Type& l = getCanonicalType();
++    const Type& r = rhs.getCanonicalType();
++    if (&l == &r)
++        return true;
++
++    // isMatching equates a scalar with a one bit vector, and ignores a queue's bound.
++    if (l.isScalar() != r.isScalar())
++        return false;
++
++    auto sameParam = [](const Symbol& lp, const Symbol& rp) {
++        if (lp.kind != SymbolKind::TypeParameter)
++            return true;
++
++        auto& lt = lp.as<TypeParameterSymbol>().targetType.getType();
++        return lt.isSameSpecialization(rp.as<TypeParameterSymbol>().targetType.getType());
++    };
++
++    if (l.isArray() && r.isArray()) {
++        if (l.isQueue() && l.as<QueueType>().maxBound != r.as<QueueType>().maxBound)
+             return false;
+-        }
+ 
+-        auto& lft = lit->getType();
+-        auto& rft = rit->getType();
+-        if (!lft.isMatching(rft) && !lft.isIdenticalStructUnion(rft))
++        auto index = l.getAssociativeIndexType();
++        if (index && !index->isSameSpecialization(*r.getAssociativeIndexType()))
+             return false;
+ 
+-        ++lit;
+-        ++rit;
++        return l.getArrayElementType()->isSameSpecialization(*r.getArrayElementType());
+     }
+ 
+-    if (rit != rr.end())
+-        return false;
++    if (l.isEnum())
++        return l.as<EnumType>().baseType.isSameSpecialization(r.as<EnumType>().baseType);
+ 
+-    if (lt.kind == SymbolKind::UnpackedUnionType) {
+-        auto& lu = lt.as<UnpackedUnionType>();
+-        auto& ru = rt.as<UnpackedUnionType>();
+-        if (lu.isTagged != ru.isTagged)
+-            return false;
++    if (l.isClass()) {
++        return std::ranges::equal(l.as<ClassType>().genericParameters,
++                                  r.as<ClassType>().genericParameters,
++                                  [&](auto lp, auto rp) { return sameParam(*lp, *rp); });
+     }
+-    else if (lt.kind == SymbolKind::PackedUnionType) {
+-        auto& lu = lt.as<PackedUnionType>();
+-        auto& ru = rt.as<PackedUnionType>();
+-        if (lu.isTagged != ru.isTagged || lu.isSoft != ru.isSoft)
+-            return false;
++
++    if (l.isVirtualInterface()) {
++        return std::ranges::equal(
++            l.as<VirtualInterfaceType>().iface.body.getParameters(),
++            r.as<VirtualInterfaceType>().iface.body.getParameters(),
++            [&](auto lp, auto rp) { return sameParam(lp->symbol, rp->symbol); });
+     }
+ 
+     return true;
+ }
+ 
++bool Type::isSameElaboration(const Type& rhs) const {
++    const Type& l = getCanonicalType();
++    const Type& r = rhs.getCanonicalType();
++    if (&l == &r)
++        return true;
++
++    if (l.kind != r.kind)
++        return false;
++
++    if (l.isStruct() || l.isUnion()) {
++        return l.isSigned() == r.isSigned() &&
++               haveSameFields(l, r, [](const Type& lf, const Type& rf) {
++                   return lf.isSameElaboration(rf);
++               });
++    }
++
++    // Matching types can differ in how $typename spells them.
++    return l.isSameSpecialization(r) && l.toString() == r.toString();
++}
++
+ bitmask<IntegralFlags> Type::getIntegralFlags() const {
+     bitmask<IntegralFlags> flags;
+     if (!isIntegral())
+@@ -1066,10 +1147,14 @@
+ }
+ 
+ size_t Type::hash() const {
+-    size_t h = size_t(kind);
++    // Types that isSameSpecialization or isSameElaboration equates must hash alike.
+     auto& ct = getCanonicalType();
++    size_t h = size_t(ct.kind);
+     if (ct.isIntegral()) {
+         auto& it = ct.as<IntegralType>();
++        // Predefined integers, scalars and packed arrays can match one another.
++        if (ct.isPredefinedInteger() || ct.isScalar() || ct.isPackedArray())
++            h = 0;
+         hash_combine(h, it.isSigned, it.isFourState, it.bitWidth);
+     }
+     else if (ct.isFloating()) {
+@@ -1102,8 +1187,10 @@
+     }
+     else if (ct.kind == SymbolKind::VirtualInterfaceType) {
+         auto& vi = ct.as<VirtualInterfaceType>();
+-        hash_combine(h, &vi.iface);
+-        hash_combine(h, vi.modport);
++        // Each declaration of a virtual interface type has an instance and modport of its own.
++        hash_combine(h, &vi.iface.getDefinition());
++        if (vi.modport)
++            hash_combine(h, vi.modport->name);
+     }
+     else if (ct.kind == SymbolKind::UnpackedStructType) {
+         for (auto field : ct.as<UnpackedStructType>().fields) {

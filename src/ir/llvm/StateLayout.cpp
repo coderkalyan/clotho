@@ -172,10 +172,9 @@ void BodyEmitter::emit_str_init(llvm::Value* slot) {
 
 uint32_t Emitter::handle_epoch_field(Ref type) const {
     if (is_assoc_type(type)) {
-        return 1; // { impl, epoch }
+        return rt_types::field_index<&rt_assoc::epoch>;
     }
-    return is_queue_type(type) ? 4u  // { base, head, len, cap, epoch }
-                               : 2u; // { data, len, epoch }
+    return is_queue_type(type) ? rt_types::field_index<&rt_queue::epoch> : rt_types::field_index<&rt_dynarr::epoch>;
 }
 
 bool Emitter::is_dynarr_type(Ref type) const {
@@ -1087,8 +1086,7 @@ void DesignEmitter::plan_stability() {
             addresses.push_back(gv);
             stability_.states.push_back(gv->getName().str());
         }
-        const std::string unit =
-          s.anchor != SignalSlot::no_anchor ? unit_symbol(tree_[s.anchor]) : std::string(kRootSymbol);
+        const std::string unit  = tree_.code_symbol(s.anchor);
         const auto        bytes = static_cast<uint32_t>(storage_.extent(s.ir_type).bytes);
         const auto [it, fresh]  = key_of.try_emplace(std::pair(unit, static_cast<uint32_t>(offset)),
                                                      static_cast<uint32_t>(stability_.keys.size()));

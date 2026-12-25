@@ -336,14 +336,9 @@ ir::Index Lowerer::prop_notifier_handle(const Expression&                      e
         handle         = lower_expr(ma.value(), b);
         cls            = lower_type(*ma.value().type);
         span           = to_source_span(ma.value().sourceRange);
-    } else if (ctor_this_) {
-        // A property default initializer: `this` is the object being built. Same
-        // precedence as value_lvalue's, and for the same reason.
-        handle = ctor_this_->handle;
-        cls    = ctor_this_->cls;
-    } else if (fn_ctx_ != nullptr && fn_ctx_->has_this) {
-        handle = this_handle(b, l);
-        cls    = fn_ctx_->this_class;
+    } else if (const std::optional<ThisObject> object = current_object(b, l)) {
+        handle = object->handle;
+        cls    = object->cls;
     } else {
         unsupported("a bare class property in an event control needs an enclosing method");
     }
@@ -435,27 +430,6 @@ bool Lowerer::sensitivity_needs_handle(const TimingControl& tc) {
         default:
             return false;
     }
-}
-
-// Every `vif.member` read in an expression, in source order. A repeated read of the same
-// member through the same handle variable counts once, since parking twice on one list buys
-// nothing; the same member through another handle is another instance, so it counts again.
-std::vector<const MemberAccessExpression*> Lowerer::vif_member_reads(const Expression& e) {
-    struct Scan : slang::ast::ASTVisitor<Scan, slang::ast::VisitFlags::AllGood> {
-        std::vector<const MemberAccessExpression*> hits;
-        void handle(const MemberAccessExpression& ma) {
-            if (ma.value().type->getCanonicalType().isVirtualInterface() &&
-                std::ranges::none_of(hits, [&](const MemberAccessExpression* h) {
-                    return same_member_read(*h, ma);
-                })) {
-                hits.push_back(&ma);
-            }
-            visitDefault(ma);
-        }
-    };
-    Scan scan;
-    e.visit(scan);
-    return std::move(scan.hits);
 }
 
 ir::Signal Lowerer::event_signal(const Expression& e) {
@@ -585,6 +559,7 @@ ir::Signal Lowerer::synth_event_net(const Expression& e) {
     std::vector<ir::WaitEvent> events = continuous_events(e);
     add_callee_wait_events(e, events);
     add_process(ir::Process{ .activation    = ir::Activation::Always,
+                             .caller_kind   = ir::CallerKind::EventControl,
                              .wait_events   = std::move(events),
                              .self_start    = true,
                              .reactive_home = in_program_,
@@ -747,16 +722,12 @@ void Lowerer::emit_inferred_park(const Statement& body, SensitivityMode mode, hi
         edges.push_back(ir::WaitEdge{ e.signal, static_cast<uint32_t>(e.edge) });
     }
     // A null handle names no member to wait on: the handle's own change wakes the process.
-    // The park evaluates the handle after the body, so where the body wrote what the
-    // handle reads, the null need not be what the body saw and is not passed over.
-    for (const auto& [ma, stable, inner] : handles.vif) {
-        const std::optional<ir::Signal> rep =
-          vif_member_signal(ma->member, vif_named_body(ma->value()), "'" + std::string(ma->member.name) + "'");
-        const ir::Index inst = lower_expr(ma->value(), b);
-        if (rep) {
-            edges.push_back(
-              ir::WaitEdge{ *rep, static_cast<uint32_t>(ir::Edge::Any), ir::kNoWaitHandle, { inst }, stable });
-        }
+    // `always_comb` evaluates the handle here after its body, so where the body wrote what
+    // the handle reads, the null need not be what the body saw and is not passed over.
+    // `@*` waits before its body, which alone dereferences the handle.
+    for (const VifRead& read : handles.vif) {
+        push_vif_edges(
+          read, std::nullopt, read.stable_handle || mode == SensitivityMode::ImplicitEvent, b, l, edges);
     }
     for (const Expression* pe : handles.props) {
         edges.push_back(
@@ -1322,6 +1293,25 @@ const ValueSymbol* Lowerer::program_clock_signal(const Expression& e) {
     return scan.hit;
 }
 
+// Whether a skew's delay is an explicit `#0` (LRM 14.3: "either a time literal or a constant
+// expression that evaluates to a non-negative integer value"). A time literal is zero when its
+// value is; the value slang gives it is in the scope's time units, and it is real, so `#1.5`
+// without a unit is not a time literal and is refused. An integer constant is zero when all its
+// bits are known and 0; an x or z bit or a negative value is not a non-negative integer, so it is
+// refused as illegal. A nonzero delay returns false and the caller refuses it as unsupported.
+bool Lowerer::skew_delay_is_zero(const Expression& delay) {
+    if (delay.kind == ExpressionKind::TimeLiteral) {
+        return delay.as<TimeLiteral>().getValue() == 0;
+    }
+    const slang::ConstantValue cv = fold_const(delay, Fold::Required);
+    if (!cv.isInteger() || cv.integer().hasUnknown() || (cv.integer().isSigned() && cv.integer().isNegative())) {
+        cur_range_ = delay.sourceRange;
+        illegal("a clocking skew delay must be a time literal or a constant that evaluates to a non-negative "
+                "integer (LRM 14.3)");
+    }
+    return cv.integer().as<uint64_t>() == 0u;
+}
+
 // Whether this input clockvar's effective skew is an explicit `#0`. LRM 14.4's
 // built-in default is `#1step`, a block-level `default input` item overrides
 // that, and the item's own skew overrides both; slang folds neither fallback
@@ -1340,8 +1330,7 @@ bool Lowerer::zero_input_skew(const ClockingBlockSymbol& cb, const ClockVarSymbo
     if (skew.delay->kind == TimingControlKind::OneStepDelay) {
         return false;
     }
-    if (skew.delay->kind == TimingControlKind::Delay &&
-        const_uint(skew.delay->as<DelayControl>().expr, "a clocking skew delay (LRM 14.4)") == 0) {
+    if (skew.delay->kind == TimingControlKind::Delay && skew_delay_is_zero(skew.delay->as<DelayControl>().expr)) {
         return true;
     }
     // TODO: a nonzero input skew other than `#1step`. The value sampled is the
@@ -1364,8 +1353,7 @@ void Lowerer::check_output_skew(const ClockingBlockSymbol& cb, const ClockVarSym
         // drives on the named edge of the clocking signal instead.
         unsupported("an edge-based clocking skew is not supported");
     }
-    if (skew.delay->kind == TimingControlKind::Delay &&
-        const_uint(skew.delay->as<DelayControl>().expr, "a clocking skew delay (LRM 14.4)") == 0) {
+    if (skew.delay->kind == TimingControlKind::Delay && skew_delay_is_zero(skew.delay->as<DelayControl>().expr)) {
         return;
     }
     // TODO: a nonzero output skew, which drives in the Re-NBA region of a FUTURE
@@ -1402,6 +1390,16 @@ void Lowerer::collect_clocking_block(const ClockingBlockSymbol& cb) {
                     "scheduler to iterate back around the outer loop through Observed), so it would "
                     "sample a full time slot late -- clock it from a design signal, which is what LRM "
                     "24.4 asks for anyway");
+    }
+
+    // A block's `default` skews are checked whether or not a clockvar takes them: LRM 14.3 gives
+    // their delay the same rule, and zero_input_skew and check_output_skew reach a default only
+    // through a clockvar. The value is not needed here; the call refuses an illegal delay.
+    for (const ClockingSkew& skew : { cb.getDefaultInputSkew(), cb.getDefaultOutputSkew() }) {
+        if (skew.hasValue() && skew.edge == slang::ast::EdgeKind::None &&
+            skew.delay->kind == TimingControlKind::Delay) {
+            skew_delay_is_zero(skew.delay->as<DelayControl>().expr);
+        }
     }
 
     ClockingBlockState st;
@@ -1465,6 +1463,7 @@ void Lowerer::collect_clocking_block(const ClockingBlockSymbol& cb) {
             var.drives     = true;
             var.drive_val  = declare_temp(type, "clocking_drv");
             var.drive_pend = declare_temp(mask_type(1), "clocking_pend");
+            module_.mark_clocking_pend(var.drive_pend);
             st.has_drives  = true;
         }
         st.vars.push_back(var);
@@ -1536,7 +1535,8 @@ void Lowerer::lower_clocking_block(const ClockingBlockSymbol& cb) {
     const ir::ExtraSlice else_r = b.close_region(); // empty
     b.cond(fired, then_r, else_r, l);
 
-    add_process(ir::Process{ .activation = ir::Activation::Observed,
+    add_process(ir::Process{ .activation  = ir::Activation::Observed,
+                             .caller_kind = ir::CallerKind::Observed,
                              // Not a subscription: an Observed process is resumed once per
                              // time slot, never woken by a net event. Kept as the record of
                              // which event steps this block, which is what the edge
@@ -1604,11 +1604,12 @@ void Lowerer::lower_clocking_drives(const ClockingBlockSymbol& cb) {
     const ir::ExtraSlice else_r = b.close_region(); // empty
     b.cond(fired, then_r, else_r, l);
 
-    add_process(ir::Process{ .activation = ir::Activation::ReNba,
-                             .self_start = false,
-                             .span       = ir::SourceSpan{ l, l },
-                             .ir         = b.finish(),
-                             .scope      = cur_scope_id() });
+    add_process(ir::Process{ .activation  = ir::Activation::ReNba,
+                             .caller_kind = ir::CallerKind::ClockDrive,
+                             .self_start  = false,
+                             .span        = ir::SourceSpan{ l, l },
+                             .ir          = b.finish(),
+                             .scope       = cur_scope_id() });
 }
 
 // The `default clocking` in scope (LRM 14.12), which is what a cycle delay
@@ -1809,8 +1810,9 @@ const Lowerer::ClockingBlockState& Lowerer::clocking_state(const ClockingBlockSy
 // The signals `e` reads, each as an any-change (level) event.
 //
 // A member read through a virtual interface is not one of those signals: the
-// collector sees the handle variable, not the member. They are gathered apart and
-// each is parked on in the instance its handle names when the park runs (LRM 25.9).
+// collector sees the handle variable, not the member. They are gathered apart, those of
+// the callees with them, and each is parked on in the instance its handle names
+// (LRM 25.9).
 //
 // Class properties are not signals either -- a property is heap storage inside an
 // object -- so each one parks on its own hidden any-change notifier, whose object
@@ -1833,7 +1835,6 @@ const Lowerer::ClockingBlockState& Lowerer::clocking_state(const ClockingBlockSy
 Lowerer::ExprWaitDeps Lowerer::expr_wait_deps(const Expression& e) {
     ExprWaitDeps deps;
     collect_expr_reads(e, deps.reads);
-    deps.vif_reads = vif_member_reads(e);
     e.visit(deps.props);
     {
         ankerl::unordered_dense::set<const slang::ast::ValueSymbol*> named;
@@ -1876,7 +1877,7 @@ Lowerer::ExprWaitDeps Lowerer::expr_wait_deps(const Expression& e) {
         events.out  = &deps.props.event_props;
         e.visit(events);
     }
-    add_callee_wait_events(e, deps.reads);
+    add_callee_wait_events(e, deps.reads, &deps.vif_reads);
     deps.unwakeable = deps.reads.empty() && deps.vif_reads.empty() && deps.props.notifiable.empty() &&
                       deps.props.event_props.empty() && deps.boxed.empty() && deps.props.any_prop;
     return deps;
@@ -1885,11 +1886,21 @@ Lowerer::ExprWaitDeps Lowerer::expr_wait_deps(const Expression& e) {
 // Append to `reads` what the subroutines `e` calls depend on: the design-wide
 // notifier of each instance property and built-in class a callee reads, and each
 // signal a callee names (expr_wait_deps says why).
-void Lowerer::add_callee_wait_events(const Expression& e, std::vector<ir::WaitEvent>& reads) {
+void Lowerer::add_callee_wait_events(const Expression&           e,
+                                     std::vector<ir::WaitEvent>& reads,
+                                     std::vector<VifRead>*       vif) {
+    static const MethodOverrides no_overrides;
+    const CalleeReads called = callee_reads(e, waited_props_ != nullptr ? waited_props_->overrides : no_overrides);
+    for (const VifRead& read : called.vif) {
+        if (vif != nullptr) {
+            add_vif_read(*vif, read);
+        } else {
+            add_vif_signals(read, reads);
+        }
+    }
     if (waited_props_ == nullptr) {
         return;
     }
-    const CalleeReads                      called = callee_reads(e, waited_props_->overrides);
     ankerl::unordered_dense::set<uint32_t> have;
     for (const ir::WaitEvent& r : reads) {
         have.insert(static_cast<uint32_t>(r.signal));
@@ -1932,52 +1943,152 @@ void Lowerer::add_callee_wait_events(const Expression& e, std::vector<ir::WaitEv
     }
 }
 
-// The edges of `deps`, lowered where the caller has its region open: a handle is
-// evaluated at the park, so a reassigned one is re-read on every pass.
+static bool is_variable(const Expression& e) {
+    return e.kind == ExpressionKind::NamedValue || e.kind == ExpressionKind::HierarchicalValue;
+}
+
+// Where the park of `deps` cannot evaluate a handle again: any handle but a variable. A
+// test need not have evaluated it (LRM 11.3.5), and evaluating it can fail, has effects
+// and can name another object, so lowering it in the test keeps what the park waits on.
+// That is the handle of a virtual interface, or the change notifier itself, which does
+// not keep the object alive.
+Lowerer::ParkReads Lowerer::plan_park_reads(const ExprWaitDeps& deps) {
+    ParkReads  plan;
+    const auto take = [&](const Expression& at, ir::Ref cls = ir::Ref::Invalid, uint32_t field = 0) {
+        const ir::Ref type = cls == ir::Ref::Invalid ? lower_type(*at.type) : module_.pool.event_type;
+        plan.reads.push_back(
+          ParkRead{ .at = &at, .cls = cls, .field = field, .cell = make_temp_cell(type, "park_read") });
+    };
+    for (const VifRead& read : deps.vif_reads) {
+        // A callee's own handle is not lowered here; its receiver is.
+        if (read.handle.base != nullptr && read.handle.path.empty() && !is_variable(*read.handle.base)) {
+            take(*read.handle.base);
+        }
+    }
+    for (const Expression* pe : deps.props.notifiable) {
+        if (pe->kind != ExpressionKind::MemberAccess) {
+            continue;
+        }
+        const Expression& handle = pe->as<MemberAccessExpression>().value();
+        if (is_variable(handle)) {
+            continue;
+        }
+        const ir::Ref cls  = lower_type(*handle.type);
+        const auto    slot = prop_notify_.find(level_waited_prop(*pe));
+        if (slot != prop_notify_.end() && slot->second[static_cast<uint32_t>(ir::Edge::Any)] != ir::kNoNotify) {
+            take(handle, cls, slot->second[static_cast<uint32_t>(ir::Edge::Any)]);
+        }
+    }
+    for (const CallExpression* get : deps.props.weak_gets) {
+        const Expression* receiver = get->thisClass();
+        if (receiver == nullptr) {
+            continue;
+        }
+        const ir::Ref           cls = lower_type(*receiver->type);
+        const ir::ChangeNotify* cn  = module_.change_notify(cls, kWeakReferent);
+        if (cn != nullptr && cn->field[static_cast<uint32_t>(ir::Edge::Any)] != ir::kNoNotify) {
+            take(*receiver, cls, cn->field[static_cast<uint32_t>(ir::Edge::Any)]);
+        }
+    }
+    for (const Expression* pe : deps.props.event_props) {
+        if (!is_variable(*pe)) {
+            take(*pe);
+        }
+    }
+    return plan;
+}
+
+// Before a test, so that what it skips is parked on nothing, and after the wait, so that
+// nothing stays held.
+void Lowerer::clear_park_reads(const ParkReads& park, hir::Builder& b, ir::SourceLoc l) {
+    for (const ParkRead& r : park.reads) {
+        b.assign(r.cell.lv(b, l), b.constant(module_.pool.put_int(make_int_type(64, false), 0), l), l);
+    }
+}
+
+// `e`, a non-integral expression of the test being lowered, has the value `value`. A
+// function the test calls can be lowered in the middle of it, into a body of its own.
+void Lowerer::record_park_read(const Expression& e, ir::Index value, hir::Builder& b) {
+    if (&b != park_reads_->body) {
+        return;
+    }
+    for (ParkRead& r : park_reads_->reads) {
+        if (r.at != &e) {
+            continue;
+        }
+        r.taken               = true;
+        const ir::SourceLoc l = loc(e);
+        if (r.cls == ir::Ref::Invalid) {
+            b.assign(r.cell.lv(b, l), value, l);
+            continue;
+        }
+        const ir::Index live =
+          b.binary(hir::Inst::Tag::Ne, value, b.constant(module_.pool.put_int(make_int_type(64, false), 0), l), l);
+        b.open_region();
+        b.assign(r.cell.lv(b, l), b.load(b.member_select(b.handle_deref(value, r.cls, l), r.field, r.cls, l), l), l);
+        const ir::ExtraSlice present = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice absent = b.close_region();
+        b.cond(live, present, absent, l);
+    }
+}
+
+std::optional<ir::Index> Lowerer::parked_read(const ParkReads&  park,
+                                              const Expression* at,
+                                              hir::Builder&     b,
+                                              ir::SourceLoc     l) {
+    for (const ParkRead& r : park.reads) {
+        if (r.at == at && r.taken) {
+            return b.load(r.cell.lv(b, l), l);
+        }
+    }
+    return std::nullopt;
+}
+
+// The edges of `deps`, lowered where the caller has its region open: a handle is taken
+// from the test (plan_park_reads) or evaluated at the park, so a reassigned one is
+// re-read on every pass, and a null one parks on nothing.
 void Lowerer::push_wait_edges(const ExprWaitDeps&        deps,
+                              const ParkReads&           park,
                               hir::Builder&              b,
                               ir::SourceLoc              l,
                               std::vector<ir::WaitEdge>& edges) {
     for (const ir::WaitEvent& e : deps.reads) {
         edges.push_back(ir::WaitEdge{ e.signal, static_cast<uint32_t>(e.edge) });
     }
-    for (const MemberAccessExpression* ma : deps.vif_reads) {
-        const std::optional<ir::Signal> rep =
-          vif_member_signal(ma->member, vif_named_body(ma->value()), "'" + std::string(ma->member.name) + "'");
-        const ir::Index inst = lower_expr(ma->value(), b);
-        if (rep) {
-            // The expression was evaluated before the park, which is where a read through a
-            // null handle is the fatal; one it did not evaluate is not waited on.
-            edges.push_back(ir::WaitEdge{
-              *rep, static_cast<uint32_t>(ir::Edge::Any), ir::kNoWaitHandle, { inst }, /*inst_nullable=*/1 });
-        }
+    for (const VifRead& read : deps.vif_reads) {
+        push_vif_edges(read, parked_read(park, read.handle.base, b, l), /*nullable=*/true, b, l, edges);
     }
+    const auto on_object = [&](ir::Index handle) {
+        edges.push_back(ir::WaitEdge{ ir::Signal{ 0 }, static_cast<uint32_t>(ir::Edge::Any), handle });
+    };
     for (const Expression* pe : deps.props.notifiable) {
-        edges.push_back(ir::WaitEdge{ ir::Signal{ 0 },
-                                      static_cast<uint32_t>(ir::Edge::Any),
-                                      prop_notifier_handle(*pe, *level_waited_prop(*pe), ir::Edge::Any, b) });
+        const Expression* handle =
+          pe->kind == ExpressionKind::MemberAccess ? &pe->as<MemberAccessExpression>().value() : nullptr;
+        const std::optional<ir::Index> taken = parked_read(park, handle, b, l);
+        on_object(taken ? *taken
+                        : prop_notifier_handle(
+                            *pe, *level_waited_prop(*pe), ir::Edge::Any, b, /*null_ok=*/handle != nullptr));
     }
     for (const CallExpression* get : deps.props.weak_gets) {
         // `w.get()` (LRM 8.30.3) reads w's referent, which clear() and the
         // collector change; park on that referent's notifier.
-        edges.push_back(
-          ir::WaitEdge{ ir::Signal{ 0 }, static_cast<uint32_t>(ir::Edge::Any), weak_notifier_handle(*get, b) });
+        const std::optional<ir::Index> taken = parked_read(park, get->thisClass(), b, l);
+        on_object(taken ? *taken : weak_notifier_handle(*get, b));
     }
     for (const Expression* pe : deps.props.event_props) {
-        // Park on the event OBJECT the property holds right now, exactly
-        // what `-> e` fires (LRM 9.4.3 re-tests the condition on wake, so
-        // a trigger that leaves it false costs one re-test). The handle is
-        // loaded at the park, so a reassigned property is re-read on every
-        // pass, like a vif handle above.
-        edges.push_back(ir::WaitEdge{ ir::Signal{ 0 }, static_cast<uint32_t>(ir::Edge::Any), lower_expr(*pe, b) });
+        // Park on the event OBJECT the property holds, exactly what `-> e` fires (LRM
+        // 9.4.3 re-tests the condition on wake, so a trigger that leaves it false
+        // costs one re-test).
+        const std::optional<ir::Index> taken = parked_read(park, pe, b, l);
+        on_object(taken ? *taken : lower_expr(*pe, b));
     }
     for (const ValueSymbol* vs : deps.boxed) {
         // Park on the box's notifier event, dereferencing the box handle AT
         // THIS POINT in the body: a fresh iteration of an enclosing loop can
         // re-box (emit_decl_box allocates per entry), so the handle
         // is re-read on every pass, like a vif handle above.
-        edges.push_back(
-          ir::WaitEdge{ ir::Signal{ 0 }, static_cast<uint32_t>(ir::Edge::Any), boxed_notifier_handle(*vs, b, l) });
+        on_object(boxed_notifier_handle(*vs, b, l));
     }
 }
 
@@ -2233,12 +2344,8 @@ void Lowerer::lower_sampled_event_wait(std::span<const SignalEventControl* const
                     all.reads.push_back(r);
                 }
             }
-            for (const MemberAccessExpression* ma : m.deps.vif_reads) {
-                if (std::ranges::none_of(all.vif_reads, [&](const MemberAccessExpression* h) {
-                        return same_member_read(*h, *ma);
-                    })) {
-                    all.vif_reads.push_back(ma);
-                }
+            for (const VifRead& read : m.deps.vif_reads) {
+                add_vif_read(all.vif_reads, read);
             }
             all.props.notifiable.insert(
               all.props.notifiable.end(), m.deps.props.notifiable.begin(), m.deps.props.notifiable.end());
@@ -2261,6 +2368,8 @@ void Lowerer::lower_sampled_event_wait(std::span<const SignalEventControl* const
                                                                   : b.convert(v, m.ty, m.ev->expr.type->isSigned(), l);
     };
 
+    ParkReads park = plan_park_reads(all);
+
     b.open_region();
     const ir::Index      lpred = true_const(b, l);
     const ir::ExtraSlice lcond = b.close_region();
@@ -2269,16 +2378,22 @@ void Lowerer::lower_sampled_event_wait(std::span<const SignalEventControl* const
     {
         std::vector<ir::Index> samples;
         samples.reserve(ms.size());
-        for (const Member& m : ms) {
-            if (m.cell) {
-                b.assign(m.cell->lv(b, l), value(m), l);
-                samples.push_back(ir::Index{});
-            } else {
-                samples.push_back(value(m));
+        clear_park_reads(park, b, l);
+        {
+            // The samples are the test whose handles the park takes.
+            park.body = &b;
+            const Restore<ParkReads*> recording(park_reads_, &park);
+            for (const Member& m : ms) {
+                if (m.cell) {
+                    b.assign(m.cell->lv(b, l), value(m), l);
+                    samples.push_back(ir::Index{});
+                } else {
+                    samples.push_back(value(m));
+                }
             }
         }
         std::vector<ir::WaitEdge> edges;
-        push_wait_edges(all, b, l, edges);
+        push_wait_edges(all, park, b, l, edges);
         b.wait(edges, l);
         for (size_t k = 0; k < ms.size(); ++k) {
             const Member&   m = ms[k];
@@ -2312,6 +2427,7 @@ void Lowerer::lower_sampled_event_wait(std::span<const SignalEventControl* const
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(lcond, lpred, body, step, /*bottom_test*/ false, l);
+    clear_park_reads(park, b, l);
 }
 
 // Level-sensitive wait (LRM 9.4.3): suspend until `cond` is true, then run
@@ -2351,16 +2467,23 @@ void Lowerer::lower_wait_stmt(const WaitStatement& w, hir::Builder& b) {
         internal_error("internal: wait on a class property of a type with no change notifier");
     }
 
+    ParkReads  reads = plan_park_reads(deps);
+    const auto test  = [&] {
+        clear_park_reads(reads, b, l);
+        reads.body = &b;
+        const Restore<ParkReads*> recording(park_reads_, &reads);
+        return lower_predicate(w.cond, b);
+    };
     const auto park = [&] {
         std::vector<ir::WaitEdge> edges;
-        push_wait_edges(deps, b, l, edges);
+        push_wait_edges(deps, reads, b, l, edges);
         // An empty list is legal and meaningful: `wait(0)` reads nothing and
         // parks the process for the rest of the run.
         b.wait(edges, l);
     };
     // `if (cond) break;` for the loop below.
     const auto test_and_break = [&] {
-        const ir::Index c = lower_predicate(w.cond, b);
+        const ir::Index c = test();
         b.open_region();
         b.break_(l);
         const ir::ExtraSlice then_r = b.close_region();
@@ -2398,7 +2521,7 @@ void Lowerer::lower_wait_stmt(const WaitStatement& w, hir::Builder& b) {
         // suspended: `if (cond) {} else { forever { @(reads); if (cond) break; } flush }`.
         // The entry test runs once and each wake tests once, exactly as in the plain loop, and an
         // X condition still takes the else path (see above).
-        const ir::Index c = lower_predicate(w.cond, b);
+        const ir::Index c = test();
         b.open_region();
         const ir::ExtraSlice then_r = b.close_region(); // true already: no suspension, no flush
         b.open_region();
@@ -2409,6 +2532,7 @@ void Lowerer::lower_wait_stmt(const WaitStatement& w, hir::Builder& b) {
     } else {
         wait_loop(/*park_first*/ false);
     }
+    clear_park_reads(reads, b, l);
 
     lower_stmt(w.stmt, b);
 }

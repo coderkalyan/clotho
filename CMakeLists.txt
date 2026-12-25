@@ -435,6 +435,16 @@ FetchContent_Declare(
   # the lowerer reads the literal itself (is_unbounded_bound), and a string has no lowest
   # or highest value, so that side bounds nothing. Not upstream.
   #
+  # slang-class-super-new-block: slang found a `super.new` only as the constructor's
+  # first statement itself, so one inside `begin ... end` or after a label (LRM 8.15's
+  # first statement executed) was not taken for the base constructor call, and a base
+  # class with required arguments reported that nothing called it. Not upstream.
+  #
+  # slang-class-inherited-iface-impl: an inherited method that does not match the
+  # interface class a subclass implements (LRM 8.26) was reported on the base class's
+  # declaration, which is legal by itself. It is now reported at the `implements`
+  # clause, with a note at the inherited method. Not upstream.
+  #
   # slang-bits-class-handle: `$bits` of an expression that is, or holds, a class handle
   # (IEEE 1800-2023 20.6.2) folded to the size of the handle's declared class in every
   # constant context: a parameter, a packed dimension, a generate condition, and Clotho's
@@ -444,6 +454,18 @@ FetchContent_Declare(
   # one is, which a variable has no value for, so it is no constant: slang reports it where
   # one is required, and Clotho refuses the rest (Lowerer::bits_of_expr). The data-type
   # form keeps its size. Not upstream.
+  #
+  # slang-bits-dynamic-call: IEEE 1800-2023 20.6.2 says "It shall be an error to enclose a
+  # function that returns a dynamically sized data type". slang accepted such a call as the
+  # operand of `$bits`, folding one that returns a queue to the element's width and running
+  # one that returns a string. Not upstream.
+  #
+  # slang-string-ato-const: `atoi`, `atohex`, `atooct`, `atobin` and `atoreal` gave a
+  # constant expression another value than the runtime does (src/runtime/Strings.cpp):
+  # slang took a sign, which IEEE 1800-2023 6.16.9 says the conversion does not parse, gave
+  # 0 for a value over 32 bits where the note says it is truncated, and read `inf`, `nan`
+  # and hex floats as reals. What `atoreal` accepts is docs/LRM_NOTES.md, note 89. Not
+  # upstream.
   #
   # slang-array-query-non-array: IEEE 1800-2023 20.7 makes `$dimensions` 0 "for any
   # other type" (a real, a class handle, ...) and the other query functions 'x on such
@@ -468,6 +490,28 @@ FetchContent_Declare(
   # containing the subroutine declaration", so a formal or local never hides a name in
   # it and it cannot name one. slang looked in the subroutine first. The labels of an
   # enum type that a formal declares inline stay visible. Not upstream.
+  #
+  # slang-matching-type-hash: LRM 8.25 makes specializations over matching types
+  # (6.22.1) one class. slang compared their hashes first, which told `int` from
+  # `bit signed [31:0]` and one declaration of `virtual I` from another. It also checked
+  # as one two instances whose type arguments `$typename` or a struct's fields tell
+  # apart. `logic` and `logic [0:0]`, which slang also calls matching, stay separate
+  # classes. Not upstream.
+  #
+  # slang-const-eval-struct-default: LRM 7.2.2 initializes variables of an unpacked
+  # struct type with each member's default value. Constant evaluation used Table 7-1
+  # defaults instead, ignoring member defaults for locals and implicit return variables.
+  # Not upstream.
+  #
+  # slang-matching-type-struct-identity: LRM 6.22.1 d) and 25.9 keep structs and unions
+  # from separate declarations distinct. `Type::isSameElaboration` compared them field by
+  # field, which merged `virtual I#(a_t)` with `virtual I#(b_t)` and skipped elaboration
+  # checks on a second module instance. Not upstream.
+  #
+  # slang-type-param-default-inline: LRM 8.25 makes `S#()` the one specialization using
+  # default parameter values. Resolving an unoverridden inline struct, union, or enum
+  # default inside each trial `ClassType` gave every `S#()` a distinct type and elaborated
+  # enum defaults before `populate()` set the class syntax. Not upstream.
   #
   # slang-for-type-reference: Annex A footnote 18, a type reference in a variable
   # declaration needs `var`; slang did not ask for it in a `for` initializer. Not
@@ -506,6 +550,13 @@ FetchContent_Declare(
   # slang-module-item-assertion: LRM Syntax 16-1 admits no simple immediate assertion as
   # a module item. slang refused one only without a label, and refused a legal one in the
   # action of an unlabeled module-item concurrent assertion (16.14.1). Not upstream.
+  #
+  # slang-instance-array-part-select: LRM 23.3.3.5 gives each instance of an array a
+  # part-select of a packed connection, "iterating through the rightmost dimension
+  # first". slang scaled the offset by the size of the dimension before instead, so
+  # with unequal sizes two instances took one part and some bits reached none. It also
+  # split only a packed array, so an `int` or a packed struct was truncated in each
+  # instance (28.3.6 goes by bit length). Not upstream.
   #
   PATCH_COMMAND  ${CMAKE_COMMAND} "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches"
                  "-DPATCH_SET_HASH=${clotho_slang_patch_hash}"
@@ -668,6 +719,7 @@ add_library(clotho_runtime STATIC
   src/runtime/Containers.cpp
   src/runtime/Format.cpp
   src/runtime/Io.cpp
+  src/runtime/Pattern.cpp
   src/runtime/Queue.cpp
   src/runtime/Random.cpp
   src/runtime/Reports.cpp
@@ -749,6 +801,7 @@ add_library(clotho_ir_core STATIC
   src/ir/SinkEager.cpp
   src/ir/SelfWaits.cpp
   src/ir/Partition.cpp
+  src/ir/plan/FeedbackPlan.cpp
   src/ir/plan/InstanceTree.cpp
   src/ir/plan/NbaPlan.cpp
   src/ir/plan/RecordLayout.cpp
@@ -765,6 +818,7 @@ add_library(clotho_ir_core STATIC
   src/ir/DesignQueries.cpp
   src/ir/ReactiveCheck.cpp
   src/ir/CallGraph.cpp
+  src/ir/Schedules.cpp
   src/ir/Eval.cpp
   src/ir/Feedback.cpp
   src/ir/Stability.cpp
@@ -810,6 +864,7 @@ add_library(clotho_ir STATIC
   src/ir/llvm/GcEmit.cpp
   src/ir/llvm/Inst.cpp
   src/ir/llvm/KeyTables.cpp
+  src/ir/llvm/PrintTables.cpp
   src/ir/llvm/Ops.cpp
   src/ir/llvm/Peepholes.cpp
   src/ir/llvm/Places.cpp
@@ -1043,12 +1098,13 @@ target_compile_definitions(clotho_cli PRIVATE
   CLOTHO_LLVM_VERSION="${LLVM_PACKAGE_VERSION}"
 )
 
-# The runtime an executable links (docs/design/executables.md): the same sources
+# The runtime an executable links: the same sources
 # as clotho_runtime plus the executable's main, compiled against libc++'s headers
 # so that nothing is left for a C++ library to supply -- no exceptions, no RTTI,
 # no extern templates, no hardening checks, {fmt} header-only without locales,
 # and operator new/delete from ExeSupport.cpp. An executable links this, the C
-# library and compiler-rt, and no C++ library.
+# library and compiler-rt, and no C++ library: Clotho would have to carry one built
+# for each platform, while the headers are the same for all.
 find_path(CLOTHO_LIBCXX_INCLUDE_DIR __config
   PATHS ${LLVM_INCLUDE_DIRS} "${LLVM_LIBRARY_DIRS}/../include" /usr/include
   PATH_SUFFIXES c++/v1
@@ -1093,6 +1149,7 @@ add_library(clotho_runtime_exe STATIC
   src/runtime/Containers.cpp
   src/runtime/Format.cpp
   src/runtime/Io.cpp
+  src/runtime/Pattern.cpp
   src/runtime/Queue.cpp
   src/runtime/Random.cpp
   src/runtime/Reports.cpp
@@ -1139,7 +1196,7 @@ target_compile_options(clotho_runtime_exe PRIVATE
   $<$<AND:$<CONFIG:Debug>,$<BOOL:${MSVC}>>:/O2>
 )
 
-# What `clotho build` links an executable with (docs/design/executables.md): lld,
+# What `clotho build` links an executable with: lld,
 # run in-process, and the files every executable needs, embedded in clotho so
 # that building one needs no compiler, linker or C library development files.
 # The files are this build's own: its executable runtime, compiler-rt's
@@ -1660,13 +1717,13 @@ if(NOT WIN32)
   endforeach()
 endif()
 
-# The C sides of the svScope tests in tests/dpi_test.cpp: native code that selects an
-# instance with svSetScope and calls an export several scopes share. Only a relocatable
+# The C sides of the tests in tests/dpi_test.cpp whose native code calls an export, after
+# selecting an instance with svSetScope or in the calling thread. Only a relocatable
 # object can reach an export, so those tests link one into the JIT; dpi_test.cpp learns
 # its path from the definitions below, which are set on that file alone so that the
 # rest of the suite does not rebuild with them.
 if(NOT WIN32)
-  foreach(name IN ITEMS dpi_scope dpi_scope_task)
+  foreach(name IN ITEMS dpi_scope dpi_scope_task dpi_stop)
     add_library(clotho_${name}_object OBJECT tests/dpi_scope/${name}.c)
     set_target_properties(clotho_${name}_object PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(clotho_${name}_object PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime")
@@ -1678,7 +1735,7 @@ if(NOT WIN32)
   target_include_directories(clotho_dpi_scope_archive PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime")
   add_dependencies(clotho_test clotho_dpi_scope_archive)
   set_source_files_properties(tests/dpi_test.cpp PROPERTIES COMPILE_DEFINITIONS
-    "CLOTHO_DPI_SCOPE_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_scope_object>\";CLOTHO_DPI_SCOPE_TASK_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_scope_task_object>\";CLOTHO_DPI_SCOPE_ARCHIVE=\"$<TARGET_FILE:clotho_dpi_scope_archive>\"")
+    "CLOTHO_DPI_SCOPE_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_scope_object>\";CLOTHO_DPI_SCOPE_TASK_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_scope_task_object>\";CLOTHO_DPI_SCOPE_ARCHIVE=\"$<TARGET_FILE:clotho_dpi_scope_archive>\";CLOTHO_DPI_STOP_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_stop_object>\"")
 endif()
 
 # A --dpi-lib definition wins over a same-named libc symbol, under the JIT and
@@ -1705,7 +1762,7 @@ if(NOT WIN32)
 endif()
 
 # What `clotho build` links into an executable is not sanitized: the executable
-# carries no sanitizer runtime (docs/design/executables.md), so instrumented code
+# carries no sanitizer runtime, so instrumented code
 # there could neither link nor load. The compiler that builds it is sanitized.
 if(CLOTHO_SANITIZE)
   foreach(target clotho_runtime_exe clotho_exe_dpi_object clotho_exe_dpi_shared clotho_dpi_shadow

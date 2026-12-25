@@ -34,6 +34,28 @@ TEST_CASE("semaphore: a method on a null handle is a located fatal") {
     CHECK(run.err.find("dereference of a null class handle") != std::string::npos);
 }
 
+// LRM 15.3.2-15.3.4: a negative keyCount "shall result in an error". Clotho reports it at run time,
+// at the call. The call changes nothing: put and get take no key, get does not wait, and try_get
+// returns 0. The keys that were there stay (the try_get calls after the errors see both keys).
+TEST_CASE("semaphore: a negative keyCount is a run-time error that changes nothing") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module top;
+          initial begin
+            semaphore s = new(2); int r;
+            r = s.try_get(-1); $display("r=%0d", r);
+            s.put(-1); $display("after put");
+            s.get(-1); $display("after get");
+            r = s.try_get(2); $display("r=%0d", r);
+            s.put(1); r = s.try_get(1); $display("r=%0d", r);
+          end
+        endmodule
+    )");
+    CHECK(run.out == "r=0\nafter put\nafter get\nr=1\nr=1\n");
+    CHECK(run.err.find("semaphore::try_get(): keyCount is negative (LRM 15.3.4)") != std::string::npos);
+    CHECK(run.err.find("semaphore::put(): keyCount is negative (LRM 15.3.2)") != std::string::npos);
+    CHECK(run.err.find("semaphore::get(): keyCount is negative (LRM 15.3.3)") != std::string::npos);
+}
+
 // -- mailbox #(T), non-blocking (LRM 15.4.1, 15.4.2, 15.4.4, 15.4.6, 15.4.8) ---
 
 // `put` sends the message as it is then (LRM 15.4.3), and `peek` and `try_peek` copy it into the
@@ -137,7 +159,7 @@ TEST_CASE("mailbox: a blocked get or peek writes the element its index named at 
             #1 $display("%p %p %p %p", a, b, c, d);
           end
         endmodule
-    )") == "'{5, 0} '{6, 0} '{'{7}, '{}} '{'{8}, '{}}\n");
+    )") == "'{5, 0} '{6, 0} '{'{7}, {}} '{'{8}, {}}\n");
 }
 
 // -- the payload matrix (LRM 15.4.3's "any singular expression") ----------------

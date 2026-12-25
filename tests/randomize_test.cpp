@@ -7,6 +7,9 @@
 #include "Capture.h"
 #include "Lower.h"
 
+#include <slang/syntax/AllSyntax.h>
+#include <slang/syntax/SyntaxTree.h>
+
 using namespace clotho;
 using test::reject;
 using test::run_capture;
@@ -176,6 +179,129 @@ TEST_CASE("a constrained class is refused although nothing randomizes it") {
             .find("constraint block 'k' is not supported") != std::string::npos);
 }
 
+// LRM 11.4.11, Table 11-2, A.8.3, A.1.10: the second operand of `?:` is a full
+// expression, so it accepts `->` even inside a constraint, while a trailing `->`
+// after the third operand stays with the constraint parser (or binds looser than
+// `?:` outside a constraint).
+TEST_CASE("-> inside the second operand of ?: in a constraint (LRM 11.4.11)") {
+    using namespace slang::syntax;
+
+    auto parse_constraint_item = [](std::string_view item) {
+        std::string src = "class C; rand bit [1:0] a, b, c, d, e, f; constraint k { ";
+        src += item;
+        src += " } endclass\nmodule t; endmodule\n";
+        auto tree = SyntaxTree::fromText(src);
+        INFO(src);
+        REQUIRE(tree->diagnostics().empty());
+        const auto& unit = tree->root().as<CompilationUnitSyntax>();
+        REQUIRE(unit.members.size() == 2);
+        const auto& cls = unit.members[0]->as<ClassDeclarationSyntax>();
+        const auto& con = cls.items.back()->as<ConstraintDeclarationSyntax>();
+        REQUIRE(con.block->items.size() == 1);
+        return std::pair{ std::move(tree), con.block->items[0] };
+    };
+
+    SUBCASE("second operand holds ->") {
+        auto [tree, item] = parse_constraint_item("a==1 ? b==1 -> c==1 : d==1;");
+        REQUIRE((item->kind == SyntaxKind::ExpressionConstraint));
+        const auto& cond = item->as<ExpressionConstraintSyntax>().expr->as<ConditionalExpressionSyntax>();
+        CHECK((cond.left->kind == SyntaxKind::LogicalImplicationExpression));
+        CHECK((cond.right->kind == SyntaxKind::EqualityExpression));
+    }
+
+    SUBCASE("nested ?: in second operand holds ->") {
+        auto [tree, item] = parse_constraint_item("a==1 ? b==1 ? c==1 -> d==1 : e==1 : f==1;");
+        REQUIRE((item->kind == SyntaxKind::ExpressionConstraint));
+        const auto& outer = item->as<ExpressionConstraintSyntax>().expr->as<ConditionalExpressionSyntax>();
+        REQUIRE((outer.left->kind == SyntaxKind::ConditionalExpression));
+        const auto& inner = outer.left->as<ConditionalExpressionSyntax>();
+        CHECK((inner.left->kind == SyntaxKind::LogicalImplicationExpression));
+        CHECK((inner.right->kind == SyntaxKind::EqualityExpression));
+        CHECK((outer.right->kind == SyntaxKind::EqualityExpression));
+    }
+
+    SUBCASE("nested ?: in second operand followed by ->") {
+        auto [tree, item] = parse_constraint_item("a==1 ? b==1 ? c==1 : d==1 -> e==1 : f==1;");
+        REQUIRE((item->kind == SyntaxKind::ExpressionConstraint));
+        const auto& outer = item->as<ExpressionConstraintSyntax>().expr->as<ConditionalExpressionSyntax>();
+        REQUIRE((outer.left->kind == SyntaxKind::LogicalImplicationExpression));
+        CHECK((outer.left->as<BinaryExpressionSyntax>().left->kind == SyntaxKind::ConditionalExpression));
+        CHECK((outer.right->kind == SyntaxKind::EqualityExpression));
+    }
+
+    SUBCASE("-> outside ?: stays an implication constraint") {
+        auto [tree, item] = parse_constraint_item("a==1 ? b==1 : c==1 -> d==1;");
+        REQUIRE((item->kind == SyntaxKind::ImplicationConstraint));
+        const auto& imp = item->as<ImplicationConstraintSyntax>();
+        CHECK((imp.left->kind == SyntaxKind::ConditionalExpression));
+        CHECK((imp.constraints->kind == SyntaxKind::ExpressionConstraint));
+    }
+
+    SUBCASE("nested ?: in third operand holds -> in its second operand") {
+        auto [tree, item] = parse_constraint_item("a==1 ? b==1 : c==1 ? d==1 -> e==1 : f==1;");
+        REQUIRE((item->kind == SyntaxKind::ExpressionConstraint));
+        const auto& outer = item->as<ExpressionConstraintSyntax>().expr->as<ConditionalExpressionSyntax>();
+        REQUIRE((outer.right->kind == SyntaxKind::ConditionalExpression));
+        const auto& inner = outer.right->as<ConditionalExpressionSyntax>();
+        CHECK((inner.left->kind == SyntaxKind::LogicalImplicationExpression));
+        CHECK((inner.right->kind == SyntaxKind::EqualityExpression));
+    }
+
+    SUBCASE("nested ?: in third operand followed by -> stays an implication constraint") {
+        auto [tree, item] = parse_constraint_item("a==1 ? b==1 : c==1 ? d==1 : e==1 -> f==1;");
+        REQUIRE((item->kind == SyntaxKind::ImplicationConstraint));
+        const auto& imp = item->as<ImplicationConstraintSyntax>();
+        REQUIRE((imp.left->kind == SyntaxKind::ConditionalExpression));
+        CHECK((imp.left->as<ConditionalExpressionSyntax>().right->kind == SyntaxKind::ConditionalExpression));
+    }
+
+    SUBCASE("-> in second operand and outside ?:") {
+        auto [tree, item] = parse_constraint_item("a==1 ? b==1 -> c==1 : d==1 -> e==1;");
+        REQUIRE((item->kind == SyntaxKind::ImplicationConstraint));
+        const auto& imp = item->as<ImplicationConstraintSyntax>();
+        REQUIRE((imp.left->kind == SyntaxKind::ConditionalExpression));
+        CHECK((imp.left->as<ConditionalExpressionSyntax>().left->kind == SyntaxKind::LogicalImplicationExpression));
+    }
+
+    SUBCASE("?: with -> inside an implication constraint body") {
+        auto [tree, item] = parse_constraint_item("a==1 -> b==1 ? c==1 -> d==1 : e==1;");
+        REQUIRE((item->kind == SyntaxKind::ImplicationConstraint));
+        const auto& rhs = item->as<ImplicationConstraintSyntax>().constraints->as<ExpressionConstraintSyntax>();
+        REQUIRE((rhs.expr->kind == SyntaxKind::ConditionalExpression));
+        CHECK((rhs.expr->as<ConditionalExpressionSyntax>().left->kind == SyntaxKind::LogicalImplicationExpression));
+    }
+
+    SUBCASE("same expression in an if with an event trigger statement") {
+        constexpr std::string_view src  = R"(
+            module t;
+                event e;
+                bit a, b, c, d;
+                initial begin
+                    if (a == 1 ? b == 1 -> c == 1 : d == 1)
+                        -> e;
+                end
+            endmodule
+        )";
+        auto                       tree = SyntaxTree::fromText(src);
+        REQUIRE(tree->diagnostics().empty());
+        const auto& mod  = tree->root().as<ModuleDeclarationSyntax>();
+        const auto& init = mod.members[2]->as<ProceduralBlockSyntax>();
+        const auto& seq  = init.statement->as<BlockStatementSyntax>();
+        const auto& stmt = seq.items[0]->as<ConditionalStatementSyntax>();
+        const auto& pred = stmt.predicate->conditions[0]->as<ConditionalPatternSyntax>();
+        REQUIRE((pred.expr->kind == SyntaxKind::ConditionalExpression));
+        CHECK((pred.expr->as<ConditionalExpressionSyntax>().left->kind == SyntaxKind::LogicalImplicationExpression));
+        CHECK((stmt.statement->kind == SyntaxKind::BlockingEventTriggerStatement));
+    }
+
+    SUBCASE("<-> in second operand still parses") {
+        auto [tree, item] = parse_constraint_item("a==1 ? b==1 <-> c==1 : d==1;");
+        REQUIRE((item->kind == SyntaxKind::ExpressionConstraint));
+        const auto& cond = item->as<ExpressionConstraintSyntax>().expr->as<ConditionalExpressionSyntax>();
+        CHECK((cond.left->kind == SyntaxKind::LogicalEquivalenceExpression));
+    }
+}
+
 // A rand property of a type step 1 cannot draw (LRM 18.3 / 18.4), one case per kind,
 // is refused at the property, naming the property and its type.
 TEST_CASE("rand properties of an undrawable type are refused at the property") {
@@ -311,4 +437,42 @@ TEST_CASE("only a class used for randomization draws from the creating thread at
         endmodule
     )";
     CHECK(run_capture(src) == "1 0\n");
+}
+
+// LRM 18.8: the nonvoid query form of rand_mode() only accepts singular variables.
+TEST_CASE("rand_mode() query rejects non-singular variables (LRM 18.8)") {
+    const LowerResult arr = lower_text(R"(
+        class C; rand bit [3:0] a [2]; endclass
+        module top;
+            C p = new;
+            initial $display("%0d", p.a.rand_mode());
+        endmodule
+    )");
+    CHECK_FALSE(arr.ok);
+    CHECK_MESSAGE(arr.diagnostic_text().find("singular") != std::string::npos, arr.diagnostic_text());
+    CHECK_MESSAGE(arr.diagnostic_text().find("unsupported-construct") == std::string::npos, arr.diagnostic_text());
+
+    const LowerResult sarr = lower_text(R"(
+        class C; static rand bit [3:0] a [2]; endclass
+        module top;
+            initial $display("%0d", C::a.rand_mode());
+        endmodule
+    )");
+    CHECK_FALSE(sarr.ok);
+    CHECK_MESSAGE(sarr.diagnostic_text().find("singular") != std::string::npos, sarr.diagnostic_text());
+
+    CHECK(run_capture(R"(
+        class C;
+            rand bit [3:0] a [2];
+            rand bit [3:0] x;
+        endclass
+        module top;
+            C p = new;
+            initial begin
+                p.a.rand_mode(0);
+                p.x.rand_mode(0);
+                $display("%0d", p.x.rand_mode());
+            end
+        endmodule
+    )") == "0\n");
 }

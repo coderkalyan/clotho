@@ -1403,7 +1403,7 @@ void BodyEmitter::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* t
     const SignalSlot& s      = design_.slot_of(lv.sig);
     llvm::StructType* rt     = design_.intra_rec_ty(s);
     const uint32_t    stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
-    llvm::Value*      idxv   = intra_id_value(lv.sig);
+    llvm::Value*      idxv   = intra_id_value(lv);
 
     llvm::Value* rec =
       b_.CreateCall(design_.intra_rec_rooted(s) ? RUNTIME_FN(rt_intra_alloc_rooted) : RUNTIME_FN(rt_intra_alloc), { idxv, b_.getInt32(stride) });
@@ -1453,7 +1453,7 @@ void BodyEmitter::emit_intra_nba_ordered(const LValue& lv, Plane rhs) {
 
     b_.SetInsertPoint(probe);
     llvm::Value* waiting =
-      b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_intra_ready_count), { intra_id_value(lv.sig) }), b_.getInt32(0));
+      b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_intra_ready_count), { intra_id_value(lv) }), b_.getInt32(0));
     b_.CreateCondBr(waiting, copy, cont);
 
     b_.SetInsertPoint(copy);
@@ -1469,7 +1469,7 @@ void BodyEmitter::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ti
     const llvm::Align a1{ 1 };
     llvm::StructType* rt     = design_.intra_rec_ty(s);
     const uint32_t    stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
-    llvm::Value*      idxv   = intra_id_value(lv.sig);
+    llvm::Value*      idxv   = intra_id_value(lv);
     const uint32_t    W      = s.width;
     auto*             mmty   = int_ty(s.four_state ? 2 * W : W);
     auto*             zty    = int_ty(W);
@@ -1553,7 +1553,7 @@ void BodyEmitter::emit_intra_event_arm(const LValue&                lv,
     const SignalSlot& s      = design_.slot_of(lv.sig);
     llvm::StructType* rt     = design_.intra_rec_ty(s);
     const uint32_t    stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
-    llvm::Value*      idxv   = intra_id_value(lv.sig);
+    llvm::Value*      idxv   = intra_id_value(lv);
 
     llvm::Value* rec =
       b_.CreateCall(design_.intra_rec_rooted(s) ? RUNTIME_FN(rt_intra_alloc_rooted) : RUNTIME_FN(rt_intra_alloc), { idxv, b_.getInt32(stride) });

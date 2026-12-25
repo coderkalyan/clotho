@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <ankerl/unordered_dense.h>
@@ -18,7 +19,11 @@ namespace clotho::ir {
 // One instance of a module, interface or program.
 struct Instance {
     const InstanceScope& decl;
-    std::string          path; // its hierarchical name, from the top
+    std::string          path;      // its hierarchical name, from the top
+    std::string          hier_path; // as `%m` prints it (LRM 23.6); empty when equal to `path`
+    const std::string&   escaped_path() const {
+        return hier_path.empty() ? path : hier_path;
+    }
     // The signals it defines, in its unit's order.
     std::span<const Signal> signals;
     // The signals its unit's code imports, in the unit's order without those that name no
@@ -33,6 +38,10 @@ struct Instance {
     std::vector<uint32_t>   expects;
     std::vector<FunctionId> dpi_context_imports;
 };
+
+// What the symbols of the code of no instance, and of the link glue, start with. A unit named like
+// the design cannot be it.
+inline constexpr std::string_view kRootSymbol = "clotho.root";
 
 class InstanceTree {
 public:
@@ -54,6 +63,9 @@ public:
     const Instance& operator[](uint32_t i) const {
         return instances_[i];
     }
+    // What the symbols of an instance's code start with: its unit's name, its own when it has no
+    // unit, and kRootSymbol for `none`.
+    std::string code_symbol(uint32_t i) const;
     // Children before their parent, siblings in declaration order.
     std::span<const uint32_t> bottom_up() const {
         return bottom_up_;
@@ -89,7 +101,7 @@ public:
     }
 
 private:
-    void add(const Module& mod, const InstanceScope& scope, std::string path);
+    void add(const Module& mod, const InstanceScope& scope, std::string path, std::string hier_path);
 
     std::vector<Instance>                            instances_;
     std::vector<uint32_t>                            bottom_up_;

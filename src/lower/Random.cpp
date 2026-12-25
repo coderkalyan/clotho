@@ -582,8 +582,7 @@ void Lowerer::build_production(const RsProd& p, const RandSeqCtx& rs, ir::Functi
     ctx.fork_refs      = rs.fork_refs;
     // As build_function / build_task: an enclosing construction's or default
     // argument's `this` is another builder's Index and stops at this boundary.
-    const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
-    const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
+    const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
     const FnScope                          fn_scope(*this, &ctx);
     hir::Builder                           b(module_);
     std::vector<ir::Ref>                   param_types;
@@ -673,8 +672,7 @@ void Lowerer::build_production_plan(const RsProd& p, const RandSeqCtx& rs, ir::F
     ctx.invoking_scope = hier_name();
     ctx.is_task     = rs.is_task;
     ctx.in_randseq  = true;
-    const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
-    const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
+    const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
     const FnScope                          fn_scope(*this, &ctx);
     hir::Builder                           b(module_);
     std::vector<ir::Ref>                   param_types;
@@ -760,8 +758,7 @@ void Lowerer::build_production_step(const RsProd& p, const RandSeqCtx& rs, ir::F
     ctx.is_task     = rs.is_task;
     ctx.in_randseq  = true;
     ctx.fork_refs      = rs.fork_refs;
-    const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
-    const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
+    const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
     const FnScope                          fn_scope(*this, &ctx);
     hir::Builder                           b(module_);
     std::vector<ir::Ref>                   param_types;
@@ -1206,7 +1203,7 @@ ir::Place Lowerer::bind_rand_join_formal(const FormalArgumentSymbol& fa,
         b.assign(cell, coerce(lower_expr(*actual, b), *actual->type, pty, b, l), l);
     }
     if (dir != slang::ast::ArgumentDirection::In) {
-        outs.push_back(CopyOutArg{ cell, actual, &fa.getType(), default_arg_this_ });
+        outs.push_back(CopyOutArg{ cell, actual, &fa.getType(), this_object_ });
     }
     if (!boxed) {
         return cell;
@@ -2103,6 +2100,11 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
         internal_error("internal: a rand_mode call without its random variable");
     }
     const Expression&         target = *args[0];
+    // LRM 18.8: "This form of rand_mode() only accepts singular variables".
+    if (args.size() == 1 && !target.type->isSingular()) {
+        cur_range_ = call.sourceRange;
+        illegal("rand_mode() query only accepts singular variables (LRM 18.8)");
+    }
     const slang::ast::Symbol* sym    = target.getSymbolReference();
     const auto*               prop   = sym != nullptr ? sym->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
     const bool                shared = prop != nullptr && prop->lifetime == slang::ast::VariableLifetime::Static;

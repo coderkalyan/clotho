@@ -305,20 +305,21 @@ void Lowerer::lower_procedural_block(const ProceduralBlockSymbol& sym) {
             module_.disable_flush_proc[id->second] = static_cast<uint32_t>(module_.processes().size());
         }
     }
-    add_process(ir::Process{ .activation  = activation,
-                             .wait_events = std::move(wait_events),
-                             .self_start  = self_start,
-                             // LRM 9.2.2.2: the time-zero run of always_comb /
-                             // always_latch follows every initial / always start.
-                             .starts_after_procedures = self_start,
-                             // LRM 13.4.4: an `initial` / `always` procedure is a thread
-                             // whose calls may spawn background processes. A `final`
-                             // block is not one of the two, and its children could never
-                             // run anyway (the drain has ended by then).
-                             .spawn_root = activation != ir::Activation::Final,
-                             .span       = span_of(sym),
-                             .ir         = std::move(body_ir),
-                             .scope      = cur_scope_id() });
+    add_process(
+      ir::Process{ .activation  = activation,
+                   .wait_events = std::move(wait_events),
+                   .self_start  = self_start,
+                   // LRM 9.2.2.2: the time-zero run of always_comb /
+                   // always_latch follows every initial / always start.
+                   .starts_after_procedures = self_start,
+                   // LRM 13.4.4: an `initial` / `always` procedure is a thread
+                   // whose calls may schedule events. A `final` block is not
+                   // one of the two, and what it scheduled could never run
+                   // anyway (the drain has ended by then).
+                   .caller_kind = activation == ir::Activation::Final ? ir::CallerKind::Final : ir::CallerKind::Allowed,
+                   .span        = span_of(sym),
+                   .ir          = std::move(body_ir),
+                   .scope       = cur_scope_id() });
 }
 
 void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
@@ -396,17 +397,22 @@ void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
             if (e.kind == ExpressionKind::Assignment) {
                 lower_assign(e.as<AssignmentExpression>(), b);
             } else if (e.kind == ExpressionKind::Call) {
-                lower_call(e.as<CallExpression>(), b);
+                const CallExpression& call = e.as<CallExpression>();
+                // `void'($cast(...))` is the function form (LRM 13.4.1, 6.24.2): it answers 0 and
+                // never reports. slang binds it as this statement's call, so the statement's syntax
+                // tells it from a bare `$cast(...);`, the task form.
+                if (call.isSystemCall() && call.getSubroutineName() == "$cast" && stmt.syntax != nullptr &&
+                    stmt.syntax->kind == slang::syntax::SyntaxKind::VoidCastedCallStatement) {
+                    (void)lower_cast(call, b, /*task_form=*/false);
+                } else {
+                    lower_call(call, b);
+                }
             } else if (e.kind == ExpressionKind::UnaryOp) {
                 // A bare `i++;` / `--i;` statement: bump and discard the value.
                 lower_unary(e.as<UnaryExpression>(), b);
             } else if (e.kind == ExpressionKind::NewClass) {
-                // A bare `super.new(...)` statement (LRM 8.15). Base construction
-                // is emitted at the constructor's entry (build_function) from
-                // getBaseConstructorCall(), which is order-equivalent (slang
-                // requires super.new to be the first statement) and keeps the
-                // extends-arg / ctor-formal scope right. The body statement is a
-                // no-op marker.
+                // A bare `super.new(...)` statement (LRM 8.15). The constructor's
+                // entry has made the call (build_function).
                 if (!e.as<slang::ast::NewClassExpression>().isSuperClass) {
                     illegal("a constructor call is a statement only as super.new(...); no statement_item derives a "
                             "bare `new` (LRM 12.3, Syntax 12-1)");
@@ -488,10 +494,8 @@ void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
         case StatementKind::DisableFork:
             // LRM 9.6.3: end every descendant of the calling process, "not just
             // immediate children", including descendants of children that have
-            // already terminated -- which the control-block tree gives by
-            // re-parenting a completing thread's live children
-            // (docs/design/processes.md). Exactly `kill` over the
-            // subtree, with the caller itself spared.
+            // already terminated (docs/design/processes.md). Exactly `kill` over
+            // the subtree, with the caller itself spared.
             b.proc_ctl(ir::ProcOp::DisableFork, {}, loc(stmt));
             break;
         case StatementKind::WaitFork:
@@ -504,9 +508,8 @@ void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
                 unsupported("wait fork in a process that holds a deferred assertion is not supported yet "
                             "(whether resuming from it flushes the process's pending reports is not settled)");
             }
-            // LRM 9.6.1: block until every descendant has completed. One pointer
-            // test on the control-block tree, because a completing thread
-            // re-parents its live children (docs/design/processes.md).
+            // LRM 9.6.1: block until every immediate child has completed
+            // (docs/design/processes.md).
             b.proc_wait(ir::ProcOp::WaitFork, {}, loc(stmt));
             break;
         case StatementKind::WaitOrder:
@@ -805,8 +808,8 @@ void Lowerer::lower_fork(const BlockStatement& blk, hir::Builder& b) {
         // anything a task may). The other two kinds cannot reach here through the
         // front end; `is_task` is the real discriminator, so the fail stays.
         //
-        // Which CALLERS may reach a spawning function is a whole-call-graph
-        // question and is checked once, after lowering, by check_spawn_roots.
+        // Which CALLERS may reach a function that schedules an event is a whole-call-graph
+        // question and is checked once, after lowering (ir/Schedules.h).
         if (!fn_ctx_->is_task && kind != ir::ForkKind::JoinNone) {
             internal_error("internal: " + std::string(kind_name) +
                            " inside a function, which slang rejects as "
@@ -1272,7 +1275,10 @@ void Lowerer::finalize_preinit(uint32_t scope) {
     if (!preinit_) {
         return;
     }
-    add_process(ir::Process{ .activation = ir::Activation::PreInit, .ir = preinit_->finish(), .scope = scope });
+    add_process(ir::Process{ .activation  = ir::Activation::PreInit,
+                             .caller_kind = ir::CallerKind::StaticInit,
+                             .ir          = preinit_->finish(),
+                             .scope       = scope });
     preinit_.reset();
 }
 

@@ -1,0 +1,81 @@
+diff --git a/source/ast/builtins/StringMethods.cpp b/source/ast/builtins/StringMethods.cpp
+index 69c8cbcc0..6b852c8c3 100644
+--- a/source/ast/builtins/StringMethods.cpp
++++ b/source/ast/builtins/StringMethods.cpp
+@@ -9,6 +9,7 @@
+ #include <cerrno>
+ #include <cmath>
+ #include <cstdlib>
++#include <vector>
+ 
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/SystemSubroutine.h"
+@@ -177,7 +178,7 @@ public:
+ 
+ class StringAtoIMethod : public SimpleSystemSubroutine {
+ public:
+-    StringAtoIMethod(const Builtins& builtins, KnownSystemName knownNameId, int base) :
++    StringAtoIMethod(const Builtins& builtins, KnownSystemName knownNameId, LiteralBase base) :
+         SimpleSystemSubroutine(knownNameId, SubroutineKind::Function, 0, {}, builtins.integerType,
+                                true),
+         base(base) {}
+@@ -189,21 +190,34 @@ public:
+             return nullptr;
+ 
+         // IEEE 1800-2023 6.16.9: the conversion "scans all leading digits and underscore
+-        // characters" and takes no sign, size or base. Only the low 32 bits of the value
+-        // are kept.
+-        uint32_t result = 0;
++        // characters" and takes no sign, size or base. The digits are those of 5.7.1, so
++        // x, z and ? are digits in the bases 2, 8 and 16 (its x_digit and z_digit) and the
++        // result is 4-state. Only the low 32 bits of the value are kept.
++        const uint32_t radix = base == LiteralBase::Binary  ? 2
++                               : base == LiteralBase::Octal ? 8
++                               : base == LiteralBase::Hex   ? 16
++                                                            : 10;
++        std::vector<logic_t> digits;
++        bool anyUnknown = false;
+         for (char c : cv.str()) {
+             if (c == '_')
+                 continue;
+-            if (!isHexDigit(c) || getHexDigitValue(c) >= base)
++            if (radix != 10 && (c == 'x' || c == 'X' || c == 'z' || c == 'Z' || c == '?')) {
++                digits.push_back(c == 'x' || c == 'X' ? logic_t::x : logic_t::z);
++                anyUnknown = true;
++                continue;
++            }
++            if (!isHexDigit(c) || getHexDigitValue(c) >= radix)
+                 break;
+-            result = result * uint32_t(base) + getHexDigitValue(c);
++            digits.push_back(logic_t(uint8_t(getHexDigitValue(c))));
+         }
+-        return SVInt(32, result, true);
++        if (digits.empty())
++            return SVInt(32, 0, true);
++        return SVInt::fromDigits(32, base, true, anyUnknown, digits);
+     }
+ 
+ private:
+-    int base;
++    LiteralBase base;
+ };
+ 
+ class StringAtoRealMethod : public SimpleSystemSubroutine {
+@@ -329,10 +343,13 @@ void Builtins::registerStringMethods() {
+     REGISTER(SymbolKind::StringType, StringCompare, *this, KnownSystemName::Compare, false);
+     REGISTER(SymbolKind::StringType, StringCompare, *this, KnownSystemName::ICompare, true);
+     REGISTER(SymbolKind::StringType, StringSubstr, *this);
+-    REGISTER(SymbolKind::StringType, StringAtoI, *this, KnownSystemName::AToI, 10);
+-    REGISTER(SymbolKind::StringType, StringAtoI, *this, KnownSystemName::AToHex, 16);
+-    REGISTER(SymbolKind::StringType, StringAtoI, *this, KnownSystemName::AToOct, 8);
+-    REGISTER(SymbolKind::StringType, StringAtoI, *this, KnownSystemName::AToBin, 2);
++    REGISTER(SymbolKind::StringType, StringAtoI, *this, KnownSystemName::AToI,
++             LiteralBase::Decimal);
++    REGISTER(SymbolKind::StringType, StringAtoI, *this, KnownSystemName::AToHex, LiteralBase::Hex);
++    REGISTER(SymbolKind::StringType, StringAtoI, *this, KnownSystemName::AToOct,
++             LiteralBase::Octal);
++    REGISTER(SymbolKind::StringType, StringAtoI, *this, KnownSystemName::AToBin,
++             LiteralBase::Binary);
+     REGISTER(SymbolKind::StringType, StringAtoReal, *this);
+     REGISTER(SymbolKind::StringType, StringItoA, *this, KnownSystemName::IToA,
+              LiteralBase::Decimal);

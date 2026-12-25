@@ -184,11 +184,12 @@ also compiled to LLVM bitcode, embedded in Clotho, and linked into each design's
 module before optimization, so a queue operation in a hot loop can be inlined
 with its element descriptor known: the element size, the element kind and the
 call to copy or destroy an element fold to constants. Push and pop always
-inline. Insert, delete and range append loop over elements, so each is instead
-copied once per element type and kept out of line. A call in a process that runs
+inline. Insert and delete loop over elements, so each is instead copied once per
+element type and kept out of line. A call in a process that runs
 once, outside every loop (an `initial` or `final` body), is marked cold and
 stays a runtime call, since inlining it would cost compile time for nothing.
-Growing the buffer and freeing it always stay runtime calls.
+Growing the buffer, freeing it and the operations on a whole queue always stay
+runtime calls.
 
 Copying and destroying an element is also written once (`src/runtime/Element.h`), as
 a loop over the leaves its descriptor lists. The bitcode has these functions too, and

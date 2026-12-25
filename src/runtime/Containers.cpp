@@ -13,6 +13,8 @@
 #include "Sequence.h"
 #include "Sort.h"
 
+#include <algorithm>
+#include <cassert>
 #include <type_traits>
 
 using namespace rt_internal;
@@ -73,14 +75,19 @@ void elem_init_unpublished(const rt_elem_ops* o, uint8_t* buf, uint64_t first, u
 // A Sequence says where the elements are. What an operation does to the handle around them
 // (its buffer, its relocation epoch, a queue's bound) is written once for both handle types.
 
-// Copy the first `n` elements of `src` into the uninitialized buffer `out`, one after the
-// other.
-void copy_elements(uint8_t* out, Sequence src, uint64_t n, const rt_elem_ops* ops, const rt_alloc_site* site) {
+// Copy the elements of `src` at positions [lo, hi) into the uninitialized buffer `out`, one
+// after the other.
+void copy_elements(uint8_t*             out,
+                   Sequence             src,
+                   uint64_t             lo,
+                   uint64_t             hi,
+                   const rt_elem_ops*   ops,
+                   const rt_alloc_site* site) {
     if (!elem_managed(ops)) {
-        src.copy_bytes(out, 0, n);
+        src.copy_bytes(out, lo, hi);
         return;
     }
-    src.runs(0, n, [&](const uint8_t* first, uint64_t count) {
+    src.runs(lo, hi, [&](const uint8_t* first, uint64_t count) {
         for (uint64_t i = 0; i < count; ++i) {
             copy_element(ops, out, first + i * src.stride, site);
             out += src.stride;
@@ -120,7 +127,7 @@ void clear(Handle* h, const rt_elem_ops* ops) {
 // How many of `len` source elements a container with max index `bound` keeps (0 is
 // unbounded); reports the overflow, one per assignment, when it drops any.
 uint64_t bounded_length(uint64_t len, uint64_t bound, const rt_alloc_site* site) {
-    if (bound == 0 || len <= bound + 1) {
+    if (!exceeds_bound(len, bound)) {
         return len;
     }
     rt_queue_overflow_report(site, bound, len, rt_diag_now());
@@ -141,7 +148,7 @@ void assign(Dst* dst, const Src* src, const rt_elem_ops* ops, uint64_t bound, co
     }
     const uint64_t n   = bounded_length(src->len, bound, site);
     auto*          buf = static_cast<uint8_t*>(rt_alloc_elems_checked(n, ops->stride, site, rt_diag_now()));
-    copy_elements(buf, sequence_of(src, ops->stride), n, ops, site);
+    copy_elements(buf, sequence_of(src, ops->stride), 0, n, ops, site);
     adopt(dst, buf, n);
 }
 
@@ -211,7 +218,7 @@ extern "C" void rt_dynarr_new_copy(rt_dynarr* h, const rt_elem_ops* ops, int64_t
     uint8_t* buf = static_cast<uint8_t*>(
         zeroed ? rt_zalloc_elems_checked(count, stride, site, rt_diag_now())
                : rt_alloc_elems_checked(count, stride, site, rt_diag_now()));
-    copy_elements(buf, sequence_of(src, stride), copy, ops, site);
+    copy_elements(buf, sequence_of(src, stride), 0, copy, ops, site);
     if (!zeroed) {
         elem_init_unpublished(ops, buf, copy, count);
     }
@@ -367,9 +374,34 @@ extern "C" void rt_dynarr_shuffle(rt_dynarr* h, const rt_elem_ops* ops, uint64_t
 //
 // A queue is a growable ring buffer: `base` holds `cap` element slots, the first live
 // element at slot `head`. The operations that change a queue one element at a time (push,
-// pop, insert, delete, append a range) and the ring's growth live in Queue.cpp, which is
+// pop, insert, delete) and the ring's growth live in Queue.cpp, which is
 // also built as bitcode for the backend to link into a design; what is here works on a
 // whole queue.
+
+extern "C" void rt_queue_append_range(rt_queue*            dst,
+                                      const rt_queue*      src,
+                                      const rt_elem_ops*   ops,
+                                      uint64_t             bound,
+                                      int64_t              lo,
+                                      int64_t              hi,
+                                      const rt_alloc_site* site) {
+    assert(dst != src && "the source is not changed while it is read");
+    const auto first = static_cast<uint64_t>(std::max<int64_t>(lo, 0));
+    const auto end   = static_cast<uint64_t>(std::min(hi, static_cast<int64_t>(src->len) - 1) + 1);
+    if (hi < 0 || first >= end) {
+        return;
+    }
+    const uint64_t len = dst->len + (end - first);
+    queue_reserve(dst, len, ops->stride, site);
+    uint64_t from = first;
+    sequence_of(dst, ops->stride).runs(dst->len, len, [&](uint8_t* out, uint64_t count) {
+        copy_elements(out, sequence_of(src, ops->stride), from, from + count, ops, site);
+        from += count;
+    });
+    dst->len = len;
+    apply_bound(dst, ops, bound, site);
+    ++dst->epoch;
+}
 
 extern "C" void rt_queue_delete_all(rt_queue* h, const rt_elem_ops* ops) {
     clear(h, ops);
@@ -404,127 +436,6 @@ extern "C" void rt_queue_sort(rt_queue*            h,
 
 extern "C" void rt_queue_shuffle(rt_queue* h, const rt_elem_ops* ops, uint64_t* rng) {
     reorder(h, ops, [&](Sequence s) { shuffle_elements(s, rng); });
-}
-
-// LRM 21.2.1.6 prints a singular element "as [it] would unformatted", which LRM 21.2.1.1 makes
-// decimal, in the fewest digits.
-extern "C" void rt_container_format_p(rt_string*           out,
-                                      const void*          handle,
-                                      int32_t              is_queue,
-                                      const rt_scalar*     elem,
-                                      const rt_alloc_site* site) {
-    const Sequence elements = is_queue != 0 ? sequence_of(static_cast<const rt_queue*>(handle), elem->stride)
-                                            : sequence_of(static_cast<const rt_dynarr*>(handle), elem->stride);
-
-    clotho::FormatSpec spec{};
-    spec.ok        = true;
-    spec.conv      = 'd';
-    spec.has_width = true; // width 0 => minimal digits (the %0d form)
-
-    std::string s = "'{";
-    for (uint64_t i = 0; i < elements.len; ++i) {
-        if (i != 0) {
-            s += ", ";
-        }
-        const uint8_t* slot = elements.at(i);
-        if (elem->kind == rt_scalar_string) {
-            const auto* es = reinterpret_cast<const rt_string*>(slot);
-            s += '"';
-            s.append(rt_string_data(es), static_cast<size_t>(rt_string_len(es)));
-            s += '"';
-            continue;
-        }
-        if (elem->kind == rt_scalar_real) {
-            char buf[32];
-            std::snprintf(buf, sizeof(buf), "%g", scalar_real(slot, *elem));
-            s += buf;
-            continue;
-        }
-        assert(elem->width <= 64 && "the frontend prints a wider element itself");
-        const ScalarWord word = scalar_word(slot, *elem, 0);
-        const uint64_t   z    = elem->z_off != 0 ? load_slot_bits(slot + elem->z_off, elem->width, 0, elem->width) : 0;
-        const rt_arg     a{ elem->width, elem->is_signed, &word.value, &word.unknown, &z };
-        render_arg(s, a, spec);
-    }
-    s += '}';
-    rt_string_assign_bytes(out, s.data(), static_cast<uint64_t>(s.size()), site);
-}
-namespace {
-
-// The `n` bits (n <= 64) of a little-endian 64-bit plane starting at bit `lo`.
-// A null plane (a 2-state value carries no xz / z) reads as all zero.
-uint64_t plane_bits(const uint64_t* p, uint32_t lo, uint32_t n) {
-    if (p == nullptr || n == 0) {
-        return 0;
-    }
-    const uint32_t w0  = lo / 64;
-    const uint32_t off = lo % 64;
-    uint64_t       r   = p[w0] >> off;
-    if (off != 0 && off + n > 64) {
-        r |= p[w0 + 1] << (64 - off);
-    }
-    return n == 64 ? r : r & ((uint64_t{ 1 } << n) - 1);
-}
-
-// Copy the low `w` bits of `src` into `dst` (plane_words(w) words), zero-extended
-// above `w`. render_arg requires that zero extension: it clips only the top word,
-// so handing it the union's full-width plane under a narrower member width would
-// leak the gap and tag bits into the rendered leaf.
-void copy_low_bits(std::vector<uint64_t>& dst, const uint64_t* src, uint32_t w) {
-    const uint32_t words = plane_words(w);
-    dst.assign(words, 0);
-    if (src == nullptr) {
-        return;
-    }
-    for (uint32_t k = 0; k < words; ++k) {
-        dst[k] = src[k];
-    }
-    if (w % 64 != 0) {
-        dst[words - 1] &= (uint64_t{ 1 } << (w % 64)) - 1;
-    }
-}
-
-} // namespace
-
-extern "C" void rt_tagged_format_p(rt_string* out, const rt_arg* v, uint32_t width,
-                                   uint32_t tag_bits, uint32_t count, const char* const* names,
-                                   const uint32_t* name_lens, const uint32_t* widths,
-                                   const uint32_t* signs, const rt_alloc_site* site) {
-    clotho::FormatSpec spec{};
-    spec.ok        = true;
-    spec.conv      = 'd';
-    spec.has_width = true; // width 0 => minimal digits (the %0d form)
-
-    // A single-member tagged union reserves no tag bits, so its one member is
-    // always the selected one.
-    const uint64_t tag   = tag_bits == 0 ? 0 : plane_bits(v->val, width - tag_bits, tag_bits);
-    const uint64_t tag_x = tag_bits == 0 ? 0 : plane_bits(v->xz, width - tag_bits, tag_bits);
-
-    std::string s;
-    if (tag_x != 0 || tag >= count) {
-        // No member is valid, so there is no `tag:value` to print. Fall back to the
-        // ordinary integral leaf over the whole flat value, which shows the x digits
-        // for an uninitialized union rather than inventing a member name.
-        std::vector<uint64_t> mv, mx, mz;
-        copy_low_bits(mv, v->val, width);
-        copy_low_bits(mx, v->xz, width);
-        copy_low_bits(mz, v->z, width);
-        const rt_arg a{ width, 0, mv.data(), mx.data(), mz.data() };
-        render_arg(s, a, spec);
-    } else {
-        s.append(names[tag], static_cast<size_t>(name_lens[tag]));
-        if (const uint32_t mw = widths[tag]; mw != 0) {
-            // A void member (width 0) has no element to print, only its tag.
-            std::vector<uint64_t> mv, mx, mz;
-            copy_low_bits(mv, v->val, mw);
-            copy_low_bits(mx, v->xz, mw);
-            copy_low_bits(mz, v->z, mw);
-            s += ':';
-            const rt_arg a{ mw, signs[tag] != 0 ? 1u : 0u, mv.data(), mx.data(), mz.data() };
-            render_arg(s, a, spec);
-        }
-    }
-    rt_string_assign_bytes(out, s.data(), static_cast<uint64_t>(s.size()), site);
 }
 
 namespace {

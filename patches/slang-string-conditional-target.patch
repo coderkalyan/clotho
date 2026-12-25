@@ -1,0 +1,35 @@
+diff --git a/source/ast/expressions/ConversionExpression.cpp b/source/ast/expressions/ConversionExpression.cpp
+index 77218ada3..7078b7ba6 100644
+--- a/source/ast/expressions/ConversionExpression.cpp
++++ b/source/ast/expressions/ConversionExpression.cpp
+@@ -173,6 +173,12 @@ Expression& Expression::convertAssignment(const ASTContext& context, const Type&
+ 
+     if (!type.isAssignmentCompatible(*rt)) {
+         if (expr.isImplicitlyAssignableTo(comp, type)) {
++            // A `?:` of string literals is a string (LRM 10.8, 11.4.11), so its arms take the
++            // target type. Converting the whole result would leave it an integral merge of the bits.
++            if (type.isString() && expr.kind == ExpressionKind::ConditionalOp) {
++                finalizeType(type);
++                return *result;
++            }
+             return ConversionExpression::makeImplicit(context, type, ConversionKind::Implicit,
+                                                       *result, nullptr, assignmentRange);
+         }
+diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
+index daf3e8ab1..a72a89e09 100644
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -1680,6 +1684,13 @@ ConstantValue ConditionalExpression::evalImpl(EvalContext& context) const {
+                 return combineArrays(result, la, ra);
+             }
+         }
++        else if (cvl.isString() || cvl.isReal() || cvl.isShortReal()) {
++            // [11.4.11] For a nonintegral result, operands that are logically equivalent give
++            // either one, as the run-time conditional does.
++            ConstantValue eq = OpInfo::eval(BinaryOperator::Equality, cvl, cvr);
++            if (eq && eq.isTrue())
++                return cvl;
++        }
+ 
+         return type->getDefaultValue();
+     }

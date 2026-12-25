@@ -58,6 +58,10 @@ public:
     // also waits on, so that a release reestablishes it (LRM 10.6.2).
     [[nodiscard]] std::vector<ir::Signal> force_sites() const;
 
+    // The nets whose drivers this body writes and that have driver storage of their own
+    // (ir::Module::net_driver_storage).
+    [[nodiscard]] std::vector<ir::Signal> redirected_nets() const;
+
     using BasicBuilder::finish; // $finish
     // Convert the body to MIR. The builder is spent afterwards, and the HIR goes with it. The
     // module's force_states must hold every variable the body assigns that has one.
@@ -68,6 +72,11 @@ private:
     // its place is rooted at, unless mark_override names the write. `handle` gets the virtual
     // interface handle the place reaches the variable through, or kNoIndex.
     [[nodiscard]] const ir::ForceState* gate_of(size_t k, ir::Index& handle) const;
+
+    // The signal instruction at the root of the place instruction `k` writes, when
+    // that is a net whose drivers write other storage (ir::Module::net_driver_storage)
+    // and the write is not marked; kNoIndex otherwise.
+    [[nodiscard]] ir::Index redirected_write(size_t k) const;
 };
 
 } // namespace clotho::hir

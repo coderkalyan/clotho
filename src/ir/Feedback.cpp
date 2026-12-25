@@ -209,12 +209,10 @@ private:
             case Inst::Tag::Disable:
                 ex.disable(p.label, reach);
                 return Expr{};
-            case Inst::Tag::Ret:
-            case Inst::Tag::RetVoid:
-            case Inst::Tag::DisableAbort:
-            case Inst::Tag::Finish:
-                return Expr{};
             default:
+                if (ends_body(ir_.tag(i))) {
+                    return Expr{};
+                }
                 // A branch the code generator may add here derives its common edge
                 // from the executions reaching the instruction.
                 if (hosts_gen_(i)) {
@@ -571,6 +569,25 @@ std::optional<BodyWeights> weights_of(const BodyLayout& layout, const SavedBody&
         }
     }
     return bw;
+}
+
+SavedWeights weights_of(const Map& map, const SavedProfile& saved) {
+    SavedWeights w;
+    for (const Owner& owner : map.owners) {
+        for (const Body& body : owner.bodies) {
+            const auto key = std::pair(owner.symbol, body.key);
+            const auto it  = saved.bodies.find(key);
+            if (it == saved.bodies.end()) {
+                ++w.missing;
+            } else if (std::optional<BodyWeights> of = weights_of(body.layout, it->second)) {
+                ++w.used;
+                w.weights.bodies.emplace(key, std::move(*of));
+            } else {
+                ++w.stale;
+            }
+        }
+    }
+    return w;
 }
 
 } // namespace clotho::ir::feedback

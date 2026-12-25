@@ -74,6 +74,42 @@ TEST_CASE("array reduction of an empty array is zero") {
                               "00 00 00\n");
 }
 
+// A reduction of one element is that element: LRM 7.12.3 returns the operator applied to all the
+// elements, and one element has no operator to apply. The element is 4-state, so a fold that starts
+// from a seed would turn its z into x. Covers a fixed array, a dynamic array and a queue, with and
+// without a with clause, and a constant reduction, which slang folds at elaboration. Two elements
+// check the fold that continues from the first.
+TEST_CASE("array reduction of a one-element array is the element") {
+    constexpr std::string_view src = R"(
+        module m;
+            localparam logic [3:0] C[1] = '{4'b1z0x};
+            localparam logic [3:0] CS = C.sum();
+            localparam logic [3:0] CO = C.or();
+            logic [3:0] a[1] = '{4'b1z0x};
+            logic [3:0] d[];
+            logic [3:0] q[$];
+            logic [3:0] two[2] = '{4'b1010, 4'b0110};
+            initial begin
+                d = '{4'b1z0x};
+                q = '{4'b1z0x};
+                $display("%b %b %b %b %b", a.sum(), a.product(), a.and(), a.or(), a.xor());
+                $display("%b %b %b %b %b", d.sum(), d.product(), d.and(), d.or(), d.xor());
+                $display("%b %b %b %b %b", q.sum(), q.product(), q.and(), q.or(), q.xor());
+                $display("%b %b", a.or with (item | 4'b0000), q.xor with (item));
+                $display("%b %b", CS, CO);
+                $display("%b %b %b %b %b", two.sum(), two.product(), two.and(), two.or(), two.xor());
+                $finish;
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1z0x 1z0x 1z0x 1z0x 1z0x\n"
+                              "1z0x 1z0x 1z0x 1z0x 1z0x\n"
+                              "1z0x 1z0x 1z0x 1z0x 1z0x\n"
+                              "1x0x 1z0x\n"
+                              "1z0x 1z0x\n"
+                              "0000 1100 0010 1110 1100\n");
+}
+
 // min/max over 4-state elements: an unknown-bearing compare is not a definite 1,
 // so an unknown element never wins. LRM 7.12.1 does not define the placement of
 // unknowns, so this pins Clotho's rule (docs/LRM_NOTES.md, note 7).
@@ -141,10 +177,30 @@ TEST_CASE("array manipulation methods on unsupported receivers fail loudly") {
     // compared, which a sub-array does not have either.
     expect_fail("module m; int a[2][3]; int q[$];\n initial q = a.max; endmodule",
                 "unpacked arrays of comparable values");
-    // 7.12.4's index method takes a dimension; only the first is supported.
-    expect_fail("module m; int a[5]; int q[$];\n"
-                " initial q = a.find_index with (item.index(2) == 1); endmodule",
-                "only supported for dimension 1");
+    // 7.12.4's index method only exists for dimension 1 because an iterator visits dimension 1 only.
+    {
+        const LowerResult r = lower_text("module m; int a[5]; int q[$];\n"
+                                         " initial q = a.find_index with (item.index(2) == 1); endmodule");
+        CHECK_FALSE(r.ok);
+        CHECK_MESSAGE(r.diagnostic_text().find("only valid for dimension 1") != std::string::npos, r.diagnostic_text());
+        CHECK_MESSAGE(r.diagnostic_text().find("unsupported-construct") == std::string::npos, r.diagnostic_text());
+    }
+    {
+        const LowerResult r = lower_text("module m; int m2[2][3];\n"
+                                         " initial $display(m2.sum(r) with (r.index(2))); endmodule");
+        CHECK_FALSE(r.ok);
+        CHECK_MESSAGE(r.diagnostic_text().find("only valid for dimension 1") != std::string::npos, r.diagnostic_text());
+        CHECK_MESSAGE(r.diagnostic_text().find("unsupported-construct") == std::string::npos, r.diagnostic_text());
+    }
+    {
+        const LowerResult r = lower_text("module m; int a[5]; int q[$];\n"
+                                         " initial q = a.find_index with (item.index(0) == 0); endmodule");
+        CHECK_FALSE(r.ok);
+        CHECK_MESSAGE(r.diagnostic_text().find("only valid for dimension 1") != std::string::npos, r.diagnostic_text());
+    }
+    CHECK(run_capture("module m; int m2[2:3][5:9];\n"
+                      " initial $display(\"%0d %0d\", m2.sum(r) with (r.index(1)), m2.sum(r) with (r.index()));\n"
+                      "endmodule") == "5 5\n");
 }
 
 // An element that is itself an unpacked array is bound to the iterator, and returned by a locator,
@@ -234,4 +290,69 @@ TEST_CASE("unique and unique_index need a key with relational operators (LRM 7.1
                 "needs a `with` clause");
     expect_fail("module m; typedef int e_t[$]; e_t a[$], r[$];\n initial r = a.unique(x) with (x); endmodule",
                 "needs a `with` clause");
+}
+
+// LRM 7.12.1 and 8.4: min, max, unique and unique_index require relational operators (<, >, ==),
+// which are not defined for class handles, chandles or events.
+TEST_CASE("unique and unique_index reject types without relational operators (LRM 7.12.1)") {
+    for (const char* decl : { "class c; int id; endclass c h[2];",
+                              "class c; int id; endclass c h[];",
+                              "class c; int id; endclass c h[$];",
+                              "chandle h[2];",
+                              "event h[2];" }) {
+        for (const char* call : { "h.unique()", "h.unique_index()", "h.unique(x) with (x)" }) {
+            CAPTURE(decl);
+            CAPTURE(call);
+            const LowerResult r =
+              lower_text(std::string("module m; ") + decl + " initial void'(" + call + "); endmodule");
+            CHECK_FALSE(r.ok);
+            CHECK_MESSAGE(r.diagnostic_text().find("unsupported-construct") == std::string::npos, r.diagnostic_text());
+        }
+    }
+    CHECK_FALSE(lower_text("module m; class c; endclass c h[2]; initial void'(h.min()); endmodule").ok);
+    CHECK_FALSE(lower_text("module m; class c; endclass c h[2]; initial void'(h.max()); endmodule").ok);
+    CHECK(run_capture(R"(
+        module m;
+            class c; int id; function new(int x); id = x; endfunction endclass
+            c h[3];
+            c r[$];
+            c f[$];
+            initial begin
+                h[0] = new(1); h[1] = new(2); h[2] = new(1);
+                r = h.unique(x) with (x.id);
+                f = h.find(x) with (x);
+                $display("%0d %0d", r.size(), f.size());
+            end
+        endmodule
+    )") == "2 3\n");
+}
+
+// LRM 7.12.1 and 7.12.4: an index locator reports the array's indices. A fixed-size array with a
+// descending or non-zero-based range numbers its elements from its declared bounds, and a queue
+// numbers them from 0. A constant function and the run time agree.
+TEST_CASE("index locators report the declared indices in constant functions and at run time") {
+    constexpr std::string_view src = R"(
+module m;
+  function automatic int first_above(int k);
+    int a[7:4] = '{10, 21, 32, 43};
+    return a.find_first_index(x) with (x > k)[0];
+  endfunction
+  function automatic int last_eq(int k);
+    int b[1:3] = '{5, 7, 7};
+    return b.find_last_index(x) with (x == k)[0];
+  endfunction
+  function automatic int queue_last();
+    int q[$] = {10, 21, 32, 21};
+    return q.find_last_index(x) with (x == 21)[0];
+  endfunction
+  localparam int P1 = first_above(20);
+  localparam int P2 = last_eq(7);
+  localparam int P4 = queue_last();
+  initial begin
+    $display("%0d %0d %0d", P1, P2, P4);
+    $display("%0d %0d %0d", first_above(20), last_eq(7), queue_last());
+  end
+endmodule
+)";
+    CHECK(run_capture(src) == "6 3 3\n6 3 3\n");
 }

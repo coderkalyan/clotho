@@ -1,0 +1,80 @@
+diff --git a/include/slang/parsing/Parser.h b/include/slang/parsing/Parser.h
+index 683e8e76d..a8d536551 100644
+--- a/include/slang/parsing/Parser.h
++++ b/include/slang/parsing/Parser.h
+@@ -410,6 +410,7 @@ private:
+ 
+     void checkClassQualifiers(std::span<const Token> qualifiers, bool isConstraint);
+     Token parseDPISpecString();
++    void skipDPIProperties();
+     Token parseEdgeKeyword();
+ 
+     // ---- Lookahead routines, for determining which kind of syntax to parse ----
+diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
+index 91608823d..5bbb966e7 100644
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -170,6 +170,7 @@ error InOutDefaultSkew "inout direction for default skew not allowed"
+ error GlobalClockingEmpty "global clocking block cannot declare items"
+ error ClockingNameEmpty "expected clocking block name"
+ error ExpectedDPISpecString "expected DPI spec string"
++error UnexpectedDPIProperty "unexpected '{}' property in DPI declaration"
+ error ParseTreeTooDeep "language constructs are too deeply nested"
+ error MissingModportPortDirection "modport port declaration is missing direction specifier"
+ error CaseStatementEmpty "{} statement has no items"
+diff --git a/source/parsing/Parser_members.cpp b/source/parsing/Parser_members.cpp
+index 3edb85a9b..3148bcfbe 100644
+--- a/source/parsing/Parser_members.cpp
++++ b/source/parsing/Parser_members.cpp
+@@ -2461,6 +2465,17 @@ Token Parser::parseDPISpecString() {
+     return token;
+ }
+ 
++void Parser::skipDPIProperties() {
++    // IEEE 1800-2023 35.5.4 and 35.7 allow at most one import property and no export
++    // property; skip extras so the following `function` or `task` is not reparsed as a
++    // member definition.
++    while (peek(TokenKind::ContextKeyword) || peek(TokenKind::PureKeyword)) {
++        auto tok = peek();
++        addDiag(diag::UnexpectedDPIProperty, tok.range()) << LexerFacts::getTokenKindText(tok.kind);
++        skipToken(std::nullopt);
++    }
++}
++
+ DPIImportSyntax& Parser::parseDPIImport(AttrList attributes) {
+     Token keyword = consume();
+     Token specString = parseDPISpecString();
+@@ -2469,12 +2484,16 @@ DPIImportSyntax& Parser::parseDPIImport(AttrList attributes) {
+     if (peek(TokenKind::ContextKeyword) || peek(TokenKind::PureKeyword))
+         property = consume();
+ 
++    skipDPIProperties();
++
+     Token c_identifier, equals;
+     if (peek(TokenKind::Identifier)) {
+         c_identifier = consume();
+         equals = expect(TokenKind::Equals);
+     }
+ 
++    skipDPIProperties();
++
+     auto& method = parseFunctionPrototype(
+         SyntaxKind::Unknown, FunctionOptions::AllowImplicitReturn | FunctionOptions::IsPrototype);
+ 
+@@ -2490,12 +2509,16 @@ DPIExportSyntax& Parser::parseDPIExport(AttrList attributes) {
+     Token keyword = consume();
+     Token specString = parseDPISpecString();
+ 
++    skipDPIProperties();
++
+     Token c_identifier, equals;
+     if (peek(TokenKind::Identifier)) {
+         c_identifier = consume();
+         equals = expect(TokenKind::Equals);
+     }
+ 
++    skipDPIProperties();
++
+     Token functionOrTask;
+     if (peek(TokenKind::TaskKeyword))
+         functionOrTask = consume();

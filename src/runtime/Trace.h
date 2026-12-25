@@ -64,18 +64,16 @@ enum {
 // rt_trace_override_state, _apply and _resolve, in the order of ir::OverrideKind (Trace.cpp
 // checks it).
 enum {
-    // A variable's `force_site`, its `assign_site` and the `active` flag of a net's force site
+    // A variable's `force_site`, its `assign_site` and the mask of a net's forced bits
     // written: a force or an assign began, or a release or a deassign ended it.
-    RT_TRACE_OVR_FORCE_STATE = 64,
+    RT_TRACE_OVR_FORCE_STATE  = 64,
     RT_TRACE_OVR_ASSIGN_STATE = 65,
-    RT_TRACE_OVR_SITE_STATE = 66,
-    // A store gave the target the value of the override: a variable's (force or assign layer),
-    // or a net's, by the force statement itself.
-    RT_TRACE_OVR_FORCE_APPLY = 67,
+    RT_TRACE_OVR_SITE_STATE   = 66,
+    // A store gave a variable the value of its force or assign layer.
+    RT_TRACE_OVR_FORCE_APPLY  = 67,
     RT_TRACE_OVR_ASSIGN_APPLY = 68,
-    RT_TRACE_OVR_SITE_APPLY = 69,
     // The net resolver stored a net that has force sites.
-    RT_TRACE_OVR_RESOLVE = 70,
+    RT_TRACE_OVR_RESOLVE = 69,
 };
 
 // The facts of a seed row's processes, ORed into the kind of its origin (RT_TRACE_ORG_PROCESS)
@@ -541,24 +539,34 @@ void rt_trace_inertial_fire(const void* rec, uint32_t current);
 void rt_trace_inertial_applied(const void* rec);
 
 // A store wrote the state signal of an override: a variable's `force_site` or `assign_site`, or the
-// `active` flag of a net's force site (`site->kind` RT_TRACE_OVR_FORCE_STATE, _ASSIGN_STATE or
-// _SITE_STATE). `state` is the storage of that 32-bit signal, which the checker reads: the id of
-// the site now in force, or zero once it is released (a `release`, a `deassign`).
+// mask of a net's forced bits (`site->kind` RT_TRACE_OVR_FORCE_STATE, _ASSIGN_STATE or
+// _SITE_STATE). `state` is the storage of that signal, at least 32 bits: the id of a variable's
+// site now in force, or zero once it is released (a `release`, a `deassign`); or a net's mask,
+// after whose store the resolver stores the net.
 void rt_trace_override_state(const rt_trace_control* site, const void* state);
 
-// A store gave the target at `x` (the address of the signal's storage, `shape` how to read it,
+// A store gave the variable at `x` (the address of the signal's storage, `shape` how to read it,
 // `name` its declared name or null) the value of an override: `site->kind` is RT_TRACE_OVR_FORCE_APPLY
-// or _ASSIGN_APPLY (a variable: its force or assign layer, whose state is at `state`) or _SITE_APPLY (a
-// net: the force statement's own store into bits `lo` to `lo + n - 1`, `state` the site's flag, `val` the
-// signal that holds its forced value and `val_shape` how to read it). It follows the store, and so the
-// target holds the value.
-void rt_trace_override_apply(const rt_trace_control* site, const void* state, const void* x, const char* name,
-                             const rt_trace_shape* shape, uint32_t lo, uint32_t n, const void* val,
-                             const rt_trace_shape* val_shape);
+// or _ASSIGN_APPLY, its force or assign layer, whose state is at `state`. It follows the store, and so
+// the target holds the value in bits `lo` to `lo + n - 1`.
+void rt_trace_override_apply(const rt_trace_control* site,
+                             const void*             state,
+                             const void*             x,
+                             const char*             name,
+                             const rt_trace_shape*   shape,
+                             uint32_t                lo,
+                             uint32_t                n);
 
-// The resolver of a net that has force sites stored the net at `x` (RT_TRACE_OVR_RESOLVE), with every active
-// site laid over the fold of its drivers. It follows the store.
-void rt_trace_override_resolve(const rt_trace_control* site, const void* x, const char* name, const rt_trace_shape* shape);
+// The resolver of a net that has force sites stored the net at `x` (RT_TRACE_OVR_RESOLVE), with the
+// forced bits laid over the fold of its drivers: bit i of the net is forced while bit i of the mask at
+// `mask` is set, and is then bit i of the value at `val`, read by `val_shape`. It follows the store.
+void rt_trace_override_resolve(const rt_trace_control* site,
+                               const void*             x,
+                               const char*             name,
+                               const rt_trace_shape*   shape,
+                               const void*             mask,
+                               const void*             val,
+                               const rt_trace_shape*   val_shape);
 
 // -- Events of the scheduler (runtime/Scheduler.cpp) --
 
