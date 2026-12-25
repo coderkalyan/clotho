@@ -175,8 +175,15 @@ public:
     [[nodiscard]] Target target() const {
         return target_;
     }
+    // The emitted names, by ir::Signal.
+    [[nodiscard]] const std::vector<std::string>& signal_names() const {
+        return sig_;
+    }
     [[nodiscard]] const ir::InternPool& pool() const {
         return module_.pool;
+    }
+    [[nodiscard]] const ir::Module& module() const {
+        return module_;
     }
 
     // Emit `i` at precedence context `prec`; parenthesise only if it binds looser.
@@ -615,221 +622,124 @@ private:
     std::set<std::tuple<uint64_t, Omission::Kind, std::string>> seen_;
 };
 
-// The atoms of a guard, root-first. Stored child-to-parent, so this reverses.
-// Appends `g`'s atoms to `pool`, root-first. Stored child-to-parent, so this
-// reverses only the run it just added.
-void guard_atoms(const std::vector<GuardNode>& arena, GuardId g, std::vector<Atom>& pool) {
-    const size_t start = pool.size();
-    for (GuardId k = g; k != GuardId::None;) {
-        const GuardNode& n = arena[static_cast<uint32_t>(k)];
-        pool.push_back(n.atom);
-        k = n.parent;
-    }
-    std::reverse(pool.begin() + static_cast<ptrdiff_t>(start), pool.end());
-}
-
-// One store, with its guard flattened to a root-first atom path.
-struct Item {
-    // The guard path as (offset, length) into a flat per-signal pool, not an owned
-    // vector. emit_tree partitions items into `yes` / `no` / per-arm groups at every
-    // level, so an Item that owns a vector costs a heap allocation per copy per
-    // level; hazard3 spent half the printer's time there. 16 bytes and trivially
-    // copyable now.
-    uint32_t path_off = 0;
-    uint32_t path_len = 0;
-    // Indices, not rendered strings: the value and the lvalue are emitted straight
-    // into the output buffer at the point they appear.
-    //
-    // The lvalue is not always the bare signal. `q[i] = ...` is a partial write, and
-    // rendering it as `q = ...` turns a latch into combinational logic; hazard3's
-    // bit-reversal loops are exactly that shape and are how the round trip caught it.
-    ir::Index value{};
-    ir::Index lvalue{};
-};
-
-struct SigStyle {
-    std::string_view sig;
-    const char*      assign;
-    // Edge-triggered: a missing arm can be spelled `q <= q`, which is an ordinary
-    // clock enable. Level-sensitive: the same text would be a combinational loop,
-    // so the hold stays a comment.
-    bool edge;
-};
-
 void indent(std::string& os, int depth) {
     for (int k = 0; k < depth; ++k) {
         os += "  ";
     }
 }
 
-// Rebuild the decision tree from the guard paths and emit it as nested if/else.
-//
-// Flattening to a sequence of guarded ifs is what a first version did, and it is
-// wrong: `if (g) q<=a;` twice loses the fact that the two arms are exhaustive, so
-// every signal re-lowers as held and every reset stops being a reset. The arena is
-// a prefix tree already, so the nesting is recoverable exactly.
-void emit_tree(std::string&          os,
-               Renderer&             render,
-               const ir::Ir&         ir,
-               std::span<const Atom> pool,
-               std::span<const Item> items,
-               size_t                depth,
-               int                   ind,
-               const SigStyle&       st) {
-    const auto atom_at = [&](const Item& it, size_t d) -> const Atom& { return pool[it.path_off + d]; };
-    // Items whose path is exhausted assign here, in order; later wins, which is
-    // the same rule the source had.
-    for (const Item& it : items) {
-        if (it.path_len == depth) {
-            indent(os, ind);
-            render.emit(os, ir, it.lvalue, kPrimary);
-            os += ' ';
-            os += st.assign;
-            os += ' ';
-            render.emit(os, ir, it.value, kLowest);
-            os += ";\n";
-        }
+// What the legalized writer says where the `else` of an `if` leaves a signal holding that the
+// other arm assigns.
+enum class Hold : uint8_t {
+    // Nothing: the signal is assigned on every path, or the block neither clocked nor level
+    // sensitive.
+    None,
+    // `s = s;`, a clock enable.
+    Assign,
+    // `s <= s;`, a clock enable.
+    NbAssign,
+    // `// s holds`
+    Comment,
+    // `// s holds: latch`. In a level sensitive block `s = s` would be a combinational loop.
+    Latch,
+};
+
+// How the signal of `e` holds in a clocked or level-sensitive process. `shared` says that another
+// process writes it too. An assignment of a signal to itself is written only where it changes
+// nothing: a nonblocking one commits later, so it would undo a write to the signal made meanwhile.
+Hold hold_of(const ir::Module& m, const SignalStores& e, bool shared) {
+    if (!e.has_hold) {
+        return Hold::None;
+    }
+    if (e.kind == StorageKind::Latch) {
+        return Hold::Latch;
+    }
+    // Not every tool assigns a whole array.
+    if ((e.kind != StorageKind::Flop && e.kind != StorageKind::AsyncLoad) ||
+        std::get<ir::Type>(m.pool.get(m.signal(e.signal).type)).kind == ir::Type::Kind::UnpackedArray) {
+        return Hold::Comment;
+    }
+    if (std::ranges::none_of(e.stores, &GuardedStore::nonblocking)) {
+        return Hold::Assign;
     }
 
-    // Group the rest by the predicate at this level, preserving first-seen order.
-    std::vector<ir::Index> order;
-    for (const Item& it : items) {
-        if (it.path_len > depth) {
-            const ir::Index p = atom_at(it, depth).pred;
-            if (std::find(order.begin(), order.end(), p) == order.end()) {
-                order.push_back(p);
-            }
+    return !shared && std::ranges::all_of(e.stores, &GuardedStore::nonblocking) ? Hold::NbAssign : Hold::Comment;
+}
+
+// The implicit arms the legalized writer writes out as it walks a process in program order.
+struct FillIns {
+    // By ir::Signal, for the process being written.
+    std::vector<Hold> hold;
+    // By ir::Signal: whether the path being written may have assigned it already, after which an
+    // arm that does not assign it no longer holds its value.
+    std::vector<bool> assigned;
+    // The signals in the order `assigned` was set for them.
+    std::vector<uint32_t> log;
+    // By ir::Signal, for the design: whether more than one process writes it.
+    std::vector<bool> shared;
+    // How many loops enclose what is being written. An arm in a loop says nothing: an earlier
+    // iteration may have assigned.
+    uint32_t loops = 0;
+
+    explicit FillIns(const std::vector<bool>& shared_signals)
+      : hold(shared_signals.size(), Hold::None)
+      , assigned(shared_signals.size(), false)
+      , shared(shared_signals) {}
+
+    void assign(uint32_t s) {
+        if (!assigned[s]) {
+            assigned[s] = true;
+            log.push_back(s);
         }
     }
-
-    for (const ir::Index pred : order) {
-        std::vector<Item> yes;
-        std::vector<Item> no;
-        bool              is_switch = false;
-        for (const Item& it : items) {
-            if (it.path_len <= depth || atom_at(it, depth).pred != pred) {
+    // The next arm does not run after what was assigned since `mark`.
+    void rewind(size_t mark) {
+        for (size_t k = mark; k < log.size(); ++k) {
+            assigned[log[k]] = false;
+        }
+    }
+    // What follows the arms runs after any of them.
+    void join(size_t mark) {
+        for (size_t k = mark; k < log.size(); ++k) {
+            assigned[log[k]] = true;
+        }
+    }
+    // Append to the `else` arm, whose `then` arm logged [mark, mid), what it says of the signals
+    // it leaves holding.
+    void write(std::string& os, const std::vector<std::string>& names, size_t mark, size_t mid, int ind) {
+        for (size_t k = mark; k < mid && loops == 0; ++k) {
+            const uint32_t s = log[k];
+            if (assigned[s] || hold[s] == Hold::None) {
                 continue;
             }
-            const AtomKind k = atom_at(it, depth).kind;
-            is_switch        = is_switch || k == AtomKind::SwitchArm || k == AtomKind::SwitchDefault;
-            (k == AtomKind::CondTrue ? yes : no).push_back(it);
-        }
-        std::string pred_text;
-        render.emit(pred_text, ir, pred, kLowest);
-
-        // A case, rendered as a case. Flattening its arms into if/else chains
-        // would work, but a case with a default is complete BY STRUCTURE and that
-        // is what the re-analysis reads; dropping the arms (which an earlier
-        // version did) turned every case-driven combinational signal into a latch.
-        if (is_switch) {
+            assigned[s]             = true; // once, however often it was logged
+            const std::string& name = names[s];
             indent(os, ind);
-            os += "case (";
-            os += pred_text;
-            os += ")\n";
-            for (const Item& probe : items) {
-                if (probe.path_len <= depth || atom_at(probe, depth).pred != pred ||
-                    atom_at(probe, depth).kind != AtomKind::SwitchArm) {
-                    continue;
-                }
-                // One arm per distinct key set, in first-seen order.
-                bool already = false;
-                for (const Item& earlier : items) {
-                    if (&earlier == &probe) {
-                        break;
-                    }
-                    if (earlier.path_len > depth && atom_at(earlier, depth).pred == pred &&
-                        atom_at(earlier, depth).kind == AtomKind::SwitchArm &&
-                        atom_at(earlier, depth).keys.start == atom_at(probe, depth).keys.start) {
-                        already = true;
-                        break;
-                    }
-                }
-                if (already) {
-                    continue;
-                }
-                const std::span<const ir::Index> raw = ir.region(atom_at(probe, depth).keys);
-                indent(os, ind + 1);
-                for (size_t k = 0; k + 1 < raw.size(); k += 2) {
-                    const uint64_t key = static_cast<uint64_t>(raw[k]) | (static_cast<uint64_t>(raw[k + 1]) << 32);
-                    // SIZED to the selector. An unsized `'h0` re-lowers against a
-                    // 32-bit selector type, so a case that was full over 2 bits
-                    // stops being full and its signal reads as a latch. Width 0
-                    // means the frontend declined to state one (the one-hot path),
-                    // and `0'h0` is not legal source, so leave those unsized.
-                    const uint32_t w = atom_at(probe, depth).sel_width;
-                    if (k != 0) {
-                        os += ", ";
-                    }
-                    if (w != 0) {
-                        put_uint(os, w);
-                    }
-                    os += "'h";
-                    put_hex(os, key);
-                }
-                os += ": begin\n";
-                std::vector<Item> arm;
-                for (const Item& it : items) {
-                    if (it.path_len > depth && atom_at(it, depth).pred == pred &&
-                        atom_at(it, depth).kind == AtomKind::SwitchArm &&
-                        atom_at(it, depth).keys.start == atom_at(probe, depth).keys.start) {
-                        arm.push_back(it);
-                    }
-                }
-                emit_tree(os, render, ir, pool, arm, depth + 1, ind + 2, st);
-                indent(os, ind + 1);
-                os += "end\n";
+            switch (hold[s]) {
+                case Hold::Assign:
+                    os += name + " = " + name + "; // hold\n";
+                    break;
+                case Hold::NbAssign:
+                    os += name + " <= " + name + "; // hold\n";
+                    break;
+                case Hold::Latch:
+                    os += "// " + name + " holds: latch\n";
+                    break;
+                default:
+                    os += "// " + name + " holds\n";
+                    break;
             }
-            std::vector<Item> dflt;
-            for (const Item& it : items) {
-                if (it.path_len > depth && atom_at(it, depth).pred == pred &&
-                    atom_at(it, depth).kind == AtomKind::SwitchDefault) {
-                    dflt.push_back(it);
-                }
-            }
-            // No default in the source means no default here: inventing one would
-            // change an incomplete case into a complete one.
-            if (!dflt.empty()) {
-                indent(os, ind + 1);
-                os += "default: begin\n";
-                emit_tree(os, render, ir, pool, dflt, depth + 1, ind + 2, st);
-                indent(os, ind + 1);
-                os += "end\n";
-            }
-            indent(os, ind);
-            os += "endcase\n";
-            continue;
         }
-
-        indent(os, ind);
-        os += "if (";
-        os += pred_text;
-        os += ") begin\n";
-        emit_tree(os, render, ir, pool, yes, depth + 1, ind + 1, st);
-        indent(os, ind);
-        os += "end else begin\n";
-        if (no.empty()) {
-            // The fill-in. This is the whole point of materializing: the arm the
-            // source left implicit is written out.
-            indent(os, ind + 1);
-            if (st.edge) {
-                os += st.sig;
-                os += ' ';
-                os += st.assign;
-                os += ' ';
-                os += st.sig;
-                os += "; // hold\n";
-            } else {
-                os += "// ";
-                os += st.sig;
-                os += " holds: latch\n";
-            }
-        } else {
-            emit_tree(os, render, ir, pool, no, depth + 1, ind + 1, st);
-        }
-        indent(os, ind);
-        os += "end\n";
     }
-}
+    // Ready for the next process.
+    void clear() {
+        for (const uint32_t s : log) {
+            assigned[s] = false;
+        }
+        log.clear();
+        loops = 0;
+    }
+};
 
 // Render a function body structurally.
 //
@@ -977,16 +887,260 @@ bool can_write(Target target, const ir::Ir& ir, ir::Index i) {
     return target != Target::V2005 || ir.tag(i) != ir::Inst::Tag::AggCopy;
 }
 
-// Print a region tree as statements, verbatim.
+// Whether `body`, a loop's, holds a `continue` of that loop.
+bool continues(const ir::Ir& ir, std::span<const ir::Index> body) {
+    return std::ranges::any_of(body, [&](ir::Index i) {
+        const ir::Inst::Payload& p = ir.payload(i);
+        switch (ir.tag(i)) {
+            case ir::Inst::Tag::Continue:
+                return true;
+            case ir::Inst::Tag::Cond: {
+                const auto r = ir.extra_data<ir::Regions>(p.op_extra.extra);
+                return continues(ir, ir.region(r.then_)) || continues(ir, ir.region(r.else_));
+            }
+            case ir::Inst::Tag::Switch: {
+                const auto info = ir.extra_data<ir::SwitchInfo>(p.op_extra.extra);
+                return continues(ir, ir.region(info.default_)) ||
+                       std::ranges::any_of(arms_of(ir, info),
+                                           [&](const ir::SwitchArm& a) { return continues(ir, ir.region(a.body)); });
+            }
+            default:
+                return false; // a nested loop's are its own
+        }
+    });
+}
+
+// -- Loops under unsigned declarations --------------------------------------
 //
-// This is the 1:1 path, and it needs no analysis at all: the region tree ALREADY IS
-// the statement tree, so `cond` prints as if/else, `switch` as case, `loop` as while
-// and stores as assignments. It is strictly simpler than the legalized renderer,
-// which has to rebuild a tree out of guarded lists first.
+// The IR carries signedness in its opcodes and the output declares every variable unsigned, so a
+// signed operation of the source is written as the unsigned one (issue #629). In a loop's
+// control that changes how often the body runs.
+
+// `i` without the conversions around it, which have no written form.
+ir::Index unconverted(const ir::Ir& ir, ir::Index i) {
+    while (ir::is_conversion(ir.tag(i))) {
+        i = ir.payload(i).unary;
+    }
+
+    return i;
+}
+
+// Whether the value `i` has an operation whose result the signedness of an operand decides.
+bool uses_signedness(const ir::Ir& ir, ir::Index i) {
+    switch (ir.tag(i)) {
+        case ir::Inst::Tag::SExt:
+        case ir::Inst::Tag::SDiv:
+        case ir::Inst::Tag::SMod:
+        case ir::Inst::Tag::Sra:
+        case ir::Inst::Tag::SLt:
+        case ir::Inst::Tag::SLe:
+        case ir::Inst::Tag::SGt:
+        case ir::Inst::Tag::SGe:
+        case ir::Inst::Tag::Pow:
+            return true;
+        default:
+            break;
+    }
+    bool uses = false;
+    if (ir.tag(i) == ir::Inst::Tag::SelectLazy) {
+        const auto sel = ir.extra_data<ir::SelectLazy>(ir.payload(i).op_extra.extra);
+        for (const ir::ExtraSlice region : { sel.then_, sel.else_ }) {
+            for (const ir::Index in : ir.region(region)) {
+                uses = uses || uses_signedness(ir, in);
+            }
+        }
+        uses = uses || uses_signedness(ir, sel.then_val) || uses_signedness(ir, sel.else_val);
+    }
+    ir.for_each_operand(i, [&](ir::Index op) { uses = uses || uses_signedness(ir, op); });
+
+    return uses;
+}
+
+// The constant `i` as a number that reads the same signed or unsigned: its top bit is clear.
+std::optional<uint64_t> natural(const ir::Ir& ir, ir::Index i) {
+    i = unconverted(ir, i);
+    if (ir.tag(i) != ir::Inst::Tag::Constant) {
+        return std::nullopt;
+    }
+    const ir::Ref  value  = ir.payload(i).ref;
+    const auto     bytes  = ir.pool().bytes(value);
+    const auto     layout = ir.pool().layout(std::get<ir::Value>(ir.pool().get(value)).type);
+    const uint32_t width  = layout.width;
+    const size_t   planes = static_cast<size_t>(layout.domain);
+    const size_t   plane  = planes != 0 ? bytes.size() / planes : bytes.size();
+    if (width == 0 || width > 64 || std::ranges::any_of(bytes.subspan(plane), [](auto b) { return b != 0; })) {
+        return std::nullopt;
+    }
+    uint64_t v = 0;
+    for (uint32_t k = 0; k < width; ++k) {
+        v |= uint64_t{ (bytes[k / 8] >> (k % 8)) & 1u } << k;
+    }
+    if ((v >> (width - 1)) != 0) {
+        return std::nullopt;
+    }
+
+    return v;
+}
+
+// The signal `i` reads, if it is a whole signal's value.
+std::optional<ir::Signal> read_of(const ir::Ir& ir, ir::Index i) {
+    i = unconverted(ir, i);
+    if (ir.tag(i) != ir::Inst::Tag::Load || ir.tag(ir.payload(i).unary) != ir::Inst::Tag::Signal) {
+        return std::nullopt;
+    }
+
+    return ir.payload(ir.payload(i).unary).signal;
+}
+
+// Whether the assignment `as` writes any part of `s`.
+bool assigns(const ir::Ir& ir, const std::optional<Assignment>& as, ir::Signal s) {
+    if (!as) {
+        return false;
+    }
+    const ir::Index root = ir::lvalue_root(ir, as->place).root;
+
+    return ir.tag(root) == ir::Inst::Tag::Signal && ir.payload(root).signal == s;
+}
+
+// Whether `body` assigns `s` anywhere.
+bool assigns(const ir::Ir& ir, std::span<const ir::Index> body, ir::Signal s) {
+    return std::ranges::any_of(body, [&](ir::Index i) {
+        const ir::Inst::Payload& p = ir.payload(i);
+        switch (ir.tag(i)) {
+            case ir::Inst::Tag::Cond: {
+                const auto r = ir.extra_data<ir::Regions>(p.op_extra.extra);
+                return assigns(ir, ir.region(r.then_), s) || assigns(ir, ir.region(r.else_), s);
+            }
+            case ir::Inst::Tag::Switch: {
+                const auto info = ir.extra_data<ir::SwitchInfo>(p.op_extra.extra);
+                return assigns(ir, ir.region(info.default_), s) ||
+                       std::ranges::any_of(arms_of(ir, info),
+                                           [&](const ir::SwitchArm& a) { return assigns(ir, ir.region(a.body), s); });
+            }
+            case ir::Inst::Tag::Loop: {
+                const auto info = ir.extra_data<ir::LoopInfo>(p.extra);
+                return assigns(ir, ir.region(info.body), s) || assigns(ir, ir.region(info.step), s);
+            }
+            default:
+                return assigns(ir, as_assignment(ir, i), s);
+        }
+    });
+}
+
+// The value `v + c` or `v - c` that the step assignment `as` gives `v`, as the constant and
+// whether it is subtracted.
+std::optional<std::pair<uint64_t, bool>> counts(const ir::Ir& ir, const Assignment& as) {
+    const ir::Index value = unconverted(ir, as.value);
+    const bool      down  = ir.tag(value) == ir::Inst::Tag::Sub;
+    if ((!down && ir.tag(value) != ir::Inst::Tag::Add) || ir.tag(as.place) != ir::Inst::Tag::Signal ||
+        read_of(ir, ir.payload(value).binary.l) != ir.payload(as.place).signal) {
+        return std::nullopt;
+    }
+    const std::optional<uint64_t> c = natural(ir, ir.payload(value).binary.r);
+    if (!c) {
+        return std::nullopt;
+    }
+
+    return std::pair{ *c, down };
+}
+
+// Whether the control of the loop `info`, which follows the statements `before` of its region,
+// means the same with its variables unsigned: it has no signed operation, or it counts a variable
+// that stays non-negative, from a constant, by a constant, against a constant.
+bool loop_survives_unsigned(const ir::Ir&              ir,
+                            const ir::LoopInfo&        info,
+                            std::span<const ir::Index> before,
+                            const ir::Module&          module) {
+    for (const ir::Index i : ir.region(info.step)) {
+        const std::optional<Assignment> as = as_assignment(ir, i);
+        if (as && !counts(ir, *as) && uses_signedness(ir, as->value)) {
+            return false;
+        }
+    }
+    if (!uses_signedness(ir, info.pred)) {
+        return true;
+    }
+
+    ir::Index test = unconverted(ir, info.pred);
+    if (ir.tag(test) == ir::Inst::Tag::RedOr) {
+        test = unconverted(ir, ir.payload(test).unary);
+    }
+    const ir::Inst::Tag op    = ir.tag(test);
+    const bool          less  = op == ir::Inst::Tag::SLt || op == ir::Inst::Tag::SLe;
+    const bool          equal = op == ir::Inst::Tag::SLe || op == ir::Inst::Tag::SGe;
+    if (!less && op != ir::Inst::Tag::SGt && op != ir::Inst::Tag::SGe) {
+        return false;
+    }
+    // `v OP bound`, or `bound OP v`, which counts the other way.
+    ir::Index                 other   = ir.payload(test).binary.r;
+    std::optional<ir::Signal> v       = read_of(ir, ir.payload(test).binary.l);
+    bool                      upwards = less;
+    if (!v) {
+        v       = read_of(ir, other);
+        other   = ir.payload(test).binary.l;
+        upwards = !less;
+    }
+    const std::optional<uint64_t> bound = natural(ir, other);
+    if (!v || !bound || assigns(ir, ir.region(info.body), *v)) {
+        return false;
+    }
+    const uint32_t width = module.pool.layout(module.signal(*v).type).width;
+    if (width == 0 || width > 64) {
+        return false;
+    }
+    const uint64_t limit = uint64_t{ 1 } << (width - 1);
+
+    // The initial value: the last assignment ahead of the loop.
+    std::optional<uint64_t> start;
+    for (size_t k = before.size(); k-- > 0;) {
+        const ir::Inst::Tag t = ir.tag(before[k]);
+        if (t == ir::Inst::Tag::Cond || t == ir::Inst::Tag::Switch || t == ir::Inst::Tag::Loop) {
+            break;
+        }
+        const std::optional<Assignment> as = as_assignment(ir, before[k]);
+        if (assigns(ir, as, *v)) {
+            start = natural(ir, as->value);
+            break;
+        }
+    }
+    if (!start || *start >= limit) {
+        return false;
+    }
+
+    std::optional<std::pair<uint64_t, bool>> step;
+    for (const ir::Index i : ir.region(info.step)) {
+        const std::optional<Assignment> as = as_assignment(ir, i);
+        if (assigns(ir, as, *v)) {
+            if (step) {
+                return false;
+            }
+            step = counts(ir, *as);
+            if (!step) {
+                return false;
+            }
+        }
+    }
+    if (!step || step->second == upwards || *bound >= limit || step->first >= limit) {
+        return false;
+    }
+    // The furthest value the step reaches: below the sign bit going up, at least zero going down.
+    return upwards ? *bound + step->first < limit + (equal ? 0 : 1) : step->first <= *bound + (equal ? 0 : 1);
+}
+
+// Print a region tree as statements, in program order.
 //
-// Used for function bodies (which never had an analysis) and, when no Result is
-// supplied, for processes.
-bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<const ir::Index> body, int ind) {
+// The region tree already is the statement tree, so `cond` prints as if/else, `switch` as case,
+// `loop` as while and stores as assignments. A blocking assignment is read by what follows it, so
+// the order is the source's.
+//
+// Without `fill` this is the 1:1 translation: nothing is inferred. With it, the body belongs to a
+// legalized process and the arms that leave a signal holding say so.
+bool emit_stmts(std::string&               os,
+                Renderer&                  render,
+                const ir::Ir&              ir,
+                std::span<const ir::Index> body,
+                int                        ind,
+                FillIns*                   fill = nullptr) {
     for (const ir::Index i : body) {
         const ir::Inst::Payload& p = ir.payload(i);
         switch (ir.tag(i)) {
@@ -1007,6 +1161,12 @@ bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<c
                 os += ";\n";
                 if (!render.ok()) {
                     return false;
+                }
+                if (fill != nullptr) {
+                    const ir::Index root = ir::lvalue_root(ir, as.place).root;
+                    if (ir.tag(root) == ir::Inst::Tag::Signal) {
+                        fill->assign(static_cast<uint32_t>(ir.payload(root).signal));
+                    }
                 }
                 break;
             }
@@ -1045,20 +1205,30 @@ bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<c
                 os += "if (";
                 render.emit(os, ir, p.op_extra.op, kLowest);
                 os += ") begin\n";
-                if (!render.ok() || !emit_stmts(os, render, ir, then_, ind + 1)) {
+                const size_t mark = fill != nullptr ? fill->log.size() : 0;
+                if (!render.ok() || !emit_stmts(os, render, ir, then_, ind + 1, fill)) {
                     return false;
+                }
+                const size_t mid = fill != nullptr ? fill->log.size() : 0;
+                if (fill != nullptr) {
+                    fill->rewind(mark);
                 }
                 indent(os, ind);
-                // An absent else stays absent. This is the 1:1 path: filling the arm
-                // in is the legalized renderer's job and would change what the
-                // source means here.
-                if (else_.empty()) {
+                const size_t before_else = os.size();
+                os += "end else begin\n";
+                const size_t else_body = os.size();
+                if (!emit_stmts(os, render, ir, else_, ind + 1, fill)) {
+                    return false;
+                }
+                if (fill != nullptr) {
+                    fill->write(os, render.signal_names(), mark, mid, ind + 1);
+                    fill->join(mark);
+                }
+                // An arm with nothing to say stays absent.
+                if (os.size() == else_body) {
+                    os.resize(before_else);
                     os += "end\n";
                     break;
-                }
-                os += "end else begin\n";
-                if (!emit_stmts(os, render, ir, else_, ind + 1)) {
-                    return false;
                 }
                 indent(os, ind);
                 os += "end\n";
@@ -1074,6 +1244,7 @@ bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<c
                 if (!render.ok()) {
                     return false;
                 }
+                const size_t mark = fill != nullptr ? fill->log.size() : 0;
                 for (const ir::SwitchArm& a : arms_of(ir, info)) {
                     const std::span<const ir::Index> keys = ir.region(a.keys);
                     indent(os, ind + 1);
@@ -1091,8 +1262,11 @@ bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<c
                         put_hex(os, static_cast<uint64_t>(keys[k]) | (static_cast<uint64_t>(keys[k + 1]) << 32));
                     }
                     os += ": begin\n";
-                    if (!emit_stmts(os, render, ir, ir.region(a.body), ind + 2)) {
+                    if (!emit_stmts(os, render, ir, ir.region(a.body), ind + 2, fill)) {
                         return false;
+                    }
+                    if (fill != nullptr) {
+                        fill->rewind(mark);
                     }
                     indent(os, ind + 1);
                     os += "end\n";
@@ -1101,11 +1275,14 @@ bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<c
                 if (!dflt.empty()) {
                     indent(os, ind + 1);
                     os += "default: begin\n";
-                    if (!emit_stmts(os, render, ir, dflt, ind + 2)) {
+                    if (!emit_stmts(os, render, ir, dflt, ind + 2, fill)) {
                         return false;
                     }
                     indent(os, ind + 1);
                     os += "end\n";
+                }
+                if (fill != nullptr) {
+                    fill->join(mark);
                 }
                 indent(os, ind);
                 os += "endcase\n";
@@ -1128,17 +1305,56 @@ bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<c
                     render.decline(ir, i); // do-while: not 2005, and rare
                     return false;
                 }
+                // Legalized output is refused where the loop would run differently.
+                if (fill != nullptr) {
+                    const auto at = static_cast<size_t>(std::ranges::find(body, i) - body.begin());
+                    if (!loop_survives_unsigned(ir, info, body.first(at), render.module())) {
+                        render.decline(ir, i);
+                        return false;
+                    }
+                }
+                // The step runs at the end of every iteration, so a `while` spells it at the end
+                // of its body. A `continue` would skip it there, and takes a `for`.
+                const std::span<const ir::Index> step   = ir.region(info.step);
+                const bool                       as_for = !step.empty() && continues(ir, ir.region(info.body));
                 indent(os, ind);
-                os += "while (";
+                os += as_for ? "for (; " : "while (";
                 render.emit(os, ir, info.pred, kLowest);
+                if (as_for) {
+                    const char* separator = "; ";
+                    for (const ir::Index s : step) {
+                        const std::optional<Assignment> as = as_assignment(ir, s);
+                        if (!as) {
+                            continue;
+                        }
+                        os += separator;
+                        separator = ", ";
+                        render.emit(os, ir, as->place, kPrimary);
+                        os += " = ";
+                        render.emit(os, ir, as->value, kLowest);
+                    }
+                }
                 os += ") begin\n";
-                if (!render.ok() || !emit_stmts(os, render, ir, ir.region(info.body), ind + 1)) {
+                if (fill != nullptr) {
+                    ++fill->loops;
+                }
+                if (!render.ok() || !emit_stmts(os, render, ir, ir.region(info.body), ind + 1, fill)) {
                     return false;
                 }
-                // The step runs at the end of every iteration, which is what `for`
-                // hides and `while` has to spell.
-                if (!emit_stmts(os, render, ir, ir.region(info.step), ind + 1)) {
+                if (as_for) {
+                    for (const ir::Index s : step) {
+                        if (const std::optional<Assignment> as = as_assignment(ir, s); as && fill != nullptr) {
+                            const ir::Index root = ir::lvalue_root(ir, as->place).root;
+                            if (ir.tag(root) == ir::Inst::Tag::Signal) {
+                                fill->assign(static_cast<uint32_t>(ir.payload(root).signal));
+                            }
+                        }
+                    }
+                } else if (!emit_stmts(os, render, ir, step, ind + 1, fill)) {
                     return false;
+                }
+                if (fill != nullptr) {
+                    --fill->loops;
                 }
                 indent(os, ind);
                 os += "end\n";
@@ -1158,10 +1374,12 @@ bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<c
             case ir::Inst::Tag::Call:
                 break;
 
-            // A task call is a statement. FnLegality only admits a task that writes
-            // no module signal, so the call is a no-op -- but it is emitted anyway,
-            // because this path claims to be 1:1 and dropping a statement is not.
+            // A task call is a statement. Legalization only admits a task with no effect, so a
+            // legalized process leaves the call out; the 1:1 translation keeps it.
             case ir::Inst::Tag::TaskCall: {
+                if (fill != nullptr) {
+                    break;
+                }
                 const auto info = ir.extra_data<ir::TaskCallInfo>(p.extra);
                 // Only a call that passes nothing can be written.
                 if (!ir.region(info.args).empty()) {
@@ -1572,7 +1790,7 @@ void emit_process(std::string&                    os,
                   const std::vector<std::string>& sig_names,
                   const std::vector<std::string>& inits,
                   Renderer&                       render,
-                  std::vector<Atom>&              pool);
+                  FillIns&                        fill);
 
 // Names inside one module: the LEAF, not the flattened path.
 //
@@ -1642,7 +1860,7 @@ void emit_module_body(std::string&                    os,
                       const std::vector<bool>&        written,
                       SynthConfig                     cfg,
                       Renderer&                       render,
-                      std::vector<Atom>&              pool,
+                      FillIns&                        fill,
                       const ir::CallGraph&            graph,
                       std::span<const size_t>         processes) {
     // Child scope ids, for deciding whether a copy crosses into an instance.
@@ -1783,7 +2001,7 @@ void emit_module_body(std::string&                    os,
     }
 
     for (const size_t k : logic) {
-        emit_process(os, m, result, k, names.sig, inits, render, pool);
+        emit_process(os, m, result, k, names.sig, inits, render, fill);
     }
     os += "endmodule\n\n";
 }
@@ -1802,25 +2020,23 @@ void emit_scope_tree(std::string&                    os,
                      const std::vector<bool>&        written,
                      SynthConfig                     cfg,
                      Renderer&                       render,
-                     std::vector<Atom>&              pool,
+                     FillIns&                        fill,
                      const ir::CallGraph&            graph,
                      ScopeProcesses&                 by_scope) {
     for (const ir::InstanceScope& ch : sc.children) {
-        emit_scope_tree(os, m, result, ch, names, fn_names, inits, written, cfg, render, pool, graph, by_scope);
+        emit_scope_tree(os, m, result, ch, names, fn_names, inits, written, cfg, render, fill, graph, by_scope);
     }
     std::vector<size_t> processes;
     if (const auto it = by_scope.find(sc.id); it != by_scope.end()) {
         processes = std::move(it->second);
         by_scope.erase(it);
     }
-    emit_module_body(os, m, result, sc, names, fn_names, inits, written, cfg, render, pool, graph, processes);
+    emit_module_body(os, m, result, sc, names, fn_names, inits, written, cfg, render, fill, graph, processes);
 }
 
 // Emit one process: what it is written as, and its body.
 //
-// Shared by the flat and hierarchical writers, and by both renderers -- the
-// difference is only which statement source is walked, the region tree or the
-// guarded lists.
+// Shared by the flat and hierarchical writers, with a Result or without.
 void emit_process(std::string&                    os,
                   const ir::Module&               module,
                   const Result*                   result,
@@ -1828,7 +2044,7 @@ void emit_process(std::string&                    os,
                   const std::vector<std::string>& sig_names,
                   const std::vector<std::string>& inits,
                   Renderer&                       render,
-                  std::vector<Atom>&              pool) {
+                  FillIns&                        fill) {
     const ProcessResult* pr   = result != nullptr ? &result->processes[k] : nullptr;
     const ir::Process&   proc = module.processes()[k];
     const auto           unwritten = [&] {
@@ -1933,69 +2149,26 @@ void emit_process(std::string&                    os,
         return;
     }
 
-    // No Result: print the region tree and stop. Nothing is inferred, no arm is
-    // filled in, and the output means exactly what the input meant.
-    if (pr == nullptr) {
-        render.attempt(os, proc.span, unwritten, [&] {
-            header();
-            if (emit_stmts(os, render, proc.ir, proc.ir.root(), 2)) {
-                os += "  end\n";
-            }
-        });
-        return;
-    }
-    if (!render.attempt(os, proc.span, unwritten, header)) {
-        return;
-    }
-
-    for (const SignalStores& e : pr->signals) {
-        const std::string_view sig  = sig_names[static_cast<uint32_t>(e.signal)];
-        const bool             nb   = !e.stores.empty() && e.stores.front().nonblocking;
-        const bool             edge = e.kind == StorageKind::Flop || e.kind == StorageKind::AsyncLoad;
-
-        // A store inside a loop happens once per iteration, and the guard does
-        // not record that -- a loop adds no atom. Rendering the body once would
-        // silently drop the iteration, which turns hazard3's bit-reversal and
-        // shift loops into plain combinational assignments.
-        bool looped = false;
-        for (const GuardedStore& st : e.stores) {
-            looped = looped || st.in_loop;
+    // A Result adds the implicit arms of a clocked or level-sensitive block; the statements are
+    // the source's either way, and so is what they mean.
+    if (pr != nullptr && proc.activation == ir::Activation::Always) {
+        for (const SignalStores& e : pr->signals) {
+            const auto s = static_cast<uint32_t>(e.signal);
+            fill.hold[s] = hold_of(module, e, fill.shared[s]);
         }
-        if (looped) {
-            // Not skipped: these signals are written by more than one process,
-            // so omitting them here leaves a partially-driven design that reads
-            // WORSE than an approximate one. The body is emitted once, the
-            // caveat is inline, and `GuardedStore::in_loop` lets a consumer
-            // exclude the signal rather than trust it.
-            os += "    // ";
-            os += sig;
-            os += ": loop body below is emitted once; iteration not rendered\n";
-            render.record({ .kind = Omission::Kind::LoopIteration, .symbol = render.source_name(e.signal) }, proc.span);
-        }
-
-        std::vector<Item> items;
-        items.reserve(e.stores.size());
-        pool.clear();
-        for (const GuardedStore& st : e.stores) {
-            const auto off = static_cast<uint32_t>(pool.size());
-            guard_atoms(result->guards, st.guard, pool);
-            items.push_back(
-              { off, static_cast<uint32_t>(pool.size() - off), st.value, as_assignment(proc.ir, st.store)->place });
-        }
-        const auto left_out = [&] {
-            os += "    // " + std::string(sig) + ": unrenderable operand\n";
-            return Omission{ .kind = Omission::Kind::Assignment, .symbol = render.source_name(e.signal) };
-        };
-        render.attempt(os, proc.span, left_out, [&] {
-            emit_tree(os, render, proc.ir, pool, items, 0, 2, { sig, nb ? "<=" : "=", edge });
-            for (const GuardedStore& st : e.stores) {
-                if (!can_write(render.target(), proc.ir, st.store)) {
-                    render.decline(proc.ir, st.store);
-                }
-            }
-        });
     }
-    os += "  end\n";
+    render.attempt(os, proc.span, unwritten, [&] {
+        header();
+        if (emit_stmts(os, render, proc.ir, proc.ir.root(), 2, pr != nullptr ? &fill : nullptr)) {
+            os += "  end\n";
+        }
+    });
+    if (pr != nullptr) {
+        for (const SignalStores& e : pr->signals) {
+            fill.hold[static_cast<uint32_t>(e.signal)] = Hold::None;
+        }
+        fill.clear();
+    }
 }
 
 // Every emitted name, computed ONCE.
@@ -2065,14 +2238,16 @@ std::string materialize(const ir::Module&      module,
     const std::vector<std::string>& sig_names = names_all.sig;
     const std::vector<std::string>& fn_names  = names_all.fn;
     Renderer                        render(module, sig_names, fn_names, cfg.target, omissions);
-    std::vector<Atom>               pool; // flat guard paths, reused per signal
 
-    // Which signals a procedure writes -- the reg/wire question for the 2005 target.
-    std::vector<bool> written(signals.size(), false);
-    for (const ir::Process& proc : module.processes()) {
-        if (form_of(proc, cfg.target) == Form::Assign) {
-            continue;
-        }
+    // Which signals a procedure writes -- the reg/wire question for the 2005 target -- and which
+    // more than one process writes, once the declarations have their initial values.
+    std::vector<bool>     written(signals.size(), false);
+    std::vector<bool>     shared(signals.size(), false);
+    std::vector<uint32_t> writer(signals.size(), ~0u);
+    for (size_t k = 0; k < module.processes().size(); ++k) {
+        const ir::Process& proc    = module.processes()[k];
+        const bool         preinit = proc.activation == ir::Activation::PreInit;
+        const bool         reg     = preinit || form_of(proc, cfg.target) != Form::Assign;
         for (uint32_t i = 0; i < proc.ir.inst_count(); ++i) {
             const auto ix = static_cast<ir::Index>(i);
             const std::optional<Assignment> as = as_assignment(proc.ir, ix);
@@ -2080,11 +2255,18 @@ std::string materialize(const ir::Module&      module,
                 continue;
             }
             const ir::LvalueRoot lv = ir::lvalue_root(proc.ir, as->place);
-            if (proc.ir.tag(lv.root) == ir::Inst::Tag::Signal) {
-                written[static_cast<uint32_t>(proc.ir.payload(lv.root).signal)] = true;
+            if (proc.ir.tag(lv.root) != ir::Inst::Tag::Signal) {
+                continue;
+            }
+            const auto s = static_cast<uint32_t>(proc.ir.payload(lv.root).signal);
+            written[s]   = written[s] || reg;
+            if (!preinit) {
+                shared[s] = shared[s] || (writer[s] != ~0u && writer[s] != k);
+                writer[s] = static_cast<uint32_t>(k);
             }
         }
     }
+    FillIns fill(shared);
 
     const ir::CallGraph graph(module);
 
@@ -2095,15 +2277,14 @@ std::string materialize(const ir::Module&      module,
         ScopeNames names;
         names.sig = names_all.sig;
         names.mod = names_all.mod;
-        Renderer          hr(module, names.sig, fn_names, cfg.target, omissions);
-        std::vector<Atom> hpool;
-        ScopeProcesses    by_scope;
+        Renderer       hr(module, names.sig, fn_names, cfg.target, omissions);
+        ScopeProcesses by_scope;
         for (size_t k = 0; k < module.processes().size(); ++k) {
             by_scope[module.processes()[k].scope].push_back(k);
         }
         const std::vector<std::string> inits = declaration_initializers(module, result, names.sig, hr);
         for (const ir::InstanceScope& t : module.tops()) {
-            emit_scope_tree(os, module, result, t, names, fn_names, inits, written, cfg, hr, hpool, graph, by_scope);
+            emit_scope_tree(os, module, result, t, names, fn_names, inits, written, cfg, hr, fill, graph, by_scope);
         }
         // What no scope took belongs to no instance.
         std::vector<size_t> outside;
@@ -2165,7 +2346,7 @@ std::string materialize(const ir::Module&      module,
     }
 
     for (size_t k = 0; k < module.processes().size(); ++k) {
-        emit_process(os, module, result, k, sig_names, inits, render, pool);
+        emit_process(os, module, result, k, sig_names, inits, render, fill);
     }
     os += "endmodule\n";
 

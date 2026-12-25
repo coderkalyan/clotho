@@ -1091,8 +1091,6 @@ std::string describe(const clotho::legalize::Omission& o) {
             return unwritten + "the process is left out";
         case Kind::Assignment:
             return unwritten + (name.empty() ? "an assignment" : "the assignment to" + name) + " is left out";
-        case Kind::LoopIteration:
-            return "the iteration of a loop" + (name.empty() ? std::string() : " that assigns" + name) + " is left out";
         case Kind::Declaration:
             return (name.empty() ? std::string("a value the design needs") : "'" + o.symbol + "'") +
                    " has no synthesizable type (" + o.detail + "); it is left out";
@@ -1606,16 +1604,15 @@ int main(int argc, char** argv) {
 
         late_check = [&, cfg](const clotho::ir::Module& module) {
             // Without legalization this is a straight translation of what the design
-            // says. With it, each written signal is rebuilt from its guarded list and
-            // the branches the source left implicit are written out.
+            // says. With it, what is not synthesizable is left out and the branches the
+            // source left implicit are written out.
             clotho::legalize::Result        res;
             const clotho::legalize::Result* resp = nullptr;
             if (options.no_legalize != true) {
                 res  = clotho::legalize::run(module,
                                              nullptr,
                                              { .honour_full_case     = options.full_case == true,
-                                               .honour_parallel_case = options.parallel_case == true,
-                                               .keep_guards          = true });
+                                               .honour_parallel_case = options.parallel_case == true });
                 resp = &res;
             }
             std::vector<clotho::legalize::Omission> omissions;

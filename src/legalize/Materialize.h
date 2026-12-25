@@ -1,27 +1,21 @@
 #pragma once
 
-// Materialize: render a legalized design back as SystemVerilog with every
-// implicit part written out.
+// Materialize: render a legalized design back as SystemVerilog with the
+// implicit parts written out.
 //
-// This is the "fill in the mux tree" view. A guarded-assignment list is already
-// a complete description of one signal's next-state logic; materializing it
-// spells that description as source, so an always-block can be read as the
-// hardware it implies rather than as the statements that imply it.
+// A process's statements are written in program order. Where the `else` of an
+// `if` leaves a signal holding that the other arm assigns, what belongs there
+// follows from the classification:
 //
-// The base slot is the interesting part. A guarded list has an implicit value
-// for "no guard matched", and what belongs there is exactly the classification:
+//   Comb       nothing: the signal is assigned on every path.
+//   Latch      a comment. `q = q` in a level-sensitive block would be a
+//              combinational loop.
+//   Flop       `q <= q`, a clock enable, where that changes nothing: the path
+//              has not assigned q and no other process writes it. A comment
+//              otherwise.
 //
-//   Comb       the base is UNREACHABLE, so it renders as 'x. Writing it is what
-//              keeps the signal combinational -- a reader (and a re-lowering)
-//              can see completeness without re-deriving it.
-//   Latch/Flop the base is the PREVIOUS VALUE, and SystemVerilog already spells
-//              that by omission. Rendering `q = q` instead would create a
-//              self-reference that is not in the design, so the fill-in for a
-//              holding signal is deliberately nothing.
-//
-// That asymmetry is why this is not a naive "add the missing else" pass, and it
-// is why the round-trip test in tests/legalize_test.cpp is the acceptance: the
-// rendered source must re-lower to the SAME classification.
+// The round-trip test in tests/legalize_test.cpp is the acceptance: the rendered
+// source must re-lower to the SAME classification.
 //
 // A separate header and translation unit from Legalize.h because this is a
 // consumer of the result, the way Printer is a consumer of Ir -- nothing in the
@@ -58,8 +52,6 @@ struct Omission {
         Process,
         // The assignments one process makes to `symbol`.
         Assignment,
-        // All but one iteration of a loop that assigns `symbol`.
-        LoopIteration,
         // The declaration of `symbol`, whose type `detail` names.
         Declaration,
         // The connection of port `symbol`.
@@ -81,12 +73,9 @@ struct Omission {
 
 // Render `module` as SystemVerilog.
 //
-// `result` is OPTIONAL. Given one (produced with Options::keep_guards, since the
-// guards are the mux tree), each written signal is rendered from its guarded list
-// and the implicit arms are filled in. Given nullptr, this is a 1:1 structural
-// translation: the region tree is printed as statements, an absent `else` stays
-// absent, and nothing is inferred. The second path is the simpler of the two --
-// there is no tree to rebuild, because the region tree already is one.
+// `result` is OPTIONAL. Given one, a process legalization rejected is left out
+// and the implicit arms of the others are written as above. Given nullptr, this
+// is a 1:1 structural translation: nothing is inferred.
 //
 // Whatever of the design the output cannot say -- a process the analysis
 // rejected, an expression this renderer does not cover, a subroutine, a

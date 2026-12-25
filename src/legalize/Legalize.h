@@ -96,8 +96,7 @@ struct GuardedStore {
     bool      nonblocking = false;
     // Written inside a loop, so this store happens once per iteration. The guard
     // does not say that -- a loop adds no atom -- and a consumer that renders or
-    // counts assignments has to know. Materialize refuses such a signal rather
-    // than emitting the body once and silently dropping the iteration.
+    // counts assignments has to know.
     bool in_loop = false;
 };
 
@@ -276,7 +275,7 @@ struct Options {
     // deduplicates keys, so the arms are disjoint by construction.
     bool honour_parallel_case = false;
     // Retain the guard arena. Consumers that only want classification do not pay
-    // for it; Materialize does.
+    // for it.
     bool keep_guards = false;
 };
 
