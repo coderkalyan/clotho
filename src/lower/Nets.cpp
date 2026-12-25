@@ -427,7 +427,7 @@ ir::Place Lowerer::select_base_lvalue(const Expression& base, hir::Builder& b, i
         const slang::ConstantValue cv = fold_const(base, Fold::Runtime);
         if (!cv.bad()) {
             const ir::Place tmp = make_arg_temp(lower_type(*base.type), b, l);
-            b.store(tmp, b.constant(lower_constant(cv, *base.type), l), l);
+            b.assign(tmp, b.constant(lower_constant(cv, *base.type), l), l);
             return tmp;
         }
     }
@@ -440,7 +440,7 @@ ir::Place Lowerer::select_base_lvalue(const Expression& base, hir::Builder& b, i
     if ((base.kind == ExpressionKind::Concatenation || base.kind == ExpressionKind::Replication) &&
         base.type->getCanonicalType().isIntegral()) {
         const ir::Place tmp = make_arg_temp(lower_type(*base.type), b, l);
-        b.store(tmp, lower_expr(base, b), l);
+        b.assign(tmp, lower_expr(base, b), l);
         return tmp;
     }
 
@@ -1019,7 +1019,7 @@ void Lowerer::store_driver_slot(ir::Signal        net,
                                 ir::SourceLoc     l) {
     const ir::Place lv = b.signal(slot, l);
     if (delay_expr == nullptr) {
-        b.store(lv, val, l);
+        b.assign(lv, val, l);
         return;
     }
     if (!is_whole_net_lvalue(left)) {
@@ -1048,7 +1048,7 @@ void Lowerer::store_driver_slot(ir::Signal        net,
             preinit_.emplace(module_);
         }
         hir::Builder& pb = *preinit_;
-        pb.store(pb.signal(slot, l), pb.constant(svint_to_ref(seed, make_int_type(net_w, true)), l), l);
+        pb.assign(pb.signal(slot, l), pb.constant(svint_to_ref(seed, make_int_type(net_w, true)), l), l);
     }
     b.store_inertial_delay(lv, val, scaled_delay(*delay_expr, b), l);
 }
@@ -1078,13 +1078,13 @@ void Lowerer::emit_resolved_driver(ir::Signal                  net,
 void Lowerer::store_every_element(ir::Place lv, ir::Ref ty, ir::Index val, hir::Builder& b, ir::SourceLoc l) {
     const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
     if (t.kind != ir::Type::Kind::UnpackedArray) {
-        b.store(lv, val, l);
+        b.assign(lv, val, l);
         return;
     }
     const ir::Ref  i32       = make_int_type(32, false);
     const bool     ascending = t.left <= t.right;
     const TempCell iter      = make_temp_cell(i32, "net_fill");
-    b.store(iter.lv(b, l), iconst(i32, t.left, b, l), l);
+    b.assign(iter.lv(b, l), iconst(i32, t.left, b, l), l);
 
     b.open_region();
     const ir::Index cur = b.load(iter.lv(b, l), l);
@@ -1101,7 +1101,7 @@ void Lowerer::store_every_element(ir::Place lv, ir::Ref ty, ir::Index val, hir::
     const ir::Index step_cur = b.load(iter.lv(b, l), l);
     const ir::Index next =
       b.binary(ascending ? hir::Inst::Tag::Add : hir::Inst::Tag::Sub, step_cur, iconst(i32, 1, b, l), l);
-    b.store(iter.lv(b, l), next, l);
+    b.assign(iter.lv(b, l), next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
@@ -1255,7 +1255,7 @@ void Lowerer::emit_wire_resolvers() {
             const NetDelayShadow& sh    = sh_it->second;
             const ir::Place       dst   = b.signal(sh.delayed, l);
             const ir::Index       ticks = scaled_net_delay(nd_it->second, b);
-            b.store(b.signal(sh.fold, l), acc, l);
+            b.assign(b.signal(sh.fold, l), acc, l);
             b.store_inertial_delay(dst, acc, ticks, l);
             value = b.load(b.signal(sh.delayed, l), l);
         } else if (delayed) {
@@ -1264,19 +1264,19 @@ void Lowerer::emit_wire_resolvers() {
             b.store_inertial_delay(dst, acc, ticks, l);
         }
         if (forced) {
-            b.store(cell(), value, l);
+            b.assign(cell(), value, l);
             for (const NetForceSite& site : sites) {
                 const ir::Place part =
                   (site.lo == 0 && site.hi == net_w - 1) ? cell() : b.part_select(cell(), site.hi, site.lo, l);
                 b.open_region();
-                b.store(part, b.load(b.signal(site.val, l), l), l);
+                b.assign(part, b.load(b.signal(site.val, l), l), l);
                 const ir::ExtraSlice then_r = b.close_region();
                 b.open_region();
                 const ir::ExtraSlice else_r = b.close_region();
                 b.cond(site_is(site.active, 1, b, l), then_r, else_r, l);
             }
             const ir::Index result = b.load(cell(), l);
-            b.mark_override(b.store(b.signal(net, l), result, l), ir::OverrideKind::Resolve);
+            b.mark_override(b.assign(b.signal(net, l), result, l), ir::OverrideKind::Resolve);
         } else if (!delayed) {
             // An unpacked array net reaches here only when nothing drives it (a
             // driver's slot is refused for one), and the pull, or the z, of a
@@ -2000,16 +2000,16 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
             const ir::Index     rhs   = lower_expr(a.right(), b);
             const ir::Place     flag  = b.signal(site.active, l);
             const ir::Index     on    = site_const(1, b, l);
-            b.mark_override(b.store(flag, on, l), ir::OverrideKind::SiteState);
+            b.mark_override(b.assign(flag, on, l), ir::OverrideKind::SiteState);
             const ir::Place val_lv = b.signal(site.val, l);
-            b.store(val_lv, rhs, l);
+            b.assign(val_lv, rhs, l);
             // Eager positioned apply so a same-instant read (`force n=v; if
             // (n===v)`) sees it — the resolver would otherwise update n one delta
             // later. The resolver re-affirms the same value when it runs.
             const ir::Place net_lv = (site.lo == 0 && site.hi == net_w - 1)
                                        ? b.signal(net, l)
                                        : b.part_select(b.signal(net, l), site.hi, site.lo, l);
-            b.mark_override(b.store(net_lv, rhs, l), ir::OverrideKind::SiteApply, flag, val_lv);
+            b.mark_override(b.assign(net_lv, rhs, l), ir::OverrideKind::SiteApply, flag, val_lv);
             // The value signal's store is no apply: the resolver lays it over the net.
             add_pca_reeval(a, site.val, l, {}, std::nullopt, std::nullopt, [&](hir::Builder& rb) {
                 return site_is(site.active, 1, rb, l);
@@ -2032,10 +2032,10 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
         const ir::Signal site    = fs->force_site;
         const ir::Place  site_lv = b.signal(site, l);
         const ir::Index  id_val  = site_const(id, b, l);
-        b.mark_override(b.store(site_lv, id_val, l), ir::OverrideKind::ForceState);
+        b.mark_override(b.assign(site_lv, id_val, l), ir::OverrideKind::ForceState);
         const ir::Place dst = b.signal(v, l);
         const ir::Index rhs = lower_expr(a.right(), b);
-        b.mark_override(b.store(dst, rhs, l), ir::OverrideKind::ForceApply, site_lv);
+        b.mark_override(b.assign(dst, rhs, l), ir::OverrideKind::ForceApply, site_lv);
         std::optional<ir::Place> reeval_state;
         add_pca_reeval(a, v, l, {}, ir::OverrideKind::ForceApply, reeval_state, [&](hir::Builder& rb) {
             return site_is(site, id, rb, l, &reeval_state);
@@ -2064,13 +2064,13 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
     const uint32_t  id      = ++pca_->ids[static_cast<uint32_t>(v)].assign;
     const ir::Place site_lv = b.signal(assign_site, l);
     const ir::Index id_val  = site_const(id, b, l);
-    b.mark_override(b.store(site_lv, id_val, l), ir::OverrideKind::AssignState);
+    b.mark_override(b.assign(site_lv, id_val, l), ir::OverrideKind::AssignState);
     {
         const ir::Index pred = site_is(force_site, 0, b, l);
         b.open_region();
         const ir::Place dst = b.signal(v, l);
         const ir::Index rhs = lower_expr(a.right(), b);
-        b.mark_override(b.store(dst, rhs, l), ir::OverrideKind::AssignApply, site_lv);
+        b.mark_override(b.assign(dst, rhs, l), ir::OverrideKind::AssignApply, site_lv);
         const ir::ExtraSlice then_r = b.close_region();
         b.open_region();
         const ir::ExtraSlice else_r = b.close_region();
@@ -2128,13 +2128,13 @@ void Lowerer::lower_proc_deassign(const ProceduralDeassignStatement& s, hir::Bui
         // reestablishes, otherwise the value holds (LRM 10.6.2).
         const ir::Place site_lv = b.signal(fs->force_site, l);
         const ir::Index none    = site_const(0, b, l);
-        b.mark_override(b.store(site_lv, none, l), ir::OverrideKind::ForceState);
+        b.mark_override(b.assign(site_lv, none, l), ir::OverrideKind::ForceState);
     } else if (fs->assign_site) {
         // deassign (LRM 10.6.1): end the procedural continuous assign; the value
         // holds. A never-assigned variable is a no-op (no assign_site).
         const ir::Place site_lv = b.signal(*fs->assign_site, l);
         const ir::Index none    = site_const(0, b, l);
-        b.mark_override(b.store(site_lv, none, l), ir::OverrideKind::AssignState);
+        b.mark_override(b.assign(site_lv, none, l), ir::OverrideKind::AssignState);
     }
 }
 
@@ -2212,7 +2212,7 @@ void Lowerer::release_net(const Expression& lv, const ValueSymbol& root, hir::Bu
             const ir::Place delayed = bits(sh->second.delayed);
             const ir::Place fold    = bits(sh->second.fold);
             b.open_region();
-            b.store(delayed, b.load(fold, l), l);
+            b.assign(delayed, b.load(fold, l), l);
             const ir::ExtraSlice then_r = b.close_region();
             b.open_region();
             const ir::ExtraSlice else_r = b.close_region();
@@ -2224,7 +2224,7 @@ void Lowerer::release_net(const Expression& lv, const ValueSymbol& root, hir::Bu
         if (site.lo >= rlo && site.hi <= rhi) {
             const ir::Place flag = b.signal(site.active, l);
             const ir::Index off  = site_const(0, b, l);
-            b.mark_override(b.store(flag, off, l), ir::OverrideKind::SiteState);
+            b.mark_override(b.assign(flag, off, l), ir::OverrideKind::SiteState);
             released = true;
         }
     }
@@ -2273,7 +2273,7 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         // as a bare `assign n = ...` on a struct.
         hir::Builder        ab(module_);
         const ir::SourceLoc al = loc(*init);
-        emit_agg_store(value_lvalue(ns, ab, al), lower_type(ns.getType()), *init, hir::Inst::Tag::Store, ab, al);
+        emit_agg_store(value_lvalue(ns, ab, al), lower_type(ns.getType()), *init, ab, al);
         add_continuous_process(continuous_events(*init), to_source_loc(ns.location), ab);
         return;
     }
@@ -2303,7 +2303,7 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
             const ir::Index ticks = scaled_delay(*delay, b);
             b.store_inertial_delay(dst, val, ticks, l);
         } else {
-            b.store(b.signal(slot, l), val, l);
+            b.assign(b.signal(slot, l), val, l);
         }
         add_continuous_process(continuous_events(*init), to_source_loc(ns.location), b);
         return;
@@ -2318,7 +2318,7 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
     }
     const ir::Place dst = value_lvalue(ns, b, l);
     const ir::Index rhs = lower_expr(*init, b);
-    b.store(dst, rhs, l);
+    b.assign(dst, rhs, l);
     add_continuous_process(continuous_events(*init), to_source_loc(ns.location), b);
 }
 
@@ -2551,7 +2551,7 @@ Lowerer::GateInput Lowerer::lower_gate_input(const Expression& e, std::string_vi
     const ir::SourceLoc l   = loc(e);
     const ir::Place     dst = b.signal(tmp, l);
     const ir::Index     rhs = b.convert(lower_expr(e, b), module_.pool.logic_type, false, l);
-    b.store(dst, rhs, l);
+    b.assign(dst, rhs, l);
 
     std::vector<ir::WaitEvent> wait_events;
     const auto                 declare_static = [this](const ValueSymbol& v) { return signal_of(v); };
@@ -2721,7 +2721,7 @@ void Lowerer::emit_pull_driver(
         val                  = build_driver_slot_value(net, *part, b.constant(def_constant_ref(fill, up), l), b, l);
         slot                 = driver_slot(net, *part, l, strength, program_driver);
     }
-    b.store(b.signal(slot, l), val, l);
+    b.assign(b.signal(slot, l), val, l);
     // A permanent source: self-starting, never re-evaluated (empty sensitivity).
     add_continuous_process({}, l, b, program_driver);
 }

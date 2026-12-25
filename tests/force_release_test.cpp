@@ -147,6 +147,56 @@ TEST_CASE("force: a class static property, written by name and through a handle"
     CHECK(run_capture_finish(src) == "s=170\ns=7\ns=85\ns=86\n");
 }
 
+// A declaration assignment is a procedural assignment (LRM 10.5), so a force in effect
+// overrides it (10.6.2), here one its own initializer's function call made. `z` reads `y`
+// before any process runs, initialized after it in declaration order, as iverilog does.
+TEST_CASE("force: overrides the declaration initializer of the variable it forces") {
+    CHECK(run_capture_finish(R"(
+module t;
+  int y = f();
+  int z = y;
+  function automatic int f();
+    force y = 9;
+    return 1;
+  endfunction
+  initial begin
+    $display("%0d %0d", y, z);
+    if (y == 77) force y = 9;
+    $finish;
+  end
+endmodule
+)") == "9 9\n");
+}
+
+// randomize() assigns the random variables of an object, and a static one is shared by every
+// instance (LRM 18.4), so a force of it overrides the assignment (10.6.2). `rand` draws a
+// value and `randc` takes the next of its permutation (18.4.2).
+TEST_CASE("force: overrides randomize() of a static rand or randc property") {
+    CHECK(run_capture_finish(R"(
+class C;
+  static rand bit [31:0] s;
+  static randc bit [3:0] k;
+endclass
+module t;
+  C c = new;
+  int held, drawn, stepped;
+  initial begin
+    force C::s = 32'd7;
+    force C::k = 4'd9;
+    repeat (16) if (c.randomize() && C::s == 7 && C::k == 9) held++;
+    release C::s;
+    release C::k;
+    repeat (16) if (c.randomize()) begin
+      if (C::s != 7) drawn++;
+      if (C::k != 9) stepped++;
+    end
+    $display("%0d %0d %0d", held, drawn != 0, stepped != 0);
+    $finish;
+  end
+endmodule
+)") == "16 1 1\n");
+}
+
 // Releasing a variable a continuous assignment drives reestablishes the assignment (LRM
 // 10.6.2), however the assignment names it: as a member of an assignment pattern (10.9),
 // an operand of a stream (11.4.14) or, through an object handle, a static property (8.9).

@@ -1871,7 +1871,7 @@ private:
     static bool is_unpacked_container(const slang::ast::Type& t);
 
     // Already-lowered nonblocking intra-assignment timing (LRM 9.4.5), threaded
-    // beside the store tag through every decomposition walker. A target that
+    // in a WriteWhen through every decomposition walker. A target that
     // decomposes into N leaves -- `{a,b} <= #5 x`, a streaming or
     // assignment-pattern lvalue, a whole unpacked struct or array -- then arms N
     // deferred records against ONE sampled RHS and ONE evaluation of the delay /
@@ -1911,15 +1911,6 @@ private:
     struct WriteWhen {
         hir::When            at;
         const IntraNbTiming* timing;
-
-        // That of a store named by its opcode, Store or StoreNb.
-        static WriteWhen of(hir::Inst::Tag tag, const IntraNbTiming* timing = nullptr) {
-            return { tag == hir::Inst::Tag::StoreNb ? hir::When::Nonblocking : hir::When::Now, timing };
-        }
-        // The opcode of an untimed store at this time, for a write that is no `assign`.
-        hir::Inst::Tag store_tag() const {
-            return at == hir::When::Nonblocking ? hir::Inst::Tag::StoreNb : hir::Inst::Tag::Store;
-        }
     };
 
     ir::Index bit_like(ir::Index like, uint64_t value, hir::Builder& b, ir::SourceLoc l);
@@ -1932,13 +1923,12 @@ private:
     // Stops the compilation when `lhs` is rooted at a force / procedural `assign` target.
     void reject_timed_force_write(const Expression& lhs);
 
-    void emit_struct_store(ir::Place            lhs_base,
-                           ir::Ref              sty,
-                           const Expression&    rhs,
-                           hir::Inst::Tag       tag,
-                           hir::Builder&        b,
-                           ir::SourceLoc        l,
-                           const IntraNbTiming* nbt = nullptr);
+    void emit_struct_store(ir::Place         lhs_base,
+                           ir::Ref           sty,
+                           const Expression& rhs,
+                           hir::Builder&     b,
+                           ir::SourceLoc     l,
+                           WriteWhen         when = {});
 
     static bool struct_has_field_defaults(const slang::ast::Type& t);
 
@@ -1952,24 +1942,22 @@ private:
 
     void emit_field_defaults(ir::Place lv, const slang::ast::Type& sv_type, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_string_literal_array_store(ir::Place            lhs,
-                                         ir::Ref              type,
-                                         const ir::Type&      t,
-                                         std::string_view     text,
-                                         hir::Inst::Tag       tag,
-                                         hir::Builder&        b,
-                                         ir::SourceLoc        l,
-                                         const IntraNbTiming* nbt = nullptr);
+    void emit_string_literal_array_store(ir::Place        lhs,
+                                         ir::Ref          type,
+                                         const ir::Type&  t,
+                                         std::string_view text,
+                                         hir::Builder&    b,
+                                         ir::SourceLoc    l,
+                                         WriteWhen        when = {});
 
     void emit_string_array_store(ir::Place lhs, ir::Ref type, ir::Index str, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_agg_store(ir::Place            lhs,
-                        ir::Ref              type,
-                        const Expression&    rhs,
-                        hir::Inst::Tag       tag,
-                        hir::Builder&        b,
-                        ir::SourceLoc        l,
-                        const IntraNbTiming* nbt = nullptr);
+    void emit_agg_store(ir::Place         lhs,
+                        ir::Ref           type,
+                        const Expression& rhs,
+                        hir::Builder&     b,
+                        ir::SourceLoc     l,
+                        WriteWhen         when = {});
 
     const ConditionalExpression* as_agg_conditional(const Expression& rhs, ir::Ref type) const;
 
@@ -1978,70 +1966,69 @@ private:
     void emit_agg_conditional(ir::Place                    lhs,
                               ir::Ref                      type,
                               const ConditionalExpression& c,
-                              hir::Inst::Tag               tag,
                               hir::Builder&                b,
-                              ir::SourceLoc                l);
+                              ir::SourceLoc                l,
+                              WriteWhen                    when);
 
     void emit_agg_cond_ambiguous(ir::Place                    lhs,
                                  ir::Ref                      type,
                                  const slang::ast::Type&      sv_type,
                                  const ConditionalExpression& c,
-                                 hir::Inst::Tag               tag,
                                  hir::Builder&                b,
-                                 ir::SourceLoc                l);
+                                 ir::SourceLoc                l,
+                                 WriteWhen                    when);
 
     void emit_agg_cond_elementwise(ir::Place               lhs,
                                    ir::Ref                 type,
                                    const slang::ast::Type& sv_type,
                                    ir::Place               ta,
                                    ir::Place               tb,
-                                   hir::Inst::Tag          tag,
                                    hir::Builder&           b,
-                                   ir::SourceLoc           l);
+                                   ir::SourceLoc           l,
+                                   WriteWhen               when);
 
     ir::Index agg_cond_elem_match(ir::Place a, ir::Place other, ir::Ref ety, hir::Builder& b, ir::SourceLoc l);
 
     void emit_table7_1_default(ir::Place               lv,
                                ir::Ref                 ty,
                                const slang::ast::Type& sv_type,
-                               hir::Inst::Tag          tag,
                                hir::Builder&           b,
-                               ir::SourceLoc           l);
+                               ir::SourceLoc           l,
+                               WriteWhen               when);
 
     void emit_handle_literal_init(ir::Place                          lhs,
                                   ir::Ref                            type,
                                   const ir::Type&                    t,
                                   std::span<const Expression* const> elems,
                                   uint32_t                           reps,
-                                  hir::Inst::Tag                     tag,
                                   hir::Builder&                      b,
-                                  ir::SourceLoc                      l);
+                                  ir::SourceLoc                      l,
+                                  WriteWhen                          when);
 
     void emit_assoc_literal_init(ir::Place         lhs,
                                  ir::Ref           type,
                                  const Expression& rhs,
-                                 hir::Inst::Tag    tag,
                                  hir::Builder&     b,
-                                 ir::SourceLoc     l);
+                                 ir::SourceLoc     l,
+                                 WriteWhen         when = {});
 
     ir::Index lower_assoc_value(const Expression& e, const slang::ast::Type& elem, hir::Builder& b, ir::SourceLoc l);
 
     // Copies the value at place `rhs` to place `lhs`, both of `type`. A blocking copy of an
     // aggregate is one instruction. A nonblocking one is a deferred store of each leaf.
-    void emit_agg_copy(ir::Place            lhs,
-                       ir::Place            rhs,
-                       ir::Ref              type,
-                       hir::Inst::Tag       tag,
-                       hir::Builder&        b,
-                       ir::SourceLoc        l,
-                       const IntraNbTiming* nbt = nullptr);
+    void emit_agg_copy(ir::Place     lhs,
+                       ir::Place     rhs,
+                       ir::Ref       type,
+                       hir::Builder& b,
+                       ir::SourceLoc l,
+                       WriteWhen     when = {});
 
     void emit_handle_member_copy(ir::Place         lhs,
                                  const Expression& rhs,
                                  ir::Ref           type,
-                                 hir::Inst::Tag    tag,
                                  hir::Builder&     b,
-                                 ir::SourceLoc     l);
+                                 ir::SourceLoc     l,
+                                 WriteWhen         when);
 
     static bool is_whole_array_lvalue(const Expression& e);
 
@@ -2612,7 +2599,7 @@ private:
         rb.open_region();
         const ir::Place dst   = rb.signal(v, l);
         const ir::Index rhs   = lower_expr(a.right(), rb);
-        const ir::Index store = rb.store(dst, rhs, l);
+        const ir::Index store = rb.assign(dst, rhs, l);
         if (apply) {
             rb.mark_override(store, *apply, state_lv);
         }
@@ -3418,7 +3405,7 @@ private:
     void repeat_verdict(ir::Index count, const Body& body, hir::Builder& b, ir::SourceLoc l) {
         const ir::Ref  ty  = mask_type(counter_bits);
         const TempCell rem = make_temp_cell(ty, "sva_verdicts");
-        b.store(rem.lv(b, l), count, l);
+        b.assign(rem.lv(b, l), count, l);
 
         b.open_region();
         const ir::Index      cur  = b.load(rem.lv(b, l), l);
@@ -3433,7 +3420,7 @@ private:
         const ir::Index step_cur = b.load(rem.lv(b, l), l);
         const ir::Place dst      = rem.lv(b, l);
         const ir::Index next     = b.binary(hir::Inst::Tag::Sub, step_cur, int_const(1, counter_bits, b, l), l);
-        b.store(dst, next, l);
+        b.assign(dst, next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body_region, step, /*bottom_test=*/false, l);
@@ -4404,21 +4391,21 @@ private:
         const ir::Index cur    = b.load(op.pos.lv(b, l), l);
         const ir::Index one    = kconst(1);
         const ir::Index next   = b.binary(hir::Inst::Tag::Add, cur, one, l);
-        b.store(pos_lv, next, l);
+        b.assign(pos_lv, next, l);
         const ir::Index left     = b.load(op.nleft.lv(b, l), l);
         const ir::Index dec      = b.binary(hir::Inst::Tag::Sub, left, kconst(1), l);
         const ir::Place nleft_lv = op.nleft.lv(b, l);
         const ir::Index stopped  = b.unary(hir::Inst::Tag::RedOr, b.load(op.stop.lv(b, l), l), l);
         const ir::Index zero     = kconst(0);
         const ir::Index nleft    = b.select(stopped, zero, dec, l);
-        b.store(nleft_lv, nleft, l);
+        b.assign(nleft_lv, nleft, l);
         if (op.result) {
             // Only a production that actually returned a value wrote the slot, so
             // the rule variable is written exactly then; otherwise it keeps the type
             // default lower_var_decl gave it (LRM 18.17.7's "undefined value").
             b.open_region();
             const ir::Place place = result_slot(*op.item, *op.prod, vars, b, l);
-            b.store(place, b.load(op.result->lv(b, l), l), l);
+            b.assign(place, b.load(op.result->lv(b, l), l), l);
             const ir::ExtraSlice then_region = b.close_region();
             b.open_region();
             const ir::ExtraSlice else_region = b.close_region();
@@ -5009,12 +4996,11 @@ private:
 
     ir::Index lower_compound_rhs(const AssignmentExpression& a, const AssignTarget& target, hir::Builder& b);
 
-    ir::Index lower_pattern_assign(const Expression&    target,
-                                   const Expression&    rhs_expr,
-                                   hir::Inst::Tag       tag,
-                                   hir::Builder&        b,
-                                   ir::SourceLoc        l,
-                                   const IntraNbTiming* nbt = nullptr);
+    ir::Index lower_pattern_assign(const Expression& target,
+                                   const Expression& rhs_expr,
+                                   hir::Builder&     b,
+                                   ir::SourceLoc     l,
+                                   WriteWhen         when = {});
 
     // -- Expressions --
 
@@ -5081,10 +5067,10 @@ private:
         const ir::Index size      = c.is_queue ? b.queue_size(*c.elems, c.ty, l) : b.dyn_array_size(*c.elems, c.ty, l);
         const ir::Place bound_lv  = bound.lv(b, l);
         const ir::Index bound_val = b.convert(size, i32, true, l);
-        b.store(bound_lv, bound_val, l);
+        b.assign(bound_lv, bound_val, l);
         const ir::Place idx_lv   = idx.lv(b, l);
         const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-        b.store(idx_lv, idx_init, l);
+        b.assign(idx_lv, idx_init, l);
 
         b.open_region();
         const ir::Index      cur  = b.load(idx.lv(b, l), l);
@@ -5101,7 +5087,7 @@ private:
         const ir::Index sc   = b.load(idx.lv(b, l), l);
         const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
         const ir::Index next = b.binary(T::Add, sc, one, l);
-        b.store(slot, next, l);
+        b.assign(slot, next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
@@ -5119,10 +5105,10 @@ private:
         const TempCell  bound     = make_temp_cell(i32, "stream_bn");
         const ir::Place bound_lv  = bound.lv(b, l);
         const ir::Index bound_val = b.convert(b.unary(T::StrLen, str, l), i32, true, l);
-        b.store(bound_lv, bound_val, l);
+        b.assign(bound_lv, bound_val, l);
         const ir::Place idx_lv   = idx.lv(b, l);
         const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-        b.store(idx_lv, idx_init, l);
+        b.assign(idx_lv, idx_init, l);
 
         b.open_region();
         const ir::Index      cur  = b.load(idx.lv(b, l), l);
@@ -5139,7 +5125,7 @@ private:
         const ir::Index sc   = b.load(idx.lv(b, l), l);
         const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
         const ir::Index next = b.binary(T::Add, sc, one, l);
-        b.store(slot, next, l);
+        b.assign(slot, next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
@@ -5267,20 +5253,18 @@ private:
                              std::vector<AssignTarget>&              targets,
                              hir::Builder&                           b);
 
-    void unpack_stream_dest(const AssignTarget&  target,
-                            StreamUnpack&        u,
-                            hir::Inst::Tag       tag,
-                            hir::Builder&        b,
-                            ir::SourceLoc        l,
-                            const IntraNbTiming* nbt = nullptr);
+    void unpack_stream_dest(const AssignTarget& target,
+                            StreamUnpack&       u,
+                            hir::Builder&       b,
+                            ir::SourceLoc       l,
+                            WriteWhen           when = {});
 
-    void unpack_stream_agg(ir::Place            lv,
-                           ir::Ref              ty,
-                           StreamUnpack&        u,
-                           hir::Inst::Tag       tag,
-                           hir::Builder&        b,
-                           ir::SourceLoc        l,
-                           const IntraNbTiming* nbt = nullptr);
+    void unpack_stream_agg(ir::Place     lv,
+                           ir::Ref       ty,
+                           StreamUnpack& u,
+                           hir::Builder& b,
+                           ir::SourceLoc l,
+                           WriteWhen     when = {});
 
     void unpack_stream_dynamic_dest(const AssignTarget& target,
                                     uint32_t            bits,
@@ -5291,10 +5275,9 @@ private:
     void store_stream_target(const StreamingConcatenationExpression& sc,
                              const Expression&                       rhs_expr,
                              ir::Index                               rhs,
-                             hir::Inst::Tag                          tag,
                              hir::Builder&                           b,
                              ir::SourceLoc                           l,
-                             const IntraNbTiming*                    nbt = nullptr);
+                             WriteWhen                               when = {});
 
     ir::Index lower_converted(const Expression&       operand,
                               const slang::ast::Type& to,
@@ -5368,9 +5351,9 @@ private:
     void emit_indexed_slice_copy(const RangeSelectExpression& rs,
                                  ir::Place                    other,
                                  bool                         into_slice,
-                                 hir::Inst::Tag               tag,
                                  hir::Builder&                b,
-                                 ir::SourceLoc                l);
+                                 ir::SourceLoc                l,
+                                 WriteWhen                    when = {});
 
     ir::Place materialize_indexed_slice(const RangeSelectExpression& rs, hir::Builder& b, ir::SourceLoc l);
 
