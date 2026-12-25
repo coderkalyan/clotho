@@ -877,7 +877,8 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             }
         }
         if (port_needs_flag) {
-            throw LowerError{ *port_needs_flag };
+            result.diagnostics.push_back(port_needs_flag->diagnostic());
+            poisoned = true;
         }
         if (root.topInstances.empty()) {
             // No top module at all (an interface-only file bound into a package,
