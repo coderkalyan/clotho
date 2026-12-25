@@ -4307,8 +4307,7 @@ the syntax shows `( n )` only with an argument.
 dropped. It "causes the simulator to exit". Against it, nothing forbids finishing the step first.
 - `$finish` and `$stop` accept 0, 1 and 2. A constant 3 is a compile error; a variable holding 3 is
 reported, prints as 1 and still finishes: the syntax is `0 | 1 | 2`, and the argument only selects
-the message. Against it, 20.2 has no "shall". Deviation: larger and non-constant values are
-accepted (#826).
+the message. Against it, 20.2 has no "shall". Deviation: larger values are accepted (#826).
 - The "module that invoked" a time function is the design element containing the call, a package or
 program included, which 3.14.2.2 gives a time unit of its own. Against it, the word is "module".
 
