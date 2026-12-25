@@ -626,8 +626,6 @@ bug "file_input/fread_struct_memory" #91 `$fread` / `$readmemb` / `$readmemh` re
 bug "file_input/fread_struct" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets, and #383 legal code rejected
 bug "file_input/fread_union" #383 legal code rejected
 bug "file_input/scan_invalid_queue_element" #730 warnings the LRM requires for invalid container indices are off or missing
-bug "file_input/scan_percent_space" #763 `$sscanf` and `$fscanf` do not skip white space before `%%`
-bug "file_input/scan_vertical_tab" #801 `$sscanf` and `$fscanf` skip a vertical tab as white space
 bug "file_input/scan_xz_padding" #802 `$sscanf` and `$fscanf` pad a leading x or z digit with zeros
 bug "memory_files/assoc_entry_unknown_key" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "memory_files/assoc_enum_index_gap" #797 `$readmem` misreads negative and unnamed indices of an associative array
@@ -1936,7 +1934,6 @@ refused "file_output_and_string_formatting/output_empty_result" #365 text into a
 refused "file_output_and_string_formatting/runtime_pattern_struct" #89 Non-literal `$sformat` / `$sformatf` format: the runtime renderer is incomplete
 refused "file_input/fgets_partial_byte" #85 system task output arguments refuse a part-select or non-byte-multiple target
 refused "file_input/illegal_scan_logic_array" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
-refused "file_input/scan_excess_arguments" #764 `$fscanf` and `$sscanf` refuse excess output arguments
 refused "file_input/scan_native_endian" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/scan_path" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/scan_string_bytes" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
