@@ -4234,10 +4234,16 @@ maintainer.
 interfaces are omitted, since only "some SystemVerilog types can be dumped". A net of a
 user-defined nettype follows its data type. Against it, `%p` can print an unpacked union.
 - `realtime` is written as `realtime`, and `wire logic [3:0]` as `wire`. Against it, `realtime` is
-a synonym of `real`, and the type table maps `logic` to `reg`. Deviation: var types are wrong
-(#766).
+a synonym of `real`, and the type table maps `logic` to `reg`.
 - An event appears only if it was triggered. Against it, `$dumpvars` lists "all variables dumped".
 - A name is written without a backslash when it is legal without one, and escaped otherwise.
+- Names share an identifier code only if their values are written in the same format (21.7.2.2:
+"Each type is dumped in its own format"), have one size and are equal whenever one is dumped. So a
+scalar and a `[0:0]` vector of one value have two codes. Against it, 21.7.2.3 b) lets names "be
+mapped" to one code and states no condition.
+- Each `$var` line gives the net type its name was declared with, also for nets the simulator merges
+(23.3.3.7); an `interconnect` takes that of the net it merges with. Against it, the merged net "shall
+be that of the dominating net".
 
 Ruled by the LRM judges (Inferred).
 

@@ -1126,8 +1126,8 @@ TEST_CASE("cli: a library file does not rename the variables of the design's own
     const Result r = s.run_in("run -Wno-unused top.sv -v lib.v");
     REQUIRE_MESSAGE(r.code == 0, r.err);
     const std::string vcd = clotho::test::detail::read_file(s.path("d.vcd"));
-    CHECK(std::regex_search(vcd, std::regex(R"(scope module \$unit \$end\n\$var reg 32 \S+ g \$end)")));
-    CHECK(std::regex_search(vcd, std::regex(R"(scope module \$unit_1 \$end\n\$var reg 32 \S+ h \$end)")));
+    CHECK(std::regex_search(vcd, std::regex(R"(scope module \$unit \$end\n\$var integer 32 \S+ g \$end)")));
+    CHECK(std::regex_search(vcd, std::regex(R"(scope module \$unit_1 \$end\n\$var integer 32 \S+ h \$end)")));
 }
 
 TEST_CASE("cli: --libmap assigns sources to libraries and -L orders the lookup") {
