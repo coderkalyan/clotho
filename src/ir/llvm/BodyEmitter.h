@@ -1341,6 +1341,20 @@ private:
 
     Guarded place(Index i, Access access);
 
+    // The place a method or `putc` changes. `writes` is whether the operation writes anything
+    // where that place was not there before, which decides whether a queue element [$+1] on
+    // the way is appended (LRM 7.4.5).
+    Guarded method_place(Index i, llvm::Value* writes);
+
+    // The place `top`, being walked, and whether the operation on it writes anything where
+    // it is new.
+    struct PlaceUse {
+        Index        top;
+        llvm::Value* writes;
+    };
+
+    Guarded walk_place(Index i, Access access, const PlaceUse& use);
+
     const Guarded& path_root(Index i) const;
 
     Guarded packed_place(Guarded lv, Index at, Index offset, uint32_t width, BoundsWhat what);
@@ -1351,11 +1365,17 @@ private:
 
     Guarded slice_place(Guarded lv, const ArrSlice& as);
 
-    Guarded container_elem_place(const Guarded& box, Index at, const ElemSelect& es, Access access);
+    Guarded container_elem_place(
+      const Guarded& box, Index at, const ElemSelect& es, Access access, const PlaceUse& use);
 
     // LRM 7.10.1. A write to Q[$+1] of the queue `box` first appends the element. Returns
     // whether the index was that one, for which no bounds report is due.
-    llvm::Value* append_past_end(const Guarded& box, llvm::Value* handle, Index at, const ElemSelect& es);
+    llvm::Value* append_past_end(
+      const Guarded& box, llvm::Value* handle, Index at, const ElemSelect& es, const PlaceUse& use);
+
+    // Whether the path from the element the select `at` gives down to `top` stays inside that
+    // element while it holds its default.
+    llvm::Value* path_in_new_element(Index top, Index at);
 
     Guarded entry_place(const Guarded& map, std::optional<Index> key, Access access);
 

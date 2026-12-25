@@ -1905,13 +1905,13 @@ TEST_CASE("a cast of a popped array is not dropped (LRM 6.24.3)") {
 // changes it, appends a default element first (docs/LRM_NOTES.md, note 226); whole-element
 // writes are covered by tests/lrm/queues/append_*.
 TEST_CASE("every kind of write to queue element $+1 appends one element") {
-    const std::string out = run_capture(R"(
+    const Captured c = run_capture_both(R"(
         module m;
             typedef struct { int a; string s; } st_t;
             class C;
                 int q[$];
             endclass
-            int  q[$], qq[$][$], bq[$:1];
+            int  q[$], qq[$][$], bq[$:2];
             st_t sq[$];
             logic [7:0] lq[$];
             string strq[$];
@@ -1923,7 +1923,7 @@ TEST_CASE("every kind of write to queue element $+1 appends one element") {
                 $display("woke at %0d", $time);
             end
             initial begin
-                int i, k;
+                int i, k, n;
                 logic [31:0] x = 'x;
                 give(q[$+1]); bump(q[$+1]); #1 q[$+1]++;
                 #1;
@@ -1935,7 +1935,7 @@ TEST_CASE("every kind of write to queue element $+1 appends one element") {
                 k = q.size() + 1;
                 give(q[k]); bump(q[$+2]); q[k]++; q[x] += 1; give(q[-1]);
                 void'($sscanf("77", "%d", q[k]));
-                $display("size %0d", q.size());
+                $display("%p", q);
 
                 sq[$+1].a = 1;
                 sq[sq.size()].s = "two";
@@ -1945,6 +1945,7 @@ TEST_CASE("every kind of write to queue element $+1 appends one element") {
                 qq[$+1][$+1] += 5;
                 sq[$+2].a = 9;
                 qq[$+2][0] = 9;
+                lq[$+2][3:0] = 0;
                 $display("%p %b %0d %p", sq, lq[0], lq.size(), qq);
 
                 // The source lies in the ring that the append replaces.
@@ -1955,10 +1956,31 @@ TEST_CASE("every kind of write to queue element $+1 appends one element") {
                 strq[$+1].putc(0, "z");
                 $display("%0d %s %s %s [%s]", strq.size(), strq[9], strq[10], strq[11], strq[12]);
 
+                // Room for one more, then none (7.10.5).
                 bq = '{1, 2};
                 bq[$+1]++;
+                $display("%p", bq);
                 give(bq[$+1]);
                 $display("%p", bq);
+
+                sq.delete();
+                sq[$+1] = '{1, "one"};
+                sq[$+1] = sq[0];
+                q.delete();
+                q[$] = 5;
+                $display("%p %0d", sq, q.size());
+                // The index is evaluated once (11.4.1).
+                q[n++] += 5;
+                q[n++] = 6;
+                $display("%p %0d", q, n);
+                // The head of the ring has moved.
+                q = '{10, 11, 12, 13};
+                void'(q.pop_front());
+                void'(q.pop_front());
+                q.push_back(14);
+                q.push_back(15);
+                q[4] = 99;
+                $display("%p", q);
 
                 c = new;
                 c.q[c.q.size()] = 4;
@@ -1967,12 +1989,111 @@ TEST_CASE("every kind of write to queue element $+1 appends one element") {
             end
         endmodule
     )");
-    CHECK(out == "woke at 1\n"
+    CHECK(c.out == "woke at 1\n"
                  "'{41, 2, 1, 77, 7, 9}\n"
-                 "size 6\n"
+                 "'{41, 2, 1, 77, 7, 9}\n"
                  "'{'{a:1, s:\"\"}, '{a:0, s:\"two\"}} xxxx0101 1 '{'{3}, '{4}, '{5}}\n"
-                 "13 a string too long to be held inside its own slot 12 "
+                 "12 a string too long to be held inside its own slot 12 "
                  "<a string too long to be held inside its own slot> []\n"
-                 "'{1, 2}\n"
+                 "'{1, 2, 1}\n"
+                 "'{1, 2, 1}\n"
+                 "'{'{a:1, s:\"one\"}, '{a:1, s:\"one\"}} 0\n"
+                 "'{5, 6} 2\n"
+                 "'{12, 13, 14, 15, 99}\n"
                  "'{4, 4}\n");
+    CHECK(count_of_text(c.err, "warning: bounded queue 'bq' overflows") == 1);
+}
+
+// 4.9.3, 10.4.1: the right-hand side has the values from before the write, so a pattern or a
+// string read from the queue sees it without the element the write appends.
+TEST_CASE("the value written to queue element $+1 is read before the append") {
+    const Captured c = run_capture_both(R"(
+        module m;
+            typedef struct { int id; string name; } item_t;
+            item_t q[$];
+            int    f[$][2], d[$][], b[$:1][3];
+            string s[$], r[$];
+            initial begin
+                q.push_back('{1, "a name too long to be held inside its own slot"});
+                q[$+1] = '{q[$].id + 1, q[$].name};
+                q[$+1] = '{q.size(), q[$].name};
+                $display("%p", q);
+                f[0] = '{1, 2};
+                f[$+1] = '{f[$][0] + 10, f[$][1] + 10};
+                d[$+1] = '{d.size(), 9};
+                b[0] = '{1, 2, 3};
+                b[1] = '{4, 5, 6};
+                b[$+1] = '{7, 8, 9};
+                $display("%p %p %p", f, d, b);
+                // Chained: each append moves a ring the string was read from.
+                repeat (4) begin
+                    s.push_back(q[0].name);
+                    r.push_back(q[0].name);
+                end
+                r[$+1] = (s[$+1] = s[0]);
+                q[$+1].name = q[0].name;
+                $display("%0d [%s] [%s] [%s]", r.size(), s[4], r[4], q[3].name);
+            end
+        endmodule
+    )");
+    const std::string name = "a name too long to be held inside its own slot";
+    CHECK(c.out == "'{'{id:1, name:\"" + name + "\"}, '{id:2, name:\"" + name + "\"}, '{id:2, name:\"" + name +
+                       "\"}}\n"
+                       "'{'{1, 2}, '{11, 12}} '{'{0, 9}} '{'{1, 2, 3}, '{4, 5, 6}}\n"
+                       "5 [" +
+                       name + "] [" + name + "] [" + name + "]\n");
+    CHECK(count_of_text(c.err, "warning: bounded queue 'b' overflows") == 1);
+}
+
+// The write to element $+1 creates it, so an operation that writes nothing inside the new
+// element appends nothing (7.4.5, 7.10.2, 6.16.2). `$` is size() - 1 at any width.
+TEST_CASE("an operation that writes nothing in queue element $+1 appends nothing") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef struct { logic [7:0] b; int aa[int]; int q[$]; int a[3]; } rec_t;
+            rec_t  rq[$];
+            int    qq[$][$], f[$][2], d[$][], e[$];
+            string ss[$];
+            int    two = 2;
+            longint unsigned one = 1;
+            initial begin
+                qq[$+1][3] = 1;
+                f[$+1][two] = 1;
+                ss[$+1][3] = "a";
+                d[$+1][0] = 1;
+                rq[$+1].b[two + 7 +: 2] = 1;
+                rq[$+1].aa['x] = 1;
+                rq[$+1].q[1] = 1;
+                rq[$+1].a[two + 1] = 1;
+                void'(qq[$+1].pop_back());
+                void'(qq[$+1].pop_front());
+                qq[$+1].sort();
+                qq[$+1].reverse();
+                qq[$+1].shuffle();
+                qq[$+1].insert(3, 1);
+                qq[$+1].delete(0);
+                qq[$+1].delete();
+                ss[$+1].putc(0, "z");
+                $display("%0d %0d %0d %0d %0d", qq.size(), f.size(), ss.size(), d.size(), rq.size());
+
+                qq[$+1][0] = 1;
+                qq[$+1].insert(0, 2);
+                qq[$+1].push_front(3);
+                qq[$+1] = {};
+                f[$+1][1] = 1;
+                f[$+1].reverse();
+                ss[$+1].itoa(5);
+                rq[$+1].b[two + 5 +: 2] = 1;
+                rq[$+1].q[0] = 4;
+                rq[$+1].aa[7] = 1;
+                $display("%p %p %p %0d", qq, f, ss, rq.size());
+
+                e[$+one] = 5;
+                e[$+one] = 6;
+                $display("%p", e);
+            end
+        endmodule
+    )") == "0 0 0 0 0\n"
+           "'{'{1}, '{2}, '{3}, '{}} '{'{0, 1}, '{0, 0}} '{\"5\"} 3\n"
+           "'{5, 6}\n");
 }

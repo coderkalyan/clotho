@@ -612,7 +612,7 @@ void BodyEmitter::lower_queue_push(Index i, bool front) {
 }
 
 void BodyEmitter::lower_queue_pop(Index i, bool front) {
-    const Guarded qlv    = place(ir_->payload(i).op_type.op, Access::Create);
+    const Guarded qlv    = method_place(ir_->payload(i).op_type.op, b_.getFalse());
     const DynElem e      = design_.dynarr_elem(qlv.type);
     llvm::Value*  ops    = design_.elem_ops_global(qlv.type);
     llvm::Value*  handle = lv_handle_ptr(qlv, HandleUse::Mutate);
@@ -670,7 +670,9 @@ void BodyEmitter::lower_queue_insert(Index i) {
     const auto&   p     = ir_->payload(i).op_extra;
     const auto    qi     = ir_->extra_data<QueueInsertInfo>(p.extra);
     llvm::Value*  idx   = cast(must_of(qi.idx), 64, false);
-    const Guarded qlv    = place(p.op, Access::Create);
+    // A new queue takes an element at position 0 only.
+    llvm::Value*  at_front = b_.CreateAnd(b_.CreateICmpEQ(idx, b_.getInt64(0)), b_.CreateNot(any_unknown(qi.idx)));
+    const Guarded qlv      = method_place(p.op, at_front);
     const DynElem e      = design_.dynarr_elem(qlv.type);
     llvm::Value*  ops    = design_.elem_ops_global(qlv.type);
     llvm::Value*  bound  = queue_bound_of(qlv);
@@ -766,7 +768,7 @@ void BodyEmitter::lower_container_copy(Index i) {
 
 // LRM 7.12.2.
 void BodyEmitter::lower_container_reverse(Index i) {
-    const Guarded dst = place(ir_->payload(i).unary, Access::Create);
+    const Guarded dst = method_place(ir_->payload(i).unary, b_.getFalse());
     engine_call(is_queue_type(dst.type) ? RUNTIME_FN(rt_queue_reverse) : RUNTIME_FN(rt_dynarr_reverse),
                 { lv_handle_ptr(dst, HandleUse::Mutate), design_.elem_ops_global(dst.type) });
 }
@@ -774,7 +776,7 @@ void BodyEmitter::lower_container_reverse(Index i) {
 void BodyEmitter::lower_container_shuffle(Index i) {
     // rng_slot_ is non-null in every body.
     assert(rng_slot_ != nullptr && "shuffle needs an RNG");
-    const Guarded dst = place(ir_->payload(i).unary, Access::Create);
+    const Guarded dst = method_place(ir_->payload(i).unary, b_.getFalse());
     engine_call(is_queue_type(dst.type) ? RUNTIME_FN(rt_queue_shuffle) : RUNTIME_FN(rt_dynarr_shuffle),
                 { lv_handle_ptr(dst, HandleUse::Mutate), design_.elem_ops_global(dst.type), rng_slot_ });
 }
@@ -782,7 +784,7 @@ void BodyEmitter::lower_container_shuffle(Index i) {
 void BodyEmitter::lower_container_sort(Index i) {
     const auto&   p     = ir_->payload(i).op_extra;
     const auto    info  = ir_->extra_data<SortInfo>(p.extra);
-    const Guarded dst   = place(p.op, Access::Create);
+    const Guarded dst   = method_place(p.op, b_.getFalse());
     const bool    queue = is_queue_type(dst.type);
     llvm::Value*  keys  = llvm::Constant::getNullValue(b_.getPtrTy());
     Ref           keyed = dst.type;

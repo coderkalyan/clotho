@@ -389,18 +389,6 @@ extern "C" void rt_queue_move(rt_queue* dst, rt_queue* src, const rt_elem_ops* o
     move_contents(dst, src, ops);
 }
 
-namespace {
-
-// The last ring rt_queue_append_default replaced. A string read from a queue is a pointer
-// into its ring, which the write of `q[$+1] = q[0]` moves before it copies the string, so a
-// replaced ring is freed only when the next one takes its place.
-struct RetiredRing {
-    void*    base  = nullptr;
-    uint64_t bytes = 0;
-} retired_ring;
-
-} // namespace
-
 extern "C" void rt_queue_append_default(rt_queue*            h,
                                         const rt_elem_ops*   ops,
                                         uint64_t             bound,
@@ -415,11 +403,7 @@ extern "C" void rt_queue_append_default(rt_queue*            h,
         const uint64_t newcap = grown_capacity(h->cap);
         auto*          buf    = static_cast<uint8_t*>(rt_alloc_elems_checked(newcap, stride, site, rt_diag_now()));
         sequence_of(h, stride).copy_bytes(buf, 0, h->len);
-        // A queue with no ring yet, as the new inner queue of `qq[$+1][$+1]`, replaces none.
-        if (h->base != nullptr) {
-            buffer_free(retired_ring.base, retired_ring.bytes);
-            retired_ring = { h->base, h->cap * stride };
-        }
+        buffer_free(h->base, h->cap * stride);
         h->base = buf;
         h->head = 0;
         h->cap  = newcap;

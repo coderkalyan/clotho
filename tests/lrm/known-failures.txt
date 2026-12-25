@@ -595,7 +595,7 @@ bug "associative_arrays/enum_int_index" #383 legal code rejected
 bug "associative_arrays/event_member" #734 an event read from a nonexistent associative-array entry is not null, and #730 warnings the LRM requires for invalid container indices are off or missing
 bug "associative_arrays/int_index_real" #504 illegal code accepted
 bug "associative_arrays/literal_drops_default" #730 warnings the LRM requires for invalid container indices are off or missing
-bug "associative_arrays/method_allocates" #225 member initializers ignored in array elements, and #164 `$+1` as an index
+bug "associative_arrays/method_allocates" #225 member initializers ignored in array elements
 bug "associative_arrays/nested_ref_args" #225 member initializers ignored in array elements
 bug "associative_arrays/nested_write_forms" #225 member initializers ignored in array elements
 bug "associative_arrays/read_missing_array" #730 warnings the LRM requires for invalid container indices are off or missing

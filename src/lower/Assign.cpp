@@ -27,6 +27,65 @@ ir::Index Lowerer::in_lvalue_domain(ir::Place lv, ir::Index v, hir::Builder& b, 
     return to.four_state ? b.to_four(v, t, l) : b.to_two(v, t, l);
 }
 
+// Whether the place `e` names goes through an element of a queue. A write to it can then
+// append that element (LRM 7.10.1), which changes the queue's size and moves its ring.
+bool Lowerer::through_queue_element(const Expression& e) {
+    for (const Expression* at = &e;;) {
+        switch (at->kind) {
+            case ExpressionKind::ElementSelect: {
+                const Expression& base = at->as<ElementSelectExpression>().value();
+                if (is_queue(base)) {
+                    return true;
+                }
+                at = &base;
+                break;
+            }
+            case ExpressionKind::RangeSelect:
+                at = &at->as<RangeSelectExpression>().value();
+                break;
+            case ExpressionKind::MemberAccess:
+                at = &at->as<MemberAccessExpression>().value();
+                break;
+            case ExpressionKind::Conversion:
+                at = &at->as<ConversionExpression>().operand();
+                break;
+            default:
+                return false;
+        }
+    }
+}
+
+// The string `value` of `src`, about to be written to the place `dst`. Reading an element or
+// a `ref` formal yields the storage itself, and the walk of `dst` can move it before the copy
+// is made, so it is copied first. A variable, a literal and a result do not move.
+ir::Index Lowerer::own_string(const Expression& dst,
+                              const Expression& src,
+                              ir::Index         value,
+                              hir::Builder&     b,
+                              ir::SourceLoc     l) {
+    if (!is_string_expr(src) || !through_queue_element(dst)) {
+        return value;
+    }
+    const Expression& from = unwrap_conversions(src);
+    switch (from.kind) {
+        case ExpressionKind::StringLiteral:
+        case ExpressionKind::Concatenation:
+        case ExpressionKind::Replication:
+        case ExpressionKind::Call:
+            return value;
+        case ExpressionKind::NamedValue:
+        case ExpressionKind::HierarchicalValue:
+            if (!SpeculationScan::is_ref_formal(from.as<slang::ast::ValueExpressionBase>().symbol)) {
+                return value;
+            }
+            break;
+        default:
+            break;
+    }
+    const std::array parts{ value };
+    return b.concat(parts, l);
+}
+
 // `when.timing` null -- every write but a nonblocking intra-assignment one -- is an
 // ordinary immediate / NBA assignment; non-null defers this write through its own
 // record (LRM 9.4.5).
@@ -1826,6 +1885,29 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         }
         return lower_pattern_assign(a.left(), a.right(), b, loc(a), when);
     }
+    // A pattern, a concatenation or a `?:` is stored into its target member by member. Where
+    // the first of those writes can append an element (LRM 7.10.1), the later ones would read
+    // the queue with it, so the value is built in a temporary and stored once.
+    if (const Expression& src = unwrap_conversion(a.right());
+        !a.isNonBlocking() && a.timingControl == nullptr && !a.isCompound() &&
+        (as_assignment_pattern(src) != nullptr || src.kind == ExpressionKind::Concatenation ||
+         src.kind == ExpressionKind::ConditionalOp) &&
+        (is_aggregate(*a.left().type) || is_unpacked_array(a.left()) || is_dyn_array(a.left()) ||
+         is_queue(a.left()) || is_assoc(a.left())) &&
+        through_queue_element(a.left())) {
+        const ir::Ref   ty  = lower_type(*a.left().type);
+        const ir::Place dst = lower_lvalue(a.left(), b, Access::Write);
+        if (is_dyn_array(a.left()) || is_queue(a.left()) || is_assoc(a.left())) {
+            const ir::Place tmp = make_arg_temp(ty, b, loc(a));
+            emit_container_store(tmp, ty, a.right(), b, loc(a));
+            b.container_copy(dst, tmp, loc(a));
+        } else {
+            const ir::Place tmp = make_canonical_agg_temp(ty, b, loc(a));
+            emit_agg_store(tmp, ty, a.right(), b, loc(a));
+            emit_agg_copy(dst, tmp, ty, b, loc(a));
+        }
+        return ir::place_as_value(dst);
+    }
     if (is_aggregate(*a.left().type)) {
         // Whole unpacked-struct assignment: decompose to per-member stores
         // (blocking or nonblocking). Each member commits independently, which
@@ -1926,7 +2008,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             // reordering them across the suspend needs care.
             unsupported("intra-assignment timing on a string or array target is not supported");
         }
-        const ir::Index rhs = lower_expr(a.right(), b);
+        const ir::Index rhs = own_string(a.left(), a.right(), lower_expr(a.right(), b), b, loc(a));
         lower_intra_timing(*a.timingControl, b, loc(a));
         if (a.left().kind == ExpressionKind::Concatenation) {
             write_target(bind_target(a.left(), b), rhs, b, loc(a));
@@ -2077,7 +2159,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
     // sampled here in the active region and committed in the NBA update region.
     // Intra-assignment timing (`<= #5`) is still rejected above, so the deferred
     // update always lands in the current instant's NBA region.
-    const ir::Index     rhs = lower_expr(a.right(), b);
+    const ir::Index     rhs = own_string(a.left(), a.right(), lower_expr(a.right(), b), b, loc(a));
     if (a.left().kind == ExpressionKind::Streaming) {
         store_stream_target(a.left().as<StreamingConcatenationExpression>(), a.right(), rhs, b, loc(a), when);
         return rhs;

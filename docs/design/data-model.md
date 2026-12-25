@@ -87,10 +87,13 @@ exist, or to element `[$+1]` of a queue (LRM 7.10.1), for every such step on the
 | `Existing` | nothing happens, nothing allocated | nothing appended | `delete` |
 
 So every kind of write appends through the same step, and a system task that writes its
-result through a temporary appends only if there is a result. An appended element moves the
-ring like a push. A string read from a queue is a pointer into the ring, which `q[$+1] = q[0]`
-moves before it copies the string, so the ring an append replaces is freed only when a later
-append replaces another.
+result through a temporary appends only if there is a result.
+
+An appended element moves the ring like a push, so what a statement read from the queue
+beforehand has to be its own by then. A string read is a pointer into the ring: it is copied
+where the target or the receiver goes through a queue element. A pattern is stored member by
+member, which would let a later member read the queue with the new element, so for such a
+target it is built in a temporary first.
 
 A call that may have nothing to write creates no entry when it writes nothing. `$cast`
 stores only a valid result, and `$sscanf`, `$fscanf`, `$value$plusargs`, `$fgets` and

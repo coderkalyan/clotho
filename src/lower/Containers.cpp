@@ -842,8 +842,8 @@ ir::Place Lowerer::var_elem_select(const ElementSelectExpression& es,
                                    hir::Builder&                  b,
                                    ir::SourceLoc                  l) {
     const ir::Ref arr_ty = lower_type(*es.value().type);
-    const Restore<std::optional<QueueDollarCtx>> dollar_guard(
-      queue_dollar_, is_queue(es.value()) ? std::optional(QueueDollarCtx{ base, arr_ty }) : queue_dollar_);
+    const Restore<std::optional<ir::Place>> dollar_guard(
+      queue_dollar_, is_queue(es.value()) ? std::optional(base) : queue_dollar_);
     const ir::Place sel = b.elem_select(base, lower_index(es.selector(), b), arr_ty, l);
     // The select carries the extent of what was indexed, so a bounds report
     // can underline `grid[a]` under the `[b]` of `grid[a][b]` rather than
@@ -1046,7 +1046,7 @@ void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qt
         // against THIS slice's source queue -- see the UnboundedLiteral case
         // in lower_expr. Scoped around both forms below: the Simple bounds
         // AND an indexed form's base index can equally spell `$`.
-        const Restore<std::optional<QueueDollarCtx>> dollar_guard(queue_dollar_, QueueDollarCtx{ src, qty });
+        const Restore<std::optional<ir::Place>> dollar_guard(queue_dollar_, src);
         // The bounds keep their own signedness and width, and an x or z bit in one makes the
         // slice empty (LRM 7.10.1, 11.8.3): see lower_queue_bounds.
         // NOTE: DELIBERATE DEVIATION from LRM 7.4.5, "The size of the part-select or slice shall
@@ -1328,15 +1328,20 @@ ir::Operand Lowerer::lower_queue_method(std::string_view      name,
     if (name == "size") {
         return b.convert(b.container_size(q, l), lower_type(*call.type), call.type->isSigned(), l);
     }
+    // The element an argument gives, a string copied where the walk of the queue can move it.
+    const auto element = [&](const Expression& arg) -> ir::Operand {
+        const ir::Operand v = lower_container_element_value(arg, qty, b, l);
+        return is_string_expr(arg) ? own_string(*args[0], arg, ir::as_value(v), b, l) : v;
+    };
     if (name == "push_back" || name == "push_front") {
-        return b.queue_push(q, lower_container_element_value(*args[1], qty, b, l), name == "push_front", qty, l);
+        return b.queue_push(q, element(*args[1]), name == "push_front", qty, l);
     }
     if (name == "pop_back" || name == "pop_front") {
         return b.queue_pop(q, name == "pop_front", qty, l);
     }
     if (name == "insert") {
         const ir::Index idx  = lower_index(*args[1], b);
-        const ir::Operand elem = lower_container_element_value(*args[2], qty, b, l);
+        const ir::Operand elem = element(*args[2]);
         return b.queue_insert(q, idx, elem, qty, l);
     }
     if (name == "delete") {

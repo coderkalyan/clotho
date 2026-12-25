@@ -190,7 +190,7 @@ void Lowerer::lower_queue_slice_target(const RangeSelectExpression& rs, MemTarge
     t.target    = lower_lvalue(rs.value(), b, Access::Write);
     t.base_type = lower_type(*rs.value().type);
     t.slice     = ir::kMemSliceQueue;
-    const Restore<std::optional<QueueDollarCtx>> dollar_guard(queue_dollar_, QueueDollarCtx{ *t.target, t.base_type });
+    const Restore<std::optional<ir::Place>> dollar_guard(queue_dollar_, *t.target);
     std::tie(t.slice_base, t.slice_end) = lower_queue_bounds(rs, b);
 }
 
@@ -209,7 +209,7 @@ std::pair<ir::Index, ir::Index> Lowerer::lower_queue_bounds(const RangeSelectExp
     };
     const auto operand = [&](const Expression& x) {
         const ir::Index v = lower_expr(x, b);
-        return Operand{ v, x.type->isUnbounded() || x.type->isSigned(), b.type_of(v) };
+        return Operand{ v, is_signed_index(*x.type), b.type_of(v) };
     };
     // Two bits wider than `width`, which is no narrower than an `int`.
     const auto widen = [&](const Operand& x, uint32_t width, bool four) {
