@@ -887,8 +887,9 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::StrPutc: {
-            const auto    sp = ir_->extra_data<StrPutcInfo>(p.op_extra.extra);
-            const Guarded lv = place(p.op_extra.op, Access::Create);
+            const auto sp = ir_->extra_data<StrPutcInfo>(p.op_extra.extra);
+            // A new string has no character to replace (LRM 6.16.2).
+            const Guarded lv = method_place(p.op_extra.op, b_.getFalse());
             emit_bounds_reports(lv, /*is_write=*/true);
             llvm::Value*  snap = str_chg_snapshot(lv);
             llvm::Value*  str  = lv_string_ptr(lv, StringUse::Write);

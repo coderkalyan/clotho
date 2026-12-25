@@ -1496,12 +1496,19 @@ typedef struct rt_queue {
 // tests that itself, so that the test inlines into a design and this does not.
 void rt_queue_grow(rt_queue* h, const rt_elem_ops* ops, uint64_t at, const void* elem, const rt_alloc_site* site);
 
+// Append one element at its type's default value: what a write to element [$+1] does first
+// (LRM 7.10.1). A queue at its bound stays as it is and reports the overflow (7.10.5).
+void rt_queue_append_default(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, const rt_alloc_site* site);
+
 // Destroy the elements of a bounded queue past its limit and keep the first
 // `bound + 1` (LRM 7.10.5: elements beyond the bound are discarded), then report the overflow at `site`
 // (rt_queue_overflow_report). Called only when `bound != 0 && h->len > bound + 1`, for
 // the same reason as rt_queue_grow: the engine tests that itself, and an overflow
 // does not belong in the code a design inlines.
 void rt_queue_drop_tail(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, const rt_alloc_site* site);
+
+// Report, at `site`, the element a bounded queue at its bound does not take (LRM 7.10.5).
+void rt_queue_discard(const rt_queue* h, uint64_t bound, const rt_alloc_site* site);
 
 // The run-time warning for a bounded queue that was handed more elements than it
 // holds: `wanted` is how many the operation would have left in it, `bound` the `[$:N]`

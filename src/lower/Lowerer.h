@@ -1726,6 +1726,9 @@ private:
     // one is zero-extended one bit past its width (at least to 64 bits first), so
     // that reading is exact and the top bit of an unsigned value is never taken for
     // a sign.
+    // Whether an index of type `t` is read as signed. `$` is a signed `int`, -1 on an empty queue.
+    static bool is_signed_index(const slang::ast::Type& t);
+
     ir::Index as_signed_number(ir::Index v, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l);
 
     static ir::SourceSpan span_of(const Symbol& sym);
@@ -2143,6 +2146,10 @@ private:
     static bool is_dyn_array(const slang::ast::Expression& e);
 
     static bool is_queue(const slang::ast::Expression& e);
+
+    static bool through_queue_element(const Expression& e);
+
+    ir::Index own_string(const Expression& dst, const Expression& src, ir::Index value, hir::Builder& b, ir::SourceLoc l);
 
     static bool is_assoc(const slang::ast::Expression& e);
 
@@ -5793,17 +5800,6 @@ private:
         ir::Ref   cls;
     };
 
-    // The queue handle / type `$` resolves against while lowering the bounds of
-    // a queue range-select (`q[a:$]`, `q[$:a]`, `q[$-1:$]` -- LRM 7.10.4/11.5.1).
-    // `$` there stands for the queue's last valid index (size - 1), a RUNTIME
-    // value, unlike a fixed/packed array's `$` (its declared high bound, a
-    // constant folded earlier by slang). Nullopt outside such a slice's bounds;
-    // scoped by Restore, never assigned bare.
-    struct QueueDollarCtx {
-        ir::Place src;
-        ir::Ref   qty;
-    };
-
     // Restore a saved piece of Lowerer state when the scope exits — on the throwing
     // path too. A lowering failure is an exception that `recover` catches per member
     // and then keeps going, so a restore written after a call that can fail is
@@ -7061,10 +7057,12 @@ private:
     // slang leaves for it in the connection's right-hand side (lower_port_output).
     // Nullopt outside one; scoped by Restore, never assigned bare.
     std::optional<ir::Index> port_value_;
-    // The queue `$` resolves against inside a queue range-select's bounds (see
-    // QueueDollarCtx). Nullopt outside one; scoped by Restore, never assigned
-    // bare.
-    std::optional<QueueDollarCtx> queue_dollar_;
+    // The queue whose index or range bounds are being lowered, where `$` is its last index
+    // (LRM 7.10.1). Nullopt outside them; scoped by Restore, never assigned bare.
+    std::optional<ir::Place> queue_dollar_;
+    // Whether the place being lowered is bound by reference where no `ref` formal does it, as
+    // a mailbox method's destination is. Scoped by Restore.
+    bool binding_reference_ = false;
     // The object under construction while a non-static property's DECLARATION
     // initializer is lowered, plus the allocated class type that selects its vtable
     // layout. LRM 8.7 runs those initializers as part of construction ("each

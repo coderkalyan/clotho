@@ -288,12 +288,16 @@ private:
 };
 
 // What an operation does to the place it names, which decides what an absent entry of an
-// associative array on the way there becomes (LRM 7.8.6, 7.8.7).
+// associative array on the way there becomes (LRM 7.8.6, 7.8.7), and whether element [$+1]
+// of a queue is appended (7.10.1).
 enum class Access : uint8_t {
     // Reads, and allocates nothing.
     Read,
-    // Writes the place or passes it by reference, and allocates the entry.
+    // Writes the place, and allocates the entry or appends the element.
     Create,
+    // Passes the place by reference. It allocates the entry (LRM 7.8.7) and appends nothing:
+    // passing a reference is not a write (docs/LRM_NOTES.md, note 226).
+    Reference,
     // Changes the place if it is there, and allocates nothing.
     Existing,
 };

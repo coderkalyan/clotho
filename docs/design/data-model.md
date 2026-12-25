@@ -77,13 +77,23 @@ evaluated once (LRM 11.4.1), so a key held in a variable's own storage (a string
 aggregate or a container) is copied to a temporary at the select.
 
 The operation says what the walk may do to an associative-array entry that does not
-exist, for every entry on the path:
+exist, or to element `[$+1]` of a queue (LRM 7.10.1), for every such step on the path:
 
-| Access | Absent entry | Used by |
-|---|---|---|
-| `Read` | the array's default, nothing allocated (LRM 7.8.6) | loads, queries |
-| `Create` | allocated (LRM 7.8.7) | stores, `ref` actuals, methods that grow a container |
-| `Existing` | nothing happens, nothing allocated | `delete` |
+| Access | Absent entry | Queue element `[$+1]` | Used by |
+|---|---|---|---|
+| `Read` | the array's default, nothing allocated (LRM 7.8.6) | the element default, nothing appended | loads, queries |
+| `Create` | allocated (LRM 7.8.7) | appended | stores, methods that change a container |
+| `Reference` | allocated | nothing appended: passing a reference is not a write | `ref` actuals |
+| `Existing` | nothing happens, nothing allocated | nothing appended | `delete` |
+
+So every kind of write appends through the same step, and a system task that writes its
+result through a temporary appends only if there is a result.
+
+An appended element moves the ring like a push, so what a statement read from the queue
+beforehand has to be its own by then. A string read is a pointer into the ring: it is copied
+where the target or the receiver goes through a queue element. A pattern is stored member by
+member, which would let a later member read the queue with the new element, so for such a
+target it is built in a temporary first.
 
 A call that may have nothing to write creates no entry when it writes nothing. `$cast`
 stores only a valid result, and `$sscanf`, `$fscanf`, `$value$plusargs`, `$fgets` and

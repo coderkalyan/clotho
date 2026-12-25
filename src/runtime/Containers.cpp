@@ -389,6 +389,19 @@ extern "C" void rt_queue_move(rt_queue* dst, rt_queue* src, const rt_elem_ops* o
     move_contents(dst, src, ops);
 }
 
+extern "C" void rt_queue_append_default(rt_queue*            h,
+                                        const rt_elem_ops*   ops,
+                                        uint64_t             bound,
+                                        const rt_alloc_site* site) {
+    // A push of the constant image, which owns nothing, and then the default built over it:
+    // an event is a new object for each element (LRM Table 6-7).
+    const uint64_t len = h->len;
+    rt_queue_push_back(h, ops, bound, ops->proto, site);
+    if (h->len != len) {
+        elem_init_unpublished(ops, sequence_of(h, ops->stride).at(len), 0, 1);
+    }
+}
+
 extern "C" void rt_queue_reverse(rt_queue* h, const rt_elem_ops* ops) {
     reorder(h, ops, reverse_elements);
 }

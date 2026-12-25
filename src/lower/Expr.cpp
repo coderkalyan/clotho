@@ -344,8 +344,11 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // kind (Implicit assignment, Explicit cast, BitstreamCast) is
             // assignment-shaped and extends under the operand's own sign.
             const bool propagated = cv.conversionKind == ConversionKind::Propagated;
-            return lower_converted(
-              cv.operand(), *expr.type, propagated ? expr.type->isSigned() : cv.operand().type->isSigned(), b, l);
+            // `$` acts as `size() - 1` written in its place (LRM 7.10.4): -1 on an empty queue
+            // stays -1 at any width.
+            const bool sign = cv.operand().type->isUnbounded() ||
+                              (propagated ? expr.type->isSigned() : cv.operand().type->isSigned());
+            return lower_converted(cv.operand(), *expr.type, sign, b, l);
         }
         case ExpressionKind::Call:
             return ir::place_as_value(lower_call_result(expr.as<CallExpression>(), b));
@@ -366,21 +369,14 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
         case ExpressionKind::ReplicatedAssignmentPattern:
             return lower_packed_pattern(expr, b);
         case ExpressionKind::UnboundedLiteral: {
-            // `$` (LRM 7.10.4/11.5.1): legal here only inside a queue
-            // range-select's bounds (`q[a:$]`, `q[$:a]`, arithmetic on it
-            // like `q[0:$-1]`), where it denotes the queue's last valid
-            // index -- size() - 1, a RUNTIME value (unlike a fixed/packed
-            // array's `$`, its declared high bound, which slang folds to a
-            // constant long before lowering and so never reaches here).
-            // append_queue_pieces installs queue_dollar_ around lowering
-            // the two bound expressions, against the SAME materialized
-            // queue handle the slice reads from, so `$` and the receiver
-            // agree on one length.
+            // `$` in a queue's index or range bounds is its last index, size() - 1, known
+            // only at run time (LRM 7.10.1). A fixed array's `$` is its declared bound, which
+            // slang folds. The caller sets queue_dollar_ to the queue being selected from.
             if (!queue_dollar_.has_value()) {
                 unsupported("'$' is not supported in this context");
             }
             const ir::Ref   i32  = make_int_type(32, false);
-            const ir::Index size = b.container_size(queue_dollar_->src, l);
+            const ir::Index size = b.container_size(*queue_dollar_, l);
             return b.binary(hir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
         }
         case ExpressionKind::MinTypMax:

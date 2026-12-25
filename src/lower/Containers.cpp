@@ -834,21 +834,26 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
 }
 
 // Element address for a variable-size array (dynamic array or queue) index
-// over the handle lvalue `base`. Handles the queue `$` selector (q[$] is the
-// last element, index size-1; size-1 == -1 selects the OOB default on an
-// empty queue).
+// over the handle lvalue `base`. In a queue's index `$` is the last element of
+// that queue, index size-1 (LRM 7.10): -1 on an empty queue reads the default,
+// and `$+1` is the element a write appends (7.10.1).
 ir::Place Lowerer::var_elem_select(const ElementSelectExpression& es,
                                    ir::Place                      base,
                                    hir::Builder&                  b,
                                    ir::SourceLoc                  l) {
     const ir::Ref arr_ty = lower_type(*es.value().type);
-    if (is_queue(es.value()) && es.selector().type->isUnbounded()) {
-        const ir::Ref   i32  = make_int_type(32, false);
-        const ir::Index size = b.container_size(base, l);
-        const ir::Index idx  = b.binary(hir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
-        return b.elem_select(base, idx, arr_ty, l);
+    const Restore<std::optional<ir::Place>> dollar_guard(
+      queue_dollar_, is_queue(es.value()) ? std::optional(base) : queue_dollar_);
+    ir::Index index = lower_index(es.selector(), b);
+    if (binding_reference_ && is_queue(es.value())) {
+        // An element that is not there now stays unwritten, however the queue grows.
+        const ir::Ref   ity     = make_int_type(64, false);
+        const ir::Index at      = b.convert(index, ity, /*sign_extend=*/true, l);
+        const ir::Index size    = b.convert(b.container_size(base, l), ity, /*sign_extend=*/true, l);
+        const ir::Index missing = b.binary(hir::Inst::Tag::SGe, at, size, l);
+        index = b.select(missing, b.constant(module_.pool.put_int(ity, UINT64_MAX), l), at, l);
     }
-    const ir::Place sel = b.elem_select(base, lower_index(es.selector(), b), arr_ty, l);
+    const ir::Place sel = b.elem_select(base, index, arr_ty, l);
     // The select carries the extent of what was indexed, so a bounds report
     // can underline `grid[a]` under the `[b]` of `grid[a][b]` rather than
     // guess the width from the array's name.
@@ -1050,7 +1055,7 @@ void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qt
         // against THIS slice's source queue -- see the UnboundedLiteral case
         // in lower_expr. Scoped around both forms below: the Simple bounds
         // AND an indexed form's base index can equally spell `$`.
-        const Restore<std::optional<QueueDollarCtx>> dollar_guard(queue_dollar_, QueueDollarCtx{ src, qty });
+        const Restore<std::optional<ir::Place>> dollar_guard(queue_dollar_, src);
         // The bounds keep their own signedness and width, and an x or z bit in one makes the
         // slice empty (LRM 7.10.1, 11.8.3): see lower_queue_bounds.
         // NOTE: DELIBERATE DEVIATION from LRM 7.4.5, "The size of the part-select or slice shall
@@ -1332,15 +1337,20 @@ ir::Operand Lowerer::lower_queue_method(std::string_view      name,
     if (name == "size") {
         return b.convert(b.container_size(q, l), lower_type(*call.type), call.type->isSigned(), l);
     }
+    // The element an argument gives, a string copied where the walk of the queue can move it.
+    const auto element = [&](const Expression& arg) -> ir::Operand {
+        const ir::Operand v = lower_container_element_value(arg, qty, b, l);
+        return is_string_expr(arg) ? own_string(*args[0], arg, ir::as_value(v), b, l) : v;
+    };
     if (name == "push_back" || name == "push_front") {
-        return b.queue_push(q, lower_container_element_value(*args[1], qty, b, l), name == "push_front", qty, l);
+        return b.queue_push(q, element(*args[1]), name == "push_front", qty, l);
     }
     if (name == "pop_back" || name == "pop_front") {
         return b.queue_pop(q, name == "pop_front", qty, l);
     }
     if (name == "insert") {
         const ir::Index idx  = lower_index(*args[1], b);
-        const ir::Operand elem = lower_container_element_value(*args[2], qty, b, l);
+        const ir::Operand elem = element(*args[2]);
         return b.queue_insert(q, idx, elem, qty, l);
     }
     if (name == "delete") {

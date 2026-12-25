@@ -544,7 +544,7 @@ void BodyEmitter::pass_actuals(CallArgs& call, const std::string& callee, std::s
                 break;
             }
             case Passing::Ref: {
-                const Guarded lv = place(actuals[k], Access::Create);
+                const Guarded lv = place(actuals[k], Access::Reference);
                 // The callee's own barrier logs stores through ref formals via emit_gc_note_ref_store.
                 const RefActual actual  = ref_actual_arg(lv, formal.type);
                 first                   = actual.slot;
