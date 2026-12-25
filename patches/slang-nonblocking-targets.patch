@@ -1,8 +1,8 @@
 diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
-index f11ca68d9..c83f90385 100644
+index f11ca68d9..140c44106 100644
 --- a/source/ast/Expression.cpp
 +++ b/source/ast/Expression.cpp
-@@ -567,8 +567,24 @@ bool Expression::requireLValue(const ASTContext& context, SourceLocation locatio
+@@ -567,12 +567,30 @@ bool Expression::requireLValue(const ASTContext& context, SourceLocation locatio
              }
              return true;
          }
@@ -29,29 +29,36 @@ index f11ca68d9..c83f90385 100644
          case ExpressionKind::Streaming: {
              auto& stream = as<StreamingConcatenationExpression>();
              for (auto& op : stream.streams()) {
+-                if (!op.operand->requireLValue(context, location, flags | AssignFlags::InConcat))
++                // A `with` range selects from the operand what is written ([11.4.14.4]).
++                auto& target = op.withExpr ? *op.withExpr : *op.operand;
++                if (!target.requireLValue(context, location, flags | AssignFlags::InConcat))
+                     return false;
+             }
+             return true;
 diff --git a/source/ast/expressions/SelectExpressions.cpp b/source/ast/expressions/SelectExpressions.cpp
-index 412ab537a..6850a4f07 100644
+index 412ab537a..0f95ae25f 100644
 --- a/source/ast/expressions/SelectExpressions.cpp
 +++ b/source/ast/expressions/SelectExpressions.cpp
-@@ -101,14 +101,16 @@ bool requireLValueHelper(const T& expr, const ASTContext& context, SourceLocatio
+@@ -100,15 +100,16 @@ bool requireLValueHelper(const T& expr, const ASTContext& context, SourceLocatio
+             context.addDiag(diag::UserDefPartialDriver, expr.sourceRange) << sym->name;
              return false;
          }
++    }
  
 -        if (flags.has(AssignFlags::NonBlocking) &&
 -            sym->template as<ValueSymbol>().getType().isDynamicallySizedArray()) {
 -            if (!location)
 -                location = expr.sourceRange.start();
-+    }
- 
--            context.addDiag(diag::NonblockingDynamicAssign, location) << expr.sourceRange;
--            return false;
--        }
 +    // [10.4.2] forbids the write to an element of a dynamically sized array, which the
 +    // selected value is, whatever holds it.
 +    if (flags.has(AssignFlags::NonBlocking) && val.type->isDynamicallySizedArray()) {
 +        if (!location)
 +            location = expr.sourceRange.start();
-+
+ 
+-            context.addDiag(diag::NonblockingDynamicAssign, location) << expr.sourceRange;
+-            return false;
+-        }
 +        context.addDiag(diag::NonblockingDynamicAssign, location) << expr.sourceRange;
 +        return false;
      }

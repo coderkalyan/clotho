@@ -325,9 +325,6 @@ bug "concurrent_statements/expect_next_clocking_event" #671 `expect` starts on a
 bug "concurrent_statements/expect_concurrent_calls" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
 bug "concurrent_statements/expect_automatic_argument" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
 bug "concurrent_statements/illegal_cover_sequence_of_property" #504 illegal code accepted
-bug "concurrent_statements/immediate_in_cover_statement" #383 legal code rejected
-bug "concurrent_statements/immediate_in_fail_statement" #383 legal code rejected
-bug "concurrent_statements/immediate_in_pass_statement" #383 legal code rejected
 bug "concurrent_statements/pending_at_end" #665 an assertion still undecided at `$finish` runs its fail action
 bug "concurrent_statements/vacuity_abort" #673 an attempt accepted by `accept_on` counts as a nonvacuous success
 bug "concurrent_statements/expect_wide_automatic" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
