@@ -184,6 +184,7 @@ fn check_group(
 fn every_solution_of_a_group_is_equally_likely() {
     const PROBLEMS: u64 = 1000;
     let (mut checked, mut with_checks, mut skipped, mut largest) = (0, 0, 0, 0);
+    let mut computed = 0;
     for seed in 0..PROBLEMS {
         let problem = Problem::generate(seed);
         let Some(narrowed) = narrow(&problem.model, problem.request()) else {
@@ -194,6 +195,9 @@ fn every_solution_of_a_group_is_equally_likely() {
                 Some(leaves) => {
                     checked += 1;
                     with_checks += u32::from(!group.unsettled.is_empty());
+                    let mut buffer = vec![None; problem.model.nodes().len()];
+                    let plan = Plan::new(&problem.model, &narrowed, &group, &mut buffer);
+                    computed += plan.map_or(0, |plan| plan.computed());
                     largest = largest.max(leaves);
                 }
                 None => skipped += 1,
@@ -202,7 +206,7 @@ fn every_solution_of_a_group_is_equally_likely() {
     }
     println!(
         "{checked} groups checked, {with_checks} of them with something to check, \
-         {skipped} too large; the largest tree has {largest} leaves"
+         {skipped} too large; the largest tree has {largest} leaves; {computed} computed variables"
     );
     assert!(with_checks > 0);
 }
@@ -307,6 +311,152 @@ fn a_long_list_is_restricted_to_the_narrowed_values() {
     require(&mut m, odd);
     let expected: Vec<u64> = values.iter().copied().filter(|v| v % 2 == 1).collect();
     check_listed(&m.finish().unwrap(), 1, &expected);
+}
+
+/// Checks every try of the one group of a model whose variables are all random, and
+/// returns the number of variables it computes and its `U`.
+fn check_computed(width: u32, variables: usize, constrain: Constrain) -> (usize, u128) {
+    let mut m = ModelBuilder::new();
+    let width = Width::new(width).unwrap();
+    let x: Vec<Expr> = (0..variables).map(|_| m.variable(width).expr()).collect();
+    let constraints = constrain(&mut m, &x);
+    for &constraint in &constraints {
+        require(&mut m, constraint);
+    }
+    let model = m.finish().unwrap();
+    let values = vec![Value::Random; variables];
+    let enabled = vec![true; constraints.len()];
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let narrowed = narrow(&model, request).expect("there are solutions");
+    let groups = narrowed.groups(&model);
+    let [group] = groups.as_slice() else {
+        panic!("one group, not {groups:?}");
+    };
+    assert!(check_group(&model, &narrowed, group, "computed").is_some());
+    let mut buffer = vec![None; model.nodes().len()];
+    let plan = Plan::new(&model, &narrowed, group, &mut buffer).expect("values to draw");
+    (plan.computed(), plan.bound().expect("a small group"))
+}
+
+/// Makes the constraints of a problem over some variables.
+type Constrain = fn(&mut ModelBuilder, &[Expr]) -> Vec<Expr>;
+
+#[test]
+fn an_equality_computes_a_variable() {
+    let (computed, bound) = check_computed(3, 3, |m, x| {
+        let sum = m.add(x[0], x[1]);
+        vec![m.equal(sum, x[2])]
+    });
+    assert_eq!((computed, bound), (1, 64));
+}
+
+#[test]
+fn a_chain_of_equalities_computes_each_link() {
+    let (computed, bound) = check_computed(3, 4, |m, x| {
+        let sum = m.add(x[0], x[1]);
+        let first = m.equal(x[2], sum);
+        let flipped = m.xor(x[2], x[0]);
+        vec![first, m.equal(x[3], flipped)]
+    });
+    assert_eq!((computed, bound), (2, 64));
+}
+
+#[test]
+fn operators_on_the_way_to_a_variable_are_inverted() {
+    let (computed, bound) = check_computed(3, 3, |m, x| {
+        let three = m.constant(Width::new(3).unwrap(), 3);
+        let product = m.multiply(x[0], three);
+        let not = m.not(product);
+        let difference = m.subtract(x[1], not);
+        vec![m.equal(difference, x[2])]
+    });
+    assert_eq!((computed, bound), (1, 64));
+}
+
+/// The sum does not always fit the computed variable below the extension, and the
+/// parts of a concatenation come from its two ends.
+#[test]
+fn a_value_that_does_not_fit_misses() {
+    let (computed, bound) = check_computed(3, 3, |m, x| {
+        let wide = Width::new(4).unwrap();
+        let [a, b, c] = [x[0], x[1], x[2]].map(|x| m.zero_extend(x, wide));
+        let sum = m.add(b, c);
+        vec![m.equal(a, sum)]
+    });
+    // 36 of the 64 choices are solutions; the others miss.
+    assert_eq!((computed, bound), (1, 64));
+    let (computed, bound) = check_computed(3, 3, |m, x| {
+        let both = m.concat(x[0], x[1]);
+        let wide = m.zero_extend(x[2], m.width(both));
+        let five = m.constant(m.width(both), 5);
+        let sum = m.add(wide, five);
+        vec![m.equal(both, sum)]
+    });
+    // Narrowing leaves two values of the high part, and a part with eight is computed.
+    assert_eq!((computed, bound), (1, 16));
+}
+
+/// `x + x + y` determines `y` and not `x`, and `2 * x` nothing.
+#[test]
+fn a_repeated_term_is_not_computed() {
+    let (computed, bound) = check_computed(3, 3, |m, x| {
+        let sum = m.sum(Width::new(3).unwrap(), &[x[0], x[0], x[1]]);
+        vec![m.equal(sum, x[2])]
+    });
+    assert_eq!((computed, bound), (1, 64));
+    let (computed, _) = check_computed(3, 1, |m, x| {
+        let two = m.constant(Width::new(3).unwrap(), 2);
+        let product = m.multiply(x[0], two);
+        let four = m.constant(Width::new(3).unwrap(), 4);
+        vec![m.equal(product, four)]
+    });
+    assert_eq!(computed, 0);
+}
+
+/// Computing `x` from the first equality and `y` from the second would need each for
+/// the other.
+#[test]
+fn equalities_that_share_variables_compute_no_cycle() {
+    let (computed, _) = check_computed(3, 3, |m, x| {
+        let first = m.add(x[0], x[1]);
+        let second = m.xor(x[0], x[1]);
+        vec![m.equal(first, x[2]), m.equal(second, x[2])]
+    });
+    assert!(computed >= 1);
+    let (computed, _) = check_computed(3, 2, |m, x| {
+        let one = m.constant(Width::new(3).unwrap(), 1);
+        let next = m.add(x[0], one);
+        let flipped = m.xor(x[0], one);
+        vec![m.equal(next, x[1]), m.equal(flipped, x[1])]
+    });
+    assert_eq!(computed, 1);
+}
+
+/// An equality that does not have to hold determines nothing.
+#[test]
+fn an_undecided_equality_computes_nothing() {
+    for implication in [false, true] {
+        let constrain: Constrain = if implication {
+            |m, x| {
+                let sum = m.add(x[0], x[1]);
+                let equal = m.equal(sum, x[2]);
+                let less = m.less(x[0], x[1]);
+                vec![m.implies(less, equal)]
+            }
+        } else {
+            |m, x| {
+                let sum = m.add(x[0], x[1]);
+                let equal = m.equal(sum, x[2]);
+                let less = m.less(x[0], x[1]);
+                vec![m.logical_or(less, equal)]
+            }
+        };
+        let (computed, bound) = check_computed(3, 3, constrain);
+        assert_eq!((computed, bound), (0, 512));
+    }
 }
 
 /// Passes on to [`Decisions`] with one fault.
