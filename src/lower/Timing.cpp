@@ -1053,24 +1053,28 @@ ir::Index Lowerer::event_handle(const Expression& e, hir::Builder& b) {
     return lower_expr(e, b);
 }
 
-// The `repeat (n)` count of a detached trigger, as a compile-time constant.
-// A runtime count would need the registration to carry a value, which the
-// record could hold -- but LRM 15.5.1's form is a fixed repetition in every
-// real use, and a constant keeps the record a plain integer.
-uint32_t Lowerer::repeat_count_const(const Expression& e) {
+// LRM 9.4.5: a repeat count that "is less than or equal to zero, unknown, or high
+// impedance at the time of evaluation" leaves no repeat construct, so no event is waited
+// for. The count keeps its own signedness, and a real one is counted after rounding
+// (LRM 6.12.1). The number of occurrences to wait for, 0 for no repeat construct, or
+// empty for a count only known at run time.
+std::optional<uint64_t> Lowerer::const_repeat_count(const Expression& e) {
     const slang::ConstantValue cv = fold_const(e, Fold::Runtime);
-    if (!cv.isInteger()) {
-        // TODO: a runtime repeat count on `->> repeat(n) @(x) e`.
-        unsupported("a non-constant repeat count on an event-controlled nonblocking "
-                    "trigger is not supported");
+    if (cv.isInteger()) {
+        const slang::SVInt& n = cv.integer();
+        if (n.hasUnknown() || (e.type->isSigned() && n.isNegative())) {
+            return 0;
+        }
+        return n.as<uint64_t>().value_or(std::numeric_limits<uint64_t>::max());
     }
-    const auto n = cv.integer().as<int64_t>();
-    if (!n.has_value() || *n <= 0) {
-        // LRM 11.4.13-style: a non-positive repetition means the trigger is
-        // immediate; treat it as one occurrence rather than never maturing.
-        return 1;
+    if (cv.isReal() || cv.isShortReal()) {
+        const double n = std::round(cv.isReal() ? static_cast<double>(cv.real()) : static_cast<double>(cv.shortReal()));
+        if (n >= 0x1p64) {
+            return std::numeric_limits<uint64_t>::max();
+        }
+        return n > 0 ? static_cast<uint64_t>(n) : 0;
     }
-    return static_cast<uint32_t>(*n);
+    return std::nullopt;
 }
 
 // Lower `-> e` / `->> e` / `->> #d e` (LRM 15.5.1).
@@ -1096,14 +1100,26 @@ void Lowerer::lower_event_trigger(const EventTriggerStatement& ev, hir::Builder&
         uint32_t             count = 1;
         if (inner->kind == slang::ast::TimingControlKind::RepeatedEvent) {
             const auto& rec = inner->as<slang::ast::RepeatedEventControl>();
-            count           = repeat_count_const(rec.expr);
             inner           = &rec.event;
-        }
-        if (!is_event_control(*inner)) {
-            // A lone delay is handled above and slang refuses a cycle delay
-            // (diag::EventTriggerCycleDelay), so this is a `repeat` without one.
-            illegal("event-controlled nonblocking trigger requires an event control: LRM 15.5.1 "
-                    "allows `repeat (expression)` only before an event control");
+            // Without a `repeat` the control is an event control: a lone delay is handled
+            // above and slang refuses a cycle delay (diag::EventTriggerCycleDelay).
+            if (!is_event_control(*inner)) {
+                illegal("event-controlled nonblocking trigger requires an event control: LRM 15.5.1 "
+                        "allows `repeat (expression)` only before an event control");
+            }
+            const std::optional<uint64_t> n = const_repeat_count(rec.expr);
+            if (!n) {
+                // TODO: a runtime repeat count on `->> repeat(n) @(x) e`.
+                unsupported("a non-constant repeat count on an event-controlled nonblocking "
+                            "trigger is not supported");
+            }
+            if (*n == 0) {
+                // No repeat construct, so `->> e`: the event control is not executed.
+                b.event_trigger_nb(event_handle(ev.target, b), loc(ev));
+                return;
+            }
+            // The record's countdown is 32 bits (#906).
+            count = static_cast<uint32_t>(std::min<uint64_t>(*n, std::numeric_limits<uint32_t>::max()));
         }
         refuse_detached_member_event(*inner);
         std::vector<ir::WaitEvent> evs;

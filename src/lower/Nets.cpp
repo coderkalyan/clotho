@@ -1959,6 +1959,21 @@ bool selects_packed_bits(const Expression& e) {
 }
 } // namespace
 
+// LRM 10.6.2: the left-hand side of a force or release is "a reference to a singular
+// variable, a net" or a select of a net, so an unpacked aggregate is a legal target
+// only as a net.
+void Lowerer::check_force_target_singular(const Expression& lhs, const char* verb) {
+    if (lhs.type->isSingular()) {
+        return;
+    }
+    const ValueSymbol* root = lvalue_root(lhs);
+    if (root != nullptr && canonical_value_symbol(*root).kind != SymbolKind::Net) {
+        illegal(std::string(verb) + " of an unpacked aggregate variable is illegal: the left-hand side shall be "
+                                    "\"a reference to a singular variable, a net\" or a select of a net "
+                                    "(LRM 10.6.2)");
+    }
+}
+
 void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder& b) {
     if (s.assignment.kind != ExpressionKind::Assignment) {
         internal_error("internal: a force/assign statement whose expression is not an assignment");
@@ -1970,6 +1985,7 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
         bool               is_net = false;
         const ValueSymbol* sym    = force_target(a.left(), &is_net);
         if (sym == nullptr && !stmt_force_site_.contains(&s)) {
+            check_force_target_singular(a.left(), "force");
             if (selects_packed_bits(a.left())) {
                 const ValueSymbol* root = lvalue_root(a.left());
                 const bool         net  = root != nullptr && canonical_value_symbol(*root).kind == SymbolKind::Net;
@@ -2108,7 +2124,9 @@ void Lowerer::lower_proc_deassign(const ProceduralDeassignStatement& s, hir::Bui
     // Variable release / deassign.
     const ValueSymbol* sym = force_target_var(lv);
     if (sym == nullptr) {
-        if (!s.isRelease && !lv.type->isSingular()) {
+        if (s.isRelease) {
+            check_force_target_singular(lv, "release");
+        } else if (!lv.type->isSingular()) {
             illegal("deassign of an unpacked aggregate is illegal: an assign procedural continuous assignment "
                     "takes \"a singular variable reference or a concatenation of variables\" (LRM 10.6.1)");
         }
@@ -2575,13 +2593,8 @@ Lowerer::GateInput Lowerer::lower_gate_input(const Expression& e, std::string_vi
 // packed location is accepted (gate_static_term), which rules out every
 // non-integral target (a real is 32/64 bits wide, a string 0).
 //
-// The target's domain does not matter here. A 2-state target is legal: LRM
-// 10.3.2 lets one primitive output drive a variable, so `bit q; and (q, a, b);`
-// is a lone driver of 2-state storage, and a 2-state member of a 4-state packed
-// net (`struct packed { bit [3:0] lo; logic [3:0] hi; }`) is another. Either way
-// gate_output_value has already applied LRM 6.11.2's 4-state -> 2-state
-// conversion (x and z become 0), so the store carries nothing the target cannot
-// hold.
+// The target's domain does not matter here: gate_output_value has already brought
+// the value to it.
 Lowerer::GateTerm Lowerer::lower_gate_output(const Expression& conn) {
     if (conn.kind != ExpressionKind::Assignment) {
         internal_error("internal: a gate output terminal that is not an assignment");
@@ -2596,6 +2609,16 @@ Lowerer::GateTerm Lowerer::lower_gate_output(const Expression& conn) {
     // TODO: concatenation / part-select / unpacked-element gate output
     // lvalues (rare in netlists).
     unsupported("unsupported gate output terminal");
+}
+
+// LRM 4.9.6: "Primitive output and inout terminals shall be connected directly to 1-bit
+// nets or 1-bit structural net expressions". slang only warns of the width.
+void Lowerer::check_gate_output_width(const Expression& left) {
+    if (left.type->isIntegral() && left.type->getBitWidth() != 1) {
+        cur_range_ = left.sourceRange;
+        illegal("a primitive output terminal shall be connected to a 1-bit net or a 1-bit structural net "
+                "expression (LRM 4.9.6)");
+    }
 }
 
 // A bit of a packed net or variable reached through packed-struct members and
@@ -3020,50 +3043,16 @@ void Lowerer::check_mos_switch_strength(const PrimitiveInstanceSymbol& gi, const
 }
 
 void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
-    const PrimitiveSymbol& prim = gi.primitiveType;
-    if (cur_pass_ == Pass::Emit) {
-        // TODO: a gate or switch output on a force-target variable. LRM 10.3 lets a
-        // variable "be driven by one continuous assignment or by one primitive
-        // output", and a delayed gate's store carries no force gate, so its value
-        // lands over an active force. Gating it is not enough: 10.6.2 says what a
-        // force on a variable overrides ("a procedural assignment, continuous
-        // assignment or an assign procedural continuous assignment") and which
-        // driver a release reestablishes ("a continuous assignment"), and names no
-        // primitive output in either list, so whether a release restores the gate's
-        // value or holds the forced one is open. iverilog 13 refuses a primitive
-        // driving a variable at all. A net output is unaffected: the net's resolver
-        // folds the gate under the force.
-        // The output terminals: all but the last of a buf/not, else terminal 0.
-        const auto   conns = gi.getPortConnections();
-        const size_t n_out = prim.primitiveKind == PrimitiveSymbol::NOutput && conns.size() > 1
-                               ? conns.size() - 1
-                               : std::min<size_t>(1, conns.size());
-        for (size_t i = 0; i < n_out; ++i) {
-            if (conns[i] == nullptr || conns[i]->kind != ExpressionKind::Assignment) {
-                continue;
-            }
-            const ValueSymbol* root = lvalue_root(conns[i]->as<AssignmentExpression>().left());
-            if (root != nullptr && force_state_of(*root) != nullptr) {
-                unsupported("a gate or switch output on a force-target variable is not supported");
-            }
-        }
-    }
-    if (prim.name == "pullup" || prim.name == "pulldown") {
-        lower_pull_source(gi, prim.name == "pullup");
-        return;
-    }
-    // LRM 28.9 makes cmos/rcmos two drivers on one net, so it needs its own
-    // two-pass path rather than the single-output loop below.
-    if (prim.name == "cmos" || prim.name == "rcmos") {
-        lower_cmos_switch(gi);
-        return;
-    }
-    const auto op  = gate_op_of(prim.name);
-    const auto tri = tristate_gate_of(prim.name);
-    const auto mos = mos_switch_of(prim.name);
-    const bool supported_kind =
+    const PrimitiveSymbol& prim  = gi.primitiveType;
+    const auto             conns = gi.getPortConnections();
+    const bool             pull  = prim.name == "pullup" || prim.name == "pulldown";
+    const bool             cmos  = prim.name == "cmos" || prim.name == "rcmos";
+    const auto             op    = gate_op_of(prim.name);
+    const auto             tri   = tristate_gate_of(prim.name);
+    const auto             mos   = mos_switch_of(prim.name);
+    const bool             supported_kind =
       prim.primitiveKind == PrimitiveSymbol::NInput || prim.primitiveKind == PrimitiveSymbol::NOutput;
-    if (!tri && !mos && (!op || !supported_kind)) {
+    if (!pull && !cmos && !tri && !mos && (!op || !supported_kind)) {
         // TODO: bidirectional pass switches (tran, rtran, tranif0, tranif1,
         // rtranif0, rtranif1 — LRM 28.8) and user-defined primitives.
         // Conditional bidirectional conduction has no representation in the
@@ -3071,6 +3060,49 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
         // tranif0 and tranif1 as BiDiSwitch — rtran and rtranif0/rtranif1 are
         // Fixed — so this family must be recognized by name, not by kind.
         unsupported("gate primitive '" + std::string(prim.name) + "' is not supported");
+    }
+    // The output terminals: all but the last of a buf/not, else terminal 0.
+    const bool n_output    = prim.primitiveKind == PrimitiveSymbol::NOutput;
+    const auto output_span = conns.first(n_output && conns.size() > 1 ? conns.size() - 1
+                                                                      : std::min<size_t>(1, conns.size()));
+    if (cur_pass_ == Pass::Emit) {
+        // A pull source is exempt from the 1-bit rule: LRM 28.10 puts its value "on the nets
+        // connected in its terminal list", of any width. 4.9.6, which speaks of every
+        // primitive output terminal, reads the other way.
+        for (const Expression* out : output_span) {
+            if (out == nullptr || out->kind != ExpressionKind::Assignment) {
+                continue;
+            }
+            const Expression& left = out->as<AssignmentExpression>().left();
+            if (!pull) {
+                check_gate_output_width(left);
+            }
+            // TODO: a gate or switch output on a force-target variable. LRM 10.3 lets a
+            // variable "be driven by one continuous assignment or by one primitive
+            // output", and a delayed gate's store carries no force gate, so its value
+            // lands over an active force. Gating it is not enough: 10.6.2 says what a
+            // force on a variable overrides ("a procedural assignment, continuous
+            // assignment or an assign procedural continuous assignment") and which
+            // driver a release reestablishes ("a continuous assignment"), and names no
+            // primitive output in either list, so whether a release restores the gate's
+            // value or holds the forced one is open. iverilog 13 refuses a primitive
+            // driving a variable at all. A net output is unaffected: the net's resolver
+            // folds the gate under the force.
+            const ValueSymbol* root = lvalue_root(left);
+            if (root != nullptr && force_state_of(*root) != nullptr) {
+                unsupported("a gate or switch output on a force-target variable is not supported");
+            }
+        }
+    }
+    if (pull) {
+        lower_pull_source(gi, prim.name == "pullup");
+        return;
+    }
+    // LRM 28.9 makes cmos/rcmos two drivers on one net, so it needs its own
+    // two-pass path rather than the single-output loop below.
+    if (cmos) {
+        lower_cmos_switch(gi);
+        return;
     }
     const TimingControl* gate_delay_tc = gi.getDelay();
     const Expression*    gate_delay    = gate_delay_tc != nullptr ? single_delay_expr(*gate_delay_tc) : nullptr;
@@ -3082,7 +3114,6 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
     }
     const uint16_t gate_strength = pack_strength(gi.getDriveStrength());
 
-    const auto conns = gi.getPortConnections();
     if (conns.size() < 2) {
         // slang has already diagnosed a malformed terminal list.
         internal_error("internal: malformed gate terminal list");
@@ -3093,9 +3124,7 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
     // independent process per output terminal. Fixed tri-state (bufif/notif)
     // and MOS switch (nmos/pmos/rnmos/rpmos): terminal 0 is the output,
     // terminals 1..2 are the data and control inputs.
-    const bool n_output    = prim.primitiveKind == PrimitiveSymbol::NOutput;
-    const auto input_span  = n_output ? conns.subspan(conns.size() - 1) : conns.subspan(1);
-    const auto output_span = n_output ? conns.subspan(0, conns.size() - 1) : conns.subspan(0, 1);
+    const auto input_span = n_output ? conns.subspan(conns.size() - 1) : conns.subspan(1);
 
     if (cur_pass_ == Pass::Classify) {
         // Record each output terminal as a continuous driver so a gate that
@@ -3174,17 +3203,15 @@ ir::Place Lowerer::gate_bit_lvalue(ir::Signal sig, uint32_t bit, hir::Builder& b
 
 // Adapt a gate's folded output to the domain of the terminal it drives. Every
 // gate folds its output as 1-bit logic (LRM 28.4 Table 28-1 and friends are
-// defined over 0/1/x/z), but the driven terminal may be declared 2-state: a
-// variable, which LRM 10.3.2 allows exactly one primitive output to drive
-// (`bit q; and (q, a, b);`), or a 2-state member of a 4-state packed net
-// (`wire struct packed { bit [3:0] lo; logic [3:0] hi; } s;` driven at
-// `s.lo[0]`). LRM 6.11.2 makes the automatic 4-state -> 2-state conversion turn
-// x and z into 0; slang inserts that conversion on a continuous assign's
-// right-hand side, but a gate's value is synthesized here, so apply it here —
-// otherwise `and (s.lo[0], a, b)` would leave an x in the net where the
-// equivalent `assign s.lo[0] = a & b;` leaves a 0.
+// defined over 0/1/x/z). A 2-state variable, which LRM 10.3.2 allows exactly one
+// primitive output to drive (`bit q; and (q, a, b);`), converts x and z to 0
+// (LRM 6.11.2). A net "is composed entirely of 4-state bits" (LRM 6.7.1), a
+// member declared `bit` included, and a primitive terminal connects to it with no
+// intervening process (LRM 4.9.6), so what a gate drives there is not converted:
+// only reading the member converts.
 ir::Index Lowerer::gate_output_value(const Expression& left, ir::Index val, hir::Builder& b, ir::SourceLoc l) {
-    if (left.type->isFourState()) {
+    const ValueSymbol* root = lvalue_root(left);
+    if (left.type->isFourState() || (root != nullptr && canonical_value_symbol(*root).kind == SymbolKind::Net)) {
         return val;
     }
     return b.convert(val, make_int_type(1, /*is_four=*/false), false, l);
@@ -3337,8 +3364,8 @@ void Lowerer::emit_gate_as_process(GateTerm                   output,
                                    hir::Builder&              b,
                                    ir::SourceLoc              l,
                                    const Expression*          delay_expr) {
-    // A 2-state member of a 4-state packed net converts the gate's value to 2-state
-    // (gate_output_value), but the bit it stores to is a bit of the 4-state net.
+    // A 2-state variable's value arrives 2-state (gate_output_value); bring it to the
+    // domain of the storage.
     const bool four = module_.pool.layout(module_.signal(output.sig).type).domain == ir::Domain::Four;
     val             = b.convert(val, make_int_type(1, four), false, l);
     const ir::Place lv = gate_bit_lvalue(output.sig, output.bit, b, l);
@@ -3354,9 +3381,8 @@ void Lowerer::emit_gate_as_process(GateTerm                   output,
 // pre-folded 1-bit value `val` into this driver's own slot (whole net, or a
 // constant sub-range with a Z background) so the net's resolver folds it
 // against the other drivers — exactly like a resolved continuous assign
-// (emit_resolved_driver). `left` is the output lvalue; a 2-state one (a member
-// of a 4-state packed net) already arrived through gate_output_value, and the
-// slot itself is net-typed, hence 4-state (LRM 6.7.1), so it can hold the Z
+// (emit_resolved_driver). `left` is the output lvalue, and the slot is net-typed,
+// hence 4-state (LRM 6.7.1), so it can hold the Z
 // background a partial driver needs. A non-null `delay_expr` (`buf #d`, LRM
 // 28.16) makes that slot store inertial, delaying this gate's own contribution
 // ahead of resolution.

@@ -1554,8 +1554,10 @@ public:
     // Whether the design calls $dumpvars anywhere (DumpvarsScan), known before
     // anything lowers: a static subroutine's formals are declared as dumpable
     // variables only then, so a design that never dumps pays nothing for them.
-    void set_design_dumps_vcd(bool v) {
-        design_dumps_vcd_ = v;
+    // `packages`: the variables of packages and `$unit` are dumped too.
+    void set_design_dumps_vcd(bool v, bool packages) {
+        design_dumps_vcd_      = v;
+        design_dumps_packages_ = packages;
     }
 
     // Point this Lowerer at the design-wide waited-on-property table (WaitPropScan).
@@ -2338,7 +2340,7 @@ private:
 
     // The scopes below its instance that a variable declared in `decl` is dumped
     // in (SignalInfo::dump_scope), outermost first.
-    std::vector<ir::DumpScope> dump_scope_of(const Scope* decl);
+    std::vector<ir::DumpScope> dump_scope_of(const Scope* decl, const slang::ast::Type& type);
     uint32_t                   unnamed_block_ordinal(const slang::ast::StatementBlockSymbol& block);
 
     static bool is_const_table_symbol(const ValueSymbol& s);
@@ -2682,6 +2684,8 @@ private:
 
     const ValueSymbol* pca_target_var(const Expression& lhs, const char* verb);
 
+    void check_force_target_singular(const Expression& lhs, const char* verb);
+
     // Build a continuous re-eval process that stores `a.right()` into `v` while
     // `pred_fn(rb)` holds, sensitive to the RHS reads plus `extra` wait events. A store that
     // applies an override to a variable (`apply` ForceApply or AssignApply) is marked with the
@@ -2804,6 +2808,8 @@ private:
 
     ir::Place gate_bit_lvalue(ir::Signal sig, uint32_t bit, hir::Builder& b, ir::SourceLoc l);
 
+    void check_gate_output_width(const Expression& left);
+
     ir::Index gate_output_value(const Expression& left, ir::Index val, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index gate_input_value(const GateInput& in, hir::Builder& b, ir::SourceLoc l, bool pass_z = false);
@@ -2891,7 +2897,8 @@ private:
     // event variable. `@(ev[i])`, `@(obj.e)`, `@(s.e)` and `@(<formal>)` are the
     // cases; each names an object that no signal identifies.
     bool events_merge_ = false;
-    bool design_dumps_vcd_ = false;
+    bool design_dumps_vcd_      = false;
+    bool design_dumps_packages_ = false;
 
     bool event_wait_needs_handle(const Expression& e);
 
@@ -3004,7 +3011,7 @@ private:
 
     ir::Index event_handle(const Expression& e, hir::Builder& b);
 
-    uint32_t repeat_count_const(const Expression& e);
+    std::optional<uint64_t> const_repeat_count(const Expression& e);
 
     void lower_event_trigger(const EventTriggerStatement& ev, hir::Builder& b);
 
@@ -4548,7 +4555,7 @@ private:
 
     void lower_dumpvars(const CallExpression& call, hir::Builder& b);
 
-    void lower_readmem(const CallExpression& call, bool hex, hir::Builder& b);
+    void lower_readmem(const CallExpression& call, bool hex, bool write, hir::Builder& b);
 
     void lower_timeformat(const CallExpression& call, hir::Builder& b);
 
@@ -4564,12 +4571,12 @@ private:
 
     ir::Index lower_string_arg(const Expression& expr, hir::Builder& b);
 
-    ir::Index lower_address_arg(const Expression& expr, hir::Builder& b);
+    ir::Index lower_address_arg(const Expression& expr, hir::Builder& b, bool write);
 
-    // The array a $readmem / $fread loads (LRM 21.4, 21.3.4.4), as ReadMemInfo and
-    // FreadMemInfo name it: `target` the array lvalue, or the one an indexed slice
-    // selects from, and `type` the array the load fills. `slice_end` is the last index
-    // of a slice of a queue, whose first is `slice_base`.
+    // The array a $readmem / $fread loads or a $writemem writes (LRM 21.4, 21.3.4.4, 21.5),
+    // as ReadMemInfo and FreadMemInfo name it: `target` the array lvalue, or the one an
+    // indexed slice selects from, and `type` the array the task names. `slice_end` is the
+    // last index of a slice of a queue, whose first is `slice_base`.
     struct MemTarget {
         std::optional<ir::Place> target{};
         ir::Ref                  type       = ir::Ref::Invalid;
@@ -4581,9 +4588,10 @@ private:
 
     static bool is_mem_target_shape(const Expression& e);
 
-    MemTarget lower_mem_target(const Expression& e, hir::Builder& b);
+    // `access` is what the task does with the array: a load writes it, a $writemem reads it.
+    MemTarget lower_mem_target(const Expression& e, hir::Builder& b, Access access);
 
-    void lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, hir::Builder& b);
+    void lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, hir::Builder& b, Access access);
 
     std::pair<ir::Index, ir::Index> lower_queue_bounds(const RangeSelectExpression& rs, hir::Builder& b);
 
@@ -4626,6 +4634,10 @@ private:
                               const ir::SourceLoc   l);
 
     ir::Index bits_of_expr(const Expression& e, hir::Builder& b, ir::SourceLoc l);
+
+    ir::Index lower_array_query(const CallExpression& call,
+                                hir::Builder&         b,
+                                const ir::SourceLoc   l);
 
     ir::Index bitstream_width(ir::Place lv, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l);
 
@@ -4799,7 +4811,7 @@ private:
 
     IntraNbTiming lower_intra_nb_delay(const Expression& delay_expr, hir::Builder& b);
 
-    void check_subroutine_nba_target(const Expression& lhs, bool through_handle = false);
+    void check_nba_target(const Expression& lhs);
 
     ir::Operand lower_assign(const AssignmentExpression& a, hir::Builder& b);
 

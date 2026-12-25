@@ -534,6 +534,55 @@ TEST_CASE("virtual interface: queue, dynamic array and associative array element
     CHECK(out == "11 22 33\n11 41 51\n11 51\n1 1 1 0\n1 1 2\n1 1\n101\n");
 }
 
+// LRM 25.9: what a design connects to an instance is no part of a handle's type. `b0` and `b1`
+// differ in an open port and in a driver of `w`.
+TEST_CASE("virtual interface: instances with different connections") {
+    CHECK(run_capture(R"(
+        interface ifc(inout wire io);
+          logic req;
+          wire w;
+          assign w = req;
+          logic [7:0] m [2];
+        endinterface
+        module dut(ifc i); assign i.w = 1'bz; endmodule
+        module top;
+          wire ww;
+          ifc b0(.io()), b1(.io(ww));
+          dut d(b0);
+          virtual ifc v;
+          initial begin
+            v = b0; v.req = 1; v.m[1] <= 5;
+            v = b1; v.req = 0; v.m[1] <= 9;
+            #1 $display("%b %b %b %b %0d %0d", b0.req, b1.req, b0.w, b1.w, b0.m[1], b1.m[1]);
+          end
+        endmodule
+    )") == "1 0 1 0 5 9\n");
+}
+
+// LRM 14.13, 25.9. `y` connects one net to two ports, so it samples fewer nets than `x`, and
+// its samples have other widths in the same order.
+TEST_CASE("virtual interface: instances that sample different nets") {
+    CHECK(run_capture(R"(
+        interface bus(input logic clk, inout wire a, inout wire b, inout wire [31:0] w);
+          int n = 0;
+          clocking cb @(posedge clk); input a, b, w; endclocking
+        endinterface
+        module top;
+          logic c = 0;
+          wire p = 1, q = 0;
+          wire [31:0] w = 5;
+          bus x(.clk(c), .a(p), .b(q), .w(w));
+          bus y(.clk(c), .a(p), .b(p), .w(w));
+          virtual bus v = x;
+          initial begin
+            v.n = 1;
+            #5 c = 1;
+            #1 $display("%0d %b %b %0d %b %b %0d", x.n, x.cb.a, x.cb.b, x.cb.w, y.cb.a, y.cb.b, y.cb.w);
+          end
+        endmodule
+    )") == "1 1 0 5 1 1 5\n");
+}
+
 // A member read behind a test of its handle is not evaluated while the handle is null (LRM
 // 11.3.5), so nothing is fatal (25.9). The process waits on the handle, and follows the
 // member once an instance is assigned, in each instance of the module.

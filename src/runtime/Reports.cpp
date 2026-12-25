@@ -640,6 +640,16 @@ extern "C" void rt_bounds_report(const rt_bounds_site* site,
     });
 }
 
+extern "C" void rt_query_dim_report(const rt_loc* site, uint64_t now) {
+    report_capped(
+      reinterpret_cast<uint64_t>(site) * 2, report_cap, "further reports from this query are suppressed", [&] {
+          return Report{ .kind     = ReportKind::Warning,
+                         .headline = "array query on an associative dimension without an integral index",
+                         .loc      = site,
+                         .notes    = { fmt::format("the result is x (LRM 20.7), at {}", time_text(now)) } };
+      });
+}
+
 // ---- --sanitize=divzero reports ----
 
 extern "C" void rt_divzero_report(const rt_loc* site, uint64_t now) {
