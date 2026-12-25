@@ -1,0 +1,27 @@
+diff --git a/source/ast/expressions/MiscExpressions.cpp b/source/ast/expressions/MiscExpressions.cpp
+index 7cef50d85..3cca8618b 100644
+--- a/source/ast/expressions/MiscExpressions.cpp
++++ b/source/ast/expressions/MiscExpressions.cpp
+@@ -258,8 +258,9 @@ bool ValueExpressionBase::checkLValue(const ASTContext& context, const ValueSymb
+     if (VariableSymbol::isKind(symbol.kind)) {
+         auto& var = symbol.as<VariableSymbol>();
+         if (var.flags.has(VariableFlags::Const)) {
+-            // If we are in a class constructor and this variable does not have an initializer,
+-            // it's ok to assign to it.
++            // If we are in a constructor of the class that declares an instance constant (LRM
++            // 8.19: "in the corresponding class constructor") and this variable does not have an
++            // initializer, it's ok to assign to it.
+             auto parent = &context.scope->asSymbol();
+             while (parent->kind == SymbolKind::StatementBlock) {
+                 auto parentScope = parent->getParentScope();
+@@ -268,7 +269,9 @@ bool ValueExpressionBase::checkLValue(const ASTContext& context, const ValueSymb
+             }
+ 
+             if (var.getInitializer() || parent->kind != SymbolKind::Subroutine ||
+-                (parent->as<SubroutineSymbol>().flags & MethodFlags::Constructor) == 0) {
++                (parent->as<SubroutineSymbol>().flags & MethodFlags::Constructor) == 0 ||
++                (var.kind == SymbolKind::ClassProperty &&
++                 parent->getParentScope() != var.getParentScope())) {
+                 return reportErr(diag::AssignmentToConstVar);
+             }
+         }
