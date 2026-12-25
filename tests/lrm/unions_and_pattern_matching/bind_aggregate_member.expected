@@ -1,0 +1,4 @@
+Add discard 7
+Add 1 2 3
+JmpU 239
+JmpC 2 83

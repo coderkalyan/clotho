@@ -1,0 +1,5 @@
+t.v reg 1: 1:0 3:1
+t.u0.a reg 1: 1:0 6:1
+t.u0.e event: 6:-
+t.u1.a reg 1: 1:0 8:1
+t.u1.e event: 8:-

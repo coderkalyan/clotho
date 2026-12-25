@@ -1246,6 +1246,26 @@ endmodule
     }
 }
 
+// A run-time report underlines the index it names, also after a write that takes more than one
+// instruction, as that of a forced variable does.
+TEST_CASE("cli: --sanitize=bounds underlines an index that follows a write of a forced variable") {
+    const Scratch  s;
+    const fs::path design = s.write("under.sv", R"(module top;
+  int x, i = 9;
+  int a[4];
+  initial begin
+    force x = 1;
+    x = 2;
+    a[i + 0] = 3;
+    $finish;
+  end
+endmodule
+)");
+    const Result   r      = s.run(std::format("run --sanitize=bounds \"{}\"", design.string()));
+    CHECK(r.code == 0);
+    CHECK_MESSAGE(contains(r.err, "a[i + 0] = 3;\n  |     - ^^^^^\n"), r.err);
+}
+
 // LRM 21.3.3, 5.9: text shorter than the array is left-justified, so nothing is out of bounds.
 TEST_CASE("cli: --sanitize=bounds says nothing of text shorter than its array of byte") {
     const Scratch  s;

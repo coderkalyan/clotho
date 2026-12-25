@@ -140,12 +140,6 @@ public:
     // Read the value at `place`. A string is not copied: the value is the variable's own
     // storage, so a later write to the variable changes what it reads.
     Index load(Place place, SourceLoc loc);
-    // `place = value`, blocking.
-    Index store(Place place, Index value, SourceLoc loc);
-    // `place <= value`: the update is applied in the NBA region.
-    Index store_nb(Place place, Index value, SourceLoc loc);
-    // store or store_nb, as `tag` (Store or StoreNb) says.
-    Index store(Tag tag, Place place, Index value, SourceLoc loc);
     // A string method or stream target that writes the string at `dst` from `value`
     // (StrItoa, StrHextoa, StrOctoa, StrBintoa, StrRealtoa, StrAppendPacked).
     Index str_write(Tag tag, Place dst, Index value, SourceLoc loc);
@@ -164,16 +158,11 @@ public:
     // occurrences of `trig`'s `edge`. `count` is a constant 1 for a plain `@e`.
     Index store_nb_event(Place lvalue, Index value, Index count, ExtraRun<IntraTrigger> trigs, SourceLoc loc);
 
-    // Nonblocking assignment `lvalue <= value` to a variable a force or procedural
-    // `assign` can own: the NBA region drops the update while `force_site`, or
-    // `assign_site` unless it is absent, is nonzero (LRM 10.6). Both are the places of the
-    // target's state signals (Signal, or IfaceSignal through a handle).
-    Index store_nb_gated(Place lvalue, Index value, Place force_site, std::optional<Place> assign_site, SourceLoc loc);
-
-    // Record that the store `store` (as store() returns it) is one of the stores of
-    // a force or a procedural `assign`, with the places the mark names (OverrideMark). A
-    // fact about the store for the scheduler trace, not an instruction: it adds nothing to
-    // the body, and the places it names are ones the statement emitted anyway.
+    // Record that the write `store` (as store() or hir::Builder::assign() returns it) is one
+    // of the writes of a force, of a procedural `assign` or of a net's resolver, with the
+    // places the mark names (OverrideMark). It adds no instruction, and the places it names
+    // are ones the statement emitted anyway. An `assign` so marked is not tested against
+    // the variable's `force` or `assign` state; the mark also reaches the scheduler trace.
     void mark_override(Index                store,
                        OverrideKind         kind,
                        std::optional<Place> state  = std::nullopt,
@@ -812,6 +801,12 @@ public:
     }
 
 protected:
+    // The place instruction `i` names, for hir::Builder::finish(), which holds a converted
+    // one as an index.
+    static Place place_at(Index i) {
+        return Place(i);
+    }
+
     // The length of every growable column. hir::Builder offers these two, which are
     // here so that they stay beside the columns they truncate.
     struct Mark {
@@ -957,6 +952,18 @@ public:
 
     // The value of a formal. Only MIR has it: lowering reads the formal's Local.
     Index arg(uint32_t position, Ref type, SourceLoc loc);
+
+    // `place = value`, or `place <= value` with the update applied in the NBA region, whatever
+    // force or procedural `assign` owns the variable. Only MIR has them: lowering writes with
+    // hir::Builder::assign.
+    Index store(Place place, Index value, SourceLoc loc);
+    Index store_nb(Place place, Index value, SourceLoc loc);
+
+    // Nonblocking assignment `lvalue <= value` to a variable a force or procedural
+    // `assign` can own: the NBA region drops the update while `force_site`, or
+    // `assign_site` unless it is absent, is nonzero (LRM 10.6). Both are the places of the
+    // target's state signals (Signal, or IfaceSignal through a handle).
+    Index store_nb_gated(Place lvalue, Index value, Place force_site, std::optional<Place> assign_site, SourceLoc loc);
 
     using BasicBuilder::finish; // $finish
     // Freeze the built state into an Ir, sealing the root region. The builder is

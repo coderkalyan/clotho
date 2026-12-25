@@ -1,0 +1,6 @@
+floor 1.5 1.000
+ceil 1.5 2.000
+floor -1.5 -2.000
+ceil -1.5 -1.000
+real quotient 3.500
+floor beyond int 10000000000.000

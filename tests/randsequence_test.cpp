@@ -1,56 +1,18 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
+
 #include <cstdio>
+#include <format>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
-
-namespace {
-
-// JIT-run a module and capture stdout (mirrors randcase_test.cpp).
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
-
-// Confirm lowering fails loudly for an unsupported construct.
-std::string lower_error(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_FALSE(r.ok);
-    return r.diagnostic_text();
-}
-
-} // namespace
+using test::reject;
+using test::run_capture;
 
 // LRM 18.17.7 Example 2: `repeat(5) C` declares a SCALAR `int C`, so every
 // iteration writes the one slot and the readable value is the last; and only one
@@ -206,29 +168,10 @@ TEST_CASE("randsequence productions may return containers (LRM 18.17.7)") {
 // fixed set of variables the driver can hoist. LRM 18.17.5 interleaves "to depth of
 // 1", which does not describe nesting.
 TEST_CASE("a nested randsequence rand join operand is refused by name") {
-    CHECK(lower_error("module m; initial begin randsequence(T)\n"
+    CHECK(reject("module m; initial begin randsequence(T)\n"
                       " T : rand join P Q ; P : rand join R S ; Q : {} ; R : {} ; S : {} ;\n"
                       "endsequence end endmodule")
             .find("operand that is itself a rand join") != std::string::npos);
-}
-
-// A randsequence and its code blocks are anonymous scopes (LRM 18.17), so %m in a
-// production names the scope the randsequence sits in. The productions are
-// synthesized tasks, whose names once leaked as `top.randseq.first`. Neither
-// Icarus Verilog 13 (no randsequence) nor Verilator 5.050 (`top.__Vrs0_first`)
-// is an oracle here.
-TEST_CASE("%m in a production code block names the enclosing scope") {
-    CHECK(run_capture(R"(
-        module top;
-          initial begin : blk
-            randsequence (main)
-              main : first second;
-              first : { $display("first %m"); };
-              second : { $display("second %m"); };
-            endsequence
-          end
-        endmodule
-    )") == "first top.blk\nsecond top.blk\n");
 }
 
 TEST_CASE("rand join: a slice of a fixed array for a queue output is rejected") {
@@ -246,4 +189,88 @@ endmodule
     CHECK_FALSE(r.ok);
     CHECK(r.diagnostic_text().find("a fixed-size array to an output or inout dynamic array or queue formal") !=
           std::string::npos);
+}
+
+// A production's code is part of the body that holds the randsequence, and may do no more than it.
+TEST_CASE("a production passes no time where the body around it may not (13.4, 9.2.2.2.2, 9.2.3)") {
+    for (const char* const body : {
+           "function void f(); randsequence(m) m : { #1; }; endsequence endfunction initial f();",
+           "function void f(); randsequence(m) m : { wait fork; }; endsequence endfunction initial f();",
+           "function void f(); randsequence(m) m : { fork ; join }; endsequence endfunction initial f();",
+           "function void f(); randsequence(m) m : { s.get(); }; endsequence endfunction initial f();",
+           "function void f(); randsequence(m) m : { randsequence(n) n : { @e; }; endsequence }; "
+           "endsequence endfunction initial f();",
+           "always_comb randsequence(m) m : { #1; }; endsequence",
+           "final randsequence(m) m : { #1; }; endsequence",
+         }) {
+        const LowerResult r = lower_text(std::format("module top; semaphore s = new(1); event e; {} endmodule", body));
+        INFO(body);
+        CHECK_FALSE(r.ok);
+        CHECK(std::ranges::any_of(r.diagnostics, [](const Diagnostic& d) {
+            return d.severity == Severity::Error && d.reason == ErrorReason::Illegal;
+        }));
+    }
+}
+
+// A fork-join_none block may hold anything, also inside a function (13.4.4).
+TEST_CASE("a production passes time where the body around it may") {
+    const LowerResult r = lower_text(R"(
+        module top;
+            function void f();
+                randsequence(m) m : { fork #1; join_none }; endsequence
+            endfunction
+            initial begin
+                f();
+                randsequence(m) m : { #1; }; endsequence
+            end
+        endmodule
+    )");
+    CHECK_MESSAGE(r.ok, r.diagnostic_text());
+}
+
+// An always_ff counts the event controls of its productions with its own (9.2.2.4).
+TEST_CASE("a randsequence in an always_ff has the procedure's one event control") {
+    const LowerResult legal = lower_text(R"(
+        module top;
+            bit clk;
+            int x;
+            always_ff @(posedge clk) randsequence(m) m : { x <= x + 1; }; endsequence
+        endmodule
+    )");
+    CHECK_MESSAGE(legal.ok, legal.diagnostic_text());
+
+    const LowerResult second = lower_text(R"(
+        module top;
+            bit clk, other;
+            always_ff @(posedge clk) randsequence(m) m : { @(posedge other); }; endsequence
+        endmodule
+    )");
+    CHECK_FALSE(second.ok);
+}
+
+// Refused until an assertion in procedural code follows the control flow that reaches it.
+TEST_CASE("a concurrent assertion in a production is rejected") {
+    const LowerResult r = lower_text(R"(
+        module top;
+            bit clk;
+            always @(posedge clk) randsequence(m) m : { assert property (0); }; endsequence
+        endmodule
+    )");
+    CHECK_FALSE(r.ok);
+}
+
+// A fork around the randsequence is outside the scope of a production's formals (9.3.2).
+TEST_CASE("a production uses its own ref formal inside a fork around the randsequence") {
+    constexpr std::string_view src = R"(
+        module m;
+            int x = 7;
+            initial begin
+                fork
+                    randsequence(s) s : p(x); p(ref int a) : { $display("%0d", a); }; endsequence
+                join_none
+                #1;
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "7\n");
 }

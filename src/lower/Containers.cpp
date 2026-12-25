@@ -69,7 +69,7 @@ void Lowerer::emit_fixed_place_into_dynarr(ir::Place     dst,
     for (uint32_t k = 0; k < n; ++k) {
         const ir::Place dst_el = b.elem_select(dst, b.constant(module_.pool.put_int(i32, k), l), dst_ty, l);
         const ir::Place src_el = b.elem_select(src_lv, elem_coord_const(st, k, b, l), src_ty, l);
-        emit_agg_copy(dst_el, src_el, dt.element, hir::Inst::Tag::Store, b, l);
+        emit_agg_copy(dst_el, src_el, dt.element, b, l);
     }
 }
 
@@ -171,7 +171,7 @@ ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, hir::Bu
             // "materialize into a temp, then move" shape for a queue.
             const ir::Place tmp = make_arg_temp(aty, b, l);
             if (as_assignment_pattern(a.right()) != nullptr) {
-                emit_agg_store(tmp, aty, a.right(), hir::Inst::Tag::Store, b, l);
+                emit_agg_store(tmp, aty, a.right(), b, l);
             } else {
                 emit_dyn_array_new_expr(tmp, a.right().as<slang::ast::NewArrayExpression>(), aty, b, l);
             }
@@ -224,7 +224,7 @@ void Lowerer::emit_dyn_array_store(ir::Place         dst,
     // literal, not another handle — materialize it element-wise rather than
     // deep-copying a handle (emit_handle_literal_init allocates + stores).
     if (as_assignment_pattern(rhs_expr) != nullptr) {
-        emit_agg_store(dst, aty, rhs_expr, hir::Inst::Tag::Store, b, l);
+        emit_agg_store(dst, aty, rhs_expr, b, l);
         return;
     }
     if (rhs_expr.kind == ExpressionKind::NewArray) {
@@ -287,7 +287,7 @@ void Lowerer::emit_dyn_pattern_fill(ir::Place                                   
         : 1;
     for (uint32_t k = 0; k < n * reps; ++k) {
         const ir::Index idx = b.constant(module_.pool.put_int(make_int_type(32, false), k), l);
-        emit_agg_store(b.elem_select(dst, idx, aty, l), t.element, *elems[k % n], hir::Inst::Tag::Store, b, l);
+        emit_agg_store(b.elem_select(dst, idx, aty, l), t.element, *elems[k % n], b, l);
     }
 }
 
@@ -461,7 +461,7 @@ void Lowerer::emit_fixed_mirror_copy(ir::Place           arr,
     const TempCell  pos      = make_temp_cell(i32, "fxord_pos");
     const ir::Place pos_lv   = pos.lv(b, l);
     const ir::Index pos_init = iconst(i32, 0, b, l);
-    b.store(pos_lv, pos_init, l);
+    b.assign(pos_lv, pos_init, l);
 
     b.open_region();
     const ir::Index      at    = b.load(pos.lv(b, l), l);
@@ -475,7 +475,7 @@ void Lowerer::emit_fixed_mirror_copy(ir::Place           arr,
     const ir::Place in_m = b.elem_select(mirror, p, mty, l);
     const ir::Place dst  = to_mirror ? in_m : in_a;
     const ir::Place src  = to_mirror ? in_a : in_m;
-    emit_agg_copy(dst, src, er, T::Store, b, l);
+    emit_agg_copy(dst, src, er, b, l);
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
@@ -483,7 +483,7 @@ void Lowerer::emit_fixed_mirror_copy(ir::Place           arr,
     const ir::Index cur  = b.load(pos.lv(b, l), l);
     const ir::Index one  = iconst(i32, 1, b, l);
     const ir::Index next = b.binary(T::Add, cur, one, l);
-    b.store(slot, next, l);
+    b.assign(slot, next, l);
     const ir::ExtraSlice step = b.close_region();
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
 }
@@ -502,7 +502,7 @@ ir::Place Lowerer::canonical_elem_ptr(ir::Place elem, ir::Ref er, hir::Builder& 
         return elem;
     }
     const ir::Place temp = make_canonical_agg_temp(er, b, l);
-    emit_agg_copy(temp, elem, er, hir::Inst::Tag::Store, b, l);
+    emit_agg_copy(temp, elem, er, b, l);
     return temp;
 }
 
@@ -571,7 +571,7 @@ Lowerer::ElementWalk Lowerer::open_element_walk(const CallExpression& call,
     const ir::Index   size =
       w.map.fixed ? iconst(i32, w.map.fixed_count, b, l)
                   : b.convert(is_queue(recv) ? b.queue_size(arr, aty, l) : b.dyn_array_size(arr, aty, l), i32, true, l);
-    b.store(w.bound.lv(b, l), size, l);
+    b.assign(w.bound.lv(b, l), size, l);
     if (iter_var != nullptr) {
         declare_storage(iter_var->as<slang::ast::VariableSymbol>(), /*force_frame*/ true);
     }
@@ -593,7 +593,7 @@ void Lowerer::bind_walk_element(const ElementWalk& w, ir::Index k, hir::Builder&
         return;
     }
     const ir::Place dst = value_lvalue(*w.iter_var, b, l);
-    emit_agg_copy(dst, walk_element(w, k, b, l), w.elem, hir::Inst::Tag::Store, b, l);
+    emit_agg_copy(dst, walk_element(w, k, b, l), w.elem, b, l);
 }
 
 // The value of the clause for the element at `k`, which the iterator is bound to, or without
@@ -612,7 +612,7 @@ void Lowerer::emit_element_walk(const ElementWalk&                    w,
     using T               = hir::Inst::Tag;
     const ir::Ref   i32   = make_int_type(32, false);
     const ir::Place start = w.idx.lv(b, l);
-    b.store(start, iconst(i32, 0, b, l), l);
+    b.assign(start, iconst(i32, 0, b, l), l);
     iter_stack_.push_back(IterBinding{ .var = w.iter_var, .index = w.idx, .map = w.map });
 
     b.open_region();
@@ -629,7 +629,7 @@ void Lowerer::emit_element_walk(const ElementWalk&                    w,
     b.open_region();
     const ir::Place slot = w.idx.lv(b, l);
     const ir::Index at   = b.load(w.idx.lv(b, l), l);
-    b.store(slot, b.binary(T::Add, at, iconst(i32, 1, b, l), l), l);
+    b.assign(slot, b.binary(T::Add, at, iconst(i32, 1, b, l), l), l);
     const ir::ExtraSlice step = b.close_region();
     b.loop(cond, pred, each, step, /*bottom_test*/ false, l);
     iter_stack_.pop_back();
@@ -705,7 +705,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
         const ir::Index seed     = b.constant(module_.pool.put_int(rty, name == "product" ? 1 : 0), l);
         const ir::Place acc_lv   = acc.lv(b, l);
         const ir::Index acc_init = name == "and" ? b.unary(T::Bnot, seed, l) : seed;
-        b.store(acc_lv, acc_init, l);
+        b.assign(acc_lv, acc_init, l);
     } else {
         res = make_arg_temp(rty, b, l);
         b.queue_delete(*res, std::nullopt, rty, l);
@@ -716,7 +716,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
         // `best` is only read once `have` is set, so it needs no initializer.
         best = make_temp_cell(lower_type(kty), "arrm_best");
         have = make_temp_cell(bit1, "arrm_have");
-        b.store(have.lv(b, l), zero1, l);
+        b.assign(have.lv(b, l), zero1, l);
     }
     if (uniq) {
         key_cell = make_temp_cell(lower_type(kty), "arrm_key");
@@ -736,7 +736,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
             const ir::Index acc_now = b.load(acc.lv(b, l), l);
             const ir::Index widened = b.convert(v, rty, call.type->isSigned(), l);
             const ir::Index folded  = b.binary(op, acc_now, widened, l);
-            b.store(acc_lv, folded, l);
+            b.assign(acc_lv, folded, l);
         } else if (minmax) {
             const ir::Index key        = walk_key(w, k, b, l);
             const bool      key_signed = kty.isSigned();
@@ -747,8 +747,8 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
             // A tie keeps the earlier element: 7.12.1 returns just one of them, and
             // an x-bearing 4-state compare is not a definite 1, so it loses too.
             b.open_region();
-            b.store(have.lv(b, l), one1, l);
-            b.store(best.lv(b, l), key, l);
+            b.assign(have.lv(b, l), one1, l);
+            b.assign(best.lv(b, l), key, l);
             b.queue_delete(*res, std::nullopt, rty, l);
             b.queue_push(*res, push_val(k), /*front=*/false, rty, l);
             const ir::ExtraSlice take_r = b.close_region();
@@ -763,11 +763,11 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
             // makes a clause with side effects unpredictable.
             const ir::Place key_lv  = key_cell.lv(b, l);
             const ir::Index key_val = walk_key(w, k, b, l);
-            b.store(key_lv, key_val, l);
-            b.store(dup.lv(b, l), zero1, l);
+            b.assign(key_lv, key_val, l);
+            b.assign(dup.lv(b, l), zero1, l);
             const ir::Place scan_lv   = scan.lv(b, l);
             const ir::Index scan_init = b.constant(module_.pool.put_int(i32, 0), l);
-            b.store(scan_lv, scan_init, l);
+            b.assign(scan_lv, scan_init, l);
 
             b.open_region();
             const ir::Index      at    = b.load(scan.lv(b, l), l);
@@ -786,7 +786,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
             const T         eq   = key_real ? T::FEq : (key_str ? T::Eq : T::CaseEq);
             const ir::Index same = b.binary(eq, other, b.load(key_cell.lv(b, l), l), l);
             b.open_region();
-            b.store(dup.lv(b, l), one1, l);
+            b.assign(dup.lv(b, l), one1, l);
             const ir::ExtraSlice mark_r = b.close_region();
             b.open_region();
             const ir::ExtraSlice nomark_r = b.close_region();
@@ -797,7 +797,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
             const ir::Index scan_at   = b.load(scan.lv(b, l), l);
             const ir::Index scan_one  = b.constant(module_.pool.put_int(i32, 1), l);
             const ir::Index next_scan = b.binary(T::Add, scan_at, scan_one, l);
-            b.store(scan.lv(b, l), next_scan, l);
+            b.assign(scan.lv(b, l), next_scan, l);
             const ir::ExtraSlice sstep = b.close_region();
             b.loop(scond, spred, sbody, sstep, /*bottom_test*/ false, l);
 
@@ -958,7 +958,7 @@ ir::Operand Lowerer::lower_assoc_key(const Expression& key, ir::Ref assoc_ty, hi
         return lower_lvalue(src, b, Access::Read);
     }
     const ir::Place temp = make_canonical_agg_temp(kr, b, l);
-    emit_agg_store(temp, kr, src, hir::Inst::Tag::Store, b, l);
+    emit_agg_store(temp, kr, src, b, l);
     return temp;
 }
 
@@ -989,14 +989,14 @@ ir::Operand Lowerer::capture_assoc_key(ir::Operand key, ir::Ref assoc_ty, hir::B
             return key; // a string the expression built, or an array of strings
         }
         const ir::Place copy = make_arg_temp(kr, b, l);
-        b.store(copy, *text, l);
+        b.assign(copy, *text, l);
         return b.load(copy, l);
     }
     if (!is_agg_abi_ref(kr) && !is_handle_ref(kr)) {
         return key;
     }
     const ir::Place copy = is_agg_abi_ref(kr) ? make_canonical_agg_temp(kr, b, l) : make_arg_temp(kr, b, l);
-    emit_agg_copy(copy, std::get<ir::Place>(key), kr, hir::Inst::Tag::Store, b, l);
+    emit_agg_copy(copy, std::get<ir::Place>(key), kr, b, l);
     return copy;
 }
 
@@ -1248,7 +1248,7 @@ void Lowerer::emit_assoc_store(ir::Place         dst,
                                hir::Builder&     b,
                                ir::SourceLoc     l) {
     if (as_assignment_pattern(rhs_expr) != nullptr) {
-        emit_assoc_literal_init(dst, aty, unwrap_conversion(rhs_expr), hir::Inst::Tag::Store, b, l);
+        emit_assoc_literal_init(dst, aty, unwrap_conversion(rhs_expr), b, l);
         return;
     }
     if (!is_assoc_source_place(rhs_expr)) {
@@ -1315,9 +1315,9 @@ ir::Operand Lowerer::lower_container_element_value(const Expression& val,
     }
     const ir::Place temp = make_canonical_agg_temp(er, b, l);
     if (is_struct_lvalue_shape(src)) {
-        emit_agg_copy(temp, lower_lvalue(src, b, Access::Read), er, hir::Inst::Tag::Store, b, l);
+        emit_agg_copy(temp, lower_lvalue(src, b, Access::Read), er, b, l);
     } else {
-        emit_agg_store(temp, er, src, hir::Inst::Tag::Store, b, l);
+        emit_agg_store(temp, er, src, b, l);
     }
     return temp;
 }
@@ -1438,7 +1438,7 @@ ir::Index Lowerer::lower_assoc_traverse(ir::Place               a,
     const auto         assign    = [&] { write_target_from(target, key.lv(b, l), *arg.type, b, l); };
 
     if (allocates || step == Step::Next || step == Step::Prev) {
-        emit_agg_copy(key.lv(b, l), std::get<ir::Place>(target.storage), kr, T::Store, b, l);
+        emit_agg_copy(key.lv(b, l), std::get<ir::Place>(target.storage), kr, b, l);
     }
     if (allocates) {
         assign();
@@ -1749,12 +1749,12 @@ ir::Index Lowerer::stream_to_string(std::span<const StreamChunk> chunks, hir::Bu
     const TempCell  out    = make_temp_cell(module_.pool.string_type, "stream_str");
     const ir::Place out_lv = out.lv(b, l);
     const ir::Index empty  = b.constant(string_value_ref(""), l);
-    b.store(out_lv, empty, l);
+    b.assign(out_lv, empty, l);
     const auto append_str = [&](ir::Index sv) {
         const std::array<ir::Index, 2> parts{ b.load(out.lv(b, l), l), sv };
         const ir::Place                dst    = out.lv(b, l);
         const ir::Index                joined = b.concat(parts, l);
-        b.store(dst, joined, l);
+        b.assign(dst, joined, l);
     };
     const auto append_packed = [&](ir::Index v, uint32_t w) {
         check_stream_byte_multiple(w);
@@ -1808,13 +1808,13 @@ ir::Index Lowerer::stream_granule_count(std::span<const StreamChunk> chunks,
             const TempCell  acc      = make_temp_cell(i32, "stream_cnt");
             const ir::Place acc_lv   = acc.lv(b, l);
             const ir::Index acc_init = b.constant(module_.pool.put_int(i32, 0), l);
-            b.store(acc_lv, acc_init, l);
+            b.assign(acc_lv, acc_init, l);
             emit_stream_elem_loop(c, b, l, [&](ir::Place elem) {
                 const ir::Index len  = b.convert(b.unary(T::StrLen, b.load(elem, l), l), i32, true, l);
                 const ir::Place slot = acc.lv(b, l);
                 const ir::Index cur  = b.load(acc.lv(b, l), l);
                 const ir::Index next = b.binary(T::Add, cur, len, l);
-                b.store(slot, next, l);
+                b.assign(slot, next, l);
             });
             add = b.load(acc.lv(b, l), l);
         } else {
@@ -1857,14 +1857,14 @@ void Lowerer::stream_fill_dynarr(ir::Place                    dst,
     const TempCell  idx      = make_temp_cell(i32, "stream_o");
     const ir::Place idx_lv   = idx.lv(b, l);
     const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-    b.store(idx_lv, idx_init, l);
+    b.assign(idx_lv, idx_init, l);
     walk_stream_granules(chunks, g, at.element, b, l, [&](ir::Index v) {
         const ir::Index k = b.load(idx.lv(b, l), l);
-        b.store(b.elem_select(dst, k, aty, l), v, l);
+        b.assign(b.elem_select(dst, k, aty, l), v, l);
         const ir::Place slot = idx.lv(b, l);
         const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
         const ir::Index next = b.binary(T::Add, k, one, l);
-        b.store(slot, next, l);
+        b.assign(slot, next, l);
     });
 }
 
@@ -1972,11 +1972,11 @@ ir::Index Lowerer::stream_to_fixed(std::span<const StreamChunk>            chunk
     const TempCell  acc      = make_temp_cell(acc_ty, "stream_acc");
     const ir::Place acc_lv   = acc.lv(b, l);
     const ir::Index acc_init = b.constant(module_.pool.put_int(acc_ty, 0), l);
-    b.store(acc_lv, acc_init, l);
+    b.assign(acc_lv, acc_init, l);
     const TempCell  pos      = make_temp_cell(i32, "stream_p");
     const ir::Place pos_lv   = pos.lv(b, l);
     const ir::Index pos_init = b.constant(module_.pool.put_int(i32, 0), l);
-    b.store(pos_lv, pos_init, l);
+    b.assign(pos_lv, pos_init, l);
 
     const ir::Ref bit_ty = make_int_type(1, four);
     walk_stream_granules(chunks, /*g=*/1, bit_ty, b, l, [&](ir::Index bit_v) {
@@ -1984,11 +1984,11 @@ ir::Index Lowerer::stream_to_fixed(std::span<const StreamChunk>            chunk
         const ir::Index new_pos = stream_reorder_pos(p, w, nfull, leftover, slice, b, l);
         const ir::Index at      = b.binary(T::Sub, b.constant(module_.pool.put_int(i32, tw - 1), l), new_pos, l);
         // Written as a bit, which keeps a z (LRM 11.4.14 only moves bits).
-        b.store(b.bit_select(acc.lv(b, l), at, l), bit_v, l);
+        b.assign(b.bit_select(acc.lv(b, l), at, l), bit_v, l);
         const ir::Place pos_dst  = pos.lv(b, l);
         const ir::Index one      = b.constant(module_.pool.put_int(i32, 1), l);
         const ir::Index pos_next = b.binary(T::Add, p, one, l);
-        b.store(pos_dst, pos_next, l);
+        b.assign(pos_dst, pos_next, l);
     });
     return b.convert(b.load(acc.lv(b, l), l), target_ty, false, l);
 }
@@ -2049,15 +2049,14 @@ void Lowerer::bind_stream_targets(const StreamingConcatenationExpression& sc,
 }
 
 // Scatter the trimmed source over one destination operand.
-void Lowerer::unpack_stream_dest(const AssignTarget&  target,
-                                 StreamUnpack&        u,
-                                 hir::Inst::Tag       tag,
-                                 hir::Builder&        b,
-                                 ir::SourceLoc        l,
-                                 const IntraNbTiming* nbt) {
+void Lowerer::unpack_stream_dest(const AssignTarget& target,
+                                 StreamUnpack&       u,
+                                 hir::Builder&       b,
+                                 ir::SourceLoc       l,
+                                 WriteWhen           when) {
     const Expression& d = *target.expr;
     if (is_string_expr(d) || is_queue(d) || is_dyn_array(d)) {
-        if (nbt != nullptr) {
+        if (when.timing != nullptr) {
             // TODO: a string / queue / dynamic-array operand of an intra-timed
             // streaming target. The greedy destination is rebuilt in place from
             // the trimmed stream (it resizes a container, writes it, then fills
@@ -2073,23 +2072,22 @@ void Lowerer::unpack_stream_dest(const AssignTarget&  target,
         return;
     }
     if (is_agg_bitstream_operand(d)) {
-        unpack_stream_agg(std::get<ir::Place>(target.storage), lower_type(*d.type), u, tag, b, l, nbt);
+        unpack_stream_agg(std::get<ir::Place>(target.storage), lower_type(*d.type), u, b, l, when);
         return;
     }
     const ir::Ref   ty  = lower_type(*d.type);
     const ir::Index val = take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l);
-    write_target(target, val, b, l, tag, nbt);
+    write_target(target, val, b, l, when);
 }
 
 // A fixed unpacked array / struct destination: the exact inverse of
 // serialize_agg_lvalue, walking leaves in declared order.
-void Lowerer::unpack_stream_agg(ir::Place            lv,
-                                ir::Ref              ty,
-                                StreamUnpack&        u,
-                                hir::Inst::Tag       tag,
-                                hir::Builder&        b,
-                                ir::SourceLoc        l,
-                                const IntraNbTiming* nbt) {
+void Lowerer::unpack_stream_agg(ir::Place     lv,
+                                ir::Ref       ty,
+                                StreamUnpack& u,
+                                hir::Builder& b,
+                                ir::SourceLoc l,
+                                WriteWhen     when) {
     const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
     if (t.kind == ir::Type::Kind::UnpackedArray) {
         const uint32_t n = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
@@ -2098,14 +2096,14 @@ void Lowerer::unpack_stream_agg(ir::Place            lv,
               t.left <= t.right ? static_cast<int32_t>(t.left + k) : static_cast<int32_t>(t.left - k);
             const ir::Index idx = b.constant(
               module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
-            unpack_stream_agg(b.elem_select(lv, idx, ty, l), t.element, u, tag, b, l, nbt);
+            unpack_stream_agg(b.elem_select(lv, idx, ty, l), t.element, u, b, l, when);
         }
         return;
     }
     if (t.kind == ir::Type::Kind::Struct && !t.is_packed) {
         const auto fields = module_.pool.struct_fields(t.fields_id);
         for (uint32_t i = 0; i < fields.size(); ++i) {
-            unpack_stream_agg(b.member_select(lv, i, ty, l), fields[i].type, u, tag, b, l, nbt);
+            unpack_stream_agg(b.member_select(lv, i, ty, l), fields[i].type, u, b, l, when);
         }
         return;
     }
@@ -2114,7 +2112,7 @@ void Lowerer::unpack_stream_agg(ir::Place            lv,
         // the mirror of serialize_agg_lvalue's own guard.
         unsupported("unpacking a stream into a non-integral aggregate leaf is not supported");
     }
-    store_leaf(tag, nbt, lv, take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l), b, l);
+    assign_place(lv, take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l), b, l, when);
 }
 
 // The greedy destination: it takes every bit the fixed-size destinations left
@@ -2126,7 +2124,7 @@ void Lowerer::unpack_stream_dynamic_dest(const AssignTarget& target,
                                          ir::SourceLoc       l) {
     const ir::Place dst = std::get<ir::Place>(target.storage);
     if (is_string_expr(*target.expr)) {
-        b.store(dst, b.constant(string_value_ref(""), l), l);
+        b.assign(dst, b.constant(string_value_ref(""), l), l);
         if (bits == 0) {
             return;
         }
@@ -2153,7 +2151,7 @@ void Lowerer::unpack_stream_dynamic_dest(const AssignTarget& target,
         const ir::Index idx   = b.constant(module_.pool.put_int(i32, k), l);
         const ir::Place slot  = b.elem_select(dst, idx, cty, l);
         const ir::Index chunk = take_stream_bits(u, g, ct.element, b, l);
-        b.store(slot, chunk, l);
+        b.assign(slot, chunk, l);
     }
 }
 
@@ -2161,10 +2159,9 @@ void Lowerer::unpack_stream_dynamic_dest(const AssignTarget& target,
 void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
                                   const Expression&                       rhs_expr,
                                   ir::Index                               rhs,
-                                  hir::Inst::Tag                          tag,
                                   hir::Builder&                           b,
                                   ir::SourceLoc                           l,
-                                  const IntraNbTiming*                    nbt) {
+                                  WriteWhen                               when) {
     for (const auto& stream : sc.streams()) {
         if (stream.withExpr) {
             unsupported("streaming concatenation `with` clause is not supported");
@@ -2213,7 +2210,7 @@ void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
     std::vector<AssignTarget> targets;
     bind_stream_targets(sc, targets, b);
     for (const AssignTarget& target : targets) {
-        unpack_stream_dest(target, u, tag, b, l, nbt);
+        unpack_stream_dest(target, u, b, l, when);
     }
 }
 

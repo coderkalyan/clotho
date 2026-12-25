@@ -917,12 +917,7 @@ struct CoverPoint {
     uint32_t weight   = 1;
     uint32_t goal     = 100;
     uint32_t at_least = 1;
-    // Set when the bins were created automatically (LRM 19.5.3): the coverage
-    // denominator is then `auto_total` = MIN(auto_bin_max, 2^M), per 19.11.1,
-    // which can exceed the number of bins actually laid out.
-    bool     is_auto    = false;
-    uint32_t auto_total = 0;
-    bool     is_signed  = false;
+    bool     is_signed = false;
     // option.comment and type_option.comment (LRM 19.7, 19.7.1), shown in the
     // coverage report: empty when unset.
     std::string inst_comment;
@@ -1025,6 +1020,24 @@ struct WeakClass {
     uint32_t referent_field = 0;
 };
 
+// An interface instance a virtual interface handle can name, by InstanceScope::id. `type` tells
+// the types of handle apart: definition and parameter values (LRM 25.9). A handle that can name
+// one instance can name all of the same type, and no other.
+struct VifScope {
+    uint32_t scope = 0;
+    uint32_t type  = 0;
+};
+
+// The state of a variable that a `force` or procedural `assign` statement targets (LRM 10.6):
+// hidden 2-state i32 signals, each 0 while the variable is free of that kind of statement and
+// otherwise the id of the one that holds it. A blocking or nonblocking assignment updates the
+// variable only while both are 0, a procedural `assign` only while `force_site` is.
+struct ForceState {
+    Signal force_site{ 0 };
+    // Only for a target of a procedural `assign` (LRM 10.6.1).
+    std::optional<Signal> assign_site;
+};
+
 class Module {
     // Owner of `pool`. Declared first so it is constructed before the reference.
     std::unique_ptr<InternPool> pool_owner_;
@@ -1063,12 +1076,10 @@ public:
     // Femtoseconds per wheel tick (the design's finest time unit). Used by %t to
     // convert a tick-valued time argument to real time. 1 when unitless.
     uint64_t tick_fs = 1;
-    // InstanceScope ids of the interface instances a virtual interface handle can
-    // name (LRM 25.9). Every instance of the same definition must then present one
-    // runtime context record and one canonical signal shape, because an access
-    // through a handle is emitted once for the definition. Empty when the design
-    // declares no virtual interface.
-    std::vector<uint32_t> vif_scopes;
+    // The interface instances a virtual interface handle can name (LRM 25.9). Every instance of the same definition
+    // must then present one runtime context record and one canonical signal shape, because an access through a handle
+    // is emitted once for the definition. Empty when the design declares no virtual interface.
+    std::vector<VifScope> vif_scopes;
     // Per flat signal, 1 when it is the storage a child's port is bound to
     // (Import::Kind::Port: a bound value port, an inout): code of the child's unit
     // reaches it through a binding in every instance, so it takes one shape and
@@ -1117,6 +1128,16 @@ public:
     // named block per elaborated instance, so this is the length of the backend's
     // per-target occupant tables. Zero for a design with no `disable`.
     uint32_t disable_targets = 0;
+
+    // Keyed by flat signal. Lowering fills it before it finishes any body that assigns one of
+    // these variables (hir::Builder::finish reads it). Empty in a design that forces nothing.
+    ankerl::unordered_dense::map<uint32_t, ForceState> force_states;
+
+    // The state of `s`, or null when no `force` or procedural `assign` targets it.
+    [[nodiscard]] const ForceState* force_state(Signal s) const {
+        const auto it = force_states.find(static_cast<uint32_t>(s));
+        return it == force_states.end() ? nullptr : &it->second;
+    }
 
     // Append a signal; the returned Signal handle is its index in `signals`.
     Signal add_signal(SignalInfo info) {

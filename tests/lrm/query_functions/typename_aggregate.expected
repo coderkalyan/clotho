@@ -1,0 +1,2 @@
+struct packed{logic a;}top.sp_t
+union{int i;byte b;}top.un_t

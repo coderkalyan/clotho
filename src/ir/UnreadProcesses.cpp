@@ -282,8 +282,8 @@ void remove_unread_processes(Design& design) {
         }
     }
     std::vector<uint8_t> is_vif(design.units.size(), 0);
-    for (const UnitId v : design.vif_units) {
-        is_vif[static_cast<uint32_t>(v)] = 1;
+    for (const Design::VifUnit& v : design.vif_units) {
+        is_vif[static_cast<uint32_t>(v.unit)] = 1;
     }
 
     BodyUses              uses;

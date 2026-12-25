@@ -1,0 +1,4 @@
+$cast 0 num 0
+nested $cast 0 num 0
+$sscanf 0 num 0
+nested $sscanf 0 num 0

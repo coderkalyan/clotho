@@ -4,6 +4,7 @@
 #include <string_view>
 #include <vector>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "ir/Jit.h"
@@ -11,6 +12,7 @@
 #include <cstdio>
 
 using namespace clotho;
+using test::reject;
 
 namespace {
 
@@ -22,34 +24,7 @@ std::string run_capture(std::string_view source, std::vector<std::string_view> p
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
     REQUIRE(r.module != nullptr);
 
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module, nullptr, {}, plusargs);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
-
-// Confirm lowering fails loudly for an unsupported construct.
-std::string lower_error(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_FALSE(r.ok);
-    return r.diagnostic_text();
+    return test::capture_stdout([&] { ir::run_jit(*r.module, nullptr, {}, plusargs); });
 }
 
 // JIT the design and return everything the BACKEND wrote to stderr, resolved
@@ -125,7 +100,7 @@ TEST_CASE("$test$plusargs: no plusargs given") {
 // A runtime (non-literal) query string is a documented gap: loud frontend
 // failure, not silent misbehavior.
 TEST_CASE("$test$plusargs: non-literal argument is rejected") {
-    const std::string diag = lower_error(R"(
+    const std::string diag = reject(R"(
         module m;
             string s;
             initial begin
@@ -528,7 +503,7 @@ TEST_CASE("$value$plusargs wakes waiting processes") {
 
 // A runtime (non-literal) user_string is a documented gap.
 TEST_CASE("$value$plusargs: non-literal user_string is rejected") {
-    const std::string diag = lower_error(R"(
+    const std::string diag = reject(R"(
         module m;
             string pstring;
             integer i1;
@@ -544,7 +519,7 @@ TEST_CASE("$value$plusargs: non-literal user_string is rejected") {
 // %e/%f/%g need real support (the same gap as $fscanf/$sscanf's own
 // %f/%e/%g) — loud frontend failure.
 TEST_CASE("$value$plusargs: real conversion is rejected") {
-    const std::string diag = lower_error(R"(
+    const std::string diag = reject(R"(
         module m;
             real f;
             initial void'($value$plusargs("FREQ=%f", f));
@@ -565,20 +540,17 @@ TEST_CASE("$value$plusargs: an integral conversion into a real is rejected") {
                                             "  initial begin\n"
                                             "    void'($value$plusargs(\"V=") +
                                  conv + "\", f));\n  end\nendmodule\n";
-        CHECK_MESSAGE(lower_error(src).find("into a real variable is not supported") !=
-                        std::string::npos,
-                      conv);
+        CHECK_MESSAGE(reject(src).find("into a real variable is not supported") != std::string::npos, conv);
     }
-    CHECK(lower_error("module m;\n"
-                      "  shortreal g;\n"
-                      "  initial void'($value$plusargs(\"V=%d\", g));\n"
-                      "endmodule\n")
-            .find("into a real variable is not supported")
-          != std::string::npos);
+    CHECK(reject("module m;\n"
+                 "  shortreal g;\n"
+                 "  initial void'($value$plusargs(\"V=%d\", g));\n"
+                 "endmodule\n")
+            .find("into a real variable is not supported") != std::string::npos);
 }
 
 TEST_CASE("$value$plusargs: %s into a part-select is rejected") {
-    CHECK(lower_error("module m; logic [31:0] v; initial void'($value$plusargs(\"X=%s\", v[7:0])); endmodule\n")
+    CHECK(reject("module m; logic [31:0] v; initial void'($value$plusargs(\"X=%s\", v[7:0])); endmodule\n")
             .find("into a bit-select or part-select target is not supported") != std::string::npos);
 }
 
@@ -614,9 +586,8 @@ TEST_CASE("$value$plusargs: %s into an unpacked array of byte") {
 TEST_CASE("$value$plusargs: a number into an unpacked array is rejected") {
     for (const char* target : { "byte t[0:3];", "byte t[$];" }) {
         CAPTURE(target);
-        CHECK(
-          lower_error(std::string("module m; ") + target + " initial void'($value$plusargs(\"X=%d\", t)); endmodule\n")
-            .find("$value$plusargs %d into an unpacked array is not supported") != std::string::npos);
+        CHECK(reject(std::string("module m; ") + target + " initial void'($value$plusargs(\"X=%d\", t)); endmodule\n")
+                .find("$value$plusargs %d into an unpacked array is not supported") != std::string::npos);
     }
 }
 

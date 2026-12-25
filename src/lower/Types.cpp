@@ -797,7 +797,7 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
         if (!dflt.bad()) {
             const ir::Place slot = b.assoc_default(lhs, ty, l);
             const ir::Index val  = b.constant(lower_constant(dflt, at.elementType), l);
-            b.store(slot, val, l);
+            b.assign(slot, val, l);
         }
         for (const auto& [key, val] : *cv.map()) {
             // P4c: `lower_constant` cannot pool a
@@ -815,15 +815,15 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
             const ir::Index k        = b.constant(key_ref(key), l);
             const ir::Place slot     = b.assoc_select(lhs, k, ty, l);
             const ir::Index elem_val = b.constant(lower_constant(val, at.elementType), l);
-            b.store(slot, elem_val, l);
+            b.assign(slot, elem_val, l);
         }
         return;
     }
 
-    // A leaf: a plane value, a real, or a string handle — a Store of the
+    // A leaf: a plane value, a real, or a string handle — an `assign` of the
     // pooled constant, which the backend routes to a deep string assign when
     // the destination is a string.
-    b.store(lhs, b.constant(lower_constant(cv, sv_type), l), l);
+    b.assign(lhs, b.constant(lower_constant(cv, sv_type), l), l);
 }
 
 // Register the Variable members of a package or `$unit` scope as signals
@@ -1953,7 +1953,12 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
     }
     const std::optional<Home> home = home_of(prop.getParentScope());
     const ir::Ref             pty  = lower_type(prop.getType());
-    ir::SignalInfo            info;
+    // Lowering the type can lay out a class whose method bodies name this very
+    // property, which then has declared it.
+    if (const auto again = sigmap_.find(&prop); again != sigmap_.end()) {
+        return again->second;
+    }
+    ir::SignalInfo info;
     info.name            = (home ? home->instance_prefix : prefix_) + cls + std::string(prop.name);
     info.loc             = to_source_loc(prop.location);
     info.type            = pty;
@@ -1987,19 +1992,19 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
             // unpacked array / queue / dynamic array / associative array
             // initializer builds into it through the same element-wise,
             // handle-aware path a module-level declaration initializer takes
-            // (lower_var_initializer). A plain scalar Store would bit-blast the
+            // (lower_var_initializer). A plain scalar `assign` would bit-blast the
             // container's handle instead.
-            emit_struct_store(pb.signal(sig, il), pty, *init, hir::Inst::Tag::Store, pb, il);
+            emit_struct_store(pb.signal(sig, il), pty, *init, pb, il);
         } else if (prop.getType().getCanonicalType().isString()) {
             // A string assigns as a whole handle, never through coerce: an integer
             // conversion rejects a string value outright. Mirrors emit_class_property_inits' string case.
             const ir::Place dst = pb.signal(sig, il);
             const ir::Index val = lower_expr(*init, pb);
-            pb.store(dst, val, il);
+            pb.assign(dst, val, il);
         } else {
             const ir::Place dst = pb.signal(sig, il);
             const ir::Index val = coerce(lower_expr(*init, pb), *init->type, pty, pb, il);
-            pb.store(dst, val, il);
+            pb.assign(dst, val, il);
         }
         home_init.commit();
     } else if (aggregate_has_field_defaults(prop.getType())) {

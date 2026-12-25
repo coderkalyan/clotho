@@ -109,7 +109,9 @@ private:
 
     void notify_container_mutation(const LValueInfo& lv);
 
-    void service_signal_container_mutation(Signal sig);
+    // Wakes what waits for any change of `sig` if `changed`, an i1, holds. True is for a caller
+    // that has tested it, and for a container, whose contents are not compared.
+    void service_level_change(Signal sig, llvm::Value* changed);
 
     void fire_prop_notifier(const LValueInfo& lv, Edge edge);
 
@@ -500,6 +502,14 @@ private:
 
     llvm::Value* nba_hold_active(const NbaHold& hold);
 
+    // Where the planes of a leaf are. `z` is null if its shape has none.
+    struct LeafPlanes {
+        llvm::Value* mm     = nullptr;
+        llvm::Value* z      = nullptr;
+        bool         packed = false; // in a record, so not aligned
+    };
+    LeafPlanes planes_at(const LeafShape& shape, llvm::Value* slot, bool packed = false);
+
     // The planes of a leaf before and after its commit.
     struct LeafChange {
         llvm::Value* old_mm = nullptr;
@@ -507,6 +517,16 @@ private:
         llvm::Value* old_z  = nullptr;
         llvm::Value* new_z  = nullptr;
     };
+    // Writes the bits of `staged` that `mask` selects, or all if it is null, to the leaf at `live`.
+    LeafChange update_leaf(const LeafShape& shape, const LeafPlanes& live, const LeafPlanes& staged, llvm::Value* mask);
+
+    llvm::Value* differs(const LeafChange& c);
+
+    llvm::Value* update_changes(const LeafShape&  shape,
+                                const LeafPlanes& live,
+                                const LeafPlanes& staged,
+                                llvm::Value*      mask_at);
+
     LeafChange commit_leaf(const SignalSlot& s, const BlockLeaf& written);
 
     void commit_struct(const BlockSig& bs);
@@ -1117,6 +1137,20 @@ private:
     }
 
     llvm::Value* agg_arg_ptr(const Guarded& lv, Ref type, ArgDir dir);
+
+    void stage_leaf(std::span<const RecordShape> shapes,
+                    const LValue&                lv,
+                    const Plane&                 rhs,
+                    llvm::Value*                 dest,
+                    llvm::Value*                 shape_no,
+                    llvm::Value*                 value,
+                    llvm::Value*                 mask);
+
+    llvm::Value* commit_staged_leaf(std::span<const RecordShape> shapes,
+                                    llvm::Value*                 dest,
+                                    llvm::Value*                 shape_no,
+                                    llvm::Value*                 value,
+                                    llvm::Value*                 mask);
 
     void emit_agg_nba(const LValue& lv, Plane rhs);
 

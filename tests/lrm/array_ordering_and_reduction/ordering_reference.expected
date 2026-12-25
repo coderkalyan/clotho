@@ -1,0 +1,4 @@
+queue sort: 1
+queue write: 9 2 3
+queue reverse: 3
+dynamic sort: 4

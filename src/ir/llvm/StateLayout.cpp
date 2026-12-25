@@ -203,7 +203,8 @@ void DesignEmitter::build_slots() {
 
         SignalSlot& slot = slots_[i];
         slot.vif_rec     = facts_.vif_nba[i];
-        slot.rec_masked  = nba_.masks_records(Signal{ i });
+        slot.rec_masked   = nba_.masks_records(Signal{ i });
+        slot.intra_masked = nba_.masks_timed_records(Signal{ i });
         slot.ir_type     = sigs[i].type;
         slot.storage_ty  = agg_storage_ty(sigs[i].type);
         slot.width       = lay.width == 0 ? 1 : lay.width;
@@ -869,52 +870,33 @@ void DesignEmitter::assign_id_fields() {
     }
     // A member a handle writes (SignalSlot::vif_rec) is staged under the ids of the
     // representative the code names, and the code reads them through the record of
-    // whichever instance of the definition the handle named, at the
-    // representative's ordinals. So the representative's ids are in every twin's
-    // record, in the same fields, whichever unit the twin is.
-    {
-        using Ids = std::array<uint32_t, kIdFamilies>;
-        Ids blank;
-        blank.fill(no_id);
-        ankerl::unordered_dense::map<std::string, std::vector<Ids>> rep_ids;
-        const auto collect = [&](auto&& self, const InstanceScope& sc) -> void {
-            auto& w = rep_ids[sc.def_name];
-            if (w.size() < sc.signals.size()) {
-                w.resize(sc.signals.size(), blank);
+    // whichever instance the handle named, at the representative's ordinals. So the
+    // representative's ids are in the record of every instance the handle can name, in
+    // the same fields. The instances of another type of handle have queues of their own:
+    // their members can differ in type, and their records in layout.
+    using Ids = std::array<uint32_t, kIdFamilies>;
+    Ids blank;
+    blank.fill(no_id);
+    ankerl::unordered_dense::map<uint32_t, std::vector<Ids>> rep_ids; // by VifScope::type
+    const auto                                               each_id = [&](const auto& visit) {
+        for (const VifScope& v : mod_.vif_scopes) {
+            const uint32_t a = tree_.of_scope(v.scope);
+            if (a == InstanceTree::none) {
+                continue;
             }
-            for (uint32_t k = 0; k < sc.signals.size(); ++k) {
-                const auto si = static_cast<uint32_t>(sc.signals[k]);
+            const std::vector<Signal>& sigs = tree_[a].decl.signals;
+            std::vector<Ids>&          reps = rep_ids[v.type];
+            reps.resize(std::max(reps.size(), sigs.size()), blank);
+            for (uint32_t k = 0; k < sigs.size(); ++k) {
+                const auto si = static_cast<uint32_t>(sigs[k]);
                 for (uint32_t f = 0; slots_[si].vif_rec && f < kIdFamilies; ++f) {
-                    if (id_val_[si][f] != no_id && w[k][f] == no_id) {
-                        w[k][f] = id_val_[si][f];
-                    }
+                    visit(reps[k][f], id_val_[si][f]);
                 }
             }
-            for (const InstanceScope& c : sc.children) {
-                self(self, c);
-            }
-        };
-        const auto spread = [&](auto&& self, const InstanceScope& sc) -> void {
-            const auto& w = rep_ids[sc.def_name];
-            for (uint32_t k = 0; k < sc.signals.size(); ++k) {
-                const auto si = static_cast<uint32_t>(sc.signals[k]);
-                for (uint32_t f = 0; slots_[si].vif_rec && f < kIdFamilies; ++f) {
-                    if (id_val_[si][f] == no_id) {
-                        id_val_[si][f] = w[k][f];
-                    }
-                }
-            }
-            for (const InstanceScope& c : sc.children) {
-                self(self, c);
-            }
-        };
-        for (const InstanceScope& top : mod_.tops()) {
-            collect(collect, top);
         }
-        for (const InstanceScope& top : mod_.tops()) {
-            spread(spread, top);
-        }
-    }
+    };
+    each_id([](uint32_t& rep, uint32_t id) { rep = rep == no_id ? id : rep; });
+    each_id([](uint32_t rep, uint32_t& id) { id = id == no_id ? rep : id; });
 }
 
 std::vector<PortFacts> DesignEmitter::port_facts() const {
