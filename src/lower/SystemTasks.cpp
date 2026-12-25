@@ -331,19 +331,55 @@ void Lowerer::lower_timeformat(const CallExpression& call, hir::Builder& b) {
 
     const ir::Index units     = lower_expr(*args[0], b);
     const ir::Index precision = lower_expr(*args[1], b);
-    const Expression* suffix = args[2];
+    // LRM 20.4.3: the units number "shall be integers in the range from 2 to -15", and
+    // the precision number is an error below 0 (docs/LRM_NOTES.md, note 246). A call
+    // with either out of range reports an error at run time and changes nothing.
+    const ir::Ref   i64     = make_int_type(64, true);
+    const ir::Index units64 = coerce(units, *args[0]->type, i64, b, l);
+    const ir::Index prec64  = coerce(precision, *args[1]->type, i64, b, l);
+    const ir::Index bad =
+      b.binary(hir::Inst::Tag::Lor,
+               b.binary(hir::Inst::Tag::SLt, units64, iconst(i64, static_cast<uint64_t>(-15), b, l), l),
+               b.binary(hir::Inst::Tag::Lor,
+                        b.binary(hir::Inst::Tag::SGt, units64, iconst(i64, 2, b, l), l),
+                        b.binary(hir::Inst::Tag::SLt, prec64, iconst(i64, 0, b, l), l),
+                        l),
+               l);
+    b.open_region();
+    emit_report(b,
+                static_cast<uint32_t>(ir::Severity::Error),
+                banner_at(call.sourceRange.start()),
+                "$timeformat: units or precision number out of range (LRM 20.4.3); the call has no effect",
+                {},
+                l);
+    const ir::ExtraSlice on_bad = b.close_region();
+    b.open_region();
+    lower_timeformat_set(*args[2], *args[3], units, precision, b, l);
+    const ir::ExtraSlice on_ok = b.close_region();
+    b.cond(bad, on_bad, on_ok, l);
+}
+
+// The format set of a $timeformat call with in-range units and precision: its suffix
+// and minimum field width are lowered here, after the range check.
+void Lowerer::lower_timeformat_set(const Expression& suffix_arg,
+                                   const Expression& min_width_arg,
+                                   ir::Index         units,
+                                   ir::Index         precision,
+                                   hir::Builder&     b,
+                                   ir::SourceLoc     l) {
+    const Expression* suffix = &suffix_arg;
     while (suffix->kind == ExpressionKind::Conversion) {
         suffix = &suffix->as<ConversionExpression>().operand();
     }
     if (suffix->kind == ExpressionKind::StringLiteral) {
-        const ir::Index min_width = lower_expr(*args[3], b);
+        const ir::Index min_width = lower_expr(min_width_arg, b);
         b.timeformat(units, precision, suffix->as<StringLiteral>().getValue(), min_width, l);
         return;
     }
     // The suffix is a string object (slang converts an integral one), whose bytes
     // the runtime copies.
-    const ir::Index suffix_value = lower_expr(*args[2], b);
-    const ir::Index min_width    = lower_expr(*args[3], b);
+    const ir::Index suffix_value = lower_expr(suffix_arg, b);
+    const ir::Index min_width    = lower_expr(min_width_arg, b);
     b.timeformat(units, precision, suffix_value, min_width, l);
 }
 

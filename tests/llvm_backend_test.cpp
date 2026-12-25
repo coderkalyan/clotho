@@ -31,6 +31,7 @@
 #include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Subprocess.h"
 #include "ir/Builder.h"
 #include "ir/Codegen.h"
 #include "ir/Jit.h"
@@ -1509,6 +1510,38 @@ TEST_CASE("$timeformat rejects wrong argument counts (LRM 20.4.3)") {
             end
         endmodule
     )") == "5.0 ns\n[5]\n");
+}
+
+// LRM 20.4.3: the units number "shall be integers in the range from 2 to -15", and a precision number
+// below 0 is an error too (docs/LRM_NOTES.md, note 246). Out of range, the call reports an error at run
+// time and changes nothing: the format set before it stays, and the run goes on. The units bounds
+// themselves are legal.
+TEST_CASE("$timeformat with a units or precision number out of range reports an error and changes nothing") {
+    const test::DesignRun run = test::run_design_captured(R"(`timescale 1ns/1ps
+        module m;
+          initial begin
+            $timeformat(-9, 3, " ns", 0);
+            $timeformat(-400, 2, "x", 5);
+            $display("%t", 2);
+            $timeformat(5, 2, "x", 5);
+            $timeformat(-9, -1, "x", 5);
+            $display("%t", 2);
+          end
+        endmodule
+    )");
+    CHECK(run.out == "2.000 ns\n2.000 ns\n");
+    CHECK(run.err.find("$timeformat: units or precision number out of range") != std::string::npos);
+    CHECK(test::run_design_captured(R"(`timescale 1ns/1ps
+        module m;
+          initial begin
+            $timeformat(2, 0, "x", 0);
+            $display("%t", 2);
+            $timeformat(-15, 0, "x", 0);
+            $display("%t", 2);
+          end
+        endmodule
+    )")
+            .out == "0x\n2000000x\n");
 }
 
 // A %t time whose tick count does not fit 64 bits cannot be shown exactly, and the

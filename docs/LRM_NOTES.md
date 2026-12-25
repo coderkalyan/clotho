@@ -4272,7 +4272,8 @@ formats".
 - `$timeformat` takes four arguments or none: the syntax brackets them as one group. Against it, the
 table gives a default for each.
 - An out-of-range argument is an error, and that call changes nothing: units "shall be integers in
-the range from 2 to -15". Against it, the clause never says "error". Deviation: not checked (#576).
+the range from 2 to -15". Against it, the clause never says "error". A units number outside the range,
+or a negative precision number, reports an error at run time and changes nothing.
 - The default unit of `%t` is the global precision, whichever construct set it. Against it, the
 table read literally speaks of directives only. Deviation: the global precision can be wrong
 (#827).
