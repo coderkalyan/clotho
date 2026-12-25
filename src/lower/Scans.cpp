@@ -1597,6 +1597,21 @@ static bool names_local(const Expression& e) {
     return scan.found || names_automatic_variable(e);
 }
 
+// Whether evaluating `e` reaches through a class handle or a virtual interface.
+static bool dereferences(const Expression& e) {
+    struct Scan : slang::ast::ASTVisitor<Scan, slang::ast::VisitFlags::AllGood> {
+        bool found = false;
+        void handle(const MemberAccessExpression& ma) {
+            found =
+              found || instance_class_prop(ma) != nullptr || ma.value().type->getCanonicalType().isVirtualInterface();
+            visitDefault(ma);
+        }
+    };
+    Scan scan;
+    e.visit(scan);
+    return scan.found;
+}
+
 void SensitivityCollector::mark_stable_handles() {
     // Whether a handle expression reads only what the process leaves alone. A call of a
     // subroutine can read anything, so it does not count as that.
@@ -1653,10 +1668,14 @@ void SensitivityCollector::mark_stable_handles() {
 // itself, in `always @*` (9.4.2.2: every variable the statement reads) and in
 // `always_comb` (9.2.2.2.1's exemption is for class objects only). A non-static class
 // property joins it in `always @*` the same way, and adds nothing at all to an
-// `always_comb`, handle included. In an initializer or a `with` clause, a handle held in
-// something local to the process is not named: the park is outside its scope.
+// `always_comb`, handle included. In an initializer or a `with` clause, a handle is named
+// only if the park can evaluate it: it holds nothing local to the process, whose scope the
+// park is outside, and reaching it dereferences no object or interface, which the body
+// may never have done.
 void SensitivityCollector::handle(const MemberAccessExpression& ma) {
-    const auto unnameable = [this](const Expression& h) { return in_inner_expression && names_local(h); };
+    const auto unnameable = [this](const Expression& h) {
+        return in_inner_expression && (names_local(h) || dereferences(h));
+    };
     if (ma.value().type->getCanonicalType().isVirtualInterface()) {
         if (!ma.type->isEvent() && !unnameable(ma.value())) {
             const auto same = std::ranges::find_if(
