@@ -319,44 +319,6 @@ void apply_severity_policy(slang::DiagnosticEngine& engine, DiagnosticPolicy pol
     }
 }
 
-// Why a signal's type has no VCD representation, or nullptr when it has one.
-//
-// VCD's $var forms carry a scalar, a vector, a `real` and an `event` (LRM 21.7.2)
-// -- everything with a fixed-width value image. A string, a heap container
-// (queue / dynamic array / associative array), an unpacked struct/union and a
-// class handle have none: `layout()` reports width 0 for all but the handle (64,
-// the pointer), so a $var written from the layout alone declares a 1-bit signal
-// aliased to the container's ring pointer, dumps a heap address, or -- for an
-// aggregate, whose storage is a recursive mirror with no leaf slot type -- reads a
-// null slot pointer and crashes. All three were silent before this check.
-//
-// TODO: an unpacked struct / array of structs could dump as one $var per leaf.
-// A container has no fixed-width form at all: its size changes during the run,
-// which VCD cannot express.
-const char* vcd_unrepresentable(const ir::InternPool& pool, ir::Ref type) {
-    ir::Ref leaf = type;
-    while (std::get<ir::Type>(pool.get(leaf)).kind == ir::Type::Kind::UnpackedArray) {
-        leaf = std::get<ir::Type>(pool.get(leaf)).element;
-    }
-    const ir::Type& t = std::get<ir::Type>(pool.get(leaf));
-    switch (t.kind) {
-        case ir::Type::Kind::String:
-            return "string";
-        case ir::Type::Kind::Queue:
-            return "queue";
-        case ir::Type::Kind::DynArray:
-            return "dynamic array";
-        case ir::Type::Kind::Assoc:
-            return "associative array";
-        case ir::Type::Kind::Class:
-            return "class handle";
-        case ir::Type::Kind::Struct:
-            return t.is_packed ? nullptr : "unpacked struct";
-        default:
-            return nullptr;
-    }
-}
-
 // Refuse a whole-design $dumpvars that would have to dump a signal with no VCD
 // form. Walks exactly the set the backend registers (each top's scope tree, in
 // order), so it neither misses a dumped signal nor rejects one that is never
@@ -372,7 +334,10 @@ void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vect
         if (info.name.empty() || info.is_event || info.automatic || info.loc == ir::SourceLoc{ 0 }) {
             continue;
         }
-        const char* what = vcd_unrepresentable(m.pool, info.type);
+        // TODO: an unpacked struct / array of structs could dump as one $var per leaf.
+        // A container has no fixed-width form at all: its size changes during the
+        // run, which VCD cannot express.
+        const char* what = ir::types::vcd_element_refusal(ir::types::vcd_form(m.pool, info.type));
         if (what == nullptr) {
             continue;
         }

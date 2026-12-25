@@ -1756,8 +1756,11 @@ std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope* decl, const slang
             const slang::ast::Type& leaf      = canonical.kind == SymbolKind::FixedSizeUnpackedArrayType
                                                   ? canonical.getArrayElementType()->getCanonicalType()
                                                   : canonical;
-            const bool              event     = canonical.isEvent();
-            if (!design_dumps_packages_ || !(event || leaf.isIntegral() || leaf.isFloating())) {
+            // A chandle, a covergroup handle and an unpacked union lower to
+            // integers, so only the declared type tells them from vectors.
+            const bool written = (canonical.isEvent() || leaf.isIntegral() || leaf.isFloating()) &&
+                                 ir::types::vcd_form(module_.pool, lower_type(type)) == ir::types::VcdForm::Value;
+            if (!design_dumps_packages_ || !written) {
                 return {};
             }
             std::string name(sym.name);

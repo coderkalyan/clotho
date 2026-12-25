@@ -250,7 +250,7 @@ void DesignEmitter::vcd_index_signal(Signal sig, uint32_t& next) {
     if (info.name.empty()) {
         return;
     }
-    if (vcd_unrepresentable(info.type) != nullptr) {
+    if (types::vcd_element_refusal(types::vcd_form(mod_.pool, info.type)) != nullptr) {
         return;
     }
     const SignalSlot& s = slot_of(sig);
@@ -605,30 +605,6 @@ void DesignEmitter::vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a)
     }
 }
 
-const char* Emitter::vcd_unrepresentable(Ref type) const {
-    Ref leaf = type;
-    while (std::get<Type>(mod_.pool.get(leaf)).kind == Type::Kind::UnpackedArray) {
-        leaf = std::get<Type>(mod_.pool.get(leaf)).element;
-    }
-    const Type& t = std::get<Type>(mod_.pool.get(leaf));
-    switch (t.kind) {
-        case Type::Kind::String:
-            return "string";
-        case Type::Kind::Queue:
-            return "queue";
-        case Type::Kind::DynArray:
-            return "dynamic array";
-        case Type::Kind::Assoc:
-            return "associative array";
-        case Type::Kind::Class:
-            return "class handle";
-        case Type::Kind::Struct:
-            return t.is_packed ? nullptr : "unpacked struct";
-        default:
-            return nullptr;
-    }
-}
-
 // RT_VCD_FLAG_HIDDEN registers for aliases only with no $var line of its own.
 void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
     const uint32_t    hide = hidden ? RT_VCD_FLAG_HIDDEN : 0u;
@@ -659,7 +635,8 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
     }
     const SignalSlot& s = slot_of(sig);
     // Compiler-synthesized temporaries (SourceLoc{0}) are skipped.
-    if (const char* what = vcd_unrepresentable(info.type); what != nullptr) {
+    const types::VcdForm form = types::vcd_form(mod_.pool, info.type);
+    if (const char* what = types::vcd_element_refusal(form); what != nullptr) {
         if (info.loc == SourceLoc{ 0 }) {
             return;
         }
@@ -680,7 +657,7 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
 
     // TODO: multidimensional arrays need per-dimension index naming.
     const Type& at = std::get<Type>(mod_.pool.get(info.type));
-    if (std::get<Type>(mod_.pool.get(at.element)).kind == Type::Kind::UnpackedArray) {
+    if (form == types::VcdForm::Multidimensional) {
         throw BackendError{ ErrorReason::Unsupported,
                             "VCD dump of multidimensional array '" + info.name + "' is not supported" };
     }
