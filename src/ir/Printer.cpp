@@ -322,6 +322,9 @@ private:
                     if (events[k].inst != kNoWaitHandle) {
                         os_ << " iface=";
                         ref(events[k].inst);
+                        if (events[k].inst_nullable != 0) {
+                            os_ << " nullable";
+                        }
                     }
                 }
                 break;
