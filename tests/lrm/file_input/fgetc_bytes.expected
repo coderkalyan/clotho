@@ -1,0 +1,5 @@
+letter 65
+zero byte 0
+0xff byte 255
+newline 10
+end -1

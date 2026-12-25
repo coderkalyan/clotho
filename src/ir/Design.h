@@ -122,6 +122,9 @@ struct BoundPort {
     // A port the definition declares, which the instance's scope lists (the VCD
     // dump names it, bound to what its parent binds), as opposed to a contribution.
     bool declared = false;
+    // What a declared port's own declaration tells the dump (SignalInfo::vcd),
+    // which the signal the parent binds does not.
+    types::VcdDecl vcd;
 
     bool operator==(const BoundPort&) const = default;
 };
@@ -294,8 +297,12 @@ public:
     std::vector<ChangeNotify>             change_notifies;
     std::vector<WeakClass>                weak_classes;
     // Units whose every instance a virtual interface handle can name; flatten
-    // turns them into Module::vif_scopes.
-    std::vector<UnitId> vif_units;
+    // turns them into Module::vif_scopes. The instances of a unit have one type.
+    struct VifUnit {
+        UnitId   unit{};
+        uint32_t type = 0; // VifScope::type
+    };
+    std::vector<VifUnit> vif_units;
 
     Unit& unit(UnitId id) {
         return units[static_cast<uint32_t>(id)];

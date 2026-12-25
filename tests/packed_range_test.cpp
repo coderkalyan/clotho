@@ -6,10 +6,11 @@
 
 #include <doctest/doctest.h>
 
-#include <cstdio>
+#include <format>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "Refusal.h"
@@ -19,110 +20,8 @@
 #include <llvm/Support/raw_ostream.h>
 
 using namespace clotho;
-
-namespace {
-
-// JIT-run a module and return everything it wrote to stdout.
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
-
-// Lower and return the rendered diagnostics; ok must be false (a rejected design).
-std::string reject(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    CHECK_FALSE(r.ok);
-    return r.diagnostic_text();
-}
-
-} // namespace
-
-TEST_CASE("non-[N-1:0] packed ranges: reads agree with iverilog") {
-    constexpr std::string_view src = R"(
-        module t;
-            logic [0:7]   big;
-            logic [15:8]  mid;
-            logic [-1:-8] neg;
-            integer i;
-            initial begin
-                big = 8'hA5; mid = 8'hA5; neg = 8'hA5;
-                $display("cbit %b%b %b%b %b%b", big[0], big[7], mid[15], mid[8], neg[-1], neg[-8]);
-                for (i = 0; i < 8; i = i + 1) $display("dyn %0d %b %b", i, big[i], mid[i+8]);
-                for (i = -8; i <= -1; i = i + 1) $display("dynneg %0d %b", i, neg[i]);
-                $display("rng %h%h %h%h %h%h", big[0:3], big[4:7], mid[15:12], mid[11:8], neg[-1:-4], neg[-5:-8]);
-                $display("ips %h %h %h", big[2 +: 4], mid[13 -: 4], neg[-6 +: 4]);
-                i = 2; $display("dips %h %h", big[i +: 4], mid[i+8 +: 4]);
-                i = -5; $display("dipsneg %h", neg[i +: 4]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) ==
-          "cbit 11 11 11\n"
-          "dyn 0 1 1\ndyn 1 0 0\ndyn 2 1 1\ndyn 3 0 0\n"
-          "dyn 4 0 0\ndyn 5 1 1\ndyn 6 0 0\ndyn 7 1 1\n"
-          "dynneg -8 1\ndynneg -7 0\ndynneg -6 1\ndynneg -5 0\n"
-          "dynneg -4 0\ndynneg -3 1\ndynneg -2 0\ndynneg -1 1\n"
-          "rng a5 a5 a5\n"
-          "ips 9 9 9\n"
-          "dips 9 9\n"
-          "dipsneg 4\n");
-}
-
-TEST_CASE("non-[N-1:0] packed ranges: writes agree with iverilog") {
-    constexpr std::string_view src = R"(
-        module t;
-            logic [0:7]   big;
-            logic [15:8]  mid;
-            logic [-1:-8] neg;
-            integer i;
-            initial begin
-                big = 8'h00; mid = 8'h00; neg = 8'h00;
-                big[1] = 1'b1; mid[14] = 1'b1; neg[-2] = 1'b1;
-                $display("wbit %h %h %h", big, mid, neg);
-                big[2:5] = 4'hC; mid[13:10] = 4'hC; neg[-3:-6] = 4'hC;
-                $display("wrng %h %h %h", big, mid, neg);
-                i = 2;
-                big[i +: 3] = 3'b101; mid[i+8 +: 3] = 3'b101;
-                $display("wips %h %h", big, mid);
-                i = -5; neg[i +: 3] = 3'b111;
-                $display("wipsneg %h", neg);
-                i = 5; big[i -: 3] = 3'b011;
-                $display("wipsd %h", big);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) ==
-          "wbit 40 40 40\n"
-          "wrng 70 70 70\n"
-          "wips 68 74\n"
-          "wipsneg 78\n"
-          "wipsd 6c\n");
-}
+using test::reject;
+using test::run_capture;
 
 // Narrow indices exercise the offset widening: an unsigned index must
 // zero-extend (7 stays 7) and a signed index must sign-extend (-3 stays -3)
@@ -228,56 +127,6 @@ TEST_CASE("wide-typed lowering constants: repeat, ++, unary minus") {
           "v 0000000000010000 0000000000000001\n"
           "neg ffffffffffffffff ffffffffffffffff\n"
           "neg2 ffffffff fffffffffffffffb\n");
-}
-
-TEST_CASE("multi-dim packed array: element/range/nested selects (LRM 7.4.5/7.4.6)") {
-    // iverilog crashes on a multi-dim packed select (elab_expr.cc assertion), so
-    // the oracle here is Verilator 5.048; every string is also hand-derivable
-    // from the flat bit layout (element k of width W occupies bits [k*W+W-1:k*W]).
-    constexpr std::string_view src = R"(
-        module t;
-            logic [3:0][7:0]      a;   // 4 elements x 8 bits, descending
-            logic [1:0][2:0][3:0] b;   // 3-D: 2 x 3 x 4
-            logic [0:3][7:0]      c;   // ascending outer dim
-            integer i;
-            initial begin
-                a = 32'hDEADBEEF;      // a[3]=DE a[2]=AD a[1]=BE a[0]=EF
-                $display("e %h %h %h %h", a[0], a[1], a[2], a[3]);
-                $display("nb %b %b", a[2][7], a[0][0]);          // nested bit
-                $display("ps %h %h", a[1][7:4], a[3][3:0]);      // part of element
-                $display("rs %h %h", a[2:1], a[3:2]);            // element range (16b)
-                for (i = 0; i < 4; i = i + 1) $display("dyn %0d %h", i, a[i]);
-                $display("ips %h %h", a[1 +: 2], a[3 -: 2]);     // indexed element range
-                i = 9; $display("oor %h", a[i]);                 // out of range -> X
-                a = 0;
-                a[2] = 8'h5A; a[0][3:0] = 4'hF; a[3][7] = 1'b1; a[1:0] = 16'h1234;
-                $display("wr %h", a);
-                for (i = 0; i < 4; i = i + 1) a[i] = i[7:0] + 8'h10;
-                $display("dw %h", a);
-                b = 24'hABCDEF;        // b[1]=ABC b[0]=DEF (each 12 bits = 3x4)
-                $display("d3 %h %h %h %b", b[0], b[1], b[1][2], b[0][0][3]);
-                b[1][0] = 4'h7; $display("d3w %h", b);
-                c = 32'h11223344;      // c[0]=11 c[1]=22 c[2]=33 c[3]=44
-                $display("asc %h %h %h", c[0], c[3], c[1:2]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) ==
-          "e ef be ad de\n"
-          "nb 1 1\n"
-          "ps b e\n"
-          "rs adbe dead\n"
-          "dyn 0 ef\n"
-          "dyn 1 be\n"
-          "dyn 2 ad\n"
-          "dyn 3 de\n"
-          "ips adbe dead\n"
-          "oor xx\n"
-          "wr 805a1234\n"
-          "dw 13121110\n"
-          "d3 def abc a 1\n"
-          "d3w ab7def\n"
-          "asc 11 44 2233\n");
 }
 
 // LRM 11.5.1: a write through a select "shall only affect the bits that are in
@@ -556,128 +405,200 @@ TEST_CASE("a constant x index into a one-bit vector reads x and writes nothing (
           "0\n");
 }
 
-TEST_CASE("array query functions (LRM 20.7): $size/$dimensions/$left/... fold to constants") {
-    // All eight are constant type/bounds queries for a fixed-size operand, so
-    // slang folds them; every string below matches iverilog v13 exactly (it
-    // supports these on fixed arrays, unlike a multi-dim packed *select*).
+// LRM 20.7: a dimension number that is only known at run time. It counts as the number it
+// is, whatever its width and sign; a dimension the operand does not have, a variable-sized
+// one past the first (20.7.1) and an associative one without an integral index give x.
+TEST_CASE("array query functions (LRM 20.7): a run-time dimension number") {
     constexpr std::string_view src = R"(
+        module sub;
+            int f [3][4];
+        endmodule
         module t;
-            logic [15:0]     v;
-            logic [0:7]      asc;              // ascending, negative increment
-            logic [3:0][7:0] a;                // packed 2-D
-            logic [7:0]      mem [0:15];       // unpacked 1-D
-            logic [7:0]      m2  [3:0][0:9];   // unpacked 2-D
+            sub u();
+            string s = "abc";
+            bit dd [][3];
+            int as [string][3];
+            int aw [*];
+            int ia [3][string];
+            integer n;
+            bit b;
+            real r;
+            int i = 1;
+            bit signed [1:0] neg;
+            logic [69:0] big;
+            `define SHOW(x, n) $display("%0d %0d %0d %0d %0d %0d", $left(x, n), \
+                $right(x, n), $low(x, n), $high(x, n), $increment(x, n), $size(x, n))
             initial begin
-                $display("v L%0d R%0d H%0d Lo%0d I%0d S%0d D%0d",
-                         $left(v), $right(v), $high(v), $low(v), $increment(v), $size(v), $dimensions(v));
-                $display("asc L%0d R%0d H%0d Lo%0d I%0d",
-                         $left(asc), $right(asc), $high(asc), $low(asc), $increment(asc));
-                $display("a S%0d D%0d bits%0d", $size(a), $dimensions(a), $bits(a));
-                $display("a2 L%0d R%0d S%0d", $left(a, 2), $right(a, 2), $size(a, 2));
-                $display("mem S%0d L%0d H%0d D%0d UD%0d",
-                         $size(mem), $left(mem), $high(mem), $dimensions(mem), $unpacked_dimensions(mem));
-                $display("m2 S%0d Sd2%0d D%0d UD%0d",
-                         $size(m2), $size(m2, 2), $dimensions(m2), $unpacked_dimensions(m2));
+                dd = new [5];
+                for (n = 1; n <= 2; n++) begin
+                    `SHOW(s, n);
+                    `SHOW(dd, n);
+                    `SHOW(as, n);
+                    `SHOW(aw, n);
+                    `SHOW(ia, n);
+                end
+                b = 0; $display("%0d", $size(dd, b));
+                neg = -2; $display("%0d", $size(dd, neg));
+                big = {1'b1, 69'd1}; $display("%0d", $size(dd, big));
+                $display("%0d %0d %0d", $size(aw, 2), $dimensions(u.f), $unpacked_dimensions(u.f));
+                // The number is evaluated even where no dimension can answer.
+                $display("%0d %0d", $size(r, i++), i);
             end
         endmodule
     )";
-    CHECK(run_capture(src) ==
-          "v L15 R0 H15 Lo0 I1 S16 D1\n"
-          "asc L0 R7 H7 Lo0 I-1\n"
-          "a S4 D2 bits32\n"
-          "a2 L7 R0 S8\n"
-          "mem S16 L0 H15 D2 UD1\n"
-          "m2 S4 Sd210 D3 UD2\n");
+    CHECK(run_capture(src) == "0 2 0 2 -1 3\n"
+                              "0 4 0 4 -1 5\n"
+                              "x x x x x x\n"
+                              "x x x x x x\n"
+                              "0 2 0 2 -1 3\n"
+                              "x x x x x x\n"
+                              "0 2 0 2 -1 3\n"
+                              "0 2 0 2 -1 3\n"
+                              "31 0 0 31 1 32\n"
+                              "x x x x x x\n"
+                              "x\nx\nx\n"
+                              "32 3 2\n"
+                              "x 2\n");
 }
 
-// $left/$right/$low/$high/$increment (LRM 20.7) do not fold for a runtime
-// dynamic array or queue (slang's own ArrayQueryFunction::getDim always
-// evaluates the operand's value, even for $left / $low / $increment, whose
-// results never actually depend on it), so they reach Clotho's own runtime
-// lowering below, alongside $size's existing path. $left / $low = 0 and
-// $increment = -1 are LRM 20.7's own UNCONDITIONAL rule for a queue or
-// dynamic array dimension -- not a runtime $left-vs-$right comparison, and
-// not special-cased for an empty (or single-element) collection: neither is
-// special, $increment stays -1. Only $right / $high (= size - 1) need the
-// runtime size. Cross-checked against Verilator 5.050 (byte-identical).
-TEST_CASE("array query functions (LRM 20.7): dynamic array / queue runtime path") {
+// docs/LRM_NOTES.md note 252: a query on an associative dimension returns integer, but a
+// 4-state value of the index type where that is wider than 32 bits.
+TEST_CASE("array query functions (LRM 20.7): the result type of an associative dimension") {
     constexpr std::string_view src = R"(
         module t;
-            int d[]; int q[$];
-            function automatic int sum_bounds(int a[]);
-                return $left(a) + $right(a) + $low(a) + $high(a) + $increment(a) + $size(a);
+            int w [longint];
+            int m [byte];
+            integer n = 1;
+            initial begin
+                $display("%0d %0d %0d %0d", $low(w), $high(w, n), $low(m), $bits($high(w)));
+                w[-5] = 1;
+                w[64'sd1099511627776] = 1;
+                $display("%0d %0d %0d %0d", $low(w), $high(w, n), $right(w), $size(w));
+                $display("%0d %0d %0d", $typename($low(m)) == "integer", $increment(m), $bits($low(m, n)));
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "x x x 64\n"
+                              "-5 1099511627776 9223372036854775807 2\n"
+                              "1 -1 32\n");
+}
+
+// docs/LRM_NOTES.md note 252: with a number only known at run time, the type over an
+// unsigned index wider than 32 bits still holds the bounds of the other dimensions.
+TEST_CASE("array query functions (LRM 20.7): a run-time number on a fixed dimension under a wide index") {
+    constexpr std::string_view src = R"(
+        module t;
+            int a [longint unsigned][-3:3];
+            int n = 2;
+            initial $display("%0d %0d %0d", $left(a, n), $increment(a, n), $left(a, n) < 0);
+        endmodule
+    )";
+    CHECK(run_capture(src) == "-3 -1 1\n");
+}
+
+// A constant function and the running design give one value of one width.
+TEST_CASE("array query functions (LRM 20.7): a constant function answers as at run time") {
+    constexpr std::string_view src = R"(
+        module t;
+            function automatic logic [79:0] f(int n);
+                int a [longint][3];
+                return {8'hAA, $size(a, n)};
             endfunction
+            localparam logic [79:0] C2 = f(2), C9 = f(9);
+            int two = 2, nine = 9;
             initial begin
-                d = new [5]; q = {1,2,3};
-                $display("d: size=%0d left=%0d right=%0d low=%0d high=%0d inc=%0d dims=%0d ud=%0d",
-                         $size(d), $left(d), $right(d), $low(d), $high(d), $increment(d), $dimensions(d),
-                         $unpacked_dimensions(d));
-                $display("q: size=%0d left=%0d right=%0d low=%0d high=%0d inc=%0d dims=%0d ud=%0d",
-                         $size(q), $left(q), $right(q), $low(q), $high(q), $increment(q), $dimensions(q),
-                         $unpacked_dimensions(q));
-                d = new [0];
-                $display("empty: size=%0d right=%0d high=%0d inc=%0d", $size(d), $right(d), $high(d), $increment(d));
-                d = new [1];
-                $display("one: right=%0d inc=%0d", $right(d), $increment(d));
-                d = new [4];
-                $display("dim1: left=%0d right=%0d", $left(d, 1), $right(d, 1));
-                $display("formal: %0d", sum_bounds(d));
+                $display("%h %h", C2, C9);
+                $display("%h %h", f(two), f(nine));
             end
         endmodule
     )";
-    CHECK(run_capture(src) ==
-          "d: size=5 left=0 right=4 low=0 high=4 inc=-1 dims=2 ud=1\n"
-          "q: size=3 left=0 right=2 low=0 high=2 inc=-1 dims=2 ud=1\n"
-          "empty: size=0 right=-1 high=-1 inc=-1\n"
-          "one: right=0 inc=-1\n"
-          "dim1: left=0 right=3\n"
-          "formal: 9\n");
+    CHECK(run_capture(src) == "00aa0000000000000003 00aaxxxxxxxxxxxxxxxx\n"
+                              "00aa0000000000000003 00aaxxxxxxxxxxxxxxxx\n");
 }
 
-// A dimension argument out of range for the operand's total dimension count
-// is a slang FRONTEND diagnostic ("N is not a valid dimension for '...'"),
-// not a runtime 'x, for a dynamically-sized operand exactly as for a fixed
-// one -- verified directly against clotho and unaffected by the runtime
-// path above (checkArguments / checkDim run during binding, before Clotho
-// ever lowers the call). Pinned here so a change to that boundary is caught.
-// TODO(#167): LRM 20.7 returns 'x for an out-of-range dimension; slang rejects it.
-TEST_CASE("array query functions (LRM 20.7): an out-of-range dimension on a dynamic operand is unsupported") {
-    const LowerResult r = lower_text(R"(
+// LRM 20.7 (docs/LRM_NOTES.md, note 981): a query on a variable is a constant only if the
+// outermost dimension of its first argument is fixed, whatever the number and function.
+TEST_CASE("array query functions (LRM 20.7): a constant query of a variable-sized operand is an error") {
+    for (const std::string_view call : { "$size(aw, 2)",
+                                         "$size(q, 5)",
+                                         "$size(q, 2)",
+                                         "$size(dd, 2)",
+                                         "$size(ai, 2)",
+                                         "$dimensions(dd)",
+                                         "$size(s)" }) {
+        CAPTURE(call);
+        const LowerResult r = lower_text(std::format(
+          "module t; int aw[*]; int q[$]; int dd[][3]; int ai[int][3]; string s; localparam X = {}; endmodule",
+          call));
+        CHECK_FALSE(r.ok);
+        CHECK(r.diagnostic_text().find("not allowed in a constant expression") != std::string::npos);
+    }
+}
+
+// The elements and inner dimensions of an operand with a fixed outermost dimension do not
+// matter, and a query on a constant is a constant.
+TEST_CASE("array query functions (LRM 20.7): which queries are constants") {
+    constexpr std::string_view src = R"(
+        interface bus_if; endinterface
         module t;
-            int d[];
+            class C; endclass
+            string names [3];
+            C cs [4];
+            string s2 [2][5];
+            event e [3];
+            chandle h [4];
+            virtual bus_if v [5];
+            int f2 [3][];
+            int dd [][3];
+            int ai [int][3];
+            localparam int P [] = '{1, 2};
+            typedef int T [3][];
+            localparam int N1 = $size(names), N2 = $size(cs), N3 = $size(s2, 2);
+            localparam int N4 = $size(e), NH = $size(h), NV = $size(v);
+            localparam int N7 = $size(f2), NP = $size(P), NT = $size(T);
+            localparam integer NX = $size(f2, 5);
+            // How many dimensions a string element adds is #816.
+            localparam integer NA = $dimensions(names);
             initial begin
-                d = new [4];
-                $display("%0d", $left(d, 3));
+                dd = new [3];
+                $display("%0d %0d %0d %0d %0d %0d", N1, N2, N3, N4, NH, NV);
+                $display("%0d %0d %0d %0d", N7, NP, NT, NX);
+                $display("%0d %0d %0d %0d", $size(dd, 2), $size(ai, 2), $dimensions(dd), $unpacked_dimensions(dd));
             end
         endmodule
-    )");
-    clotho::test::check_error(r, ErrorReason::Unsupported, "not a valid dimension");
+    )";
+    CHECK(run_capture(src) == "3 4 5 3 4 5\n3 2 3 x\n3 3 3 2\n");
 }
 
-// A dimension argument that is not itself a compile-time constant cannot be
-// resolved by Clotho's runtime lowering either (LRM 20.7.1 only defines the
-// dim-absent/dim=1 and fixed-inner-dimension shapes, both of which fold);
-// refused loudly rather than silently treated as dim 1.
-TEST_CASE("array query functions (LRM 20.7): a non-constant dimension argument on a dynamic operand is refused") {
-    const LowerResult r = lower_text(R"(
+// In a constant function an answer the type gives evaluates no operand, as at run time.
+TEST_CASE("array query functions (LRM 20.7): a constant function evaluates the operand as run time does") {
+    constexpr std::string_view src = R"(
         module t;
-            int d[];
-            initial begin
-                int k;
-                d = new [4];
-                k = 1;
-                $display("%0d", $left(d, k));
-            end
+            function automatic int f();
+                int q[$][$];
+                int i = 0;
+                int s = $left(q[i++]);
+                return i;
+            endfunction
+            localparam int C = f();
+            initial $display("%0d %0d", C, f());
         endmodule
-    )");
-    clotho::test::check_error(r, ErrorReason::Unsupported, "non-constant dimension argument");
+    )";
+    CHECK(run_capture(src) == "0 0\n");
 }
 
-// LRM 20.7.1 makes this one constant dimension an error: it names a variable-sized
-// dimension other than the first.
-TEST_CASE("array query functions (LRM 20.7.1): a variable-sized inner dimension is illegal") {
-    const LowerResult r = lower_text("module t; int a[3][][5]; initial $display($size(a, 2)); endmodule");
-    clotho::test::check_error(r, ErrorReason::Illegal, "dynamically sized dimension");
+// LRM 20.7: the return type is integer. A constant number types the call the same way in
+// a branch that a constant rules out as in any other.
+TEST_CASE("array query functions (LRM 20.7): the type does not depend on whether the branch is taken") {
+    constexpr std::string_view src = R"(
+        module t;
+            int w [longint unsigned][-3:3];
+            localparam Z = 0;
+            int z = 0;
+            initial $display("%0d %0d", $bits(Z ? $left(w, 2) : 5), $bits(z ? $left(w, 2) : 5));
+        endmodule
+    )";
+    CHECK(run_capture(src) == "32 32\n");
 }
 
 // The `iff` guard (LRM 9.4.2.3) must be honored, not dropped: a posedge with the
@@ -769,13 +690,6 @@ size_t count_of(const std::string& hay, std::string_view needle) {
         ++n;
     }
     return n;
-}
-
-// Loads of data. A load of a pointer reads a signal's address out of the instance's
-// record before the select says whether any access follows, so it is an address that
-// the optimizer drops, not an access.
-size_t data_loads(const std::string& ir) {
-    return count_of(ir, " = load ") - count_of(ir, " = load ptr");
 }
 
 } // namespace
@@ -885,24 +799,6 @@ TEST_CASE("a constant select hanging over its element writes only the element's 
         endmodule
     )") == "44332211 44332211\n"
            "4433221d\n");
-}
-
-TEST_CASE("a constant index outside a fixed array reads the default and writes nothing") {
-    CHECK(run_capture(R"(
-        module t;
-            logic [7:0] mem [0:3];
-            bit   [7:0] bm [0:3];
-            localparam PX = 1'bx;
-            initial begin
-                mem[0] = 8'h11; bm[0] = 8'h11;
-                mem[5] = 8'hff; mem[-1] = 8'hff; bm[5] = 8'hff; mem[PX] = 8'hff;
-                mem[5] <= 8'hff; bm[-1] <= 8'hff;
-                #1 $display("%h %h %h %h %h", mem[5], mem[-1], bm[5], mem[PX], mem[0]);
-                $display("%b %b", mem[4][0], bm[4][0]);
-            end
-        endmodule
-    )") == "xx xx 00 xx 11\n"
-           "x 0\n");
 }
 
 // a dynamic select branches to a plain fast path when its index is known

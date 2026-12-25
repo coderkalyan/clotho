@@ -184,7 +184,8 @@ void Lowerer::emit_sync_ctor(const slang::ast::ClassType&       sync,
         const ir::ExtraSlice else_r = b.close_region();
         b.cond(bad, then_r, else_r, l, /*unlikely=*/true);
     }
-    b.store(b.member_select(b.handle_deref(handle, class_ref, l), is_mbx ? kMbxBound : kSemKeys, class_ref, l), arg, l);
+    b.assign(
+      b.member_select(b.handle_deref(handle, class_ref, l), is_mbx ? kMbxBound : kSemKeys, class_ref, l), arg, l);
 }
 
 // Whether `sub` is one of the built-in synchronization classes' methods (LRM
@@ -341,7 +342,7 @@ void Lowerer::emit_weak_ctor(std::span<const Expression* const> actuals,
         internal_error("internal: weak_reference::new takes the referent and nothing else");
     }
     const ir::Index referent = lower_expr(*actuals[0], b);
-    b.store(b.member_select(b.handle_deref(handle, class_ref, l), kWeakReferent, class_ref, l), referent, l);
+    b.assign(b.member_select(b.handle_deref(handle, class_ref, l), kWeakReferent, class_ref, l), referent, l);
 }
 
 // The object a built-in method of `weak_reference`, `semaphore` or `mailbox` acts
@@ -352,11 +353,8 @@ std::pair<ir::Index, ir::Ref> Lowerer::builtin_receiver(const CallExpression& ca
     if (const Expression* recv = call.thisClass(); recv != nullptr) {
         return { lower_expr(*recv, b), lower_type(*recv->type) };
     }
-    if (ctor_this_) {
-        return { ctor_this_->handle, ctor_this_->cls };
-    }
-    if (fn_ctx_ != nullptr && fn_ctx_->has_this) {
-        return { this_handle(b, loc(call)), fn_ctx_->this_class };
+    if (const std::optional<ThisObject> object = current_object(b, loc(call))) {
+        return { object->handle, object->cls };
     }
     // slang resolves a non-static method call against an object or not at all.
     internal_error("internal: built-in method '" + std::string(call.getSubroutineName()) + "' called on no object");
@@ -391,7 +389,7 @@ std::optional<ir::Index> Lowerer::lower_weak_method(const CallExpression&   call
         // LRM 8.30.4. An ordinary store, so a wait on get() sees it.
         const ir::Place dst  = referent();
         const ir::Index null = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l);
-        b.store(dst, null, l);
+        b.assign(dst, null, l);
         return std::nullopt;
     }
     // Every method of LRM 8.30 is handled above; a fifth would come from a slang
@@ -539,7 +537,7 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
         const ir::Index n   = count();
         const ir::Place dst = field(kSemKeys);
         const ir::Index val = b.binary(hir::Inst::Tag::Add, keys(), n, l);
-        b.store(dst, val, l);
+        b.assign(dst, val, l);
         b.sync_ctl(ir::SyncOp::WakeHead, sync_site_seq_++, qwords(), l);
         return std::nullopt;
     }
@@ -554,7 +552,7 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
         const ir::Index taken = b.binary(hir::Inst::Tag::Sub, keys(), n, l);
         const ir::Index kept  = keys();
         const ir::Index val   = b.select(ok, taken, kept, l);
-        b.store(dst, val, l);
+        b.assign(dst, val, l);
         const ir::Index granted = b.constant(module_.pool.put_int(int_ty, 1), l);
         const ir::Index denied  = b.constant(module_.pool.put_int(int_ty, 0), l);
         return b.select(ok, granted, denied, l);
@@ -579,7 +577,7 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
           l);
         const ir::Place dst = field(kSemKeys);
         const ir::Index val = b.binary(hir::Inst::Tag::Sub, keys(), n, l);
-        b.store(dst, val, l);
+        b.assign(dst, val, l);
         return std::nullopt;
     }
     // Every method of LRM 15.3 is handled above; a new one would arrive with a
@@ -606,7 +604,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
     const auto field = [&](uint32_t idx) {
         return b.member_select(b.handle_deref(handle, ref, l), idx, ref, l);
     };
-    const auto size  = [&] { return b.queue_size(field(kMbxFifo), fifo_ty, l); };
+    const auto size   = [&] { return b.container_size(field(kMbxFifo), l); };
     const auto bound  = [&] { return b.load(field(kMbxBound), l); };
     const auto zero64 = [&] { return b.constant(module_.pool.put_int(i64, 0), l); };
     const auto one32  = [&] { return b.constant(module_.pool.put_int(int_ty, 1), l); };
@@ -645,10 +643,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         // or a nested container.
         return lower_container_element_value(*call.arguments()[0], fifo_ty, b, l);
     };
-    // The destination of `get` / `peek` and their non-blocking forms. LRM 15.4.5
-    // wants "a valid left-hand expression", so it is lowered as an ordinary
-    // assignment target -- which admits a bit or part select, where the `ref`
-    // argument ABI would refuse one.
+    // The destination of `get` / `peek` and their non-blocking forms, a `ref` (LRM 15.4.5).
     const auto dest = [&]() -> const Expression& {
         if (call.arguments().size() != 1) {
             internal_error("internal: mailbox::" + std::string(sub.name) + " without exactly one argument");
@@ -659,34 +654,13 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         }
         return *a;
     };
-    // Copy one retrieved message into the destination. slang types the actual as
-    // T exactly (it is a `ref T` formal), so nothing is converted -- but WHICH
-    // copy verb applies is the element type's business, exactly as it is for a
-    // queue element: a plane or a string stores, a nested container deep-copies
-    // through its own runtime verb, and an aggregate copies whole. So a retrieved
-    // message is a value for the first kind and a place for the other two.
-    const ValueCat elem_cat   = value_cat(elem_ty);
-    const auto     store_dest = [&](ir::Place dst, const ir::Operand& value) {
-        switch (elem_cat) {
-            case ValueCat::scalar:
-            case ValueCat::string:
-                b.store(dst, ir::as_value(value), l);
-                return;
-            case ValueCat::handle: {
-                const ir::Type  et  = std::get<ir::Type>(module_.pool.get(elem_ty));
-                const ir::Place src = std::get<ir::Place>(value);
-                if (et.kind == ir::Type::Kind::Queue) {
-                    b.queue_copy(dst, src, elem_ty, l);
-                } else if (et.kind == ir::Type::Kind::Assoc) {
-                    b.assoc_copy(dst, src, elem_ty, l);
-                } else {
-                    b.dyn_array_copy(dst, src, elem_ty, l);
-                }
-                return;
-            }
-            case ValueCat::aggregate:
-                emit_agg_copy(dst, std::get<ir::Place>(value), elem_ty, hir::Inst::Tag::Store, b, l);
-                return;
+    // Assign one retrieved message, a value or the place of one, to the destination, which has
+    // its type.
+    const auto deliver = [&](const AssignTarget& to, const ir::Operand& msg) {
+        if (const auto* place = std::get_if<ir::Place>(&msg)) {
+            write_target_from(to, *place, *to.expr->type, b, l);
+        } else {
+            write_target(to, ir::as_value(msg), b, l);
         }
     };
 
@@ -708,11 +682,11 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
             const ir::Place peek_head = field(kMbxPeekHead);
             const ir::Place peek_tail = field(kMbxPeekTail);
             emit_mbx_message_arrived(get_head, get_tail, peek_head, peek_tail, b, l);
-            b.store(res, one32(), l);
+            b.assign(res, one32(), l);
         }
         const ir::ExtraSlice then_r = b.close_region();
         b.open_region();
-        b.store(res, zero32(), l);
+        b.assign(res, zero32(), l);
         const ir::ExtraSlice else_r = b.close_region();
         b.cond(room, then_r, else_r, l);
         return b.load(res, l);
@@ -721,32 +695,32 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         // LRM 15.4.6 / 15.4.8: 0 on an empty mailbox, else retrieve (or copy)
         // and return a positive integer. A negative return is 15.4.9's typeless
         // mailbox only -- here slang has already type-checked the actual.
-        const bool        consume = sub.name == "try_get";
-        const Expression& d       = dest();
-        const ir::Place   dst     = lower_lvalue(d, b, Access::Write);
-        const ir::Place   res     = make_arg_temp(int_ty, b, l);
-        const ir::Index   avail   = has_msg();
+        const bool         consume = sub.name == "try_get";
+        const Expression&  d       = dest();
+        const AssignTarget dst     = bind_place(d, b);
+        const ir::Place    res     = make_arg_temp(int_ty, b, l);
+        const ir::Index    avail   = has_msg();
         b.open_region();
         {
             if (consume) {
-                store_dest(dst, b.queue_pop(field(kMbxFifo), /*front=*/true, fifo_ty, l));
+                deliver(dst, b.queue_pop(field(kMbxFifo), /*front=*/true, fifo_ty, l));
                 // Room freed: hand off to the head of the send queue.
                 b.sync_ctl(ir::SyncOp::WakeHead, sync_site_seq_++, qwords(kMbxPutHead, kMbxPutTail), l);
             } else {
                 const ir::Place fifo = field(kMbxFifo);
                 const ir::Index at0  = zero64();
-                store_dest(dst, read(b.elem_select(fifo, at0, fifo_ty, l), elem_ty, b, l));
+                deliver(dst, read(b.elem_select(fifo, at0, fifo_ty, l), elem_ty, b, l));
             }
-            b.store(res, one32(), l);
+            b.assign(res, one32(), l);
         }
         const ir::ExtraSlice then_r = b.close_region();
         b.open_region();
         if (names_assoc_entry(d)) {
             // The argument is a `ref`, and passing an entry by reference allocates it (LRM
             // 7.8.7) whatever the call does with it.
-            store_dest(dst, read(dst, elem_ty, b, l));
+            deliver(dst, read(std::get<ir::Place>(dst.storage), elem_ty, b, l));
         }
-        b.store(res, zero32(), l);
+        b.assign(res, zero32(), l);
         const ir::ExtraSlice else_r = b.close_region();
         b.cond(avail, then_r, else_r, l);
         return b.load(res, l);
@@ -771,12 +745,12 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
     if (sub.name == "get") {
         const uint32_t                 site  = sync_site_seq_++;
         // The argument is a `ref` (LRM 13.5.2): the call names it, not the end of the wait.
-        const ir::Place                dst   = lower_lvalue(dest(), b, Access::Write);
+        const AssignTarget             dst   = bind_place(dest(), b);
         const std::array<ir::Place, 2> qw    = qwords(kMbxGetHead, kMbxGetTail);
         const ir::Index                empty = qempty(kMbxGetHead);
         emit_sync_park_loop(site, qw, empty, [&] { return has_msg(); }, /*require_head=*/true, b, l);
         const ir::Operand msg = b.queue_pop(field(kMbxFifo), /*front=*/true, fifo_ty, l);
-        store_dest(dst, msg);
+        deliver(dst, msg);
         b.sync_ctl(ir::SyncOp::WakeHead, sync_site_seq_++, qwords(kMbxPutHead, kMbxPutTail), l);
         return std::nullopt;
     }
@@ -787,14 +761,14 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         // the arrival-order rule of 15.4.5: it consumes nothing, so it can
         // starve nobody. Hence its own queue, woken as a set, and a fast path
         // that only asks whether a message is there.
-        const uint32_t  site = sync_site_seq_++;
-        const ir::Place dst  = lower_lvalue(dest(), b, Access::Write);
-        const ir::Index any  = b.constant(module_.pool.put_int(make_int_type(1, false), 1), l);
+        const uint32_t     site = sync_site_seq_++;
+        const AssignTarget dst  = bind_place(dest(), b);
+        const ir::Index    any  = b.constant(module_.pool.put_int(make_int_type(1, false), 1), l);
         emit_sync_park_loop(site, qwords(kMbxPeekHead, kMbxPeekTail), any, [&] { return has_msg(); },
                             /*require_head=*/false, b, l);
         const ir::Place   fifo = field(kMbxFifo);
         const ir::Index at0  = zero64();
-        store_dest(dst, read(b.elem_select(fifo, at0, fifo_ty, l), elem_ty, b, l));
+        deliver(dst, read(b.elem_select(fifo, at0, fifo_ty, l), elem_ty, b, l));
         return std::nullopt;
     }
     // Every method of LRM 15.4 is handled above; a new one would arrive with a
@@ -831,9 +805,14 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
     const ir::Ref       u64  = make_int_type(64, false);
     const auto          args = call.arguments();
     if (sub.name == "pre_randomize" || sub.name == "post_randomize") {
-        // The synthesized default is empty (a user override is not BuiltIn and
-        // never reaches here), so an explicit call — typically
-        // `super.pre_randomize()` — has nothing to run.
+        // The synthesized default is empty. Through a class handle it reaches
+        // here only when no class up the chain declares a hook
+        // (called_subroutine), so there is nothing to run but the receiver.
+        // Through an interface class handle the implementing class's hook is
+        // not reached (#696).
+        if (call.thisClass() != nullptr) {
+            (void)lower_expr(*call.thisClass(), b);
+        }
         return std::nullopt;
     }
     if (sub.name == "srandom" || sub.name == "rand_mode") {
@@ -902,7 +881,7 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
         if (is_get) {
             for (uint32_t k = 0; k < 4; ++k) {
                 const ir::Index word = emit_randops_dispatch(*clt, self, op(kRandOpStateGet + k), zero, b, l);
-                b.store(word_lv(k), word, l);
+                b.assign(word_lv(k), word, l);
             }
             return b.proc_query(ir::ProcOp::StateFormat,
                                 std::array<ir::Index, 1>{ ir::place_as_value(state) },

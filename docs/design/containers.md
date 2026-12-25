@@ -146,14 +146,16 @@ any of that. As loops, the methods work for every element type, including 4-stat
 values wider than 64 bits, reals, strings and packed structs, and the clause can
 be any expression.
 
-**Sorting** has two paths. A bare `sort` or `rsort` of an integral element of at
-most 64 bits, or a real, calls a runtime sort: the element is its own key, so two
-equal elements are indistinguishable and any sorting algorithm is correct. Once
-the key differs from the element (a `with` clause, a string, a wider value), equal
-keys become observable, so Clotho uses a stable merge sort over an index
-permutation, evaluating the key at each comparison, and sorts `rsort` descending
-directly rather than reversing an ascending sort, which would reverse each group
-of equal keys.
+**Sorting** is done by the runtime (`Sort.cpp`). A `with` clause is evaluated once
+for each element, in order, by a loop in generated code that stores the results in a
+temporary dynamic array of keys; without a clause the elements are the keys. The
+runtime then runs no part of the design. It reads the first 64 bits of each key
+into a number whose order is the key's own, so most comparisons are between two
+integers whatever the key's type, and compares the rest of a string or a wider
+integer only when those are equal. Equal keys keep the order of their elements, in
+`rsort` too: it turns the comparison around, because reversing an ascending sort
+would reverse each group of equal keys. Elements move as whole slots and are never
+copied.
 
 **Unknown values in a sort.** Comparing a value with an x or z bit yields x, and a
 sort needs a comparison that is consistent. Treating x as false is not: for two
@@ -182,11 +184,12 @@ also compiled to LLVM bitcode, embedded in Clotho, and linked into each design's
 module before optimization, so a queue operation in a hot loop can be inlined
 with its element descriptor known: the element size, the element kind and the
 call to copy or destroy an element fold to constants. Push and pop always
-inline. Insert, delete and range append loop over elements, so each is instead
-copied once per element type and kept out of line. A call in a process that runs
+inline. Insert and delete loop over elements, so each is instead copied once per
+element type and kept out of line. A call in a process that runs
 once, outside every loop (an `initial` or `final` body), is marked cold and
 stays a runtime call, since inlining it would cost compile time for nothing.
-Growing the buffer and freeing it always stay runtime calls.
+Growing the buffer, freeing it and the operations on a whole queue always stay
+runtime calls.
 
 Copying and destroying an element is also written once (`src/runtime/Element.h`), as
 a loop over the leaves its descriptor lists. The bitcode has these functions too, and
@@ -215,10 +218,6 @@ associative arrays apart from that encoder.
 - **Two arrays of one type can differ in storage.** A plain unpacked-array variable
   drops the z word of its elements when none can be z, so the key table of such a
   variable is not the one of its type.
-- **The runtime sort's shortcuts** (an unstable algorithm, `rsort` as a reversed
-  `sort`) are correct only because equal elements there are byte-identical. A
-  4-state element breaks that, so 4-state bare sorts use a separate stable
-  comparator.
 - **A container argument inside another container** must go through a temporary
   for `output` and `inout`, or a blocked task writes through a moved pointer.
 
@@ -232,5 +231,3 @@ associative arrays apart from that encoder.
   length): byte order would no longer be numeric order.
 - **Array methods as runtime routines with a generated per-element callback**:
   no way to give the callback the caller's variables.
-- **Precomputing sort keys**: it costs storage proportional to the array and
-  would behave differently from `unique`, which evaluates its clause per element.

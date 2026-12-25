@@ -1,0 +1,4 @@
+string "a b";
+empty string "";
+enum OFF;
+short "a b";OFF;

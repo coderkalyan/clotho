@@ -107,6 +107,9 @@ struct LowerError {
     ErrorReason    reason;
     std::string    message;
     ir::SourceSpan span;
+    // Declaration whose failure is cached and may be rethrown; recover prints
+    // each declaration's error once while still marking the design poisoned.
+    const Symbol* decl = nullptr;
 
     [[nodiscard]] Diagnostic diagnostic(Severity severity = Severity::Error) const {
         return Diagnostic{ .severity = severity,
@@ -156,6 +159,53 @@ private:
     }
 };
 
+// Walk everything a randsequence block can read. slang's generic ASTVisitor
+// stops dead at RandSequenceStatement (it has neither visitExprs nor
+// visitStmts) and RandSeqProductionSymbol::visitExprs deliberately skips code
+// blocks, so the walk has to be spelled out.
+template<typename V>
+void visit_randseq(const slang::ast::RandSequenceStatement& rs, V& v) {
+    using Prod = slang::ast::RandSeqProductionSymbol;
+    for (const Prod* p : rs.productions) {
+        if (p == nullptr) {
+            continue;
+        }
+        for (const slang::ast::FormalArgumentSymbol* fa : p->arguments) {
+            if (const slang::ast::Expression* dv = fa->getDefaultValue()) {
+                dv->visit(v);
+            }
+        }
+        p->visitExprs(v);
+        for (const Prod::Rule& rule : p->getRules()) {
+            for (const Prod::ProdBase* prod : rule.prods) {
+                if (prod->kind != Prod::ProdKind::CodeBlock) {
+                    continue;
+                }
+                if (const slang::ast::Statement* s = prod->as<Prod::CodeBlockProd>().block->tryGetStatement()) {
+                    s->visit(v);
+                }
+            }
+            if (rule.codeBlock) {
+                if (const slang::ast::Statement* s = rule.codeBlock->block->tryGetStatement()) {
+                    s->visit(v);
+                }
+            }
+        }
+    }
+}
+
+// The base of a scan of procedural code that decides where an automatic lives or
+// how it is waited on. A fork or a wait in a randsequence code block counts as
+// one anywhere else in the body, so every such scan derives from this and sees
+// the same statements. A derived scan with a `handle` of its own says
+// `using BodyVisitor<Derived>::handle;`.
+template<class Derived>
+struct BodyVisitor : slang::ast::ASTVisitor<Derived, VisitFlags::AllGood> {
+    void handle(const slang::ast::RandSequenceStatement& rs) {
+        visit_randseq(rs, static_cast<Derived&>(*this));
+    }
+};
+
 // Walks a procedural block body for any real (`#1.5`-style) delay: a `#delay`
 // statement or an intra-assignment delay whose amount is floating. Existence-only
 // (stops mattering once `found` is set), so it never needs to descend further,
@@ -185,6 +235,20 @@ bool subroutine_has_real_delay(const SubroutineSymbol& sub);
 // resolvers decide which properties get them; the design-wide pre-pass and the
 // wait lowering MUST agree, so both call these and nothing else.
 
+// Whether a call to `randomize` is `std::randomize` (LRM 18.12), which acts on
+// the variables named as its arguments, if any, and on no object.
+bool is_scope_randomize(const slang::ast::CallExpression& call);
+
+// The `pre_randomize` / `post_randomize` that `clt` runs: the nearest one a class
+// of its chain declares, or null (LRM 18.6.2).
+const slang::ast::SubroutineSymbol* find_rand_hook(const slang::ast::ClassType& clt, std::string_view name);
+
+// The subroutine a call to a user subroutine names (subroutine index 0). slang
+// resolves a hook call on a class declaring none to its own empty built-in; this
+// is the inherited hook instead, where there is one. Every pass that follows a
+// callee goes through here.
+const slang::ast::SubroutineSymbol& called_subroutine(const slang::ast::CallExpression& call);
+
 const slang::ast::ClassPropertySymbol* instance_class_prop(const Expression& e);
 
 bool is_notified_container(const slang::ast::Type& ty);
@@ -197,6 +261,9 @@ enum class Access : uint8_t {
     Read,
     Write,
 };
+
+// What a container built-in method does to its receiver (LRM 7.9 / 7.10 / 7.12).
+Access method_access(std::string_view name);
 
 // What a store to a property of this type can classify, and therefore which change
 // notifiers the property may carry (LRM 9.4.2: "any change in the value").
@@ -247,6 +314,9 @@ bool is_process_class(const slang::ast::ClassType& clt);
 // and writes none: its arguments are the superclass's and it does nothing but
 // `super.new(default)` (LRM 8.17). slang gives it no body and no `this`.
 bool is_implicit_default_ctor(const slang::ast::SubroutineSymbol& ctor);
+
+// Whether `cgt` is declared in a class (LRM 19.4).
+bool is_embedded(const slang::ast::CovergroupType& cgt);
 
 // The base construction that is part of constructing a class (LRM 8.7, 8.13, 8.15,
 // 8.17), however it is spelled. Lowering alone asks for it: the scans of called code
@@ -327,6 +397,7 @@ struct ClassPropReadScan : slang::ast::ASTVisitor<ClassPropReadScan, VisitFlags:
     void handle(const MemberAccessExpression& ma);
     void handle(const CallExpression& call);
     void handle(const slang::ast::ElementSelectExpression& es);
+    void handle(const VariableDeclStatement& d);
 
     // An event member or element of an aggregate class property, which `wait` parks on
     // like an event property (event_props).
@@ -400,6 +471,7 @@ struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGo
     void handle(const slang::ast::NamedValueExpression& e);
     void handle(const slang::ast::HierarchicalValueExpression& e);
     void handle(const MemberAccessExpression& ma);
+    void handle(const VariableDeclStatement& d);
 };
 
 CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides);
@@ -463,7 +535,9 @@ struct WaitedProps {
 
 // The pre-pass itself: every `@`/`wait` in the design, contributing the edges its
 // operand's property needs. Runs once over the whole AST before any top is lowered.
-struct WaitPropScan : slang::ast::ASTVisitor<WaitPropScan, VisitFlags::AllGood> {
+struct WaitPropScan : BodyVisitor<WaitPropScan> {
+    using BodyVisitor<WaitPropScan>::handle;
+
     WaitedProps* out = nullptr;
 
     void handle(const slang::ast::SignalEventControl& ev);
@@ -583,8 +657,17 @@ bool same_member_read(const MemberAccessExpression& a, const MemberAccessExpress
 // static subscription cannot name either, so a body that reads one waits in its own
 // code (Lowerer::emit_inferred_park).
 struct HandleReads {
-    std::vector<const MemberAccessExpression*> vif;
-    std::vector<const Expression*>             props;
+    struct Vif {
+        const MemberAccessExpression* read;
+        // The process writes nothing the handle expression reads, so the handle it
+        // evaluates to after the body is the one the body read through
+        // (SensitivityCollector::mark_stable_handles).
+        bool stable_handle = false;
+        // Read only in an initializer or a `with` clause.
+        bool inner = false;
+    };
+    std::vector<Vif>               vif;
+    std::vector<const Expression*> props;
 
     bool any() const {
         return !vif.empty() || !props.empty();
@@ -615,6 +698,13 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
     std::vector<ir::Signal>                reads;   // in first-seen order
     ankerl::unordered_dense::set<uint32_t> seen;    // dedup for `reads`
     ankerl::unordered_dense::set<uint32_t> written; // assignment targets / locals
+    // Members that are the target of an assignment, through a handle or in a struct.
+    ankerl::unordered_dense::set<const slang::ast::Symbol*> written_members;
+    // What a call can change without an assignment to it: the object of a built-in method
+    // that reorders or resizes, and a `ref` argument. A task's writes are not walked at all.
+    ankerl::unordered_dense::set<const slang::ast::Symbol*> call_written;
+    bool                                                    calls_task = false;
+    void                                                    note_call_writes(const CallExpression& c);
     // User functions already descended into, so a function called from several
     // sites (or a recursive one) is walked at most once.
     ankerl::unordered_dense::set<const SubroutineSymbol*> entered;
@@ -643,6 +733,16 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
       , declare_static(declare_static) {}
 
     std::optional<ir::Signal> lookup(const ValueSymbol& sym);
+
+    // Walking a declaration initializer or a `with` clause. The class properties read
+    // there wait for mark_stable_handles, and the functions entered from there are noted
+    // apart (entered_inner).
+    bool                                                  in_inner_expression = false;
+    std::vector<const Expression*>                        inner_props;
+    ankerl::unordered_dense::set<const SubroutineSymbol*> entered_inner;
+
+    // Set HandleReads::Vif::stable_handle, once the whole body has been walked.
+    void mark_stable_handles();
 
     void record_read(const ValueSymbol& sym);
 
@@ -798,7 +898,9 @@ struct LocalRefDetector : ASTVisitor<LocalRefDetector, VisitFlags::AllGood> {
 // Every value symbol an expression references. Used by BoxCandidateScan below, which
 // needs the references of a fork child before any storage exists to filter them
 // against.
-struct ValueRefScan : ASTVisitor<ValueRefScan, VisitFlags::AllGood> {
+struct ValueRefScan : BodyVisitor<ValueRefScan> {
+    using BodyVisitor<ValueRefScan>::handle;
+
     ankerl::unordered_dense::set<const slang::ast::ValueSymbol*>* out;
     // Set when a bare non-static class property is referenced, i.e. a read through the
     // enclosing method's implicit `this`. Optional: only BoxCandidateScan cares.
@@ -856,7 +958,9 @@ inline void for_each_fork_stmt(const BlockStatement& blk, F&& fn) {
 // (docs/design/processes.md), which left a child holding a pointer into a freed
 // coroutine frame. One storage rule for all three kinds retires both problems, and
 // costs nothing in a body whose forks capture nothing.
-struct BoxCandidateScan : ASTVisitor<BoxCandidateScan, VisitFlags::AllGood> {
+struct BoxCandidateScan : BodyVisitor<BoxCandidateScan> {
+    using BodyVisitor<BoxCandidateScan>::handle;
+
     ankerl::unordered_dense::set<const slang::ast::ValueSymbol*> candidates;
     // A child reads a class property of the enclosing method through the implicit
     // `this`. The handle it needs is the method's own `this` automatic, which is not a
@@ -879,7 +983,9 @@ struct BoxCandidateScan : ASTVisitor<BoxCandidateScan, VisitFlags::AllGood> {
 // slang ValueSymbol (SubroutineSymbol::thisVar) living in localmap like any other
 // automatic, so it is captured by exactly the same machinery -- an explicit `this.p`
 // already arrived that way.
-struct ForkCaptureDetector : ASTVisitor<ForkCaptureDetector, VisitFlags::AllGood> {
+struct ForkCaptureDetector : BodyVisitor<ForkCaptureDetector> {
+    using BodyVisitor<ForkCaptureDetector>::handle;
+
     const ankerl::unordered_dense::map<const slang::ast::ValueSymbol*, uint32_t>* locals;
     // Boxed captures are NOT in `locals`: a boxed declared local has no frame slot of
     // its own, precisely so nothing initializes the variable through a slot typed as
@@ -896,6 +1002,7 @@ struct ForkCaptureDetector : ASTVisitor<ForkCaptureDetector, VisitFlags::AllGood
     void handle(const VariableDeclStatement& d);
 
     void handle(const CallExpression& call);
+
 };
 
 // Detects everything an assertion action block may not contain, for
@@ -1282,33 +1389,28 @@ struct VifDefs {
     std::vector<const slang::ast::InstanceBodySymbol*> wanted;
 };
 
-// The state of one variable a `force` or procedural `assign` can own (LRM 10.6).
-// `site` is a hidden 2-state i32 (0 = not forced, else the id of the active
-// textual force site) and `assign_site` the same for the `assign` layer. Ordinary
-// writes are gated on both; a `force` sets its site and writes unconditionally,
-// plus arms a re-eval process that re-applies its RHS while its site stays active
-// (last-force-wins); `release` clears the site and the value holds.
-//
-// The state lives beside the variable, in its own instance, and every instance of
-// the variable's type under every top carries it (join_pca_targets): code shared
-// between the instances then gates alike, and a virtual interface handle reaches
-// the state of whichever instance it names at the same def-local position as the
-// member.
-struct ForceInfo {
-    ir::Signal site{ 0 };     // force_site, always allocated
-    uint32_t   next_site = 0; // ids handed to textual force sites, 1-based
-    // Second override layer: the procedural continuous `assign` statement (LRM
-    // 10.6.1), priority below force and above ordinary procedural writes.
-    // Present only when the member is an `assign` target in some instance.
-    bool       has_assign = false;
-    ir::Signal assign_site{ 0 };
-    uint32_t   next_assign = 0;
+// The ids handed to the textual `force` and procedural `assign` statements of one
+// variable, 1-based: what its state signals hold while a statement owns it.
+struct PcaSiteIds {
+    uint32_t force  = 0;
+    uint32_t assign = 0;
 };
 
-// Design-wide force / assign targets and state, shared by every Lowerer. The
-// targets are found before anything lowers (scan_pca_targets), so every instance
-// has its state before any write of it lowers, whichever top or Lowerer that
-// write belongs to: a write through a handle may lower on the globals Lowerer.
+// Design-wide force / assign targets, shared by every Lowerer. The targets are found
+// before anything lowers (scan_pca_targets), so every instance has its state
+// (ir::Module::force_states) before any body that writes it is finished, whichever top
+// or Lowerer that body belongs to: a write through a handle may lower on the globals
+// Lowerer.
+//
+// A variable's state lives beside it, in its own instance, and every instance of the
+// variable's type under every top carries it (join_pca_targets): code shared between
+// the instances then gates alike, and a virtual interface handle reaches the state of
+// whichever instance it names at the same def-local position as the member.
+//
+// A `force` sets its site and writes unconditionally, plus arms a re-eval process that
+// re-applies its RHS while its site stays active (last-force-wins); `release` clears the
+// site and the value holds. A procedural `assign` (LRM 10.6.1) does the same one layer
+// below: its writes are dropped while a `force` holds.
 struct PcaTargets {
     // A member of an instance body some procedural block forces or assigns: every
     // instance of the body's type (hasSameType) gets state for the member at
@@ -1323,8 +1425,8 @@ struct PcaTargets {
     // A package, `$unit` or class-static variable some procedural block forces
     // or assigns: one instance, state allocated by the globals Lowerer.
     std::vector<std::pair<const slang::ast::ValueSymbol*, bool>> unscoped;
-    // Flat signal -> its state.
-    ankerl::unordered_dense::map<uint32_t, ForceInfo> vars;
+    // Flat signal -> the site ids handed out so far.
+    ankerl::unordered_dense::map<uint32_t, PcaSiteIds> ids;
 };
 
 // Walks the elaborated AST of one top module into an ir::Module.
@@ -1458,8 +1560,10 @@ public:
     // Whether the design calls $dumpvars anywhere (DumpvarsScan), known before
     // anything lowers: a static subroutine's formals are declared as dumpable
     // variables only then, so a design that never dumps pays nothing for them.
-    void set_design_dumps_vcd(bool v) {
-        design_dumps_vcd_ = v;
+    // `packages`: the variables of packages and `$unit` are dumped too.
+    void set_design_dumps_vcd(bool v, bool packages) {
+        design_dumps_vcd_      = v;
+        design_dumps_packages_ = packages;
     }
 
     // Point this Lowerer at the design-wide waited-on-property table (WaitPropScan).
@@ -1525,6 +1629,11 @@ public:
     [[nodiscard]] std::span<const Diagnostic> recovered_diags() const {
         return diags_;
     }
+    // The first port that only the missing --allow-port-coercion refuses. Raised once
+    // every instance has passed, so a port that cannot be coerced is reported as that.
+    [[nodiscard]] const std::optional<LowerError>& port_needs_flag() const {
+        return port_needs_flag_;
+    }
     [[nodiscard]] bool poisoned() const {
         return poisoned_;
     }
@@ -1586,9 +1695,14 @@ private:
     // Each raises a LowerError at the current construct, named for its ErrorReason.
     [[noreturn]] void illegal(std::string msg);
     [[noreturn]] void unsupported(std::string msg);
-    [[noreturn]] void internal_error(std::string msg);
     // `msg` names the flag that allows the construct.
     [[noreturn]] void disabled(std::string msg);
+    // What an expression that names something in a module that was not found lowers to. slang
+    // leaves it invalid and reports nothing under IgnoreUnknownModules.
+    [[noreturn]] void unresolved_reference();
+    // A bug in Clotho, which nothing may recover from: report it at the current construct
+    // and abort. No design, legal or not, may reach one.
+    [[noreturn]] void internal_error(std::string msg);
 
     // Refuse, at `where`, a value of `width` bits that no LLVM integer can hold
     // (ir::max_integer_bits; a 4-state value takes twice its width), which would
@@ -1646,7 +1760,9 @@ private:
             // %m and, worse, make a later `disable` believe it is inside a block
             // it is not (lower_disable searches this stack).
             named_blocks_.clear();
-            diags_.push_back(e.diagnostic());
+            if (e.decl == nullptr || reported_decls_.insert(e.decl).second) {
+                diags_.push_back(e.diagnostic());
+            }
             poisoned_ = true;
         }
     }
@@ -1861,11 +1977,15 @@ private:
 
     ir::FunctionId virtual_sig_id(const slang::ast::SubroutineSymbol& sub);
 
-    static bool is_super_call(const slang::ast::CallExpression& call);
+    static bool names_class_version(const slang::ast::CallExpression& call);
 
     static bool is_unpacked_array(const slang::ast::Expression& e);
 
     static bool is_unpacked_array_type(const slang::ast::Type& t);
+
+    // The elements of an array of byte from its left bound, zeros included, as a string value
+    // for %s.
+    ir::Index byte_array_string(const Expression& e, hir::Builder& b);
 
     static bool is_unpacked_struct(const slang::ast::Type& t);
 
@@ -1876,7 +1996,7 @@ private:
     static bool is_unpacked_container(const slang::ast::Type& t);
 
     // Already-lowered nonblocking intra-assignment timing (LRM 9.4.5), threaded
-    // beside the store tag through every decomposition walker. A target that
+    // in a WriteWhen through every decomposition walker. A target that
     // decomposes into N leaves -- `{a,b} <= #5 x`, a streaming or
     // assignment-pattern lvalue, a whole unpacked struct or array -- then arms N
     // deferred records against ONE sampled RHS and ONE evaluation of the delay /
@@ -1910,22 +2030,30 @@ private:
         bool                           is_event = false;
     };
 
+    // When the update of a write happens: at once or in the NBA region (LRM 10.4), or in
+    // the NBA region of a later time that an intra-assignment delay or event gives
+    // (`timing`, LRM 9.4.5; nonblocking only, else null). `{}` is now.
+    struct WriteWhen {
+        hir::When            at;
+        const IntraNbTiming* timing;
+    };
+
     ir::Index bit_like(ir::Index like, uint64_t value, hir::Builder& b, ir::SourceLoc l);
     ir::Index in_lvalue_domain(ir::Place lv, ir::Index v, hir::Builder& b, ir::SourceLoc l);
-    void      store_leaf(hir::Inst::Tag       tag,
-                         const IntraNbTiming* t,
-                         ir::Place            lv,
-                         ir::Index            v,
-                         hir::Builder&        b,
-                         ir::SourceLoc        l);
+    // Writes `value` to the single place `lv`, converted to the domain of its storage
+    // (in_lvalue_domain). A timed write is not dropped under a `force`: lower_assign and
+    // write_target refuse one where the target's expression names a force target
+    // (reject_timed_force_write).
+    void assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::SourceLoc l, WriteWhen when = {});
+    // Stops the compilation when `lhs` is rooted at a force / procedural `assign` target.
+    void reject_timed_force_write(const Expression& lhs);
 
-    void emit_struct_store(ir::Place            lhs_base,
-                           ir::Ref              sty,
-                           const Expression&    rhs,
-                           hir::Inst::Tag       tag,
-                           hir::Builder&        b,
-                           ir::SourceLoc        l,
-                           const IntraNbTiming* nbt = nullptr);
+    void emit_struct_store(ir::Place         lhs_base,
+                           ir::Ref           sty,
+                           const Expression& rhs,
+                           hir::Builder&     b,
+                           ir::SourceLoc     l,
+                           WriteWhen         when = {});
 
     static bool struct_has_field_defaults(const slang::ast::Type& t);
 
@@ -1939,24 +2067,22 @@ private:
 
     void emit_field_defaults(ir::Place lv, const slang::ast::Type& sv_type, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_string_literal_array_store(ir::Place            lhs,
-                                         ir::Ref              type,
-                                         const ir::Type&      t,
-                                         std::string_view     text,
-                                         hir::Inst::Tag       tag,
-                                         hir::Builder&        b,
-                                         ir::SourceLoc        l,
-                                         const IntraNbTiming* nbt = nullptr);
+    void emit_string_literal_array_store(ir::Place        lhs,
+                                         ir::Ref          type,
+                                         const ir::Type&  t,
+                                         std::string_view text,
+                                         hir::Builder&    b,
+                                         ir::SourceLoc    l,
+                                         WriteWhen        when = {});
 
     void emit_string_array_store(ir::Place lhs, ir::Ref type, ir::Index str, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_agg_store(ir::Place            lhs,
-                        ir::Ref              type,
-                        const Expression&    rhs,
-                        hir::Inst::Tag       tag,
-                        hir::Builder&        b,
-                        ir::SourceLoc        l,
-                        const IntraNbTiming* nbt = nullptr);
+    void emit_agg_store(ir::Place         lhs,
+                        ir::Ref           type,
+                        const Expression& rhs,
+                        hir::Builder&     b,
+                        ir::SourceLoc     l,
+                        WriteWhen         when = {});
 
     const ConditionalExpression* as_agg_conditional(const Expression& rhs, ir::Ref type) const;
 
@@ -1965,70 +2091,69 @@ private:
     void emit_agg_conditional(ir::Place                    lhs,
                               ir::Ref                      type,
                               const ConditionalExpression& c,
-                              hir::Inst::Tag               tag,
                               hir::Builder&                b,
-                              ir::SourceLoc                l);
+                              ir::SourceLoc                l,
+                              WriteWhen                    when);
 
     void emit_agg_cond_ambiguous(ir::Place                    lhs,
                                  ir::Ref                      type,
                                  const slang::ast::Type&      sv_type,
                                  const ConditionalExpression& c,
-                                 hir::Inst::Tag               tag,
                                  hir::Builder&                b,
-                                 ir::SourceLoc                l);
+                                 ir::SourceLoc                l,
+                                 WriteWhen                    when);
 
     void emit_agg_cond_elementwise(ir::Place               lhs,
                                    ir::Ref                 type,
                                    const slang::ast::Type& sv_type,
                                    ir::Place               ta,
                                    ir::Place               tb,
-                                   hir::Inst::Tag          tag,
                                    hir::Builder&           b,
-                                   ir::SourceLoc           l);
+                                   ir::SourceLoc           l,
+                                   WriteWhen               when);
 
     ir::Index agg_cond_elem_match(ir::Place a, ir::Place other, ir::Ref ety, hir::Builder& b, ir::SourceLoc l);
 
     void emit_table7_1_default(ir::Place               lv,
                                ir::Ref                 ty,
                                const slang::ast::Type& sv_type,
-                               hir::Inst::Tag          tag,
                                hir::Builder&           b,
-                               ir::SourceLoc           l);
+                               ir::SourceLoc           l,
+                               WriteWhen               when);
 
     void emit_handle_literal_init(ir::Place                          lhs,
                                   ir::Ref                            type,
                                   const ir::Type&                    t,
                                   std::span<const Expression* const> elems,
                                   uint32_t                           reps,
-                                  hir::Inst::Tag                     tag,
                                   hir::Builder&                      b,
-                                  ir::SourceLoc                      l);
+                                  ir::SourceLoc                      l,
+                                  WriteWhen                          when);
 
     void emit_assoc_literal_init(ir::Place         lhs,
                                  ir::Ref           type,
                                  const Expression& rhs,
-                                 hir::Inst::Tag    tag,
                                  hir::Builder&     b,
-                                 ir::SourceLoc     l);
+                                 ir::SourceLoc     l,
+                                 WriteWhen         when = {});
 
     ir::Index lower_assoc_value(const Expression& e, const slang::ast::Type& elem, hir::Builder& b, ir::SourceLoc l);
 
     // Copies the value at place `rhs` to place `lhs`, both of `type`. A blocking copy of an
     // aggregate is one instruction. A nonblocking one is a deferred store of each leaf.
-    void emit_agg_copy(ir::Place            lhs,
-                       ir::Place            rhs,
-                       ir::Ref              type,
-                       hir::Inst::Tag       tag,
-                       hir::Builder&        b,
-                       ir::SourceLoc        l,
-                       const IntraNbTiming* nbt = nullptr);
+    void emit_agg_copy(ir::Place     lhs,
+                       ir::Place     rhs,
+                       ir::Ref       type,
+                       hir::Builder& b,
+                       ir::SourceLoc l,
+                       WriteWhen     when = {});
 
     void emit_handle_member_copy(ir::Place         lhs,
                                  const Expression& rhs,
                                  ir::Ref           type,
-                                 hir::Inst::Tag    tag,
                                  hir::Builder&     b,
-                                 ir::SourceLoc     l);
+                                 ir::SourceLoc     l,
+                                 WriteWhen         when);
 
     static bool is_whole_array_lvalue(const Expression& e);
 
@@ -2160,6 +2285,9 @@ private:
 
     void build_inout_aliases(const InstanceSymbol& inst);
 
+    enum class PortShare : uint8_t { Ok, SelectPort, OtherWidth, NotWholeSignal };
+    static PortShare port_share(const PortSymbol& p, const Expression& conn);
+
     bool needs_port_coercion(const PortConnection& pc, const PortSymbol& p);
 
     void bind_value_port(const InstanceSymbol& inst, const PortConnection& pc, const PortSymbol& p);
@@ -2192,6 +2320,9 @@ private:
     void collapse_port_net(const PortConnection& pc, const NetSymbol& internal, const NetSymbol& external, ir::Signal target);
 
     void finalize_sim_nets();
+    // An `interconnect` port has no net type of its own (LRM 6.6.8): a dump
+    // gives that of the net it is merged with, final once finalize_sim_nets ran.
+    void describe_interconnect_ports();
 
     // A net's own net delay (LRM 28.16): its single delay-value expression and the
     // multipliers of the time unit of the module that declares the net (LRM 3.14.1),
@@ -2235,9 +2366,16 @@ private:
 
     ir::Signal declare_local(const ValueSymbol& vs);
 
+    // What the declaration of `sym` tells a dump beyond its IR type.
+    static ir::types::VcdDecl vcd_decl_of(const ValueSymbol& sym);
+    // Sets what every signal of a declared variable or net takes from `sym`,
+    // declared in `decl`: SignalInfo::is_event, ::vcd and ::dump_scope.
+    void describe_declaration(ir::SignalInfo& info, const ValueSymbol& sym, const Scope* decl);
     // The scopes below its instance that a variable declared in `decl` is dumped
     // in (SignalInfo::dump_scope), outermost first.
-    std::vector<ir::DumpScope> dump_scope_of(const Scope* decl);
+    std::vector<ir::DumpScope> dump_scope_of(const Scope*            decl,
+                                             const slang::ast::Type& type,
+                                             ir::types::VcdVarType   declared);
     uint32_t                   unnamed_block_ordinal(const slang::ast::StatementBlockSymbol& block);
 
     static bool is_const_table_symbol(const ValueSymbol& s);
@@ -2496,7 +2634,7 @@ private:
     // -- Procedural continuous assignment: force / release (LRM 10.6.2) --
     //
     // Whole-scalar variables (integral or real) and nets. Variables carry their
-    // state in a design-wide table (PcaTargets, ForceInfo); nets carry theirs below.
+    // state in the module (ir::Module::force_states); nets carry theirs below.
     // Nets, bit/part/element-selects and aggregates are guarded loud below.
     PcaTargets  own_pca_;
     PcaTargets* pca_ = &own_pca_;
@@ -2545,7 +2683,9 @@ private:
 
     const ValueSymbol* force_target_var(const Expression& lhs);
 
-    ForceInfo* force_info_of(const ValueSymbol& sym);
+    // The force / procedural `assign` state of `sym`'s signal, or null when no statement
+    // targets it.
+    const ir::ForceState* force_state_of(const ValueSymbol& sym);
 
     void scan_force_targets(const Statement& body);
 
@@ -2561,12 +2701,6 @@ private:
 
     static const MemberAccessExpression* vif_member_access(const Expression& lhs);
 
-    ir::Index vif_handle_of(ir::Place lv, const hir::Builder& b);
-
-    ir::Place pca_state_lv(ir::Signal state, ir::Index handle, hir::Builder& b, ir::SourceLoc l);
-
-    std::vector<ir::WaitEvent> with_force_wake(std::vector<ir::WaitEvent> ev, const Expression& lhs);
-
     ir::Index site_const(uint32_t id, hir::Builder& b, ir::SourceLoc l);
 
     // `state_lv`, when given, receives the lvalue of the state signal the predicate reads, for
@@ -2575,30 +2709,17 @@ private:
                       uint32_t                  id,
                       hir::Builder&             b,
                       ir::SourceLoc             l,
-                      ir::Index                 handle   = ir::kNoIndex,
                       std::optional<ir::Place>* state_lv = nullptr);
 
-    ir::Index not_forced(const ForceInfo& fi,
-                         bool             also_assign,
-                         hir::Builder&    b,
-                         ir::SourceLoc    l,
-                         ir::Index        handle = ir::kNoIndex);
-
-    ir::Index gated_store(const AssignmentExpression& a, const ForceInfo& fi, hir::Builder& b);
-
-    ForceInfo* pca_info_of_lvalue(const Expression& lhs);
-
-    void store_or_gate(const ForceInfo*     fi,
-                       hir::Inst::Tag       tag,
-                       ir::Place            lv,
-                       ir::Index            v,
-                       hir::Builder&        b,
-                       ir::SourceLoc        l,
-                       const IntraNbTiming* nbt = nullptr);
+    // The force / procedural `assign` state of the variable the lvalue `lhs` is rooted at,
+    // directly or through a virtual interface handle, or null.
+    const ir::ForceState* force_state_of_lvalue(const Expression& lhs);
 
     bool is_externally_driven_port(const ValueSymbol& sym);
 
     const ValueSymbol* pca_target_var(const Expression& lhs, const char* verb);
+
+    void check_force_target_singular(const Expression& lhs, const char* verb);
 
     // Build a continuous re-eval process that stores `a.right()` into `v` while
     // `pred_fn(rb)` holds, sensitive to the RHS reads plus `extra` wait events. A store that
@@ -2618,7 +2739,7 @@ private:
         rb.open_region();
         const ir::Place dst   = rb.signal(v, l);
         const ir::Index rhs   = lower_expr(a.right(), rb);
-        const ir::Index store = rb.store(dst, rhs, l);
+        const ir::Index store = rb.assign(dst, rhs, l);
         if (apply) {
             rb.mark_override(store, *apply, state_lv);
         }
@@ -2722,6 +2843,8 @@ private:
 
     ir::Place gate_bit_lvalue(ir::Signal sig, uint32_t bit, hir::Builder& b, ir::SourceLoc l);
 
+    void check_gate_output_width(const Expression& left);
+
     ir::Index gate_output_value(const Expression& left, ir::Index val, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index gate_input_value(const GateInput& in, hir::Builder& b, ir::SourceLoc l, bool pass_z = false);
@@ -2809,7 +2932,8 @@ private:
     // event variable. `@(ev[i])`, `@(obj.e)`, `@(s.e)` and `@(<formal>)` are the
     // cases; each names an object that no signal identifies.
     bool events_merge_ = false;
-    bool design_dumps_vcd_ = false;
+    bool design_dumps_vcd_      = false;
+    bool design_dumps_packages_ = false;
 
     bool event_wait_needs_handle(const Expression& e);
 
@@ -2922,7 +3046,7 @@ private:
 
     ir::Index event_handle(const Expression& e, hir::Builder& b);
 
-    uint32_t repeat_count_const(const Expression& e);
+    std::optional<uint64_t> const_repeat_count(const Expression& e);
 
     void lower_event_trigger(const EventTriggerStatement& ev, hir::Builder& b);
 
@@ -3424,7 +3548,7 @@ private:
     void repeat_verdict(ir::Index count, const Body& body, hir::Builder& b, ir::SourceLoc l) {
         const ir::Ref  ty  = mask_type(counter_bits);
         const TempCell rem = make_temp_cell(ty, "sva_verdicts");
-        b.store(rem.lv(b, l), count, l);
+        b.assign(rem.lv(b, l), count, l);
 
         b.open_region();
         const ir::Index      cur  = b.load(rem.lv(b, l), l);
@@ -3439,7 +3563,7 @@ private:
         const ir::Index step_cur = b.load(rem.lv(b, l), l);
         const ir::Place dst      = rem.lv(b, l);
         const ir::Index next     = b.binary(hir::Inst::Tag::Sub, step_cur, int_const(1, counter_bits, b, l), l);
-        b.store(dst, next, l);
+        b.assign(dst, next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body_region, step, /*bottom_test=*/false, l);
@@ -3785,6 +3909,11 @@ private:
 
     void check_output_skew(const ClockingBlockSymbol& cb, const ClockVarSymbol& cv);
 
+    // Whether a clocking skew's delay (LRM 14.3) is an explicit `#0`. Refuses, as illegal,
+    // a delay that is neither a time literal nor a constant that evaluates to a
+    // non-negative integer.
+    bool skew_delay_is_zero(const Expression& delay);
+
     void collect_clocking_block(const ClockingBlockSymbol& cb);
 
     void lower_clocking_block(const ClockingBlockSymbol& cb);
@@ -3825,6 +3954,8 @@ private:
 
     void lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::Builder& b);
 
+    void lower_foreach_body(const ForeachLoopStatement& f, size_t dim, hir::Builder& b, ir::SourceLoc l);
+
     void lower_foreach_runtime_dim(const ForeachLoopStatement& f,
                                    size_t                      dim,
                                    ir::Ref                     ty,
@@ -3860,6 +3991,19 @@ private:
     };
 
     TempCell make_temp_cell(ir::Ref type, std::string_view role);
+
+    // The user loops around the statement being lowered, within this body.
+    struct LoopState {
+        uint32_t depth = 0;
+        // Set by a `break` out of a `foreach` over several dimensions, which leaves
+        // the loops of the outer ones too (LRM 12.8). None for every other innermost
+        // loop.
+        std::optional<TempCell> exit_flag;
+
+        LoopState enter() const {
+            return { depth + 1, std::nullopt };
+        }
+    };
 
     ir::Signal declare_temp(ir::Ref type, std::string_view role);
 
@@ -3920,10 +4064,16 @@ private:
                                       bool              is_signed,
                                       hir::Builder&     b);
 
+    ir::Index match_any(std::span<const slang::ast::Expression* const>                labels,
+                        slang::function_ref<ir::Index(const slang::ast::Expression&)> label_pred,
+                        bool                                                          stop_at_match,
+                        hir::Builder&                                                 b);
+
     ir::Index lower_inside_item_pred(const CaseStatement::ItemGroup& item,
                                      ir::Index                       sel,
                                      ir::Ref                         ty,
                                      bool                            is_signed,
+                                     bool                            stop_at_match,
                                      hir::Builder&                   b);
 
     void lower_case_inside_item(const CaseStatement&                  c,
@@ -3954,11 +4104,18 @@ private:
 
     ir::Index real_case_label_pred(const Expression& label, ir::Index sel, ir::Ref rty, hir::Builder& b);
 
-    ir::Index real_case_item_pred(const CaseStatement::ItemGroup& item, ir::Index sel, ir::Ref rty, hir::Builder& b);
+    ir::Index real_case_item_pred(const CaseStatement::ItemGroup& item,
+                                  ir::Index                       sel,
+                                  ir::Ref                         rty,
+                                  bool                            stop_at_match,
+                                  hir::Builder&                   b);
 
     ir::Index string_case_label_pred(const Expression& label, ir::Index sel, hir::Builder& b);
 
-    ir::Index string_case_item_pred(const CaseStatement::ItemGroup& item, ir::Index sel, hir::Builder& b);
+    ir::Index string_case_item_pred(const CaseStatement::ItemGroup& item,
+                                    ir::Index                       sel,
+                                    bool                            stop_at_match,
+                                    hir::Builder&                   b);
 
     void lower_case_string_item(const CaseStatement& c, size_t k, ir::Index sel, bool report_viol, hir::Builder& b);
 
@@ -4157,40 +4314,6 @@ private:
         // scalar, more means it is a `[1:N]` array.
         ankerl::unordered_dense::map<const RsProd*, uint32_t> total;
     };
-
-    // Walk everything a randsequence block can read. slang's generic ASTVisitor
-    // stops dead at RandSequenceStatement (it has neither visitExprs nor
-    // visitStmts) and RandSeqProductionSymbol::visitExprs deliberately skips code
-    // blocks, so the walk has to be spelled out.
-    template<typename V>
-    static void visit_randseq(const RandSequenceStatement& rs, V& v) {
-        for (const RsProd* p : rs.productions) {
-            if (p == nullptr) {
-                continue;
-            }
-            for (const FormalArgumentSymbol* fa : p->arguments) {
-                if (const Expression* dv = fa->getDefaultValue()) {
-                    dv->visit(v);
-                }
-            }
-            p->visitExprs(v);
-            for (const RsProd::Rule& rule : p->getRules()) {
-                for (const RsProdBase* prod : rule.prods) {
-                    if (prod->kind != RsProdKind::CodeBlock) {
-                        continue;
-                    }
-                    if (const Statement* s = prod->as<RsProd::CodeBlockProd>().block->tryGetStatement()) {
-                        s->visit(v);
-                    }
-                }
-                if (rule.codeBlock) {
-                    if (const Statement* s = rule.codeBlock->block->tryGetStatement()) {
-                        s->visit(v);
-                    }
-                }
-            }
-        }
-    }
 
     void lower_randsequence(const RandSequenceStatement& rs, hir::Builder& b);
 
@@ -4410,21 +4533,21 @@ private:
         const ir::Index cur    = b.load(op.pos.lv(b, l), l);
         const ir::Index one    = kconst(1);
         const ir::Index next   = b.binary(hir::Inst::Tag::Add, cur, one, l);
-        b.store(pos_lv, next, l);
+        b.assign(pos_lv, next, l);
         const ir::Index left     = b.load(op.nleft.lv(b, l), l);
         const ir::Index dec      = b.binary(hir::Inst::Tag::Sub, left, kconst(1), l);
         const ir::Place nleft_lv = op.nleft.lv(b, l);
         const ir::Index stopped  = b.unary(hir::Inst::Tag::RedOr, b.load(op.stop.lv(b, l), l), l);
         const ir::Index zero     = kconst(0);
         const ir::Index nleft    = b.select(stopped, zero, dec, l);
-        b.store(nleft_lv, nleft, l);
+        b.assign(nleft_lv, nleft, l);
         if (op.result) {
             // Only a production that actually returned a value wrote the slot, so
             // the rule variable is written exactly then; otherwise it keeps the type
             // default lower_var_decl gave it (LRM 18.17.7's "undefined value").
             b.open_region();
             const ir::Place place = result_slot(*op.item, *op.prod, vars, b, l);
-            b.store(place, b.load(op.result->lv(b, l), l), l);
+            b.assign(place, b.load(op.result->lv(b, l), l), l);
             const ir::ExtraSlice then_region = b.close_region();
             b.open_region();
             const ir::ExtraSlice else_region = b.close_region();
@@ -4472,7 +4595,7 @@ private:
 
     void lower_dumpvars(const CallExpression& call, hir::Builder& b);
 
-    void lower_readmem(const CallExpression& call, bool hex, hir::Builder& b);
+    void lower_readmem(const CallExpression& call, bool hex, bool write, hir::Builder& b);
 
     void lower_timeformat(const CallExpression& call, hir::Builder& b);
 
@@ -4488,12 +4611,12 @@ private:
 
     ir::Index lower_string_arg(const Expression& expr, hir::Builder& b);
 
-    ir::Index lower_address_arg(const Expression& expr, hir::Builder& b);
+    ir::Index lower_address_arg(const Expression& expr, hir::Builder& b, bool write);
 
-    // The array a $readmem / $fread loads (LRM 21.4, 21.3.4.4), as ReadMemInfo and
-    // FreadMemInfo name it: `target` the array lvalue, or the one an indexed slice
-    // selects from, and `type` the array the load fills. `slice_end` is the last index
-    // of a slice of a queue, whose first is `slice_base`.
+    // The array a $readmem / $fread loads or a $writemem writes (LRM 21.4, 21.3.4.4, 21.5),
+    // as ReadMemInfo and FreadMemInfo name it: `target` the array lvalue, or the one an
+    // indexed slice selects from, and `type` the array the task names. `slice_end` is the
+    // last index of a slice of a queue, whose first is `slice_base`.
     struct MemTarget {
         std::optional<ir::Place> target{};
         ir::Ref                  type       = ir::Ref::Invalid;
@@ -4505,9 +4628,10 @@ private:
 
     static bool is_mem_target_shape(const Expression& e);
 
-    MemTarget lower_mem_target(const Expression& e, hir::Builder& b);
+    // `access` is what the task does with the array: a load writes it, a $writemem reads it.
+    MemTarget lower_mem_target(const Expression& e, hir::Builder& b, Access access);
 
-    void lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, hir::Builder& b);
+    void lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, hir::Builder& b, Access access);
 
     std::pair<ir::Index, ir::Index> lower_queue_bounds(const RangeSelectExpression& rs, hir::Builder& b);
 
@@ -4523,16 +4647,14 @@ private:
 
     std::vector<EnumMember> enum_members(const slang::ast::EnumType& et);
 
-    // An enum's name table for `enum_name`: each member's value as its three
-    // planes (enum_name_table) plus its source name. The value buffers must outlive the builder call,
-    // so they travel with the rows; `valbufs` is reserved up front so the spans in
-    // `rows` never dangle behind a reallocation.
-    struct EnumNameTable {
-        std::vector<std::vector<uint8_t>>     valbufs;
-        std::vector<hir::Builder::EnumNameRow> rows;
+    // An enum's enumerators for a PrintKind::Enum node: each value as its three planes
+    // (enum_name_table) plus its source name.
+    struct EnumNameRow {
+        std::vector<uint8_t> value;
+        std::string_view     name;
     };
 
-    EnumNameTable enum_name_table(const slang::ast::EnumType& et);
+    std::vector<EnumNameRow> enum_name_table(const slang::ast::EnumType& et);
 
     ir::Index lower_enum_method(std::string_view            name,
                                 const slang::ast::EnumType& et,
@@ -4549,7 +4671,26 @@ private:
                               hir::Builder&         b,
                               const ir::SourceLoc   l);
 
+    // Adds to `acc` the bits of `lv`, of type `ty`, that `mask` counts (LRM 20.9, 6.24.3): a
+    // container is walked element by element, a string byte by byte, and a struct field by field, so
+    // the operand is never packed into one value. `ty` must pass counts_by_leaves.
+    void add_bit_count(ir::Place           lv,
+                       ir::Ref             ty,
+                       uint32_t            mask,
+                       const TempCell&     acc,
+                       hir::Builder&       b,
+                       const ir::SourceLoc l);
+    void add_string_bit_count(ir::Index           str,
+                              uint32_t            mask,
+                              const TempCell&     acc,
+                              hir::Builder&       b,
+                              const ir::SourceLoc l);
+
     ir::Index bits_of_expr(const Expression& e, hir::Builder& b, ir::SourceLoc l);
+
+    ir::Index lower_array_query(const CallExpression& call,
+                                hir::Builder&         b,
+                                const ir::SourceLoc   l);
 
     ir::Index bitstream_width(ir::Place lv, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l);
 
@@ -4573,16 +4714,33 @@ private:
 
     ir::Index lower_string_method(std::string_view name, const CallExpression& call, hir::Builder& b);
 
+    // A packed value whose tagged union tag names no member, or whose enum part is no member
+    // of the enum, is not a value of the type ($cast, docs/LRM_NOTES.md note 76).
+    bool      packed_needs_check(const slang::ast::Type& ct, bool enums);
+    ir::Index packed_valid(ir::Index               v,
+                           const slang::ast::Type& ct,
+                           bool                    four,
+                           bool                    enums,
+                           hir::Builder&           b,
+                           ir::SourceLoc           l);
+    ir::Index enum_member_test(ir::Index                   v,
+                               ir::Ref                     ty,
+                               const slang::ast::EnumType& et,
+                               hir::Builder&               b,
+                               ir::SourceLoc               l);
+    ir::Index enum_source_valid(ir::Index               sv,
+                                const slang::ast::Type& st,
+                                const slang::ast::Type& dt,
+                                hir::Builder&           b,
+                                ir::SourceLoc           l);
+    ir::Index string_fits(ir::Index s, uint32_t width, hir::Builder& b, ir::SourceLoc l);
+
     // How the hierarchical name of the scope being lowered (LRM 21.2.1.3) is spelled.
     // Code that belongs to one instance starts the name with that instance's path and
     // reads it at run time (Inst::Tag::InstPath), so the code is the same in every
     // instance of its specialization; `text` is then what follows the path. Anywhere
     // else the whole name is static text: package and `$unit` code, which sits under
     // no instance, and a subroutine reached through a virtual interface, which serves
-    // A packed value holding a packed tagged union whose tag names no member is not a value
-    // of the type ($cast, docs/LRM_NOTES.md note 76).
-    bool      packed_has_tagged_union(const slang::ast::Type& ct);
-    ir::Index packed_tags_valid(ir::Index v, const slang::ast::Type& ct, hir::Builder& b, ir::SourceLoc l);
     // every instance.
     struct ScopeName {
         bool        in_instance = false;
@@ -4618,53 +4776,19 @@ private:
                                std::vector<PendingSpec>& pending,
                                hir::Builder&             b);
 
-    void expand_p_arg(const Expression& arg, std::string& frag, std::vector<ir::FmtArg>& args, hir::Builder& b);
-
     static const Scope& union_scope(const slang::ast::Type& ct);
-
-    ir::Index packed_slice(ir::Index v, uint32_t lsb, ir::Ref fty, hir::Builder& b, ir::SourceLoc l);
-
-    bool expand_p_packed(ir::Index                v,
-                         const slang::ast::Type&  sty,
-                         std::string&             frag,
-                         std::vector<ir::FmtArg>& args,
-                         hir::Builder&            b,
-                         ir::SourceLoc            l);
 
     static std::optional<std::string_view> handle_p_name(const slang::ast::Type& ct);
 
-    ir::Index handle_p_render(ir::Index v, std::string_view name, hir::Builder& b, ir::SourceLoc l);
+    void append_print_desc(std::string& desc, const slang::ast::Type& sty);
 
-    void expand_p_scalar(ir::Index                v,
-                         const slang::ast::Type&  sty,
-                         std::string&             frag,
-                         std::vector<ir::FmtArg>& args,
-                         hir::Builder&            b,
-                         ir::SourceLoc            l);
-
-    void expand_p_lvalue(ir::Place                lv,
-                         ir::Ref                  ty,
-                         const slang::ast::Type*  sty,
-                         std::string&             frag,
-                         std::vector<ir::FmtArg>& args,
-                         hir::Builder&            b,
-                         ir::SourceLoc            l);
-
-    ir::Index build_container_p_string(ir::Place               lv,
-                                       ir::Ref                 ty,
-                                       const ir::Type&         t,
-                                       const slang::ast::Type* sty,
-                                       hir::Builder&           b,
-                                       ir::SourceLoc           l);
-
-    ir::Index build_assoc_p_string(ir::Place               lv,
-                                   ir::Ref                 ty,
-                                   const ir::Type&         t,
-                                   const slang::ast::Type* sty,
-                                   hir::Builder&           b,
-                                   ir::SourceLoc           l);
-
-    static std::pair<size_t, size_t> find_p_spec(std::string_view fmt);
+    // A %p argument, evaluated: the operand of its format_p.
+    struct PrintArg {
+        ir::Operand value;
+        ir::Ref     type;
+        std::string desc;
+    };
+    PrintArg lower_print_arg(const Expression& arg, hir::Builder& b);
 
     void build_format(std::span<const Expression* const> format_args,
                       std::string&                       fmt,
@@ -4723,7 +4847,7 @@ private:
 
     IntraNbTiming lower_intra_nb_delay(const Expression& delay_expr, hir::Builder& b);
 
-    void check_subroutine_nba_target(const Expression& lhs, bool through_handle = false);
+    void check_nba_target(const Expression& lhs);
 
     ir::Operand lower_assign(const AssignmentExpression& a, hir::Builder& b);
 
@@ -4732,13 +4856,6 @@ private:
                                  ir::Ref                               aty,
                                  hir::Builder&                         b,
                                  ir::SourceLoc                         l);
-
-    void emit_fixed_array_into_dynarr(ir::Place         dst,
-                                      const Expression& src,
-                                      ir::Ref           dst_ty,
-                                      uint32_t          n,
-                                      hir::Builder&     b,
-                                      ir::SourceLoc     l);
 
     void emit_fixed_place_into_dynarr(ir::Place     dst,
                                       ir::Place     src_lv,
@@ -4761,12 +4878,6 @@ private:
                                          hir::Builder&     b,
                                          ir::SourceLoc     l);
 
-    void emit_fixed_array_into_queue(ir::Place         dst,
-                                     const Expression& src,
-                                     ir::Ref           queue_ty,
-                                     hir::Builder&     b,
-                                     ir::SourceLoc     l);
-
     ir::Place lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b);
 
     void emit_container_store(ir::Place dst, ir::Ref ty, const Expression& rhs, hir::Builder& b, ir::SourceLoc l);
@@ -4785,41 +4896,6 @@ private:
                                        ir::SourceLoc         l);
 
     void guard_ordering_sort(std::string_view name, const CallExpression& call);
-
-    bool sort_uses_iter_path(const CallExpression& call);
-
-    // Emitted state for one keyed sort. A struct so the emit helpers take a
-    // context rather than a dozen cells: the loops are the meat and read better
-    // without the parameter noise (TigerStyle).
-    struct SortIter {
-        ir::Place                arr;
-        std::optional<ir::Place> ord{}; // the permutation being sorted: dynamic array of int
-        std::optional<ir::Place> buf{}; // merge scratch, same shape
-        ir::Ref   aty  = ir::Ref::Invalid;
-        ir::Ref   oty  = ir::Ref::Invalid;
-        ir::Ref   i32  = ir::Ref::Invalid;
-        ir::Ref   i64  = ir::Ref::Invalid;
-        ir::Ref   bit1 = ir::Ref::Invalid;
-        // Element count, merge run width, run start, run midpoint / end, the two
-        // run cursors and the output cursor. 64-bit so `width + width` cannot
-        // overflow at the last doubling, which a 32-bit counter can.
-        TempCell n, w, lo, mid, hi, li, rj, out;
-        // The two element positions a comparison binds, and which side won.
-        TempCell                       pos_a, pos_b, take;
-        // Holds the right-hand key across the left-hand key's evaluation. See
-        // sort_right_wins for why a cell and not an IR value.
-        TempCell                       key_hold;
-        const Expression*              iter_expr = nullptr;
-        const slang::ast::ValueSymbol* iter_var  = nullptr;
-        bool                           key_real  = false;
-        // An integral key compares as a signed number.
-        bool key_signed = false;
-        // A 4-state key, hence one that can be unknown and needs the total order
-        // sort_right_wins defines. Decided at lower time, so a 2-state key emits
-        // exactly the compare it did before.
-        bool                           key_four  = false;
-        bool                           desc      = false; // rsort
-    };
 
     ir::Index iconst(ir::Ref ty, uint64_t v, hir::Builder& b, ir::SourceLoc l);
 
@@ -4848,28 +4924,42 @@ private:
 
     ir::Index decl_index_at(const DeclIndexMap& m, ir::Index pos, ir::Ref i32, hir::Builder& b, ir::SourceLoc l);
 
-    void sort_bind(const SortIter& s, const TempCell& pos, hir::Builder& b, ir::SourceLoc l);
+    // One pass over the elements of the receiver of an array method (LRM 7.12), with the
+    // `with` clause's iterator bound to each. The number of elements is read once.
+    struct ElementWalk {
+        ir::Place    arr;
+        ir::Ref      type;
+        ir::Ref      elem;
+        DeclIndexMap map;
+        // Null without a clause.
+        const slang::ast::ValueSymbol* iter_var;
+        const Expression*              iter_expr;
+        TempCell                       idx, bound;
+    };
 
-    ir::Index sort_key(const SortIter& s, const TempCell& pos, hir::Builder& b, ir::SourceLoc l);
+    ElementWalk open_element_walk(const CallExpression& call, ir::Place arr, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index sort_right_wins(const SortIter& s, hir::Builder& b, ir::SourceLoc l);
+    ir::Index walk_decl_index(const ElementWalk& w, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_merge_step(const SortIter& s, hir::Builder& b, ir::SourceLoc l);
+    ir::Place walk_element(const ElementWalk& w, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_merge_pass(const SortIter& s, hir::Builder& b, ir::SourceLoc l);
+    void bind_walk_element(const ElementWalk& w, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_sort_permute(const SortIter& s, bool queue, hir::Builder& b, ir::SourceLoc l);
+    ir::Index walk_key(const ElementWalk& w, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place lower_array_sort_iter(std::string_view      name,
-                                    const CallExpression& call,
-                                    ir::Place             arr,
-                                    ir::Ref               cty,
-                                    bool                  queue,
-                                    const DeclIndexMap&   map,
-                                    hir::Builder&         b,
-                                    ir::SourceLoc         l);
+    void emit_element_walk(const ElementWalk&                    w,
+                           const std::function<void(ir::Index)>& body,
+                           hir::Builder&                         b,
+                           ir::SourceLoc                         l);
 
-    void emit_sort_body(const SortIter& s, bool queue, hir::Builder& b, ir::SourceLoc l);
+    ir::Ref dyn_array_type(ir::Ref element, bool elem_signed);
+
+    ir::Place lower_array_sort(std::string_view      name,
+                               const CallExpression& call,
+                               ir::Place             arr,
+                               ir::Place             sorted,
+                               hir::Builder&         b,
+                               ir::SourceLoc         l);
 
     static bool is_locator_method(std::string_view name);
 
@@ -4952,8 +5042,6 @@ private:
                                               hir::Builder&     b,
                                               ir::SourceLoc     l);
 
-    static Access method_access(std::string_view name);
-
     ir::Operand lower_queue_method(std::string_view name, const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_assoc_method(std::string_view name, const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
@@ -4967,12 +5055,11 @@ private:
 
     ir::Index lower_compound_assign(const AssignmentExpression& a, hir::Builder& b);
 
-    // The target of an assignment that reads its target first or gets its value from a call:
-    // `op=`, `++`, an output of a subroutine or of a system task. bind_target evaluates the
-    // target expression, once, except for a Slice; what follows reads and writes what it bound
-    // (AssignTarget.cpp).
+    // What an assignment writes. bind_target evaluates the target expression, once, except for a
+    // Slice; what follows reads and writes what it bound (AssignTarget.cpp).
     struct AssignTarget {
-        // The operands of a concatenation, the most significant first (LRM 11.4.12).
+        // The operands of a concatenation or of an assignment pattern, in source order (LRM
+        // 11.4.12, 10.9).
         struct Concat {
             std::vector<AssignTarget> operands;
         };
@@ -4992,31 +5079,31 @@ private:
         Storage           storage;
     };
 
+    AssignTarget bind_place(const Expression& target, hir::Builder& b);
+
     AssignTarget bind_target(const Expression& target, hir::Builder& b);
 
     ir::Index read_target(const AssignTarget& target, hir::Builder& b, ir::SourceLoc l);
 
-    void write_target(const AssignTarget&  target,
-                      ir::Index            value,
-                      hir::Builder&        b,
-                      ir::SourceLoc        l,
-                      hir::Inst::Tag       tag = hir::Inst::Tag::Store,
-                      const IntraNbTiming* nbt = nullptr);
-
-    void reject_string_operand(const Expression& op);
-
-    void scatter_bits(ir::Index                                      value,
-                      size_t                                         count,
-                      slang::function_ref<const Expression&(size_t)> operand,
-                      slang::function_ref<void(size_t, ir::Index)>   store,
-                      hir::Builder&                                  b,
-                      ir::SourceLoc                                  l);
+    void write_target(const AssignTarget& target,
+                      ir::Index           value,
+                      hir::Builder&       b,
+                      ir::SourceLoc       l,
+                      WriteWhen           when = {});
 
     void write_target_from(const AssignTarget&     target,
                            ir::Place               from,
                            const slang::ast::Type& type,
                            hir::Builder&           b,
-                           ir::SourceLoc           l);
+                           ir::SourceLoc           l,
+                           WriteWhen               when = {});
+
+    void write_pattern_from(const AssignTarget::Concat& pattern,
+                            ir::Place                   from,
+                            const slang::ast::Type&     type,
+                            hir::Builder&               b,
+                            ir::SourceLoc               l,
+                            WriteWhen                   when);
 
     void write_task_result(const AssignTarget& target, ir::Index value, hir::Builder& b, ir::SourceLoc l);
 
@@ -5037,44 +5124,11 @@ private:
 
     ir::Index lower_compound_rhs(const AssignmentExpression& a, const AssignTarget& target, hir::Builder& b);
 
-    void store_concat(const ConcatenationExpression& cc,
-                      ir::Index                      rhs,
-                      hir::Inst::Tag                 tag,
-                      hir::Builder&                  b,
-                      ir::SourceLoc                  l,
-                      const IntraNbTiming*           nbt = nullptr);
-
-    void store_concat_ops(std::span<const Expression* const> ops,
-                          ir::Index                          rhs,
-                          hir::Inst::Tag                     tag,
-                          hir::Builder&                      b,
-                          ir::SourceLoc                      l,
-                          const IntraNbTiming*               nbt = nullptr);
-
-    [[noreturn]] void fail_keyed_pattern_lvalue();
-
-    ir::Index lower_pattern_assign(const slang::ast::AssignmentPatternExpressionBase& pat,
-                                   const Expression&                                  rhs_expr,
-                                   hir::Inst::Tag                                     tag,
-                                   hir::Builder&                                      b,
-                                   ir::SourceLoc                                      l,
-                                   const IntraNbTiming*                               nbt = nullptr);
-
-    void store_pattern(const slang::ast::AssignmentPatternExpressionBase& pat,
-                       ir::Place                                          rhs_addr,
-                       ir::Ref                                            rhs_ty,
-                       hir::Inst::Tag                                     tag,
-                       hir::Builder&                                      b,
-                       ir::SourceLoc                                      l,
-                       const IntraNbTiming*                               nbt = nullptr);
-
-    void store_pattern_elem(const Expression&    member,
-                            ir::Place            rhs_elem_addr,
-                            ir::Ref              elem_ty,
-                            hir::Inst::Tag       tag,
-                            hir::Builder&        b,
-                            ir::SourceLoc        l,
-                            const IntraNbTiming* nbt = nullptr);
+    ir::Index lower_pattern_assign(const Expression& target,
+                                   const Expression& rhs_expr,
+                                   hir::Builder&     b,
+                                   ir::SourceLoc     l,
+                                   WriteWhen         when = {});
 
     // -- Expressions --
 
@@ -5110,7 +5164,6 @@ private:
         // Fixed: the value's bit width. Elems: one element's bit width, 0 when the
         // element is itself a string.
         uint32_t width       = 0;
-        bool     is_queue    = false;
         bool     elem_is_str = false;
     };
 
@@ -5128,23 +5181,25 @@ private:
                                    hir::Builder&             b,
                                    ir::SourceLoc             l);
 
-    // Loop over the live elements of an Elems chunk, calling `body(elem_lvalue)`
-    // inside the loop's body region. The bound is snapshotted once, like every
-    // other runtime-length walk here (LRM 12.7.3 leaves a mid-loop resize
+    // Loop over the elements of a fixed array, queue or dynamic array from the left,
+    // calling `body(elem_lvalue)` inside the loop's body region. The bound is
+    // snapshotted once, like every other runtime-length walk here (LRM 12.7.3 leaves a mid-loop resize
     // undefined), and each region re-emits its own leaves (see TempCell).
     template<typename Body>
-    void emit_stream_elem_loop(const StreamChunk& c, hir::Builder& b, ir::SourceLoc l, Body body) {
+    void emit_elem_loop(ir::Place elems, ir::Ref ty, hir::Builder& b, ir::SourceLoc l, Body body) {
         using T                   = hir::Inst::Tag;
+        const ir::Type  t         = std::get<ir::Type>(module_.pool.get(ty));
+        const bool      fixed     = t.kind == ir::Type::Kind::UnpackedArray;
         const ir::Ref   i32       = make_int_type(32, false);
         const TempCell  idx       = make_temp_cell(i32, "stream_i");
         const TempCell  bound     = make_temp_cell(i32, "stream_n");
-        const ir::Index size      = c.is_queue ? b.queue_size(*c.elems, c.ty, l) : b.dyn_array_size(*c.elems, c.ty, l);
-        const ir::Place bound_lv  = bound.lv(b, l);
-        const ir::Index bound_val = b.convert(size, i32, true, l);
-        b.store(bound_lv, bound_val, l);
+        const ir::Index bound_val =
+          fixed ? int_const(ir::types::array_dim(t), 32, b, l) : b.convert(b.container_size(elems, l), i32, true, l);
+        const ir::Place bound_lv = bound.lv(b, l);
+        b.assign(bound_lv, bound_val, l);
         const ir::Place idx_lv   = idx.lv(b, l);
         const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-        b.store(idx_lv, idx_init, l);
+        b.assign(idx_lv, idx_init, l);
 
         b.open_region();
         const ir::Index      cur  = b.load(idx.lv(b, l), l);
@@ -5153,7 +5208,9 @@ private:
         const ir::ExtraSlice cond = b.close_region();
 
         b.open_region();
-        body(b.elem_select(*c.elems, b.load(idx.lv(b, l), l), c.ty, l));
+        const DeclIndexMap map =
+          fixed ? DeclIndexMap{ .first = t.left, .step = t.left <= t.right ? 1 : -1 } : DeclIndexMap{};
+        body(b.elem_select(elems, decl_index_at(map, b.load(idx.lv(b, l), l), i32, b, l), ty, l));
         const ir::ExtraSlice body_r = b.close_region();
 
         b.open_region();
@@ -5161,7 +5218,7 @@ private:
         const ir::Index sc   = b.load(idx.lv(b, l), l);
         const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
         const ir::Index next = b.binary(T::Add, sc, one, l);
-        b.store(slot, next, l);
+        b.assign(slot, next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
@@ -5179,10 +5236,10 @@ private:
         const TempCell  bound     = make_temp_cell(i32, "stream_bn");
         const ir::Place bound_lv  = bound.lv(b, l);
         const ir::Index bound_val = b.convert(b.unary(T::StrLen, str, l), i32, true, l);
-        b.store(bound_lv, bound_val, l);
+        b.assign(bound_lv, bound_val, l);
         const ir::Place idx_lv   = idx.lv(b, l);
         const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-        b.store(idx_lv, idx_init, l);
+        b.assign(idx_lv, idx_init, l);
 
         b.open_region();
         const ir::Index      cur  = b.load(idx.lv(b, l), l);
@@ -5199,7 +5256,7 @@ private:
         const ir::Index sc   = b.load(idx.lv(b, l), l);
         const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
         const ir::Index next = b.binary(T::Add, sc, one, l);
-        b.store(slot, next, l);
+        b.assign(slot, next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
@@ -5254,11 +5311,11 @@ private:
                     break;
                 case StreamChunk::Kind::Elems:
                     if (c.elem_is_str) {
-                        emit_stream_elem_loop(c, b, l, [&](ir::Place elem) {
+                        emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
                             emit_stream_byte_loop(b.load(elem, l), b, l, [&](ir::Index byte) { split(byte, 8); });
                         });
                     } else {
-                        emit_stream_elem_loop(c, b, l, [&](ir::Place elem) { split(b.load(elem, l), c.width); });
+                        emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) { split(b.load(elem, l), c.width); });
                     }
                     break;
             }
@@ -5323,34 +5380,47 @@ private:
 
     std::optional<uint32_t> first_dynamic_dest_granule(const StreamingConcatenationExpression& sc);
 
-    void unpack_stream_dest(const Expression&    dest,
-                            StreamUnpack&        u,
-                            hir::Inst::Tag       tag,
-                            hir::Builder&        b,
-                            ir::SourceLoc        l,
-                            const IntraNbTiming* nbt = nullptr);
+    void bind_stream_targets(const StreamingConcatenationExpression& sc,
+                             std::vector<AssignTarget>&              targets,
+                             hir::Builder&                           b);
 
-    void unpack_stream_agg(ir::Place            lv,
-                           ir::Ref              ty,
-                           StreamUnpack&        u,
-                           hir::Inst::Tag       tag,
-                           hir::Builder&        b,
-                           ir::SourceLoc        l,
-                           const IntraNbTiming* nbt = nullptr);
+    void unpack_stream_dest(const AssignTarget& target,
+                            StreamUnpack&       u,
+                            hir::Builder&       b,
+                            ir::SourceLoc       l,
+                            WriteWhen           when = {});
 
-    void unpack_stream_dynamic_dest(const Expression& dest,
-                                    uint32_t          bits,
-                                    StreamUnpack&     u,
-                                    hir::Builder&     b,
-                                    ir::SourceLoc     l);
+    void unpack_stream_agg(ir::Place     lv,
+                           ir::Ref       ty,
+                           StreamUnpack& u,
+                           hir::Builder& b,
+                           ir::SourceLoc l,
+                           WriteWhen     when = {});
+
+    void unpack_stream_dynamic_dest(const AssignTarget& target,
+                                    uint32_t            bits,
+                                    StreamUnpack&       u,
+                                    hir::Builder&       b,
+                                    ir::SourceLoc       l);
 
     void store_stream_target(const StreamingConcatenationExpression& sc,
                              const Expression&                       rhs_expr,
                              ir::Index                               rhs,
-                             hir::Inst::Tag                          tag,
                              hir::Builder&                           b,
                              ir::SourceLoc                           l,
-                             const IntraNbTiming*                    nbt = nullptr);
+                             WriteWhen                               when = {});
+
+    ir::Index lower_converted(const Expression&       operand,
+                              const slang::ast::Type& to,
+                              bool                    sign_extend,
+                              hir::Builder&           b,
+                              ir::SourceLoc           l);
+    ir::Index convert_lowered(ir::Index               v,
+                              const Expression&       operand,
+                              const slang::ast::Type& to,
+                              bool                    sign_extend,
+                              hir::Builder&           b,
+                              ir::SourceLoc           l);
 
     // The value of `expr`. An integral expression is in the domain of its slang
     // type (LRM 6.3.1), whichever domain its lowering found it in: a system
@@ -5363,6 +5433,14 @@ private:
     ir::Index lower_short_circuit(const BinaryExpression& bin, hir::Builder& b);
 
     ir::Index lower_lazy_conditional(const ConditionalExpression& c, ir::Index pred, hir::Builder& b);
+
+    // `pred ? a : bb` over evaluated arms of type `type` (LRM 11.4.11).
+    ir::Index select_arms(const slang::ast::Type& type,
+                          ir::Index               pred,
+                          ir::Index               a,
+                          ir::Index               bb,
+                          hir::Builder&           b,
+                          ir::SourceLoc           l);
 
     ir::Index real_zero(const Expression& operand, hir::Builder& b, ir::SourceLoc l);
 
@@ -5410,9 +5488,9 @@ private:
     void emit_indexed_slice_copy(const RangeSelectExpression& rs,
                                  ir::Place                    other,
                                  bool                         into_slice,
-                                 hir::Inst::Tag               tag,
                                  hir::Builder&                b,
-                                 ir::SourceLoc                l);
+                                 ir::SourceLoc                l,
+                                 WriteWhen                    when = {});
 
     ir::Place materialize_indexed_slice(const RangeSelectExpression& rs, hir::Builder& b, ir::SourceLoc l);
 
@@ -5430,7 +5508,9 @@ private:
 
     static bool is_array_lvalue_shape(const Expression& e);
 
-    bool array_copy_may_overlap(const Expression& dst, const Expression& src);
+    static bool selects_property(const Expression& e);
+
+    bool may_share_storage(const Expression& a, const Expression& b);
 
     ir::Place array_copy_source(const Expression& dst,
                                 const Expression& src,
@@ -5780,13 +5860,15 @@ private:
     // The signal a dump shows for each dumped formal (declare_static_formal).
     ankerl::unordered_dense::map<const FormalArgumentSymbol*, ir::Signal> formal_mirror_sigs_;
 
-    // An object handle paired with the class type that selects its layout, for
-    // the two scoped implicit-`this` overrides (ctor_this_ / default_arg_this_,
-    // declared with the rest of the state at the bottom of the class). Defined
-    // here, ahead of the member-function signatures that name it.
-    struct CtorThis {
+    // An object handle paired with the class type that selects its layout: what
+    // `this` means (current_object). Defined here, ahead of the member-function
+    // signatures that name it.
+    struct ThisObject {
         ir::Index handle;
         ir::Ref   cls;
+        // Whether a written `this` means it, as in a default argument value (LRM 8.11,
+        // 13.5.3). A property initializer may not write `this`.
+        bool names_this = false;
     };
 
     // The queue handle / type `$` resolves against while lowering the bounds of
@@ -5835,23 +5917,27 @@ private:
     // since a `break` in this body cannot bind to a loop outside it, and no deferred
     // assertions of its own to flush: a body that waits is a flush point of the
     // PROCESS that called it, which the body cannot name (see lower_task_call).
+    // It also restores `cur_range_`, so a refusal the caller raises after the body is
+    // lowered points at the caller's construct, not at the body's last one.
     class FnScope {
     public:
         FnScope(Lowerer& l, FnCtx* ctx)
           : ctx_(l.fn_ctx_, ctx)
           , blocks_(l.named_blocks_, {})
           , root_(l.proc_root_block_, nullptr)
-          , depth_(l.loop_depth_, 0)
+          , loop_(l.loop_, {})
           , defers_(l.proc_defers_, false)
-          , flushes_(l.proc_flushes_, false) {}
+          , flushes_(l.proc_flushes_, false)
+          , range_(l.cur_range_) {}
 
     private:
         Restore<FnCtx*>                 ctx_;
         Restore<std::vector<OpenBlock>> blocks_;
         Restore<const Symbol*>          root_;
-        Restore<uint32_t>               depth_;
+        Restore<LoopState>              loop_;
         Restore<bool>                   defers_;
         Restore<bool>                   flushes_;
+        Restore<slang::SourceRange>     range_;
     };
 
     // The PreInit segment of the instance that declares a static, while the
@@ -6107,7 +6193,12 @@ private:
 
     ir::Index lower_copy_class(const slang::ast::CopyClassExpression& cc, hir::Builder& b);
 
-    void emit_class_body_copy(ir::Index dst, ir::Index src, ir::Ref class_ref, hir::Builder& b, ir::SourceLoc l);
+    void emit_class_body_copy(const slang::ast::ClassType& clt,
+                              ir::Index                    dst,
+                              ir::Index                    src,
+                              ir::Ref                      class_ref,
+                              hir::Builder&                b,
+                              ir::SourceLoc                l);
 
     ir::FunctionId copy_thunk_id(const slang::ast::ClassType& clt, ir::Ref class_ref);
 
@@ -6121,8 +6212,6 @@ private:
                                 ankerl::unordered_dense::map<const slang::ast::ClassType*, ir::FunctionId>& map);
 
     void drain_rand_bodies();
-
-    const SubroutineSymbol* find_rand_hook(const slang::ast::ClassType& clt, std::string_view name);
 
     void emit_rand_hook(const slang::ast::ClassType& clt,
                         std::string_view             name,
@@ -6150,6 +6239,11 @@ private:
                          ir::SourceLoc           l);
 
     void emit_rand_recurse(ir::Place lv, const slang::ast::ClassType& pointee, hir::Builder& b, ir::SourceLoc l);
+
+    std::optional<ir::Index> draw_rand_value(const slang::ast::Type& ty,
+                                             const RandDraw&         draw,
+                                             hir::Builder&           b,
+                                             ir::SourceLoc           l);
 
     ir::Index emit_rand_scalar(const slang::ast::Type& ty,
                                ir::Ref                 target,
@@ -6180,18 +6274,18 @@ private:
                         hir::Builder&                      b,
                         ir::SourceLoc                      l);
 
-    void emit_base_construction(const slang::ast::ClassType&       clt,
-                                ir::Index                          handle,
-                                hir::Builder&                      b,
-                                ir::SourceLoc                      l,
-                                std::span<const Expression* const> passed = {});
+    void emit_construction_start(const slang::ast::ClassType&       clt,
+                                 ir::Index                          handle,
+                                 hir::Builder&                      b,
+                                 ir::SourceLoc                      l,
+                                 std::span<const Expression* const> passed = {});
 
-    void check_default_base_ctor(const slang::ast::ClassType& clt);
+    void emit_class_property_inits(const slang::ast::ClassType& clt, ir::Index handle, hir::Builder& b);
 
-    void emit_class_property_inits(const slang::ast::ClassType& clt,
-                                   ir::Index                    handle,
-                                   ir::Ref                      class_ref,
-                                   hir::Builder&                b);
+    // What `this` means where lowering stands (LRM 8.11): the object of the
+    // innermost default argument value or property initializer, else the method's
+    // own. Nullopt outside a class.
+    std::optional<ThisObject> current_object(hir::Builder& b, ir::SourceLoc l);
 
     std::optional<ir::Index> lower_process_method(const CallExpression&   call,
                                                   const SubroutineSymbol& sub,
@@ -6279,8 +6373,7 @@ private:
                                                  const SubroutineSymbol& sub,
                                                  hir::Builder&           b);
 
-    std::optional<CtorThis> default_arg_recv(const SubroutineSymbol&  sub,
-                                             std::optional<ir::Index> this_val);
+    std::optional<ThisObject> default_arg_recv(const SubroutineSymbol& sub, std::optional<ir::Index> this_val);
 
     std::pair<ir::Index, const slang::ast::ClassType*> implicit_this(hir::Builder& b, ir::SourceLoc l);
 
@@ -6310,6 +6403,7 @@ private:
                                       ir::Index                    self,
                                       uint64_t                     object_mask,
                                       uint64_t                     static_mask,
+                                      bool                         named,
                                       hir::Builder&                b,
                                       ir::SourceLoc                l);
 
@@ -6344,7 +6438,7 @@ private:
         uint32_t                   type_goal      = 100;
         uint32_t                   goal           = 100;
         uint32_t                   at_least       = 1;
-        uint32_t                   auto_bin_max   = 64; // LRM Table 19-1's default
+        int32_t                    auto_bin_max   = 64; // LRM Table 19-1's default
         bool                       per_instance   = false;
         bool                       detect_overlap = false;
         // Read back by `h.option.get_inst_coverage`; it changes no number.
@@ -6381,11 +6475,34 @@ private:
         std::string_view                  field;
     };
 
+    std::optional<CoverOptRef> cover_option_struct(const Expression& e);
+
     std::optional<CoverOptRef> cover_option_ref(const Expression& e);
+
+    ir::Index lower_cover_option_field(const CoverOptRef&      r,
+                                       uint32_t                idx,
+                                       ir::Index               h,
+                                       std::string_view        field,
+                                       const slang::ast::Type& field_type,
+                                       hir::Builder&           b,
+                                       ir::SourceLoc           l);
+
+    std::optional<ir::Place> try_lower_cover_option_lvalue(const Expression& e,
+                                                           hir::Builder&     b,
+                                                           Access            access,
+                                                           ir::SourceLoc     l);
+
+    ir::Place materialize_cover_option(const CoverOptRef&      r,
+                                       const slang::ast::Type& sty,
+                                       hir::Builder&           b,
+                                       ir::SourceLoc           l);
 
     ir::Index lower_cover_option_read(const MemberAccessExpression& ma, const CoverOptRef& r, hir::Builder& b);
 
     ir::Index lower_cover_option_write(const AssignmentExpression& a, const CoverOptRef& r, hir::Builder& b);
+
+    // A number outside 64 bits of either signedness.
+    using CoverWide = __int128;
 
     // The value space a coverpoint's bins live in: what `$` means, and how many
     // automatic bins 19.5.3 would create.
@@ -6395,8 +6512,8 @@ private:
         bool     four      = false;
         uint64_t min       = 0;
         uint64_t max       = 0;
-        // 2^width, saturated at UINT64_MAX for a 64-bit coverpoint.
-        uint64_t cardinality = 0;
+        // 2^width.
+        CoverWide cardinality = 0;
     };
 
     // What kind of expression a folded value is: LRM 19.5 restricts the variables a
@@ -6412,7 +6529,30 @@ private:
 
     CoverSpace cover_space_of(const slang::ast::Type& t);
 
-    static uint64_t cover_trunc(int64_t v, const CoverSpace& s);
+    static uint64_t cover_cast(uint64_t v, const CoverSpace& s);
+
+    // One value of a bins range list as written.
+    struct CoverBound {
+        bool unknown   = false; // x or z bits, or a NaN
+        bool integer   = true;  // written as an integral value: not `$`, not a real
+        bool is_signed = true;
+        // The integers either side of the value; equal for an integral one.
+        CoverWide floor = 0;
+        CoverWide ceil  = 0;
+    };
+
+    CoverBound cover_bound(const Expression& e, const char* what, const CoverSpace& s);
+
+    void warn_bin_value(const Expression& e, const CoverBound& b, const CoverSpace& s);
+
+    static void cover_values_in_type(const CoverBound&            lo,
+                                     const CoverBound&            hi,
+                                     const CoverSpace&            s,
+                                     std::vector<ir::CoverRange>& out);
+
+    static void cover_merge_ranges(std::vector<ir::CoverRange>& rs, const CoverSpace& s);
+
+    static void cover_remove_excluded(ir::CoverPoint& cp, const CoverSpace& s);
 
     static bool cover_le(uint64_t a, uint64_t b, const CoverSpace& s);
 
@@ -6438,6 +6578,8 @@ private:
 
     uint32_t cover_type_of(const slang::ast::CovergroupType& cgt);
 
+    uint32_t build_cover_type(const slang::ast::CovergroupType& cgt);
+
     ir::CoverPoint cover_point_model(const slang::ast::CoverpointSymbol& cp, const CoverOpts& gopts,
                                      CoverOpts& resolved);
 
@@ -6445,7 +6587,7 @@ private:
                                const CoverSpace&                                      space,
                                const ir::CoverPoint&                                  model);
 
-    static const slang::ast::Type* cover_enum_type(const Expression& e);
+    static const slang::ast::Type& cover_point_effective_type(const slang::ast::CoverpointSymbol& cp);
 
     std::string cover_group_name(const slang::ast::CovergroupType& cgt);
 
@@ -6486,9 +6628,10 @@ private:
         ir::Place               temp;
         const Expression*       actual;
         const slang::ast::Type* formal_ty;
-        // default_arg_this_ where the actual was built: a default one is evaluated in the
+        // this_object_ where the actual was built: a default one is evaluated in the
         // scope of the subroutine's declaration then and now (LRM 13.5.3).
-        std::optional<CtorThis> default_this;
+        std::optional<ThisObject> this_object;
+        bool                      only_if_changed = false; // a container, assigned if it differs
     };
 
     std::vector<ir::Operand> build_call_args(std::span<const FormalArgumentSymbol* const> formals,
@@ -6496,7 +6639,7 @@ private:
                                              std::vector<CopyOutArg>&                     outs,
                                              hir::Builder&                                b,
                                              ir::SourceLoc                                l,
-                                             const std::optional<CtorThis>&               recv = std::nullopt);
+                                             const std::optional<ThisObject>&             recv = std::nullopt);
 
     ir::Place agg_input_actual(const Expression& src, ir::Ref pty, hir::Builder& b, ir::SourceLoc l);
 
@@ -6504,14 +6647,20 @@ private:
 
     bool place_in_container_payload(const Expression& e);
 
-    bool container_actual_needs_temp(const Expression& actual, ir::Ref actual_ty, ir::Ref formal_ty);
+    bool passes_own_storage(std::span<const FormalArgumentSymbol* const> formals,
+                            std::span<const Expression* const>           actuals,
+                            size_t                                       i,
+                            ir::Ref                                      formal_ty);
 
-    void emit_container_place_copy(ir::Place     dst,
-                                   ir::Ref       dst_ty,
-                                   ir::Place     src,
-                                   ir::Ref       src_ty,
-                                   hir::Builder& b,
-                                   ir::SourceLoc l);
+    static const Expression& argument_source(const Expression& actual);
+
+    static bool selects_entry(const Expression& e);
+
+    static bool is_dpi_import(const FormalArgumentSymbol& formal);
+
+    bool import_may_take_storage(std::span<const FormalArgumentSymbol* const> formals,
+                                 std::span<const Expression* const>           actuals,
+                                 size_t                                       i);
 
     void emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
@@ -6551,8 +6700,12 @@ private:
     // and final once Collect ends (finalize_sim_nets). A signal absent here is
     // reached through no inout port: its net type is the declared one.
     ankerl::unordered_dense::map<uint32_t, SimNet> sim_nets_;
+    // The entries of Attribution::port_aliases of `interconnect` ports, whose
+    // var_type is the simulated net's (describe_interconnect_ports).
+    std::vector<size_t> interconnect_ports_;
     // report_once's keys.
-    ankerl::unordered_dense::set<std::string> reported_once_;
+    ankerl::unordered_dense::set<std::string>   reported_once_;
+    ankerl::unordered_dense::set<const Symbol*> reported_decls_;
     // "<InstanceScope::id>|<port>" -> contributions that instance has made
     // through the port (contribute).
     ankerl::unordered_dense::map<std::string, uint32_t> contribution_ordinals_;
@@ -6779,15 +6932,16 @@ private:
     };
     static constexpr uint32_t kNoBlockLabel = UINT32_MAX;
     std::vector<OpenBlock>    named_blocks_;
-    // How many user loops enclose the statement being lowered, within this body
-    // (FnScope resets it: a `break` cannot bind to a loop outside its own body).
-    // Read only by lower_break, to tell LRM 12.8's "innermost enclosing loop" from
-    // 18.17.6's "otherwise, it terminates the randsequence block".
-    uint32_t loop_depth_ = 0;
+    // FnScope resets it: a `break` cannot bind to a loop outside its own body.
+    // Read only by lower_break, which tells LRM 12.8's "innermost enclosing loop"
+    // from 18.17.6's "otherwise, it terminates the randsequence block" by the depth.
+    LoopState loop_;
     // The lowered function set of each randsequence statement (LRM 18.17). Keyed on
     // the statement: a production takes everything it reads as a formal, so its
     // body does not depend on which enclosing body generated the block.
-    ankerl::unordered_dense::map<const RandSequenceStatement*, RandSeqCtx> randseq_;
+    // Segmented, so a RandSeqCtx stays put while its production bodies are built:
+    // a randsequence inside a code block of one of them inserts another.
+    ankerl::unordered_dense::segmented_map<const RandSequenceStatement*, RandSeqCtx> randseq_;
     // Femtoseconds per wheel tick (design-wide smallest time unit); 0 == unitless.
     uint64_t tick_fs_ = 0;
     // $system shell-exec access tier (LRM §20.17.1). Off rejects $system at
@@ -6825,7 +6979,8 @@ private:
     // Keyed on the CovergroupType symbol, so one declaration lowered once per
     // enclosing instance gets one entry per instance -- which is what makes the
     // model's coverpoint expressions belong to the right instance's signals.
-    ankerl::unordered_dense::map<const slang::ast::CovergroupType*, CoverDecl> cover_decls_;
+    ankerl::unordered_dense::map<const slang::ast::CovergroupType*, CoverDecl>  cover_decls_;
+    ankerl::unordered_dense::map<const slang::ast::CovergroupType*, LowerError> cover_failed_;
     // Bodies reserved by compute_vtable but not yet lowered, and the flag that says
     // to reserve rather than build. Set only while a vtable is being filled, which
     // is the one place a body build hangs off lowering a TYPE; every other
@@ -7002,6 +7157,7 @@ private:
     const InferredClockMap* inferred_clocks_ = nullptr;
     // Port coercion (LRM 23.3.3.1); see set_allow_port_coercion.
     bool allow_port_coercion_ = false;
+    std::optional<LowerError> port_needs_flag_;
     // See set_merge_ports.
     bool merge_ports_ = true;
     // The ports build_inout_aliases coerced to inout: wire_ports copies nothing for them.
@@ -7037,33 +7193,28 @@ private:
     // QueueDollarCtx). Nullopt outside one; scoped by Restore, never assigned
     // bare.
     std::optional<QueueDollarCtx> queue_dollar_;
-    // The object under construction while a non-static property's DECLARATION
+    // What `this` means where the frame's own does not (current_object). One is the
+    // object under construction while a non-static property's DECLARATION
     // initializer is lowered, plus the allocated class type that selects its vtable
     // layout. LRM 8.7 runs those initializers as part of construction ("each
     // property defined in the class shall be initialized to its explicit default
     // value"), so `this` is in scope there and a bare `f()` in an initializer is an
-    // ordinary method call. emit_class_property_inits lowers them at the `new` site
+    // ordinary method call. emit_class_property_inits can lower them at a `new` site
     // though, which has no method frame to carry `this` — and whose frame `this`, if
     // it has one, belongs to a DIFFERENT object. Nullopt outside a property
     // initializer; scoped by Restore, never assigned bare.
-    // (CtorThis is defined next to class Restore, ahead of the member-function
+    //
+    // A DEFAULT argument value has one too. LRM 13.5.3 binds it in the scope of the
+    // subroutine DECLARATION, so an implicit `this` inside one names the CALL's
+    // receiver, never the caller's own `this`. slang materializes an omitted actual
+    // as the formal's cached default expression (CallExpression::bindArgs), which
+    // build_call_args detects by pointer identity.
+    //
+    // One scope for both, so the innermost of the two wins: a `new` inside a default
+    // value initializes the new object's properties against that object.
+    // (ThisObject is defined next to class Restore, ahead of the member-function
     // signatures that name it.)
-    std::optional<CtorThis> ctor_this_;
-    // The receiver context a DEFAULT argument expression evaluates against. LRM
-    // 13.5.3 binds a default in the scope of the subroutine DECLARATION, so an
-    // implicit `this` inside one — a bare method call or property reference of the
-    // callee's class — names the CALL's receiver, never the caller's own `this`.
-    // slang materializes an omitted actual as the formal's cached default
-    // expression (CallExpression::bindArgs), which build_call_args detects by
-    // pointer identity and scopes this override around lowering exactly that
-    // actual. Without it the caller's `this` was dispatched with the callee
-    // class's slot number: past the end of a smaller vtable that is the easyUVM
-    // begin_event.trigger() SIGSEGV, and inside a same-shape one a silent read of
-    // the wrong object. Nullopt outside a default-argument expression; scoped by
-    // Restore, never assigned bare. Checked ahead of ctor_this_ everywhere: a
-    // default is the innermost context, and the object under construction is a
-    // different object whenever the receiver was spelled out.
-    std::optional<CtorThis> default_arg_this_;
+    std::optional<ThisObject> this_object_;
     // Accumulates the declaration initializers (LRM 6.8) of the instance being lowered
     // into a run-once pre-init process owned by that instance. lower_instance closes
     // it (finalize_preinit) before descending into a child and at the end of the

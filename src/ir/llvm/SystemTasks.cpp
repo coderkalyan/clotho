@@ -83,8 +83,6 @@ llvm::Constant* BodyEmitter::cover_config_global() {
                                                          b_.getInt32(cp.weight),
                                                          b_.getInt32(cp.goal),
                                                          b_.getInt32(cp.at_least),
-                                                         b_.getInt32(cp.is_auto ? 1u : 0u),
-                                                         b_.getInt32(cp.auto_total),
                                                          b_.getInt32(cp.is_signed ? 1u : 0u),
                                                          cover_string(cp.inst_comment),
                                                          cover_string(cp.type_comment),
@@ -140,9 +138,9 @@ void BodyEmitter::lower_timeformat(Index i) {
         sfx_ptr             = b_.CreateCall(RUNTIME_FN(rt_string_data), { handle });
         sfx_len             = b_.CreateTrunc(b_.CreateCall(RUNTIME_FN(rt_string_len), { handle }), b_.getInt32Ty());
     } else {
-        const std::string suffix = ir_->extra_bytes(info.suffix, info.suffix_len);
-        sfx_ptr                  = b_.CreateGlobalString(suffix);
-        sfx_len                  = b_.getInt32(static_cast<uint32_t>(suffix.size()));
+        const TextArg suffix = const_text(ir_->extra_bytes(info.suffix, info.suffix_len));
+        sfx_ptr              = suffix.ptr;
+        sfx_len              = suffix.len;
     }
     b_.CreateCall(RUNTIME_FN(rt_timeformat_set), { units, prec, sfx_ptr, sfx_len, width });
 }
@@ -175,6 +173,43 @@ void BodyEmitter::lower_reactive_pend(Index i) {
     emit_trace_spawn(b_, hdl, RT_TRACE_ORG_PEND, trace_here(), in_coroutine_body() ? coro().handle : nullptr);
     emit_trace_wake(b_, hdl, { .kind = RT_TRACE_PEND, .ring = b_.getInt32(RT_TRACE_QUEUE_REACTIVE) });
     emit_reactive_push(b_, hdl);
+}
+
+// LRM 21.2.3. $monitoron displays the active list at once. rt_monitor_on returns the
+// body of that list, or null when none is set up; the body runs here, as the
+// Postponed drain runs it (monitor bodies never suspend), and its emit prints it
+// unconditionally. The flag is set even when no body runs.
+void BodyEmitter::lower_monitor_on() {
+    llvm::Value* ramp = b_.CreateCall(RUNTIME_FN(rt_monitor_on), {});
+    if (!design_.design_uses_monitor_) {
+        return;
+    }
+    auto*        fn      = b_.GetInsertBlock()->getParent();
+    auto*        run_bb  = llvm::BasicBlock::Create(ctx_, "monitoron.run", fn);
+    auto*        cont_bb = llvm::BasicBlock::Create(ctx_, "monitoron.cont", fn);
+    auto*        ptr_ty  = llvm::PointerType::getUnqual(ctx_);
+    llvm::Value* null    = llvm::ConstantPointerNull::get(ptr_ty);
+    b_.CreateCondBr(b_.CreateICmpNE(ramp, null), run_bb, cont_bb);
+    b_.SetInsertPoint(run_bb);
+    // Same caller as the Postponed drain's monitor run, rather than this process's.
+    const Caller caller{
+        .rng = design_.sym(design_.rng_global_), .wheel = wheel_, .process = null, .home = b_.getInt8(0)
+    };
+    // The body never suspends, so the call needs no coroutine slot: an always body that is not a
+    // coroutine has none.
+    llvm::Value* record = entry_alloca(ptr_ty, "monitor.record");
+    b_.CreateStore(null, record);
+    // CallArgs refers to its signature, so the signature is a named local.
+    const Signature sig    = plain_task_convention(mod_);
+    CallArgs        call   = begin_call(sig, caller, record);
+    llvm::Value*    active = b_.CreateCall(RUNTIME_FN(rt_monitor_active_record), {});
+    llvm::Value*    hdl    = emit_call(call, ramp, active);
+    emit_trace_spawn(b_, hdl, RT_TRACE_ORG_MONITOR, trace_here(), in_coroutine_body() ? coro().handle : nullptr);
+    emit_trace_dispatch(b_, hdl, RT_TRACE_INLINE);
+    b_.CreateCall(coro_intr(llvm::Intrinsic::coro_resume), { hdl });
+    b_.CreateCall(coro_intr(llvm::Intrinsic::coro_destroy), { hdl });
+    b_.CreateBr(cont_bb);
+    b_.SetInsertPoint(cont_bb);
 }
 
 // LRM 16.17. Drained whole and reset to zero (not a ring).
@@ -345,6 +380,9 @@ void BodyEmitter::lower_finish(Index i) {
     llvm::Value* args[] = { b_.CreateGlobalString(banner), now, b_.getInt32(info.arg) };
 
     b_.CreateCall(RUNTIME_FN(rt_finish_coop), args);
+    if (info.stop != 0) {
+        b_.CreateStore(b_.getInt8(rt_finishing_stop), finishing_gv());
+    }
     // Emptying the active ring stops the settle wave at the drain's queue-empty edge.
     design_.ensure_active_queue();
     b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), design_.sym(design_.sched_state_.active_tail_gv)), design_.sym(design_.sched_state_.active_head_gv));
@@ -393,6 +431,7 @@ void BodyEmitter::lower_severity(Index i) {
     llvm::Value* text = tail.empty() ? static_cast<llvm::Value*>(null) : b_.CreateGlobalString(tail);
     const std::span<const Index> args = ir_->region(info.args);
     llvm::Value*                 arr  = build_rt_args(args, ir_->words(info.signs));
+    const TextArg                format = const_text(fmt);
     // Mark reports `cold` so block placement keeps them off the fall-through.
     const auto mark_cold = [&](llvm::CallInst* call) {
         if (info.level != static_cast<uint32_t>(Severity::Cover)) {
@@ -405,7 +444,8 @@ void BodyEmitter::lower_severity(Index i) {
                                   b_.CreateGlobalString(banner),
                                   path,
                                   text,
-                                  b_.CreateGlobalString(fmt),
+                                  format.ptr,
+                                  format.len,
                                   b_.getInt32(static_cast<uint32_t>(args.size())),
                                   arr }));
         return;
@@ -445,7 +485,8 @@ void BodyEmitter::lower_severity(Index i) {
                               b_.CreateGlobalString(banner),
                               path,
                               text,
-                              b_.CreateGlobalString(fmt),
+                              format.ptr,
+                              format.len,
                               b_.getInt32(static_cast<uint32_t>(args.size())),
                               arr }));
 }
@@ -498,7 +539,7 @@ void BodyEmitter::lower_cover_query(Index i) {
     const auto args = ir_->region(info.args);
     const auto handle = [&]() -> llvm::Value* {
         if (args.empty()) {
-            throw BackendError{ ErrorReason::Internal, "internal: cover_query with no handle operand" };
+            internal_error("internal: cover_query with no handle operand");
         }
         return cast(must_of(args[0]), 64, false);
     };
@@ -507,8 +548,7 @@ void BodyEmitter::lower_cover_query(Index i) {
     switch (info.op) {
         case CoverOp::New: {
             if (args.empty() || args.size() > 2) {
-                throw BackendError{ ErrorReason::Internal,
-                                    "internal: cover_query new takes a context and at most an instance path" };
+                internal_error("internal: cover_query new takes a context and at most an instance path");
             }
             const std::string text = ir_->extra_bytes(info.text, info.text_len);
             llvm::Value* path = args.size() == 2 ? str_of(args[1])
@@ -574,14 +614,14 @@ void BodyEmitter::lower_cover_query(Index i) {
             return;
         case CoverOp::OptGet:
             if (args.size() != 2) {
-                throw BackendError{ ErrorReason::Internal, "internal: cover_query opt_get takes an option id" };
+                internal_error("internal: cover_query opt_get takes an option id");
             }
             set_value(i, two_val(b_.CreateCall(RUNTIME_FN(rt_cover_opt_get),
                                                { handle(), b_.getInt32(info.point), cast(must_of(args[1]), 32, false) })));
             return;
         case CoverOp::OptGetStr:
             if (args.size() != 2) {
-                throw BackendError{ ErrorReason::Internal, "internal: cover_query opt_get_str takes an option id" };
+                internal_error("internal: cover_query opt_get_str takes an option id");
             }
             b_.CreateCall(RUNTIME_FN(rt_cover_opt_get_str),
                           { str_of(i), handle(), b_.getInt32(info.point), cast(must_of(args[1]), 32, false),
@@ -589,7 +629,7 @@ void BodyEmitter::lower_cover_query(Index i) {
             return;
         case CoverOp::TypeOptGet:
             if (args.size() != 1) {
-                throw BackendError{ ErrorReason::Internal, "internal: cover_query type_opt_get takes an option id" };
+                internal_error("internal: cover_query type_opt_get takes an option id");
             }
             set_value(i, two_val(b_.CreateCall(RUNTIME_FN(rt_cover_type_opt_get),
                                                { cover_type_value(info.type_idx), b_.getInt32(info.point),
@@ -597,8 +637,7 @@ void BodyEmitter::lower_cover_query(Index i) {
             return;
         case CoverOp::TypeOptGetStr:
             if (args.size() != 1) {
-                throw BackendError{ ErrorReason::Internal,
-                                    "internal: cover_query type_opt_get_str takes an option id" };
+                internal_error("internal: cover_query type_opt_get_str takes an option id");
             }
             b_.CreateCall(RUNTIME_FN(rt_cover_type_opt_get_str),
                           { str_of(i), cover_type_value(info.type_idx), b_.getInt32(info.point),
@@ -608,7 +647,7 @@ void BodyEmitter::lower_cover_query(Index i) {
             set_value(i, real_plane(b_.CreateCall(RUNTIME_FN(rt_cover_design_coverage), {})));
             return;
         default:
-            throw BackendError{ ErrorReason::Internal, "internal: non-query op on a cover_query" };
+            internal_error("internal: non-query op on a cover_query");
     }
 }
 
@@ -616,13 +655,16 @@ void BodyEmitter::lower_cover_ctl(Index i) {
     const auto info = ir_->extra_data<CoverInfo>(ir_->payload(i).extra);
     const auto args = ir_->region(info.args);
     if (args.empty()) {
-        throw BackendError{ ErrorReason::Internal, "internal: cover_ctl with no handle operand" };
+        internal_error("internal: cover_ctl with no handle operand");
     }
     llvm::Value* h = cast(must_of(args[0]), 64, false);
     switch (info.op) {
+        case CoverOp::Check:
+            emit_null_handle_check(h, i, NullKind::Covergroup);
+            return;
         case CoverOp::Hit: {
             if (args.size() != 3) {
-                throw BackendError{ ErrorReason::Internal, "internal: cover_ctl hit takes a value and an x mask" };
+                internal_error("internal: cover_ctl hit takes a value and an x mask");
             }
             // LRM 19.5.3. Unknown-bit mask excludes x/z from automatic bins.
             b_.CreateCall(RUNTIME_FN(rt_cover_hit),
@@ -632,30 +674,28 @@ void BodyEmitter::lower_cover_ctl(Index i) {
         }
         case CoverOp::Start:
             if (args.size() != 2) {
-                throw BackendError{ ErrorReason::Internal, "internal: cover_ctl start takes an enable" };
+                internal_error("internal: cover_ctl start takes an enable");
             }
             b_.CreateCall(RUNTIME_FN(rt_cover_start),
                           { h, cast(must_of(args[1]), 32, false) });
             return;
         case CoverOp::StartPoint:
             if (args.size() != 2) {
-                throw BackendError{ ErrorReason::Internal, "internal: cover_ctl start_point takes an enable" };
+                internal_error("internal: cover_ctl start_point takes an enable");
             }
             b_.CreateCall(RUNTIME_FN(rt_cover_start_point),
                           { h, b_.getInt32(info.point), cast(must_of(args[1]), 32, false) });
             return;
         case CoverOp::OptSet:
             if (args.size() != 3) {
-                throw BackendError{ ErrorReason::Internal,
-                                    "internal: cover_ctl opt_set takes an option id and a value" };
+                internal_error("internal: cover_ctl opt_set takes an option id and a value");
             }
             b_.CreateCall(RUNTIME_FN(rt_cover_opt_set),
                           { h, b_.getInt32(info.point), cast(must_of(args[1]), 32, false), cast(must_of(args[2]), 64, true) });
             return;
         case CoverOp::OptSetStr: {
             if (args.size() != 3) {
-                throw BackendError{ ErrorReason::Internal,
-                                    "internal: cover_ctl opt_set_str takes an option id and a string" };
+                internal_error("internal: cover_ctl opt_set_str takes an option id and a string");
             }
             const AsciiArg s = spill_ascii_arg(args[2], "cover.opt");
             b_.CreateCall(RUNTIME_FN(rt_cover_opt_set_str),
@@ -665,8 +705,7 @@ void BodyEmitter::lower_cover_ctl(Index i) {
         }
         case CoverOp::TypeOptSet:
             if (args.size() != 2) {
-                throw BackendError{ ErrorReason::Internal,
-                                    "internal: cover_ctl type_opt_set takes an option id and a value" };
+                internal_error("internal: cover_ctl type_opt_set takes an option id and a value");
             }
             b_.CreateCall(RUNTIME_FN(rt_cover_type_opt_set),
                           { cover_type_value(info.type_idx), b_.getInt32(info.point),
@@ -674,8 +713,7 @@ void BodyEmitter::lower_cover_ctl(Index i) {
             return;
         case CoverOp::TypeOptSetStr: {
             if (args.size() != 2) {
-                throw BackendError{ ErrorReason::Internal,
-                                    "internal: cover_ctl type_opt_set_str takes an option id and a string" };
+                internal_error("internal: cover_ctl type_opt_set_str takes an option id and a string");
             }
             const AsciiArg s = spill_ascii_arg(args[1], "cover.type_opt");
             b_.CreateCall(RUNTIME_FN(rt_cover_type_opt_set_str),
@@ -685,7 +723,7 @@ void BodyEmitter::lower_cover_ctl(Index i) {
         }
         case CoverOp::SetName: {
             if (args.size() != 2) {
-                throw BackendError{ ErrorReason::Internal, "internal: cover_ctl set_inst_name takes a string" };
+                internal_error("internal: cover_ctl set_inst_name takes a string");
             }
             const AsciiArg s = spill_ascii_arg(args[1], "cover.name");
             b_.CreateCall(RUNTIME_FN(rt_cover_set_inst_name),
@@ -693,7 +731,7 @@ void BodyEmitter::lower_cover_ctl(Index i) {
             return;
         }
         default:
-            throw BackendError{ ErrorReason::Internal, "internal: non-statement op on a cover_ctl" };
+            internal_error("internal: non-statement op on a cover_ctl");
     }
 }
 
@@ -757,16 +795,23 @@ BodyEmitter::TaskDest BodyEmitter::task_dest(Index i) {
     return VectorDest{ mm, z, lv.store_width, !lv.four_state };
 }
 
+BodyEmitter::TextArg BodyEmitter::const_text(const std::string& text) {
+    return { b_.CreateGlobalString(text), b_.getInt32(static_cast<uint32_t>(text.size())) };
+}
+
 BodyEmitter::FormatArg BodyEmitter::format_arg(Index i, Index fmt_value, ExtraIndex fmt, uint32_t fmt_len, TickScale scale) {
     if (fmt_value == kNoFormatValue) {
-        return { b_.CreateGlobalString(ir_->extra_bytes(fmt, fmt_len)),
-                 llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)) };
+        const TextArg text = const_text(ir_->extra_bytes(fmt, fmt_len));
+        return { text.ptr, text.len, llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)) };
     }
     llvm::StructType* sty = fmt_dyn_struct_ty();
     llvm::Value*      ctx = entry_alloca(sty, "fmt_dyn");
     b_.CreateStore(b_.getInt64(scale.value()), b_.CreateStructGEP(sty, ctx, 0));
     b_.CreateStore(alloc_site_global(loc_text(i), "format string"), b_.CreateStructGEP(sty, ctx, 1));
-    return { b_.CreateCall(RUNTIME_FN(rt_string_data), { str_of(fmt_value) }), ctx };
+    llvm::Value* text = str_of(fmt_value);
+    return { b_.CreateCall(RUNTIME_FN(rt_string_data), { text }),
+             b_.CreateTrunc(b_.CreateCall(RUNTIME_FN(rt_string_len), { text }), b_.getInt32Ty()),
+             ctx };
 }
 
 void BodyEmitter::lower_sformat(Index i) {
@@ -776,11 +821,19 @@ void BodyEmitter::lower_sformat(Index i) {
     llvm::Value*                 arr  = build_rt_args(args, ir_->words(info.signs));
     llvm::Value*                 argc = b_.getInt32(static_cast<uint32_t>(args.size()));
     const FormatArg              f    = format_arg(i, info.fmt_value, info.fmt, info.fmt_len, info.tick_scale);
-    // Text for a string is the value of a sformatf.
-    const VectorDest dst = std::get<VectorDest>(task_dest(info.dst));
+    // A string destination is the temporary for an array of byte: a string variable
+    // takes the value of a sformatf.
+    const TaskDest dest = task_dest(info.dst);
+    if (const auto* s = std::get_if<StringDest>(&dest)) {
+        b_.CreateCall(
+          RUNTIME_FN(rt_sformat_str),
+          { s->str, f.fmt, f.len, argc, arr, alloc_site_global(loc_text(i), "string"), f.dyn, b_.getInt32(1) });
+        return;
+    }
+    const VectorDest dst = std::get<VectorDest>(dest);
     b_.CreateCall(
       RUNTIME_FN(rt_sformat),
-      { dst.mm, dst.z, b_.getInt32(dst.width), f.fmt, argc, arr, b_.getInt32(dst.two_state ? 1u : 0u), f.dyn });
+      { dst.mm, dst.z, b_.getInt32(dst.width), f.fmt, f.len, argc, arr, b_.getInt32(dst.two_state ? 1u : 0u), f.dyn });
 }
 
 void BodyEmitter::lower_sformatf(Index i) {
@@ -790,8 +843,14 @@ void BodyEmitter::lower_sformatf(Index i) {
     llvm::Value*                 arr  = build_rt_args(args, ir_->words(info.signs));
     const FormatArg f = format_arg(i, info.fmt_value, info.fmt, info.fmt_len, info.tick_scale);
     b_.CreateCall(RUNTIME_FN(rt_sformat_str),
-                  { str_of(i), f.fmt, b_.getInt32(static_cast<uint32_t>(args.size())), arr,
-                    alloc_site_global(loc_text(i), "string"), f.dyn });
+                  { str_of(i),
+                    f.fmt,
+                    f.len,
+                    b_.getInt32(static_cast<uint32_t>(args.size())),
+                    arr,
+                    alloc_site_global(loc_text(i), "string"),
+                    f.dyn,
+                    b_.getInt32(0) });
 }
 
 void BodyEmitter::lower_ferror(Index i) {
@@ -849,14 +908,24 @@ void BodyEmitter::lower_scanf(Index i) {
         }
     }
 
-    llvm::Value* fmt_ptr = b_.CreateGlobalString(fmt);
-    llvm::Value* r       = nullptr;
+    const TextArg format = const_text(fmt);
+    llvm::Value*  r      = nullptr;
     if (ir_->tag(i) == Inst::Tag::Sscanf) {
         const AsciiArg s = spill_ascii_arg(info.source, "sscanf.buf");
-        r = b_.CreateCall(RUNTIME_FN(rt_sscanf), { s.ptr, s.len, s.fwd, fmt_ptr, b_.getInt32(n), arr });
+        // A string has no unknown bits.
+        llvm::Value* unknown = type_of(info.source).is_string ? b_.getFalse() : any_unknown(info.source);
+        r                    = b_.CreateCall(RUNTIME_FN(rt_sscanf),
+                                             { s.ptr,
+                                               s.len,
+                                               s.fwd,
+                                               b_.CreateZExt(unknown, b_.getInt32Ty()),
+                                               format.ptr,
+                                               format.len,
+                                               b_.getInt32(n),
+                                               arr });
     } else {
         llvm::Value* fd = cast(must_of(info.source), 32, true);
-        r               = b_.CreateCall(RUNTIME_FN(rt_fscanf), { fd, fmt_ptr, b_.getInt32(n), arr });
+        r               = b_.CreateCall(RUNTIME_FN(rt_fscanf), { fd, format.ptr, format.len, b_.getInt32(n), arr });
     }
     set_value(i, two_val(r));
 }
@@ -864,9 +933,8 @@ void BodyEmitter::lower_scanf(Index i) {
 void BodyEmitter::lower_test_plusargs(Index i) {
     const auto        info = ir_->extra_data<TestPlusArgsInfo>(ir_->payload(i).extra);
     const std::string str  = ir_->extra_bytes(info.str, info.str_len);
-    llvm::Value*       str_ptr = b_.CreateGlobalString(str);
-    llvm::Value*       r       = b_.CreateCall(
-      RUNTIME_FN(rt_test_plusargs), { str_ptr, b_.getInt32(static_cast<uint32_t>(str.size())) });
+    const TextArg     text = const_text(str);
+    llvm::Value*      r    = b_.CreateCall(RUNTIME_FN(rt_test_plusargs), { text.ptr, text.len });
     set_value(i, two_val(r));
 }
 
@@ -874,18 +942,17 @@ void BodyEmitter::lower_test_plusargs(Index i) {
 void BodyEmitter::lower_value_plusargs(Index i) {
     const auto        info       = ir_->extra_data<ValuePlusArgsInfo>(ir_->payload(i).op_extra.extra);
     const std::string prefix     = ir_->extra_bytes(info.prefix, info.prefix_len);
-    llvm::Value*      prefix_ptr = b_.CreateGlobalString(prefix);
-    llvm::Value*      prefix_len = b_.getInt32(static_cast<uint32_t>(prefix.size()));
+    const TextArg     text       = const_text(prefix);
     llvm::Value*      conv       = b_.getInt32(info.conv);
     const TaskDest    dst        = task_dest(ir_->payload(i).op_extra.op);
     llvm::Value*      r          = nullptr;
     if (const auto* s = std::get_if<StringDest>(&dst)) {
         r = b_.CreateCall(RUNTIME_FN(rt_value_plusargs_str),
-                          { prefix_ptr, prefix_len, conv, s->str, alloc_site_global(loc_text(i), "string") });
+                          { text.ptr, text.len, conv, s->str, alloc_site_global(loc_text(i), "string") });
     } else {
         llvm::Value* arg = entry_alloca(scan_arg_struct_ty(), "plusarg_val");
         store_scan_arg(i, arg, dst);
-        r = b_.CreateCall(RUNTIME_FN(rt_value_plusargs), { prefix_ptr, prefix_len, conv, arg });
+        r = b_.CreateCall(RUNTIME_FN(rt_value_plusargs), { text.ptr, text.len, conv, arg });
     }
     set_value(i, two_val(r));
 }
@@ -932,18 +999,22 @@ std::pair<llvm::Value*, uint32_t> Emitter::mem_inner_dims(Ref array_type) {
 
 // LRM 21.4, 21.3.4.4, 7.4.5, 7.10.1, 21.4.1.
 BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
-                                               Ref         type,
-                                               Ref         base_type,
-                                               uint32_t    slice,
-                                               Index       slice_base,
-                                               Index       slice_end,
-                                               const char* task) {
-    const Guarded g = place(target, Access::Create);
+                                                       Ref         type,
+                                                       Ref         base_type,
+                                                       uint32_t    slice,
+                                                       Index       slice_base,
+                                                       Index       slice_end,
+                                                       const char* task,
+                                                       Access      access) {
+    // A task that only reads the array creates no entry and fires no change.
+    const bool      writes = access != Access::Read;
+    const HandleUse use    = writes ? HandleUse::Place : HandleUse::Read;
+    const Guarded   g      = place(target, access);
     if (g.is_string) {
         throw BackendError{ ErrorReason::Unsupported,
                             std::string(task) + " target is an array of strings, which is not supported" };
     }
-    emit_bounds_reports(g, /*is_write=*/true);
+    emit_bounds_reports(g, writes);
 
     const Ref  named     = slice != kMemSliceNone ? base_type : type;
     const Type named_ty  = std::get<Type>(mod_.pool.get(named));
@@ -952,8 +1023,7 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
     const bool assoc     = named_ty.kind == Type::Kind::Assoc;
     const bool container = queue || assoc || named_ty.kind == Type::Kind::DynArray;
     if (slice != kMemSliceNone && (slice == kMemSliceQueue) != queue) {
-        throw BackendError{ ErrorReason::Internal,
-                            "internal: a slice of a queue is a queue slice, and no other slice is" };
+        internal_error("internal: a slice of a queue is a queue slice, and no other slice is");
     }
 
     const bool        flat = !container && !g.is_agg;
@@ -996,13 +1066,12 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
     if (assoc) {
         const AssocKeyInfo key = assoc_key_info(named);
         if (key.is_string || key.is_agg) {
-            throw BackendError{ ErrorReason::Internal,
-                                "internal: the index of an associative array a memory load fills is not integral" };
+            internal_error("internal: the index of an associative array a memory load fills is not integral");
         }
         const FieldLayout& planes = layout_of(slot_ty);
         MemTarget          t;
         t.assoc        = true;
-        t.assoc_handle = lv_handle_ptr(g, HandleUse::Place);
+        t.assoc_handle = lv_handle_ptr(g, use);
         t.assoc_ops    = design_.elem_ops_global(named);
         t.key_width    = key.W;
         t.key_signed   = key.is_signed;
@@ -1021,42 +1090,29 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
         return (t.left <= t.right ? int64_t{ t.right } - t.left : int64_t{ t.left } - t.right) + 1;
     };
     llvm::Value* zero = b_.getInt64(0);
-    llvm::Value* data = nullptr;
-    llvm::Value* head = zero;
-    llvm::Value* cap  = zero;
-    llvm::Value* len  = nullptr;
+    SequenceFields seq;
     if (container) {
-        llvm::Value* h = lv_handle_ptr(g, HandleUse::Place);
-        if (queue) {
-            data = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(queue_slot_ty(), h, 0));
-            head = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), h, 1));
-            len  = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), h, 2));
-            cap  = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), h, 3));
-        } else {
-            data = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(dynarr_slot_ty(), h, 0));
-            len  = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(dynarr_slot_ty(), h, 1));
-        }
+        seq = load_sequence(lv_handle_ptr(g, use), g.type);
     }
     const int64_t words = dim(loaded);
-    llvm::Value*  size  = container ? len : b_.getInt64(dim(named_ty));
-    llvm::Value*  count = container && slice == kMemSliceNone ? len : b_.getInt64(words);
+    llvm::Value*  size       = container ? seq.len : b_.getInt64(dim(named_ty));
+    llvm::Value*  count      = container && slice == kMemSliceNone ? seq.len : b_.getInt64(words);
     llvm::Value*  lo    = zero;
     llvm::Value* left_addr  = container && slice == kMemSliceNone ? zero : b_.getInt64(loaded.left);
-    llvm::Value* right_addr = container && slice == kMemSliceNone ? b_.CreateSub(len, b_.getInt64(1))
-                                                                   : b_.getInt64(loaded.right);
+    llvm::Value*  right_addr =
+      container && slice == kMemSliceNone ? b_.CreateSub(seq.len, b_.getInt64(1)) : b_.getInt64(loaded.right);
     llvm::Value*  first      = zero; // leaves from the start of the target
-    llvm::Value* ring_first = head;
+    llvm::Value*  ring_first = seq.ring ? seq.ring->head : zero;
     if (slice == kMemSliceQueue) {
         // LRM 7.10.1.
         llvm::Value* from = select_index(value_of(slice_base), type_of(slice_base));
         llvm::Value* to   = select_index(value_of(slice_end), type_of(slice_end));
         left_addr         = smax(from, zero);
-        right_addr        = smin(to, b_.CreateSub(len, b_.getInt64(1)));
+        right_addr        = smin(to, b_.CreateSub(seq.len, b_.getInt64(1)));
         count             = b_.CreateSelect(b_.CreateICmpSLE(left_addr, right_addr),
                                             b_.CreateAdd(b_.CreateSub(right_addr, left_addr), b_.getInt64(1)), zero);
         count = b_.CreateSelect(b_.CreateOr(any_unknown(slice_base), any_unknown(slice_end)), zero, count);
-        llvm::Value* at = b_.CreateAdd(head, left_addr);
-        ring_first      = b_.CreateSelect(b_.CreateICmpUGE(at, cap), b_.CreateSub(at, cap), at);
+        ring_first        = sequence_slot(seq, left_addr);
     } else if (slice != kMemSliceNone) {
         // LRM 7.5.
         const bool     ascending   = container || named_ty.left <= named_ty.right;
@@ -1074,7 +1130,11 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
         llvm::Value* wlo = smax(zero, b_.CreateNeg(pos));
         llvm::Value* whi = smin(b_.getInt64(words), b_.CreateSub(size, pos));
         count            = b_.CreateSelect(b_.CreateICmpSGT(whi, wlo), b_.CreateSub(whi, wlo), zero);
-        count            = b_.CreateSelect(any_unknown(slice_base), zero, count);
+        llvm::Value* unknown = any_unknown(slice_base);
+        count                = b_.CreateSelect(unknown, zero, count);
+        // The addresses of a slice at an unknown base are unknown too; a write counts its words.
+        left_addr        = b_.CreateSelect(unknown, b_.getInt64(loaded.left), left_addr);
+        right_addr       = b_.CreateSelect(unknown, b_.getInt64(loaded.right), right_addr);
         lo               = wlo;
         first = b_.CreateAdd(first, b_.CreateMul(b_.CreateAdd(pos, wlo), b_.getInt64(word_leaves)));
     }
@@ -1100,10 +1160,10 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
         t.mm_base   = lv_mm_ptr(leaf);
         t.z_base    = has_z ? lv_z_ptr(leaf) : no_z;
     } else {
-        llvm::Value* slot = data;
+        llvm::Value* slot = seq.data;
         if (!queue) {
             llvm::Value* array =
-              container ? data
+              container ? seq.data
                         : g.pointer_or(b_, [&](const LValue& lv) -> llvm::Value* { return slot_ptr(lv); }, scratch);
             slot = b_.CreateInBoundsGEP(slot_ty, array, { first });
         }
@@ -1118,8 +1178,8 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
     t.right      = right_addr;
     t.lo_word    = lo;
     t.word_count = count;
-    t.ring_head  = queue ? ring_first : zero;
-    t.ring_cap   = queue ? cap : zero;
+    t.ring_head  = ring_first;
+    t.ring_cap   = seq.ring ? seq.ring->cap : zero;
     t.place      = static_cast<const LValueInfo&>(g);
     t.container  = container;
     return t;
@@ -1143,7 +1203,7 @@ void BodyEmitter::finish_mem_load(const MemTarget& t, llvm::Value* changed, cons
         if (t.container || p.ref_wake_fn != nullptr) {
             notify_container_mutation(p);
         } else {
-            service_signal_container_mutation(p.sig);
+            service_level_change(p.sig, b_.getTrue());
         }
         b_.CreateBr(cont);
         b_.SetInsertPoint(cont);
@@ -1184,8 +1244,8 @@ void BodyEmitter::lower_fread_word(Index i) {
 void BodyEmitter::lower_fread_mem(Index i) {
     const Index fdi  = ir_->payload(i).op_extra.op;
     const auto  info = ir_->extra_data<FreadMemInfo>(ir_->payload(i).op_extra.extra);
-    const MemTarget t = resolve_mem_target(
-      info.target, info.type, info.base_type, info.slice, info.slice_base, info.slice_end, "$fread");
+    const MemTarget t    = resolve_mem_target(
+      info.target, info.type, info.base_type, info.slice, info.slice_base, info.slice_end, "$fread", Access::Create);
 
     llvm::Value*   fd     = cast(must_of(fdi), 32, true);
     const auto     i64_of = [&](Index idx) { return cast(must_of(idx), 64, true); };
@@ -1245,11 +1305,20 @@ void BodyEmitter::lower_fread_mem(Index i) {
     set_value(i, two_val(r));
 }
 
+// $readmemh / $readmemb (LRM 21.4) and $writememh / $writememb (LRM 21.5): one runtime call
+// with the same arguments. A write (flag bit9) only reads the array.
 void BodyEmitter::lower_readmem(Index i) {
     const auto      info  = ir_->extra_data<ReadMemInfo>(ir_->payload(i).op_extra.extra);
     const Index     fname = ir_->payload(i).op_extra.op;
-    const MemTarget t = resolve_mem_target(
-      info.target, info.type, info.base_type, info.slice, info.slice_base, info.slice_end, "$readmem");
+    const bool      write = ir_->tag(i) == Inst::Tag::WriteMem;
+    const MemTarget t     = resolve_mem_target(info.target,
+                                               info.type,
+                                               info.base_type,
+                                               info.slice,
+                                               info.slice_base,
+                                               info.slice_end,
+                                               write ? "$writemem" : "$readmem",
+                                               write ? Access::Read : Access::Create);
 
     // LRM 21.4. Flags bit 4 skips packed-vector byte reversal for string-object filenames.
     const ValueType fty          = type_of(fname);
@@ -1273,14 +1342,41 @@ void BodyEmitter::lower_readmem(Index i) {
     llvm::Value* start      = has_start ? i64_of(info.start) : b_.getInt64(0);
     llvm::Value* finish     = has_finish ? i64_of(info.finish) : b_.getInt64(0);
 
-    const uint32_t flags = (info.hex ? 1u : 0u) | (has_start ? 2u : 0u) | (has_finish ? 4u : 0u) |
-                           (t.four_state ? 8u : 0u) | (fname_is_str ? 16u : 0u) | (!t.four_state ? 32u : 0u) |
-                           (info.slice != kMemSliceNone ? 64u : 0u);
+    // A write reads its array, so it has a word, x, for each address of a fixed-size array or
+    // indexed slice that has no storage (LRM 7.4.5); a queue slice and a whole container have
+    // only the elements they hold.
+    const bool fixed =
+      info.slice == kMemSliceUp || info.slice == kMemSliceDown || (info.slice == kMemSliceNone && !t.container);
+    const uint32_t flags = (info.hex ? rt_mem_hex : 0u) | (has_start ? rt_mem_start : 0u) |
+                           (has_finish ? rt_mem_finish : 0u) | (t.four_state ? rt_mem_four_state : 0u) |
+                           (fname_is_str ? rt_mem_path_forward : 0u) | (!t.four_state ? rt_mem_narrow : 0u) |
+                           (info.slice != kMemSliceNone ? rt_mem_slice : 0u) | (write ? rt_mem_write : 0u) |
+                           (write && fixed ? rt_mem_fixed : 0u);
+    // For a write, an address with an x or z bit, or one that 64 bits do not hold, is an error
+    // (bit11). The addresses of an unsigned associative index are unsigned numbers.
+    const bool unsigned_index = t.assoc && !t.key_signed;
+    const auto with_bad       = [&](uint32_t bits) -> llvm::Value* {
+        llvm::Value* f = b_.getInt32(bits);
+        for (const Index at : { info.start, info.finish }) {
+            if (!write || at == kNoIndex) {
+                continue;
+            }
+            llvm::Value* const v    = must_of(at);
+            llvm::Value* const fits = unsigned_index
+                                        ? b_.CreateIsNull(b_.CreateLShr(v, 64))
+                                        : b_.CreateICmpEQ(b_.CreateSExt(cast(v, 64, true), v->getType()), v);
+            llvm::Value* const bad  = b_.CreateOr(any_unknown(at), b_.CreateNot(fits));
+            f = b_.CreateOr(f, b_.CreateSelect(bad, b_.getInt32(rt_mem_bad_address), b_.getInt32(0)));
+        }
+        return f;
+    };
 
     if (t.assoc) {
-        llvm::Value* aflags = b_.getInt32(flags | (t.key_signed ? 128u : 0u));
-        if (t.assoc_valid != nullptr) {
-            aflags = b_.CreateOr(aflags, b_.CreateSelect(t.assoc_valid, b_.getInt32(0), b_.getInt32(256)));
+        llvm::Value* aflags = with_bad(flags | (t.key_signed ? rt_mem_signed_index : 0u));
+        // An entry that is not there reads as an empty array (LRM Table 7-1), so a write
+        // empties the file; a load has nothing to fill.
+        if (!write && t.assoc_valid != nullptr) {
+            aflags = b_.CreateOr(aflags, b_.CreateSelect(t.assoc_valid, b_.getInt32(0), b_.getInt32(rt_mem_no_array)));
         }
         llvm::Value* changed = b_.CreateCall(RUNTIME_FN(rt_readmem_assoc),
                                              { path,
@@ -1298,7 +1394,9 @@ void BodyEmitter::lower_readmem(Index i) {
                                                aflags,
                                                alloc_site_global(loc_text(i), "associative array"),
                                                loc_global(loc_text(i)) });
-        finish_mem_load(t, changed, "readmem");
+        if (!write) {
+            finish_mem_load(t, changed, "readmem");
+        }
         return;
     }
 
@@ -1319,9 +1417,11 @@ void BodyEmitter::lower_readmem(Index i) {
                                            t.ring_cap,
                                            start,
                                            finish,
-                                           b_.getInt32(flags),
+                                           with_bad(flags),
                                            loc_global(loc_text(i)) });
-    finish_mem_load(t, changed, "readmem");
+    if (!write) {
+        finish_mem_load(t, changed, "readmem");
+    }
 }
 
 llvm::Constant* Emitter::finishing_gv() {
@@ -1429,10 +1529,10 @@ void BodyEmitter::emit_display_to(const DisplayInfo& info, llvm::Value* desc, ll
     if (info.newline) {
         fmt += '\n';
     }
-    const std::span<const Index> args    = ir_->region(info.args);
-    llvm::Value*                 arr     = build_rt_args(args, ir_->words(info.signs));
-    llvm::Value*                 fmt_ptr = b_.CreateGlobalString(fmt);
-    b_.CreateCall(sink, { desc, fmt_ptr, b_.getInt32(static_cast<uint32_t>(args.size())), arr });
+    const std::span<const Index> args   = ir_->region(info.args);
+    llvm::Value*                 arr    = build_rt_args(args, ir_->words(info.signs));
+    const TextArg                format = const_text(fmt);
+    b_.CreateCall(sink, { desc, format.ptr, format.len, b_.getInt32(static_cast<uint32_t>(args.size())), arr });
 }
 
 // LRM 20.15.2.
@@ -1453,7 +1553,7 @@ llvm::FunctionCallee Emitter::dist_callee(uint32_t fn) {
         case DistOp::Erlang:
             return RUNTIME_FN(rt_dist_erlang);
     }
-    throw BackendError{ ErrorReason::Internal, "internal: unknown dist op" };
+    internal_error("internal: unknown dist op");
 }
 
 } // namespace clotho::ir::backend

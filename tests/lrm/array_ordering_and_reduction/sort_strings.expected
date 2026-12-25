@@ -1,0 +1,4 @@
+reverse: [ab] [B] [ab] [] [abc] [b]
+sort: [] [B] [ab] [ab] [abc] [b]
+rsort: [b] [abc] [ab] [ab] [B] []
+fixed-size reverse: world sad hello

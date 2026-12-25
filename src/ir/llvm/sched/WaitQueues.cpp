@@ -241,23 +241,29 @@ void DesignEmitter::build_wait_queues() {
                 continue;
             }
             // Module-dedup: every twin instance gets the per-definition maximum capacity.
-            const size_t nsig = by_anchor[members.front()].size();
-            for (size_t j = 0; j < nsig; ++j) {
-                // A field that is no signal's: the collector's bytes, or a waiter-list head.
-                if (by_anchor[members.front()][j] == Signal{ ~0u }) {
-                    continue;
+            size_t nfields = 0;
+            for (const uint32_t a : members) {
+                nfields = std::max(nfields, by_anchor[a].size());
+            }
+            std::vector<uint32_t> at; // the signals of one field
+            for (size_t j = 0; j < nfields; ++j) {
+                // None for a field that is no signal's: the collector's bytes, or a waiter-list
+                // head. Not every instance has a signal for a field (StateLayout).
+                at.clear();
+                for (const uint32_t a : members) {
+                    if (j < by_anchor[a].size() && by_anchor[a][j] != Signal{ ~0u }) {
+                        at.push_back(static_cast<uint32_t>(by_anchor[a][j]));
+                    }
                 }
                 for (uint32_t e = 0; e < 3; ++e) {
                     uint32_t max_dyn = 0;
                     bool     any_sta = false;
-                    for (const uint32_t a : members) {
-                        const auto si = static_cast<uint32_t>(by_anchor[a][j]);
-                        max_dyn       = std::max(max_dyn, c.dyn[si][e]);
-                        any_sta       = any_sta || sched_state_.sta_has[si][e];
+                    for (const uint32_t si : at) {
+                        max_dyn = std::max(max_dyn, c.dyn[si][e]);
+                        any_sta = any_sta || sched_state_.sta_has[si][e];
                     }
-                    for (const uint32_t a : members) {
-                        const auto si = static_cast<uint32_t>(by_anchor[a][j]);
-                        c.dyn[si][e]  = max_dyn;
+                    for (const uint32_t si : at) {
+                        c.dyn[si][e]                = max_dyn;
                         sched_state_.sta_has[si][e] = any_sta;
                     }
                 }
@@ -1432,7 +1438,17 @@ void BodyEmitter::emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr, c
     b_.SetInsertPoint(done);
 }
 
-void BodyEmitter::service_signal_container_mutation(Signal sig) {
+void BodyEmitter::service_level_change(Signal sig, llvm::Value* changed) {
+    llvm::BasicBlock* cont = nullptr;
+    if (!llvm::isa<llvm::ConstantInt>(changed)) {
+        auto* fn   = b_.GetInsertBlock()->getParent();
+        auto* wake = llvm::BasicBlock::Create(ctx_, "level.wake", fn);
+        cont       = llvm::BasicBlock::Create(ctx_, "level.cont", fn);
+        b_.CreateCondBr(changed, wake, cont);
+        b_.SetInsertPoint(wake);
+    } else if (llvm::cast<llvm::ConstantInt>(changed)->isZero()) {
+        return;
+    }
     const auto i = static_cast<uint32_t>(sig);
     const auto e = static_cast<uint32_t>(Edge::Any);
     if (trace_on()) {
@@ -1453,6 +1469,10 @@ void BodyEmitter::service_signal_container_mutation(Signal sig) {
         emit_event_wake_list(vif_head_ptr(sig, e), { .kind = RT_TRACE_VIF, .sig = sig, .fact = e });
     }
     fire_event_trigger(sig, e);
+    if (cont != nullptr) {
+        b_.CreateBr(cont);
+        b_.SetInsertPoint(cont);
+    }
 }
 
 } // namespace clotho::ir::backend

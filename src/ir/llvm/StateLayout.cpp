@@ -172,10 +172,9 @@ void BodyEmitter::emit_str_init(llvm::Value* slot) {
 
 uint32_t Emitter::handle_epoch_field(Ref type) const {
     if (is_assoc_type(type)) {
-        return 1; // { impl, epoch }
+        return rt_types::field_index<&rt_assoc::epoch>;
     }
-    return is_queue_type(type) ? 4u  // { base, head, len, cap, epoch }
-                               : 2u; // { data, len, epoch }
+    return is_queue_type(type) ? rt_types::field_index<&rt_queue::epoch> : rt_types::field_index<&rt_dynarr::epoch>;
 }
 
 bool Emitter::is_dynarr_type(Ref type) const {
@@ -203,7 +202,8 @@ void DesignEmitter::build_slots() {
 
         SignalSlot& slot = slots_[i];
         slot.vif_rec     = facts_.vif_nba[i];
-        slot.rec_masked  = nba_.masks_records(Signal{ i });
+        slot.rec_masked   = nba_.masks_records(Signal{ i });
+        slot.intra_masked = nba_.masks_timed_records(Signal{ i });
         slot.ir_type     = sigs[i].type;
         slot.storage_ty  = agg_storage_ty(sigs[i].type);
         slot.width       = lay.width == 0 ? 1 : lay.width;
@@ -419,7 +419,7 @@ llvm::Value* BodyEmitter::own_field(RecordPart part, uint32_t k) {
 
 llvm::Constant* DesignEmitter::storage_address(const SignalSlot& s) {
     if (!s.stored) {
-        throw BackendError{ ErrorReason::Internal, "internal: address of a local net outside its comb group" };
+        internal_error("internal: address of a local net outside its comb group");
     }
     const std::array<llvm::Constant*, 2> idx{ b_.getInt32(0), b_.getInt32(s.element) };
     return llvm::ConstantExpr::getInBoundsGetElementPtr(state_ty(s.anchor), sym(state_gv(s.anchor)), idx);
@@ -490,7 +490,7 @@ llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
         }
     }
     if (!s.stored) {
-        throw BackendError{ ErrorReason::Internal, "internal: storage of a local net outside its comb group" };
+        internal_error("internal: storage of a local net outside its comb group");
     }
     // A record's state pointer and its bindings are filled at start-up and never
     // written again, so their loads are invariant: every access of a group body
@@ -522,7 +522,7 @@ llvm::Value* BodyEmitter::vif_head_ptr(Signal sig, uint32_t edge) {
     const SignalSlot& s    = design_.slot_of(sig);
     const uint32_t    head = design_.layout_->head(sig, edge);
     if (head == StateLayout::none) {
-        throw BackendError{ ErrorReason::Internal, "internal: no virtual-interface waiter head for this member" };
+        internal_error("internal: no virtual-interface waiter head for this member");
     }
     if (llvm::Value* port = bound_port(s); port != nullptr && design_.port_of(s)->vif[edge] != no_port_elem) {
         const PortLayout& pl = *design_.port_of(s);
@@ -869,50 +869,25 @@ void DesignEmitter::assign_id_fields() {
     }
     // A member a handle writes (SignalSlot::vif_rec) is staged under the ids of the
     // representative the code names, and the code reads them through the record of
-    // whichever instance of the definition the handle named, at the
-    // representative's ordinals. So the representative's ids are in every twin's
-    // record, in the same fields, whichever unit the twin is.
-    {
-        using Ids = std::array<uint32_t, kIdFamilies>;
-        Ids blank;
-        blank.fill(no_id);
-        ankerl::unordered_dense::map<std::string, std::vector<Ids>> rep_ids;
-        const auto collect = [&](auto&& self, const InstanceScope& sc) -> void {
-            auto& w = rep_ids[sc.def_name];
-            if (w.size() < sc.signals.size()) {
-                w.resize(sc.signals.size(), blank);
-            }
-            for (uint32_t k = 0; k < sc.signals.size(); ++k) {
-                const auto si = static_cast<uint32_t>(sc.signals[k]);
-                for (uint32_t f = 0; slots_[si].vif_rec && f < kIdFamilies; ++f) {
-                    if (id_val_[si][f] != no_id && w[k][f] == no_id) {
-                        w[k][f] = id_val_[si][f];
-                    }
+    // whichever instance the handle named. So the record of every instance the handle
+    // can name has the representative's ids. The instances of another type of handle
+    // have queues of their own: their members can differ in type, and their records in
+    // layout.
+    for (const std::vector<Signal>& member : mod_.vif_members) {
+        for (uint32_t f = 0; f < kIdFamilies; ++f) {
+            uint32_t rep = no_id;
+            for (const Signal sig : member) {
+                const auto si = static_cast<uint32_t>(sig);
+                if (slots_[si].vif_rec && rep == no_id) {
+                    rep = id_val_[si][f];
                 }
             }
-            for (const InstanceScope& c : sc.children) {
-                self(self, c);
-            }
-        };
-        const auto spread = [&](auto&& self, const InstanceScope& sc) -> void {
-            const auto& w = rep_ids[sc.def_name];
-            for (uint32_t k = 0; k < sc.signals.size(); ++k) {
-                const auto si = static_cast<uint32_t>(sc.signals[k]);
-                for (uint32_t f = 0; slots_[si].vif_rec && f < kIdFamilies; ++f) {
-                    if (id_val_[si][f] == no_id) {
-                        id_val_[si][f] = w[k][f];
-                    }
+            for (const Signal sig : member) {
+                const auto si = static_cast<uint32_t>(sig);
+                if (slots_[si].vif_rec && id_val_[si][f] == no_id) {
+                    id_val_[si][f] = rep;
                 }
             }
-            for (const InstanceScope& c : sc.children) {
-                self(self, c);
-            }
-        };
-        for (const InstanceScope& top : mod_.tops()) {
-            collect(collect, top);
-        }
-        for (const InstanceScope& top : mod_.tops()) {
-            spread(spread, top);
         }
     }
 }

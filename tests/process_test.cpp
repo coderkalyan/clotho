@@ -1,51 +1,14 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
-
-namespace {
-
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
-
-void check_rejected(std::string_view source, std::string_view needle) {
-    const LowerResult r = lower_text(source);
-    CHECK_FALSE(r.ok);
-    CHECK_MESSAGE(r.diagnostic_text().find(needle) != std::string::npos, r.diagnostic_text());
-}
-
-} // namespace
+using test::check_rejected;
+using test::run_capture;
 
 // -- kill and disable of suspended threads, and KILLED by disable (LRM 9.6.2, 9.7) ------
 //
@@ -225,4 +188,224 @@ TEST_CASE("process: two threads seeded alike draw alike") {
         endmodule
     )");
     CHECK(out == "equal=1\n");
+}
+
+// A finished activation leaves its thread's activation list before its frame is freed. The
+// clocking block's sampler runs again at every step under one control block. Under extra asserts
+// the scheduler checker reports a frame left on the list (R23.1).
+TEST_CASE("process: a finished activation is on no activation list") {
+    CHECK(run_capture(R"(
+        module top;
+          logic clk = 0, d = 0;
+          always #5 clk = ~clk;
+          clocking cb @(posedge clk); input d; endclocking
+          initial begin
+            fork #100; join_none
+            disable fork;
+            @(cb) $display("%b", cb.d);
+            @(cb) $display("%b", cb.d);
+            $finish(0);
+          end
+        endmodule
+    )") == "0\n0\n");
+}
+
+// -- The process tree and its waiters (LRM 9.6.1, 9.6.3, 9.7) ---------------------------
+
+// The example of 9.6.1: `wait fork` in the task returns when the immediate children of the
+// process have ended, the ones the initial, the task and the function forked, while two
+// grandchildren still run.
+TEST_CASE("process: wait fork waits for immediate children, not their descendants") {
+    CHECK(run_capture(R"(
+        module t;
+          initial begin
+            fork
+              fork #5; join_none
+              #10;
+            join_none
+            wait fork;
+            $display("wf %0d", $time);
+          end
+        endmodule
+    )") == "wf 10\n");
+    CHECK(run_capture(R"(
+        module t;
+          initial begin
+            fork #1; #2; join_none
+            do_test();
+          end
+          task do_test();
+            fork
+              #3; #4;
+              fork #20 $display("d1 %0d", $time); #30 $display("d2 %0d", $time); join_none
+            join_none
+            do_sequence();
+            wait fork;
+            $display("wf %0d", $time);
+          endtask
+          function void do_sequence(); fork #5; #6; join_none endfunction
+        endmodule
+    )") == "wf 6\nd1 20\nd2 30\n");
+}
+
+// 9.6.1: a child that had ended before the `wait fork`, with a grandchild still running, is
+// not waited for.
+TEST_CASE("process: wait fork does not wait for the children of an ended child") {
+    CHECK(run_capture(R"(
+        module t;
+          function void f(); fork fork #10 $display("g1 %0d", $time); join_none join_none endfunction
+          task k(); fork fork #20 $display("g2 %0d", $time); join_none join_none #1; endtask
+          initial begin f(); k(); #4 wait fork; $display("wf %0d", $time); end
+        endmodule
+    )") == "wf 5\ng1 10\ng2 20\n");
+}
+
+// 9.6.3: `disable fork` ends all descendants, "including descendants of subprocesses that have
+// already terminated", which `wait fork` leaves running.
+TEST_CASE("process: disable fork reaches the descendants wait fork does not wait for") {
+    CHECK(run_capture(R"(
+        module t;
+          initial begin
+            fork begin fork #100 $display("never"); join_none end join_none
+            #1 wait fork;
+            $display("wf %0d", $time);
+            disable fork;
+          end
+        endmodule
+    )") == "wf 1\n");
+}
+
+// 9.7: "calling kill() on a process in either the FINISHED or KILLED state will forcibly
+// terminate any descendant subprocesses of that process".
+TEST_CASE("process: kill on a finished process ends its descendants") {
+    CHECK(run_capture(R"(
+        module t;
+          process p, c, g;
+          initial begin
+            fork begin
+              p = process::self();
+              fork begin
+                c = process::self();
+                fork begin g = process::self(); #10 $display("never"); end join_none
+              end join_none
+            end join_none
+            fork #10 $display("sibling %0d", $time); join_none
+            #1 p.kill();
+            $display("%s %s %s", p.status().name(), c.status().name(), g.status().name());
+          end
+        endmodule
+    )") == "FINISHED FINISHED KILLED\nsibling 10\n");
+}
+
+// The `initial`s of a program keep what they forked: the program ends it once all of them have
+// ended (LRM 24.3), and `kill` on the handle of one that ended reaches it before that (9.7).
+TEST_CASE("process: kill on an ended program initial ends its descendants") {
+    CHECK(run_capture(R"(
+        program pr;
+          process p;
+          initial begin p = process::self(); fork #10 $display("never"); join_none end
+          initial begin #1 $display("%s", p.status().name()); p.kill(); #20 $display("done"); end
+        endprogram
+        module t; pr a(); endmodule
+    )") == "FINISHED\ndone\n");
+}
+
+// A handle outlives its thread. 9.7 gives suspend and resume of an ended process no effect.
+TEST_CASE("process: the handle of an ended process keeps working") {
+    CHECK(run_capture(R"(
+        module t;
+          process h, a;
+          initial begin
+            fork h = process::self(); join_none
+            #1 h.kill(); h.suspend(); h.resume(); h.await();
+            $display("%s %0d", h.status().name(), $time);
+            fork begin a = process::self(); fork #100 $display("never"); join_none end join_none
+            #1 h = a; a = null;
+            h.await();
+            h.kill(); h.kill();
+            $display("%s %0d", h.status().name(), $time);
+          end
+        endmodule
+    )") == "FINISHED 1\nFINISHED 2\n");
+}
+
+// 9.7 `await` returns when the process ends, here one that has waited at an `expect` and then
+// at `wait fork`, with and without children of its own.
+TEST_CASE("process: await returns after its target used expect and wait fork") {
+    CHECK(run_capture(R"(
+        module t;
+          bit clk;
+          initial repeat (6) #5 clk = ~clk;
+          process p, q;
+          initial begin
+            p = process::self();
+            fork #30; join_none
+            expect (@(posedge clk) 1'b1);
+            wait fork;
+            $display("p wf %0t", $time);
+          end
+          initial begin
+            q = process::self();
+            expect (@(posedge clk) 1'b1);
+            wait fork;
+            $display("q wf %0t", $time);
+          end
+          initial begin #1 q.await(); $display("q over %0t %s", $time, q.status().name()); end
+          initial begin #1 p.await(); $display("p over %0t %s", $time, p.status().name()); end
+        endmodule
+    )") == "q wf 5\nq over 5 FINISHED\np wf 30\np over 30 FINISHED\n");
+}
+
+// A thread that leaves `await` or `wait fork` by `kill` or `disable` is not woken again by what
+// it waited for, and the others waiting for the same thread still are.
+TEST_CASE("process: a kill or disable ends a wait for another thread") {
+    CHECK(run_capture(R"(
+        module t;
+          process target, killed, other;
+          initial begin target = process::self(); #10; end
+          initial begin killed = process::self(); #1 target.await(); $display("never"); end
+          initial begin
+            begin : b
+              #1 target.await();
+              $display("never");
+            end
+            $display("left b %0t", $time);
+            #20 $display("done %0t", $time);
+          end
+          initial begin other = process::self(); #1 target.await(); $display("other %0t", $time); end
+          initial begin
+            fork #10; join_none
+            begin : w
+              wait fork;
+              $display("never");
+            end
+            $display("left w %0t", $time);
+            #20 $display("done %0t", $time);
+          end
+          initial begin
+            #3 killed.kill();
+            disable b;
+            #1 disable w;
+            #1 $display("%s", killed.status().name());
+          end
+        endmodule
+    )") == "left b 3\nleft w 4\nKILLED\nother 10\ndone 23\ndone 24\n");
+}
+
+// 9.7: suspension does not end `await` or `wait fork`; a process whose wait is over while it is
+// suspended goes on at `resume`.
+TEST_CASE("process: a suspended process leaves await and wait fork when it is resumed") {
+    CHECK(run_capture(R"(
+        module t;
+          process a, b;
+          initial begin
+            a = process::self();
+            fork #5; join_none
+            wait fork;
+            $display("a %0t", $time);
+          end
+          initial begin b = process::self(); wait (a != null); a.await(); $display("b %0t", $time); end
+          initial begin #1 a.suspend(); b.suspend(); #10 a.resume(); #10 b.resume(); end
+        endmodule
+    )") == "a 11\nb 21\n");
 }

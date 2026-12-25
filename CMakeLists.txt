@@ -384,6 +384,13 @@ FetchContent_Declare(
   # functions, case labels). This is upstream slang commit 0f89ca18 verbatim
   # (IntegerLiteral::propagateType); drop it on the first bump past that commit.
   #
+  # slang-floating-assignment-type: LRM 11.8.1 says an expression's type depends only on its
+  # operands, and 11.4.11 that an integral arm beside a shortreal one is cast to shortreal.
+  # slang pushed a real target's type, of an assignment or a cast, down into a shortreal
+  # expression, so `r = i + sr` converted `i` straight to real. An explicit floating cast
+  # inside another cast was also retyped to the outer type, which skipped its rounding:
+  # `int'(shortreal'(h))` is now two conversions. Not upstream.
+  #
   # slang-clog2-unknown: LRM 20.8.1 does not say what `$clog2` of an argument with an
   # x or z bit is. Clotho gives all x, at run time and in constants, as Icarus Verilog
   # does (docs/LRM_NOTES.md, note 53). slang's Clog2Function::eval flattened the
@@ -396,6 +403,24 @@ FetchContent_Declare(
   # Table 6-9). slang took an operator applied to a string literal, a tolerance range, and a
   # `?:`, concatenation or range with a literal in only one part, for a string literal, so
   # `s = -"a"` was accepted and some of these forms crashed. Not upstream.
+  #
+  # slang-foreach-extra-variables: LRM 12.7.3, "The number of loop variables shall not be
+  # greater than the number of dimensions". slang stopped only at a scalar, so a variable past
+  # the last dimension of an array of reals, structs, handles or 1-bit enums was accepted. Not
+  # upstream.
+  #
+  # slang-implicit-event-no-statement: `@*` waits for what the statement it controls reads
+  # (LRM 9.4.2.2). slang also accepted it inside an assignment or a `->>`, where there is no
+  # such statement. Not upstream.
+  #
+  # slang-randseq-body-context: the code of a randsequence production is part of the body around
+  # it, under the restrictions of a function, `final`, `always_comb`, `always_latch` and
+  # `always_ff` (LRM 13.4, 9.2.3, 9.2.2). slang bound it as if no body held it. Not upstream.
+  #
+  # slang-modifiable-method-objects: a method that changes its object, and $random with a seed,
+  # need one that may be changed (LRM 6.20, 10.4, 11.4.11, 20.14.1). slang did not ask, so a
+  # constant was silently modified and a net or a `?:` accepted. A call's result is changeable
+  # (13.4.1). Not upstream.
   #
   # slang-type-param-override: `-G T=<type>` on a top-level type parameter was dropped
   # silently: slang's cli overrides skipped `isTypeParam` and parsed every value as an
@@ -410,6 +435,16 @@ FetchContent_Declare(
   # the lowerer reads the literal itself (is_unbounded_bound), and a string has no lowest
   # or highest value, so that side bounds nothing. Not upstream.
   #
+  # slang-class-super-new-block: slang found a `super.new` only as the constructor's
+  # first statement itself, so one inside `begin ... end` or after a label (LRM 8.15's
+  # first statement executed) was not taken for the base constructor call, and a base
+  # class with required arguments reported that nothing called it. Not upstream.
+  #
+  # slang-class-inherited-iface-impl: an inherited method that does not match the
+  # interface class a subclass implements (LRM 8.26) was reported on the base class's
+  # declaration, which is legal by itself. It is now reported at the `implements`
+  # clause, with a note at the inherited method. Not upstream.
+  #
   # slang-bits-class-handle: `$bits` of an expression that is, or holds, a class handle
   # (IEEE 1800-2023 20.6.2) folded to the size of the handle's declared class in every
   # constant context: a parameter, a packed dimension, a generate condition, and Clotho's
@@ -419,6 +454,94 @@ FetchContent_Declare(
   # one is, which a variable has no value for, so it is no constant: slang reports it where
   # one is required, and Clotho refuses the rest (Lowerer::bits_of_expr). The data-type
   # form keeps its size. Not upstream.
+  #
+  # slang-bits-dynamic-call: IEEE 1800-2023 20.6.2 says "It shall be an error to enclose a
+  # function that returns a dynamically sized data type". slang accepted such a call as the
+  # operand of `$bits`, folding one that returns a queue to the element's width and running
+  # one that returns a string. Not upstream.
+  #
+  # slang-string-ato-const: `atoi`, `atohex`, `atooct`, `atobin` and `atoreal` gave a
+  # constant expression another value than the runtime does (src/runtime/Strings.cpp):
+  # slang took a sign, which IEEE 1800-2023 6.16.9 says the conversion does not parse, gave
+  # 0 for a value over 32 bits where the note says it is truncated, and read `inf`, `nan`
+  # and hex floats as reals. What `atoreal` accepts is docs/LRM_NOTES.md, note 89. Not
+  # upstream.
+  #
+  # slang-array-query-non-array: IEEE 1800-2023 20.7 makes `$dimensions` 0 "for any
+  # other type" (a real, a class handle, ...) and the other query functions 'x on such
+  # an argument, which slang rejected. A scalar is a simple bit vector [0:0], with one
+  # dimension. Not upstream.
+  #
+  # slang-array-query-run-time-dimension: exports the dimension walk of the patch above, which
+  # it must follow, as Type::getDimension, and what a type alone answers as
+  # getArrayQuery. IEEE 1800-2023 20.7: a constant out-of-range dimension gives 'x,
+  # which slang rejected; only dimension 1 of an associative array is restricted by the index
+  # type, where any constant dimension was; `$right` of a signed index type is its highest
+  # value, not all ones; a constant query of an operand whose outermost dimension is variable-sized needs its value (LRM_NOTES 981); a query
+  # on an associative dimension returns `integer`, not the index type, unless the index is
+  # wider than 32 bits, then a 4-state type that holds its values (LRM_NOTES 252). Not
+  # upstream.
+  #
+  # slang-conditional-implication: Table 11-2 ranks `?:` above `->` and `<->`, so
+  # `a ? b : c -> d` is `(a ? b : c) -> d`. slang parsed `c -> d` as the third operand.
+  # Not upstream.
+  #
+  # slang-default-argument-scope: 13.5.3, a default argument "is evaluated in the scope
+  # containing the subroutine declaration", so a formal or local never hides a name in
+  # it and it cannot name one. slang looked in the subroutine first. The labels of an
+  # enum type that a formal declares inline stay visible. Not upstream.
+  #
+  # slang-matching-type-hash: LRM 8.25 makes specializations over matching types
+  # (6.22.1) one class. slang compared their hashes first, which told `int` from
+  # `bit signed [31:0]` and one declaration of `virtual I` from another. It also checked
+  # as one two instances whose type arguments `$typename` or a struct's fields tell
+  # apart. `logic` and `logic [0:0]`, which slang also calls matching, stay separate
+  # classes. Not upstream.
+  #
+  # slang-for-type-reference: Annex A footnote 18, a type reference in a variable
+  # declaration needs `var`; slang did not ask for it in a `for` initializer. Not
+  # upstream.
+  #
+  # slang-tolerance-truncation: 11.4.13 truncates a real tolerance converted to an
+  # integral type. slang rounded it in a constant `+/-` range. Not upstream.
+  #
+  # slang-void-function-name: 13.4.1 forbids an object with the function's name inside
+  # its scope. A nonvoid function's return variable catches that; a void one has none.
+  # Not upstream.
+  #
+  # slang-const-eval-if-violation: a constant function walked on through an if-else-if
+  # series after a true condition, counted the final else as a second match, and took
+  # an `if` nested in a branch for part of the series (LRM 12.4, 12.4.2). The two
+  # diagnostics for a `unique` or `priority` if violation also had a `{}` for the
+  # condition's value and were given none, so formatting them aborted the compiler.
+  # Not upstream.
+  #
+  # slang-const-eval-repeat-count: a `repeat` in a constant function read its count as an
+  # integer, which aborted on a real one (LRM 6.12.1 rounds it), and refused a negative
+  # one, which LRM 12.7.2 treats as zero. Not upstream.
+  #
+  # slang-disable-upward-name: LRM 23.9 searches the modules above for a task or named
+  # block that a module does not declare. slang did so for a `disable` of a hierarchical
+  # name only, so a simple name was undeclared. A simple name found above is also
+  # recorded as an upward reference, as a dotted one is, so that a later instance of the
+  # same body is not taken for a copy of this one. Not upstream.
+  #
+  # slang-nonblocking-targets: LRM 10.4.2 forbids a nonblocking assignment to an element
+  # of a dynamically sized array. slang tested the type of the variable, so it missed one
+  # held in a fixed array, and did not pass the kind of assignment to the elements of an
+  # assignment pattern, so it missed those and automatic variables there. The `with` range
+  # of a streaming target selects elements (11.4.14.4) and was not checked. Not upstream.
+  #
+  # slang-module-item-assertion: LRM Syntax 16-1 admits no simple immediate assertion as
+  # a module item. slang refused one only without a label, and refused a legal one in the
+  # action of an unlabeled module-item concurrent assertion (16.14.1). Not upstream.
+  #
+  # slang-instance-array-part-select: LRM 23.3.3.5 gives each instance of an array a
+  # part-select of a packed connection, "iterating through the rightmost dimension
+  # first". slang scaled the offset by the size of the dimension before instead, so
+  # with unequal sizes two instances took one part and some bits reached none. It also
+  # split only a packed array, so an `int` or a packed struct was truncated in each
+  # instance (28.3.6 goes by bit length). Not upstream.
   #
   PATCH_COMMAND  ${CMAKE_COMMAND} "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches"
                  "-DPATCH_SET_HASH=${clotho_slang_patch_hash}"
@@ -581,10 +704,12 @@ add_library(clotho_runtime STATIC
   src/runtime/Containers.cpp
   src/runtime/Format.cpp
   src/runtime/Io.cpp
+  src/runtime/Pattern.cpp
   src/runtime/Queue.cpp
   src/runtime/Random.cpp
   src/runtime/Reports.cpp
   src/runtime/Scheduler.cpp
+  src/runtime/Sort.cpp
   src/runtime/Strings.cpp
   src/runtime/Values.cpp
   src/runtime/Vcd.cpp
@@ -678,6 +803,7 @@ add_library(clotho_ir_core STATIC
   src/ir/DesignQueries.cpp
   src/ir/ReactiveCheck.cpp
   src/ir/CallGraph.cpp
+  src/ir/Schedules.cpp
   src/ir/Eval.cpp
   src/ir/Feedback.cpp
   src/ir/Stability.cpp
@@ -723,6 +849,7 @@ add_library(clotho_ir STATIC
   src/ir/llvm/GcEmit.cpp
   src/ir/llvm/Inst.cpp
   src/ir/llvm/KeyTables.cpp
+  src/ir/llvm/PrintTables.cpp
   src/ir/llvm/Ops.cpp
   src/ir/llvm/Peepholes.cpp
   src/ir/llvm/Places.cpp
@@ -1006,10 +1133,12 @@ add_library(clotho_runtime_exe STATIC
   src/runtime/Containers.cpp
   src/runtime/Format.cpp
   src/runtime/Io.cpp
+  src/runtime/Pattern.cpp
   src/runtime/Queue.cpp
   src/runtime/Random.cpp
   src/runtime/Reports.cpp
   src/runtime/Scheduler.cpp
+  src/runtime/Sort.cpp
   src/runtime/Strings.cpp
   src/runtime/Values.cpp
   src/runtime/Vcd.cpp
@@ -1130,6 +1259,7 @@ if(clotho_rt_bitcode_built)
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/BitcodeImage.cpp" -o "${clotho_rt_bitcode}"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/BitcodeImage.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Queue.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/AssocKey.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Runtime.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Scalar.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Sequence.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Element.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Gc.h"
@@ -1330,6 +1460,7 @@ set(CLOTHO_TEST_SOURCES
   tests/exit_status_test.cpp
   tests/stop_time_test.cpp
   tests/event_test.cpp
+  tests/nonblocking_test.cpp
   tests/data_model_test.cpp
   tests/dynamic_array_test.cpp
   tests/memory_bounds_test.cpp

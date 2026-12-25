@@ -1,0 +1,6 @@
+pushed 2: (1 one) (3 three)
+members 2: (1 one) (33 drei)
+inserted 3: (1 one) (2 two) (33 drei)
+deleted 2: (2 two) (33 drei)
+element 2: (2 two) (4 four)
+popped (2 two) left 1

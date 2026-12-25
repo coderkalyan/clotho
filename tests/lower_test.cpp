@@ -1656,8 +1656,6 @@ TEST_CASE("legal source slang elaborates differently from the LRM is refused") {
             "`pragma protect end_protected\n"
             "endmodule",
             "protected envelopes cannot be decrypted");
-    // LRM 20.7: an out-of-range dimension argument returns 'x.
-    refused("module m; int a[3]; initial $display($size(a, 5)); endmodule", "not a valid dimension");
     // LRM 10.9, 7.6: a queue's element count is checked when the assignment runs.
     refused("module m; byte a, b, q[$]; initial '{a, b} = q; endmodule", "cannot be assigned from dynamic arrays");
     // LRM 18.3: a constraint may compare strings that hold no random variable.
@@ -1730,5 +1728,17 @@ module m;
 endmodule
 )",
                    4, 17);
+    }
+}
+
+// The language server lowers one file, whose submodules may be elsewhere.
+TEST_CASE("a reference into a module that was not found is reported") {
+    for (const std::string_view item : { "assign y = u.q;",
+                                         "covergroup g; coverpoint u.q; endgroup g c = new;",
+                                         "covergroup g; option.weight = u.q; coverpoint y; endgroup g c = new;" }) {
+        CAPTURE(item);
+        const LowerResult r =
+          lower_buffer("/work/m.sv", "module m(output logic y); foo u(); " + std::string(item) + " endmodule");
+        CHECK(r.diagnostic_text().find("module that was not found") != std::string::npos);
     }
 }

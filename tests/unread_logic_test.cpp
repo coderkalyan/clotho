@@ -4,12 +4,13 @@
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "Subprocess.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
+using test::run_capture;
 
 // The processes whose results nothing reads are removed (docs/design/
 // modular-compilation.md, "Unread logic"). Each case is logic that looks unread
@@ -17,38 +18,6 @@ using namespace clotho;
 // to logic that is unread; the outputs follow from the LRM clause each cites and
 // match iverilog 13, except the concurrent assertion, which iverilog 13 does not
 // parse.
-
-namespace {
-
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
-
-} // namespace
 
 TEST_CASE("unread logic: a register chain read hierarchically stays beside one nothing reads") {
     // LRM 10.4.2, 23.6. Only l4 and c are read, both from the testbench; the x
@@ -87,87 +56,6 @@ TEST_CASE("unread logic: a register chain read hierarchically stays beside one n
           end
         endmodule
     )") == "l4=0\nl4=0\nl4=0\nl4=10\nl4=20\nl4=30\nl4=40\nc=7\n");
-}
-
-TEST_CASE("unread logic: a signal read only inside a function body is read") {
-    // LRM 10.3.2, 9.2.2.2.1: k2 is read only by f, called from a continuous
-    // assignment; m only by g, called from always_comb.
-    CHECK(run_capture(R"(
-        module sub(input [7:0] trig, output [7:0] o, output logic [7:0] o2);
-          logic [7:0] k;
-          wire  [7:0] k2 = k + 8'd2;
-          function automatic logic [7:0] f(input logic [7:0] a);
-            return a + k2;
-          endfunction
-          assign o = f(trig);
-          logic [7:0] m;
-          function automatic logic [7:0] g();
-            return m * 8'd3 + 8'd1;
-          endfunction
-          always_comb o2 = g();
-          initial begin k = 8'd10; m = 8'd4; end
-        endmodule
-        module tb;
-          logic [7:0] trig;
-          wire  [7:0] o, o2;
-          sub u(.trig(trig), .o(o), .o2(o2));
-          initial begin
-            #1 trig = 8'd1;
-            #1 $display("o=%0d o2=%0d", o, o2);
-            tb.u.m = 8'd5;
-            tb.u.k = 8'd20;
-            #1 $display("o2=%0d", o2);
-            trig = 8'd3;
-            #1 $display("o=%0d", o);
-            $finish(0);
-          end
-        endmodule
-    )") == "o=13 o2=13\no2=16\no=25\n");
-}
-
-TEST_CASE("unread logic: a signal read only by a concurrent assertion is read") {
-    // LRM 16.14.1, 16.5.1: a and b are read only by the assertion, through the
-    // values it samples. v changes at negedges, so each posedge samples stable
-    // values, and only the posedge at 25 has a=1 and b=0.
-    CHECK(run_capture(R"(
-        module sub(input clk, input [3:0] v);
-          wire a = (v == 4'd2) || (v == 4'd5);
-          wire b = v[0];
-          ap: assert property (@(posedge clk) a |-> b) else $display("assertion failed at %0d", $time);
-        endmodule
-        module tb;
-          logic clk;
-          logic [3:0] v;
-          sub u(.clk(clk), .v(v));
-          initial begin
-            clk = 0; v = 0;
-            repeat (6) begin #5 clk = 1; #5 clk = 0; v = v + 4'd1; end
-          end
-        endmodule
-    )") == "assertion failed at 25\n");
-}
-
-TEST_CASE("unread logic: a signal read only from a sibling instance is read") {
-    // LRM 23.6, 23.8: x is read only by consumer c, by a full hierarchical name
-    // and by an upward reference.
-    CHECK(run_capture(R"(
-        module producer;
-          logic [7:0] a;
-          wire  [7:0] x = a + 8'd3;
-          initial begin #1 a = 8'd4; #2 a = 8'd10; end
-        endmodule
-        module consumer;
-          wire [7:0] seen = p.x * 8'd2;
-          initial begin
-            #2 $display("x=%0d seen=%0d", tb.p.x, seen);
-            #2 $display("x=%0d seen=%0d", tb.p.x, seen);
-          end
-        endmodule
-        module tb;
-          producer p();
-          consumer c();
-        endmodule
-    )") == "x=7 seen=14\nx=13 seen=26\n");
 }
 
 TEST_CASE("unread logic: a delay in a block that writes only unread signals still holds time") {

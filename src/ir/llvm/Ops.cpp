@@ -185,11 +185,13 @@ llvm::Value* BodyEmitter::store_mask(const LValueInfo& lv, uint32_t sw) {
 }
 
 llvm::Value* BodyEmitter::place_val(const LValueInfo& lv, llvm::Value* v_iw, uint32_t sw) {
-    llvm::Value* vW = cast(v_iw, sw, false);
     if (lv.masked()) {
-        return align_shl(vW, lv.bit_off, sw);
+        // A select wider than its vector may start below it, and then the bits
+        // that land inside come from above the vector's width in the value.
+        const uint32_t W = std::max(sw, lv.width);
+        return cast(align_shl(cast(v_iw, W, false), lv.bit_off, W), sw, false);
     }
-    return b_.CreateShl(vW, cast(lv.bit_off, sw, false));
+    return b_.CreateShl(cast(v_iw, sw, false), cast(lv.bit_off, sw, false));
 }
 
 llvm::Value* BodyEmitter::window_mask(const LValueInfo& lv, uint32_t sw) {
@@ -387,7 +389,7 @@ Plane BodyEmitter::lower_net_res(Index i) {
             rmay  = b_.CreateOr(d1, b_.CreateOr(dx, dz));
             break;
         default:
-            throw BackendError{ ErrorReason::Internal, "internal: lower_net_res: not a resolution tag" };
+            internal_error("internal: lower_net_res: not a resolution tag");
     }
     return packed(rmust, rmay, dz);
 }
@@ -465,7 +467,7 @@ Plane Emitter::real_plane(llvm::Value* fp) {
 
 llvm::Value* Emitter::fp_of(Plane a) {
     if (a.fp == nullptr) {
-        throw BackendError{ ErrorReason::Internal, "internal: real op on a non-real value" };
+        internal_error("internal: real op on a non-real value");
     }
     return a.fp;
 }
@@ -689,7 +691,7 @@ Plane BodyEmitter::lower_real_math_unary(Index i) {
         case O::Hypot:
             break;
     }
-    throw BackendError{ ErrorReason::Internal, "internal: two-operand routine on RealMathUnary" };
+    internal_error("internal: two-operand routine on RealMathUnary");
 }
 
 Plane BodyEmitter::lower_real_math_binary(Index i) {
@@ -706,7 +708,7 @@ Plane BodyEmitter::lower_real_math_binary(Index i) {
         case O::Hypot:
             return real_plane(libm_call("hypot", x, y));
         default:
-            throw BackendError{ ErrorReason::Internal, "internal: one-operand routine on RealMathBinary" };
+            internal_error("internal: one-operand routine on RealMathBinary");
     }
 }
 

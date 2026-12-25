@@ -1,14 +1,14 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
+using test::reject;
+using test::run_capture;
 
 // `wait` and `@` over expressions whose value lives in objects (LRM 9.4.2, 9.4.3):
 // a method call, an expression of several properties, a built-in class's state.
@@ -24,42 +24,6 @@ using namespace clotho;
 // is the clause applied to the stores the design makes, and each waiter's event
 // falls in a time step of its own, so no line depends on the order two processes
 // woken together run in.
-
-namespace {
-
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-    ir::run_jit(*r.module);
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
-
-std::string lower_error(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_FALSE(r.ok);
-    return r.diagnostic_text();
-}
-
-} // namespace
 
 // A virtual call runs the method of the object's class, and a call through an
 // interface class handle the implementing class's (LRM 8.20, 8.26): what the wait
@@ -206,7 +170,7 @@ TEST_CASE("an event control over heap state that nothing can sample is refused")
           string s;
     )";
     const auto                 refused = [&](std::string_view item) {
-        const std::string err = lower_error(std::string(head) + std::string(item) + "\nendmodule\n");
+        const std::string err = reject(std::string(head) + std::string(item) + "\nendmodule\n");
         CHECK_MESSAGE(err.find(needle) != std::string::npos, err);
     };
     SUBCASE("a list with a signal edge") {

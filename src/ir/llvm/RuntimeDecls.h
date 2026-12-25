@@ -78,9 +78,8 @@ struct RuntimeDecls {
 
     llvm::ArrayType*      program_inst_live_arr_ty = nullptr;
 
-    llvm::GlobalVariable* program_root_gv          = nullptr;
-
-    llvm::ArrayType*      program_root_arr_ty      = nullptr;
+    // Per program instance, the control blocks of its `initial`s.
+    llvm::GlobalVariable* program_initials_gv = nullptr;
 
     // Per-group generation globals of a group that belongs to no instance, created
     // lazily; an instance's groups keep theirs in its record (RecordPart::DeferGeneration).
@@ -149,6 +148,8 @@ struct RuntimeDecls {
     llvm::StructType* dynarr_slot_ty = nullptr;
 
     llvm::StructType* elem_leaf_ty = nullptr;
+
+    llvm::StructType* scalar_ty = nullptr;
 
     llvm::StructType* queue_slot_ty = nullptr;
 

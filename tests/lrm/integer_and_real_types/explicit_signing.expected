@@ -1,0 +1,8 @@
+byte unsigned 255
+shortint unsigned 65535
+int unsigned 4294967295
+longint unsigned 18446744073709551615
+int signed -1
+bit signed -1
+logic signed -1
+reg signed -1

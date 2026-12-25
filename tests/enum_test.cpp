@@ -3,114 +3,13 @@
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
-#include "ir/Jit.h"
-
-#include <cstdio>
+#include "Subprocess.h"
 
 using namespace clotho;
-
-namespace {
-
-// Run a design and capture its stdout (see two_state_test.cpp for the same
-// redirect dance).
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
-
-// Assert `source` is rejected with a diagnostic containing `needle`.
-void check_rejected(std::string_view source, std::string_view needle) {
-    const LowerResult r = lower_text(source);
-    CHECK_FALSE(r.ok);
-    CHECK_MESSAGE(r.diagnostic_text().find(needle) != std::string::npos, r.diagnostic_text());
-}
-
-} // namespace
-
-// An enum member is a named base-typed constant; auto-increment and explicit
-// values, comparison, and case dispatch all fall out of the base integer once
-// the member reference lowers to its constant. Values verified vs iverilog.
-TEST_CASE("enum members lower as base-type constants") {
-    const std::string out = run_capture(R"(
-        module m;
-          typedef enum logic [1:0] {RED, GREEN, BLUE} color_t;
-          color_t c;
-          enum {A=5, B, C=10} e;
-          integer ei;
-          initial begin
-            c = GREEN;
-            $display("c=%0d", c);
-            c = BLUE;
-            if (c == BLUE) $display("is blue");
-            case (c)
-              RED:   $display("red");
-              GREEN: $display("green");
-              BLUE:  $display("blue");
-            endcase
-            ei = B;
-            $display("A=%0d B=%0d C=%0d ei=%0d", A, B, C, ei);
-          end
-        endmodule
-    )");
-    CHECK(out == "c=1\nis blue\nblue\nA=5 B=6 C=10 ei=6\n");
-}
-
-// A signed base type carries through: negative explicit values and signed
-// comparison match iverilog. The enum is also usable as a parameter type.
-TEST_CASE("enum with signed base type and enum-typed parameter") {
-    const std::string out = run_capture(R"(
-        module m;
-          typedef enum bit signed [3:0] {NEG=-2, ZERO=0, POS=3} s_t;
-          parameter s_t P = POS;
-          s_t x;
-          initial begin
-            x = NEG;
-            $display("x=%0d P=%0d", x, P);
-            if (x < ZERO) $display("neg");
-          end
-        endmodule
-    )");
-    CHECK(out == "x=-2 P=3\nneg\n");
-}
-
-// first()/last()/num() (LRM 6.19.4-6.19.5) depend only on the type: the first
-// and last member values in declaration order, and the member count. Values
-// verified vs iverilog.
-TEST_CASE("enum first / last / num") {
-    const std::string out = run_capture(R"(
-        module m;
-          typedef enum logic [2:0] {RED=1, GREEN=3, BLUE=6} c_t;
-          c_t x;
-          initial $display("num=%0d first=%0d last=%0d", x.num(), x.first(), x.last());
-        endmodule
-    )");
-    CHECK(out == "num=3 first=1 last=6\n");
-}
+using test::check_rejected;
+using test::run_capture;
 
 // next(N)/prev(N) (LRM 6.19.5) walk declaration order with wrap; N is an
 // optional constant step (default 1); a non-member receiver yields X. All
@@ -130,24 +29,6 @@ TEST_CASE("enum next / prev with wrap, step, and non-member") {
         endmodule
     )");
     CHECK(out == "3 6\n1 3\n1 6\n1 3\nx\n");
-}
-
-// name() (LRM 6.19.2) returns the source name of the matching member, or "" for
-// a non-member value. Verified vs iverilog.
-TEST_CASE("enum name") {
-    const std::string out = run_capture(R"(
-        module m;
-          typedef enum logic [2:0] {RED=1, GREEN=3, BLUE=6} c_t;
-          c_t x, y;
-          initial begin
-            x = RED;   $display("[%s]", x.name());
-            x = BLUE;  $display("[%s]", x.name());
-            x = c_t'(3'd2); $display("[%s]", x.name());
-            x = RED; y = x.next(); $display("[%s]", y.name());
-          end
-        endmodule
-    )");
-    CHECK(out == "[RED]\n[BLUE]\n[]\n[GREEN]\n");
 }
 
 // -- Unsupported enum constructs fail loudly (never silently accepted) --
@@ -213,39 +94,6 @@ TEST_CASE("enum next / prev with a run-time step") {
           "max B B\nmax-1 A C\nexpr A E\nnonmember 0 0\nf next2 1\nf prev1 1\nf nonmember xxx\n");
 }
 
-// $cast (LRM 6.24.2 / 8.16): numeric + enum destinations. Returns 1 and assigns
-// on success, else 0 with dest unchanged. The class-handle down-cast lives in
-// tests/class_test.cpp.
-TEST_CASE("$cast: numeric and enum destinations") {
-    const std::string out = run_capture(R"(
-        module m;
-          typedef enum { A, B, C } E;  // 0,1,2
-          int a;
-          E e;
-          initial begin
-            a = 0; e = C;
-            $display("%0d %0d", $cast(a, 2.9 * 2.0), a);   // real->int: 1, a=6
-            $display("%0d %0d", $cast(e, 1), e);            // valid enum: 1, e=1
-            e = C;
-            $display("%0d %0d", $cast(e, 9), e);            // invalid: 0, e unchanged (2)
-          end
-        endmodule
-    )");
-    CHECK(out == "1 6\n1 1\n0 2\n");
-}
-
-// $cast as a task (bare statement) performs the assignment (numeric always
-// succeeds); the result is discarded.
-TEST_CASE("$cast: task form assigns") {
-    const std::string out = run_capture(R"(
-        module m;
-          int a;
-          initial begin a = 0; $cast(a, 2.1 * 3.7); $display("%0d", a); end
-        endmodule
-    )");
-    CHECK(out == "8\n");  // 2.1*3.7 = 7.77 -> rounds to 8
-}
-
 // A `chandle` carries no type identity -- it is an opaque pointer from foreign
 // code -- so there is nothing to check a cast to one against. Loud, not silently
 // mis-lowered (PRINCIPLES.md).
@@ -257,4 +105,142 @@ TEST_CASE("$cast: chandle destination rejected") {
         endmodule
     )",
                    "chandle is not supported");
+}
+
+TEST_CASE("$cast to an enum checks the source value before converting it (LRM 6.24.2)") {
+    // Oracle: LRM-derived. A value is valid when it lies within the enumeration values, in its own
+    // type: 5, the x bits, and 257 (a wider source whose low bits are a member) are not, while 1
+    // and 1.0 are the member B. A failed function-form $cast answers 0 and leaves the destination.
+    CHECK(run_capture(R"(
+        module m;
+            typedef enum bit [1:0] {A, B} two_t;
+            two_t e; int ok;
+            initial begin
+                e = A; ok = $cast(e, 5); $display("5: %0d %0d", ok, e);
+                e = A; ok = $cast(e, 1'bx); $display("1'bx: %0d %0d", ok, e);
+                e = A; ok = $cast(e, 2'bx1); $display("2'bx1: %0d %0d", ok, e);
+                e = A; ok = $cast(e, 16'd257); $display("257: %0d %0d", ok, e);
+                e = A; ok = $cast(e, 8'd1); $display("1: %0d %0d", ok, e);
+                e = A; ok = $cast(e, 1.0); $display("1.0: %0d %0d", ok, e);
+                e = A; ok = $cast(e, 1.5); $display("1.5: %0d %0d", ok, e);
+            end
+        endmodule
+    )") == "5: 0 0\n"
+           "1'bx: 0 0\n"
+           "2'bx1: 0 0\n"
+           "257: 0 0\n"
+           "1: 1 1\n"
+           "1.0: 1 1\n"
+           "1.5: 0 0\n");
+}
+
+TEST_CASE("$cast to an enum: the source sign and domain, a member gap, and another enum type") {
+    // Oracle: LRM-derived. The signed member -2 holds bits 10, so an int -2 is that member and
+    // -1 is not. A 4-state base rejects a z bit, and a 2-state base rejects an x bit. A gap
+    // in the values is not a member, so 2 is one and 9'd10 (which narrows to 2 in 3 bits) is not.
+    CHECK(run_capture(R"(
+        module m;
+            typedef enum logic [1:0] {LA, LB} four_t;
+            typedef enum bit signed [1:0] {NA = -2, NB = 1} sgn_t;
+            typedef enum bit [2:0] {G0 = 0, G2 = 2, G4 = 4} gap_t;
+            typedef enum bit [1:0] {X0, X1} other_t;
+            typedef enum bit [1:0] {A, B} two_t;
+            four_t f; sgn_t sg; gap_t g; other_t o; two_t e; int ok, si;
+            initial begin
+                f = LA; ok = $cast(f, 2'b1z); $display("z: %0d %0d", ok, f);
+                f = LA; ok = $cast(f, 2'b01); $display("LB: %0d %0d", ok, f);
+                sg = NA; si = -1; ok = $cast(sg, si); $display("-1: %0d %0d", ok, sg);
+                sg = NB; si = -2; ok = $cast(sg, si); $display("-2: %0d %0d", ok, sg);
+                g = G0; ok = $cast(g, 2); $display("gap 2: %0d %0d", ok, g);
+                g = G0; ok = $cast(g, 9'd10); $display("gap 10: %0d %0d", ok, g);
+                o = X1; ok = $cast(e, o); $display("other: %0d %0d", ok, e);
+            end
+        endmodule
+    )") == "z: 0 0\n"
+           "LB: 1 1\n"
+           "-1: 0 -2\n"
+           "-2: 1 -2\n"
+           "gap 2: 1 2\n"
+           "gap 10: 0 0\n"
+           "other: 1 1\n");
+}
+
+TEST_CASE("$cast to an enum: array element, queue element, class property and packed struct part") {
+    // Oracle: LRM-derived. A failed cast leaves its destination as it was; a valid one stores
+    // the member.
+    CHECK(run_capture(R"(
+        module m;
+            typedef enum bit [1:0] {A, B} two_t;
+            typedef struct packed { logic [1:0] pad; two_t t; } ws_t;
+            class C; two_t p; endclass
+            two_t arr [2];
+            two_t q [$];
+            ws_t s;
+            C c;
+            int ok;
+            initial begin
+                arr[0] = A; arr[1] = B;
+                ok = $cast(arr[1], 5); $display("arr: %0d %0d %0d", ok, arr[0], arr[1]);
+                ok = $cast(arr[0], 1); $display("arr 1: %0d %0d", ok, arr[0]);
+                q.push_back(A); q.push_back(B);
+                ok = $cast(q[0], 2'b11); $display("queue: %0d %0d", ok, q[0]);
+                ok = $cast(q[1], 1); $display("queue 1: %0d %0d", ok, q[1]);
+                c = new; c.p = A;
+                ok = $cast(c.p, 2); $display("class: %0d %0d", ok, c.p);
+                ok = $cast(c.p, 1); $display("class 1: %0d %0d", ok, c.p);
+                s = '0;
+                ok = $cast(s.t, 3); $display("part: %0d %0d", ok, s.t);
+                ok = $cast(s.t, 1); $display("part 1: %0d %0d", ok, s.t);
+            end
+        endmodule
+    )") == "arr: 0 0 1\n"
+           "arr 1: 1 1\n"
+           "queue: 0 0\n"
+           "queue 1: 1 1\n"
+           "class: 0 0\n"
+           "class 1: 1 1\n"
+           "part: 0 0\n"
+           "part 1: 1 1\n");
+}
+
+TEST_CASE("$cast task form to an enum with a source outside the values is a run-time error") {
+    // Oracle: LRM-derived (6.24.2: "a run-time error occurs, and the destination variable is
+    // left unchanged").
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            typedef enum bit [1:0] {A, B} two_t;
+            two_t e;
+            initial begin
+                e = B;
+                $display("before %0d", e);
+                $cast(e, 5);
+                $display("after");
+            end
+        endmodule
+    )");
+
+    CHECK(run.out == "before 1\n");
+    CHECK(test::design_exit_code(run) != 0);
+    CHECK(run.err.find("$cast: the source is not assignment compatible with the destination") != std::string::npos);
+}
+
+TEST_CASE("void'($cast(...)) is the function form: a failed cast answers 0 and reports nothing") {
+    // Oracle: LRM-derived. 13.4.1 lets a call's value be discarded by a cast to void, and 6.24.2
+    // says a function-form $cast "will never issue a run-time or compile-time error".
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            typedef enum {red, green} color_t;
+            color_t c = green;
+            initial begin
+                void'($cast(c, 10));
+                $display("%0d", c);
+                void'($cast(c, 0));
+                $display("%0d", c);
+            end
+        endmodule
+    )");
+
+    CHECK(run.out == "1\n0\n");
+    CHECK(test::design_exit_code(run) == 0);
+    CHECK(run.err.find("FATAL") == std::string::npos);
 }

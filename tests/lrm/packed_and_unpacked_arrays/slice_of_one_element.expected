@@ -1,0 +1,5 @@
+constant read 12
+constant write 12 11
++: read 11
++: write 12 99 12
+-: read 13

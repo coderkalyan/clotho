@@ -136,7 +136,7 @@ void mature(Region region, uint64_t flush_mask) {
         if (r.is_cover) {
             cover_file(r.cover, 0, nullptr);
         } else {
-            std::fputs(r.line.c_str(), stderr);
+            std::fwrite(r.line.data(), 1, r.line.size(), stderr);
         }
     }
     std::erase_if(g_deferred, due);
@@ -168,6 +168,7 @@ extern "C" void rt_defer_report(int32_t          level,
                                 const rt_string* path,
                                 const char*      tail,
                                 const char*      fmt,
+                                uint32_t         fmt_len,
                                 uint32_t         argc,
                                 const rt_arg*    argv) {
     io_ensure_init();
@@ -178,9 +179,9 @@ extern "C" void rt_defer_report(int32_t          level,
                 .gen_val    = gen_val };
     if (level == RT_SEVERITY_COVER) {
         r.is_cover = true;
-        r.cover    = cover_ref(banner, path, tail, fmt);
+        r.cover    = cover_ref(banner, path, tail, { fmt, fmt_len });
     } else {
-        r.line = severity_line(level, banner, path, tail, fmt, argc, argv);
+        r.line = severity_line(level, banner, path, tail, { fmt, fmt_len }, argc, argv);
     }
     g_deferred.push_back(std::move(r));
 }
@@ -247,13 +248,13 @@ ankerl::unordered_dense::map<uint64_t, uint32_t>  g_report_hits;
 // holds. They are only joined here, so a call site that does not report builds
 // nothing. The time is the current one, written as the $finish banner writes
 // it. The layout is not LRM-mandated (docs/LRM_NOTES.md, note 28).
-std::string severity_line(int32_t           level,
-                          const char*       banner,
-                          const rt_string*  path,
-                          const char*       tail,
-                          const char*       fmt,
-                          uint32_t          argc,
-                          const rt_arg*     argv) {
+std::string severity_line(int32_t          level,
+                          const char*      banner,
+                          const rt_string* path,
+                          const char*      tail,
+                          std::string_view fmt,
+                          uint32_t         argc,
+                          const rt_arg*    argv) {
     static const char* const labels[] = { "INFO", "WARNING", "ERROR", "FATAL" };
     std::string line = labels[level >= RT_SEVERITY_INFO && level <= RT_SEVERITY_FATAL ? level : RT_SEVERITY_ERROR];
     line += ": ";
@@ -286,17 +287,17 @@ std::string severity_line(int32_t           level,
 
 namespace rt_internal {
 
-CoverRef cover_ref(const char* banner, const rt_string* path, const char* tail, const char* fmt) {
+CoverRef cover_ref(const char* banner, const rt_string* path, const char* tail, std::string_view fmt) {
     // "<op>\x1f<kind>\x1f<ordinal>\x1f<file:line>": the ordinal only tells two sites on a
     // line apart, and is part of the key, not of the report.
     CoverRef    ref;
     std::string parts[4];
     size_t      n = 0;
-    for (const char* p = fmt; *p != '\0'; ++p) {
-        if (*p == '\x1f' && n < 3) {
+    for (const char c : fmt) {
+        if (c == '\x1f' && n < 3) {
             ++n;
         } else {
-            parts[n] += *p;
+            parts[n] += c;
         }
     }
     ref.op    = parts[0].empty() ? 'r' : parts[0][0];
@@ -354,10 +355,16 @@ void cover_sites_write(std::FILE* f) {
 
 } // namespace rt_internal
 
-extern "C" void rt_severity(int32_t level, const char* banner, const rt_string* path, const char* tail,
-                            const char* fmt, uint32_t argc, const rt_arg* argv) {
+extern "C" void rt_severity(int32_t          level,
+                            const char*      banner,
+                            const rt_string* path,
+                            const char*      tail,
+                            const char*      fmt,
+                            uint32_t         fmt_len,
+                            uint32_t         argc,
+                            const rt_arg*    argv) {
     if (level == RT_SEVERITY_COVER) {
-        cover_file(cover_ref(banner, path, tail, fmt), argc, argv);
+        cover_file(cover_ref(banner, path, tail, { fmt, fmt_len }), argc, argv);
         return;
     }
     // $info / $warning / $error / $fatal (LRM 20.10) or an immediate-assertion
@@ -372,8 +379,8 @@ extern "C" void rt_severity(int32_t level, const char* banner, const rt_string* 
         // the run's exit status.
         g_fatal_seen = true;
     }
-    const std::string line = severity_line(level, banner, path, tail, fmt, argc, argv);
-    std::fputs(line.c_str(), stderr);
+    const std::string line = severity_line(level, banner, path, tail, { fmt, fmt_len }, argc, argv);
+    std::fwrite(line.data(), 1, line.size(), stderr);
     std::fflush(stderr);
 }
 namespace {
@@ -633,6 +640,16 @@ extern "C" void rt_bounds_report(const rt_bounds_site* site,
     });
 }
 
+extern "C" void rt_query_dim_report(const rt_loc* site, uint64_t now) {
+    report_capped(
+      reinterpret_cast<uint64_t>(site) * 2, report_cap, "further reports from this query are suppressed", [&] {
+          return Report{ .kind     = ReportKind::Warning,
+                         .headline = "array query on an associative dimension without an integral index",
+                         .loc      = site,
+                         .notes    = { fmt::format("the result is x (LRM 20.7), at {}", time_text(now)) } };
+      });
+}
+
 // ---- --sanitize=divzero reports ----
 
 extern "C" void rt_divzero_report(const rt_loc* site, uint64_t now) {
@@ -698,12 +715,35 @@ void rt_internal::mem_load_report(const rt_loc*      site,
                        .loc      = site,
                        .notes    = { fmt::format("{}, at {}", note, time_text(rt_diag_now())) } };
     };
-    if (site == nullptr) {
+    // An error ends its load, which the design has to be told (LRM 21.4): only warnings
+    // are limited per call.
+    if (site == nullptr || error) {
         print_report(make());
         return;
     }
     report_capped(
-      reinterpret_cast<uint64_t>(site) * 2, report_cap, "further reports from this call are suppressed", make);
+      reinterpret_cast<uint64_t>(site) * 2, report_cap, "further warnings from this call are suppressed", make);
+}
+
+// ---- A thread that may not schedule an event (LRM 13.4.4) ----
+
+extern "C" const rt_caller* rt_caller_swap(rt_wheel* wheel, const rt_caller* caller) {
+    return std::exchange(rt_internal::state_of(wheel)->caller, caller);
+}
+
+extern "C" void rt_schedule_check(rt_wheel* wheel, const rt_loc* site, uint32_t is_fork) {
+    const rt_caller* const caller = rt_internal::state_of(wheel)->caller;
+    if (caller == nullptr || (caller->forks_only != 0 && is_fork == 0)) {
+        return;
+    }
+    fatal_report({ .kind     = ReportKind::Fatal,
+                   .headline = fmt::format("a statement that schedules an event was reached in a function called "
+                                           "from {}",
+                                           caller->name),
+                   .loc      = site,
+                   .notes    = { fmt::format("at {}; only a thread of an initial or always procedure may call a "
+                                             "function that schedules an event (LRM 13.4.4)",
+                                             time_text(rt_wheel_now(wheel))) } });
 }
 
 // ---- Null class-handle dereference (LRM 8.4) ----
@@ -715,20 +755,27 @@ extern "C" void rt_null_handle(const rt_null_site* site, uint64_t now) {
     // error; the untrapped alternative is an inttoptr to address zero and a
     // segfault carrying nothing that points back at the design.
     const bool        iface = site->kind == RT_NULL_IFACE;
+    const bool        cover = site->kind == RT_NULL_COVERGROUP;
     const std::string when  = time_text(now);
     fatal_report(
       { .kind     = ReportKind::Fatal,
-        .headline = iface ? "use of a null virtual interface" : "dereference of a null class handle",
+        .headline = iface   ? "use of a null virtual interface"
+                    : cover ? "use of a null covergroup handle"
+                            : "dereference of a null class handle",
         .loc      = site->loc,
-        .notes    = { iface ? fmt::format("the handle names no interface instance at {} -- it was never assigned "
-                                          "one, or was assigned null",
-                                          when)
-                            : fmt::format("the handle holds no object at {} -- it was never assigned one, or was "
-                                          "assigned null",
-                                          when),
-                      iface ? "assign an elaborated interface instance to the handle before reaching a member "
-                              "through it (LRM 25.9)"
-                            : "construct the object with `new` before reaching a member through it (LRM 8.4)" } });
+        .notes    = { iface   ? fmt::format("the handle names no interface instance at {} -- it was never assigned "
+                                            "one, or was assigned null",
+                                            when)
+                      : cover ? fmt::format("the handle holds no covergroup at {} -- it was never constructed, was "
+                                            "assigned null, or belongs to a shallow copy (LRM 8.12)",
+                                            when)
+                              : fmt::format("the handle holds no object at {} -- it was never assigned one, or was "
+                                            "assigned null",
+                                            when),
+                      iface   ? "assign an elaborated interface instance to the handle before reaching a member "
+                                "through it (LRM 25.9)"
+                      : cover ? "construct the covergroup with `new` before using it (LRM 19.4)"
+                              : "construct the object with `new` before reaching a member through it (LRM 8.4)" } });
 }
 
 // ---- A 4-state value that breaks the encoding's invariants ----

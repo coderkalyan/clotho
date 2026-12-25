@@ -1,52 +1,21 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "Refusal.h"
-#include "ir/Jit.h"
+#include "Subprocess.h"
 
 using namespace clotho;
+using test::check_rejected;
+using test::run_capture;
 
 namespace {
-
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
-
-void check_rejected(std::string_view source, std::string_view needle) {
-    const LowerResult r = lower_text(source);
-    CHECK_FALSE(r.ok);
-    CHECK_MESSAGE(r.diagnostic_text().find(needle) != std::string::npos, r.diagnostic_text());
-}
 
 // Several designs run side by side, so their lines interleave: compare the lines as a sorted
 // set. Every line carries its time.
@@ -794,7 +763,7 @@ TEST_CASE("fork: a child body using a ref formal is rejected") {
 // always procedure, and an implementation "shall issue an error either at compile
 // time or run time" otherwise. Each of these accepted the spawn silently before the
 // check landed; the `final` one also leaked the record and the child frame.
-TEST_CASE("fork: a spawning function called from a non-procedural context is rejected") {
+TEST_CASE("fork: a function certain to fork, called from a non-procedural context, is rejected") {
     const auto spawner = R"(
           int n = 0;
           function int spawn;
@@ -813,6 +782,147 @@ TEST_CASE("fork: a spawning function called from a non-procedural context is rej
     illegal("logic [31:0] z; assign z = spawn();", "called from a continuous assignment");
     illegal("final begin void'(spawn()); end", "called from a `final` block");
     illegal("initial $strobe(\"y=%0d\", spawn());", "called from a $strobe / $monitor body");
+}
+
+// LRM 13.4.4: the error is at compile time or run time. It is given at compile time only
+// where the statement is certain to be reached, so each of these runs: the clause restricts
+// what is called, and nothing here schedules.
+TEST_CASE("fork: a call that only might schedule, and does not, runs") {
+    const std::string out = run_capture(R"(
+        module t;
+          int n = 0, a = 1;
+          bit on = 0, clk = 0;
+          function automatic void early();
+            if (!on) return;
+            n <= 1;
+          endfunction
+          class C;
+            function new();
+              if (!on) return;
+              n <= 2;
+            endfunction
+          endclass
+          function automatic void stop_if_bad();
+            if (a != 1) $fatal(1, "bad");
+          endfunction
+          function automatic int guarded(int v);
+            stop_if_bad();
+            if (v > 1) n <= v;
+            return v;
+          endfunction
+          function automatic int store(int v);
+            n <= v;
+            return v;
+          endfunction
+          function automatic bit might_fork();
+            if (on) fork n = 3; join_none
+            return 1;
+          endfunction
+          C c = new;
+          wire [31:0] y = guarded(a);
+          wire [31:0] z = 1'b0 ? store(a) : 5;
+          covergroup cg @(posedge clk);
+            coverpoint might_fork();
+          endgroup
+          cg cov = new;
+          initial if (on) $strobe("%0d", store(a));
+          always @(posedge clk) if (on) $strobe("%0d", store(a));
+          initial begin #1 clk = 1; #1 $display("y=%0d z=%0d n=%0d", y, z, n); end
+          final early();
+        endmodule
+    )");
+    CHECK(out == "y=1 z=5 n=0\n");
+}
+
+// The net an event control over `g(x)` waits on is evaluated inside the write of `x`, here
+// one that a `final` block's call makes. `g` is not called by that thread.
+TEST_CASE("fork: an event control's function is not called by the thread that wrote its operand") {
+    const std::string out = run_capture(R"(
+        module t;
+          bit err = 0;
+          int x = 0, a = 0;
+          function automatic int g(int v);
+            if (v > 0) err <= 0;
+            return v;
+          endfunction
+          function automatic int f(int v);
+            x = v;
+            if (v == 99) return g(v);
+            return v;
+          endfunction
+          wire [31:0] y = f(a);
+          initial forever begin @(g(x)); $display("woke x=%0d", x); end
+          initial begin #1 a = 3; #1 $display("y=%0d err=%0d", y, err); end
+        endmodule
+    )");
+    CHECK(out == "woke x=3\ny=3 err=0\n");
+}
+
+TEST_CASE("fork: a scheduling statement reached from a forbidden thread stops the run") {
+    const auto run = clotho::test::run_design_captured(R"(module t;
+  int n = 0, a = 0;
+  function automatic int f(int v);
+    if (v == 2) n <= v;
+    return v;
+  endfunction
+  wire [31:0] y = f(a);
+  initial begin #1 a = 1; #1 $display("a=%0d n=%0d", a, n); a = 2; #1 $display("not reached"); end
+endmodule
+)");
+    CHECK(clotho::test::design_exit_code(run) != 0);
+    CHECK(run.out == "a=1 n=0\n");
+    CHECK_MESSAGE(run.err.find("reached in a function called from a continuous assignment") != std::string::npos,
+                  run.err);
+    CHECK_MESSAGE(run.err.find(":4:") != std::string::npos, run.err);
+    CHECK_MESSAGE(run.err.find("at 2 s") != std::string::npos, run.err);
+}
+
+TEST_CASE("fork: a certain nonblocking assignment or trigger from a continuous assignment is rejected") {
+    for (const char* statement : { "n <= v;", "->> e;" }) {
+        CAPTURE(statement);
+        clotho::test::check_error(lower_text("module t; int n; event e; function automatic int f(int v); " +
+                                             std::string(statement) +
+                                             " return v; endfunction wire [31:0] y = f(1); endmodule"),
+                                  ErrorReason::Illegal,
+                                  "called from a continuous assignment");
+    }
+}
+
+// LRM 9.2.3: a final block holds only what a function may, so a nonblocking assignment or a
+// trigger written in it is refused as one in a function called from it is: at compile time at
+// its statement when certain, else at run time.
+TEST_CASE("fork: a nonblocking assignment or trigger in a final block is judged like one in a function") {
+    for (const char* statement : { "c <= 1;", "->> e;" }) {
+        CAPTURE(statement);
+        const LowerResult direct =
+          lower_text("module t; int c; event e; final begin " + std::string(statement) + " end endmodule");
+        const Diagnostic& d = clotho::test::check_error(direct, ErrorReason::Illegal, "is in a `final` block");
+        CHECK(d.rendered.find("source:1:") != std::string::npos);
+    }
+    const LowerResult via_function =
+      lower_text("module t; int c; function automatic void g(); c <= 1; endfunction final g(); endmodule");
+    clotho::test::check_error(via_function, ErrorReason::Illegal, "is called from a `final` block");
+}
+
+TEST_CASE("fork: a final block's nonblocking assignment that is not reached runs") {
+    const std::string out = run_capture(R"(
+        module t;
+          int c = 0;
+          final begin if (c) c <= 1; $display("final c=%0d", c); end
+        endmodule
+    )");
+    CHECK(out == "final c=0\n");
+}
+
+TEST_CASE("fork: a final block's nonblocking assignment reached at run time stops the run") {
+    const auto run = clotho::test::run_design_captured(R"(module t;
+  int c = 0;
+  final begin if (c == 0) c <= 1; $display("not reached"); end
+endmodule
+)");
+    CHECK(clotho::test::design_exit_code(run) != 0);
+    CHECK(run.out.empty());
+    CHECK(run.err.find("reached in a function called from a `final` block") != std::string::npos);
 }
 
 // C called from an initial procedure carries that thread into an export (LRM 13.4.4,
@@ -947,4 +1057,25 @@ TEST_CASE("fork: children of two calls of a static function share its return var
         endmodule
     )");
     CHECK(out == "child f=2\nchild f=2\n");
+}
+
+// The process that forks initializes a `fork` block's variables before it spawns a child
+// (LRM 9.3.2), so an `@*` reads what their initializers read (9.4.2.2).
+TEST_CASE("fork: a block item initializer is in the sensitivity of @*") {
+    const std::string out = test::run_capture(R"(
+        module m;
+            int b = 0, y;
+            always @* begin
+                fork
+                    automatic int t = b;
+                    y = t;
+                join
+            end
+            initial begin
+                #1 b = 3;
+                #1 $display("%0d", y);
+            end
+        endmodule
+    )");
+    CHECK(out == "3\n");
 }

@@ -2805,6 +2805,23 @@ TEST_CASE("nexttime[n] shifts its operand by exactly n cycles") {
     CHECK(two == one + 1);
 }
 
+// Past 64 states a monitor's bit sets no longer fit one machine word.
+TEST_CASE("a sequence of more than 64 states matches at its last tick") {
+    const std::string out = sva_run_capture(R"(
+        module m;
+            bit clk, a = 1;
+            cover property (@(posedge clk) a ##70 1'b1) $display("match at %0d", $time);
+            initial
+                repeat (75) begin
+                    #5 clk = 1;
+                    #5 clk = 0;
+                    a = 0;
+                end
+        endmodule
+    )");
+    CHECK(out == "match at 705\n");
+}
+
 TEST_CASE("a bare nexttime is nexttime[1] and not nexttime[0]") {
     // LRM 16.12.10: the unranged form advances one cycle. Reading the absent range
     // as zero would make it the operand itself, which is the one wrong answer that
@@ -4517,4 +4534,76 @@ TEST_CASE("disabling a procedure in a design without deferred reports") {
           end
         endmodule
     )") == "a1 failed at 9\n");
+}
+
+// LRM 16.12.22, F.5.2: only the shape of a sequence says whether it can match.
+TEST_CASE("a sequence that can never match is neither a property nor an antecedent") {
+    for (const std::string_view property : { "(a ##1 b) intersect a",
+                                             "strong((a ##1 b) intersect a)",
+                                             "not ((a ##1 b) intersect a)",
+                                             "a until ((a ##1 b) intersect a)",
+                                             "((a ##1 b) intersect a) |-> b",
+                                             "((a ##1 b) intersect a) |=> b",
+                                             "((a ##1 b) intersect a) #-# b",
+                                             "b |-> ((a ##1 b) intersect a)" }) {
+        CAPTURE(property);
+        const std::string source =
+          "module m; bit clk, a, b; assert property (@(posedge clk) " + std::string(property) + "); endmodule";
+        refuses(source, "can never match");
+    }
+}
+
+TEST_CASE("a boolean that never holds still lets a sequence match") {
+    for (const std::string_view property : { "1'b0", "a ##0 !a", "1'b0 |-> b", "((a ##1 b) intersect a) or b" }) {
+        CAPTURE(property);
+        const std::string source = "module m; bit clk, a, b; assert property (@(posedge clk) " + std::string(property) +
+                                   "); initial #1 $finish; endmodule";
+        const LowerResult r      = lower_text(source);
+        CHECK_MESSAGE(r.ok, r.diagnostic_text());
+    }
+}
+
+TEST_CASE("cover sequence of a sequence that can never match counts no match") {
+    // Legal: the sequence is used as neither a property nor an antecedent (LRM 16.12.22).
+    const LowerResult r = lower_text(R"(
+        module m;
+            bit clk, a;
+            cover sequence (@(posedge clk) (a ##1 1'b1) intersect a);
+            cover sequence (@(posedge clk) (1 ##1 1) intersect 1);
+            initial #1 $finish;
+        endmodule
+    )");
+    CHECK_MESSAGE(r.ok, r.diagnostic_text());
+}
+
+TEST_CASE("an assertion item declared in a clocking block is refused") {
+    for (const std::string_view item : { "property p; d; endproperty", "sequence p; d; endsequence" }) {
+        CAPTURE(item);
+        const std::string source = "module m; bit clk, d; clocking cb @(posedge clk); " + std::string(item) +
+                                   " endclocking assert property (cb.p); endmodule";
+        refuses(source, "declared in a clocking block is not supported");
+    }
+}
+
+// `triggered` names a sequence with a clock, which does not clock the assertion.
+TEST_CASE("an assertion with no clocking event is illegal") {
+    for (const std::string_view property : { "d", "s.triggered" }) {
+        CAPTURE(property);
+        const std::string source = "module m; bit c, d; sequence s; @(posedge c) d; endsequence assert property (" +
+                                   std::string(property) + "); endmodule";
+        refuses(source, "clocking event");
+    }
+}
+
+TEST_CASE("an `expect` in a function is refused with assertion control too") {
+    refuses(R"(
+        module m;
+            bit c;
+            initial begin
+                randsequence(s) s : { expect (@(posedge c) c); }; endsequence
+            end
+            initial $assertoff;
+        endmodule
+    )",
+            "an `expect` inside a task or function");
 }

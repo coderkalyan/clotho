@@ -32,6 +32,19 @@ Clotho reports run-time problems there, such as failed assertions and `unique`
 violations, in words the LRM leaves to the tool. To test that an assertion fails, print
 something in its `else` branch.
 
+If a rule of the design lets or makes a tool report
+something at run time without ending the simulation, such as a warning for an invalid
+index or a violation report, add a third file, `<name>.warns`:
+
+```
+clause: 7.10.5
+report: required
+```
+
+With `report: required` something must appear on stderr, in whatever words; with
+`report: allowed` it may. Stdout and the exit status are judged as before. Keep such a
+rule in a design of its own.
+
 The files are not changed to fit the code. One that is wrong is corrected from the
 LRM, and the commit cites the clause.
 

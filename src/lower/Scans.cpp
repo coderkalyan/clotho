@@ -403,6 +403,24 @@ const CallExpression* weak_get_call(const Expression& e) {
     return sub.name == "get" && is_weak_reference_method(sub) ? &call : nullptr;
 }
 
+// The initializer of `v` is evaluated each time its declaration executes when `v` is
+// automatic (LRM 6.21), so it is read then; a static variable's is evaluated once, before
+// any process starts. slang's visitor does not reach it from a statement.
+template<class Visitor>
+static void visit_run_initializer(const slang::ast::VariableSymbol& v, Visitor& visitor) {
+    if (v.lifetime == slang::ast::VariableLifetime::Automatic) {
+        if (const Expression* init = v.getInitializer()) {
+            init->visit(visitor);
+        }
+    }
+}
+
+void ClassPropReadScan::handle(const VariableDeclStatement& d) {
+    visit_run_initializer(d.symbol, *this);
+}
+
+static bool names_automatic_variable(const Expression& e);
+
 void ClassPropReadScan::take(const Expression& e) {
     if (const auto* p = instance_class_prop(e);
         p != nullptr && p->getType().getCanonicalType().isEvent()) {
@@ -618,6 +636,10 @@ void collect_method_overrides(const slang::ast::Compilation& comp,
     }
 }
 
+void CalleeReadScan::handle(const VariableDeclStatement& d) {
+    visit_run_initializer(d.symbol, *this);
+}
+
 void CalleeReadScan::take(const slang::ast::Symbol& sym) {
     if (depth == 0 || !seen.insert(&sym).second) {
         return;
@@ -660,7 +682,7 @@ void CalleeReadScan::handle(const CallExpression& call) {
     if (call.isSystemCall() || call.subroutine.index() != 0) {
         return;
     }
-    const SubroutineSymbol& sub = *std::get<0>(call.subroutine);
+    const SubroutineSymbol& sub = called_subroutine(call);
     if (!sub.flags.has(slang::ast::MethodFlags::Static) &&
         (call.thisClass() != nullptr ? call.thisClass()->type->getCanonicalType().isClass() : sub.thisVar != nullptr)) {
         out->method_call = true;
@@ -925,8 +947,7 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
         visitDefault(call);
         return;
     } else {
-        const auto args = call.arguments();
-        scope_randomize = !args.empty() && args[0]->kind == ExpressionKind::Assignment;
+        scope_randomize = is_scope_randomize(call);
     }
     if (!scope_randomize) {
         const ClassType* cls = nullptr;
@@ -1363,6 +1384,7 @@ void SensitivityCollector::record_write(const Expression& lhs) {
         case ExpressionKind::MemberAccess: {
             // The member written is not read; the handle it goes through is.
             const auto& ma = lhs.as<MemberAccessExpression>();
+            written_members.insert(&ma.member);
             if (ma.value().type->getCanonicalType().isVirtualInterface() || instance_class_prop(ma) != nullptr) {
                 read_object(ma.value());
                 break;
@@ -1421,6 +1443,16 @@ void SensitivityCollector::handle(const TimedStatement& t) {
 void SensitivityCollector::handle(const BlockStatement& blk) {
     if (blk.blockKind == slang::ast::StatementBlockKind::Sequential) {
         visitDefault(blk);
+        return;
+    }
+    // The process that forks initializes the block's variables, before it spawns any child
+    // (LRM 9.3.2).
+    if (const auto* list = blk.body.as_if<slang::ast::StatementList>()) {
+        for (const Statement* s : list->list) {
+            if (s->kind == StatementKind::VariableDeclaration) {
+                s->visit(*this);
+            }
+        }
     }
 }
 
@@ -1441,7 +1473,10 @@ void SensitivityCollector::handle(const UnaryExpression& u) {
 
 void SensitivityCollector::handle(const VariableDeclStatement& d) {
     mark_written(d.symbol); // a block-local temporary, not an input
-    visitDefault(d);
+    const bool outer    = in_inner_expression;
+    in_inner_expression = true;
+    visit_run_initializer(d.symbol, *this);
+    in_inner_expression = outer;
 }
 
 void SensitivityCollector::handle(const ForLoopStatement& f) {
@@ -1466,6 +1501,7 @@ void SensitivityCollector::handle(const ForLoopStatement& f) {
 // as usual. Task bodies never contribute (9.2.2.2.1: "the contents of the tasks do not
 // add anything"), and under ImplicitEvent (@*) rules no callee body does (9.2.2.2.2).
 void SensitivityCollector::handle(const CallExpression& c) {
+    note_call_writes(c);
     const Expression* receiver = c.thisClass();
     // A virtual interface is no class object: a method called through one is a
     // hierarchical call, analyzed as a normal function (9.2.2.2.1).
@@ -1478,11 +1514,25 @@ void SensitivityCollector::handle(const CallExpression& c) {
     for (const Expression* arg : c.arguments()) {
         arg->visit(*this);
     }
-    if (c.isSystemCall() || mode != SensitivityMode::Comb || object_call) {
+    if (c.isSystemCall()) {
+        // An array method's `with` clause (LRM 7.12) is read by the call. Its iterator is
+        // no signal, so it adds nothing.
+        if (const Expression* clause = std::get<1>(c.subroutine).getIteratorInfo().first) {
+            const bool outer    = in_inner_expression;
+            in_inner_expression = true;
+            clause->visit(*this);
+            in_inner_expression = outer;
+        }
         return;
     }
-    const SubroutineSymbol* sub = std::get<0>(c.subroutine);
-    if (sub != nullptr && sub->subroutineKind == SubroutineKind::Function && entered.insert(sub).second) {
+    if (mode != SensitivityMode::Comb || object_call) {
+        return;
+    }
+    const SubroutineSymbol* sub = &called_subroutine(c);
+    // A body reached only from an initializer or a clause keeps their rule for its handles,
+    // so one also called elsewhere is walked again.
+    if (sub != nullptr && sub->subroutineKind == SubroutineKind::Function && !entered.contains(sub) &&
+        (in_inner_expression ? entered_inner : entered).insert(sub).second) {
         sub->getBody().visit(*this);
     }
 }
@@ -1511,17 +1561,127 @@ void SensitivityCollector::read_object(const Expression& obj) {
     }
 }
 
+void SensitivityCollector::note_call_writes(const CallExpression& c) {
+    const auto note = [this](const Expression& e) {
+        if (const slang::ast::Symbol* sym = e.getSymbolReference()) {
+            call_written.insert(sym);
+        }
+    };
+    if (c.isSystemCall()) {
+        if (!c.arguments().empty() && method_access(c.getSubroutineName()) == Access::Write) {
+            note(*c.arguments()[0]);
+        }
+        return;
+    }
+    const SubroutineSymbol& sub = called_subroutine(c);
+    calls_task                  = calls_task || sub.subroutineKind == SubroutineKind::Task;
+    const auto formals          = sub.getArguments();
+    for (size_t i = 0; i < formals.size() && i < c.arguments().size(); ++i) {
+        if (formals[i]->direction == slang::ast::ArgumentDirection::Ref) {
+            note(*c.arguments()[i]);
+        }
+    }
+}
+
+// Whether `e` names something that lives only inside part of a process: an automatic
+// variable or formal, or the variable of a `foreach` or of a `with` clause.
+static bool names_local(const Expression& e) {
+    struct Scan : slang::ast::ASTVisitor<Scan, slang::ast::VisitFlags::AllGood> {
+        bool found = false;
+        void handle(const NamedValueExpression& nv) {
+            found = found || nv.symbol.kind == SymbolKind::Iterator;
+        }
+    };
+    Scan scan;
+    e.visit(scan);
+    return scan.found || names_automatic_variable(e);
+}
+
+void SensitivityCollector::mark_stable_handles() {
+    // Whether a handle expression reads only what the process leaves alone, and gives the
+    // same again. A call can read anything or have an effect, so it does not count as that,
+    // and neither does an assignment.
+    struct Scan : slang::ast::ASTVisitor<Scan, slang::ast::VisitFlags::AllGood> {
+        SensitivityCollector* c      = nullptr;
+        bool                  stable = true;
+
+        void take(const ValueSymbol& sym) {
+            if (sym.kind == SymbolKind::Parameter || sym.kind == SymbolKind::Specparam ||
+                sym.kind == SymbolKind::EnumValue) {
+                return;
+            }
+            const std::optional<ir::Signal> sig = c->lookup(sym);
+            // A `foreach` loop variable is written by the loop, which is no assignment.
+            stable = stable && sym.kind != SymbolKind::Iterator && !c->call_written.contains(&sym) && sig &&
+                     !c->written.contains(static_cast<uint32_t>(*sig));
+        }
+        void handle(const NamedValueExpression& nv) {
+            take(nv.symbol);
+        }
+        void handle(const HierarchicalValueExpression& hv) {
+            take(hv.symbol);
+        }
+        void handle(const MemberAccessExpression& ma) {
+            stable = stable && !c->written_members.contains(&ma.member);
+            visitDefault(ma);
+        }
+        void handle(const CallExpression&) {
+            stable = false;
+        }
+        void handle(const AssignmentExpression&) {
+            stable = false;
+        }
+        void handle(const UnaryExpression& u) {
+            stable = stable && u.op != UnaryOperator::Preincrement && u.op != UnaryOperator::Postincrement &&
+                     u.op != UnaryOperator::Predecrement && u.op != UnaryOperator::Postdecrement;
+            visitDefault(u);
+        }
+    };
+    const auto stable = [this](const Expression& handle) {
+        Scan scan;
+        scan.c = this;
+        handle.visit(scan);
+        return scan.stable && !calls_task;
+    };
+    for (HandleReads::Vif& r : handles.vif) {
+        r.stable_handle = stable(r.read->value());
+    }
+    // A wait on a handle the process changes would evaluate it to something the initializer
+    // or clause did not read through, so none is made.
+    std::erase_if(handles.vif, [](const HandleReads::Vif& r) { return r.inner && !r.stable_handle; });
+    for (const Expression* pe : inner_props) {
+        if (stable(pe->as<MemberAccessExpression>().value())) {
+            handles.props.push_back(pe);
+        }
+    }
+}
+
 // A member reached through a handle. A virtual-interface member is a signal of the
 // instance the handle names (LRM 25.9): it joins the sensitivity beside the handle
 // itself, in `always @*` (9.4.2.2: every variable the statement reads) and in
 // `always_comb` (9.2.2.2.1's exemption is for class objects only). A non-static class
 // property joins it in `always @*` the same way, and adds nothing at all to an
-// `always_comb`, handle included.
+// `always_comb`, handle included. In an initializer or a `with` clause, a handle is named
+// only if the park can evaluate it: it holds nothing local to the process, whose scope the
+// park is outside, and evaluating it has no effect and cannot fail (is_speculation_safe),
+// since the body may never have evaluated it. A parameter or an enum value never changes,
+// so only the handle it is reached through is read.
 void SensitivityCollector::handle(const MemberAccessExpression& ma) {
+    const auto unnameable = [this](const Expression& h) {
+        return in_inner_expression && (names_local(h) || !is_speculation_safe(h));
+    };
     if (ma.value().type->getCanonicalType().isVirtualInterface()) {
-        if (!ma.type->isEvent() &&
-            std::ranges::none_of(handles.vif, [&](const MemberAccessExpression* h) { return same_member_read(*h, ma); })) {
-            handles.vif.push_back(&ma);
+        const SymbolKind kind = ma.member.kind;
+        const bool       constant =
+          kind == SymbolKind::Parameter || kind == SymbolKind::Specparam || kind == SymbolKind::EnumValue;
+        if (!constant && !ma.type->isEvent() && !unnameable(ma.value())) {
+            const auto same = std::ranges::find_if(
+              handles.vif, [&](const HandleReads::Vif& h) { return same_member_read(*h.read, ma); });
+            if (same == handles.vif.end()) {
+                handles.vif.push_back({ .read = &ma, .inner = in_inner_expression });
+            } else {
+                same->inner = same->inner && in_inner_expression;
+            }
         }
         visitDefault(ma);
         return;
@@ -1531,8 +1691,8 @@ void SensitivityCollector::handle(const MemberAccessExpression& ma) {
             read_object(ma.value());
             return;
         }
-        if (level_waited_prop(ma) != nullptr) {
-            handles.props.push_back(&ma);
+        if (level_waited_prop(ma) != nullptr && !unnameable(ma.value())) {
+            (in_inner_expression ? inner_props : handles.props).push_back(&ma);
         }
     }
     visitDefault(ma);
@@ -1742,7 +1902,7 @@ struct ForeignCallScan : ScopeConditionVisitor<ForeignCallScan> {
 
     void handle(const CallExpression& call) {
         if (!call.isSystemCall()) {
-            const SubroutineSymbol& sub = *std::get<0>(call.subroutine);
+            const SubroutineSymbol& sub = called_subroutine(call);
             if (const InstanceSymbol* callee = owning_top(sub);
                 callee != nullptr && callee != top && is_instance_subroutine(sub)) {
                 if (out.fns.try_emplace(&sub).second) {
@@ -2167,7 +2327,7 @@ struct CalleeScan : ASTVisitor<CalleeScan, VisitFlags::AllGood> {
         if (call.isSystemCall()) {
             opaque = opaque || call.getSubroutineName() == "randomize";
         } else {
-            const SubroutineSymbol& callee = *std::get<0>(call.subroutine);
+            const SubroutineSymbol& callee = called_subroutine(call);
             constexpr auto hidden = MethodFlags::Virtual | MethodFlags::Pure | MethodFlags::DPIImport |
                                     MethodFlags::BuiltIn | MethodFlags::InterfaceExtern | MethodFlags::ModportImport;
             opaque                = opaque || callee.flags.has(hidden);
@@ -2259,7 +2419,7 @@ void ValueRefScan::handle(const VariableDeclStatement& d) {
 // does.
 void ValueRefScan::handle(const CallExpression& call) {
     if (implicit_this != nullptr && call.thisClass() == nullptr && call.subroutine.index() == 0) {
-        const auto& sub = *std::get<0>(call.subroutine);
+        const auto& sub = called_subroutine(call);
         const bool  virt =
           sub.isVirtual() && !sub.flags.has(slang::ast::MethodFlags::BuiltIn);
         if (sub.thisVar != nullptr || virt) {
@@ -2367,7 +2527,7 @@ void ForkCaptureDetector::handle(const VariableDeclStatement& d) {
 // yet is still one, hence the virtualness test.
 void ForkCaptureDetector::handle(const CallExpression& call) {
     if (this_var != nullptr && call.thisClass() == nullptr && call.subroutine.index() == 0) {
-        const auto& sub  = *std::get<0>(call.subroutine);
+        const auto& sub  = called_subroutine(call);
         const bool  virt = sub.isVirtual() && !sub.flags.has(slang::ast::MethodFlags::BuiltIn);
         if (sub.thisVar != nullptr || virt) {
             check(*this_var);

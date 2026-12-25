@@ -1,58 +1,15 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
-#include "ir/Jit.h"
+#include "Refusal.h"
 
 using namespace clotho;
-
-namespace {
-
-// JIT-run a module and return everything it wrote to stdout. The functions under
-// test are exercised from an `initial` block that reports results with $display,
-// so the captured text is the observable behavior (mirrors case_test.cpp).
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
-
-// Lower and return the rendered diagnostics; ok must be false (a rejected design).
-std::string reject(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    CHECK_FALSE(r.ok);
-    return r.diagnostic_text();
-}
-
-} // namespace
+using test::reject;
+using test::run_capture;
 
 // A combinational process re-triggers when a signal read INSIDE a called function
 // changes — sensitivity descends into the callee body (13.4, 9.2.2.2).
@@ -377,72 +334,6 @@ TEST_CASE("multidimensional fixed array returned from a static local") {
            "d3 '{'{'{5, 0}, '{0, 0}}, '{'{0, 0}, '{0, 6}}}\n");
 }
 
-// $time / $stime / $realtime inside a plain function (LRM 20.3). A function is
-// not a coroutine and carries no wheel parameter, but the wheel is a module
-// global (clotho.wheel) that every body binds, so a function reads the clock
-// exactly as a task does. $time rounds the tick count to the time unit of the
-// scope that DECLARES the function -- 1ns here -- while $realtime keeps the
-// sub-unit fraction. The inner $display runs during argument evaluation, so it
-// precedes the caller's line. Cross-checked against iverilog.
-TEST_CASE("$time / $stime / $realtime inside a function read the live clock") {
-    const std::string out = run_capture(R"(`timescale 1ns/1ps
-        module m;
-            function automatic longint unsigned stamp();
-                $display("fn t=%0d st=%0d rt=%0.3f", $time, $stime, $realtime);
-                return $time;
-            endfunction
-            initial begin
-                #5   $display("ret=%0d", stamp());
-                #2.5 $display("ret=%0d", stamp());
-            end
-        endmodule
-    )");
-    CHECK(out == "fn t=5 st=5 rt=5.000\nret=5\n"
-                 "fn t=8 st=8 rt=7.500\nret=8\n");
-}
-
-// LRM 3.14.2.3: the read is in the units of the scope that DECLARES the
-// function, never the one that calls it -- the body is lowered once and shared
-// by every call site (function_id), so scaling it by the caller would leave at
-// most one caller correct. The package function reads nanoseconds while its
-// caller, whose unit is microseconds, reads the same instant as 5000.
-// Cross-checked against iverilog.
-TEST_CASE("a package function's $time uses the declaring scope's timescale") {
-    const std::string out = run_capture(R"(`timescale 1ns/1ns
-        package p;
-            function automatic longint unsigned now_ns; return $time; endfunction
-        endpackage
-        `timescale 1us/1ns
-        module m;
-            import p::*;
-            initial begin #5000; $display("fn %0d caller %0d", now_ns(), $time); end
-        endmodule
-    )");
-    CHECK(out == "fn 5000000 caller 5000\n");
-}
-
-// A class method is a function too, and its declaring scope is the class's
-// enclosing package (Scope::getTimeScale walks out to it), so the method reads
-// picoseconds while the calling module reads nanoseconds. Also covers the
-// this-carrying ABI: the wheel is a global, not an added formal, so nothing about
-// the call shape changes. Cross-checked against iverilog.
-TEST_CASE("a class method reads $time in its declaring package's timescale") {
-    const std::string out = run_capture(R"(`timescale 1ps/1ps
-        package p;
-            class C;
-                function longint unsigned t(); return $time; endfunction
-            endclass
-        endpackage
-        `timescale 1ns/1ps
-        module m;
-            import p::*;
-            C c = new;
-            initial begin #4; $display("method=%0d caller=%0d", c.t(), $time); end
-        endmodule
-    )");
-    CHECK(out == "method=4000 caller=4\n");
-}
-
 // The construct that motivated the whole path: Accellera's uvm_queue.svh:189 is
 // `virtual function T pop_back(); return queue.pop_back(); endfunction`. The
 // returned expression is a queue-method call whose result is an aggregate, reached
@@ -692,4 +583,56 @@ TEST_CASE("an implicit return variable overwritten before any read, and return e
         endmodule
     )") == "2 2 | 1 2 | 5 6 | 6 6 | 6 6\n"
            "h 5 100 10 r 5 5\n");
+}
+
+// An automatic variable's initializer is evaluated each time its declaration executes (LRM
+// 6.21), so what it reads is in the sensitivity of the process (9.2.2.2.1, 9.4.2.2) and
+// wakes a `wait` that calls the function (9.4.3).
+TEST_CASE("sensitivity: a read in a declaration initializer") {
+    const std::string out = run_capture(R"(
+        module m;
+            class H; int val = 0; endclass
+            H obj = new;
+            int b = 0, g = 0, y1, y2, y3;
+            function automatic int f(); int k = g; return k; endfunction
+            always_comb begin automatic int t = b; y1 = t; end
+            always @* begin automatic int t = b; y2 = t; end
+            always @* begin automatic int t = obj.val; y3 = t; end
+            initial begin wait (f() == 2) $display("woke"); end
+            initial begin
+                #1 b = 4; obj.val = 3; g = 2;
+                #1 $display("%0d %0d %0d", y1, y2, y3);
+            end
+        endmodule
+    )");
+    CHECK(out == "woke\n4 4 3\n");
+}
+
+// LRM 13.5.2: a bit or part select is not among the actuals that may be passed by ref. The
+// refusal names the call, not the last statement of the callee's body.
+TEST_CASE("a select passed by ref is refused at the call") {
+    const LowerResult r = lower_text("module t;\n"
+                                     "  int b[4];\n"
+                                     "  function automatic void poke(ref int a[2]);\n"
+                                     "    a[0] = 7;\n"
+                                     "  endfunction\n"
+                                     "  initial begin\n"
+                                     "    poke(b[1:2]);\n"
+                                     "  end\n"
+                                     "endmodule\n");
+    const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Illegal, "ref argument actual");
+    CHECK(d.rendered.find(":7:5: error: ") != std::string::npos);
+    CHECK(d.rendered.find("\n    poke(b[1:2]);\n    ^") != std::string::npos);
+}
+
+// LRM 13.4.1 and 13.5: a void function call is a statement, not an operand. The refusal
+// points at the argument.
+TEST_CASE("a void call used as a system task argument is refused at the argument") {
+    const LowerResult r = lower_text("module m;\n"
+                                     "  function void f(); endfunction\n"
+                                     "  initial $display(f());\n"
+                                     "endmodule\n");
+    const Diagnostic& d =
+      clotho::test::check_error(r, ErrorReason::Illegal, "void function call used as an expression");
+    CHECK(d.rendered.find(":3:20: error: ") != std::string::npos);
 }

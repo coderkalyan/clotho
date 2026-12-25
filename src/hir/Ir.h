@@ -16,6 +16,9 @@ namespace clotho::hir {
 namespace fx = ir::fx;
 namespace ty = ir::ty;
 
+// When the update of an `assign` happens: at once (LRM 10.4.1) or in the NBA region (10.4.2).
+enum class When : uint32_t { Now, Nonblocking };
+
 #define CLOTHO_OWN_OPCODES "hir/HirOpcodes.def"
 #include "ir/OpcodeSet.inc"
 #undef CLOTHO_OWN_OPCODES

@@ -1,12 +1,17 @@
 #include "Materialize.h"
 
+#include "ir/CallGraph.h"
+
 #include <algorithm>
 #include <cctype>
+#include <numeric>
 
 #include <ankerl/unordered_dense.h>
 #include <optional>
+#include <set>
 #include <span>
 #include <sstream>
+#include <tuple>
 #include <vector>
 
 namespace clotho::legalize {
@@ -95,6 +100,57 @@ void put_hex(std::string& out, uint64_t v) {
     }
 }
 
+std::string leaf_of(std::string_view name) {
+    const size_t dot = name.rfind('.');
+
+    return std::string(dot == std::string_view::npos ? name : name.substr(dot + 1));
+}
+
+// The names the source gives signals. Storage the compiler adds is declared in no
+// scope, and takes the name of the declaration it was made for, if there is one.
+class SourceNames {
+public:
+    explicit SourceNames(const ir::Module& m)
+      : module_(m) {}
+
+    std::string of(ir::Signal s) {
+        if (declared_.empty()) {
+            collect();
+        }
+        const ir::SignalInfo& info = module_.signal(s);
+        if (declared_[static_cast<uint32_t>(s)]) {
+            return leaf_of(info.name);
+        }
+        const auto it = at_.find(static_cast<uint64_t>(info.loc));
+        return info.loc == ir::SourceLoc{ 0 } || it == at_.end() ? std::string()
+                                                                 : leaf_of(module_.signal(it->second).name);
+    }
+
+private:
+    void collect() {
+        declared_.assign(module_.signals().size(), false);
+        std::vector<const ir::InstanceScope*> work;
+        for (const ir::InstanceScope& t : module_.tops()) {
+            work.push_back(&t);
+        }
+        while (!work.empty()) {
+            const ir::InstanceScope& sc = *work.back();
+            work.pop_back();
+            for (const ir::Signal g : sc.signals) {
+                declared_[static_cast<uint32_t>(g)] = true;
+                at_.try_emplace(static_cast<uint64_t>(module_.signal(g).loc), g);
+            }
+            for (const ir::InstanceScope& ch : sc.children) {
+                work.push_back(&ch);
+            }
+        }
+    }
+
+    const ir::Module&                                  module_;
+    std::vector<bool>                                  declared_;
+    ankerl::unordered_dense::map<uint64_t, ir::Signal> at_;
+};
+
 // Emits expressions straight into one buffer.
 //
 // Nothing here returns a string. The previous version handed back a
@@ -104,15 +160,23 @@ void put_hex(std::string& out, uint64_t v) {
 // sites: the caller records the length, emits, and truncates if `ok()` went false.
 class Renderer {
 public:
-    Renderer(const std::vector<std::string>& sig_names,
+    Renderer(const ir::Module&               module,
+             const std::vector<std::string>& sig_names,
              const std::vector<std::string>& fn_names,
-             Target                          target)
-      : sig_(sig_names)
+             Target                          target,
+             std::vector<Omission>*          omissions)
+      : module_(module)
+      , sig_(sig_names)
       , fn_(fn_names)
-      , target_(target) {}
+      , names_(module)
+      , target_(target)
+      , omissions_(omissions) {}
 
     [[nodiscard]] Target target() const {
         return target_;
+    }
+    [[nodiscard]] const ir::InternPool& pool() const {
+        return module_.pool;
     }
 
     // Emit `i` at precedence context `prec`; parenthesise only if it binds looser.
@@ -120,9 +184,16 @@ public:
         const ir::Inst::Payload& p = ir.payload(i);
         switch (ir.tag(i)) {
             case ir::Inst::Tag::Constant:
-                constant(out, ir, p.ref);
+                constant(out, ir, i);
                 return;
             case ir::Inst::Tag::Signal:
+                // A constant table's contents have no written form, and storage
+                // no instance declares has no name.
+                if (module_.signal(p.signal).const_data != ir::Ref::Invalid ||
+                    sig_[static_cast<uint32_t>(p.signal)].empty()) {
+                    decline(ir, i);
+                    return;
+                }
                 out += sig_[static_cast<uint32_t>(p.signal)];
                 return;
             case ir::Inst::Tag::Load:
@@ -219,7 +290,7 @@ public:
             case ir::Inst::Tag::CasexEq:
             case ir::Inst::Tag::WildEq:
                 if (target_ == Target::V2005) {
-                    return wild_2005(out, ir, p, prec);
+                    return wild_2005(out, ir, i, prec);
                 }
                 return binary(out, " ==? ", kEq, ir, p, prec);
             case ir::Inst::Tag::Band:
@@ -304,8 +375,7 @@ public:
                 return;
 
             default:
-                blocker_ = ir.tag(i);
-                ok_      = false;
+                decline(ir, i);
                 return;
         }
     }
@@ -313,20 +383,63 @@ public:
     [[nodiscard]] bool ok() const {
         return ok_;
     }
-    void clear() {
-        ok_ = true;
-    }
-    [[nodiscard]] ir::Inst::Tag blocker() const {
-        return blocker_;
-    }
-    // Record a decline made by the statement printer rather than the expression
-    // printer, so the emitted comment names something.
     void emit_task_name(std::string& out, ir::FunctionId f) {
         out += fn_[static_cast<uint32_t>(f)];
     }
-    void decline(ir::Inst::Tag t) {
-        blocker_ = t;
-        ok_      = false;
+    // `i` has no written form.
+    void decline(const ir::Ir& ir, ir::Index i) {
+        decline(ir.loc(i));
+    }
+    void decline(ir::SourceLoc at) {
+        if (ok_) {
+            blocker_ = at;
+        }
+        ok_ = false;
+    }
+
+    // Run `body`, which appends to `os`. If it declines anything, `os` is put back
+    // as it was.
+    template<class Body>
+    bool try_write(std::string& os, Body body) {
+        const size_t mark = os.size();
+        ok_               = true;
+        blocker_          = ir::SourceLoc{ 0 };
+        body();
+        if (!ok_) {
+            os.resize(mark);
+        }
+        return ok_;
+    }
+
+    // try_write, and on failure record as left out what `left_out` returns, at the
+    // declined construct or at `fallback`. `left_out` also appends to `os` what
+    // stands in its place.
+    template<class Body, class LeftOut>
+    bool attempt(std::string& os, ir::SourceSpan fallback, LeftOut left_out, Body body) {
+        if (try_write(os, body)) {
+            return true;
+        }
+        Omission what = left_out();
+        what.span     = { blocker_, ir::SourceLoc{ 0 } };
+        record(std::move(what), fallback);
+        return false;
+    }
+
+    // Everything the writer leaves out goes through here.
+    void record(Omission what, ir::SourceSpan fallback) {
+        if (omissions_ == nullptr) {
+            return;
+        }
+        if (what.span.start == ir::SourceLoc{ 0 }) {
+            what.span = fallback;
+        }
+        if (seen_.emplace(static_cast<uint64_t>(what.span.start), what.kind, what.symbol).second) {
+            omissions_->push_back(std::move(what));
+        }
+    }
+
+    [[nodiscard]] std::string source_name(ir::Signal s) {
+        return names_.of(s);
     }
 
 private:
@@ -381,13 +494,14 @@ private:
     // exactly `(a & known) === (pat & known)`. Both literals are emitted directly.
     // A non-constant right side has no mask to extract and is declined rather than
     // approximated.
-    void wild_2005(std::string& out, const ir::Ir& ir, const ir::Inst::Payload& p, int prec) {
-        ir::Index rhs = p.binary.r;
+    void wild_2005(std::string& out, const ir::Ir& ir, ir::Index i, int prec) {
+        const ir::Inst::Payload& p   = ir.payload(i);
+        ir::Index                rhs = p.binary.r;
         while (ir::is_conversion(ir.tag(rhs))) {
             rhs = ir.payload(rhs).unary;
         }
         if (ir.tag(rhs) != ir::Inst::Tag::Constant) {
-            decline(ir::Inst::Tag::CasezEq);
+            decline(ir, i);
             return;
         }
         const auto&    v      = std::get<ir::Value>(ir.pool().get(ir.payload(rhs).ref));
@@ -397,7 +511,7 @@ private:
         const size_t   plane  = planes != 0 ? all.size() / planes : all.size();
         const uint32_t w      = layout.width;
         if (w == 0 || w > 64 || plane == 0) {
-            decline(ir::Inst::Tag::CasezEq);
+            decline(ir, i);
             return;
         }
         uint64_t value = 0;
@@ -438,7 +552,8 @@ private:
     // pattern is a constant whose z bits are the wildcards; collapsing it throws the
     // pattern away and the arm stops matching anything. Planes are [value |
     // unknown]; an unknown bit is x when its value bit is 1, z when 0.
-    void constant(std::string& out, const ir::Ir& ir, ir::Ref value) {
+    void constant(std::string& out, const ir::Ir& ir, ir::Index i) {
+        const ir::Ref  value  = ir.payload(i).ref;
         const auto&    v      = std::get<ir::Value>(ir.pool().get(value));
         const auto     all    = ir.pool().bytes(value);
         const auto     layout = ir.pool().layout(v.type);
@@ -446,8 +561,7 @@ private:
         const size_t   plane  = planes != 0 ? all.size() / planes : all.size();
         const uint32_t w      = layout.width;
         if (w == 0 || plane == 0) {
-            ok_      = false;
-            blocker_ = ir::Inst::Tag::Constant;
+            decline(ir, i);
             return;
         }
 
@@ -489,11 +603,16 @@ private:
         }
     }
 
+    const ir::Module&               module_;
     const std::vector<std::string>& sig_;
     const std::vector<std::string>& fn_;
-    Target                          target_  = Target::SV2017;
-    ir::Inst::Tag                   blocker_ = ir::Inst::Tag::Constant;
-    bool                            ok_      = true;
+    SourceNames                     names_;
+    Target                          target_    = Target::SV2017;
+    std::vector<Omission>*          omissions_ = nullptr;
+    ir::SourceLoc                   blocker_{ 0 };
+    bool                            ok_ = true;
+
+    std::set<std::tuple<uint64_t, Omission::Kind, std::string>> seen_;
 };
 
 // The atoms of a guard, root-first. Stored child-to-parent, so this reverses.
@@ -595,19 +714,8 @@ void emit_tree(std::string&          os,
             is_switch        = is_switch || k == AtomKind::SwitchArm || k == AtomKind::SwitchDefault;
             (k == AtomKind::CondTrue ? yes : no).push_back(it);
         }
-        // Emit the predicate once into a scratch buffer: it is needed twice (the
-        // `if` and, on failure, nothing at all), and rolling the main buffer back
-        // is how failure is reported now.
         std::string pred_text;
-        render.clear();
         render.emit(pred_text, ir, pred, kLowest);
-        if (!render.ok()) {
-            indent(os, ind);
-            os += "// ";
-            os += st.sig;
-            os += ": unrenderable predicate\n";
-            continue;
-        }
 
         // A case, rendered as a case. Flattening its arms into if/else chains
         // would work, but a case with a default is complete BY STRUCTURE and that
@@ -824,7 +932,7 @@ bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<c
             case ir::Inst::Tag::StoreNb: {
                 const Assignment as = *as_assignment(ir, i);
                 if (!can_write(render.target(), ir, i)) {
-                    render.decline(ir.tag(i));
+                    render.decline(ir, i);
                     return false;
                 }
                 indent(os, ind);
@@ -859,7 +967,7 @@ bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<c
             case ir::Inst::Tag::Break:
             case ir::Inst::Tag::Continue:
                 if (render.target() == Target::V2005) {
-                    render.decline(ir.tag(i));
+                    render.decline(ir, i);
                     return false;
                 }
                 indent(os, ind);
@@ -949,12 +1057,12 @@ bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<c
                 // and is declined rather than approximated.
                 for (const ir::Index c : ir.region(info.cond)) {
                     if (as_assignment(ir, c)) {
-                        render.decline(ir::Inst::Tag::Loop);
+                        render.decline(ir, i);
                         return false;
                     }
                 }
                 if (info.bottom_test != 0) {
-                    render.decline(ir::Inst::Tag::Loop); // do-while: not 2005, and rare
+                    render.decline(ir, i); // do-while: not 2005, and rare
                     return false;
                 }
                 indent(os, ind);
@@ -992,6 +1100,11 @@ bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<c
             // because this path claims to be 1:1 and dropping a statement is not.
             case ir::Inst::Tag::TaskCall: {
                 const auto info = ir.extra_data<ir::TaskCallInfo>(p.extra);
+                // Only a call that passes nothing can be written.
+                if (!ir.region(info.args).empty()) {
+                    render.decline(ir, i);
+                    return false;
+                }
                 indent(os, ind);
                 render.emit_task_name(os, info.func);
                 os += ";\n";
@@ -1000,7 +1113,7 @@ bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<c
             default:
                 // Pure value instructions are rendered inline by their users.
                 if (!ir::tag_info(ir.tag(i)).synthesizable) {
-                    render.decline(ir.tag(i));
+                    render.decline(ir, i);
                     return false;
                 }
                 break;
@@ -1059,32 +1172,47 @@ bool emit_decl(std::string&          os,
 // The refusal line that replaces a declaration with no SystemVerilog form. Named
 // rather than dropped: an omitted signal reads as a missing declaration, which is
 // indistinguishable from a writer bug.
-void emit_decl_refusal(std::string& os, const ir::InternPool& pool, ir::Ref type, std::string_view name) {
+void emit_decl_refusal(std::string&      os,
+                       Renderer&         render,
+                       const ir::Module& m,
+                       ir::Signal        signal,
+                       std::string_view  name) {
+    const ir::SignalInfo& s   = m.signal(signal);
+    const char* why = unsynthesizable_type(render.pool(), s.type);
     os += "  // ";
     os += name;
     os += ": no synthesizable type (";
-    os += unsynthesizable_type(pool, type);
+    os += why;
     os += ")\n";
+    const std::string leaf = render.source_name(signal);
+    render.record({ .kind = Omission::Kind::Declaration, .symbol = leaf, .detail = why },
+                  { s.loc, ir::SourceLoc{ 0 } });
 }
 
-// A function's SystemVerilog declaration, or nothing when its body is not
+// A function's SystemVerilog declaration, declined when its body is not
 // renderable. Formals and locals share one naming rule (`l<i>`), so the expression
 // renderer needs no notion of which frame it is in.
-std::optional<std::string> emit_fn(const ir::Module& m, Renderer& render, ir::FunctionId id, std::string_view name) {
-    const ir::Function& f = m.function(id);
-    std::string         os;
+void emit_fn(std::string& os, const ir::Module& m, Renderer& render, ir::FunctionId id, std::string_view name) {
+    const ir::Function& f     = m.function(id);
     const auto          width = [&](ir::Ref t) { return m.pool.layout(t).width; };
+    // A DPI import's body is foreign code, so there is nothing to write.
+    if (f.is_dpi) {
+        render.decline(ir::SourceLoc{ 0 });
+        return;
+    }
     // A frame slot with no hardware form (a string temp, a container local) has no
     // declaration to write. Refusing the whole function is right rather than
     // conservative: its body necessarily touches the slot, and a `logic [W-1:0]`
     // written from a width-0 layout underflows to `[4294967295:0]`.
     for (const ir::Ref t : f.local_types) {
         if (unsynthesizable_type(m.pool, t) != nullptr) {
-            return std::nullopt;
+            render.decline(ir::SourceLoc{ 0 });
+            return;
         }
     }
     if (f.return_type != ir::Ref::Invalid && unsynthesizable_type(m.pool, f.return_type) != nullptr) {
-        return std::nullopt;
+        render.decline(ir::SourceLoc{ 0 });
+        return;
     }
     // A task has no return type, so it declares as a task. Both take their formals
     // the same way, and both name frame slots `l<i>`. Tasks are emitted rather than
@@ -1120,11 +1248,53 @@ std::optional<std::string> emit_fn(const ir::Module& m, Renderer& render, ir::Fu
         os += ";\n";
     }
     if (!emit_stmts(os, render, f.ir, f.ir.root(), 2)) {
-        return std::nullopt;
+        return;
     }
     os += is_task ? "  endtask\n" : "  endfunction\n";
+}
 
-    return os;
+// Every function and task that `processes` call, directly or through one another,
+// in id order.
+std::vector<ir::FunctionId> called_by(const ir::Module&       m,
+                                      const ir::CallGraph&    graph,
+                                      std::span<const size_t> processes) {
+    std::vector<ir::FunctionId> work;
+    for (const size_t k : processes) {
+        graph.callees(m.processes()[k], ir::EdgeKind::Direct, work);
+    }
+    ankerl::unordered_dense::set<uint32_t> seen;
+    std::vector<ir::FunctionId>            called;
+    for (size_t i = 0; i < work.size(); ++i) {
+        const ir::FunctionId f = work[i];
+        if (seen.insert(static_cast<uint32_t>(f)).second) {
+            called.push_back(f);
+            graph.callees(f, ir::EdgeKind::Direct, work);
+        }
+    }
+    std::ranges::sort(called);
+
+    return called;
+}
+
+// Append the declaration of function `f`. One that cannot be written is left out,
+// which loses logic only if something calls it.
+void write_fn(std::string&      os,
+              const ir::Module& m,
+              Renderer&         render,
+              ir::FunctionId    f,
+              std::string_view  name,
+              bool              called) {
+    const auto body = [&] { emit_fn(os, m, render, f, name); };
+    if (!called) {
+        render.try_write(os, body);
+        return;
+    }
+    const ir::Function& fn       = m.function(f);
+    const auto          left_out = [&] {
+        os += "  // " + std::string(name) + ": not synthesizable\n";
+        return Omission{ .kind = Omission::Kind::Subroutine, .symbol = fn.name };
+    };
+    render.attempt(os, fn.span, left_out, body);
 }
 
 } // namespace
@@ -1163,12 +1333,6 @@ std::string ident(std::string_view name) {
     }
 
     return "\\" + std::string(name) + " ";
-}
-
-std::string leaf_of(std::string_view name) {
-    const size_t dot = name.rfind('.');
-
-    return std::string(dot == std::string_view::npos ? name : name.substr(dot + 1));
 }
 
 struct ScopeNames {
@@ -1210,8 +1374,9 @@ void emit_module_body(std::string&                    os,
                       const std::vector<bool>&        written,
                       SynthConfig                     cfg,
                       Renderer&                       render,
-                      std::vector<Atom>&              pool) {
-    const auto fn_name_of = [&](size_t f) -> std::string_view { return fn_names[f]; };
+                      std::vector<Atom>&              pool,
+                      const ir::CallGraph&            graph,
+                      std::span<const size_t>         processes) {
     // Child scope ids, for deciding whether a copy crosses into an instance.
     ankerl::unordered_dense::map<uint32_t, const ir::InstanceScope*> child_of_signal;
     for (const ir::InstanceScope& ch : sc.children) {
@@ -1223,13 +1388,11 @@ void emit_module_body(std::string&                    os,
     // Split this scope's processes into port connections and real logic.
     ankerl::unordered_dense::map<uint32_t, std::vector<PortConn>> conns;
     std::vector<size_t>                                           logic;
-    for (size_t k = 0; k < m.processes().size(); ++k) {
+    for (const size_t k : processes) {
         const ir::Process& proc = m.processes()[k];
-        if (proc.scope != sc.id) {
-            continue;
-        }
+        // A copy the analysis rejected does more than connect.
         const Copy c = as_copy(proc.ir);
-        if (c.valid) {
+        if (c.valid && (result == nullptr || !result->processes[k].rejection)) {
             const auto lhs_child = child_of_signal.find(static_cast<uint32_t>(c.lhs_sig));
             if (lhs_child != child_of_signal.end()) {
                 // parent expression drives a child input
@@ -1262,7 +1425,7 @@ void emit_module_body(std::string&                    os,
             continue;
         }
         if (unsynthesizable_type(m.pool, m.signal(g).type) != nullptr) {
-            emit_decl_refusal(refused, m.pool, m.signal(g).type, names.sig[static_cast<uint32_t>(g)]);
+            emit_decl_refusal(refused, render, m, g, names.sig[static_cast<uint32_t>(g)]);
             continue;
         }
         os += any_port ? ", " : "(";
@@ -1299,7 +1462,7 @@ void emit_module_body(std::string&                    os,
         }
         const std::string_view kind = cfg.target == Target::V2005 ? "  reg " : "  logic ";
         if (!emit_decl(os, m.pool, m.signal(g).type, kind, names.sig[static_cast<uint32_t>(g)])) {
-            emit_decl_refusal(os, m.pool, m.signal(g).type, names.sig[static_cast<uint32_t>(g)]);
+            emit_decl_refusal(os, render, m, g, names.sig[static_cast<uint32_t>(g)]);
         }
     }
 
@@ -1326,7 +1489,12 @@ void emit_module_body(std::string&                    os,
                 os += '.';
                 os += names.sig[static_cast<uint32_t>(pc.port)];
                 os += '(';
-                render.emit(os, *pc.ir, pc.actual, kLowest);
+                const ir::SignalInfo& port = m.signal(pc.port);
+                render.attempt(
+                  os,
+                  { port.loc, ir::SourceLoc{ 0 } },
+                  [&] { return Omission{ .kind = Omission::Kind::Connection, .symbol = render.source_name(pc.port) }; },
+                  [&] { render.emit(os, *pc.ir, pc.actual, kLowest); });
                 os += ')';
             }
         }
@@ -1335,41 +1503,8 @@ void emit_module_body(std::string&                    os,
     // Functions this scope actually calls. The IR has one design-wide table, so a
     // module gets only the operators its own processes reach -- emitting all of
     // them everywhere would be correct and unreadable.
-    ankerl::unordered_dense::set<uint32_t> called;
-    for (const size_t k : logic) {
-        const ir::Ir& pir = m.processes()[k].ir;
-        for (uint32_t i = 0; i < pir.inst_count(); ++i) {
-            const auto ix = static_cast<ir::Index>(i);
-            if (pir.tag(ix) == ir::Inst::Tag::Call) {
-                called.insert(static_cast<uint32_t>(pir.extra_data<ir::CallInfo>(pir.payload(ix).extra).func));
-            } else if (pir.tag(ix) == ir::Inst::Tag::TaskCall) {
-                called.insert(static_cast<uint32_t>(pir.extra_data<ir::TaskCallInfo>(pir.payload(ix).extra).func));
-            }
-        }
-    }
-    // A called function may itself call others.
-    for (bool grew = true; grew;) {
-        grew = false;
-        for (const uint32_t f : std::vector<uint32_t>(called.begin(), called.end())) {
-            const ir::Ir& fir = m.function(static_cast<ir::FunctionId>(f)).ir;
-            for (uint32_t i = 0; i < fir.inst_count(); ++i) {
-                const auto ix = static_cast<ir::Index>(i);
-                if (fir.tag(ix) != ir::Inst::Tag::Call) {
-                    continue;
-                }
-                grew = called.insert(static_cast<uint32_t>(fir.extra_data<ir::CallInfo>(fir.payload(ix).extra).func))
-                         .second ||
-                       grew;
-            }
-        }
-    }
-    for (size_t f = 0; f < m.function_count(); ++f) {
-        if (!called.contains(static_cast<uint32_t>(f))) {
-            continue;
-        }
-        if (const std::optional<std::string> text = emit_fn(m, render, static_cast<ir::FunctionId>(f), fn_name_of(f))) {
-            os += *text;
-        }
+    for (const ir::FunctionId f : called_by(m, graph, processes)) {
+        write_fn(os, m, render, f, fn_names[static_cast<uint32_t>(f)], true);
     }
 
     for (const size_t k : logic) {
@@ -1377,6 +1512,9 @@ void emit_module_body(std::string&                    os,
     }
     os += "endmodule\n\n";
 }
+
+// The processes of each scope id, in process order.
+using ScopeProcesses = ankerl::unordered_dense::map<uint32_t, std::vector<size_t>>;
 
 // Children first, then the parent.
 void emit_scope_tree(std::string&                    os,
@@ -1388,11 +1526,18 @@ void emit_scope_tree(std::string&                    os,
                      const std::vector<bool>&        written,
                      SynthConfig                     cfg,
                      Renderer&                       render,
-                     std::vector<Atom>&              pool) {
+                     std::vector<Atom>&              pool,
+                     const ir::CallGraph&            graph,
+                     ScopeProcesses&                 by_scope) {
     for (const ir::InstanceScope& ch : sc.children) {
-        emit_scope_tree(os, m, result, ch, names, fn_names, written, cfg, render, pool);
+        emit_scope_tree(os, m, result, ch, names, fn_names, written, cfg, render, pool, graph, by_scope);
     }
-    emit_module_body(os, m, result, sc, names, fn_names, written, cfg, render, pool);
+    std::vector<size_t> processes;
+    if (const auto it = by_scope.find(sc.id); it != by_scope.end()) {
+        processes = std::move(it->second);
+        by_scope.erase(it);
+    }
+    emit_module_body(os, m, result, sc, names, fn_names, written, cfg, render, pool, graph, processes);
 }
 
 // Emit one process: its sensitivity list and body.
@@ -1409,10 +1554,17 @@ void emit_process(std::string&                    os,
                   std::vector<Atom>&              pool) {
     const ProcessResult* pr   = result != nullptr ? &result->processes[k] : nullptr;
     const ir::Process&   proc = module.processes()[k];
-    if (pr != nullptr && !pr->synthesizable) {
+    const auto           unwritten = [&] {
+        os += "  // process not written\n";
+        return Omission{ .kind = Omission::Kind::Process };
+    };
+    if (pr != nullptr && pr->rejection) {
         os += "  // process ";
         put_uint(os, k);
         os += ": not synthesizable\n";
+        render.record(
+          { .kind = Omission::Kind::RejectedProcess, .span = pr->rejection->span, .finding = pr->rejection->finding },
+          proc.span);
         return;
     }
     if (pr != nullptr && pr->signals.empty()) {
@@ -1421,44 +1573,48 @@ void emit_process(std::string&                    os,
 
     // The sensitivity list is the process's own; materializing does not
     // change WHEN a block runs, only what it says while running.
-    os += "  always @(";
-    bool sep = false;
-    for (const ir::WaitEvent& w : proc.wait_events) {
-        if (sep) {
-            os += " or ";
+    const auto header = [&] {
+        os += "  always @(";
+        bool sep = false;
+        for (const ir::WaitEvent& w : proc.wait_events) {
+            if (sep) {
+                os += " or ";
+            }
+            switch (w.edge) {
+                case ir::Edge::Positive:
+                    os += "posedge ";
+                    break;
+                case ir::Edge::Negative:
+                    os += "negedge ";
+                    break;
+                case ir::Edge::Any:
+                    break;
+            }
+            const std::string& name = sig_names[static_cast<uint32_t>(w.signal)];
+            if (name.empty()) {
+                render.decline(ir::SourceLoc{ 0 });
+            }
+            os += name;
+            sep = true;
         }
-        switch (w.edge) {
-            case ir::Edge::Positive:
-                os += "posedge ";
-                break;
-            case ir::Edge::Negative:
-                os += "negedge ";
-                break;
-            case ir::Edge::Any:
-                break;
+        if (!sep) {
+            os += '*';
         }
-        os += sig_names[static_cast<uint32_t>(w.signal)];
-        sep = true;
-    }
-    if (!sep) {
-        os += '*';
-    }
-    os += ") begin\n";
+        os += ") begin\n";
+    };
 
     // No Result: print the region tree and stop. Nothing is inferred, no arm is
     // filled in, and the output means exactly what the input meant.
     if (pr == nullptr) {
-        const size_t mark = os.size();
-        render.clear();
-        if (!emit_stmts(os, render, proc.ir, proc.ir.root(), 2) || !render.ok()) {
-            os.resize(mark);
-            os += "    // process ";
-            put_uint(os, k);
-            os += ": not renderable (opcode ";
-            os += ir::tag_name(render.blocker());
-            os += ")\n";
-        }
-        os += "  end\n";
+        render.attempt(os, proc.span, unwritten, [&] {
+            header();
+            if (emit_stmts(os, render, proc.ir, proc.ir.root(), 2)) {
+                os += "  end\n";
+            }
+        });
+        return;
+    }
+    if (!render.attempt(os, proc.span, unwritten, header)) {
         return;
     }
 
@@ -1484,6 +1640,7 @@ void emit_process(std::string&                    os,
             os += "    // ";
             os += sig;
             os += ": loop body below is emitted once; iteration not rendered\n";
+            render.record({ .kind = Omission::Kind::LoopIteration, .symbol = render.source_name(e.signal) }, proc.span);
         }
 
         std::vector<Item> items;
@@ -1495,26 +1652,18 @@ void emit_process(std::string&                    os,
             items.push_back(
               { off, static_cast<uint32_t>(pool.size() - off), st.value, as_assignment(proc.ir, st.store)->place });
         }
-        const size_t mark = os.size();
-        render.clear();
-        emit_tree(os, render, proc.ir, pool, items, 0, 2, { sig, nb ? "<=" : "=", edge });
-        for (const GuardedStore& st : e.stores) {
-            if (!can_write(render.target(), proc.ir, st.store)) {
-                render.decline(proc.ir.tag(st.store));
+        const auto left_out = [&] {
+            os += "    // " + std::string(sig) + ": unrenderable operand\n";
+            return Omission{ .kind = Omission::Kind::Assignment, .symbol = render.source_name(e.signal) };
+        };
+        render.attempt(os, proc.span, left_out, [&] {
+            emit_tree(os, render, proc.ir, pool, items, 0, 2, { sig, nb ? "<=" : "=", edge });
+            for (const GuardedStore& st : e.stores) {
+                if (!can_write(render.target(), proc.ir, st.store)) {
+                    render.decline(proc.ir, st.store);
+                }
             }
-        }
-        if (!render.ok()) {
-            // Roll the buffer back and say so, rather than leave half a
-            // statement behind. This is the whole failure path now: no optional
-            // threaded through forty call sites, just a length and a truncate.
-            os.resize(mark);
-            os += "    // ";
-            os += sig;
-            os += ": unrenderable operand (opcode ";
-            os += ir::tag_name(render.blocker());
-            os += ")\n";
-            continue;
-        }
+        });
     }
     os += "  end\n";
 }
@@ -1571,7 +1720,10 @@ EmittedNames emitted_names(const ir::Module& module, SynthConfig cfg) {
     return out;
 }
 
-std::string materialize(const ir::Module& module, const Result* result, SynthConfig cfg) {
+std::string materialize(const ir::Module&      module,
+                        const Result*          result,
+                        SynthConfig            cfg,
+                        std::vector<Omission>* omissions) {
     std::string os;
     // Grown by doubling, a 3.4 MB result copies several megabytes of text for
     // nothing. The estimate only has to be the right order: signals dominate the
@@ -1582,7 +1734,7 @@ std::string materialize(const ir::Module& module, const Result* result, SynthCon
     const EmittedNames              names_all = emitted_names(module, cfg);
     const std::vector<std::string>& sig_names = names_all.sig;
     const std::vector<std::string>& fn_names  = names_all.fn;
-    Renderer                        render(sig_names, fn_names, cfg.target);
+    Renderer                        render(module, sig_names, fn_names, cfg.target, omissions);
     std::vector<Atom>               pool; // flat guard paths, reused per signal
 
     // Which signals any process writes -- the reg/wire question for the 2005 target.
@@ -1601,6 +1753,8 @@ std::string materialize(const ir::Module& module, const Result* result, SynthCon
         }
     }
 
+    const ir::CallGraph graph(module);
+
     // Hierarchical: one module per instance, names exactly as written, port maps
     // rebuilt from the copy processes. Children are emitted before their parents so
     // the file reads bottom-up; SystemVerilog does not require it, but a reader does.
@@ -1608,10 +1762,41 @@ std::string materialize(const ir::Module& module, const Result* result, SynthCon
         ScopeNames names;
         names.sig = names_all.sig;
         names.mod = names_all.mod;
-        Renderer          hr(names.sig, fn_names, cfg.target);
+        Renderer          hr(module, names.sig, fn_names, cfg.target, omissions);
         std::vector<Atom> hpool;
+        ScopeProcesses    by_scope;
+        for (size_t k = 0; k < module.processes().size(); ++k) {
+            by_scope[module.processes()[k].scope].push_back(k);
+        }
         for (const ir::InstanceScope& t : module.tops()) {
-            emit_scope_tree(os, module, result, t, names, fn_names, written, cfg, hr, hpool);
+            emit_scope_tree(os, module, result, t, names, fn_names, written, cfg, hr, hpool, graph, by_scope);
+        }
+        // What no scope took belongs to no instance.
+        std::vector<size_t> outside;
+        for (const auto& [scope, processes] : by_scope) {
+            outside.insert(outside.end(), processes.begin(), processes.end());
+        }
+        std::ranges::sort(outside);
+        for (const size_t k : outside) {
+            // A package or $unit initializer has no span of its own, so it is
+            // named by what it assigns.
+            const ir::Process& proc = module.processes()[k];
+            Omission           what{ .kind = Omission::Kind::OutsideInstance };
+            ir::SourceSpan     at = proc.span;
+            for (uint32_t i = 0; i < proc.ir.inst_count(); ++i) {
+                const std::optional<Assignment> as = as_assignment(proc.ir, static_cast<ir::Index>(i));
+                if (!as) {
+                    continue;
+                }
+                const ir::LvalueRoot lv = ir::lvalue_root(proc.ir, as->place);
+                if (proc.ir.tag(lv.root) == ir::Inst::Tag::Signal) {
+                    const ir::Signal g = proc.ir.payload(lv.root).signal;
+                    what.symbol        = leaf_of(module.signal(g).name);
+                    at                 = { module.signal(g).loc, ir::SourceLoc{ 0 } };
+                    break;
+                }
+            }
+            hr.record(std::move(what), at);
         }
 
         return os;
@@ -1629,17 +1814,20 @@ std::string materialize(const ir::Module& module, const Result* result, SynthCon
         // by some process" is the whole test.
         const std::string_view kind = cfg.target == Target::V2005 ? (written[i] ? "  reg " : "  wire ") : "  logic ";
         if (!emit_decl(os, module.pool, signals[i].type, kind, sig_names[i])) {
-            emit_decl_refusal(os, module.pool, signals[i].type, sig_names[i]);
+            emit_decl_refusal(os, render, module, static_cast<ir::Signal>(i), sig_names[i]);
         }
     }
 
     // Every function that renders. FnLegality has already refused any that writes
     // a module signal, so a rendered one is a self-contained operator.
+    std::vector<size_t> all(module.processes().size());
+    std::iota(all.begin(), all.end(), size_t{ 0 });
+    std::vector<bool> called(module.function_count(), false);
+    for (const ir::FunctionId f : called_by(module, graph, all)) {
+        called[static_cast<uint32_t>(f)] = true;
+    }
     for (size_t i = 0; i < module.function_count(); ++i) {
-        const auto id = static_cast<ir::FunctionId>(i);
-        if (const std::optional<std::string> text = emit_fn(module, render, id, fn_names[i])) {
-            os += *text;
-        }
+        write_fn(os, module, render, static_cast<ir::FunctionId>(i), fn_names[i], called[i]);
     }
 
     for (size_t k = 0; k < module.processes().size(); ++k) {

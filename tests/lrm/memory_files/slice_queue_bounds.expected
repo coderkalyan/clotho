@@ -1,0 +1,5 @@
+[-2:1]: size 4, 11 22 ee ee
+[0:$-1]: size 4, 11 22 33 ee
+[$:$]: size 4, ee ee ee 11
+[1+:2]: size 4, ee 11 22 ee
+[3-:2]: size 4, ee ee 11 22

@@ -3,12 +3,11 @@
 
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
 #include "ir/Jit.h"
 
 using namespace clotho;
@@ -24,27 +23,7 @@ LowerResult lower_ok(std::string_view src) {
 
 std::string run_capture(const LowerResult& r) {
     REQUIRE(r.module != nullptr);
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
+    return test::capture_stdout([&] { ir::run_jit(*r.module); });
 }
 
 std::string run_capture(std::string_view source) {
@@ -543,7 +522,6 @@ TEST_CASE("the delay of an external net that an inout port dominates is dropped"
     CHECK(through_port == "t=10 w=0\nt=11 w=1\nt=16 w=1\n");
     CHECK(undelayed == through_port);
 }
-
 
 // A `warn` cell: external wand, internal tri1 (neither dominates). The external
 // type is used, so there is no pull, and slang reports the connection.

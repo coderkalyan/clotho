@@ -1,0 +1,4 @@
+bits 8 4 32
+signed -1
+unsigned 4294967295
+cast 65534

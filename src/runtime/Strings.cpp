@@ -240,44 +240,6 @@ extern "C" void rt_string_substr(rt_string* dst, const rt_string* src, int32_t i
     str_assign(dst, str_data(src) + i, static_cast<uint64_t>(j) - static_cast<uint64_t>(i) + 1, site);
 }
 
-extern "C" void rt_enum_name(rt_string* dst, const uint8_t* val, uint32_t vbytes, uint32_t count,
-                             const uint8_t* values, const char* const* names, const uint32_t* lens,
-                             uint32_t width, uint32_t fmt_fallback, uint32_t is_signed,
-                             const rt_alloc_site* site) {
-    for (uint32_t k = 0; k < count; ++k) {
-        if (std::memcmp(val, values + static_cast<size_t>(k) * vbytes, vbytes) == 0) {
-            str_assign(dst, names[k], lens[k], site);
-            return;
-        }
-    }
-    if (fmt_fallback != 0) {
-        // LRM 21.2.1.6: "Otherwise the value shall print according to the base type
-        // of the enumeration" — under %p that is the ordinary integral leaf, i.e. the
-        // base type printed as it would be unformatted: decimal (21.2.1.1), signed
-        // when the base type is.
-        clotho::FormatSpec spec{};
-        spec.ok        = true;
-        spec.conv      = 'd';
-        spec.has_width = true; // width 0 => minimal digits (the %0d form)
-
-        // render_arg reads the three planes as words.
-        const uint32_t        words  = plane_words(width != 0 ? width : 1);
-        const uint32_t        pbytes = vbytes / 3;
-        std::vector<uint64_t> planes(size_t{ 3 } * words, 0);
-        for (uint32_t k = 0; k < 3; ++k) {
-            std::memcpy(planes.data() + size_t{ k } * words, val + size_t{ k } * pbytes, pbytes);
-        }
-        std::string  s;
-        const rt_arg a{
-            width, is_signed != 0 ? 1u : 0u, planes.data(), planes.data() + words, planes.data() + size_t{ 2 } * words
-        };
-        render_arg(s, a, spec);
-        str_assign(dst, s.data(), static_cast<uint64_t>(s.size()), site);
-        return;
-    }
-    str_assign(dst, nullptr, 0, site); // No member matched: empty string (LRM 6.19.2).
-}
-
 extern "C" void rt_string_toupper(rt_string* dst, const rt_string* src, const rt_alloc_site* site) {
     rt_string_assign(dst, src, site); // No-op when dst == src, then transform in place.
     char*          p = str_data(dst);
@@ -310,15 +272,6 @@ extern "C" uint32_t rt_string_getc(const rt_string* s, int32_t i) {
     return static_cast<unsigned char>(str_data(s)[i]);
 }
 namespace {
-
-// The atoi family (LRM 6.16.9): the leading digits and underscores of `s`. No sign or leading
-// white space, and only the low 32 bits of the value.
-int32_t str_atoi_base(const rt_string* s, int base) {
-    uint64_t     value = 0;
-    NumberReader number(base, NumberReader::kDigits, { &value, nullptr, nullptr, 1 });
-    number.read(str_data(s), str_data(s) + str_len(s));
-    return static_cast<int32_t>(static_cast<uint32_t>(value));
-}
 
 // dst = sign + magnitude of `i` in `base`, lowercase digits (LRM §6.16.11-
 // 6.16.14). std::to_chars natively formats a negative signed integer as '-'
@@ -504,17 +457,19 @@ double parse_double(const char* first, const char* last) {
 
 } // namespace
 
-extern "C" int32_t rt_string_atoi(const rt_string* s) {
-    return str_atoi_base(s, 10);
-}
-extern "C" int32_t rt_string_atohex(const rt_string* s) {
-    return str_atoi_base(s, 16);
-}
-extern "C" int32_t rt_string_atooct(const rt_string* s) {
-    return str_atoi_base(s, 8);
-}
-extern "C" int32_t rt_string_atobin(const rt_string* s) {
-    return str_atoi_base(s, 2);
+// The atoi family (LRM 6.16.9): the leading digits and '_' separators of `s`, read in `base`. The
+// result is the low 32 bits of the value, as 4-state planes. The reader works in 64-bit planes.
+extern "C" void rt_string_atoi_base(const rt_string* s, int32_t base, uint32_t* must, uint32_t* may, uint32_t* z) {
+    uint64_t      must64 = 0;
+    uint64_t      may64  = 0;
+    uint64_t      z64    = 0;
+    const uint8_t accepts =
+      static_cast<uint8_t>(NumberReader::kLeadingUnderscore | (base == 10 ? 0 : NumberReader::kUnknown));
+    NumberReader number(base, accepts, { &must64, &may64, &z64, 1 });
+    number.read(str_data(s), str_data(s) + str_len(s));
+    *must = static_cast<uint32_t>(must64);
+    *may  = static_cast<uint32_t>(may64);
+    *z    = static_cast<uint32_t>(z64);
 }
 
 extern "C" double rt_string_atoreal(const rt_string* s) {
@@ -588,6 +543,13 @@ extern "C" void rt_string_append_packed(rt_string* dst, const uint8_t* val, uint
         }
     }
     str_set_len(dst, len);
+}
+
+extern "C" void rt_string_append_byte(rt_string* dst, uint32_t c, const rt_alloc_site* site) {
+    const uint64_t len = str_len(dst);
+    str_reserve(dst, len + 1, site);
+    str_data(dst)[len] = static_cast<char>(c);
+    str_set_len(dst, len + 1);
 }
 
 extern "C" void rt_string_to_packed(const rt_string* s, uint8_t* out, uint32_t width_bits) {

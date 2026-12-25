@@ -28,6 +28,7 @@
 #include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/Triple.h>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "ir/Builder.h"
@@ -36,6 +37,7 @@
 #include "ir/Module.h"
 
 using namespace clotho;
+using test::run_capture;
 
 namespace {
 
@@ -100,39 +102,6 @@ std::string emit_raw(std::string_view source, ir::SimulationConfig config = { .l
     config.as_written = true;
     REQUIRE(ir::emit_llvm(*result.module, os, config));
     return text;
-}
-
-// JIT-run a module and return everything its initial blocks wrote to stdout.
-// The config lets a test A/B the same design across lowerings (e.g. thunk vs
-// --no-thunk) and assert byte-identical output.
-std::string run_capture(std::string_view source, ir::SimulationConfig config = {}) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module, nullptr, config);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
 }
 
 // Run a design and capture what it writes to stderr — used to observe the
@@ -383,27 +352,6 @@ TEST_CASE("instance state structs replicate per instantiation as per-scope globa
     CHECK(raw.find("%leaf.state.0") == std::string::npos);
 }
 
-// Regression: two or more self-starting continuous assigns share the nproc-sized
-// active queue. An initial block drains first (LIFO) and its input writes service
-// the assigns' still-unrun static subscriptions; without marking them scheduled at
-// seed time each is re-pushed, overflowing the queue and corrupting a handle.
-TEST_CASE("multiple continuous assigns woken by a store do not overflow the queue") {
-    constexpr std::string_view src = R"(
-        module m;
-            logic a, b, c, d, y1, y2;
-            assign y1 = a & b;
-            assign y2 = c | d;
-            initial begin
-                a = 1; b = 1; c = 0; d = 0;
-                #1 $display("%b %b", y1, y2);
-                a = 0; d = 1;
-                #1 $display("%b %b", y1, y2);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "1 0\n0 1\n");
-}
-
 TEST_CASE("single-bit xor uses the packed truth-table immediate") {
     constexpr std::string_view src = R"(
         module m(input logic a, input logic b, output logic y);
@@ -415,22 +363,6 @@ TEST_CASE("single-bit xor uses the packed truth-table immediate") {
     // Width-1 XOR shifts the 16-entry packed LUT (0x23A200E0 = 597819616) by the
     // operand index instead of unpacking must/may planes.
     CHECK(ir.find("lshr i32 597819616") != std::string::npos);
-}
-
-TEST_CASE("guarded wide xor: known fast path and X slow path agree with LRM") {
-    constexpr std::string_view src = R"(
-        module m;
-            logic [7:0] a, b, y;
-            initial begin
-                a = 8'hAA;        b = 8'hCC;        y = a ^ b; $display("%b", y);
-                a = 8'b1010_101x; b = 8'b0000_0000; y = a ^ b; $display("%b", y);
-                a = 8'b0000_00xx; b = 8'b0000_0011; y = a ^ b; $display("%b", y);
-            end
-        endmodule
-    )";
-    // Known^known takes the fast leg (AA^CC); any X bit takes the slow leg, where
-    // X^anything = X and known bits xor normally.
-    CHECK(run_capture(src) == "01100110\n1010101x\n000000xx\n");
 }
 
 TEST_CASE("wide xor keeps the generic unpack path") {
@@ -676,85 +608,6 @@ TEST_CASE("pow calls rt_pow above one bit and stays a truth table at one unsigne
     }
 }
 
-// Signed ** covers LRM Table 11-4: signed base at a non-negative exponent (the product
-// needs no sign: its low bits are the same either way) and the negative-exponent corners
-// (op1==0 -> X, op1==1 -> 1, op1==-1 -> parity of op2, |op1|>1 -> 0). Values match
-// iverilog 13. tests/wide_arith_test.cpp checks every pair of small operands and random
-// ones at every width against the routine directly.
-TEST_CASE("signed pow agrees with LRM Table 11-4") {
-    constexpr std::string_view src = R"(
-        module m;
-            integer a, e, r;
-            task show(input integer base, input integer exp);
-                begin a = base; e = exp; r = a ** e; $display("%0d", r); end
-            endtask
-            initial begin
-                show(-3, 3);   // -27  signed base, positive exponent
-                show(-2, 2);   // 4
-                show(-3, 0);   // 1    exp 0 -> 1
-                show(2, -2);   // 0    |op1|>1, negative exp
-                show(1, -5);   // 1
-                show(-1, -7);  // -1   op1==-1, odd exp
-                show(-1, -8);  // 1    op1==-1, even exp
-                show(-1, 7);   // -1
-                show(0, -1);   // x    op1==0, negative exp
-                show(5, -1);   // 0
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "-27\n4\n1\n0\n1\n-1\n1\n-1\nx\n0\n");
-}
-
-// A bare literal exponent is 2-state, so with a 4-state base the operands are
-// mixed-domain. The backend must lift the exponent to 4-state or the x test shifts an
-// iW word by its full width (poison), which the optimizer turns into an unreachable
-// process body. Regression: `x ** 3` and an unsigned constant exponent both once
-// produced no output. The 2-state `int` operands below are the call without an x test.
-TEST_CASE("pow with a constant / mixed-domain exponent is not miscompiled") {
-    constexpr std::string_view src = R"(
-        module m;
-            integer a4, r4;
-            reg [31:0] u;
-            int ai, ei, ri;
-            initial begin
-                a4 = -3;     r4 = a4 ** 3;      $display("%0d", r4);  // -27, literal exp (2-state)
-                r4 = (-3) ** 3;                 $display("%0d", r4);  // -27, both constant
-                u = 32'd3;   u = u ** 32'd3;    $display("%0d", u);   // 27,  unsigned const exp
-                ai = -4; ei = 3; ri = ai ** ei; $display("%0d", ri);  // -64, 2-state signed
-                ai = 2;  ei = -3; ri = ai ** ei; $display("%0d", ri); // 0,   2-state neg exp
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "-27\n-27\n27\n-64\n0\n");
-}
-
-// The x-producing corner of Table 11-4 (0 ** negative) is coerced to 0 when the
-// result type is 2-state (LRM 6.3.1) but kept as x in a 4-state result. iverilog
-// keeps x even for a 2-state `int` here, an inconsistency with its own plain
-// x-assignment coercion; Clotho follows the LRM (docs/LRM_NOTES.md, note 15).
-TEST_CASE("0 ** negative coerces X to 0 in a 2-state result") {
-    CHECK(run_capture(R"(module m; int r; integer q;
-        initial begin r = 0 ** -1; $display("%0d", r); q = 0 ** -1; $display("%0d", q); end
-        endmodule)") == "0\nx\n");
-}
-
-// The exponent is self-determined, so it can be one bit. The inline loop shifted it right
-// by its own width, which is poison, and the optimizer deleted the rest of the process:
-// "start" printed and nothing after the power did.
-TEST_CASE("pow with a one-bit exponent does not delete the rest of the process") {
-    CHECK(run_capture(R"(module m;
-        logic [7:0] a, r; logic e; bit be; logic signed se;
-        initial begin
-            $display("start");
-            a = 8'd3; e = 1'b1;  r = a ** e;  $display("%0d", r);
-            be = 1'b1;           r = a ** be; $display("%0d", r);
-            e = 1'b0;            r = a ** e;  $display("%0d", r);
-            se = 1'b1;           r = a ** se; $display("%0d", r);
-            $display("end");
-        end
-        endmodule)") == "start\n3\n3\n1\n0\nend\n");
-}
-
 TEST_CASE("wide div keeps the branching divmod path") {
     const std::string ir = emit(R"(
         module m(input logic [7:0] a, input logic [7:0] b, output logic [7:0] y);
@@ -803,114 +656,6 @@ TEST_CASE("wide == keeps the icmp compare path") {
     CHECK(ir.find("icmp") != std::string::npos);
 }
 
-TEST_CASE("wide == / != are X only when ambiguous (LRM 11.4.5)") {
-    // 11.4.5: x/z bits yield X only if the relation is ambiguous. A position
-    // where both operands are known and unequal decides the result (== 0, != 1)
-    // regardless of the unknown bits; only "known bits all equal + some x/z"
-    // is X. All lines byte-match iverilog.
-    constexpr std::string_view src = R"(
-        module m;
-            logic [7:0] a, b;
-            initial begin
-                a = 8'b10000000; b = 8'b0000000x; $display("%b%b", a == b, a != b);
-                a = 8'b0000100x; b = 8'b00000001; $display("%b%b", a == b, a != b);
-                a = 8'b1000000x; b = 8'b10000001; $display("%b%b", a == b, a != b);
-                a = 8'b000000x1; b = 8'b00000001; $display("%b%b", a == b, a != b);
-                a = 8'b0000zz11; b = 8'b00001011; $display("%b%b", a == b, a != b);
-                a = 8'h5a;       b = 8'h5a;       $display("%b%b", a == b, a != b);
-                a = 8'h5a;       b = 8'h5b;       $display("%b%b", a == b, a != b);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) ==
-          "01\n"  // bit 7 known-unequal: definite, despite b's x
-          "01\n"  // bit 3 known-unequal: definite, despite a's x
-          "xx\n"  // known bits equal, bit 0 unknown: ambiguous
-          "xx\n"  // known bits equal, bit 1 unknown: ambiguous
-          "xx\n"  // z counts as unknown; known bits equal: ambiguous
-          "10\n"  // known equal
-          "01\n"); // known unequal
-}
-
-TEST_CASE("=== / !== stay bit-exact where == is definite or ambiguous") {
-    // 11.4.5's ambiguity rule does not apply to case equality: x/z compare
-    // bit-for-bit and the result is always known. Operands mirror the == test
-    // above so a regression that reroutes === through the sharpened == fails.
-    constexpr std::string_view src = R"(
-        module m;
-            logic [7:0] a, b;
-            initial begin
-                a = 8'b10000000; b = 8'b0000000x; $display("%b%b", a === b, a !== b);
-                a = 8'b1000000x; b = 8'b10000001; $display("%b%b", a === b, a !== b);
-                a = 8'b1000000x; b = 8'b1000000x; $display("%b%b", a === b, a !== b);
-            end
-        endmodule
-    )";
-    // vs iverilog.
-    CHECK(run_capture(src) == "01\n01\n10\n");
-}
-
-TEST_CASE("==? kept positions follow the sharpened == (LRM 11.4.6)") {
-    // Non-wildcard positions compare "as for the logical equality" operator, so
-    // a definite mismatch on a kept bit beats a left-operand x elsewhere.
-    constexpr std::string_view src = R"(
-        module m;
-            logic [7:0] a, b;
-            initial begin
-                a = 8'b10000000; b = 8'b0000000x; $display("%b%b", a ==? b, a !=? b);
-                a = 8'b1000000x; b = 8'b00000001; $display("%b%b", a ==? b, a !=? b);
-                a = 8'b1000000x; b = 8'b10000001; $display("%b%b", a ==? b, a !=? b);
-            end
-        endmodule
-    )";
-    // Line 1: bit 0 wildcarded, bit 7 known-unequal -> definite 0/1.
-    // Line 2: no wildcards; bit 7 known-unequal decides despite a's x -> 0/1.
-    // Line 3: no wildcards; known bits equal, a bit 0 x -> ambiguous. vs iverilog.
-    CHECK(run_capture(src) == "01\n01\nxx\n");
-}
-
-TEST_CASE("===, !==, ==?, and ^~ operators agree with LRM 4-state semantics") {
-    constexpr std::string_view src = R"(
-        module m;
-            logic [3:0] a, b;
-            initial begin
-                a = 4'b001x; b = 4'b0011;
-                $display("%b%b%b%b", a===b, a!==b, a==?b, a^~b);
-                a = 4'b001x; b = 4'b001x;
-                $display("%b%b%b%b", a===b, a!==b, a==?b, a^~b);
-                a = 4'b0011; b = 4'b001x;
-                $display("%b%b%b%b", a===b, a!==b, a==?b, a^~b);
-                a = 4'bzz01; b = 4'bzz01;
-                $display("%b%b%b%b", a===b, a!==b, a==?b, a^~b);
-            end
-        endmodule
-    )";
-    // Each line is %b%b%b%b = ===, !==, ==? (1 bit each) then ^~ (4 bits).
-    // === bit-exact (incl x/z); !== its negation; ==? wildcards the right operand's
-    // x/z then X-propagating == (so 001x==?0011 is x, 001x==?001x is 1); ^~ is
-    // bitwise xnor with X where either bit is x/z. Cross-checked against iverilog.
-    CHECK(run_capture(src) ==
-          "01x111x\n"   // 001x vs 0011: 0,1,x,111x
-          "101111x\n"   // 001x vs 001x: 1,0,1,111x
-          "011111x\n"   // 0011 vs 001x: 0,1,1,111x
-          "101xx11\n"); // zz01 vs zz01: 1,0,1,xx11
-}
-
-TEST_CASE("!=? is the negation of ==?, X-propagating") {
-    constexpr std::string_view src = R"(
-        module m;
-            logic [3:0] a, b;
-            initial begin
-                a = 4'b0011; b = 4'b001x; $display("%b%b", a==?b, a!=?b);
-                a = 4'b001x; b = 4'b0011; $display("%b%b", a==?b, a!=?b);
-                a = 4'b0101; b = 4'b001x; $display("%b%b", a==?b, a!=?b);
-            end
-        endmodule
-    )";
-    // !=? negates ==?; an x result stays x. vs iverilog.
-    CHECK(run_capture(src) == "10\nxx\n01\n");
-}
-
 TEST_CASE("single-bit ^~ uses the bxnor truth-table immediate (== EQ1)") {
     const std::string ir = emit(R"(
         module m(input logic a, input logic b, output logic y); assign y = a ^~ b; endmodule
@@ -947,28 +692,6 @@ TEST_CASE("single-bit &&, ||, !, ~ agree with LRM Kleene semantics") {
     // bit. Verified against iverilog: false dominates && (0&&x=0), true dominates
     // || (1||x=1).
     CHECK(run_capture(src) == "0011\nx100\n0x11\nxxxx\n0100\n");
-}
-
-// -> / <-> (LRM 11.4.7): a -> b == !a || b, a <-> b == (a->b) && (b->a).
-// Verified against iverilog -- no side effects here, so the short-circuit vs.
-// eager evaluation difference (see function_test.cpp) does not affect the
-// computed value, only whether a side effect runs.
-TEST_CASE("-> and <-> agree with LRM Kleene semantics") {
-    constexpr std::string_view src = R"(
-        module m;
-            logic a, b;
-            initial begin
-                a = 1'b0; b = 1'b0; $display("%b%b", a->b, a<->b);
-                a = 1'b0; b = 1'b1; $display("%b%b", a->b, a<->b);
-                a = 1'b1; b = 1'b0; $display("%b%b", a->b, a<->b);
-                a = 1'b1; b = 1'b1; $display("%b%b", a->b, a<->b);
-                a = 1'bx; b = 1'b1; $display("%b%b", a->b, a<->b);
-                a = 1'bx; b = 1'b0; $display("%b%b", a->b, a<->b);
-                a = 1'bx; b = 1'bx; $display("%b%b", a->b, a<->b);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "11\n10\n00\n11\n1x\nxx\nxx\n");
 }
 
 TEST_CASE("single-bit && lowers to a packed and (no truth reduction)") {
@@ -1036,148 +759,6 @@ TEST_CASE("delay suspends and reschedules on the wheel") {
     CHECK(ir.find("call i32 @rt_wheel_advance") != std::string::npos);
 }
 
-TEST_CASE("multi-bit if / ?: predicates reduce to LRM truth values") {
-    // A predicate wider than one bit must be reduced to its 1-bit truth value
-    // (LRM §12.4: true if any bit is 1). `sel = 8'd2` has bit 0 clear but bit 1
-    // set, so a naive low-bit truncation would wrongly read false. Both `if` and
-    // `?:` must agree it is true. Before the reduction landed this also produced a
-    // mismatched-width icmp that failed verifyModule.
-    const std::string out = run_capture(R"(
-        module m;
-            initial begin
-                logic [7:0] sel;
-                integer r;
-                sel = 8'd2;
-                if (sel) r = 1; else r = 0;
-                $display("if=%0d", r);
-                r = sel ? 7 : 9;
-                $display("tern=%0d", r);
-                sel = 8'd0;
-                if (sel) r = 1; else r = 0;
-                $display("ifz=%0d", r);
-                r = sel ? 7 : 9;
-                $display("ternz=%0d", r);
-            end
-        endmodule
-    )");
-    CHECK(out == "if=1\ntern=7\nifz=0\nternz=9\n");
-}
-
-TEST_CASE("if vs ?: propagate an ambiguous predicate differently") {
-    // An X/Z condition is ambiguous. `if` takes the else branch (LRM §12.4);
-    // `?:` returns the bitwise merge of both operands (LRM §11.4.11): bits that
-    // agree pass through, bits that differ become X. Z bits read as X. Verified
-    // against iverilog.
-    const std::string out = run_capture(R"(
-        module m;
-            initial begin
-                logic [3:0] s;
-                logic [3:0] r;
-                s = 4'bxxxx;
-                if (s) r = 4'b1010; else r = 4'b0101;
-                $display("if=%b", r);
-                r = s ? 4'b1100 : 4'b1010;
-                $display("tern=%b", r);
-                s = 4'bzz00;
-                if (s) r = 4'b1111; else r = 4'b0000;
-                $display("ifz=%b", r);
-            end
-        endmodule
-    )");
-    CHECK(out == "if=0101\ntern=1xx0\nifz=0000\n");
-}
-
-TEST_CASE("signed arithmetic obeys LRM signedness across the operator set") {
-    // Sign extension on widening, signed compare, signed divide/modulo (trunc
-    // toward zero, INT_MIN/-1 overflow wrap), signed multiply/add widening, and
-    // the mixed-sign rule (LRM §11.8.1: any unsigned operand => unsigned op).
-    // $signed/$unsigned reinterpret without changing the bits but drive later
-    // sign-extension. All values cross-checked against iverilog.
-    const std::string out = run_capture(R"(
-        module m;
-            initial begin
-                logic signed [3:0] a4; logic signed [7:0] b8, b8u;
-                logic signed [3:0] d1, d2;
-                logic signed [7:0] e1; logic [7:0] e2;
-                logic [3:0] u4; logic signed [3:0] sm4;
-                logic signed [31:0] mn, q, r;
-                logic signed [3:0] h1, h2; logic signed [7:0] hr, ir2;
-                a4 = -4'sd3; b8 = a4;       $display("%0d", b8);            // -3
-                b8u = $unsigned(4'b1111);   $display("%0d", b8u);           // 15
-                $display("%0d", $signed(4'b1111));                          // -1
-                d1 = -1; d2 = 1;            $display("%0d", d1 < d2);       // 1
-                e1 = -1; e2 = 1;            $display("%0d", e1 < e2);       // 0
-                u4 = 4'b1111;               $display("%0d", $signed(u4) < 0); // 1
-                $display("%0d %0d %0d %0d", -7/2, 7/-2, -7%2, 7%-2);        // -3 -3 -1 1
-                mn = -2147483648; q = mn/-1; r = mn%-1;
-                $display("%0d %0d", q, r);                                  // -2147483648 0
-                h1 = -2; h2 = 3; hr = h1*h2; $display("%0d", hr);           // -6
-                ir2 = h1 + h1;             $display("%0d", ir2);            // -4
-            end
-        endmodule
-    )");
-    CHECK(out == "-3\n15\n-1\n1\n0\n1\n-3 -3 -1 1\n-2147483648 0\n-6\n-4\n");
-}
-
-TEST_CASE("a widening cast extends by the source's signedness, not the target's") {
-    // LRM 6.24.1: a cast "shall return the value that a variable of the casting
-    // type would hold after being assigned the expression", which sends it to
-    // LRM 11.8.3: "extend the size of the right-hand side, performing sign
-    // extension if, and only if, the type of the right-hand side is signed".
-    // `bit` and `logic` are unsigned, so int'(1'b1) is 1.
-    //
-    // Regression: the cast lowered to a single resize that took its extension from
-    // the TARGET type, so every unsigned source widened into a signed target
-    // sign-extended. The frontend now picks ZExt or SExt from the source (LRM 6.24.1,
-    // 11.8.3), and an IMPLICIT assignment conversion was already right. Every value here agrees
-    // between iverilog 13 and Verilator 5.050.
-    const std::string out = run_capture(R"(
-        module m;
-            initial begin
-                bit b1 = 1'b1; logic l1 = 1'b1; bit [1:0] b2 = 2'b11;
-                byte nb = -1; int y;
-                y = int'(b1); $display("%0d", y);   // 1
-                y = b1;       $display("%0d", y);   // 1
-                y = int'(l1); $display("%0d", y);   // 1
-                y = int'(b2); $display("%0d", y);   // 3
-                y = int'(nb); $display("%0d", y);   // -1: a signed source still sign-extends
-                y = b2;       $display("%0d", y);   // 3
-                y = nb;       $display("%0d", y);   // -1
-            end
-        endmodule
-    )");
-    CHECK(out == "1\n1\n1\n3\n-1\n3\n-1\n");
-}
-
-TEST_CASE("cast signedness matrix over source kinds, targets, and widths") {
-    // Every source below has its MSB set, so a sign-extension bug is visible as
-    // a negative result. The bug reached every unsigned source widened into a
-    // signed target -- 1, 2, 7, 8, 31, 32 and 33 bits alike, and packed structs
-    // and enums as much as plain vectors -- so this is not a width-1 story.
-    // Signed sources are the negative control: they must keep sign-extending.
-    // Cross-checked against iverilog 13 and Verilator 5.050, which agree.
-    const std::string out = run_capture(R"(
-        module m;
-            typedef struct packed { bit [3:0] a; bit [3:0] b; } sp_t;
-            typedef enum bit [2:0] { E7 = 3'd7 } en_t;
-            initial begin
-                bit [1:0] u2 = 2'b11; logic [6:0] u7 = 7'h7F;
-                bit [30:0] u31 = 31'h7FFF_FFFF; logic [31:0] u32 = 32'hFFFF_FFFF;
-                bit [32:0] u33 = 33'h1_FFFF_FFFF;
-                byte unsigned ub = 8'hFF; sp_t sp = 8'hFF; en_t en = E7;
-                bit signed [1:0] s2 = 2'b11; logic signed [6:0] s7 = 7'h7F;
-                bit signed [30:0] s31 = 31'h7FFF_FFFF;
-                $display("%0d %0d %0d", int'(u2), longint'(u7), shortint'(u2));
-                $display("%0d %0d", int'(u31), longint'(u32));
-                $display("%0d %0d", longint'(u33), int'(ub));
-                $display("%0d %0d %0d", int'(sp), longint'(en), byte'(en));
-                $display("%0d %0d %0d", int'(s2), longint'(s7), int'(s31));
-            end
-        endmodule
-    )");
-    CHECK(out == "3 127 3\n2147483647 4294967295\n8589934591 255\n255 7 7\n-1 -1 -1\n");
-}
-
 TEST_CASE("the resize path's other conversions keep their own extension rule") {
     // The operators that share the resize path, and which of them the cast bug
     // could have reached:
@@ -1209,66 +790,6 @@ TEST_CASE("the resize path's other conversions keep their own extension rule") {
         endmodule
     )");
     CHECK(out == "-1 15\n-1 15\n3 -1\n3 3\n255 3\n16 15\n");
-}
-
-TEST_CASE("LRM 7.12.3 sum with (int'(item)) over set bits") {
-    // The standard's own worked example for forcing a bit-array reduction to 32
-    // bits. Each `item` is an unsigned 1-bit value, so int'(item) is 1 and four
-    // set bits sum to 4; sign-extending them summed to -4. The receiver is a
-    // queue so this does not depend on fixed-size-array reduction support.
-    // iverilog cannot parse a queue reduction; checked against Verilator 5.050.
-    const std::string out = run_capture(R"(
-        module m;
-            initial begin
-                bit bit_arr[$] = '{ 1'b1, 1'b1, 1'b1, 1'b1 };
-                logic lq[$] = '{ 1'b1, 1'b1, 1'b1, 1'b1 };
-                int y;
-                y = bit_arr.sum with ( int'(item) ); $display("%0d", y);  // 4
-                y = lq.sum with ( int'(item) );      $display("%0d", y);  // 4
-            end
-        endmodule
-    )");
-    CHECK(out == "4\n4\n");
-}
-
-TEST_CASE("a constant-folded cast extends by the source's signedness too") {
-    // The elaboration-time path is slang's constant evaluator, not the resize
-    // instruction, so it answers separately from the runtime one and is checked
-    // separately. Same LRM 6.24.1 / 11.8.3 rule, same oracle agreement.
-    const std::string out = run_capture(R"(
-        module m;
-            localparam int P1 = int'(1'b1);
-            localparam int P2 = int'(2'b11);
-            localparam int P3 = int'(-1);
-            localparam int P4 = longint'(8'hFF);
-            initial $display("%0d %0d %0d %0d", P1, P2, P3, P4);
-        endmodule
-    )");
-    CHECK(out == "1 3 -1 255\n");
-}
-
-TEST_CASE("shifts define the out-of-range amount instead of emitting poison") {
-    // LRM §11.4.10: a shift amount >= the operand width yields 0 for <<, >>, and
-    // unsigned >>>, while signed >>> fills with the sign bit. LLVM shift ops are
-    // poison at amount >= width, so the backend must guard the range; it also
-    // must test the untruncated amount so multiples of 2**width (e.g. >>256 on an
-    // 8-bit value) do not alias to a no-op. Cross-checked against iverilog.
-    const std::string out = run_capture(R"(
-        module m;
-            initial begin
-                logic [7:0] u; logic signed [7:0] s; logic [15:0] amt;
-                u = 8'hFF; s = -8'sd1;
-                $display("%0d %0d %0d", u << 8, u >> 8, u >> 300);          // 0 0 0
-                $display("%0d %0d", u << 256, u >> 256);                    // 0 0
-                $display("%0d %0d", s >>> 8, s >>> 256);                    // -1 -1
-                $display("%0d", $signed(8'b11111000) >>> 1);               // -4
-                $display("%0d", u >>> 1);                                   // 127
-                amt = 16'd256; $display("%0d", u >> amt);                   // 0
-                amt = 16'd3;   $display("%0d", u >> amt);                   // 31
-            end
-        endmodule
-    )");
-    CHECK(out == "0 0 0\n0 0\n-1 -1\n-4\n127\n0\n31\n");
 }
 
 TEST_CASE("delay inside a conditional splits cleanly") {
@@ -1372,77 +893,6 @@ TEST_CASE("an always whose body parks at an event control waits at its head; a p
     CHECK(coro.find("always.head") != std::string::npos);
 }
 
-TEST_CASE("bare initial @(event) blocks; it does not run at time zero") {
-    // A top-level event control on an `initial` is a one-shot wait, not process
-    // sensitivity (LRM 9.4): with no driver ever producing the edge the body
-    // must never run. Regression: the wait used to be hoisted into the
-    // process's sensitivity list and discarded, firing the body at time zero.
-    constexpr std::string_view src = R"(
-        module m;
-            reg s = 1;
-            initial @(negedge s) $display("fired");
-            initial begin #10; $display("end at %0t", $time); $finish; end
-        endmodule
-    )";
-    // vs iverilog: "fired" never appears.
-    CHECK(run_capture(src) == "end at 10\n");
-}
-
-TEST_CASE("bare initial @(event) fires once when the edge arrives") {
-    constexpr std::string_view src = R"(
-        module m;
-            reg s = 1;
-            initial @(negedge s) $display("fired at %0t", $time);
-            initial begin #3 s = 0; #10 $finish; end
-        endmodule
-    )";
-    // vs iverilog.
-    CHECK(run_capture(src) == "fired at 3\n");
-}
-
-TEST_CASE("bare initial @(posedge clk) waits for the first edge only") {
-    constexpr std::string_view src = R"(
-        module m;
-            reg clk = 0;
-            always #5 clk = ~clk;
-            initial @(posedge clk) $display("posedge at %0t", $time);
-            initial #23 $finish;
-        endmodule
-    )";
-    // One shot: fires at the first posedge (t=5), not again at t=15. vs iverilog.
-    CHECK(run_capture(src) == "posedge at 5\n");
-}
-
-TEST_CASE("bare initial #delay defers the statement (not hoisted)") {
-    // The sibling of the @(event) case: a top-level delay on an `initial`
-    // already lowered intra-body; pin that down.
-    constexpr std::string_view src = R"(
-        module m;
-            initial #5 $display("at %0t", $time);
-            initial #10 $finish;
-        endmodule
-    )";
-    // vs iverilog.
-    CHECK(run_capture(src) == "at 5\n");
-}
-
-TEST_CASE("always @(posedge clk) sensitivity hoisting is unchanged") {
-    constexpr std::string_view src = R"(
-        module m;
-            reg clk = 0;
-            reg [3:0] n = 0;
-            always #5 clk = ~clk;
-            always @(posedge clk) begin
-                n = n + 1;
-                $display("tick %0d at %0t", n, $time);
-            end
-            initial #23 $finish;
-        endmodule
-    )";
-    // vs iverilog.
-    CHECK(run_capture(src) == "tick 1 at 5\ntick 2 at 15\n");
-}
-
 TEST_CASE("$finish in a process lowers to a cooperative rt_finish_coop call") {
     constexpr std::string_view src = R"(
         module m;
@@ -1487,6 +937,28 @@ TEST_CASE("$finish with a diagnostic-level argument passes the level through") {
     // The 0/1/2 level reaches the runtime as the third argument (here 2).
     CHECK(ir.find("@rt_finish_coop(") != std::string::npos);
     CHECK(ir.find(", i32 2)") != std::string::npos);
+}
+
+// LRM Table 20-1: the level of $finish and $stop is read at run time when it is not a
+// constant. 0 prints nothing, 2 adds the resource line, and any other value, x included,
+// takes 1 (docs/LRM_NOTES.md, note 248).
+TEST_CASE("$finish and $stop read a run-time level: 0 prints nothing, 2 adds statistics, others take 1") {
+    const auto finish_err = [](std::string_view decl, std::string_view arg) {
+        return run_capture_stderr("module m; " + std::string(decl) + " initial #1 $finish(" + std::string(arg) +
+                                  "); endmodule");
+    };
+    CHECK(finish_err("int lv = 0;", "lv").empty());
+    CHECK(finish_err("int lv = 1;", "lv - 1").empty());
+    CHECK(finish_err("int lv = 1;", "lv").find("$finish called at 1 s\n") != std::string::npos);
+    CHECK(finish_err("int lv = 1;", "lv").find("Memory:") == std::string::npos);
+    CHECK(finish_err("int lv = 1;", "lv + 1").find("$finish called at 1 s\n  Memory: ") != std::string::npos);
+    CHECK(finish_err("int lv = 1;", "lv + 2").find("$finish called at 1 s\n") != std::string::npos);
+    CHECK(finish_err("int lv = 1;", "lv + 2").find("Memory:") == std::string::npos);
+    CHECK(finish_err("logic [1:0] lv = 2'bx0;", "lv").find("$finish called at 1 s\n") != std::string::npos);
+    CHECK(finish_err("logic [1:0] lv = 2'bx0;", "lv").find("Memory:") == std::string::npos);
+    CHECK(run_capture_stderr("module m; int lv = 0; initial #1 $stop(lv); endmodule").empty());
+    CHECK(run_capture_stderr("module m; int lv = 1; initial #1 $stop(lv); endmodule").find("$stop called at 1 s\n") !=
+          std::string::npos);
 }
 
 // LRM §20.2 / Table 20-1: the default $finish (level 1) prints "simulation time
@@ -1638,24 +1110,6 @@ TEST_CASE("a fused group lowered after a declaration initializer still wakes its
     CHECK(run_capture(src, { .fuse = false }) == expected);
 }
 
-TEST_CASE("$time and $stime read the simulation clock") {
-    // With no timescale the wheel tick count is the time-unit-scaled value, so
-    // $time returns the raw clock and $stime mirrors it (truncated to 32 bits).
-    const std::string out = run_capture(R"(
-        module m;
-            initial begin
-                $display("%0d", $time);
-                #5;
-                $display("%0d %0d", $time, $stime);
-                #3;
-                $display("%0d", $time);
-            end
-        endmodule
-    )");
-
-    CHECK(out == "0\n5 5\n8\n");
-}
-
 TEST_CASE("$time lowers to an rt_wheel_now call") {
     constexpr std::string_view src = R"(
         module m;
@@ -1665,227 +1119,6 @@ TEST_CASE("$time lowers to an rt_wheel_now call") {
     const std::string          ir  = emit(src);
 
     CHECK(ir.find("call i64 @rt_wheel_now(") != std::string::npos);
-}
-
-TEST_CASE("timescale scales delays into the global precision and $time back to the unit") {
-    // The wheel counts in the design's finest precision (1ps here, from top).
-    // sub's #5 is 5 ns == 5000 ticks, so it fires AFTER top's #4000 (4000 ticks),
-    // proving the delay scaled up. sub's $time scales back to its 1ns unit (5),
-    // while top's 1ps unit reads ticks directly (4000).
-    const std::string out = run_capture(R"(`timescale 1ns/1ps
-        module sub;
-            initial #5 $display("sub %0d", $time);
-        endmodule
-        `timescale 1ps/1ps
-        module top;
-            sub s();
-            initial #4000 $display("top %0d", $time);
-        endmodule
-    )");
-
-    CHECK(out == "top 4000\nsub 5\n");
-}
-
-// LRM 9.4.1: a delay that "evaluates to a negative value ... shall be interpreted
-// as a two's-complement unsigned integer of the same size as a time variable", so
-// `int d = -1` is 2**64 - 1, not 2**32 - 1: a signed amount narrower than 64 bits
-// sign-extends. Each negative amount below used to be zero-extended and fired at
-// its own width's maximum (4294967295, 65535, 255, 15), before the 2**32 finish;
-// now none fires before it. An unsigned 32-bit all-ones amount is not negative and
-// still fires at 4294967295. Oracle: iverilog 13 (`int d = -1; #(d)` fires at
-// 18446744073709551615); the run ends at 2**32 so the test does not depend on
-// what an event at the end of time does.
-TEST_CASE("a negative delay narrower than 64 bits sign-extends instead of firing early") {
-    const std::string out = run_capture(R"(
-        module m;
-          int i;
-          shortint si;
-          byte by;
-          integer ig;
-          logic signed [3:0] l4;
-          bit [31:0] u;
-          initial begin i = -1;   #(i)     $display("FAIL: int fired at %0d", $time); end
-          initial begin si = -1;  #(si)    $display("FAIL: shortint fired at %0d", $time); end
-          initial begin by = -1;  #(by)    $display("FAIL: byte fired at %0d", $time); end
-          initial begin ig = -1;  #(ig)    $display("FAIL: integer fired at %0d", $time); end
-          initial begin l4 = -1;  #(l4)    $display("FAIL: logic signed [3:0] fired at %0d", $time); end
-          initial begin i = -2;   #(i + 1) $display("FAIL: int expression fired at %0d", $time); end
-          initial begin           #(-1)    $display("FAIL: literal fired at %0d", $time); end
-          initial begin u = 32'hFFFF_FFFF; #(u) $display("u32 at %0d", $time); end
-          initial begin #(64'd4294967296) $display("t=2**32"); $finish; end
-        endmodule
-    )");
-    CHECK(out == "u32 at 4294967295\nt=2**32\n");
-}
-
-// The same through the unit multiplier: the amount is widened before it is
-// multiplied by the module's ticks per unit, so the extension must already be right
-// there. A real delay in the module drops the design tick to its 1ps precision (an
-// integer-only design counts in its unit), so each ns is 1000 ticks; the unsigned
-// amount fires at 4294967295 ns.
-TEST_CASE("a negative delay sign-extends before the time unit multiplier") {
-    const std::string out = run_capture(R"(`timescale 1ns/1ps
-        module m;
-          int i;
-          byte by;
-          bit [31:0] u;
-          initial #0.001 ;
-          initial begin i = -1;  #(i)  $display("FAIL: int fired at %0d", $time); end
-          initial begin by = -1; #(by) $display("FAIL: byte fired at %0d", $time); end
-          initial begin u = 32'hFFFF_FFFF; #(u) $display("u32 at %0d", $time); end
-          initial begin #(64'd4294967296) $display("t=2**32"); $finish; end
-        endmodule
-    )");
-    CHECK(out == "u32 at 4294967295\nt=2**32\n");
-}
-
-// LRM 9.4.1: a delay that "evaluates to an unknown or high-impedance value ...
-// shall be interpreted as zero delay", and 9.4.5's intra-assignment delay is the
-// same delay control. Any x or z bit makes the value unknown (scaled_delay), so
-// `#(4'b1x01)` waits 0, not the 9 that its known bits spell: each delay below used
-// to wait nine units (a z-only `4'bzzzz` waited 0 already, its known bits being
-// zero). A compile-time unknown nonblocking delay also stays a plain `<=` for
-// ordering (LRM 10.4.2): `a <= #(1'bx) 1; a <= 2` ends at 2, as it did not when
-// only the delay's time was right. Oracle: iverilog 13, byte for byte.
-TEST_CASE("a delay with an x or z bit is a zero delay") {
-    const std::string out = run_capture(R"(`timescale 1ns/1ns
-        module m;
-          localparam logic [3:0] D = 4'b1x01;
-          logic [3:0] dx = 4'b1x01, dz = 4'bzzzz, dp = 4'b1z01;
-          logic       qb, qn, qd, qv;
-          logic [7:0] a, b;
-          initial begin
-            #10;
-            #(4'b1x01) $display("literal x at %0t", $time);
-            #(D)       $display("parameter x at %0t", $time);
-            #(dx)      $display("variable x at %0t", $time);
-            #(dz)      $display("variable z at %0t", $time);
-            #(dp)      $display("variable z bit at %0t", $time);
-            qb = #(dx) 1'b1;
-            $display("blocking intra-assignment at %0t qb=%b", $time, qb);
-            qn <= #(4'b1x01) 1'b1;
-            qd <= #(dx)      1'b1;
-            qv <= #(dz)      1'b1;
-            #1 $display("nonblocking intra-assignment at %0t qn=%b qd=%b qv=%b", $time, qn, qd, qv);
-            a = 0; a <= #(1'bx) 1; a <= 2;
-            b = 0; b <= #0 1;      b <= 2;
-            #1 $display("ordering a=%0d b=%0d", a, b);
-            $finish;
-          end
-        endmodule
-    )");
-    CHECK(out == "literal x at 10\n"
-                 "parameter x at 10\n"
-                 "variable x at 10\n"
-                 "variable z at 10\n"
-                 "variable z bit at 10\n"
-                 "blocking intra-assignment at 10 qb=1\n"
-                 "nonblocking intra-assignment at 11 qn=1 qd=1 qv=1\n"
-                 "ordering a=2 b=2\n");
-}
-
-// The same through the unit multiplier: the unknown amount is zeroed before it is
-// multiplied by the module's ticks per unit, in a module whose unit is 1000 ticks.
-TEST_CASE("an unknown delay is zero before the time unit multiplier") {
-    const std::string out = run_capture(R"(`timescale 1ns/1ps
-        module m;
-          logic [3:0] dx = 4'b1x01;
-          initial #0.001 ;
-          initial begin
-            #10;
-            #(dx)      $display("variable x at %0d", $time);
-            #(4'bzz01) $display("literal z bit at %0d", $time);
-            $finish;
-          end
-        endmodule
-    )");
-    CHECK(out == "variable x at 10\nliteral z bit at 10\n");
-}
-
-TEST_CASE("$time rounds the scaled clock to the nearest module time unit") {
-    // Global precision is 1ns. fine's #15 lands the wheel on tick 15; top's unit
-    // is 10ns, so $time = round(15 / 10) = 2 (1.5 rounds up, LRM §20.3.1).
-    const std::string out = run_capture(R"(`timescale 1ns/1ns
-        module fine(output reg ping);
-            initial begin ping = 0; #15 ping = 1; end
-        endmodule
-        `timescale 10ns/1ns
-        module top;
-            wire ping;
-            fine f(.ping(ping));
-            always @(posedge ping) $display("%0d", $time);
-        endmodule
-    )");
-
-    CHECK(out == "2\n");
-}
-
-TEST_CASE("$printtimescale prints the scope unit and precision") {
-    const std::string out = run_capture(R"(`timescale 1ns/1ps
-        module m;
-            initial $printtimescale;
-        endmodule
-    )");
-
-    CHECK(out == "Time scale of (m) is 1ns / 1ps\n");
-}
-
-// LRM §20.4: the optional argument selects another scope, whose timescale may
-// differ from the caller's. Expected text verified against iverilog.
-TEST_CASE("$printtimescale with a child instance reports that child's timescale") {
-    const std::string out = run_capture(R"(`timescale 1us/1ns
-        module sub;
-        endmodule
-        `timescale 1ns/1ps
-        module top;
-            sub u1();
-            initial $printtimescale(u1);
-        endmodule
-    )");
-
-    CHECK(out == "Time scale of (top.u1) is 1us / 1ns\n");
-}
-
-// The argument may name a scope above the caller, so the lookup is genuinely
-// cross-hierarchy, not a downward walk. Verified against iverilog.
-TEST_CASE("$printtimescale reaches a scope above the caller") {
-    const std::string out = run_capture(R"(`timescale 1us/1ns
-        module sub;
-            initial $printtimescale(top);
-        endmodule
-        `timescale 1ns/1ps
-        module top;
-            sub u1();
-        endmodule
-    )");
-
-    CHECK(out == "Time scale of (top) is 1ns / 1ps\n");
-}
-
-// The argument path comes from slang's hierarchical-path formatter while the
-// no-argument path comes from Clotho's own flattened prefix. Naming the same
-// generate-nested instance both ways pins the "[i]" formatting of both, and the
-// two lines are identical, so the check does not depend on process order.
-// Verified against iverilog.
-TEST_CASE("$printtimescale spells a generate-nested instance the same way with and without an argument") {
-    const std::string out = run_capture(R"(`timescale 1us/1ns
-        module sub;
-            initial $printtimescale;
-        endmodule
-        `timescale 1ns/1ps
-        module top;
-            genvar i;
-            generate
-                for (i = 0; i < 1; i = i + 1) begin : g
-                    sub u();
-                end
-            endgenerate
-            initial $printtimescale(g[0].u);
-        endmodule
-    )");
-
-    CHECK(out == "Time scale of (top.g[0].u) is 1us / 1ns\n"
-                 "Time scale of (top.g[0].u) is 1us / 1ns\n");
 }
 
 // A scope with no timescale reports the simulator default rather than failing.
@@ -1903,8 +1136,9 @@ TEST_CASE("$printtimescale reports the unitless base when the design sets no tim
 
 // $unit and $root are the two non-instance scopes the argument accepts (LRM
 // §20.4). The compilation unit carries the timeunit/timeprecision declared at
-// file scope; $root declares none of its own, so it reports the unitless base.
-// iverilog rejects both forms, so the text follows Clotho's own shape.
+// file scope. $root reports the global precision, the smallest timeprecision of the design, as its
+// unit and precision (LRM 3.14.3, 20.4.2); the module here inherits $unit's 1ps. iverilog rejects
+// both forms, so the text follows Clotho's own shape.
 TEST_CASE("$printtimescale names the $unit and $root scopes") {
     const std::string out = run_capture(R"(timeunit 1ns;
         timeprecision 1ps;
@@ -1917,7 +1151,32 @@ TEST_CASE("$printtimescale names the $unit and $root scopes") {
     )");
 
     CHECK(out == "Time scale of ($unit) is 1ns / 1ps\n"
-                 "Time scale of ($root) is 1s / 1s\n");
+                 "Time scale of ($root) is 1ps / 1ps\n");
+}
+
+// $root shows the simulation time unit, which is the global time precision, as both the unit and
+// the precision (LRM 20.4.2, 3.14.3). The precision is the smallest of the design's, whichever
+// module it comes from, and it may be a 1, 10 or 100 multiple of its unit.
+TEST_CASE("$printtimescale($root) shows the global precision as unit and precision") {
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module top;
+            initial $printtimescale($root);
+        endmodule
+    )") == "Time scale of ($root) is 1ps / 1ps\n");
+    CHECK(run_capture(R"(`timescale 1ns / 100ps
+        module top;
+            initial $printtimescale($root);
+        endmodule
+    )") == "Time scale of ($root) is 100ps / 100ps\n");
+    CHECK(run_capture(R"(`timescale 1ns / 1ns
+        module top;
+            leaf u ();
+            initial $printtimescale($root);
+        endmodule
+        `timescale 1us / 10ps
+        module leaf;
+        endmodule
+    )") == "Time scale of ($root) is 10ps / 10ps\n");
 }
 
 // A `timescale directive does not set `$unit`'s time scale (LRM 3.14.2.3), so a
@@ -1996,57 +1255,6 @@ TEST_CASE("a covergroup built in an instance costs its body no string handle") {
     CHECK(ir.find("@rt_cover_new(") != std::string::npos);
     CHECK(ir.find("@rt_string_init") == std::string::npos);
     CHECK(ir.find("@rt_string_deinit") == std::string::npos);
-}
-
-TEST_CASE("%t formats time per $timeformat units, precision, suffix, and width") {
-    // Verified against iverilog. $time is 100 ns; changing only the units reprints
-    // the same instant in ns then ps, and width right-justifies number + suffix.
-    const std::string out = run_capture(R"(`timescale 1ns/1ns
-        module m;
-            initial begin
-                $timeformat(-9, 2, " ns", 10);
-                #100 $display("a:%t", $time);
-                $timeformat(-12, 0, " ps", 8);
-                $display("b:%t", $time);
-                $timeformat(-9, 3, " ns", 0);
-                $display("c:%t", $time);
-            end
-        endmodule
-    )");
-
-    CHECK(out == "a: 100.00 ns\nb:100000 ps\nc:100.000 ns\n");
-}
-
-TEST_CASE("%t default format uses the smallest precision and width 20") {
-    // No $timeformat call: units default to the design's smallest precision (1ps),
-    // precision 0, empty suffix, field width 20 (LRM Table 20-3). $time is 100 ns
-    // == 100000 ps, right-justified in 20 columns. Matches iverilog.
-    const std::string out = run_capture(R"(`timescale 1ns/1ps
-        module m;
-            initial #100 $display("d:%t", $time);
-        endmodule
-    )");
-
-    CHECK(out == "d:              100000\n");
-}
-
-TEST_CASE("%t scales to ticks independent of the calling module time unit") {
-    // top's unit is 1us; its $time reads 5 (us). With units -9 the same instant
-    // prints as 5000 ns, proving %t scales through real time, not the module unit
-    // (LRM §20.4.3). The design tick is 1ns (sub's unit). Matches iverilog.
-    const std::string out = run_capture(R"(`timescale 1ns/1ns
-        module sub; initial #5500 ; endmodule
-        `timescale 1us/1ns
-        module top;
-            sub s();
-            initial begin
-                $timeformat(-9, 0, " ns", 0);
-                #5 $display("t:%t", $time);
-            end
-        endmodule
-    )");
-
-    CHECK(out == "t:5000 ns\n");
 }
 
 // LRM 21.2.1.1 (Table 21-1: %t "Display in current time format") and 20.4.3
@@ -2169,14 +1377,118 @@ TEST_CASE("%t of an operand with an x or z bit prints one character, in a consta
                  "[ z ns] [Z ns] [X ns     ]\n");
 }
 
+// A tick count above 2**53 keeps every digit. The renderer used to scale the count as a double,
+// which holds 53 bits, so 2**53 + 1 printed as 2**53. This design has no time scale, so a tick is
+// the display unit, and the text is the count itself (LRM 20.4.3).
+TEST_CASE("%t prints every digit of a tick count above 2**53") {
+    const std::string out = run_capture(R"(
+        module m;
+          time t;
+          string f;
+          initial begin
+            t = 64'd9007199254740993;
+            f = "%0t";
+            $display("%0t %0d", t, t);
+            $display("%s", $sformatf(f, t));
+          end
+        endmodule
+    )");
+    CHECK(out == "9007199254740993 9007199254740993\n"
+                 "9007199254740993\n");
+}
+
+// The same count scaled to a display unit: a time variable holds 9007199254740993 ns, which is
+// 9007199254740993000 ps, under a 1ps tick. Scaling and the three digits shown are exact, so the
+// text is the count with the decimals written out (LRM 20.4.3, 3.14.1).
+TEST_CASE("%t scales a tick count above 2**53 to the display unit exactly") {
+    const std::string out = run_capture(R"(`timescale 1ns/1ps
+        module m;
+          time t;
+          string f;
+          initial #0.001 ;
+          initial begin
+            t = 64'd9007199254740993;
+            f = "%t";
+            $timeformat(-9, 3, " ns", 0);
+            $display("[%t] [%s]", t, $sformatf(f, t));
+          end
+        endmodule
+    )");
+    CHECK(out == "[9007199254740993.000 ns] [9007199254740993.000 ns]\n");
+}
+
+// A tie in the last digit shown rounds away from zero, as a real converted to an integer does
+// (LRM 6.12.1), for a real, a negative real and an integral time, under a constant and a runtime
+// format (docs/LRM_NOTES.md, note 246). The digit that decides is the first one dropped.
+TEST_CASE("%t rounds a tie in the last digit away from zero") {
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module t;
+          initial begin
+            $timeformat(-9, 1, " ns", 0);
+            #1.25 $display("%t", $realtime);
+            $display("%t %t", 2.25, -1.25);
+          end
+        endmodule
+    )") == "1.3 ns\n2.3 ns -1.3 ns\n");
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module t;
+          string f;
+          initial begin
+            f = "%t";
+            $timeformat(-9, 1, " ns", 0);
+            #1.25 $display("[%s]", $sformatf(f, $realtime));
+            $display("[%s]", $sformatf(f, -1.25));
+          end
+        endmodule
+    )") == "[1.3 ns]\n[-1.3 ns]\n");
+    CHECK(run_capture(R"(`timescale 1ps / 1ps
+        module t;
+          time q;
+          initial begin
+            q = 1250;
+            $timeformat(-9, 1, " ns", 0);
+            $display("%t", q);
+            $timeformat(-9, 0, " ns", 0);
+            $display("%t", 2500);
+          end
+        endmodule
+    )") == "1.3 ns\n3 ns\n");
+}
+
+// LRM Syntax 20-5: $timeformat takes four arguments or none.
+TEST_CASE("$timeformat rejects wrong argument counts (LRM 20.4.3)") {
+    for (const char* call : { "$timeformat(-9);", "$timeformat(-9, 2);", "$timeformat(-9, 2, \" ns\");" }) {
+        CAPTURE(call);
+        const LowerResult r = lower_text(std::string("module m; initial ") + call + " endmodule");
+        CHECK_FALSE(r.ok);
+        CHECK_MESSAGE(r.diagnostic_text().find("unsupported-construct") == std::string::npos, r.diagnostic_text());
+        CHECK_MESSAGE(r.diagnostic_text().find("four arguments") != std::string::npos, r.diagnostic_text());
+    }
+    {
+        const LowerResult r = lower_text("module m; initial $timeformat(-9, 2, \" ns\", 10, 0); endmodule");
+        CHECK_FALSE(r.ok);
+        CHECK_MESSAGE(r.diagnostic_text().find("too many arguments") != std::string::npos, r.diagnostic_text());
+    }
+    CHECK(run_capture(R"(
+        `timescale 1ns/1ns
+        module m;
+            initial begin
+                $timeformat(-9, 1, " ns", 0);
+                #5 $display("%t", $realtime);
+                $timeformat;
+                $display("[%0t]", $realtime);
+            end
+        endmodule
+    )") == "5.0 ns\n[5]\n");
+}
+
 // A %t time whose tick count does not fit 64 bits cannot be shown exactly, and the
 // LRM does not say what it means (docs/LRM_NOTES.md, note 40). A constant-format
 // real saturated (26cd52aa), but an integral operand wrapped: 2**61 ns over a 1ps
 // tick is 2**61 * 1000 ticks, whose low 64 bits are 0, so it printed 0, as did
 // every 128-bit operand whose low word is 0, and a runtime format wrapped a huge
 // real into a meaningless count where the constant one saturated. Every kind now
-// prints the largest count of its sign, 2**63 - 1 ticks, which the renderer shows
-// as 9223372036854775808 (the nearest double), and a count in range is exact.
+// prints the largest count of its sign, 2**63 - 1 ticks, and a count in range is exact.
 // Oracle: the in-range lines are iverilog 13's text; for the saturated ones it
 // prints the exact, unbounded count, so those expectations are the decision.
 // `fine` pins the design tick to 1ps under m's 1ns unit.
@@ -2217,31 +1529,16 @@ TEST_CASE("%t of a time beyond 2**63 ticks saturates in a constant and in a runt
           end
         endmodule
     )");
-    CHECK(out == "2**61 unsigned   [9223372036854775808] [9223372036854775808]\n"
-                 "-2**61 signed    [-9223372036854775808] [-9223372036854775808]\n"
-                 "2**64 wide       [9223372036854775808] [9223372036854775808]\n"
-                 "-2**100 wide     [-9223372036854775808] [-9223372036854775808]\n"
+    CHECK(out == "2**61 unsigned   [9223372036854775807] [9223372036854775807]\n"
+                 "-2**61 signed    [-9223372036854775807] [-9223372036854775807]\n"
+                 "2**64 wide       [9223372036854775807] [9223372036854775807]\n"
+                 "-2**100 wide     [-9223372036854775807] [-9223372036854775807]\n"
                  "5 wide           [5000] [5000]\n"
                  "-5 wide          [-5000] [-5000]\n"
                  "9e12 unsigned    [9000000000000000] [9000000000000000]\n"
                  "int max          [2147483647000] [2147483647000]\n"
-                 "real 1e30        [9223372036854775808] [9223372036854775808]\n"
-                 "real -1e30       [-9223372036854775808] [-9223372036854775808]\n");
-}
-
-TEST_CASE("a later $timeformat changes the format mid-simulation") {
-    const std::string out = run_capture(R"(`timescale 1ns/1ns
-        module m;
-            initial begin
-                $timeformat(-9, 0, "ns", 0);
-                #10 $display("%t", $time);
-                $timeformat(-12, 1, "ps", 0);
-                #10 $display("%t", $time);
-            end
-        endmodule
-    )");
-
-    CHECK(out == "10ns\n20000.0ps\n");
+                 "real 1e30        [9223372036854775807] [9223372036854775807]\n"
+                 "real -1e30       [-9223372036854775807] [-9223372036854775807]\n");
 }
 
 TEST_CASE("repeated instantiation emits distinct process symbols") {
@@ -2500,22 +1797,6 @@ TEST_CASE("verifying shared code changes nothing in the emitted modules or the r
               run_capture(src, { .thunk = thunk, .verify_shared_code = false }));
     }
 }
-// Regression: a single-operand concat ({x}) and a single replication ({1{x}})
-// once shifted the accumulator by the full result width, which is poison in LLVM
-// (shift >= bitwidth). Replication wraps its operand in a single-element concat,
-// so {N{x}} read garbage. Assert the concrete bit pattern.
-TEST_CASE("single-element concat and replication produce correct bits") {
-    const std::string out = run_capture(R"(
-        module top;
-            reg [1:0] a;
-            initial begin
-                a = 2'b10;
-                $display("%b %b %b %b", {a}, {1{a}}, {4{a}}, {4{1'b1}});
-            end
-        endmodule
-    )");
-    CHECK(out == "10 10 10101010 1111\n");
-}
 
 // $random's global stream is the IEEE 1800-2023 Annex N reference PRNG from an
 // unseeded start (seed 0), so the sequence is fully determined. It observes the
@@ -2542,6 +1823,53 @@ TEST_CASE("$random yields the deterministic signed-32 stream") {
           "1189058957\n"
           "-1295874971\n"
           "-1992863214\n");
+}
+
+// Annex N's C code converts a real draw to a 32-bit integer, and a draw over a range that
+// ends near the largest one can exceed it. This seed's first draw does, in each of the
+// three branches of rtl_dist_uniform.
+TEST_CASE("a seeded draw above the largest integer gives the largest integer") {
+    const std::string out = run_capture(R"(
+        module top;
+            integer s1 = -1271221770, s2 = -1271221770, s3 = -1271221770, s4 = -1271221770;
+            initial
+                $display("%0d %0d %0d %0d", $random(s1), $dist_uniform(s2, -2147483647, 2147483647),
+                         $dist_uniform(s3, 0, 2147483647),
+                         $dist_uniform(s4, -2147483647 - 1, 2147483646));
+        endmodule
+    )");
+    CHECK(out == "2147483647 2147483647 2147483647 2147483646\n");
+}
+
+// The other distribution functions round a real to the nearest integer, and saturate
+// too. $dist_erlang's product of 800 draws underflows to 0, whose logarithm is
+// infinite, and a mean of 0 then gives no number at all.
+TEST_CASE("a $dist_ result outside the integers saturates") {
+    const std::string out = run_capture(R"(
+        module top;
+            integer a = 1, b = 1, c = 1, d = 1, e = 1;
+            initial
+                $display("%0d %0d %0d %0d %0d", $dist_erlang(a, 800, 100), $dist_erlang(b, 800, -100),
+                         $dist_erlang(c, 800, 0), $dist_normal(d, 2147483647, 1000000),
+                         $dist_normal(e, -2147483647, -1000000));
+        endmodule
+    )");
+    CHECK(out == "2147483647 -2147483648 0 2147483647 -2147483648\n");
+}
+
+// The unseeded stream makes the same conversion. Its draw 3378266 is the first that
+// exceeds the largest integer.
+TEST_CASE("an unseeded $random above the largest integer gives the largest integer") {
+    const std::string out = run_capture(R"(
+        module top;
+            integer v;
+            initial begin
+                repeat (3378265) v = $random;
+                $display("%0d", $random);
+            end
+        endmodule
+    )");
+    CHECK(out == "2147483647\n");
 }
 
 // The unseeded global $random stream restarts from power-on for EVERY design, not
@@ -2628,37 +1956,6 @@ TEST_CASE("$random lowers to an rt_random call") {
     CHECK(ir.find("call i32 @rt_random(") != std::string::npos);
 }
 
-// $random(seed) (LRM §20.15.1): the inout `seed` integer carries the whole PRNG
-// state, so the draw and the updated seed after each call are both observable.
-// These exact numbers (draw and seed, seed initialized to 1) are produced
-// bit-for-bit by iverilog (verified), which validates both the reference stream
-// off a nonzero seed and the inout write-back.
-TEST_CASE("$random(seed) yields the deterministic seeded stream and writes the seed back") {
-    const std::string out = run_capture(R"(
-        module top;
-            integer seed;
-            integer i;
-            integer x;
-            initial begin
-                seed = 1;
-                for (i = 0; i < 8; i = i + 1) begin
-                    x = $random(seed);
-                    $display("%0d seed=%0d", x, seed);
-                end
-            end
-        endmodule
-    )");
-    CHECK(out ==
-          "-2147414528 seed=69070\n"
-          "-1671855048 seed=475628535\n"
-          "1129920902 seed=-1017563188\n"
-          "-1374483364 seed=772999773\n"
-          "1730349006 seed=-417135238\n"
-          "1674352583 seed=-473131853\n"
-          "-485282618 seed=1662200408\n"
-          "-103324941 seed=2044158073\n");
-}
-
 TEST_CASE("$random(seed) lowers to a seeded rt_dist_uniform call") {
     constexpr std::string_view src = R"(
         module m;
@@ -2675,67 +1972,6 @@ TEST_CASE("$random(seed) lowers to a seeded rt_dist_uniform call") {
     // $random(seed) == rtl_dist_uniform(seed, INT32_MIN, INT32_MAX): it shares
     // the DistCall path, so the runtime crossing is the packed-i64 dist call.
     CHECK(ir.find("call i64 @rt_dist_uniform(") != std::string::npos);
-}
-
-// $clog2 (LRM §20.8.1): ceil(log2(arg)), arg unsigned, $clog2(0) == 0. A
-// constant argument folds to a literal; here it drives a localparam width and
-// direct literal/parameter arguments. Boundary values (exact powers of two vs
-// one past) cross-checked against iverilog.
-TEST_CASE("$clog2 folds to the ceiling of log2") {
-    const std::string out = run_capture(R"(
-        module m;
-            parameter DEPTH = 129;
-            localparam AW = $clog2(DEPTH);
-            initial
-                $display("%0d %0d %0d %0d %0d %0d %0d",
-                         $clog2(0), $clog2(1), $clog2(2), $clog2(3),
-                         $clog2(256), $clog2(257), AW);
-        endmodule
-    )");
-    CHECK(out == "0 0 1 2 8 9 8\n");
-}
-
-// A non-constant $clog2 argument lowers to a runtime count-leading-zeros. The
-// operand's own width bounds the count (a 100-bit vector reaches 100), and the
-// argument is treated as unsigned. Boundary and wide values cross-checked
-// against iverilog.
-TEST_CASE("$clog2 of a non-constant argument counts leading zeros at runtime") {
-    const std::string out = run_capture(R"(
-        module m;
-            logic [7:0]  x;
-            logic [15:0] w;
-            logic [99:0] big;
-            initial begin
-                x = 0;    $display("%0d", $clog2(x));
-                x = 1;    $display("%0d", $clog2(x));
-                x = 5;    $display("%0d", $clog2(x));
-                x = 8;    $display("%0d", $clog2(x));
-                x = 255;  $display("%0d", $clog2(x));
-                w = 256;  $display("%0d", $clog2(w));
-                w = 257;  $display("%0d", $clog2(w));
-                big = 100'h8000000000000000000000000; $display("%0d", $clog2(big));
-                big = 100'h8000000000000000000000001; $display("%0d", $clog2(big));
-            end
-        endmodule
-    )");
-    CHECK(out == "0\n0\n3\n3\n8\n8\n9\n99\n100\n");
-}
-
-// An x/z bit anywhere in the operand makes the whole 32-bit result X (iverilog
-// oracle; the LRM does not define x/z operands for $clog2).
-TEST_CASE("$clog2 propagates X when the operand has unknown bits") {
-    const std::string out = run_capture(R"(
-        module m;
-            logic [3:0] n;
-            logic [7:0] u;
-            initial begin
-                n = 4'b001x;      $display("%b", $clog2(n));
-                u = 8'bxxxxxxxx;  $display("%b", $clog2(u));
-            end
-        endmodule
-    )");
-    CHECK(out == "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
-                 "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n");
 }
 
 // LRM 20.8.1 says nothing about an argument with an x or z bit. Clotho gives x, as iverilog
@@ -2841,189 +2077,6 @@ TEST_CASE("an x result of $clog2 where a known value is required is an error at 
     }
 }
 
-TEST_CASE("unsigned divide and modulo truncate toward zero") {
-    const std::string out = run_capture(R"(
-        module m;
-            initial begin
-                logic [7:0] a, b;
-                a = 8'd200; b = 8'd3;
-                $display("%0d %0d", a / b, a % b);
-            end
-        endmodule
-    )");
-    CHECK(out == "66 2\n");
-}
-
-TEST_CASE("divide or modulo by zero yields x") {
-    const std::string out = run_capture(R"(
-        module m;
-            initial begin
-                logic [7:0] a, b;
-                a = 8'd17; b = 8'd0;
-                $display("%0d %0d", a / b, a % b);
-            end
-        endmodule
-    )");
-    CHECK(out == "x x\n");
-}
-
-TEST_CASE("an unknown operand makes divide and modulo x") {
-    const std::string out = run_capture(R"(
-        module m;
-            initial begin
-                logic [3:0] a, b;
-                a = 4'b001x; b = 4'd2;
-                $display("%0d %0d", a / b, a % b);
-            end
-        endmodule
-    )");
-    CHECK(out == "x x\n");
-}
-
-TEST_CASE("signed divide truncates toward zero and modulo takes the dividend sign") {
-    const std::string out = run_capture(R"(
-        module m;
-            initial begin
-                int a, b;
-                a = -7; b = 2;
-                $display("%0d %0d", a / b, a % b);
-            end
-        endmodule
-    )");
-    CHECK(out == "-3 -1\n");
-}
-
-TEST_CASE("signed INT_MIN divided by -1 wraps instead of trapping") {
-    const std::string out = run_capture(R"(
-        module m;
-            initial begin
-                logic signed [7:0] a, b;
-                a = -128; b = -1;
-                $display("%0d %0d", a / b, a % b);
-            end
-        endmodule
-    )");
-    // -128 / -1 overflows the 8-bit signed range and wraps back to -128; the
-    // remainder is 0.
-    CHECK(out == "-128 0\n");
-}
-
-TEST_CASE("unsigned power") {
-    const std::string out = run_capture(R"(
-        module m;
-            initial begin
-                logic [15:0] a, b;
-                a = 16'd3; b = 16'd4;
-                $display("%0d", a ** b);
-            end
-        endmodule
-    )");
-    CHECK(out == "81\n");
-}
-
-TEST_CASE("power wraps to the result width and handles the exponent corners") {
-    const std::string out = run_capture(R"(
-        module m;
-            initial begin
-                logic [7:0] a, e, z;
-                a = 8'd2; e = 8'd10; z = 8'd0;
-                $display("%0d %0d %0d", a ** e, a ** z, z ** e);
-            end
-        endmodule
-    )");
-    // 2**10 = 1024 = 0 mod 256; 2**0 = 1; 0**10 = 0.
-    CHECK(out == "0 1 0\n");
-}
-
-TEST_CASE("an unknown operand makes power x") {
-    const std::string out = run_capture(R"(
-        module m;
-            initial begin
-                logic [7:0] a, b;
-                a = 8'b0000_001x; b = 8'd3;
-                $display("%0d", a ** b);
-            end
-        endmodule
-    )");
-    CHECK(out == "x\n");
-}
-
-// Wide (>64-bit) multiply, divide, modulo and power compute correctly. The
-// result of each is compared against a hand-computed wide literal so the check
-// only ever $displays a 1-bit value (the >64-bit display path is loud-fail).
-TEST_CASE("wide multiply, divide, modulo, power produce correct values") {
-    // 10^12 * 10^12 = 10^24, which exceeds 64 bits and fits in 100.
-    CHECK(run_capture(R"(module m; initial begin
-        logic [99:0] a, b, c;
-        a = 100'd1000000000000; b = 100'd1000000000000;
-        c = a * b;
-        $display("%0d", c == 100'd1000000000000000000000000);
-    end endmodule)") == "1\n");
-
-    CHECK(run_capture(R"(module m; initial begin
-        logic [99:0] a, b, c;
-        a = 100'd1000000000000000000000000; b = 100'd1000000000000;
-        c = a / b;
-        $display("%0d", c == 100'd1000000000000);
-    end endmodule)") == "1\n");
-
-    CHECK(run_capture(R"(module m; initial begin
-        logic [99:0] a, b, c;
-        a = 100'd1000000000000000000000007; b = 100'd10;
-        c = a % b;
-        $display("%0d", c == 100'd7);
-    end endmodule)") == "1\n");
-
-    // 2 ** 70 = 1180591620717411303424, also > 64 bits.
-    CHECK(run_capture(R"(module m; initial begin
-        logic [99:0] a, c; logic [7:0] e;
-        a = 100'd2; e = 8'd70;
-        c = a ** e;
-        $display("%0d", c == 100'd1180591620717411303424);
-    end endmodule)") == "1\n");
-}
-
-// The compiler-rt/libgcc libcalls (__multi3 / __udivti3 / __umodti3 / __floatuntidf
-// and the like) must resolve and execute in the JIT. $random operands are opaque to
-// the optimizer, so these operations run at runtime rather than constant-folding —
-// if the builtins were unresolved the JIT lookup would fail and produce no
-// output. Each design asserts a value-independent identity, so the result is 1
-// regardless of the drawn operands.
-TEST_CASE("wide arithmetic libcalls resolve and run in the JIT") {
-    // a*b fits in 100 bits (operands <= 48 bits), so (a*b)/b == a and (a*b)%b == 0.
-    CHECK(run_capture(R"(module m; initial begin
-        logic [31:0] r0, r1, r2, r3;
-        logic [99:0] a, b, c;
-        r0 = $random; r1 = $random; r2 = $random; r3 = $random;
-        a = {r0[15:0], r1};
-        b = {r2[15:0], r3} | 100'd1;
-        c = a * b;
-        $display("%0d", (c / b == a) && (c % b == 100'd0));
-    end endmodule)") == "1\n");
-
-    // Wide power at runtime: base 0..15, exponent runtime, so base**(e+1) fits in
-    // 100 bits and equals (base**e) * base.
-    CHECK(run_capture(R"(module m; initial begin
-        logic [7:0] rb, re; logic [99:0] base;
-        rb = $random; re = $random;
-        base = rb & 8'hF;
-        re = re & 8'h7;
-        $display("%0d", (base ** (re + 8'd1)) == ((base ** re) * base));
-    end endmodule)") == "1\n");
-
-    // Conversion to a real, by operand sign and result size. Every value is exact, and the
-    // unsigned one has bit 127 set, so that a signed conversion would make it negative.
-    CHECK(run_capture(R"(module m; initial begin
-        logic [31:0] r; int n; logic [127:0] u; logic signed [99:0] s;
-        r = $random;
-        n = 70 + r[1:0];
-        u = {1'b1, r[9:0], 117'd0};
-        s = -(100'sd1 << n);
-        $display("%b%b%b%b", real'(u) == 2.0 ** 127 + r[9:0] * 2.0 ** 117, real'(s) == -(2.0 ** n),
-                 shortreal'(u) == 2.0 ** 127 + r[9:0] * 2.0 ** 117, shortreal'(s) == -(2.0 ** n));
-    end endmodule)") == "1111\n");
-}
-
 // x86-64 Windows divides i128 through __udivti3, called by its own lowering
 // (LowerWin64_i128OP), which needs the libcall tables the code generation pipeline
 // registers; without them instruction selection crashed. The object is generated
@@ -3074,57 +2127,12 @@ TEST_CASE("signed power lowers to valid IR") {
     CHECK(ir::emit_llvm(*r.module, os));
 }
 
-// Multiple top-level modules are each implicitly instantiated once and
-// flattened into the one design, sharing the global timeline (LRM 3.11, 23.3.1).
-TEST_CASE("multiple top-level modules each elaborate into the design") {
-    const std::string out = run_capture(R"(
-        module a;
-            initial $display("a");
-        endmodule
-        module b;
-            initial $display("b");
-        endmodule
-    )");
-    // Both tops run; time-zero ordering across tops is nondeterministic (LRM
-    // 4.7), so accept either interleaving.
-    CHECK((out == "a\nb\n" || out == "b\na\n"));
-}
-
-// Same-named signals in separate tops must not collide: each top's instance
-// name prefixes its flattened paths, and signals resolve by handle regardless.
-// Reused-definition instances: nonblocking assignment through the per-instance
-// shadow bases and def-relative block registration (module-dedup prep). A
-// design whose every NBA target lives in a reused definition exercises the
-// instance shadow path with no root shadow-base consumer at all — the shape
-// that once crashed when the per-instance base stores were guarded on the
-// (never-created) root base. Values pinned against iverilog.
-TEST_CASE("nonblocking assignment across reused module instances") {
-    const std::string out = run_capture(R"(
-        module leaf(input wire clk, input wire [7:0] d, output reg [7:0] q, output reg [7:0] r);
-            initial begin q = 8'h5a; r = 8'ha5; end
-            always @(posedge clk) begin q <= d + q; r <= q ^ d; end
-        endmodule
-        module top;
-            reg clk = 0; reg [7:0] d = 1;
-            wire [7:0] q0, r0, q1, r1, q2, r2;
-            leaf l0(clk, d, q0, r0);
-            leaf l1(clk, q0, q1, r1);
-            leaf l2(clk, r1, q2, r2);
-            initial begin
-                repeat (200) begin #5 clk = ~clk; d = d + 3; end
-                $display("%h %h %h %h %h %h", q0, r0, q1, r1, q2, r2);
-            end
-        endmodule
-    )");
-    CHECK(out == "ee ce b2 82 d3 a3\n");
-}
-
 // Body sharing across twin instances (share_twin_groups) must not change
 // behavior: the same reused-instance design runs byte-identically with
 // sharing disabled. Default config runs WITH sharing; the pinned expected
 // value above already covers that side.
 TEST_CASE("reused module instances: dedup off matches dedup on") {
-    const char* src = R"(
+    const char*       src = R"(
         module leaf(input wire clk, input wire [7:0] d, output reg [7:0] q, output reg [7:0] r);
             initial begin q = 8'h5a; r = 8'ha5; end
             always @(posedge clk) begin q <= d + q; r <= q ^ d; end
@@ -3147,132 +2155,7 @@ TEST_CASE("reused module instances: dedup off matches dedup on") {
     CHECK(off == on);
 }
 
-TEST_CASE("identically named signals in separate tops stay independent") {
-    const std::string out = run_capture(R"(
-        module a;
-            reg [7:0] x;
-            initial begin x = 8'd10; $display("%0d", x); end
-        endmodule
-        module b;
-            reg [7:0] x;
-            initial begin x = 8'd20; $display("%0d", x); end
-        endmodule
-    )");
-    CHECK((out == "10\n20\n" || out == "20\n10\n"));
-}
-
 // -- Unpacked arrays (memories) --
-
-// Element-addressed storage: blocking writes then reads round-trip per element.
-TEST_CASE("unpacked array blocking write and read") {
-    const std::string out = run_capture(R"(
-        module top;
-            logic [7:0] mem [0:3];
-            integer i;
-            initial begin
-                for (i = 0; i < 4; i = i + 1) mem[i] = i * 16 + 1;
-                for (i = 0; i < 4; i = i + 1) $display("%0d", mem[i]);
-            end
-        endmodule
-    )");
-    CHECK(out == "1\n17\n33\n49\n");
-}
-
-// Per-element continuous drivers on an unpacked net array (LRM 6.6.1): each
-// element is an independent single-driver, so the values are the per-element
-// assigns, not a last-write-wins collision. Matches iverilog.
-TEST_CASE("unpacked net array driven one element at a time") {
-    const std::string out = run_capture(R"(
-        module top;
-            logic [7:0] a, b;
-            wire [7:0] mem [0:3];
-            assign mem[0] = a;
-            assign mem[1] = b;
-            assign mem[2] = a ^ b;
-            initial begin
-                a = 8'h0A; b = 8'h05;
-                #1 $display("%h %h %h", mem[0], mem[1], mem[2]);
-            end
-        endmodule
-    )");
-    CHECK(out == "0a 05 0f\n");
-}
-
-// A nested select indexes a bit / part of an element: mem[i][bit] and a
-// read-modify-write part-select mem[i][3:0].
-TEST_CASE("unpacked array element bit- and part-select") {
-    const std::string out = run_capture(R"(
-        module top;
-            logic [7:0] mem [0:3];
-            initial begin
-                mem[2] = 8'h21;
-                $display("%b", mem[2][7]);
-                $display("%b", mem[2][0]);
-                mem[2][3:0] = 4'h0;
-                $display("%0h", mem[2]);
-            end
-        endmodule
-    )");
-    CHECK(out == "0\n1\n20\n");
-}
-
-// A descending element range [3:0] maps indices to storage by declared
-// direction; element selects must honour it.
-TEST_CASE("unpacked array descending index range") {
-    const std::string out = run_capture(R"(
-        module top;
-            logic [7:0] mem [3:0];
-            initial begin
-                mem[3] = 8'd9;
-                mem[0] = 8'd1;
-                $display("%0d %0d", mem[3], mem[0]);
-            end
-        endmodule
-    )");
-    CHECK(out == "9 1\n");
-}
-
-// Multidimensional unpacked arrays nest: mem[a][b] accumulates a byte offset
-// across both dimensions.
-TEST_CASE("multidimensional unpacked array") {
-    const std::string out = run_capture(R"(
-        module top;
-            logic [7:0] md [0:1][0:1];
-            initial begin
-                md[0][0] = 8'd10; md[0][1] = 8'd20;
-                md[1][0] = 8'd30; md[1][1] = 8'd40;
-                $display("%0d %0d %0d %0d", md[0][0], md[0][1], md[1][0], md[1][1]);
-            end
-        endmodule
-    )");
-    CHECK(out == "10 20 30 40\n");
-}
-
-// A 4-state memory reads X at power-on, before any element is written.
-TEST_CASE("unpacked array elements power on to X") {
-    const std::string out = run_capture(R"(
-        module top;
-            logic [7:0] mem [0:3];
-            initial $display("%b", mem[1]);
-        endmodule
-    )");
-    CHECK(out == "xxxxxxxx\n");
-}
-
-// A dynamically-computed index reads back the element written at that index.
-TEST_CASE("unpacked array dynamic index round-trip") {
-    const std::string out = run_capture(R"(
-        module top;
-            logic [7:0] mem [0:255];
-            integer i;
-            initial begin
-                for (i = 0; i < 256; i = i + 1) mem[i] = i[7:0];
-                $display("%0d", mem[200]);
-            end
-        endmodule
-    )");
-    CHECK(out == "200\n");
-}
 
 // Efficiency: a large memory must be element-addressed. Element access loads an
 // element-width word (i16 for logic[7:0]) via a dynamic GEP; it must NOT
@@ -3295,408 +2178,7 @@ TEST_CASE("large memory uses element-addressed access, not array-width integers"
 
 // -- Unpacked array nonblocking writes (synchronous memories, phase 2) --
 
-// A clocked write commits in the NBA region, so a same-edge read sees the old
-// value and the next edge sees the committed one.
-TEST_CASE("synchronous memory write defers to the NBA region") {
-    const std::string out = run_capture(R"(
-        module top;
-            logic [7:0] mem [0:3];
-            logic clk;
-            integer i;
-            initial begin
-                clk = 0;
-                for (i = 0; i < 4; i = i + 1) mem[i] = 0;
-                for (i = 0; i < 6; i = i + 1) #5 clk = ~clk;
-            end
-            always @(posedge clk) mem[1] <= mem[1] + 8'd10;
-            always @(posedge clk) $display("%0d", mem[1]);
-        endmodule
-    )");
-    // Each posedge: the reader sees the pre-commit value, then mem[1] += 10.
-    CHECK(out == "0\n10\n20\n");
-}
-
-// Nonblocking writes sample every RHS before any commit, so a paired swap
-// exchanges two elements.
-TEST_CASE("nonblocking element writes sample RHS before commit (swap)") {
-    const std::string out = run_capture(R"(
-        module top;
-            logic [7:0] mem [0:1];
-            logic clk;
-            initial begin
-                clk = 0;
-                mem[0] = 8'd1; mem[1] = 8'd2;
-                #5 clk = 1;
-                #5 $display("%0d %0d", mem[0], mem[1]);
-            end
-            always @(posedge clk) begin
-                mem[0] <= mem[1];
-                mem[1] <= mem[0];
-            end
-        endmodule
-    )");
-    CHECK(out == "2 1\n");
-}
-
-// A loop issues many element NBAs in one instant; all commit.
-TEST_CASE("a loop of element nonblocking writes all commit") {
-    const std::string out = run_capture(R"(
-        module top;
-            logic [7:0] mem [0:3];
-            logic clk;
-            integer i;
-            initial begin
-                clk = 0;
-                for (i = 0; i < 4; i = i + 1) mem[i] = i;
-                #5 clk = 1;
-                #5 $display("%0d %0d %0d %0d", mem[0], mem[1], mem[2], mem[3]);
-            end
-            always @(posedge clk)
-                for (i = 0; i < 4; i = i + 1) mem[i] <= mem[i] + 8'd100;
-        endmodule
-    )");
-    CHECK(out == "100 101 102 103\n");
-}
-
-// A nonblocking write to a part-select of an element merges only those bits at
-// commit, preserving the rest.
-TEST_CASE("nonblocking part-select write to an element merges at commit") {
-    const std::string out = run_capture(R"(
-        module top;
-            logic [7:0] mem [0:1];
-            logic clk;
-            initial begin
-                clk = 0;
-                mem[1] = 8'h2A;
-                #5 clk = 1;
-                #5 $display("%0h", mem[1]);
-            end
-            always @(posedge clk) mem[1][3:0] <= 4'h7;
-        endmodule
-    )");
-    CHECK(out == "27\n");
-}
-
-// A combinational read port (sensitive to the whole memory) re-evaluates after a
-// nonblocking element write commits.
-TEST_CASE("combinational read port wakes after a nonblocking memory write") {
-    const std::string out = run_capture(R"(
-        module top;
-            logic [7:0] mem [0:3];
-            logic [7:0] q;
-            logic [1:0] raddr;
-            logic clk;
-            assign q = mem[raddr];
-            initial begin
-                clk = 0;
-                raddr = 0;
-                mem[0] = 8'd11;
-                #1 $display("%0d", q);
-                #5 clk = 1;
-                #5 $display("%0d", q);
-            end
-            always @(posedge clk) mem[0] <= 8'd55;
-        endmodule
-    )");
-    CHECK(out == "11\n55\n");
-}
-
-// A top with submodules elaborates alongside a flat top; events on both tops
-// advance on the one shared wheel.
-TEST_CASE("multiple tops share one timeline") {
-    const std::string out = run_capture(R"(
-        module a;
-            initial begin #5 $display("a@%0d", $time); end
-        endmodule
-        module b;
-            initial begin #10 $display("b@%0d", $time); end
-        endmodule
-    )");
-    CHECK(out == "a@5\nb@10\n");
-}
-
-// Concatenation as an assignment target (LRM 11.4.12): the RHS bits partition
-// across the operands, leftmost taking the most-significant slice.
-TEST_CASE("concatenation lvalue distributes the RHS bits") {
-    // Plain split: hi gets the high nibble, lo the low nibble.
-    CHECK(run_capture(R"(
-        module m;
-            logic [3:0] hi, lo;
-            initial begin {hi, lo} = 8'hAB; $display("%h%h", hi, lo); end
-        endmodule
-    )") == "ab\n");
-
-    // Non-contiguous slices of one reg: a nibble swap, the canonical picorv32
-    // immediate-swizzle shape.
-    CHECK(run_capture(R"(
-        module m;
-            logic [7:0] r;
-            initial begin {r[3:0], r[7:4]} = 8'hAB; $display("%h", r); end
-        endmodule
-    )") == "ba\n");
-
-    // Uneven widths plus X distribution: each operand keeps the X bits of its slice.
-    CHECK(run_capture(R"(
-        module m;
-            logic x; logic [1:0] y; logic z;
-            initial begin {x, y, z} = 4'b10x1; $display("%b%b%b", x, y, z); end
-        endmodule
-    )") == "10x1\n");
-}
-
-// Nonblocking concat assignment samples the RHS once and commits each slice in
-// the NBA region; the values are visible after the time step.
-TEST_CASE("concatenation lvalue works for nonblocking assignment") {
-    CHECK(run_capture(R"(
-        module m;
-            logic [3:0] hi, lo;
-            initial begin {hi, lo} <= 8'hC3; #1 $display("%h%h", hi, lo); end
-        endmodule
-    )") == "c3\n");
-}
-
-// A concatenation operand may itself be a concatenation; the slice recurses.
-TEST_CASE("nested concatenation lvalue recurses") {
-    CHECK(run_capture(R"(
-        module m;
-            logic [1:0] a, b; logic [3:0] c;
-            initial begin { {a, b}, c } = 8'hD7; $display("%h%h%h", a, b, c); end
-        endmodule
-    )") == "317\n");
-}
-
-// The picorv32 RISC-V J-immediate swizzle (picorv32.v:880): one assignment
-// scatters a sign-extended source across non-contiguous fields of one register.
-// Reference output cross-checked against iverilog.
-TEST_CASE("concatenation lvalue lowers the picorv32 J-immediate swizzle") {
-    CHECK(run_capture(R"(
-        module m;
-            reg [31:0] decoded_imm_j;
-            initial begin
-                { decoded_imm_j[31:20], decoded_imm_j[10:1], decoded_imm_j[11],
-                  decoded_imm_j[19:12], decoded_imm_j[0] } = $signed({20'hABCDE, 1'b0});
-                $display("%h", decoded_imm_j);
-            end
-        endmodule
-    )") == "fffde2bc\n");
-}
-
-// Indexed part-selects with a runtime base (`[i +: w]` / `[i -: w]`) lower to a
-// variable shift + mask over the existing dynamic-offset lvalue path. Read and
-// write, both directions; cross-checked against iverilog.
-TEST_CASE("dynamic indexed part-select read and write") {
-    const std::string out = run_capture(R"(
-        module m;
-            reg [31:0] x;
-            reg [7:0]  r;
-            integer i;
-            initial begin
-                x = 32'hAABBCCDD;
-                for (i = 0; i < 4; i = i + 1) begin
-                    r = x[i*8 +: 8];
-                    $display("up%0d=%02x", i, r);
-                end
-                $display("dn=%02x", x[31 -: 8]);
-                for (i = 0; i < 4; i = i + 1)
-                    x[i*8 +: 8] = i;
-                $display("wr=%08x", x);
-                x = 32'h0;
-                x[15 -: 8] = 8'hEF;
-                $display("wrdn=%08x", x);
-            end
-        endmodule
-    )");
-    CHECK(out == "up0=dd\nup1=cc\nup2=bb\nup3=aa\ndn=aa\nwr=03020100\nwrdn=0000ef00\n");
-}
-
-// The picorv32 fast-multiplier carry chain: a runtime-base indexed part-select on
-// both sides of an assignment inside a bounded procedural loop (picorv32.v:2264).
-// A constant CARRY_CHAIN keeps the loop unrollable so the selects fold, but the
-// frontend lowers them dynamically regardless.
-TEST_CASE("dynamic part-select carry-chain accumulate") {
-    const std::string out = run_capture(R"(
-        module m;
-            localparam CARRY_CHAIN = 4;
-            reg [15:0] a, b_, sum;
-            integer j;
-            initial begin
-                a = 16'h1234; b_ = 16'h5678; sum = 0;
-                for (j = 0; j < 16; j = j + CARRY_CHAIN)
-                    sum[j +: CARRY_CHAIN] = a[j +: CARRY_CHAIN] + b_[j +: CARRY_CHAIN];
-                $display("%04x", sum);
-            end
-        endmodule
-    )");
-    CHECK(out == "68ac\n");
-}
-
-// A module variable's declaration initializer (LRM 6.8) sets the value at time
-// zero, before any procedure runs; it is not dropped (regression) nor modeled as
-// a continuous assignment. Reading it from an initial block sees the value.
-TEST_CASE("module variable declaration initializers apply at time zero") {
-    const std::string out = run_capture(R"(
-        module m;
-            reg [7:0] v = 8'hA5;
-            int n = 42;
-            initial $display("%h %0d", v, n);
-        endmodule
-    )");
-    CHECK(out == "a5 42\n");
-}
-
-// The core decl-initializer-vs-edge bug: a clock with a declaration initializer
-// (`reg clk = 0`) must start at 0 so the toggling `always` produces real posedges.
-// Before the fix clk stayed X, ~X stayed X, and the posedge block never fired. The
-// clock is driven from an initial (bounded) so the design drains without $finish.
-TEST_CASE("declaration-initialized clock produces posedges") {
-    const std::string out = run_capture(R"(
-        module m;
-            reg clk = 0;
-            always @(posedge clk) $display("posedge %0d", $time);
-            initial repeat (6) #5 clk = ~clk;
-        endmodule
-    )");
-    CHECK(out == "posedge 5\nposedge 15\nposedge 25\n");
-}
-
-// Declaration initializers must apply even when the design has more than one top
-// module (regression). finalize_preinit ran only for a top with an empty prefix,
-// but a multi-top design prefixes every top with "<name>.", so the pre-init
-// process was never emitted and every initializer was dropped. This is the
-// picorv32 AXI-testbench stall: unreferenced tops (picorv32_wb, ...) made the
-// design multi-top, so axi4_memory's `async_axi_transaction = ~0` came up X.
-TEST_CASE("declaration initializers apply with multiple top modules") {
-    const std::string out = run_capture(R"(
-        module other;
-        endmodule
-        module m;
-            reg [4:0] x = ~0;
-            initial $display("%b", x);
-        endmodule
-    )");
-    CHECK(out == "11111\n");
-}
-
-// A declaration initializer must propagate to continuously-active consumers at
-// time zero (regression). A continuous assign / port copy / always_comb subscribes
-// to its sources but is event-driven; when a source is written only by the
-// non-servicing pre-init pass it generates no edge, so the consumer must instead
-// self-start (run once at time zero, LRM 10.3 / 9.2.2.2). Before the fix `y` and
-// the child's reset input stayed X, which is what left the native picorv32 core in
-// reset with mem_valid = X. Covers a continuous assign, a module-port copy, and the
-// posedge reset that reads the copied value.
-TEST_CASE("declaration initializers propagate to continuous consumers at time zero") {
-    const std::string out = run_capture(R"(
-        module dut(input clk, input rstn, output reg valid);
-            always @(posedge clk) valid <= rstn ? 1'b1 : 1'b0;
-        endmodule
-        module m;
-            reg  en = 0;
-            wire y = en;                 // continuous assign of a decl-init reg
-            reg  rstn = 0;               // reaches dut through a port copy
-            reg  clk = 0;
-            wire dvalid;
-            dut u(.clk(clk), .rstn(rstn), .valid(dvalid));
-            always #5 clk = ~clk;
-            initial begin
-                #12 $display("y=%b dvalid=%b", y, dvalid);
-                $finish;
-            end
-        endmodule
-    )");
-    CHECK(out == "y=0 dvalid=0\n");
-}
-
-// An initializer on a variable output port (`output logic x = 1`, ANSI or
-// non-ANSI) is the declaration initializer of the variable the port declares:
-// LRM 23.2.2.2 (Syntax 23-4, footnote 2) forbids it only on a port that is not a
-// variable output port, and 6.8 sets it before any procedure starts. The port
-// connection then carries the value out. Expected values from the LRM; iverilog
-// 13 prints the same (it leaves a net array connected to the array port at x, so
-// the unpacked array is read inside the child).
-TEST_CASE("an output variable port's initializer sets the variable at time zero") {
-    const std::string out = run_capture(R"(
-        module a_logic(output logic [7:0] x = 8'd1);
-            initial $display("inside x=%0d", x);
-        endmodule
-        module a_reg(output reg r = 1'b1);
-        endmodule
-        module a_int(output int i = 7);
-        endmodule
-        module a_list(output reg [31:0] p = 1, q = 2);
-        endmodule
-        module a_arr(output logic [3:0] arr [0:1] = '{4'h3, 4'h5});
-        endmodule
-        module n_reg(x);
-            output reg [7:0] x = 8'd7;
-        endmodule
-        module top;
-            wire [7:0] w1;
-            wire       w2;
-            int        v3;
-            wire [31:0] w4, w5;
-            wire [7:0] w6;
-            logic [3:0] parr [0:1];
-            a_logic u1(w1);
-            a_reg   u2(w2);
-            a_int   u3(v3);
-            a_list  u4(w4, w5);
-            a_arr   u5(parr);
-            n_reg   u6(w6);
-            initial #1 begin
-                $display("w1=%0d w2=%b v3=%0d u2.r=%b", w1, w2, v3, u2.r);
-                $display("w4=%0d w5=%0d u5.arr=%0d,%0d w6=%0d", w4, w5, u5.arr[0], u5.arr[1], w6);
-            end
-        endmodule
-    )");
-    CHECK(out == "inside x=1\n"
-                 "w1=1 w2=1 v3=7 u2.r=1\n"
-                 "w4=1 w5=2 u5.arr=3,5 w6=7\n");
-}
-
-// `always @*` sensitivity includes signals both read and written by the block
-// (LRM 9.4.2.2 excludes only identifiers appearing solely as lvalues), unlike
-// always_comb's written-exclusion (9.2.2.2.1 b, legal there only because of the
-// single-writer rule). Regression: `a` was subtracted from the @* list, so the
-// external `a = 100` write at t=1 never re-triggered the block and `y` stayed 0.
-// Expected output matches iverilog.
-TEST_CASE("always @* re-triggers on external writes to read+written signals") {
-    const std::string out = run_capture(R"(
-        module m;
-            integer a, b, d, y;
-            always @* begin
-                if (b > 0) a = b;
-                y = a + d;
-            end
-            initial begin
-                b = 0; d = 7; a = 0;
-                #1 a = 100;
-                #1 $display("y=%0d", y);
-                #1 b = 5;
-                #1 $display("y=%0d", y);
-                $finish;
-            end
-        endmodule
-    )");
-    CHECK(out == "y=107\ny=12\n");
-}
-
-// A net declaration assignment (`wire w = a & b`) is a continuous assignment
-// (LRM 6.7.1), re-evaluated when its source changes — not a one-shot init and not
-// silently dropped (regression: it previously left the net at X).
-TEST_CASE("net declaration assignment is continuous") {
-    const std::string out = run_capture(R"(
-        module m;
-            logic a, b;
-            wire w = a & b;
-            initial begin
-                a = 1; b = 0; #1 $display("%b", w);
-                b = 1;        #1 $display("%b", w);
-            end
-        endmodule
-    )");
-    CHECK(out == "0\n1\n");
-}
+std::string read_file(const char* path);
 
 // Write `text` to `path` for a $readmem test, replacing any existing file.
 // Binary: a text-mode stream rewrites \n as \r\n on Windows, and these fixtures
@@ -3715,154 +2197,6 @@ std::string with_path(std::string source, std::string_view token, std::string_vi
         source.replace(at, token.size(), path);
     }
     return source;
-}
-
-// $readmemh fills the memory from the file, honoring @address jumps and skipping
-// // and /* */ comments; untouched words keep their X startup value (LRM §21.4).
-// Cross-checked against Icarus Verilog.
-TEST_CASE("$readmemh loads a memory with @address and comments") {
-    const char* path = "clotho_readmemh_test.hex";
-    write_file(path, "// header comment\nDEADBEEF 01234567\n@4 /* jump */ AABBCCDD\n");
-    const std::string src = std::string(R"(
-        module m;
-            reg [31:0] mem [0:5];
-            integer k;
-            initial begin
-                $readmemh(")") + path + R"(", mem);
-                for (k = 0; k < 6; k = k + 1) $display("%08x", mem[k]);
-                $finish;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "deadbeef\n01234567\nxxxxxxxx\nxxxxxxxx\naabbccdd\nxxxxxxxx\n");
-    std::remove(path);
-}
-
-// A $readmem load is a write of the memory, so it wakes the memory's waiters: an
-// always_comb reading an element, an @ on an element and a level wait (LRM 9.4.2).
-// A load that changes nothing wakes nobody. Matches Icarus Verilog.
-TEST_CASE("$readmemh wakes the memory's waiters only when it changes it") {
-    const char* path = "clotho_readmem_wake_test.hex";
-    write_file(path, "11 22 33\n");
-    const std::string src = std::string(R"(
-        module m;
-            logic [7:0] mem [0:2];
-            logic [7:0] y;
-            integer at0 = -1, again0 = -1, at2 = -1;
-            always_comb y = mem[1];
-            initial begin
-                @(mem[0]) at0 = $time;
-                @(mem[0]) again0 = $time;
-            end
-            initial begin
-                wait (mem[2] == 8'h33) at2 = $time;
-            end
-            initial begin
-                #5 $readmemh(")") + path + R"(", mem);
-                #1 $display("y=%h at0=%0d at2=%0d", y, at0, at2);
-                $readmemh(")" + path + R"(", mem);
-                #1 $display("again0=%0d", again0);
-                $finish;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "y=22 at0=5 at2=5\nagain0=-1\n");
-    std::remove(path);
-}
-
-// $readmemb parses binary digits and x/z; a runtime-string filename (a reg holding
-// packed ASCII, the picorv32 pattern) resolves to the path at run time.
-TEST_CASE("$readmemb parses x/z and a runtime-string filename") {
-    const char* path = "clotho_readmemb_test.bin";
-    write_file(path, "1010xx01\nzzzz0000\n");
-    const std::string src = std::string(R"(
-        module m;
-            reg [7:0] mem [0:2];
-            reg [255:0] fname;
-            initial begin
-                fname = ")") + path + R"(";
-                $readmemb(fname, mem);
-                $display("%b %b %b", mem[0], mem[1], mem[2]);
-                $finish;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "1010xx01 zzzz0000 xxxxxxxx\n");
-    std::remove(path);
-}
-
-// A string-variable filename (LRM §21.4: the filename may be a string data type)
-// resolves through the rt_string handle at run time; the bytes are in natural
-// order, unlike the reversed packed-ASCII form. Cross-checked against Icarus
-// Verilog. Regression: this previously crashed the compiler (null value plane).
-TEST_CASE("$readmemh accepts a string-variable filename") {
-    const char* path = "clotho_readmemh_strvar_test.hex";
-    write_file(path, "de ad be ef\n");
-    const std::string src = std::string(R"(
-        module m;
-            logic [7:0] mem [0:3];
-            string fname;
-            initial begin
-                fname = ")") + path + R"(";
-                $readmemh(fname, mem);
-                $display("%h %h %h %h", mem[0], mem[1], mem[2], mem[3]);
-                $finish;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "de ad be ef\n");
-    std::remove(path);
-}
-
-// A string-expression filename (a concatenation) is also legal per LRM §21.4:
-// "The filename is an expression that is a string literal, string data type, or
-// an integral data type". Cross-checked against Icarus Verilog.
-TEST_CASE("$readmemh accepts a string-expression filename") {
-    const char* path = "clotho_readmemh_strexpr_test.hex";
-    write_file(path, "12 34\n");
-    const std::string src = R"(
-        module m;
-            logic [7:0] mem [0:1];
-            string base;
-            initial begin
-                base = "clotho_readmemh_strexpr_test";
-                $readmemh({base, ".hex"}, mem);
-                $display("%h %h", mem[0], mem[1]);
-                $finish;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "12 34\n");
-    std::remove(path);
-}
-
-// A memory whose elements are wider than 64 bits: rt_readmem assembles each
-// value across multiple words (the <= 64-bit path stays scalar). Read back
-// through 64-bit part-selects. Cross-checked against Icarus Verilog, including
-// x/z nibbles, a short (zero-extended) token, and an untouched element.
-TEST_CASE("$readmemh into a memory with elements wider than 64 bits") {
-    const char* path = "clotho_readmemh_wide_test.hex";
-    write_file(path,
-               "DEADBEEFCAFEBABE0123456789ABCDEF\n"
-               "FEDCBA9876543210zzzzzzzzxxxxxxxx\n"
-               "00000000000000000000000000000042\n");
-    const std::string src = std::string(R"(
-        module m;
-            reg [127:0] mem [0:3];
-            integer k;
-            initial begin
-                $readmemh(")") + path + R"(", mem);
-                for (k = 0; k < 4; k = k + 1)
-                    $display("%h_%h", mem[k][127:64], mem[k][63:0]);
-                $finish;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "deadbeefcafebabe_0123456789abcdef\n"
-                              "fedcba9876543210_zzzzzzzzxxxxxxxx\n"
-                              "0000000000000000_0000000000000042\n"
-                              "xxxxxxxxxxxxxxxx_xxxxxxxxxxxxxxxx\n");
-    std::remove(path);
 }
 
 TEST_CASE("$readmemh into a memory of 33-bit elements loads x and z") {
@@ -3937,229 +2271,6 @@ TEST_CASE("$fread into a memory with elements wider than 64 bits") {
     std::remove(path);
 }
 
-// Default load fills from the lowest address upward regardless of the declared
-// range direction; a descending range [3:0] therefore maps the first datum to
-// address 0 (storage slot 3). This is the LRM §21.4 rule, which Icarus follows and
-// which differs from a naive storage-order fill.
-TEST_CASE("$readmemh default fill honors a descending declared range") {
-    const char* path = "clotho_readmem_desc_test.hex";
-    write_file(path, "F0 0F C3\n");
-    const std::string src = std::string(R"(
-        module m;
-            reg [7:0] mem [3:0];
-            initial begin
-                $readmemh(")") + path + R"(", mem);
-                $display("%h %h %h %h", mem[3], mem[2], mem[1], mem[0]);
-                $finish;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "xx c3 0f f0\n");
-    std::remove(path);
-}
-
-// A memory of several unpacked dimensions is filled row-major, each dimension from its
-// lowest address to its highest, whichever way its range is declared (LRM 21.4.3).
-// Oracle: iverilog 13, which agrees for a load that names no address. A load that took
-// the highest dimension's bounds for the whole memory filled 3 of the 12 words of `a`.
-TEST_CASE("$readmemh fills a whole multi-dimensional memory row-major") {
-    const char* path = "clotho_readmem_md_test.hex";
-    write_file(path, "01 02 03 04 05 06 07 08 09 0a 0b 0c\n");
-    const std::string src = std::string(R"(
-        module m;
-            logic [7:0] a [0:2][0:3];
-            logic [7:0] d [2:0][3:0];
-            logic [7:0] x [0:1][1:0][0:2];
-            integer i, j;
-            initial begin
-                $readmemh(")") + path + R"(", a);
-                $readmemh(")" + path + R"(", d);
-                $readmemh(")" + path + R"(", x);
-                for (i = 0; i < 3; i = i + 1)
-                    $display("%h %h %h %h | %h %h %h %h", a[i][0], a[i][1], a[i][2], a[i][3],
-                             d[i][0], d[i][1], d[i][2], d[i][3]);
-                for (i = 0; i < 2; i = i + 1)
-                    for (j = 0; j < 2; j = j + 1)
-                        $display("%h %h %h", x[i][j][0], x[i][j][1], x[i][j][2]);
-                // The last word of every dimension, declared high to low.
-                $display("%h %h", d[2][3], x[1][0][2]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "01 02 03 04 | 01 02 03 04\n"
-                              "05 06 07 08 | 05 06 07 08\n"
-                              "09 0a 0b 0c | 09 0a 0b 0c\n"
-                              "01 02 03\n"
-                              "04 05 06\n"
-                              "07 08 09\n"
-                              "0a 0b 0c\n"
-                              "0c 09\n");
-    std::remove(path);
-}
-
-// The same fill for the other element kinds: 4-state values with x and z, a 2-state
-// memory (x and z read as 0, LRM 21.4.2) and elements wider than 64 bits. Oracle:
-// iverilog 13.
-TEST_CASE("$readmem fills a multi-dimensional 4-state, 2-state and wide memory") {
-    const char* bin  = "clotho_readmem_mdb_test.bin";
-    const char* hex2 = "clotho_readmem_md2_test.hex";
-    const char* hexw = "clotho_readmem_mdw_test.hex";
-    write_file(bin, "01x1 zzzz 1010\n0000 1111 xxxx\n");
-    write_file(hex2, "ff a5 zz 3x\n");
-    write_file(hexw,
-               "DEADBEEFCAFEBABE0123456789ABCDEF\n"
-               "FEDCBA9876543210zzzzzzzzxxxxxxxx\n"
-               "00000000000000000000000000000042\n"
-               "0123456789abcdef0123456789abcdef\n");
-    const std::string src = std::string(R"(
-        module m;
-            logic [3:0]   f [0:1][0:2];
-            bit   [7:0]   g [1:0][0:1];
-            logic [127:0] w [0:1][1:0];
-            integer i, j;
-            initial begin
-                $readmemb(")") + bin + R"(", f);
-                $readmemh(")" + hex2 + R"(", g);
-                $readmemh(")" + hexw + R"(", w);
-                for (i = 0; i < 2; i = i + 1)
-                    $display("%b %b %b", f[i][0], f[i][1], f[i][2]);
-                for (i = 0; i < 2; i = i + 1)
-                    $display("%h %h", g[i][0], g[i][1]);
-                for (i = 0; i < 2; i = i + 1)
-                    for (j = 0; j < 2; j = j + 1)
-                        $display("%h_%h", w[i][j][127:64], w[i][j][63:0]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "01x1 zzzz 1010\n"
-                              "0000 1111 xxxx\n"
-                              "ff a5\n"
-                              "00 30\n"
-                              "deadbeefcafebabe_0123456789abcdef\n"
-                              "fedcba9876543210_zzzzzzzzxxxxxxxx\n"
-                              "0000000000000000_0000000000000042\n"
-                              "0123456789abcdef_0123456789abcdef\n");
-    std::remove(bin);
-    std::remove(hex2);
-    std::remove(hexw);
-}
-
-// $fread fills a whole multi-dimensional memory the same way, byte by byte MSB-first
-// per leaf, and a short file leaves the rest alone. Oracle: iverilog 13.
-TEST_CASE("$fread fills a whole multi-dimensional memory row-major") {
-    const char* path7 = "clotho_fread_md7_test.bin";
-    const char* path8 = "clotho_fread_md8_test.bin";
-    const char* path4 = "clotho_fread_md4_test.bin";
-    write_file(path7, std::string("\x11\x22\x33\x44\x55\x66\x77", 7));
-    write_file(path8, std::string("\x01\x02\x03\x04\x05\x06\x07\x08", 8));
-    write_file(path4, std::string("\x11\x22\x33\x44", 4));
-    const std::string src = std::string(R"(
-        module m;
-            logic [7:0]  r [0:1][0:2];
-            logic [7:0]  q [1:0][2:0];
-            bit   [15:0] h [0:1][1:0];
-            logic [7:0]  s [0:1][0:2];
-            integer fd, rc;
-            initial begin
-                fd = $fopen(")") + path7 + R"(", "rb");
-                rc = $fread(r, fd);
-                $display("rc=%0d %h %h %h %h %h %h", rc, r[0][0], r[0][1], r[0][2], r[1][0], r[1][1], r[1][2]);
-                $fclose(fd);
-                fd = $fopen(")" + path7 + R"(", "rb");
-                rc = $fread(q, fd);
-                $display("rc=%0d %h %h %h %h %h %h", rc, q[0][0], q[0][1], q[0][2], q[1][0], q[1][1], q[1][2]);
-                $fclose(fd);
-                fd = $fopen(")" + path8 + R"(", "rb");
-                rc = $fread(h, fd);
-                $display("rc=%0d %h %h %h %h", rc, h[0][0], h[0][1], h[1][0], h[1][1]);
-                $fclose(fd);
-                fd = $fopen(")" + path4 + R"(", "rb");
-                rc = $fread(s, fd);
-                $display("rc=%0d %h %h %h %h %h %h", rc, s[0][0], s[0][1], s[0][2], s[1][0], s[1][1], s[1][2]);
-                $fclose(fd);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "rc=6 11 22 33 44 55 66\n"
-                              "rc=6 11 22 33 44 55 66\n"
-                              "rc=8 0102 0304 0506 0708\n"
-                              "rc=4 11 22 33 44 xx xx\n");
-    std::remove(path7);
-    std::remove(path8);
-    std::remove(path4);
-}
-
-// An address in a data file names a word of the memory's highest dimension, and the
-// words below it follow in order (LRM 21.4.3: "Address entries in the file exclusively
-// address the highest dimension's words"). A word the file leaves unfinished keeps its
-// other leaves. LRM-derived: iverilog 13 reads `@1` as the flat leaf 1.
-TEST_CASE("a data file address names a word of the highest dimension") {
-    const char* path_a = "clotho_readmem_mda_test.hex";
-    const char* path_b = "clotho_readmem_mdb2_test.hex";
-    write_file(path_a, "@1 a1 a2 a3 a4\n@0 b1 b2\n");
-    write_file(path_b, "@1 a1 a2 a3 a4 a5 a6\n");
-    const std::string src = std::string(R"(
-        module m;
-            logic [7:0] a [0:2][0:3];
-            logic [7:0] b [0:2][0:3];
-            integer i;
-            initial begin
-                $readmemh(")") + path_a + R"(", a);
-                $readmemh(")" + path_b + R"(", b);
-                for (i = 0; i < 3; i = i + 1)
-                    $display("%h %h %h %h", a[i][0], a[i][1], a[i][2], a[i][3]);
-                for (i = 0; i < 3; i = i + 1)
-                    $display("%h %h %h %h", b[i][0], b[i][1], b[i][2], b[i][3]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "b1 b2 xx xx\n"
-                              "a1 a2 a3 a4\n"
-                              "xx xx xx xx\n"
-                              "xx xx xx xx\n"
-                              "a1 a2 a3 a4\n"
-                              "a5 a6 xx xx\n");
-    std::remove(path_a);
-    std::remove(path_b);
-}
-
-// start and finish name words of the highest dimension, a finish below the start loads
-// downward, and the data runs on into the next word (LRM 21.4, 21.4.3). `d` declares
-// the highest dimension high to low. LRM-derived: iverilog 13 takes them as flat leaf
-// addresses.
-TEST_CASE("$readmem start and finish name words of the highest dimension") {
-    const char* path = "clotho_readmem_mds_test.hex";
-    write_file(path, "01 02 03 04 05 06 07 08 09 0a 0b 0c\n");
-    const std::string src = std::string(R"(
-        module m;
-            logic [7:0] m1 [0:2][0:3];
-            logic [7:0] m2 [0:2][0:3];
-            logic [7:0] m3 [0:2][0:3];
-            logic [7:0] d  [2:0][0:3];
-            integer i;
-            initial begin
-                $readmemh(")") + path + R"(", m1, 1);
-                $readmemh(")" + path + R"(", m2, 2, 1);
-                $readmemh(")" + path + R"(", m3, 1, 1);
-                $readmemh(")" + path + R"(", d, 1, 2);
-                for (i = 0; i < 3; i = i + 1)
-                    $display("%h %h %h %h", m1[i][0], m1[i][1], m1[i][2], m1[i][3]);
-                for (i = 0; i < 3; i = i + 1)
-                    $display("%h %h %h %h", m2[i][0], m2[i][1], m2[i][2], m2[i][3]);
-                for (i = 0; i < 3; i = i + 1)
-                    $display("%h %h %h %h", m3[i][0], m3[i][1], m3[i][2], m3[i][3]);
-                for (i = 0; i < 3; i = i + 1)
-                    $display("%h %h %h %h", d[i][0], d[i][1], d[i][2], d[i][3]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "xx xx xx xx\n01 02 03 04\n05 06 07 08\n"
-                              "xx xx xx xx\n05 06 07 08\n01 02 03 04\n"
-                              "xx xx xx xx\n01 02 03 04\nxx xx xx xx\n"
-                              "xx xx xx xx\n01 02 03 04\n05 06 07 08\n");
-    std::remove(path);
-}
-
 // $fread's start is a word of the highest dimension and its count a number of those
 // words (LRM 21.3.4.4, 21.4.3); a file that ends inside a word leaves the word's other
 // leaves alone. LRM-derived: iverilog 13 takes both in leaves.
@@ -4174,19 +2285,23 @@ TEST_CASE("$fread start and count are words of the highest dimension") {
             logic [7:0] d  [2:0][0:3];
             integer fd, rc, i;
             initial begin
-                fd = $fopen(")") + path + R"(", "rb");
+                fd = $fopen(")") +
+                            path + R"(", "rb");
                 rc = $fread(m1, fd, 1, 1);
                 $display("rc=%0d", rc);
                 $fclose(fd);
-                fd = $fopen(")" + path + R"(", "rb");
+                fd = $fopen(")" +
+                            path + R"(", "rb");
                 rc = $fread(m2, fd, 2);
                 $display("rc=%0d", rc);
                 $fclose(fd);
-                fd = $fopen(")" + path + R"(", "rb");
+                fd = $fopen(")" +
+                            path + R"(", "rb");
                 rc = $fread(m3, fd, 0, 2);
                 $display("rc=%0d", rc);
                 $fclose(fd);
-                fd = $fopen(")" + path + R"(", "rb");
+                fd = $fopen(")" +
+                            path + R"(", "rb");
                 rc = $fread(d, fd, 1);
                 $display("rc=%0d", rc);
                 $fclose(fd);
@@ -4207,94 +2322,6 @@ TEST_CASE("$fread start and count are words of the highest dimension") {
                               "11 22 33 44\n55 66 77 xx\nxx xx xx xx\n"
                               "xx xx xx xx\n11 22 33 44\n55 66 77 xx\n");
     std::remove(path);
-}
-
-// A slice of a memory is the array a load fills, and start, finish and @ addresses are
-// in the slice's own bounds (LRM 21.4: "any start_addr and finish_addr arguments shall
-// fall within the bounds of the slice's range"). The default start is the slice's
-// lowest address, so a descending `d[5:2]` fills upward too. iverilog 13 takes no
-// slice here ("Array cannot be indexed by a range"); the oracle is its equivalent
-// load of the whole memory, `a[2:5]` as `a` with start 2 and finish 5, and so on.
-TEST_CASE("$readmemh into a constant slice of a memory") {
-    const char* w6 = "clotho_readmem_sl6_test.hex";
-    const char* at = "clotho_readmem_slat_test.hex";
-    write_file(w6, "01 02 03 04 05 06\n");
-    write_file(at, "@3 aa bb\n");
-    const std::string src = std::string(R"(
-        module m;
-            logic [7:0] a [0:7], b [0:7], c [0:7], e [0:7];
-            logic [7:0] d [7:0], g [7:0];
-            integer i;
-            initial begin
-                $readmemh(")") + w6 + R"(", a[2:5]);
-                $readmemh(")" + w6 + R"(", b[2:5], 3);
-                $readmemh(")" + w6 + R"(", c[2:5], 5, 4);
-                $readmemh(")" + w6 + R"(", d[5:2]);
-                $readmemh(")" + at + R"(", e[2:5]);
-                $readmemh(")" + w6 + R"(", g[5:2], 4, 3);
-                for (i = 0; i < 8; i = i + 1)
-                    $display("%h %h %h %h %h %h", a[i], b[i], c[i], d[i], e[i], g[i]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "xx xx xx xx xx xx\n"
-                              "xx xx xx xx xx xx\n"
-                              "01 xx xx 01 xx xx\n"
-                              "02 01 xx 02 aa 02\n"
-                              "03 02 02 03 bb 01\n"
-                              "04 03 01 04 xx xx\n"
-                              "xx xx xx xx xx xx\n"
-                              "xx xx xx xx xx xx\n");
-    std::remove(w6);
-    std::remove(at);
-}
-
-// An element of a multidimensional memory that is itself an array is a target, with
-// the addresses of the array it names, and so is a slice of it (LRM 21.4: "a partially
-// indexed multidimensional unpacked array that resolves to a lesser dimensioned
-// unpacked array", its lowest dimension sliceable). The index may be a variable.
-// Oracle: iverilog 13 takes none of these shapes, so each is its equivalent load of the
-// whole memory by flat leaf numbers (`m[1]` is leaves 4..7), which has the same
-// placement when the load names no address, and `start` / `finish` are written there
-// as the leaves they come to.
-TEST_CASE("$readmemh into an element or a slice of an element of a multi-dimensional memory") {
-    const char* w6  = "clotho_readmem_pi6_test.hex";
-    const char* w12 = "clotho_readmem_pi12_test.hex";
-    write_file(w6, "01 02 03 04 05 06\n");
-    write_file(w12, "01 02 03 04 05 06 07 08 09 0a 0b 0c\n");
-    const std::string src = std::string(R"(
-        module m;
-            logic [7:0] m1 [0:2][0:3], m2 [0:2][0:3], m3 [0:2][0:3], m4 [0:2][0:3];
-            logic [7:0] x1 [0:1][1:0][0:2], x2 [0:1][1:0][0:2];
-            integer i, j, k;
-            initial begin
-                $readmemh(")") + w6 + R"(", m1[1]);
-                $readmemh(")" + w6 + R"(", m2[1][1:2]);
-                k = 2;
-                $readmemh(")" + w6 + R"(", m3[k]);
-                $readmemh(")" + w6 + R"(", m4[1], 2);
-                $readmemh(")" + w12 + R"(", x1[1]);
-                $readmemh(")" + w12 + R"(", x2[0][1]);
-                for (i = 0; i < 3; i = i + 1)
-                    $display("%h%h%h%h %h%h%h%h %h%h%h%h %h%h%h%h", m1[i][0], m1[i][1], m1[i][2], m1[i][3],
-                             m2[i][0], m2[i][1], m2[i][2], m2[i][3], m3[i][0], m3[i][1], m3[i][2], m3[i][3],
-                             m4[i][0], m4[i][1], m4[i][2], m4[i][3]);
-                for (i = 0; i < 2; i = i + 1)
-                    for (j = 0; j < 2; j = j + 1)
-                        $display("%h%h%h %h%h%h", x1[i][j][0], x1[i][j][1], x1[i][j][2], x2[i][j][0], x2[i][j][1],
-                                 x2[i][j][2]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "xxxxxxxx xxxxxxxx xxxxxxxx xxxxxxxx\n"
-                              "01020304 xx0102xx xxxxxxxx xxxx0102\n"
-                              "xxxxxxxx xxxxxxxx 01020304 xxxxxxxx\n"
-                              "xxxxxx xxxxxx\n"
-                              "xxxxxx 010203\n"
-                              "010203 xxxxxx\n"
-                              "040506 xxxxxx\n");
-    std::remove(w6);
-    std::remove(w12);
 }
 
 // A slice whose position is a variable, `a[i +: n]` and `a[i -: n]` (LRM 7.4.5, 11.5.1),
@@ -4337,120 +2364,6 @@ TEST_CASE("$readmemh into a slice at a variable position") {
                               "xx 03 xx xx xx xx xx xx\n"
                               "xx xx xx 01 xx xx xx xx\n"
                               "xx xx xx 02 xx xx xx xx\n");
-    std::remove(w6);
-}
-
-// A variable index that is outside the array, or has an x or z bit, makes an element
-// target invalid, and a load through it does nothing (LRM 7.4.5).
-TEST_CASE("$readmemh through an invalid index loads nothing") {
-    const char* w6 = "clotho_readmem_inv_test.hex";
-    write_file(w6, "01 02 03 04 05 06\n");
-    const std::string src = std::string(R"(
-        module m;
-            logic [7:0] m1 [0:2][0:3];
-            logic [3:0] xi = 4'bx;
-            integer i;
-            initial begin
-                i = 3;  $readmemh(")") + w6 + R"(", m1[i]);
-                i = -1; $readmemh(")" + w6 + R"(", m1[i]);
-                        $readmemh(")" + w6 + R"(", m1[xi]);
-                $display("%h %h %h", m1[0][0], m1[1][0], m1[2][0]);
-                i = 1;  $readmemh(")" + w6 + R"(", m1[i]);
-                $display("%h %h %h", m1[0][0], m1[1][0], m1[2][0]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "xx xx xx\nxx 01 xx\n");
-    std::remove(w6);
-}
-
-// A load into an element or a slice wakes what waits on the memory, as a load of the
-// whole memory does, and only if it changed something.
-TEST_CASE("$readmemh into an element wakes the memory's waiters") {
-    const char* w4 = "clotho_readmem_wk_test.hex";
-    write_file(w4, "01 02 03 04\n");
-    const std::string src = std::string(R"(
-        module m;
-            logic [7:0] mem [0:2][0:3];
-            logic [7:0] y, z;
-            integer n = 0;
-            always_comb y = mem[1][0];
-            always_comb z = mem[2][3];
-            always @(mem[1][3]) n = n + 1;
-            initial begin
-                #5 $readmemh(")") + w4 + R"(", mem[1]);
-                #1 $display("%h %h %0d", y, z, n);
-                $readmemh(")" + w4 + R"(", mem[1]);
-                #1 $display("%h %h %0d", y, z, n);
-                $readmemh(")" + w4 + R"(", mem[2][0:3]);
-                #1 $display("%h %h %0d", y, z, n);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "01 xx 1\n01 xx 1\n01 04 1\n");
-    std::remove(w4);
-}
-
-// The element kinds in a slice: 4-state values with x and z, a 2-state memory (x and z
-// read as 0, LRM 21.4.2) and elements wider than 64 bits. Oracle: iverilog 13, through
-// the equivalent load of the whole memory.
-TEST_CASE("$readmem into a slice of a 4-state, 2-state and wide memory") {
-    const char* bin = "clotho_readmem_sle_test.bin";
-    const char* hx2 = "clotho_readmem_sle2_test.hex";
-    const char* hxw = "clotho_readmem_slew_test.hex";
-    write_file(bin, "0x01 1zzz 1010 xx11 0000\n");
-    write_file(hx2, "ff z1 3x 77\n");
-    write_file(hxw,
-               "DEADBEEFCAFEBABE0123456789ABCDEF\n"
-               "FEDCBA9876543210zzzzzzzzxxxxxxxx\n"
-               "00000000000000000000000000000042\n");
-    const std::string src = std::string(R"(
-        module m;
-            logic [3:0]   f [0:5];
-            bit   [7:0]   g [0:3];
-            logic [127:0] w [0:3];
-            integer i;
-            initial begin
-                $readmemb(")") + bin + R"(", f[2:4]);
-                $readmemh(")" + hx2 + R"(", g[1:3]);
-                $readmemh(")" + hxw + R"(", w[1:2]);
-                for (i = 0; i < 6; i = i + 1) $display("%b", f[i]);
-                for (i = 0; i < 4; i = i + 1) $display("%h", g[i]);
-                for (i = 0; i < 4; i = i + 1) $display("%h_%h", w[i][127:64], w[i][63:0]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "xxxx\nxxxx\n0x01\n1zzz\n1010\nxxxx\n"
-                              "00\nff\n01\n30\n"
-                              "xxxxxxxxxxxxxxxx_xxxxxxxxxxxxxxxx\n"
-                              "deadbeefcafebabe_0123456789abcdef\n"
-                              "fedcba9876543210_zzzzzzzzxxxxxxxx\n"
-                              "xxxxxxxxxxxxxxxx_xxxxxxxxxxxxxxxx\n");
-    std::remove(bin);
-    std::remove(hx2);
-    std::remove(hxw);
-}
-
-// The same targets through a hierarchical reference and a block-local array.
-TEST_CASE("$readmemh into a slice of a hierarchical or block-local memory") {
-    const char* w6 = "clotho_readmem_hl_test.hex";
-    write_file(w6, "01 02 03 04 05 06\n");
-    const std::string src = std::string(R"(
-        module sub;
-            logic [7:0] mem [0:3];
-        endmodule
-        module m;
-            sub u();
-            integer i;
-            initial begin
-                logic [7:0] loc [0:3];
-                $readmemh(")") + w6 + R"(", u.mem[1:2]);
-                $readmemh(")" + w6 + R"(", loc[2:3]);
-                for (i = 0; i < 4; i = i + 1) $display("%h %h", u.mem[i], loc[i]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "xx xx\n01 xx\n02 01\nxx 02\n");
     std::remove(w6);
 }
 
@@ -4502,67 +2415,6 @@ TEST_CASE("$fread into a slice or an element of a memory") {
     std::remove(path);
 }
 
-// LRM 21.4.1: "When loading dynamic arrays and queues, the current size of the array is
-// fixed; the array shall not be resized", so an address is an index from 0 to size - 1,
-// and the words past the end are dropped as they are past the end of a memory (21.4).
-// The queue sits in a ring that wraps (`push_front` first puts element 0 on its last
-// slot), and the load keeps its order. Oracle: iverilog 13 takes neither as a memory
-// argument, so each case is the same load of a fixed memory [0:n-1] there, whose output
-// is the expectation.
-TEST_CASE("$readmemh into a dynamic array or a queue takes the addresses 0 to size - 1") {
-    write_file("clotho_readmem_dq6_test.hex", "11 22 33 44 55 66\n");
-    write_file("clotho_readmem_dqat_test.hex", "@2 aa bb\n");
-    const std::string src = R"(
-        module m;
-            logic [7:0] d [];
-            logic [7:0] q [$];
-            logic [7:0] x0, x1, x2, x3;
-            integer i;
-            task automatic show_d;
-                for (i = 0; i < d.size(); i = i + 1) $write("%h ", d[i]);
-                $display("size=%0d", d.size());
-            endtask
-            task automatic show_q;
-                for (i = 0; i < q.size(); i = i + 1) $write("%h ", q[i]);
-                $display("size=%0d", q.size());
-            endtask
-            task automatic fresh_q(int n);
-                q.delete();
-                q.push_front(8'bx);
-                repeat (n - 1) q.push_back(8'bx);
-            endtask
-            initial begin
-                d = new[4]; $readmemh("@A6@", d);        show_d;
-                d = new[4]; $readmemh("@A6@", d, 1);     show_d;
-                d = new[4]; $readmemh("@A6@", d, 1, 2);  show_d;
-                d = new[4]; $readmemh("@A6@", d, 3, 1);  show_d;
-                d = new[4]; $readmemh("@AT@", d);        show_d;
-                d = new[2]; $readmemh("@AT@", d);        show_d;
-                fresh_q(4); $readmemh("@A6@", q);        show_q;
-                fresh_q(4); $readmemh("@A6@", q, 1);     show_q;
-                fresh_q(4); $readmemh("@A6@", q, 1, 2);  show_q;
-                fresh_q(4); $readmemh("@A6@", q, 3, 1);  show_q;
-                fresh_q(4); $readmemh("@AT@", q);        show_q;
-                fresh_q(2); $readmemh("@AT@", q);        show_q;
-                fresh_q(4); $readmemh("@A6@", q);
-                x0 = q.pop_front(); x1 = q.pop_back(); x2 = q.pop_front(); x3 = q.pop_front();
-                $display("%h %h %h %h size=%0d", x0, x1, x2, x3, q.size());
-            end
-        endmodule
-    )";
-    const std::string design =
-      with_path(with_path(src, "@A6@", "clotho_readmem_dq6_test.hex"), "@AT@", "clotho_readmem_dqat_test.hex");
-    const std::string loads = "11 22 33 44 size=4\n"
-                              "xx 11 22 33 size=4\n"
-                              "xx 11 22 xx size=4\n"
-                              "xx 33 22 11 size=4\n"
-                              "xx xx aa bb size=4\n"
-                              "xx xx size=2\n";
-    CHECK(run_capture(design) == loads + loads + "11 44 22 33 size=0\n");
-    std::remove("clotho_readmem_dq6_test.hex");
-    std::remove("clotho_readmem_dqat_test.hex");
-}
-
 // $fread fills a dynamic array or a queue the same way: LRM 21.3.4.4 gives it the
 // memory of $readmem, `start` the first address (the lowest by default) and `count` the
 // most locations loaded. Oracle: iverilog 13, through the same read of a fixed memory.
@@ -4610,98 +2462,6 @@ TEST_CASE("$fread into a dynamic array or a queue fills the words it holds") {
     CHECK(run_capture(with_path(src, "@B7@", "clotho_fread_dq_test.bin")) ==
           reads + reads + "rc=2 xx 11 22 xx size=4\nrc=3 xx xx xx 11 size=4\n" + "rc=6 1122 3344 5566 size=3\n");
     std::remove("clotho_fread_dq_test.bin");
-}
-
-// The element kinds of a dynamic array or a queue: 4-state values with x and z, a 2-state
-// element (x and z read as 0, LRM 21.4.2) and elements wider than 64 bits, the last two
-// in a queue whose ring wraps. Oracle: iverilog 13, through the same load of a fixed
-// memory (it has no 2-state element: the expectation there is derived from 21.4.2).
-TEST_CASE("$readmem into a dynamic array or a queue of 4-state, 2-state and wide elements") {
-    write_file("clotho_readmem_dqk4_test.bin", "0x01 1zzz 1010 xx11\n");
-    write_file("clotho_readmem_dqk2_test.hex", "ff z1 3x 77\n");
-    write_file("clotho_readmem_dqkw_test.hex",
-               "DEADBEEFCAFEBABE0123456789ABCDEF\n"
-               "FEDCBA9876543210zzzzzzzzxxxxxxxx\n"
-               "00000000000000000000000000000042\n");
-    const std::string src = R"(
-        module m;
-            logic [3:0]   f [];
-            bit   [7:0]   g [$];
-            logic [127:0] w [$];
-            integer i;
-            initial begin
-                f = new[4];
-                $readmemb("@K4@", f);
-                for (i = 0; i < 4; i = i + 1) $write("%b ", f[i]);
-                $write("\n");
-                g.push_front(8'hee);
-                repeat (3) g.push_back(8'hee);
-                $readmemh("@K2@", g);
-                for (i = 0; i < 4; i = i + 1) $write("%h ", g[i]);
-                $write("\n");
-                w.push_front('x);
-                repeat (2) w.push_back('x);
-                $readmemh("@KW@", w);
-                for (i = 0; i < 3; i = i + 1) $display("%h_%h", w[i][127:64], w[i][63:0]);
-            end
-        endmodule
-    )";
-    const std::string design = with_path(
-      with_path(with_path(src, "@K4@", "clotho_readmem_dqk4_test.bin"), "@K2@", "clotho_readmem_dqk2_test.hex"),
-      "@KW@", "clotho_readmem_dqkw_test.hex");
-    CHECK(run_capture(design) == "0x01 1zzz 1010 xx11 \n"
-                                 "ff 01 30 77 \n"
-                                 "deadbeefcafebabe_0123456789abcdef\n"
-                                 "fedcba9876543210_zzzzzzzzxxxxxxxx\n"
-                                 "0000000000000000_0000000000000042\n");
-    std::remove("clotho_readmem_dqk4_test.bin");
-    std::remove("clotho_readmem_dqk2_test.hex");
-    std::remove("clotho_readmem_dqkw_test.hex");
-}
-
-// A slice of a dynamic array: its words are the array's, at the positions of the slice
-// (LRM 21.4: the lowest dimension can be sliced, addresses are those of the slice), and
-// a word outside the array is dropped as 7.4.5 drops a write through an invalid index.
-// The array is 0-based and ascending (7.5), so a load of `d[...]` is the load of a fixed
-// memory [0:n-1] of the same size, which the test compares with. iverilog 13 takes no
-// slice as a memory argument; the values are derived from the clauses above.
-TEST_CASE("$readmemh into a slice of a dynamic array places its words like a fixed memory") {
-    write_file("clotho_readmem_dqs_test.hex", "11 22 33 44 55 66\n");
-    const std::string src = R"(
-        module m;
-            logic [7:0] f [0:3];
-            logic [7:0] d [];
-            integer i, k, same;
-            task automatic fresh;
-                for (i = 0; i < 4; i = i + 1) f[i] = 8'bx;
-                d = new[4];
-            endtask
-            task automatic show;
-                same = 1;
-                for (i = 0; i < 4; i = i + 1) begin
-                    $write("%h ", d[i]);
-                    if (f[i] !== d[i]) same = 0;
-                end
-                $display("same=%0d", same);
-            endtask
-            initial begin
-                fresh; $readmemh("@A6@", f[1:2]); $readmemh("@A6@", d[1:2]); show;
-                fresh; k = 3;  $readmemh("@A6@", f[k +: 2]); $readmemh("@A6@", d[k +: 2]); show;
-                fresh; k = 1;  $readmemh("@A6@", f[k -: 3]); $readmemh("@A6@", d[k -: 3]); show;
-                fresh; k = -1; $readmemh("@A6@", f[k +: 2]); $readmemh("@A6@", d[k +: 2]); show;
-                fresh; k = 'x; $readmemh("@A6@", f[k +: 2]); $readmemh("@A6@", d[k +: 2]); show;
-                fresh; $readmemh("@A6@", f[0:3], 2); $readmemh("@A6@", d[0:3], 2); show;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(with_path(src, "@A6@", "clotho_readmem_dqs_test.hex")) ==
-          "xx 11 22 xx same=1\n"
-          "xx xx xx 11 same=1\n"
-          "22 33 xx xx same=1\n"
-          "22 xx xx xx same=1\n"
-          "xx xx xx xx same=1\n"
-          "xx xx 11 22 same=1\n");
-    std::remove("clotho_readmem_dqs_test.hex");
 }
 
 // A slice of a queue, `q[a:b]` (LRM 7.10.1), is the elements from `a`, but not below 0, to `b`,
@@ -4914,109 +2674,6 @@ TEST_CASE("$fread into a slice of a queue fills the elements it selects") {
     std::remove("clotho_fread_qs_test.bin");
 }
 
-// The element kinds of a queue slice: 4-state values with x and z, a 2-state element (x and z read as
-// 0, LRM 21.4.2), elements wider than 64 bits, and a queue of fixed arrays, whose words are rows
-// (21.4.3, note 66 of docs/LRM_NOTES.md) addressed by their index in the queue. Every ring wraps (its
-// first element is on its last slot). Oracle: iverilog 13, through the same load of a memory
-// `s[lo:hi]` (it has no 2-state element: derived from 21.4.2).
-TEST_CASE("$readmem into a slice of a queue of 4-state, 2-state, wide and array elements") {
-    write_file("clotho_readmem_qsk4_test.bin", "0x01 1zzz 1010 xx11\n");
-    write_file("clotho_readmem_qsk2_test.hex", "ff z1 3x 77\n");
-    write_file("clotho_readmem_qskw_test.hex",
-               "DEADBEEFCAFEBABE0123456789ABCDEF\n"
-               "FEDCBA9876543210zzzzzzzzxxxxxxxx\n"
-               "00000000000000000000000000000042\n");
-    write_file("clotho_readmem_qskn_test.hex", "01 02 03 04 05 06 07 08 09 0a 0b 0c\n");
-    const std::string src = R"(
-        module m;
-            logic [3:0]   f [$];
-            bit   [7:0]   g [$];
-            logic [127:0] w [$];
-            logic [7:0]   qn [$][0:2];
-            logic [7:0]   row [0:2];
-            integer i, j;
-            initial begin
-                f.push_front(4'bx);
-                repeat (3) f.push_back(4'bx);
-                $readmemb("@K4@", f[1:3]);
-                for (i = 0; i < 4; i = i + 1) $write("%b ", f[i]);
-                $write("\n");
-                g.push_front(8'hee);
-                repeat (3) g.push_back(8'hee);
-                $readmemh("@K2@", g[1:2]);
-                for (i = 0; i < 4; i = i + 1) $write("%h ", g[i]);
-                $write("\n");
-                w.push_front('x);
-                repeat (3) w.push_back('x);
-                $readmemh("@KW@", w[1:$]);
-                for (i = 0; i < 4; i = i + 1) $display("%h_%h", w[i][127:64], w[i][63:0]);
-                row = '{default: 8'bx};
-                qn.push_front(row);
-                repeat (3) qn.push_back(row);
-                $readmemh("@KN@", qn[1:2]);
-                for (i = 0; i < 4; i = i + 1) begin
-                    for (j = 0; j < 3; j = j + 1) $write("%h", qn[i][j]);
-                    $write(" ");
-                end
-                $display("size=%0d", qn.size());
-            end
-        endmodule
-    )";
-    const std::string design = with_path(
-      with_path(with_path(with_path(src, "@K4@", "clotho_readmem_qsk4_test.bin"), "@K2@",
-                          "clotho_readmem_qsk2_test.hex"),
-                "@KW@", "clotho_readmem_qskw_test.hex"),
-      "@KN@", "clotho_readmem_qskn_test.hex");
-    CHECK(run_capture(design) == "xxxx 0x01 1zzz 1010 \n"
-                                 "ee ff 01 ee \n"
-                                 "xxxxxxxxxxxxxxxx_xxxxxxxxxxxxxxxx\n"
-                                 "deadbeefcafebabe_0123456789abcdef\n"
-                                 "fedcba9876543210_zzzzzzzzxxxxxxxx\n"
-                                 "0000000000000000_0000000000000042\n"
-                                 "xxxxxx 010203 040506 xxxxxx size=4\n");
-    std::remove("clotho_readmem_qsk4_test.bin");
-    std::remove("clotho_readmem_qsk2_test.hex");
-    std::remove("clotho_readmem_qskw_test.hex");
-    std::remove("clotho_readmem_qskn_test.hex");
-}
-
-// A load into a slice is a write of the queue, so it wakes what waits on an element, as a load of the
-// whole queue does, and only if it changed a leaf (LRM 9.4.2, 9.4.3): an element the slice does not
-// select is not changed, so its waiter sleeps on. Oracle: the same waits on a fixed memory in iverilog
-// 13 (see "$readmemh wakes the memory's waiters only when it changes it"); iverilog has no queue slice.
-TEST_CASE("a load into a slice of a queue wakes the waiters of its elements") {
-    write_file("clotho_readmem_qsw_test.hex", "11 22 33 44 55 66\n");
-    write_file("clotho_fread_qsw_test.bin", "\xaa\xbb\xcc\xdd");
-    const std::string src = R"(
-        module m;
-            logic [7:0] q [$];
-            integer at2 = -1, again2 = -1, atw = -1, at_far = -1, at_f = -1, fd, rc;
-            initial begin
-                repeat (6) q.push_back(8'bx);
-                repeat (2) q.push_front(q.pop_back());
-            end
-            initial begin #1; @(q[2]) at2 = $time; @(q[2]) again2 = $time; end
-            initial begin #1; wait (q[3] == 8'h22) atw = $time; end
-            initial begin #1; @(q[5]) at_far = $time; end
-            initial begin #8; @(q[1]) at_f = $time; end
-            initial begin
-                #5 $readmemh("@A6@", q[2:3]);
-                #1 $display("%0d %0d %0d", at2, atw, at_far);
-                $readmemh("@A6@", q[2:3]);
-                #1 $display("%0d", again2);
-                #3 fd = $fopen("@AA@", "rb");
-                rc = $fread(q[1:2], fd);
-                $fclose(fd);
-                #1 $display("rc=%0d at_f=%0d %h", rc, at_f, q[1]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(with_path(with_path(src, "@A6@", "clotho_readmem_qsw_test.hex"), "@AA@",
-                                "clotho_fread_qsw_test.bin")) == "5 5 -1\n-1\nrc=2 at_f=10 aa\n");
-    std::remove("clotho_readmem_qsw_test.hex");
-    std::remove("clotho_fread_qsw_test.bin");
-}
-
 // A queue that is a member of an unpacked struct (alone or in an array of them), a property of a
 // class object (static too), a member of the interface a virtual interface handle names, a queue
 // of another instance, a `ref` argument, a local of a task, an element of a queue of queues or an
@@ -5117,141 +2774,6 @@ TEST_CASE("$readmem and $fread into a slice of a queue held by a struct, a class
                                                                   "11 22 22 xx rc=2\n");
     std::remove("clotho_readmem_qsh_test.hex");
     std::remove("clotho_fread_qsh_test.bin");
-}
-
-// A dynamic array of fixed arrays is a memory of two dimensions whose highest has the
-// array's size: the file fills it row-major and an address names a row (21.4.3, note 66
-// of docs/LRM_NOTES.md). The first load has the same output in iverilog 13 for a fixed
-// `m[0:1][0:2]`; the others are derived from 21.4.3 (iverilog takes addresses as leaf
-// indices).
-TEST_CASE("$readmemh into a dynamic array of fixed arrays, an element or a slice of one") {
-    write_file("clotho_readmem_dqn_test.hex", "01 02 03 04 05 06 07 08 09 0a 0b 0c\n");
-    const std::string src = R"(
-        module m;
-            logic [7:0] d [][0:2];
-            integer i, j;
-            task automatic show;
-                for (i = 0; i < d.size(); i = i + 1) begin
-                    for (j = 0; j < 3; j = j + 1) $write("%h", d[i][j]);
-                    $write(" ");
-                end
-                $display("size=%0d", d.size());
-            endtask
-            initial begin
-                d = new[2]; $readmemh("@T12@", d);         show;
-                d = new[2]; $readmemh("@T12@", d[1]);      show;
-                d = new[2]; $readmemh("@T12@", d, 1);      show;
-                d = new[2]; $readmemh("@T12@", d[0][1:2]); show;
-                d = new[2]; $readmemh("@T12@", d[5]);      show;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(with_path(src, "@T12@", "clotho_readmem_dqn_test.hex")) ==
-          "010203 040506 size=2\n"
-          "xxxxxx 010203 size=2\n"
-          "xxxxxx 010203 size=2\n"
-          "xx0102 xxxxxx size=2\n"
-          "xxxxxx xxxxxx size=2\n");
-    std::remove("clotho_readmem_dqn_test.hex");
-}
-
-// An empty dynamic array or queue has no address, so the load names no word: nothing is
-// opened or read, and `$fread` returns 0 and leaves the file where it was (note 67 of
-// docs/LRM_NOTES.md gives a fixed array the same rule for a target that names no word).
-TEST_CASE("a load into an empty dynamic array or queue does nothing") {
-    write_file("clotho_readmem_dqe_test.hex", "11 22 33 44 55 66\n");
-    write_file("clotho_fread_dqe_test.bin", std::string("\x11\x22\x33\x44\x55\x66\x77", 7));
-    const std::string src = R"(
-        module m;
-            logic [7:0] d [];
-            logic [7:0] q [$];
-            integer fd, rc;
-            initial begin
-                $readmemh("@A6@", d);
-                $readmemh("@A6@", q);
-                fd = $fopen("@B7@", "rb");
-                rc = $fread(d, fd);
-                $display("%0d %0d %0d first=%0h", d.size(), q.size(), rc, $fgetc(fd));
-                rc = $fread(q, fd);
-                $display("rc=%0d first=%0h", rc, $fgetc(fd));
-                $fclose(fd);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(with_path(with_path(src, "@A6@", "clotho_readmem_dqe_test.hex"), "@B7@",
-                                "clotho_fread_dqe_test.bin")) == "0 0 0 first=11\nrc=0 first=22\n");
-    std::remove("clotho_readmem_dqe_test.hex");
-    std::remove("clotho_fread_dqe_test.bin");
-}
-
-// A load is a write of the dynamic array or queue, so it wakes what waits on an
-// element: an event control, a level wait, whichever the load, and only if it changed a
-// leaf (LRM 9.4.2, 9.4.3). The wake is the container's, as an element store's. Oracle:
-// the same waits on a fixed memory in iverilog 13 (see "$readmemh wakes the memory's
-// waiters only when it changes it"); iverilog has no dynamic array to wait on.
-TEST_CASE("a load into a dynamic array or a queue wakes the waiters of its elements") {
-    write_file("clotho_readmem_dqw_test.hex", "11 22 33 44 55 66\n");
-    write_file("clotho_fread_dqw_test.bin", "\xaa\xbb\xcc\xdd");
-    const std::string src = R"(
-        module m;
-            logic [7:0] d [];
-            logic [7:0] q [$];
-            integer at_d = -1, again_d = -1, at_q = -1, again_q = -1, at_wd = -1, at_wq = -1, at_f = -1, fd, rc;
-            initial begin
-                d = new[3];
-                q.push_front(8'bx);
-                q.push_back(8'bx);
-                q.push_back(8'bx);
-            end
-            initial begin #1; @(d[1]) at_d = $time; @(d[1]) again_d = $time; end
-            initial begin #1; @(q[1]) at_q = $time; @(q[1]) again_q = $time; end
-            initial begin #1; wait (d[2] == 8'h33) at_wd = $time; end
-            initial begin #1; wait (q[2] == 8'h33) at_wq = $time; end
-            initial begin #8; @(d[0]) at_f = $time; end
-            initial begin
-                #5 $readmemh("@A6@", d);
-                $readmemh("@A6@", q);
-                #1 $display("%0d %0d %0d %0d", at_d, at_q, at_wd, at_wq);
-                $readmemh("@A6@", d);
-                $readmemh("@A6@", q);
-                #1 $display("%0d %0d", again_d, again_q);
-                #3 fd = $fopen("@AA@", "rb");
-                rc = $fread(d, fd);
-                $fclose(fd);
-                #1 $display("rc=%0d at_f=%0d %h", rc, at_f, d[0]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(with_path(with_path(src, "@A6@", "clotho_readmem_dqw_test.hex"), "@AA@",
-                                "clotho_fread_dqw_test.bin")) == "5 5 5 5\n-1 -1\nrc=3 at_f=10 aa\n");
-    std::remove("clotho_readmem_dqw_test.hex");
-    std::remove("clotho_fread_dqw_test.bin");
-}
-
-// A dynamic array that is a local of a task is a target like any other.
-TEST_CASE("a load into a dynamic array local to a task") {
-    write_file("clotho_readmem_dql_test.hex", "11 22 33 44 55 66\n");
-    write_file("clotho_fread_dql_test.bin", std::string("\x11\x22\x33\x44\x55\x66\x77", 7));
-    const std::string src = R"(
-        module m;
-            task automatic load(string f);
-                logic [7:0] loc [];
-                int fd, rc;
-                loc = new[3];
-                $readmemh(f, loc);
-                $display("%h %h %h", loc[0], loc[1], loc[2]);
-                fd = $fopen("@B7@", "rb");
-                rc = $fread(loc, fd);
-                $fclose(fd);
-                $display("rc=%0d %h %h %h", rc, loc[0], loc[1], loc[2]);
-            endtask
-            initial load("@A6@");
-        endmodule
-    )";
-    CHECK(run_capture(with_path(with_path(src, "@A6@", "clotho_readmem_dql_test.hex"), "@B7@",
-                                "clotho_fread_dql_test.bin")) == "11 22 33\nrc=3 11 22 33\n");
-    std::remove("clotho_readmem_dql_test.hex");
-    std::remove("clotho_fread_dql_test.bin");
 }
 
 // A queue of fixed arrays is a memory of two dimensions whose highest is the queue: the
@@ -5384,248 +2906,22 @@ TEST_CASE("$readmem and $fread into a struct member or a member of an array of s
             end
         endmodule
     )";
-    const std::string design = with_path(with_path(with_path(src, "@A6@", "clotho_readmem_st_test.hex"), "@Z@",
-                                                   "clotho_readmem_stz_test.bin"),
-                                         "@B5@", "clotho_fread_st_test.bin");
-    CHECK(run_capture(design) ==
-          "11 22 33 44 same=1 a=aaaa5555 b=1234\n"
-          "xx 11 22 xx same=1 a=aaaa5555 b=1234\n"
-          "xx 33 22 11 same=1 a=aaaa5555 b=1234\n"
-          "xx xx xx 11 same=1 a=aaaa5555 b=1234\n"
-          "xxxxxxxx/1/10 xxxxxxxx/2/11 11223344/3/12 \n"
-          "xxxxxxxx/1/10 xxxxxxxx/2/11 xxxxxxxx/3/12 \n"
-          "rc=4 11 22 33 44 same=0 a=aaaa5555 b=1234\n"
-          "0x01 1zzz\n"
-          "5 5\n");
+    const std::string design =
+      with_path(with_path(with_path(src, "@A6@", "clotho_readmem_st_test.hex"), "@Z@", "clotho_readmem_stz_test.bin"),
+                "@B5@",
+                "clotho_fread_st_test.bin");
+    CHECK(run_capture(design) == "11 22 33 44 same=1 a=aaaa5555 b=1234\n"
+                                 "xx 11 22 xx same=1 a=aaaa5555 b=1234\n"
+                                 "xx 33 22 11 same=1 a=aaaa5555 b=1234\n"
+                                 "xx xx xx 11 same=1 a=aaaa5555 b=1234\n"
+                                 "xxxxxxxx/1/10 xxxxxxxx/2/11 11223344/3/12 \n"
+                                 "xxxxxxxx/1/10 xxxxxxxx/2/11 xxxxxxxx/3/12 \n"
+                                 "rc=4 11 22 33 44 same=0 a=aaaa5555 b=1234\n"
+                                 "0x01 1zzz\n"
+                                 "5 5\n");
     std::remove("clotho_readmem_st_test.hex");
     std::remove("clotho_readmem_stz_test.bin");
     std::remove("clotho_fread_st_test.bin");
-}
-
-// A class property is an array in the object's body, reached through the handle (a derived
-// class's handle and a method's implicit `this` included), or a shared slot when static.
-// A dynamic array or queue property wakes `wait` through its change notifier. Oracle: the
-// same load of a fixed memory in iverilog 13 (it has no class), compared by value.
-TEST_CASE("$readmem and $fread into a class property, static or not") {
-    write_file("clotho_readmem_cl_test.hex", "11 22 33 44 55 66\n");
-    write_file("clotho_readmem_cl2_test.hex", "@2 aa bb\n");
-    write_file("clotho_fread_cl_test.bin", std::string("\x11\x22\x33\x44\x55", 5));
-    const std::string src = R"(
-        class C;
-            int a;
-            logic [7:0] mem [0:3];
-            logic [7:0] d [];
-            logic [7:0] q [$];
-            static logic [7:0] smem [0:3];
-            int b;
-            function new();
-                a = 32'h11111111; b = 32'h22222222;
-                d = new[4];
-                q.push_front(8'bx); q.push_back(8'bx); q.push_back(8'bx); q.push_back(8'bx);
-            endfunction
-            function void load(string f);
-                $readmemh(f, mem);
-            endfunction
-        endclass
-        class D extends C;
-            int c;
-        endclass
-        module m;
-            C obj;
-            D dobj;
-            integer i, fd, rc, at_d = -1, at_s = -1;
-            task automatic show(C o);
-                for (i = 0; i < 4; i = i + 1) $write("%h ", o.mem[i]);
-                $write("| ");
-                for (i = 0; i < 4; i = i + 1) $write("%h ", o.d[i]);
-                $write("| ");
-                for (i = 0; i < 4; i = i + 1) $write("%h ", o.q[i]);
-                $display("| a=%h b=%h", o.a, o.b);
-            endtask
-            initial begin #1; wait (obj.d[2] == 8'h33) at_d = $time; end
-            initial begin #1; @(C::smem[1]) at_s = $time; end
-            initial begin
-                obj = new;
-                #5;
-                $readmemh("@A6@", obj.mem);
-                $readmemh("@A6@", obj.d);
-                $readmemh("@A6@", obj.q, 1, 2);
-                show(obj);
-                $readmemh("@A2@", obj.mem);
-                show(obj);
-                obj = new; obj.load("@A6@"); show(obj);
-                dobj = new; $readmemh("@A6@", dobj.mem); $readmemh("@A2@", dobj.d, 1); show(dobj);
-                obj = dobj; $readmemh("@A2@", obj.mem); show(dobj);
-                fd = $fopen("@B5@", "rb"); rc = $fread(obj.d, fd); $fclose(fd);
-                $display("rc=%0d", rc);
-                $readmemh("@A6@", C::smem);
-                $readmemh("@A2@", obj.smem, 1);
-                for (i = 0; i < 4; i = i + 1) $write("%h ", C::smem[i]);
-                $display("");
-                #1 $display("%0d %0d", at_d, at_s);
-            end
-        endmodule
-    )";
-    const std::string design = with_path(with_path(with_path(src, "@A6@", "clotho_readmem_cl_test.hex"), "@A2@",
-                                                   "clotho_readmem_cl2_test.hex"),
-                                         "@B5@", "clotho_fread_cl_test.bin");
-    CHECK(run_capture(design) == "11 22 33 44 | 11 22 33 44 | xx 11 22 xx | a=11111111 b=22222222\n"
-                                 "11 22 aa bb | 11 22 33 44 | xx 11 22 xx | a=11111111 b=22222222\n"
-                                 "11 22 33 44 | xx xx xx xx | xx xx xx xx | a=11111111 b=22222222\n"
-                                 "11 22 33 44 | xx xx aa bb | xx xx xx xx | a=11111111 b=22222222\n"
-                                 "11 22 aa bb | xx xx aa bb | xx xx xx xx | a=11111111 b=22222222\n"
-                                 "rc=4\n"
-                                 "11 22 aa bb \n"
-                                 "5 5\n");
-    std::remove("clotho_readmem_cl_test.hex");
-    std::remove("clotho_readmem_cl2_test.hex");
-    std::remove("clotho_fread_cl_test.bin");
-}
-
-// A member of an interface instance reached through a virtual interface handle (LRM 25.9)
-// is loaded in the instance the handle names, and only there: a waiter that named the
-// instance directly and one that waits through a handle both hear the load, the twin's
-// does not. Whole memory, start and finish, a slice at a variable position, a row of a
-// two-dimensional memory, a dynamic array, a queue, an array inside a struct member and
-// `$fread` take the words a fixed memory takes (LRM 21.4, 21.3.4.4; iverilog 13 has no
-// interface, so the values are those of the same load of a fixed memory). A container
-// member's waiter hears the load as it hears a mutation (9.4.3).
-TEST_CASE("$readmem and $fread into a member through a virtual interface") {
-    write_file("clotho_readmem_vif_test.hex", "11 22 33 44 55 66\n");
-    write_file("clotho_fread_vif_test.bin", std::string("\x11\x22\x33\x44\x55", 5));
-    const std::string src = R"(
-        interface ifc;
-            int a;
-            logic [7:0] mem [0:3];
-            int b;
-            logic [7:0] mm [0:1][0:2];
-            logic [7:0] d [];
-            logic [7:0] q [$];
-            typedef struct { int x; logic [7:0] sm [0:1]; } s_t;
-            s_t st;
-        endinterface
-        module m;
-            ifc u1(), u2();
-            virtual ifc v, v2;
-            integer at_d = -1, at_v = -1, at_o = -1, at_w = -1, fd, rc, k;
-            task automatic show(string s, virtual ifc h);
-                $display("%s %h %h %h %h a=%0d b=%0d", s, h.mem[0], h.mem[1], h.mem[2], h.mem[3], h.a, h.b);
-            endtask
-            initial begin u1.a = 1; u1.b = 2; u2.a = 3; u2.b = 4; u2.d = new[3]; u2.q = {8'bx, 8'bx, 8'bx}; end
-            initial begin v2 = u2; #1; @(v2.mem[1]) at_v = $time; end
-            initial begin #1; @(u2.mem[1]) at_d = $time; end
-            initial begin #1; @(u1.mem[1]) at_o = $time; end
-            initial begin #1; wait (u2.d[1] == 8'h22) at_w = $time; end
-            initial begin
-                v = u2; #5;
-                $readmemh("@A6@", v.mem);
-                #1 show("u1", u1); show("u2", v);
-                $display("at %0d %0d %0d", at_d, at_v, at_o);
-                $readmemh("@A6@", v.mem, 1, 2); show("u2s", v);
-                k = 2; $readmemh("@A6@", v.mem[k +: 2]); show("u2k", v);
-                $readmemh("@A6@", v.mm[1]); $display("mm %h %h %h %h", u2.mm[1][0], u2.mm[1][1], u2.mm[1][2], u2.mm[0][0]);
-                $readmemh("@A6@", v.d); #1 $display("d %h %h %h at_w=%0d", u2.d[0], u2.d[1], u2.d[2], at_w);
-                $readmemh("@A6@", v.q, 1); $display("q %h %h %h", u2.q[0], u2.q[1], u2.q[2]);
-                $readmemh("@A6@", v.st.sm); $display("sm %h %h x=%0d", u2.st.sm[0], u2.st.sm[1], u2.st.x);
-                fd = $fopen("@B5@", "rb"); rc = $fread(v.mem, fd, 1, 2); $fclose(fd);
-                $display("rc=%0d", rc); show("fr", v);
-                #2 v = u1; $readmemh("@A6@", v.mem); show("u1", u1);
-                #1 $display("at %0d %0d %0d", at_d, at_v, at_o);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(with_path(with_path(src, "@A6@", "clotho_readmem_vif_test.hex"), "@B5@",
-                                "clotho_fread_vif_test.bin")) ==
-          "u1 xx xx xx xx a=1 b=2\n"
-          "u2 11 22 33 44 a=3 b=4\n"
-          "at 5 5 -1\n"
-          "u2s 11 11 22 44 a=3 b=4\n"
-          "u2k 11 11 11 22 a=3 b=4\n"
-          "mm 11 22 33 xx\n"
-          "d 11 22 33 at_w=6\n"
-          "q xx 11 22\n"
-          "sm 11 22 x=0\n"
-          "rc=2\n"
-          "fr 11 11 22 22 a=3 b=4\n"
-          "u1 11 22 33 44 a=1 b=2\n"
-          "at 5 5 9\n");
-    std::remove("clotho_readmem_vif_test.hex");
-    std::remove("clotho_fread_vif_test.bin");
-}
-
-// An `@` address of the file outside the range the task names is an error that ends the load,
-// the words before it staying loaded (LRM 21.4: "the addresses in the data file shall be within
-// the address range specified by the system task arguments; otherwise, an error message is
-// issued, and the load operation is terminated"). The range is `start` through `finish`,
-// `start` through the highest address when only `start` is given, else the whole memory.
-// Oracle: iverilog 13 loads the same words and names the same addresses and ranges, for a
-// descending task range, a descending declaration and a memory that starts above 0 too.
-TEST_CASE("$readmem ends the load at a file address outside the range the task names") {
-    write_file("clotho_readmem_ar1.hex", "aa bb\n@1 cc dd\n");
-    write_file("clotho_readmem_ar2.hex", "aa bb\n@6 cc dd\n");
-    write_file("clotho_readmem_ar3.hex", "aa bb\n@9 cc dd\n@3 ee\n");
-    write_file("clotho_readmem_ar4.hex", "@5 aa @2 bb cc\n");
-    write_file("clotho_readmem_ar5.hex", "aa bb\n@1\n");
-    write_file("clotho_readmem_ar6.hex", "@1 aa bb\n");
-    std::string design = R"(
-        module m;
-            logic [7:0] mem [0:7];
-            logic [7:0] desc [7:0];
-            logic [7:0] off [2:9];
-            integer i;
-            task automatic fresh;
-                for (i = 0; i < 8; i = i + 1) begin mem[i] = 8'hxx; desc[i] = 8'hxx; end
-                for (i = 2; i < 10; i = i + 1) off[i] = 8'hxx;
-            endtask
-            task automatic show;
-                for (i = 0; i < 8; i = i + 1) $write("%h ", mem[i]);
-                $display("");
-            endtask
-            initial begin
-                fresh; $readmemh("@R1@", mem, 2, 5); show;
-                fresh; $readmemh("@R2@", mem, 2, 5); show;
-                fresh; $readmemh("@R1@", mem, 2); show;
-                fresh; $readmemh("@R2@", desc, 5, 2);
-                for (i = 0; i < 8; i = i + 1) $write("%h ", desc[i]);
-                $display("");
-                fresh; $readmemh("@R3@", mem); show;
-                fresh; $readmemh("@R4@", mem, 2, 5); show;
-                fresh; $readmemh("@R5@", mem, 2, 5); show;
-                fresh; $readmemh("@R6@", off);
-                for (i = 2; i < 10; i = i + 1) $write("%h ", off[i]);
-                $display("");
-            end
-        endmodule
-    )";
-    for (int k = 1; k <= 6; ++k) {
-        design = with_path(design, "@R" + std::to_string(k) + "@", "clotho_readmem_ar" + std::to_string(k) + ".hex");
-    }
-    CHECK(run_capture(design) == "xx xx aa bb xx xx xx xx \n"
-                                 "xx xx aa bb xx xx xx xx \n"
-                                 "xx xx aa bb xx xx xx xx \n"
-                                 "xx xx xx xx bb aa xx xx \n"
-                                 "aa bb xx xx xx xx xx xx \n"
-                                 "xx xx bb cc xx aa xx xx \n"
-                                 "xx xx aa bb xx xx xx xx \n"
-                                 "xx xx xx xx xx xx xx xx \n");
-    const std::string err = run_capture_stderr(design);
-    const auto        has = [&](const char* file, int addr, const char* range) {
-        return err.find("error: $readmemh: address " + std::to_string(addr) + " in 'clotho_readmem_" + file +
-                        ".hex' is outside the address range " + range + " of the load") != std::string::npos;
-    };
-    CHECK(has("ar1", 1, "[2:5]"));
-    CHECK(has("ar2", 6, "[2:5]"));
-    CHECK(has("ar1", 1, "[2:7]"));
-    CHECK(has("ar2", 6, "[5:2]"));
-    CHECK(has("ar3", 9, "[0:7]"));
-    CHECK(has("ar5", 1, "[2:5]"));
-    CHECK(has("ar6", 1, "[2:9]"));
-    CHECK(count_substr(err, "error:") == 7);
-    // A load that an error ended, or whose file has addresses, is not short of words.
-    CHECK(err.find("holds fewer") == std::string::npos);
-    for (int k = 1; k <= 6; ++k) {
-        std::remove(("clotho_readmem_ar" + std::to_string(k) + ".hex").c_str());
-    }
 }
 
 // A slice's own range bounds the addresses of a load (LRM 21.4: "When slice syntax is used in
@@ -5676,51 +2972,6 @@ TEST_CASE("$readmem into a slice with a start or finish outside its range loads 
     std::remove("clotho_readmem_sl1.hex");
 }
 
-// One rule for the addresses of a slice: `a[2 +: 4]` is `a[2:5]` (LRM 11.5.1) and 21.4 has start
-// and finish "fall within the bounds of the slice's range", so both spellings are addressed 2 to 5
-// (for a descending array `b[5 -: 4]` is `b[5:2]`), for a fixed array and a dynamic array alike.
-// Oracle: iverilog 13 has no slice; each case is the load of the whole memory with the same start
-// and finish, and a start or finish outside the range is derived from 21.4.
-TEST_CASE("$readmem into an indexed slice is addressed by the indices it selects") {
-    write_file("clotho_readmem_ix_test.hex", "01 02 03 04 05 06\n");
-    const std::string src = R"(
-        module m;
-            logic [7:0] a [0:7];
-            logic [7:0] b [7:0];
-            logic [7:0] d [];
-            integer i, k;
-            task automatic fresh;
-                d = new[8];
-                for (i = 0; i < 8; i = i + 1) begin a[i] = 8'hxx; b[i] = 8'hxx; d[i] = 8'hxx; end
-            endtask
-            task automatic show;
-                for (i = 0; i < 8; i = i + 1) $write("%h%h%h ", a[i], b[i], d[i]);
-                $display("");
-            endtask
-            initial begin
-                fresh; k = 2; $readmemh("@F@", a[k +: 4], 4);    show;
-                fresh; k = 2; $readmemh("@F@", a[k +: 4], 5, 3); show;
-                fresh; k = 5; $readmemh("@F@", b[k -: 4], 3);    show;
-                fresh; k = 2; $readmemh("@F@", d[k +: 4], 4);    show;
-                fresh; k = 2; $readmemh("@F@", a[k +: 4], 1);    show;
-                fresh; k = 2; $readmemh("@F@", d[k +: 4], 2, 6); show;
-            end
-        endmodule
-    )";
-    const std::string design = with_path(src, "@F@", "clotho_readmem_ix_test.hex");
-    const std::string none = "xxxxxx xxxxxx xxxxxx xxxxxx xxxxxx xxxxxx xxxxxx xxxxxx \n";
-    CHECK(run_capture(design) == "xxxxxx xxxxxx xxxxxx xxxxxx 01xxxx 02xxxx xxxxxx xxxxxx \n"
-                                 "xxxxxx xxxxxx xxxxxx 03xxxx 02xxxx 01xxxx xxxxxx xxxxxx \n"
-                                 "xxxxxx xxxxxx xxxxxx xx01xx xx02xx xx03xx xxxxxx xxxxxx \n"
-                                 "xxxxxx xxxxxx xxxxxx xxxxxx xxxx01 xxxx02 xxxxxx xxxxxx \n" +
-                                   none + none);
-    const std::string err = run_capture_stderr(design);
-    CHECK(count_substr(err, "error: $readmemh: start address 1 is outside the slice range [2:5]") == 1);
-    CHECK(count_substr(err, "error: $readmemh: finish address 6 is outside the slice range [2:5]") == 1);
-    CHECK(count_substr(err, "error:") == 2);
-    std::remove("clotho_readmem_ix_test.hex");
-}
-
 // 21.4 has start and finish within the range of a slice; a whole memory takes the rule by analogy
 // (docs/LRM_NOTES.md note 73): a start or finish outside its bounds, in either direction, is a located
 // error, nothing is loaded and the simulation goes on. Oracle: iverilog 13 ("Start|Finish address N is
@@ -5761,6 +3012,218 @@ TEST_CASE("$readmem with a start or finish outside a whole memory loads nothing"
     CHECK(count_substr(err, "error: $readmemh: finish address -1 is outside the memory range [0:7]") == 2);
     CHECK(count_substr(err, "error: $readmemh: start address 9 is outside the memory range [0:7]") == 2);
     std::remove("clotho_readmem_wm_test.hex");
+}
+
+// LRM 21.5: the task reads the array, and an existing file is overwritten. A slice or row without
+// storage reads as x (7.4.5, Table 7-1), an absent container as empty; neither creates an entry.
+// A start or finish outside the array, or unknown, is an error that leaves the file alone.
+TEST_CASE("$writemem writes what a read of its array gives") {
+    const std::string                         design  = R"(
+        module m;
+            logic [7:0] d [];
+            logic [7:0] mem [0:3] = '{8'h10, 8'h11, 8'h12, 8'h13};
+            logic [7:0] rows [0:1][0:1] = '{default: 8'h07};
+            logic [7:0] nest [int][2];
+            int         queues [int][$];
+            string      name = "clotho_writemem_slice.hex";
+            logic [8*23-1:0] packed_name = "clotho_writemem_row.hex";
+            int at = 1, r = 5;
+            logic [3:0] unknown = 'x;
+            initial begin
+                $writememh("clotho_writemem_empty.hex", d);
+                $writememh("clotho_writemem_entry.hex", queues[5]);
+                $writememh(name, mem[at -: 3]);
+                $writememh("clotho_writemem_base.hex", mem[unknown +: 2]);
+                $writememh(packed_name, rows[r]);
+                $writememh("clotho_writemem_absent.hex", nest[5]);
+                $writememh("clotho_writemem_kept.hex", mem, 0, 4);
+                $writememh("clotho_writemem_kept.hex", mem, unknown);
+                $writememh("clotho_writemem_kept.hex", rows[r], 2);
+                $writememh("clotho_writemem_kept.hex", d, 0);
+                $writememh("clotho_writemem_kept.hex", mem[1:3], 0);
+                $writememh("clotho_writemem_kept.hex", mem[1:3], 1, 4);
+                $writememh("/nonexistent/clotho.hex", mem);
+                $display("%0d %0d", nest.num(), queues.num());
+            end
+        endmodule
+    )";
+    const std::pair<const char*, const char*> files[] = {
+        { "clotho_writemem_empty.hex", "" },
+        { "clotho_writemem_entry.hex", "" },
+        { "clotho_writemem_slice.hex", "xx\n10\n11\n" },
+        { "clotho_writemem_base.hex", "xx\nxx\n" },
+        { "clotho_writemem_row.hex", "xx\nxx\n" },
+        { "clotho_writemem_absent.hex", "xx\nxx\n" },
+        { "clotho_writemem_kept.hex", "stale\n" },
+    };
+    for (const auto& [path, text] : files) {
+        write_file(path, "stale\n");
+    }
+    CHECK(run_capture(design) == "0 0\n");
+    for (const auto& [path, text] : files) {
+        CAPTURE(std::string_view(path));
+        CHECK(read_file(path) == text);
+    }
+    const std::string err = run_capture_stderr(design);
+    CHECK(err.find("$writememh: finish address 4 is outside the memory range [0:3]") != std::string::npos);
+    CHECK(err.find("$writememh: start address 0 is outside the slice range [1:3]") != std::string::npos);
+    CHECK(err.find("$writememh: finish address 4 is outside the slice range [1:3]") != std::string::npos);
+    CHECK(err.find("$writememh: the start or finish address has an x or z bit") != std::string::npos);
+    CHECK(err.find("$writememh: start address 2 is outside the memory range [0:1]") != std::string::npos);
+    CHECK(err.find("$writememh: cannot open file '/nonexistent/clotho.hex'") != std::string::npos);
+    for (const auto& [path, text] : files) {
+        std::remove(path);
+    }
+}
+
+// The addresses of a load bound a write of the same call: in both orders, of rows, of a slice and
+// of an associative array, whose `@` addresses are hexadecimal for $writememb too (LRM 21.4).
+TEST_CASE("$writemem with addresses loads back through $readmem") {
+    CHECK(run_capture(R"(
+        module m;
+            class C; logic [4:0] w [0:1]; endclass
+            logic [7:0] rows [0:3][0:1], rows_back [0:3][0:1];
+            logic [7:0] mem [0:4] = '{8'h00, 8'h11, 8'h22, 8'h33, 8'h44};
+            logic [7:0] back [0:4] = '{default: 8'hee};
+            logic [7:0] aa [int], aa_back [int];
+            C c, c2;
+            initial begin
+                foreach (rows[i, j]) rows[i][j] = 8'(16 * i + j);
+                $writememh("clotho_writemem_rt.hex", rows, 2, 1);
+                $readmemh("clotho_writemem_rt.hex", rows_back, 2, 1);
+                $display("%h %h %h %h", rows_back[0][0], rows_back[1][1], rows_back[2][0], rows_back[3][0]);
+                $writememh("clotho_writemem_rt.hex", mem[1:3], 2, 3);
+                $readmemh("clotho_writemem_rt.hex", back[1:3], 2, 3);
+                $display("%h %h %h %h %h", back[0], back[1], back[2], back[3], back[4]);
+                aa[1] = 1; aa[5] = 5; aa[26] = 26;
+                $writememb("clotho_writemem_rt.bin", aa, 26, 5);
+                $readmemb("clotho_writemem_rt.bin", aa_back, 26, 5);
+                foreach (aa_back[i]) $display("%0d %0d", i, aa_back[i]);
+                c = new; c2 = new;
+                c.w = '{5'bz0101, 5'bx0101};
+                $writememh("clotho_writemem_rt.hex", c.w);
+                $readmemh("clotho_writemem_rt.hex", c2.w);
+                $display("%b %b", c2.w[0], c2.w[1]);
+            end
+        endmodule
+    )") == "xx 11 20 xx\nee ee 22 33 ee\n5 5\n26 26\nz0101 x0101\n");
+    std::remove("clotho_writemem_rt.hex");
+    std::remove("clotho_writemem_rt.bin");
+}
+
+// The addresses of an unsigned index order as unsigned numbers, and one its type lacks is an error.
+TEST_CASE("$writemem orders the addresses of an associative array as its index does") {
+    write_file("clotho_writemem_kept.hex", "stale\n");
+    const std::string err = run_capture_stderr(R"(
+        module m;
+            logic [7:0] a [bit [63:0]], by [byte], w [bit [31:0]];
+            initial begin
+                a[64'h1000] = 8'h11;
+                a[64'hffff_ffff_8000_0000] = 8'h22;
+                $writememh("clotho_writemem_high.hex", a, 64'h2000, 64'hffff_ffff_ffff_ffff);
+                by[1] = 1;
+                $writememh("clotho_writemem_kept.hex", by, 300);
+                $writememh("clotho_writemem_kept.hex", w, 64'hffff_ffff_ffff_fff0);
+            end
+        endmodule
+    )");
+    CHECK(read_file("clotho_writemem_high.hex") == "@ffffffff80000000\n22\n");
+    CHECK(read_file("clotho_writemem_kept.hex") == "stale\n");
+    CHECK(err.find("$writememh: start address 300 is outside the index type of the array") != std::string::npos);
+    CHECK(err.find("start address 18446744073709551600 is outside the index type") != std::string::npos);
+    std::remove("clotho_writemem_high.hex");
+    std::remove("clotho_writemem_kept.hex");
+}
+
+// A queue slice is clipped to the queue (LRM 7.10.1), unlike a slice of a fixed array, and a digit
+// with only some bits unknown is written as %h shows it (21.2.1.3). The task reads its array, so a
+// net array, a parameter and a memory another process drives are all legal.
+TEST_CASE("$writemem writes a clipped queue slice and arrays that nothing may assign") {
+    CHECK(run_capture(R"(
+        module m;
+            logic [7:0] q [$] = '{8'h11, 8'h22, 8'h33};
+            localparam logic [3:0] P [0:1] = '{4'b1x0z, 4'h2};
+            wire [3:0] net [0:1];
+            assign net[0] = 4'h3, net[1] = 4'h4;
+            task automatic show();
+                int fd;
+                string line;
+                fd = $fopen("clotho_writemem_q.hex", "r");
+                while ($fgets(line, fd) != 0) $write("%s", line);
+                $fclose(fd);
+                $display("-");
+            endtask
+            initial begin
+                #1;
+                $writememh("clotho_writemem_q.hex", q[1:5]);
+                show();
+                $writememh("clotho_writemem_q.hex", q[2:1]);
+                show();
+                $writememh("clotho_writemem_q.hex", P);
+                show();
+                $writememh("clotho_writemem_q.hex", net);
+                show();
+            end
+        endmodule
+    )") == "22\n33\n-\n-\nX\n2\n-\n3\n4\n-\n");
+    std::remove("clotho_writemem_q.hex");
+}
+
+// $writemem takes the arrays $readmem does (LRM 21.5, 7.4.3).
+TEST_CASE("$writemem rejects a packed variable and an array of reals") {
+    CHECK_FALSE(lower_text(R"(module m; logic [7:0] v; initial $writememh("f", v); endmodule)").ok);
+    CHECK_FALSE(lower_text(R"(module m; real r [0:1]; initial $writememh("f", r); endmodule)").ok);
+}
+
+// An address is judged as the whole argument, with its own width and sign: cut to 64 bits it
+// would select other words.
+TEST_CASE("$writemem rejects an address that 64 bits do not hold") {
+    write_file("clotho_writemem_kept.hex", "stale\n");
+    const std::string err = run_capture_stderr(R"(
+        module m;
+            logic [7:0] mem [0:3], n [-2:2];
+            logic [7:0] a [bit [71:0]], s [bit signed [71:0]];
+            initial begin
+                $writememh("clotho_writemem_kept.hex", mem, 65'h1_0000_0000_0000_0001);
+                $writememh("clotho_writemem_kept.hex", mem, 2.0**65);
+                $writememh("clotho_writemem_kept.hex", mem, $bitstoreal(64'h7ff8_0000_0000_0000));
+                $writememh("clotho_writemem_kept.hex", n, 64'hffff_ffff_ffff_ffff);
+                $writememh("clotho_writemem_kept.hex", mem, {1'bx, 64'h2});
+                a[1] = 1;
+                $writememh("clotho_writemem_kept.hex", a, 0, 72'h10_0000_0000_0000_0001);
+                s[72'h80_0000_0000_0000_0000] = 9;
+                s[4] = 4;
+                $writememh("clotho_writemem_high.hex", s, 0);
+            end
+        endmodule
+    )");
+    CHECK(read_file("clotho_writemem_kept.hex") == "stale\n");
+    CHECK(read_file("clotho_writemem_high.hex") == "@4\n04\n");
+    CHECK(count_substr(err, "has an x or z bit or is outside the addresses of the array") == 6);
+    CHECK(err.find("has no 64-bit address") == std::string::npos);
+    std::remove("clotho_writemem_kept.hex");
+    std::remove("clotho_writemem_high.hex");
+}
+
+// Clotho's `@` addresses are 64-bit numbers (#973): an index without one is warned of and left
+// out rather than written as another.
+TEST_CASE("$writemem warns of an associative index that no address holds") {
+    const std::string design = R"(
+        module m;
+            logic [7:0] a [bit signed [71:0]], b [bit signed [71:0]];
+            initial begin
+                a[-1] = 8'h5a;
+                a[72'h10_0000_0000_0000_0000] = 8'h07;
+                $writememh("clotho_writemem_wide.hex", a);
+                $readmemh("clotho_writemem_wide.hex", b);
+                $display("%0d %h", b.num(), b[-1]);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(design) == "1 5a\n");
+    const std::string err = run_capture_stderr(design);
+    CHECK(err.find("$writememh: an index of the array has no 64-bit address") != std::string::npos);
+    std::remove("clotho_writemem_wide.hex");
 }
 
 // A warning "shall be issued if the number of data words in the file differs from the number
@@ -5813,59 +3276,6 @@ TEST_CASE("$readmem warns of a file with fewer or more words than its range unle
     CHECK(count_substr(err, "holds more") == 2);
     for (int k = 1; k <= 4; ++k) {
         std::remove(("clotho_readmem_wc" + std::to_string(k) + ".hex").c_str());
-    }
-}
-
-// LRM 21.4.1: "Loading an address creates an element of that index, if it does not already
-// exist". The number at address n goes to the element of index n, a load that names no address
-// starts at 0 (note 70 of docs/LRM_NOTES.md), and start, finish and `@` work as for a memory.
-// iverilog 13 cannot parse an associative array; its load of the fixed memory [0:31] with the
-// same file, start and finish is the oracle for the words, compared in the design.
-TEST_CASE("$readmemh into an associative array creates the elements the addresses name") {
-    write_file("clotho_readmem_as1.hex", "11 22 33\n@10 aa bb\n@5 cc\n");
-    write_file("clotho_readmem_as2.hex", "01 02 03 04 05 06\n");
-    write_file("clotho_readmem_as3.hex", "01 02 03\n");
-    std::string design = R"(
-        module m;
-            logic [7:0] aa [int];
-            logic [7:0] f [0:31];
-            int k, same;
-            task automatic fresh;
-                aa.delete();
-                for (k = 0; k < 32; k = k + 1) f[k] = 8'hxx;
-            endtask
-            task automatic show;
-                same = 1;
-                foreach (aa[i]) begin
-                    $write("%0d:%h ", i, aa[i]);
-                    if (f[i] !== aa[i]) same = 0;
-                end
-                $display("n=%0d same=%0d", aa.num(), same);
-            endtask
-            initial begin
-                fresh; $readmemh("@A1@", aa);        $readmemh("@A1@", f);         show;
-                fresh; $readmemh("@A2@", aa, 3, 8);  $readmemh("@A2@", f, 3, 8);  show;
-                fresh; $readmemh("@A3@", aa, 9);     $readmemh("@A3@", f, 9, 11); show;
-                fresh; $readmemh("@A3@", aa, 5, 3);  $readmemh("@A3@", f, 5, 3);  show;
-                fresh; $readmemh("@A1@", aa, 0, 20); $readmemh("@A1@", f, 0, 20); show;
-                fresh; aa[1] = 8'h77; aa[40] = 8'h88; $readmemh("@A3@", aa);
-                foreach (aa[i]) $write("%0d:%h ", i, aa[i]);
-                $display("n=%0d", aa.num());
-            end
-        endmodule
-    )";
-    for (int k = 1; k <= 3; ++k) {
-        design = with_path(design, "@A" + std::to_string(k) + "@", "clotho_readmem_as" + std::to_string(k) + ".hex");
-    }
-    CHECK(run_capture(design) == "0:11 1:22 2:33 5:cc 16:aa 17:bb n=6 same=1\n"
-                                 "3:01 4:02 5:03 6:04 7:05 8:06 n=6 same=1\n"
-                                 "9:01 10:02 11:03 n=3 same=1\n"
-                                 "3:03 4:02 5:01 n=3 same=1\n"
-                                 "0:11 1:22 2:33 5:cc 16:aa 17:bb n=6 same=1\n"
-                                 "0:01 1:02 2:03 40:88 n=4\n");
-    CHECK(run_capture_stderr(design).empty());
-    for (int k = 1; k <= 3; ++k) {
-        std::remove(("clotho_readmem_as" + std::to_string(k) + ".hex").c_str());
     }
 }
 
@@ -5932,63 +3342,6 @@ TEST_CASE("$readmemh into an associative array addresses the values of its index
     CHECK(count_substr(err, "error:") == 1);
     for (int k = 1; k <= 4; ++k) {
         std::remove(("clotho_readmem_at" + std::to_string(k) + ".hex").c_str());
-    }
-}
-
-// The element is the word of a load (21.4.1, 21.4.3): 4-state digits stay, a 2-state element
-// reads x and z as 0 (21.4.2), a wide one takes its digits in full, and an element that is an
-// unpacked array takes the numbers of a row-major run of its leaves, each dimension from its
-// lowest address; a row the data leaves unfinished keeps its other leaves.
-TEST_CASE("$readmem into an associative array of 4-state, 2-state, wide and array elements") {
-    write_file("clotho_readmem_ae1.hex", "x1 z2 3f\n");
-    write_file("clotho_readmem_ae2.hex",
-               "0123456789abcdef0123456789abcdef fedcba9876543210fedcba9876543210\n");
-    write_file("clotho_readmem_ae3.hex", "01 02 03 04 05 06 @5 07 08\n");
-    std::string design = R"(
-        module m;
-            logic [7:0] a4 [int];
-            bit [7:0] a2 [int];
-            logic [127:0] aw [int];
-            bit [127:0] bw [int];
-            logic [7:0] am [int][0:2];
-            logic [7:0] ad [int][2:0];
-            logic [7:0] m2 [int][0:1][0:2];
-            initial begin
-                $readmemh("@E1@", a4);
-                $readmemh("@E1@", a2);
-                foreach (a4[k]) $write("%0d:%h/%h ", k, a4[k], a2[k]);
-                $display("");
-                $readmemh("@E2@", aw);
-                $readmemh("@E2@", bw);
-                foreach (aw[k]) $write("%0d:%h/%h ", k, aw[k], bw[k]);
-                $display("");
-                $readmemh("@E3@", am);
-                foreach (am[k]) $write("%0d:%h%h%h ", k, am[k][0], am[k][1], am[k][2]);
-                $display("n=%0d", am.num());
-                $readmemh("@E3@", ad);
-                foreach (ad[k]) $write("%0d:%h%h%h ", k, ad[k][0], ad[k][1], ad[k][2]);
-                $display("n=%0d", ad.num());
-                $readmemh("@E3@", m2);
-                foreach (m2[k])
-                    $write("%0d:%h%h%h%h%h%h ", k, m2[k][0][0], m2[k][0][1], m2[k][0][2], m2[k][1][0], m2[k][1][1],
-                           m2[k][1][2]);
-                $display("n=%0d", m2.num());
-            end
-        endmodule
-    )";
-    for (int k = 1; k <= 3; ++k) {
-        design = with_path(design, "@E" + std::to_string(k) + "@", "clotho_readmem_ae" + std::to_string(k) + ".hex");
-    }
-    CHECK(run_capture(design) ==
-          "0:x1/01 1:z2/02 2:3f/3f \n"
-          "0:0123456789abcdef0123456789abcdef/0123456789abcdef0123456789abcdef "
-          "1:fedcba9876543210fedcba9876543210/fedcba9876543210fedcba9876543210 \n"
-          "0:010203 1:040506 5:0708xx n=3\n"
-          "0:010203 1:040506 5:0708xx n=3\n"
-          "0:010203040506 5:0708xxxxxxxx n=2\n");
-    CHECK(run_capture_stderr(design).empty());
-    for (int k = 1; k <= 3; ++k) {
-        std::remove(("clotho_readmem_ae" + std::to_string(k) + ".hex").c_str());
     }
 }
 
@@ -6117,51 +3470,6 @@ TEST_CASE("$readmemh into an associative array that is a property, a member, an 
     std::remove("clotho_readmem_ash2.hex");
 }
 
-// A load that creates or changes an element wakes whoever waits on the array or on an element,
-// as a store to it does (9.4.2, 9.4.3); one that changes nothing wakes nobody. A `$fread`
-// into an associative array wakes the same way. Oracle: the same waits on a fixed memory in
-// iverilog 13 (see "$readmemh wakes the memory's waiters only when it changes it"); it has
-// no associative array to wait on.
-TEST_CASE("a load into an associative array wakes the waiters of its elements") {
-    write_file("clotho_readmem_aw3.hex", "11 22 33\n");
-    write_file("clotho_readmem_aw4.hex", "11 22 33 44\n");
-    write_file("clotho_fread_aw.bin", "\xaa\xbb\xcc");
-    std::string design = R"(
-        module m;
-            logic [7:0] aa [int];
-            logic [7:0] bb [int];
-            integer at_e = -1, again_e = -1, at_w = -1, at_n = -1, at_n2 = -1, at_f = -1, fd, rc;
-            initial begin #1; @(aa[1]) at_e = $time; @(aa[1]) again_e = $time; end
-            initial begin #1; wait (aa[2] == 8'h33) at_w = $time; end
-            initial begin #1; wait (aa.num() == 3) at_n = $time; end
-            initial begin #7; wait (aa.num() == 4) at_n2 = $time; end
-            initial begin #2; wait (bb[2] == 8'hcc) at_f = $time; end
-            initial begin
-                #5 $readmemh("@W3@", aa);
-                #1 $display("e=%0d w=%0d n=%0d again=%0d", at_e, at_w, at_n, again_e);
-                $readmemh("@W3@", aa);
-                #1 $display("again=%0d n2=%0d", again_e, at_n2);
-                #1 $readmemh("@W4@", aa);
-                #1 $display("n2=%0d aa3=%h again=%0d", at_n2, aa[3], again_e);
-                fd = $fopen("@FB@", "rb");
-                rc = $fread(bb, fd);
-                $fclose(fd);
-                #1 $display("rc=%0d f=%0d", rc, at_f);
-            end
-        endmodule
-    )";
-    design = with_path(with_path(with_path(design, "@W3@", "clotho_readmem_aw3.hex"), "@W4@",
-                                 "clotho_readmem_aw4.hex"),
-                       "@FB@", "clotho_fread_aw.bin");
-    CHECK(run_capture(design) == "e=5 w=5 n=5 again=-1\n"
-                                 "again=-1 n2=-1\n"
-                                 "n2=8 aa3=44 again=-1\n"
-                                 "rc=3 f=9\n");
-    std::remove("clotho_readmem_aw3.hex");
-    std::remove("clotho_readmem_aw4.hex");
-    std::remove("clotho_fread_aw.bin");
-}
-
 // $fread into an associative array (note 70): the bytes of an element are read MSB-first and
 // the elements are those of the addresses from `start` (0 when it is not given), up to `count`
 // of them, never past the largest index, and none is created for the end of the file. An index of
@@ -6257,28 +3565,6 @@ std::string read_file(const char* path) {
     return out;
 }
 
-// Two-argument $fopen returns an FD; $fdisplay / $fwrite route to it and the
-// trailing newline distinguishes them (LRM §21.3).
-TEST_CASE("$fopen FD form: $fdisplay and $fwrite") {
-    const char* path = "clotho_fd_test.txt";
-    std::remove(path);
-    const std::string src = std::string(R"(
-        module m;
-            integer fd;
-            initial begin
-                fd = $fopen(")") + path + R"(", "w");
-                $fdisplay(fd, "line %0d", 1);
-                $fwrite(fd, "no-newline ");
-                $fwrite(fd, "tail\n");
-                $fclose(fd);
-            end
-        endmodule
-    )";
-    run_capture(src);
-    CHECK(read_file(path) == "line 1\nno-newline tail\n");
-    std::remove(path);
-}
-
 // %u writes the 2-value projection, %z vpi aval/bval word pairs, both as
 // 32-bit words LSB-first (LRM §21.2.1.1). Byte-exact against Icarus Verilog:
 // 8'b1x0z101z has aval 0xca (x reads 1, z reads 0) and bval 0x51 (the xz mask).
@@ -6299,52 +3585,6 @@ TEST_CASE("$fwrite %u and %z emit unformatted words") {
     run_capture(src);
     CHECK(read_file(path) == std::string("\x04\x03\x02\x01\xca\x00\x00\x00\x51\x00\x00\x00", 12));
     std::remove(path);
-}
-
-// One-argument $fopen returns a multichannel descriptor opened for writing.
-TEST_CASE("$fopen MCD form writes to its channel") {
-    const char* path = "clotho_mcd_test.txt";
-    std::remove(path);
-    const std::string src = std::string(R"(
-        module m;
-            integer mcd;
-            initial begin
-                mcd = $fopen(")") + path + R"(");
-                $fdisplay(mcd, "hello %0d", 42);
-                $fclose(mcd);
-            end
-        endmodule
-    )";
-    run_capture(src);
-    CHECK(read_file(path) == "hello 42\n");
-    std::remove(path);
-}
-
-// OR-ing two MCDs fans a single write out to every set channel (LRM §21.3.4).
-TEST_CASE("$fdisplay to a combined MCD writes both files") {
-    const char* p1 = "clotho_mcd_a.txt";
-    const char* p2 = "clotho_mcd_b.txt";
-    std::remove(p1);
-    std::remove(p2);
-    const std::string src = "module m;\n"
-                            "  integer a, b;\n"
-                            "  initial begin\n"
-                            "    a = $fopen(\"" +
-                            std::string(p1) +
-                            "\");\n"
-                            "    b = $fopen(\"" +
-                            std::string(p2) +
-                            "\");\n"
-                            "    $fdisplay(a | b, \"both %0d\", 7);\n"
-                            "    $fclose(a);\n"
-                            "    $fclose(b);\n"
-                            "  end\n"
-                            "endmodule\n";
-    run_capture(src);
-    CHECK(read_file(p1) == "both 7\n");
-    CHECK(read_file(p2) == "both 7\n");
-    std::remove(p1);
-    std::remove(p2);
 }
 
 // The MCD channel space is 30 wide and process-global, so a design that leaks its
@@ -6392,126 +3632,6 @@ TEST_CASE("a design's leaked $fopen channels do not exhaust the next design's") 
     std::remove(after);
 }
 
-// $fflush forces buffered output to disk without closing: the file is readable
-// mid-run, before any $fclose (LRM §21.3.6).
-TEST_CASE("$fflush(fd) flushes before close") {
-    const char* path = "clotho_fflush_test.txt";
-    std::remove(path);
-    const std::string src = std::string(R"(
-        module m;
-            integer fd;
-            initial begin
-                fd = $fopen(")") + path + R"(", "w");
-                $fwrite(fd, "flushed");
-                $fflush(fd);
-            end
-        endmodule
-    )";
-    run_capture(src);
-    CHECK(read_file(path) == "flushed");
-    std::remove(path);
-}
-
-// $display / $write still reach stdout after the merge onto rt_fwrite (the
-// standard-output MCD, bit 0).
-TEST_CASE("$display still targets stdout after the fwrite merge") {
-    CHECK(run_capture(R"(
-        module m;
-            initial $display("to stdout %0d", 9);
-        endmodule
-    )") == "to stdout 9\n");
-}
-
-// $fgets reads a line (through the newline) into a packed vector, stored
-// right-justified, and returns the character count. The %h layout is
-// cross-checked against Icarus Verilog (n=6, 0x...68656c6c6f0a for "hello\n").
-TEST_CASE("$fgets reads a line right-justified") {
-    const char* path = "clotho_fgets_test.txt";
-    write_file(path, "hello\nworld\n");
-    const std::string src = std::string(R"(
-        module m;
-            integer fd, n;
-            reg [8*8-1:0] line;
-            initial begin
-                fd = $fopen(")") + path + R"(", "r");
-                n = $fgets(line, fd);
-                $display("%0d %h", n, line);
-                $fclose(fd);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "6 000068656c6c6f0a\n");
-    std::remove(path);
-}
-
-// $fgets into a `string` destination (LRM §21.3.4): no fixed width to
-// right-justify into, so the destination is assigned exactly the bytes read
-// (through the newline).
-TEST_CASE("$fgets into a string variable") {
-    const char* path = "clotho_fgets_str_test.txt";
-    write_file(path, "hello\nworld\n");
-    const std::string src = std::string(R"(
-        module m;
-            integer fd, n;
-            string line;
-            initial begin
-                fd = $fopen(")") + path + R"(", "r");
-                n = $fgets(line, fd);
-                $display("%0d %s", n, line);
-                $fclose(fd);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "6 hello\n\n");
-    std::remove(path);
-}
-
-// Unlike the packed-vector destination (capped at its declared width), a
-// string destination has no capacity limit: a line longer than any
-// reasonable fixed-width reg is still read in full.
-TEST_CASE("$fgets into a string variable is not width-capped") {
-    const char* path = "clotho_fgets_str_long_test.txt";
-    const std::string long_line(100, 'x');
-    write_file(path, long_line + "\n");
-    const std::string src = std::string(R"(
-        module m;
-            integer fd, n;
-            string line;
-            initial begin
-                fd = $fopen(")") + path + R"(", "r");
-                n = $fgets(line, fd);
-                $display("%0d", n);
-                $fclose(fd);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "101\n"); // 100 'x' + the newline
-    std::remove(path);
-}
-
-// $fgets into a string variable at EOF (nothing read) leaves the destination
-// unchanged and returns 0, mirroring the packed-vector destination's
-// behavior on a 0-byte read.
-TEST_CASE("$fgets into a string variable at EOF leaves it unchanged") {
-    const char* path = "clotho_fgets_str_eof_test.txt";
-    write_file(path, "");
-    const std::string src = std::string(R"(
-        module m;
-            integer fd, n;
-            string line;
-            initial begin
-                line = "untouched";
-                fd = $fopen(")") + path + R"(", "r");
-                n = $fgets(line, fd);
-                $display("%0d %s", n, line);
-                $fclose(fd);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "0 untouched\n");
-    std::remove(path);
-}
-
 // $fgetc returns bytes then -1 at EOF; $ungetc pushes a byte back for the next
 // read; $feof reports the end condition (LRM §21.3.4).
 TEST_CASE("$fgetc / $ungetc / $feof") {
@@ -6537,46 +3657,178 @@ TEST_CASE("$fgetc / $ungetc / $feof") {
     std::remove(path);
 }
 
-// $sformat renders an explicit format into a string variable, stored
-// right-justified. %h layout cross-checked against Icarus (0x..6465633d37).
-TEST_CASE("$sformat into a string variable") {
-    CHECK(run_capture(R"(
+// LRM 21.3.5: a file has one position, the byte read or written next, and $ungetc
+// moves it back by one.
+TEST_CASE("reads, writes and $ungetc share one file position") {
+    const char* path = "clotho_position_test.txt";
+    write_file(path, "12 abcdef");
+    const std::string src = std::string(R"(
         module m;
-            reg [8*8-1:0] s;
+            integer fd, code, n;
+            string s;
             initial begin
-                $sformat(s, "hex=%0h dec=%0d", 255, 7);
-                $display("%h", s);
+                fd = $fopen(")") + path + R"(", "r+");
+                code = $fscanf(fd, "%d", n);   // the scan stops before the space
+                $display("%0d %0d", n, $ftell(fd));
+                code = $fseek(fd, 1, 1);
+                code = $ungetc("_", fd);
+                $fwrite(fd, "-");              // over the space, where $ftell is
+                code = $fgetc(fd);
+                $display("%c %0d", code, $ftell(fd));
+                code = $ungetc("x", fd);
+                $display("%0d", $ftell(fd));
+                $fflush;                       // keeps the pushed back character
+                code = $fseek(fd, 1, 1);       // 1 past where $ftell is now
+                code = $fgetc(fd);
+                $display("%c", code);
+                code = $fseek(fd, 0, 2);
+                code = $fgetc(fd);
+                code = $ungetc("z", fd);
+                $display("%0d", $feof(fd));
+                $fclose(fd);
+
+                fd = $fopen(")" + path + R"(", "a+");
+                code = $rewind(fd);
+                code = $fgetc(fd);
+                $fwrite(fd, "g");              // appended, wherever the position was
+                $display("%c %0d", code, $ftell(fd));
+                code = $rewind(fd);
+                code = $fgets(s, fd);
+                $display("%s", s);
+                $fclose(fd);
             end
         endmodule
-    )") == "6666206465633d37\n"); // "ff dec=7" (low 8 bytes of "hex=ff dec=7")
+    )";
+    CHECK(run_capture(src) == "12 2\na 4\n3\nb\n0\n1 10\n12-abcdefg\n");
+    std::remove(path);
 }
 
-// An oversized $sformat result keeps its low (rightmost) bytes, matching a
-// string-to-narrower-reg assignment. Cross-checked against Icarus.
-TEST_CASE("$sformat truncates to the low bytes on overflow") {
-    CHECK(run_capture(R"(
+// Only output moves the position (LRM 21.3.5): a write of nothing, and one that
+// fails, leave it and the pushed back character. A file opened for append starts at
+// its end (Table 21-6).
+TEST_CASE("only a successful output moves a file's position") {
+    const char* path = "clotho_no_output_test.txt";
+    write_file(path, "abc");
+    const std::string src = std::string(R"(
         module m;
-            reg [8*4-1:0] s;
+            integer fd, code;
+            string s, empty;
             initial begin
-                $sformat(s, "abcdef");
-                $display("%h", s);
+                fd = $fopen(")") + path + R"(", "r");
+                code = $ungetc("Z", fd);
+                $fwrite(fd, "q");
+                code = $fgetc(fd);
+                $display("%c", code);
+                $fclose(fd);
+                fd = $fopen(")" + path + R"(", "a+");
+                $display("%0d", $ftell(fd));
+                code = $rewind(fd);
+                code = $ungetc("Z", fd);
+                $fwrite(fd, "%s", empty);
+                code = $fgetc(fd);
+                $display("%c %0d", code, $ftell(fd));
+                $fwrite(fd, "d");
+                code = $rewind(fd);
+                code = $fgets(s, fd);
+                $display("%s", s);
+                $fclose(fd);
             end
         endmodule
-    )") == "63646566\n"); // "cdef"
+    )";
+    CHECK(run_capture(src) == "Z\n3\nZ 0\nabcd\n");
+    std::remove(path);
 }
 
-// $swrite concatenates $write-style; a bare value uses the auto-sized decimal
-// default (LRM §21.2.1.1), so "v" + 10-wide "         5" keeps its low 8 bytes.
-TEST_CASE("$swrite concatenates into a string variable") {
-    CHECK(run_capture(R"(
+// LRM 21.3.5: output to a file opened for append moves the position to the end of
+// the output, which drops a pushed back character. A write is no $fseek, so $feof
+// stays (LRM 21.3.8).
+TEST_CASE("output drops a pushed back character and keeps the end of file") {
+    const char* path = "clotho_append_unget_test.txt";
+    std::remove(path);
+    const std::string src = std::string(R"(
         module m;
-            reg [8*8-1:0] s;
+            integer fd, code;
             initial begin
-                $swrite(s, "v", 5);
-                $display("%h", s);
+                fd = $fopen(")") + path + R"(", "a+");
+                code = $fgetc(fd);
+                $fwrite(fd, "ab");
+                $display("%0d", $feof(fd) != 0);
+                code = $ungetc("Z", fd);
+                $fwrite(fd, "c");
+                $write("%0d ", $ftell(fd));
+                $display("%0d", $fgetc(fd));
+                $fclose(fd);
             end
         endmodule
-    )") == "2020202020202035\n"); // "       5"
+    )";
+    CHECK(run_capture(src) == "1\n3 -1\n");
+    std::remove(path);
+}
+
+// Table 21-6 opens "a" and "a+" at EOF, and "r+" at the start.
+TEST_CASE("$fopen leaves a file at the position its type says") {
+    struct Row {
+        const char* type;
+        const char* text; // of the file beforehand, or no file
+        const char* printed;
+    };
+    const char* path = "clotho_open_position_test.txt";
+    for (const Row& row : { Row{ "a", "abc", "3 -1\n" },
+                            Row{ "a", "", "0 -1\n" },
+                            Row{ "a", nullptr, "0 -1\n" },
+                            Row{ "a+", "abc", "3 -1\n" },
+                            Row{ "a+", "", "0 -1\n" },
+                            Row{ "a+", nullptr, "0 -1\n" },
+                            Row{ "r+", "abc", "0 97\n" },
+                            Row{ "r+", "", "0 -1\n" },
+                            Row{ "r+", nullptr, "-1 -1\n" } }) {
+        CAPTURE(row.type);
+        CAPTURE(row.printed);
+        std::remove(path);
+        if (row.text != nullptr) {
+            write_file(path, row.text);
+        }
+        const std::string src = std::string(R"(
+            module m;
+                integer fd;
+                initial begin
+                    fd = $fopen(")") +
+                                path + R"(", ")" + row.type + R"(");
+                    $write("%0d ", $ftell(fd));
+                    $display("%0d", $fgetc(fd));
+                    $fclose(fd); // Windows cannot remove an open file
+                end
+            endmodule
+        )";
+        CHECK(run_capture(src) == row.printed);
+    }
+    std::remove(path);
+}
+
+// LRM 21.3.4: only a file opened for reading can be read, so there is nothing to
+// push a character back onto.
+TEST_CASE("$ungetc fails on a file opened for writing only") {
+    const char* path = "clotho_ungetc_write_test.txt";
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, code;
+            string s;
+            initial begin
+                fd = $fopen(")") + path + R"(", "w");
+                $fwrite(fd, "ab");
+                code = $ungetc("X", fd);
+                $display("%0d %0d", code, $ftell(fd));
+                $fwrite(fd, "c");
+                $fclose(fd);
+                fd = $fopen(")" + path + R"(", "r");
+                code = $fgets(s, fd);
+                $display("%s", s);
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "-1 2\nabc\n");
+    std::remove(path);
 }
 
 // $ferror reports a clear stream as code 0 (the message write-back path).
@@ -6595,26 +3847,6 @@ TEST_CASE("$ferror on a clear stream returns 0") {
         endmodule
     )";
     CHECK(run_capture(src) == "0\n");
-    std::remove(path);
-}
-
-// $ferror into a `string` destination reports a clear stream as code 0 with
-// an empty message, mirroring the packed-vector destination's behavior.
-TEST_CASE("$ferror into a string variable on a clear stream returns 0") {
-    const char* path = "clotho_ferror_str_test.txt";
-    const std::string src = std::string(R"(
-        module m;
-            integer fd, code;
-            string msg;
-            initial begin
-                fd = $fopen(")") + path + R"(", "w");
-                code = $ferror(fd, msg);
-                $display("%0d :%s:", code, msg);
-                $fclose(fd);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "0 ::\n");
     std::remove(path);
 }
 
@@ -6643,7 +3875,8 @@ TEST_CASE("$fscanf parses integer fields") {
         module m;
             integer fd, n, a, b, c;
             initial begin
-                fd = $fopen(")") + path + R"(", "r");
+                fd = $fopen(")") +
+                            path + R"(", "r");
                 n = $fscanf(fd, "%d %d %h", a, b, c);
                 $display("%0d %0d %0d %0d", n, a, b, c);
                 $fclose(fd);
@@ -6652,41 +3885,6 @@ TEST_CASE("$fscanf parses integer fields") {
     )";
     CHECK(run_capture(src) == "3 42 -7 255\n");
     std::remove(path);
-}
-
-// %s reads a whitespace-delimited token (right-justified), and $fscanf resumes at
-// the next field. Cross-checked against Icarus.
-TEST_CASE("$fscanf with %s and a trailing field") {
-    const char* path = "clotho_fscanf_s_test.txt";
-    write_file(path, "hello 255\n");
-    const std::string src = std::string(R"(
-        module m;
-            integer fd, n, v;
-            reg [8*8-1:0] word;
-            initial begin
-                fd = $fopen(")") + path + R"(", "r");
-                n = $fscanf(fd, "%s %d", word, v);
-                $display("%0d %h %0d", n, word, v);
-                $fclose(fd);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "2 00000068656c6c6f 255\n"); // "hello"
-    std::remove(path);
-}
-
-// $sscanf parses a literal string; the `*` flag suppresses a field (no arg).
-// Cross-checked against Icarus.
-TEST_CASE("$sscanf with a suppressed field") {
-    CHECK(run_capture(R"(
-        module m;
-            integer n, a, b;
-            initial begin
-                n = $sscanf("10 20 30", "%d %*d %d", a, b);
-                $display("%0d %0d %0d", n, a, b);
-            end
-        endmodule
-    )") == "2 10 30\n");
 }
 
 // LRM Table 21-7, and docs/LRM_NOTES.md note 88 for what it leaves open.
@@ -6810,81 +4008,6 @@ TEST_CASE("$readmemh ignores an underscore in an address and in a number") {
     std::remove(path);
 }
 
-// $fscanf returns -1 (EOF) when the input is exhausted before the first
-// conversion (LRM §21.3.4).
-TEST_CASE("$fscanf returns -1 at end of file") {
-    const char* path = "clotho_fscanf_eof_test.txt";
-    write_file(path, "");
-    const std::string src = std::string(R"(
-        module m;
-            integer fd, n, a;
-            initial begin
-                fd = $fopen(")") + path + R"(", "r");
-                n = $fscanf(fd, "%d", a);
-                $display("%0d", n);
-                $fclose(fd);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "-1\n");
-    std::remove(path);
-}
-
-// $sscanf %s into a `string` object (LRM 21.3.4.3: "The string format specifier
-// %s (or %S) may be used to read into a variable of integral, unpacked array of
-// byte, or string data types"). The token is assigned verbatim — no width cap,
-// no right-justification — and an input field is "a string of nonspace
-// characters", so %s stops at whitespace, not at a format literal like ','.
-// This is UVM's +UVM_TIMEOUT shape (uvm_root.svh:916,
-// `$sscanf(timeout, "%d,%s", timeout_int, override_spec)`). Output
-// cross-checked against Icarus Verilog.
-TEST_CASE("$sscanf %s into a string object, mixed with an integral field") {
-    CHECK(run_capture(R"(
-        module m;
-            string s;
-            int i, n;
-            initial begin
-                n = $sscanf("1000,YES", "%d,%s", i, s);
-                $display("%0d %0d %s", n, i, s);
-                n = $sscanf("2000,NO", "%d,%s", i, s);
-                $display("%0d %0d %s", n, i, s);
-                // Trailing whitespace is left unread, not folded into the token.
-                n = $sscanf("3000,YES  ", "%d,%s", i, s);
-                $display("%0d %0d [%s]", n, i, s);
-            end
-        endmodule
-    )") == "2 1000 YES\n2 2000 NO\n2 3000 [YES]\n");
-}
-
-// %s delimiter behavior into a string: whitespace-delimited (leading whitespace
-// skipped), a %5s field width caps the token, and with the string FIRST a bare
-// %s swallows the whole nonspace field — including a ',' the format then fails
-// to match, so "%s,%d" over "YES,1000" is ONE conversion. Cross-checked against
-// Icarus Verilog.
-TEST_CASE("$sscanf %s string-destination delimiters and ordering") {
-    CHECK(run_capture(R"(
-        module m;
-            string s;
-            int i, n;
-            initial begin
-                n = $sscanf("42 hello", "%d %s", i, s);
-                $display("%0d %0d %s", n, i, s);
-                n = $sscanf("   tok", "%s", s);
-                $display("%0d [%s]", n, s);
-                n = $sscanf("abcdefgh", "%5s", s);
-                $display("%0d %s", n, s);
-                // String destination first, whitespace-separated: both convert.
-                n = $sscanf("YES 1000", "%s %d", s, i);
-                $display("%0d %s %0d", n, s, i);
-                // String destination first, comma format: %s eats "YES,1000".
-                i = -1;
-                n = $sscanf("YES,1000", "%s,%d", s, i);
-                $display("%0d %s %0d", n, s, i);
-            end
-        endmodule
-    )") == "2 42 hello\n1 [tok]\n1 abcde\n2 YES 1000\n1 YES,1000 -1\n");
-}
-
 // The clause's two zero-store outcomes (LRM 21.3.4.3): a matching failure on a
 // conflicting character returns the count so far (possibly 0) and leaves every
 // unconverted destination untouched; EOF (-1) is returned only when input ends
@@ -6918,29 +4041,6 @@ TEST_CASE("$sscanf mismatch and end-of-input results with a string destination")
             end
         endmodule
     )") == "0 7 keep\n-1 7 keep\n1 5 keep\n-1\n0\n");
-}
-
-// $fscanf shares the descriptor path: a string destination reads from a real
-// file, mixed with an integral field. Cross-checked against Icarus Verilog.
-TEST_CASE("$fscanf %s into a string object from a file") {
-    const char* path = "clotho_fscanf_str_test.txt";
-    write_file(path, "321,MAYBE trail\n");
-    const std::string src = std::string(R"(
-        module m;
-            string s;
-            int fd, i, n;
-            initial begin
-                fd = $fopen(")") + path + R"(", "r");
-                n = $fscanf(fd, "%d,%s", i, s);
-                $display("%0d %0d %s", n, i, s);
-                n = $fscanf(fd, "%s", s);
-                $display("%0d %s", n, s);
-                $fclose(fd);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "2 321 MAYBE\n1 trail\n");
-    std::remove(path);
 }
 
 // A numeric conversion into a string destination stores its value cast to string
@@ -6992,108 +4092,6 @@ TEST_CASE("a scan destination that holds neither a number nor text is rejected")
                   std::string::npos);
         }
     }
-}
-
-// The file-io write-backs are blocking writes: each must service the target
-// signal's wait queues like an ordinary assignment. Verified against iverilog.
-TEST_CASE("$sscanf / $sformat / $fgets / scalar $fread wake waiting processes") {
-    const char* path = "clotho_fio_wake_test.txt";
-    // 4 bytes so the scalar $fread fills its target exactly (a short read's
-    // low-byte fill is LRM-unpinned).
-    write_file(path, "hi!\n");
-    const std::string src = R"sv(
-        module m;
-            int r, n, fd;
-            logic [31:0] s;
-            always @(r) $display("r woke %h", r);
-            always @(s) $display("s woke %h", s);
-            initial begin
-                #1 n = $sscanf("5", "%d", r);
-                #1 $sformat(s, "AB");
-                #1 fd = $fopen(")sv" + std::string(path) + R"sv(", "r");
-                n = $fgets(s, fd);
-                $fclose(fd);
-                #1 fd = $fopen(")sv" + std::string(path) + R"sv(", "rb");
-                n = $fread(r, fd);
-                $fclose(fd);
-                #1 $finish;
-            end
-        endmodule
-    )sv";
-    CHECK(run_capture(src) == "r woke 00000005\ns woke 00004142\ns woke 6869210a\nr woke 6869210a\n");
-    std::remove(path);
-}
-
-// $fread into a memory wakes the array's Any-edge waiters (here the implicit
-// sensitivity of a continuous assign reading an element). The time-0 line is
-// the assign's initial x -> 00 transition on the 4-state wire. Verified
-// against iverilog (which schedules the time-0 evaluation before the @(y)
-// registration and so skips the first line — both orders are legal).
-TEST_CASE("$fread into a memory wakes array readers") {
-    const char* path = "clotho_fread_wake_test.bin";
-    write_file(path, std::string("\xAA\xBB\xCC\xDD", 4));
-    const std::string src = std::string(R"(
-        module m;
-            bit [7:0] mem [0:3];
-            wire [7:0] y = mem[1];
-            int fd, n;
-            always @(y) $display("y woke %h", y);
-            initial begin
-                #1 fd = $fopen(")") + path + R"(", "rb");
-                n = $fread(mem, fd);
-                $fclose(fd);
-                #1 $finish;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "y woke 00\ny woke bb\n");
-    std::remove(path);
-}
-
-// $fread packs raw bytes MSB-first into a scalar and then a memory, sharing the
-// $readmem geometry. Cross-checked against Icarus Verilog.
-TEST_CASE("$fread into a scalar and a memory") {
-    const char* path = "clotho_fread_test.bin";
-    write_file(path, std::string("\xDE\xAD\xBE\xEF\x11\x22\x33\x44", 8));
-    const std::string src = std::string(R"(
-        module m;
-            integer fd, n1, n2;
-            reg [31:0] r;
-            reg [7:0] mem [0:3];
-            initial begin
-                fd = $fopen(")") + path + R"(", "rb");
-                n1 = $fread(r, fd);
-                n2 = $fread(mem, fd);
-                $display("%0d %h %0d %h %h %h %h", n1, r, n2, mem[0], mem[1], mem[2], mem[3]);
-                $fclose(fd);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "4 deadbeef 4 11 22 33 44\n");
-    std::remove(path);
-}
-
-// $fread(mem, fd, start, count) fills a bounded address window. Cross-checked
-// against Icarus.
-TEST_CASE("$fread with start and count into a memory") {
-    const char* path = "clotho_fread_sc_test.bin";
-    write_file(path, std::string("\xAA\xBB\xCC", 3));
-    const std::string src = std::string(R"(
-        module m;
-            integer fd, n;
-            reg [7:0] mem [0:5];
-            integer k;
-            initial begin
-                for (k = 0; k < 6; k = k + 1) mem[k] = 0;
-                fd = $fopen(")") + path + R"(", "rb");
-                n = $fread(mem, fd, 2, 3);
-                $display("%0d %h %h %h %h %h %h", n, mem[0], mem[1], mem[2], mem[3], mem[4], mem[5]);
-                $fclose(fd);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "3 00 00 aa bb cc 00\n");
-    std::remove(path);
 }
 
 // LRM 21.3.4.4 says only that `start` is the address of the first element to load.
@@ -7168,64 +4166,6 @@ TEST_CASE("$fread start and count follow the declared address range") {
     )";
     CHECK(run_capture(src) == "2 3 2 0\n41 42 43 45 xx 46 47\n");
     CHECK(run_capture_stderr(src).empty());
-    std::remove(path);
-}
-
-// An x or z bit in start or count reads as 0, as iverilog 13 does: the clause says
-// nothing about it. An unsigned operand is not sign-extended: `reg [7:0] s = 200`
-// is address 200 for $fread and for $readmemh, where it used to read as -56.
-TEST_CASE("$fread and $readmem take an unsigned start as an address") {
-    const char* path = "clotho_fread_uns_test.bin";
-    write_file(path, std::string("ABCDEF", 6));
-    const char* hex = "clotho_fread_uns_test.hex";
-    write_file(hex, "aa\nbb\n");
-    const std::string src = std::string(R"(
-        module m;
-            integer fd, a, b, c;
-            reg [7:0] big [0:255];
-            reg [7:0] sm [0:7];
-            reg [7:0] s;
-            initial begin
-                s  = 200;
-                fd = $fopen(")") + path + R"(", "rb");
-                a  = $fread(big, fd, s, 2);
-                $readmemh(")" + hex + R"(", big, s + 8'd10);
-                $display("%0d %h %h %h %h", a, big[200], big[201], big[210], big[211]);
-                b  = $fread(sm, fd, 32'bx, 2);             // start x reads as 0
-                c  = $fread(sm, fd, 4, 32'b1x);            // count x bit reads as 0: 2
-                $display("%0d %0d %h %h %h %h %h", b, c, sm[0], sm[1], sm[2], sm[4], sm[5]);
-                $fclose(fd);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "2 41 42 aa bb\n2 2 43 44 xx 45 46\n");
-    std::remove(path);
-    std::remove(hex);
-}
-
-// $ftell reports the offset, $fseek repositions (operation 0 = SEEK_SET), and
-// $rewind returns to the start (LRM §21.3.5).
-TEST_CASE("$ftell / $fseek / $rewind") {
-    const char* path = "clotho_fseek_test.txt";
-    write_file(path, "0123456789");
-    const std::string src = std::string(R"(
-        module m;
-            integer fd, p1, s, p2, c, r, c2;
-            initial begin
-                fd = $fopen(")") + path + R"(", "r");
-                c  = $fgetc(fd); c = $fgetc(fd); c = $fgetc(fd);
-                p1 = $ftell(fd);        // 3
-                s  = $fseek(fd, 7, 0);  // 0
-                p2 = $ftell(fd);        // 7
-                c  = $fgetc(fd);        // '7'
-                r  = $rewind(fd);       // 0
-                c2 = $fgetc(fd);        // '0'
-                $display("%0d %0d %0d %c %0d %c", p1, s, p2, c, r, c2);
-                $fclose(fd);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "3 0 7 7 0 0\n");
     std::remove(path);
 }
 
@@ -7320,152 +4260,6 @@ TEST_CASE("whole-scalar NBAs lower to the block-commit path by default") {
     CHECK(run_capture(src) == "zz01 0101\n");
 }
 
-TEST_CASE("partial NBA merges z bits into a z-carrying target") {
-    constexpr std::string_view src = R"(
-        module m;
-            reg clk = 0;
-            logic [3:0] q = 4'b0000;
-            always @(posedge clk) q[2:1] <= 2'bz0;
-            initial begin
-                #1 clk = 1;
-                #1 $display("%b", q);
-                $finish;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "0z00\n");
-}
-
-TEST_CASE("array NBA works against a never-z memory and keeps z in a 4-state one") {
-    constexpr std::string_view src = R"(
-        module m;
-            reg clk = 0;
-            bit   [7:0] mem2 [0:1];
-            logic [7:0] mem4 [0:1];
-            always @(posedge clk) begin
-                mem2[0] <= 8'hA5;
-                mem4[1] <= 8'bzz01zz10;
-            end
-            initial begin
-                #1 clk = 1;
-                #1 $display("%h %h %b", mem2[0], mem2[1], mem4[1]);
-                $finish;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "a5 00 zz01zz10\n");
-}
-
-TEST_CASE("$readmem with z digits into a 2-state memory reads 0 and spares neighbors") {
-    const char* path = "clotho_readmem_2state_z.hex";
-    write_file(path, "zz 5a z1\n");
-    const std::string src = std::string(R"(
-        module m;
-            bit [7:0] mem [0:2];
-            initial begin
-                $readmemh(")") + path + R"(", mem);
-                $display("%h %h %h", mem[0], mem[1], mem[2]);
-                $finish;
-            end
-        endmodule
-    )";
-    // z reads as 0 in a 2-state memory (elided z plane, null z_base); the
-    // neighboring elements' must|may words must be untouched by the skipped
-    // z writes.
-    CHECK(run_capture(src) == "00 5a 01\n");
-    std::remove(path);
-}
-
-// %h accepts z / ? digits (LRM Table 21-7); the scan target must keep its z
-// plane under z elision (the Scanf seed in the may-z analysis), and a 2-state
-// target drops the z digits to 0 (LRM 6.3.1).
-TEST_CASE("$sscanf z digits survive z elision; a 2-state target reads 0") {
-    constexpr std::string_view src = R"(
-        module m;
-            logic [31:0] r4;
-            int r2, n;
-            initial begin
-                n = $sscanf("zzzzzzzz", "%h", r4);
-                $display("%h", r4);
-                n = $sscanf("z1x0zz1?", "%h", r4);
-                $display("%h", r4);
-                n = $sscanf("zzzzzzzz", "%h", r2);
-                $display("%h", r2);
-                $finish;
-            end
-        endmodule
-    )";
-    // Verified against iverilog except the ? digit, which iverilog reads as x;
-    // ? is an alternative for z in the LRM (5.7.1), so z is kept.
-    CHECK(run_capture(src) == "zzzzzzzz\nz1x0zz1z\n00000000\n");
-}
-
-// $sscanf into a target wider than 64 bits: the runtime scanner assembles the
-// value multi-word (hex shift, decimal 1e0-base multiply-add, %s byte pack, two's
-// complement for a negative %d). Read back through 64-bit part-selects.
-// Cross-checked against Icarus Verilog.
-TEST_CASE("$sscanf into a target wider than 64 bits") {
-    constexpr std::string_view src = R"(
-        module m;
-            logic [127:0] a;
-            logic signed [95:0] s;
-            int rc;
-            initial begin
-                rc = $sscanf("deadbeefcafebabe0123456789abcdef", "%h", a);
-                $display("%0d %h_%h", rc, a[127:64], a[63:0]);
-                rc = $sscanf("340282366920938463463374607431768211455", "%d", a);
-                $display("%0d %h_%h", rc, a[127:64], a[63:0]);
-                rc = $sscanf("-170141183460469231731", "%d", s);
-                $display("%0d %h_%h", rc, s[95:64], s[63:0]);
-                rc = $sscanf("HelloWideWorld!!", "%s", a);
-                $display("%0d %h_%h", rc, a[127:64], a[63:0]);
-                $finish;
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "1 deadbeefcafebabe_0123456789abcdef\n"
-                              "1 ffffffffffffffff_ffffffffffffffff\n"
-                              "1 fffffff6_c6d11716de2a2f8d\n"
-                              "1 48656c6c6f576964_65576f726c642121\n");
-}
-
-TEST_CASE("a task output formal carries z back to the caller") {
-    constexpr std::string_view src = R"(
-        module m;
-            logic [3:0] zdst;
-            logic [3:0] cdst;
-            task automatic zt(output logic [3:0] o);
-                o = 4'bz111;
-            endtask
-            task automatic ct(input logic [3:0] a, output logic [3:0] o);
-                o = a + 1;
-            endtask
-            initial begin
-                zt(zdst);
-                ct(4'd6, cdst);
-                $display("%b %d", zdst, cdst);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "z111  7\n"); // %d of a 4-bit value auto-sizes to 2
-}
-
-TEST_CASE("a function returning z feeds a z-capable target") {
-    constexpr std::string_view src = R"(
-        module m;
-            function automatic logic [3:0] zfn(input logic [3:0] x);
-                return { 2'bz0, x[1:0] };
-            endfunction
-            logic [3:0] r;
-            initial begin
-                r = zfn(4'b0011);
-                $display("%b", r);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "z011\n");
-}
-
 TEST_CASE("--no-z-elision keeps every 4-state slot's z word") {
     constexpr std::string_view src = R"(
         module m(input logic [3:0] x, output logic [3:0] y);
@@ -7482,41 +4276,6 @@ TEST_CASE("--no-z-elision keeps every 4-state slot's z word") {
     CHECK(text.find(".nz.") == std::string::npos);
     // A 2-state signal has no z word to keep.
     CHECK(text.find("%bit.4 = type <{ i4 }>") != std::string::npos);
-}
-
-TEST_CASE("an undriven 4-state net powers up z, an undriven variable x (LRM 6.6)") {
-    constexpr std::string_view src = R"(
-        module m;
-            wire  [3:0] w;
-            logic [3:0] v;
-            wire  eqz = w === 4'bzzzz;
-            initial #1 $display("%b %b %b", w, v, eqz);
-        endmodule
-    )";
-    // Verified against iverilog: undriven net z, undriven variable x.
-    CHECK(run_capture(src) == "zzzz xxxx 1\n");
-}
-
-TEST_CASE("undriven top-level input ports read z") {
-    constexpr std::string_view src = R"(
-        module m(input [3:0] a, input [3:0] b);
-            wire r = a === b;
-            initial #1 $display("%b %b", a, r);
-        endmodule
-    )";
-    CHECK(run_capture(src) == "zzzz 1\n");
-}
-
-TEST_CASE("an unconnected child input port reads z inside the child") {
-    constexpr std::string_view src = R"(
-        module child(input [3:0] i);
-            initial #1 $display("%b", i);
-        endmodule
-        module top;
-            child c();
-        endmodule
-    )";
-    CHECK(run_capture(src) == "zzzz\n");
 }
 
 // LRM 22.9: every unconnected input port of a module declared between
@@ -7548,23 +4307,6 @@ TEST_CASE("unconnected_drive pulls an unconnected input port (LRM 22.9)") {
         endmodule
     )";
     CHECK(run_capture(src) == "z 0000 1 1 z 1111 ffff 1 z\n");
-}
-
-// A pull is a Pull-strength driver, so a driver of the child's own beats it
-// (here the port is coerced to inout, LRM 23.3.3.1) and the drivers resolve.
-TEST_CASE("an unconnected_drive pull loses to a stronger driver of the port net") {
-    constexpr std::string_view src = R"(
-        `unconnected_drive pull1
-        module m(input in, input in2);
-            assign in2 = 1'b0;
-        endmodule
-        `nounconnected_drive
-        module top;
-            m u();
-            initial #1 $display("%b %b", u.in, u.in2);
-        endmodule
-    )";
-    CHECK(run_capture(src) == "1 0\n");
 }
 
 // An input variable has no net to pull, and LRM 22.9 does not say what pulling it
@@ -7637,194 +4379,6 @@ TEST_CASE("unmodeled net kinds fail loudly") {
     CHECK(r.diagnostic_text().find("unsupported net type") != std::string::npos);
 }
 
-// The frontend cannot produce string IR yet, so build a module by hand: a
-// string signal assigned a literal, then len / toupper / getc observed through
-// $display. Exercises the string slot layout, startup init / teardown deinit,
-// temps, and the rt_string_* call lowering end to end.
-TEST_CASE("backend lowers string signals, constants, and string ops (hand-built IR)") {
-    using namespace clotho::ir;
-
-    auto mod  = std::make_unique<Module>();
-    mod->name = "m";
-    const Signal s =
-      mod->add_signal({ .name = "s", .type = mod->pool.string_type, .dir = SignalInfo::Direction::Internal });
-
-    Builder         b(*mod);
-    const SourceLoc loc{ 1 };
-    const auto      chars = std::string_view{ "Hello" };
-    const Ref       lit   = mod->pool.put_value(
-      mod->pool.string_type, { reinterpret_cast<const uint8_t*>(chars.data()), chars.size() });
-    const Ref int_ty =
-      mod->pool.put(Type{ .kind = Type::Kind::PackedArray, .element = mod->pool.bit_type, .left = 31, .right = 0 });
-
-    const Place sig = b.signal(s, loc);
-    const Index k   = b.constant(lit, loc);
-    b.store(sig, k, loc);
-    const Index  v   = b.load(sig, loc);
-    const Index len = b.unary(Inst::Tag::StrLen, v, loc);
-    const FmtArg len_arg{ len, /*is_signed=*/true };
-    b.display("%0d", true, std::span<const FmtArg>{ &len_arg, 1 }, loc);
-    const Index up  = b.unary(Inst::Tag::StrUpper, v, loc);
-    const Index idx = b.constant(mod->pool.put_int(int_ty, 4), loc);
-    const Index ch  = b.binary(Inst::Tag::StrGetc, up, idx, loc);
-    const FmtArg ch_arg{ ch, /*is_signed=*/true };
-    b.display("%c", true, std::span<const FmtArg>{ &ch_arg, 1 }, loc);
-
-    mod->add_process(Process{ .activation = Activation::Initial, .ir = b.finish() });
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-    run_jit(*mod);
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[64];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    CHECK(out == "5\nO\n");
-}
-
-TEST_CASE("a signal written by a called task stays in always_comb sensitivity") {
-    // Regression: the sensitivity walk used to descend into task bodies, so
-    // the task's write of `a` subtracted the block-level read and a change to
-    // `a` never re-triggered the comb process (LRM 9.2.2.2.1: task contents
-    // contribute nothing).
-    const std::string_view src = R"(
-        module m;
-            reg a, b, y;
-            task automatic t;
-                a = 1'b1;
-            endtask
-            always_comb begin
-                y = a | b;
-                if (b) t();
-            end
-            initial begin
-                a = 1'b0; b = 1'b0;
-                #1 a = 1'b1;
-                #1 $display("%b", y);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "1\n");
-}
-
-TEST_CASE("always @* re-triggers on a read+written intermediate") {
-    // Regression: @* subtracted written signals like always_comb, so another
-    // process's write to `t` never woke the block (LRM 9.4.2.2 Example 2
-    // keeps a read intermediate sensitive).
-    const std::string_view src = R"(
-        module m;
-            reg a, b, c, t, y;
-            always @* begin
-                y = t | c;
-                if (c) t = a & b;
-            end
-            initial begin
-                a = 1'b0; b = 1'b0; c = 1'b0; t = 1'b0;
-                #1 t = 1'b1;
-                #1 $display("%b", y);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "1\n");
-}
-
-TEST_CASE("posedge/negedge classify x/z transitions per LRM Table 9-2") {
-    // Regression: edge detection read only the must-plane LSB, so a 0->x
-    // posedge (and its mirrors) never fired. Sequence below has two posedges
-    // (0->x, x->1); x->0 and 1->z are negedges and z->x is no edge.
-    const std::string_view src = R"(
-        module m;
-            reg clk;
-            integer n;
-            initial n = 0;
-            always @(posedge clk) n = n + 1;
-            initial begin
-                #1 clk = 1'b0;
-                #1 clk = 1'bx;
-                #1 clk = 1'b1;
-                #1 clk = 1'bz;
-                #1 clk = 1'bx;
-                #1 $display("%0d", n);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "2\n");
-}
-
-TEST_CASE("a level wait wakes on a z-only value change") {
-    // Regression: the any-change compare covered only the must/may planes, so
-    // x<->z transitions (visible only in the z word) never woke @(s).
-    const std::string_view src = R"(
-        module m;
-            reg s;
-            integer n;
-            initial n = 0;
-            always @(s) n = n + 1;
-            initial begin
-                #1 s = 1'bz;
-                #1 s = 1'bx;
-                #1 s = 1'b0;
-                #1 $display("%0d", n);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "3\n");
-}
-
-TEST_CASE("the edge keyword fires on posedge or negedge, not x<->z") {
-    // `edge` = posedge|negedge (LRM 9.4.2): the x->z step is no edge; z->1 is
-    // a posedge and 1->x a negedge.
-    const std::string_view src = R"(
-        module m;
-            reg s;
-            integer n;
-            initial n = 0;
-            always @(edge s) n = n + 1;
-            initial begin
-                #1 s = 1'bz;
-                #1 s = 1'b1;
-                #1 s = 1'bx;
-                #1 $display("%0d", n);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "2\n");
-}
-
-TEST_CASE("NBA commits classify x/z edges and z-only changes the same way") {
-    // The nonblocking commit path has its own edge-fact emission; the clock
-    // sequence has two posedges (0->x, x->1), and the level wait on s must
-    // wake for the x->z NBA commit.
-    const std::string_view src = R"(
-        module m;
-            reg clk, s;
-            integer n, k;
-            initial begin n = 0; k = 0; end
-            always @(posedge clk) n = n + 1;
-            always @(s) k = k + 1;
-            initial begin
-                #1 clk <= 1'b0;
-                #1 clk <= 1'bx;
-                #1 clk <= 1'b1;
-                #1 s <= 1'bz;
-                #1 $display("%0d %0d", n, k);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "2 1\n");
-}
-
 // -- Real (floating-point) backend tests --
 //
 // The frontend does not lower real expressions yet, so these build the process
@@ -7834,29 +4388,7 @@ namespace {
 
 // JIT-run a hand-built module and capture its stdout.
 std::string run_module(ir::Module& m) {
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(m);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
+    return test::capture_stdout([&] { ir::run_jit(m); });
 }
 
 // A 32-bit signed two-state type (int).
@@ -8264,127 +4796,6 @@ TEST_CASE("a ref formal's signature is the same whatever its callers bind it to"
     )") == "2 6\n");
 }
 
-TEST_CASE("twin instances calling their own tasks and functions keep their statics apart") {
-    // Each instance of one module has its own copy of a subroutine's static
-    // locals (LRM 13.4.2), whichever instance's code runs. Staggered by a
-    // parameter so the output order does not depend on the scheduler.
-    CHECK(run_capture(R"(
-        module m #(parameter int D = 1, parameter int K = 1);
-            task automatic bump(output int r);
-                static int calls = 0;
-                calls++;
-                r = calls * K;
-            endtask
-            function int f(int x);
-                static int fc = 0;
-                fc++;
-                return x + fc * K;
-            endfunction
-            initial begin
-                int r;
-                #D;
-                bump(r); $display("%m %0d", r);
-                bump(r); $display("%m %0d", r);
-                $display("%m f %0d", f(10));
-                $display("%m f %0d", f(10));
-            end
-        endmodule
-        module top;
-            m #(.D(1), .K(1)) a ();
-            m #(.D(5), .K(10)) b ();
-            initial #20 $finish;
-        endmodule
-    )") == "top.a 1\ntop.a 2\ntop.a f 11\ntop.a f 12\ntop.b 10\ntop.b 20\ntop.b f 20\ntop.b f 30\n");
-}
-
-TEST_CASE("twin instances read their own name from a task and a function") {
-    // `%m` in a subroutine names that subroutine of the instance it runs for (LRM
-    // 21.2.1.6) whichever instance's code runs, also through a string built of it;
-    // the twins' calls are one function each (cli_test: --stat=unit-code).
-    CHECK(run_capture(R"(
-        module m (input int D);
-            function string who();
-                return $sformatf("<%m>");
-            endfunction
-            task automatic say(input int v);
-                $display("%m says %0d", v);
-            endtask
-            initial begin
-                #D;
-                say(D);
-                $display("%s", who());
-            end
-        endmodule
-        module top;
-            m a (.D(1));
-            m b (.D(5));
-        endmodule
-    )") == "top.a.say says 1\n<top.a.who>\ntop.b.say says 5\n<top.b.who>\n");
-}
-
-TEST_CASE("a subroutine its parent calls by hierarchical name reads the name of its own instance") {
-    CHECK(run_capture(R"(
-        module m (input int D);
-            function string who();
-                return $sformatf("<%m>");
-            endfunction
-            task automatic say(input int v);
-                $display("%m says %0d", v);
-            endtask
-            initial begin
-                #D;
-                say(D);
-                $display("%s", who());
-            end
-        endmodule
-        module top;
-            m a (.D(1));
-            m b (.D(5));
-            initial begin
-                #10;
-                $display("%s %s", a.who(), b.who());
-                b.say(9);
-            end
-        endmodule
-    )") == "top.a.say says 1\n<top.a.who>\ntop.b.say says 5\n<top.b.who>\n<top.a.who> <top.b.who>\ntop.b.say says 9\n");
-}
-
-TEST_CASE("a subroutine its parent calls by hierarchical name keeps the statics of its own instance") {
-    // `a.bump` and `b.f` run in the parent's code but belong to the instances that
-    // declare them: each has its own `calls` / `fc` (LRM 13.3.1, 13.4.2), however
-    // the calls interleave, and neither lands in the parent.
-    CHECK(run_capture(R"(
-        module m (input logic clk);
-            task automatic bump(output int r);
-                static int calls = 0;
-                calls++;
-                r = calls;
-            endtask
-            function int f(int x);
-                static int fc = 0;
-                fc++;
-                return x + fc;
-            endfunction
-        endmodule
-        module top;
-            logic clk = 0;
-            m a (clk);
-            m b (clk);
-            initial begin
-                int r;
-                #1;
-                a.bump(r); $display("a.bump %0d", r);
-                a.bump(r); $display("a.bump %0d", r);
-                b.bump(r); $display("b.bump %0d", r);
-                $display("a.f %0d", a.f(10));
-                $display("a.f %0d", a.f(10));
-                $display("b.f %0d", b.f(10));
-                $finish;
-            end
-        endmodule
-    )") == "a.bump 1\na.bump 2\nb.bump 1\na.f 11\na.f 12\nb.f 11\n");
-}
-
 TEST_CASE("twin parents calling their own child's subroutine keep its statics and their initializers apart") {
     // The child's static starts at its declared value in every instance, and each
     // parent instance drives its own child's copy.
@@ -8457,218 +4868,9 @@ TEST_CASE("an interface task's statics are per instance, however the instance wa
     )") == "122 1101\n108 108\n");
 }
 
-TEST_CASE("twin modules calling an interface task through their port keep each interface instance's state") {
-    // The task belongs to the interface instance the port names, and so do its
-    // statics (LRM 13.4.2): each parent drives its own bus, whichever instance's
-    // code runs.
-    CHECK(run_capture(R"(
-        interface bus_if;
-            int last;
-            task automatic put(input int v);
-                static int n = 100;
-                n++;
-                last = v + n;
-            endtask
-        endinterface
-        module drv #(parameter int D = 1, parameter int K = 1) (bus_if b);
-            initial begin
-                #D;
-                b.put(10 * K);
-                b.put(20 * K);
-                $display("%m last %0d", b.last);
-            end
-        endmodule
-        module top;
-            bus_if b0 ();
-            bus_if b1 ();
-            drv #(.D(1), .K(1)) d0 (b0);
-            drv #(.D(5), .K(2)) d1 (b1);
-            initial #20 $finish;
-        endmodule
-    )") == "top.d0 last 122\ntop.d1 last 142\n");
-}
-
-TEST_CASE("an interface task called through a virtual interface acts on the instance the handle names") {
-    // One body serves every handle; the instance it runs on comes from the handle,
-    // so twin interface instances keep their own variables.
-    CHECK(run_capture(R"(
-        interface bus_if;
-            int last;
-            int hits;
-            task automatic put(input int v);
-                last = v;
-                hits++;
-            endtask
-            function int twice();
-                return last * 2;
-            endfunction
-        endinterface
-        module top;
-            bus_if b0 ();
-            bus_if b1 ();
-            virtual bus_if vi0 = b0;
-            virtual bus_if vi1 = b1;
-            initial begin
-                vi0.put(10); vi0.put(20); vi1.put(300);
-                $display("%0d %0d %0d %0d %0d", b0.last, b0.hits, b1.last, b1.hits, vi1.twice());
-            end
-        endmodule
-    )") == "20 2 300 1 600\n");
-}
-
-TEST_CASE("a fork child of a task in a twin instance runs on its own instance") {
-    // Each child is a body of the instance that forked it: it adds to that
-    // instance's `total`, scaled by that instance's parameter.
-    CHECK(run_capture(R"(
-        module m #(parameter int D = 1, parameter int K = 1);
-            int total;
-            task automatic add(int v);
-                #1 total += v * K;
-            endtask
-            initial begin
-                #D;
-                fork
-                    add(1);
-                    add(2);
-                join_none
-                #5;
-                $display("%m total %0d", total);
-            end
-        endmodule
-        module top;
-            m #(.D(1), .K(1)) a ();
-            m #(.D(2), .K(10)) b ();
-            initial #20 $finish;
-        endmodule
-    )") == "top.a total 3\ntop.b total 30\n");
-}
-
 // The twins below are one specialization each (the same body, ports apart), so
 // their code is compiled once and each instance runs it with its own record.
 // Which instance a call lands in is data the record holds, never code.
-
-TEST_CASE("twin callers of one instance's subroutines each call into it") {
-    // Both drivers run one body and call `top.m` by name: its record is the
-    // callee's, whichever driver's code makes the call.
-    CHECK(run_capture(R"(
-        module mon;
-            int log_n;
-            int log_sum;
-            task automatic log(input int who, input int v);
-                log_n++;
-                log_sum += who * 100 + v;
-                #1;
-            endtask
-            function int total();
-                return log_sum;
-            endfunction
-        endmodule
-        module drv (input int id, input int v);
-            initial begin
-                #1; #(id * 10);
-                top.m.log(id, v);
-                top.m.log(id, v + 1);
-                $display("drv %0d sees %0d", id, top.m.total());
-            end
-        endmodule
-        module top;
-            mon m ();
-            drv d0 (.id(1), .v(10));
-            drv d1 (.id(2), .v(20));
-            initial #50 $display("n=%0d sum=%0d", m.log_n, m.log_sum);
-        endmodule
-    )") == "drv 1 sees 221\ndrv 2 sees 662\nn=4 sum=662\n");
-}
-
-TEST_CASE("twin modules calling their interface instance's subroutines share them") {
-    // The interface instances are twins and so are the modules that drive them:
-    // one `put` and one `get`, and one driver body, run against the record each
-    // instance passes. The static of `put` is its instance's.
-    CHECK(run_capture(R"(
-        interface bus_if;
-            int last;
-            task automatic put(input int v);
-                static int n = 100;
-                n++;
-                last = v + n;
-            endtask
-            function int get();
-                return last;
-            endfunction
-        endinterface
-        module drv (bus_if b, input int k);
-            initial begin
-                #1; #(k);
-                b.put(10 * k);
-                b.put(20 * k);
-                $display("drv %0d last %0d get %0d", k, b.last, b.get());
-            end
-        endmodule
-        module top;
-            bus_if b0 ();
-            bus_if b1 ();
-            drv d0 (b0, 1);
-            drv d1 (b1, 2);
-            initial #20 $display("%0d %0d", b0.last, b1.last);
-        endmodule
-    )") == "drv 1 last 122 get 122\ndrv 2 last 142 get 142\n122 142\n");
-}
-
-TEST_CASE("fork children of one task body run on the twin that forked them") {
-    // The children, the task that forks them and the process that calls it are
-    // one body for both instances: each child adds to its own instance's total,
-    // scaled by that instance's port.
-    CHECK(run_capture(R"(
-        module m (input int k);
-            int total;
-            int res;
-            task automatic add(int v);
-                #1 total += v * k;
-            endtask
-            task automatic run(output int r);
-                fork
-                    add(1);
-                    add(2);
-                    begin #5 add(3); end
-                join_none
-                #10;
-                r = total;
-            endtask
-            initial begin #1; #(k); run(res); end
-        endmodule
-        module top;
-            m a (.k(1));
-            m b (.k(10));
-            initial begin #30; $display("%0d %0d", a.res, b.res); end
-        endmodule
-    )") == "6 60\n");
-}
-
-TEST_CASE("a resolved net's fold, forced and released, is one function for twin instances") {
-    // The fold of a forceable net is a function of its instance that `release`
-    // reaches too. Twins share it: each folds its own drivers (the second pair
-    // conflicts, so its fold keeps x bits) and its own force value.
-    CHECK(run_capture(R"(
-        module m (input logic [3:0] a, input logic [3:0] b, input logic [3:0] f, input int id);
-            wire [3:0] w;
-            assign w = a;
-            assign w = b;
-            initial begin
-                #1; #(id);
-                $display("%0d %b", id, w);
-                force w = f;
-                #1 $display("%0d forced %b", id, w);
-                release w;
-                #1 $display("%0d released %b", id, w);
-            end
-        endmodule
-        module top;
-            m x (.a(4'd3), .b(4'bzzzz), .f(4'd9), .id(1));
-            m y (.a(4'd5), .b(4'd6), .f(4'd2), .id(10));
-            initial #30 $finish;
-        endmodule
-    )") == "1 0011\n1 forced 1001\n1 released 0011\n10 01xx\n10 forced 0010\n10 released 01xx\n");
-}
 
 TEST_CASE("virtual overrides sharing a vtable slot agree on the ref ABI") {
     // Dispatch picks the body at run time, so the caller cannot know which override
@@ -8880,7 +5082,6 @@ TEST_CASE("--stop-time stops before a timer at the last instant") {
     CHECK(out == "final at 100\n");
 }
 
-
 // `build --emit llvm` writes one file, so it must be one module: each distinct
 // module definition gets its own llvm::Module, and printing them back to back
 // gave a file llvm-as rejects at the second `; ModuleID` ("expected top-level
@@ -8914,60 +5115,6 @@ TEST_CASE("--emit llvm of a design with several definitions is one module") {
         CHECK(ids == 1);
         CHECK(text.find("\nsource_filename") == text.rfind("\nsource_filename"));
     }
-}
-
-TEST_CASE("twin instances stage nonblocking writes into the interface their port names") {
-    // One body for both drivers (cli_test: --stat=unit-code); each commits into the
-    // signal of its own interface instance, in order.
-    CHECK(run_capture(R"(
-        interface bus;
-          logic [7:0] d;
-        endinterface
-        module drv(bus b, input int k);
-          initial begin
-            #k;
-            b.d <= 8'd10 + k[7:0];
-            #1 b.d <= 8'd20 + k[7:0];
-          end
-        endmodule
-        module top;
-          bus b0();
-          bus b1();
-          drv u0(b0, 1);
-          drv u1(b1, 2);
-          initial #10 $display("%0d %0d", b0.d, b1.d);
-        endmodule
-    )") == "21 22\n");
-}
-
-TEST_CASE("twin instances stage nonblocking writes from their tasks and functions") {
-    // One lowering of the task and the function for both instances (cli_test:
-    // --stat=unit-code); each commits into the `n` of the instance whose call it is,
-    // across the task's delay as well.
-    CHECK(run_capture(R"(
-        module drv(input int k);
-          int n = 0;
-          task automatic put(input int v);
-            n <= v;
-            #1;
-            n <= n + v;
-          endtask
-          function void set(input int v);
-            n <= v * 2;
-          endfunction
-          initial begin
-            #k;
-            put(10 * k);
-            #3 $display("%m n=%0d", n);
-            set(k);
-            #1 $display("%m n=%0d", n);
-          end
-        endmodule
-        module top;
-          drv u0(1);
-          drv u1(5);
-        endmodule
-    )") == "top.u0 n=20\ntop.u1 n=100\ntop.u1 n=10\ntop.u0 n=2\n");
 }
 
 // LRM 7.4.2: an unpacked dimension's bounds may be negative. One check for each
@@ -9151,45 +5298,4 @@ a: 7 1 2
         }
     }
     CHECK((pattern == "a='{5,6,7}\nd='{1,2,3}\n" || pattern == "a='{-1:5,0:6,1:7}\nd='{1:1,0:2,-1:3}\n"));
-}
-
-// LRM 21.4: $readmem addresses are indices of the memory; no address argument
-// starts at the lowest index.
-TEST_CASE("$readmemh into a memory with negative bounds follows the declared addresses") {
-    constexpr std::string_view                design = R"sv(
-module t;
-  reg [7:0] m[-2:1];
-  reg [7:0] r[1:-2];
-  task automatic clear; for (int i = -2; i <= 1; i = i + 1) m[i] = 8'hxx; endtask
-  task automatic show(string tag); $display("%s: %h %h %h %h", tag, m[-2], m[-1], m[0], m[1]); endtask
-  initial begin
-    clear; $readmemh("readmem_d4.hex", m);                show("A  d4 none      ");
-    clear; $readmemh("readmem_d3.hex", m, -1);            show("C  d3 -1        ");
-    clear; $readmemh("readmem_d4.hex", m, 1, -2);         show("D  d4 1,-2      ");
-    clear; $readmemh("readmem_at0.hex", m);               show("G  @0 none      ");
-    clear; $readmemh("readmem_at0.hex", m, 1, -2);        show("J  @0 1,-2      ");
-    for (int i = -2; i <= 1; i = i + 1) r[i] = 8'hxx;
-    $readmemh("readmem_d4.hex", r);
-    $display("K  r[1:-2] d4 none: r[-2]=%h r[-1]=%h r[0]=%h r[1]=%h", r[-2], r[-1], r[0], r[1]);
-  end
-endmodule
-)sv";
-    const std::pair<const char*, const char*> data[] = {
-        { "readmem_d4.hex", "11 22 33 44\n" },
-        { "readmem_d3.hex", "11 22 33\n" },
-        { "readmem_at0.hex", "@0 aa bb\n" },
-    };
-    for (const auto& [path, text] : data) {
-        write_file(path, text);
-    }
-    CHECK(run_capture(design) == R"sv(A  d4 none      : 11 22 33 44
-C  d3 -1        : xx 11 22 33
-D  d4 1,-2      : 44 33 22 11
-G  @0 none      : xx xx aa bb
-J  @0 1,-2      : xx bb aa xx
-K  r[1:-2] d4 none: r[-2]=11 r[-1]=22 r[0]=33 r[1]=44
-)sv");
-    for (const auto& [path, text] : data) {
-        std::remove(path);
-    }
 }

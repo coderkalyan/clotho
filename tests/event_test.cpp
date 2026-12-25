@@ -1,61 +1,21 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
+
+#include <format>
+
 #include <cstdio>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
+#include "Refusal.h"
 #include "Subprocess.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
-
-namespace {
-
-// JIT-run a module and capture stdout (mirrors task_test.cpp). Named-event
-// behavior for `->` / `@(e)` / `always @(e)` was cross-checked against Icarus
-// Verilog; `.triggered` is not implemented by iverilog ("Event name e can't
-// have member names"), so those cases are pinned to the LRM 15.5.3 semantics
-// (triggered true only within the triggering time step).
-std::string run_capture(std::string_view source, ir::SimulationConfig config = {}) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module, nullptr, config);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
-
-// Lower and return the rendered diagnostics; ok must be false (a rejected design).
-std::string reject(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    CHECK_FALSE(r.ok);
-    return r.diagnostic_text();
-}
-
-} // namespace
+using test::reject;
+using test::run_capture;
 
 // The `->> #d e` expiry thunk is one function shared by every delayed trigger in
 // the design, and the design is split into one LLVM module per definition plus a
@@ -472,4 +432,73 @@ TEST_CASE("a class property mixed with a signal or an event in a list, or over a
     refused("->> @(obj.s.f) d;", detached);
     refused("->> @(obj.k) d;", detached);
     refused("x <= @(obj.s.f) y;", detached);
+}
+
+TEST_CASE("@* cannot be an intra-assignment event control (9.4.2.2)") {
+    for (const char* const stmt :
+         { "a = @* b;", "a <= @* b;", "a = repeat (2) @* b;", "a <= repeat (2) @(*) b;", "s = @* t;", "->> @* e;" }) {
+        const LowerResult r =
+          lower_text(std::format("module m; int a, b; string s, t; event e; task u(); {} endtask endmodule", stmt));
+        INFO(stmt);
+        clotho::test::check_error(r, ErrorReason::Illegal, "@* is only allowed before a statement");
+        // And nothing else is said about it: `@*` is an event control, under `repeat` too.
+        CHECK(std::ranges::count(r.diagnostics, Severity::Error, &Diagnostic::severity) == 1);
+    }
+}
+
+// LRM 9.4.5 (and 15.5.1 for `->>`): a repeat count that is zero or less, x or z
+// leaves no repeat construct, so the trigger waits for no event. The signed -1
+// is not the large unsigned number.
+TEST_CASE("->> repeat of no count triggers in the current time step") {
+    CHECK(run_capture(R"(
+        module top;
+          bit clk;
+          event zero, negative, unknown;
+          initial @(zero) $display("zero t=%0t", $time);
+          initial @(negative) $display("negative t=%0t", $time);
+          initial @(unknown) $display("unknown t=%0t", $time);
+          initial begin
+            #1;
+            ->> repeat (0) @(posedge clk) zero;
+            #1;
+            ->> repeat (-1) @(posedge clk) negative;
+            #1;
+            ->> repeat (2'bx1) @(posedge clk) unknown;
+            #1 clk = 1;
+          end
+        endmodule
+    )") == "zero t=1\nnegative t=2\nunknown t=3\n");
+}
+
+// LRM 9.4.5: the trigger waits for the number of occurrences the count names,
+// one beyond any width of countdown included.
+TEST_CASE("->> repeat of a huge count keeps waiting") {
+    CHECK(run_capture(R"(
+        module top;
+          bit clk;
+          event wide, real_count;
+          initial @(wide) $display("wide");
+          initial @(real_count) $display("real");
+          initial begin
+            ->> repeat (64'h1_0000_0000) @(clk) wide;
+            ->> repeat (1e30) @(clk) real_count;
+            repeat (4) #1 clk = !clk;
+            $display("done");
+          end
+        endmodule
+    )") == "done\n");
+}
+
+// LRM 6.8: a variable initializer runs before any process exists, also through a function,
+// whose writes then wake no one.
+TEST_CASE("a write by a variable initializer's function wakes no process") {
+    CHECK(run_capture(R"(
+        module m;
+          int a, b, y;
+          int k = f();
+          function int f(); a = 5; b = 6; return 1; endfunction
+          always_comb y = a + 1;
+          always @(b) $display("woke");
+          initial #1 $display("%0d %0d %0d", k, a, y);
+        endmodule)") == "1 5 6\n");
 }

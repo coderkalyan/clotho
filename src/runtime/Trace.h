@@ -96,11 +96,11 @@ enum {
     RT_TRACE_ORG_REACTIVE_CONT = 1u << 12,
 };
 
-// How rt_trace_block reports an activation and a `disable` target, which is the head of the
-// target's list of occupants.
+// How rt_trace_block reports an activation and a list of occupants by its head: a `disable`
+// target's, or the activation list of the activation's thread (LRM 9.7).
 enum {
     // The activation links its node on the list: it enters a block some `disable` names from
-    // outside, or the task some `disable` names.
+    // outside, or the task some `disable` names, or it starts, on its thread's list.
     RT_TRACE_BLOCK_ENTER = 0,
     // It unlinks the node: the end of the block, an exit that skips it, the epilogue.
     RT_TRACE_BLOCK_EXIT = 1,
@@ -262,9 +262,9 @@ enum {
     RT_TRACE_CHG_REF = 4,
     // A string's content compare.
     RT_TRACE_CHG_STRING = 5,
-    // A write the code does not classify, which wakes every level waiter: the commit of an
-    // array's or an aggregate's records, `$readmem` and `$fread` into a memory, a container
-    // mutation.
+    // A write whose edges the code does not classify, which wakes every level waiter: a change
+    // by the commit of an array's or an aggregate's records or by `$readmem` or `$fread` into a
+    // memory, and any container mutation.
     RT_TRACE_CHG_LEVEL = 6,
 };
 
@@ -449,7 +449,7 @@ void rt_trace_end(void* a);
 
 // `a` links its node on the list of occupants of `target`, the head of the list of the block or
 // task a `disable` names, or unlinks it, or is within it for its whole life as the IR says
-// (RT_TRACE_BLOCK_*).
+// (RT_TRACE_BLOCK_*). The head of a thread's activation list (LRM 9.7) is such a `target` too.
 void rt_trace_block(void* a, const void* target, uint32_t how);
 
 // `a` executes a `disable` of the block or task whose list of occupants is `target` (null: `a`

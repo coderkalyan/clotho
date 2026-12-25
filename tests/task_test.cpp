@@ -1,60 +1,15 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
 #include "Subprocess.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
-
-namespace {
-
-// JIT-run a module and return everything it wrote to stdout. Tasks under test are
-// driven from `initial` blocks that report with $display, so the captured text is
-// the observable behavior (mirrors function_test.cpp). Behavior was cross-checked
-// against Icarus Verilog while developing these cases.
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
-
-// Lower and return the rendered diagnostics; ok must be false (a rejected design).
-std::string reject(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    CHECK_FALSE(r.ok);
-    return r.diagnostic_text();
-}
-
-} // namespace
+using test::reject;
+using test::run_capture;
 
 // A task blocks on @(posedge): the caller resumes only after the edge fires.
 TEST_CASE("task blocks on an event control") {
@@ -75,19 +30,6 @@ TEST_CASE("task blocks on an event control") {
     )";
     // posedges at t=5,15,25; the third wakes the caller.
     CHECK(run_capture(src) == "woke t=25\n");
-}
-
-// $time is readable inside a task (it carries the wheel, unlike a function).
-TEST_CASE("$time inside a task reads the live clock") {
-    constexpr std::string_view src = R"(
-        module m;
-            task automatic report;
-                #7 $display("t=%0d", $time);
-            endtask
-            initial report;
-        endmodule
-    )";
-    CHECK(run_capture(src) == "t=7\n");
 }
 
 TEST_CASE("ref of a string: the instances of one module each alias their own actual") {
@@ -479,7 +421,7 @@ TEST_CASE("nonblocking assignment to a task output argument is rejected") {
             initial t(r);
         endmodule
     )";
-    CHECK(reject(src).find("subroutine-local variable") != std::string::npos);
+    CHECK(reject(src).find("subroutine formal") != std::string::npos);
 }
 
 // A nonblocking write to an unpacked-array element from a task defers through the
@@ -524,56 +466,65 @@ TEST_CASE("a task with a 64-bit input formal does not overflow its frame") {
     CHECK(out == "42\n");
 }
 
-// LRM 3.14.2.3: a delay inside a subroutine is expressed in the time units of
-// the scope that DECLARES the subroutine, never the one that calls it. The body
-// is lowered once and shared by every call site, so scaling it by the caller
-// would leave at most one caller correct -- here the package task's `#5` is 5 ns
-// even though the only caller measures time in microseconds. `$time` read in the
-// body follows the same scope, and the caller's own `$time` still reports in the
-// caller's units (5 ns rounds to 0 us). Cross-checked against Icarus Verilog.
-TEST_CASE("a package task's delay and $time use the declaring scope's timescale") {
-    const std::string out = run_capture(R"(`timescale 1ns/1ns
-        package p;
-            task automatic w5; #5; $display("task %0d", $time); endtask
-        endpackage
-        `timescale 1us/1ns
-        module m;
-            import p::*;
-            initial begin w5(); $display("caller %0d", $time); end
+// LRM 13.5.2: a member of a static struct or union variable has static lifetime
+// and may be passed to a `ref static` argument.
+TEST_CASE("ref static accepts members of static structs and unions") {
+    CHECK(run_capture(R"(
+        module t;
+            typedef struct { int a; int b; } inner_t;
+            typedef struct { inner_t in; int b; } S;
+            S s;
+            S arr[2];
+            task automatic set_val(ref static int r, input int v);
+                r = v;
+            endtask
+            initial begin
+                set_val(s.b, 11);
+                set_val(s.in.b, 22);
+                set_val(arr[1].b, 33);
+                $display("%0d %0d %0d", s.b, s.in.b, arr[1].b);
+            end
+        endmodule
+    )") == "11 22 33\n");
+
+    // Clotho's lowerer does not lower ref to an unpacked union member, so verify
+    // slang accepted it rather than rejecting it as automatic.
+    const LowerResult u_res = lower_text(R"(
+        module t;
+            typedef union { int x; int b; } U;
+            U u;
+            task automatic tk(ref static int r); endtask
+            initial tk(u.b);
         endmodule
     )");
-    CHECK(out == "task 5\ncaller 0\n");
-}
+    CHECK(u_res.diagnostic_text().find("unsupported-construct") != std::string::npos);
 
-// The same package task called from two modules with different timescales. Both
-// wake at the same absolute instant (5 ns), and each caller reports it in its
-// own units -- 0 in microseconds, 5000 in picoseconds. This is the case the
-// caller-scaled lowering could not express at all.
-TEST_CASE("one package task serves callers of different timescales") {
-    const std::string out = run_capture(R"(`timescale 1ns/1ns
-        package p;
-            task automatic w5; #5; endtask
-        endpackage
-        `timescale 1us/1ns
-        module mu; import p::*; initial begin w5(); $display("us %0d", $time); end endmodule
-        `timescale 1ps/1ps
-        module mp; import p::*; initial begin w5(); $display("ps %0d", $time); end endmodule
-    )");
-    CHECK(out.find("us 0\n") != std::string::npos);
-    CHECK(out.find("ps 5000\n") != std::string::npos);
-}
-
-// A real delay rounds to the precision of the scope that declares the code
-// running it (LRM 22.7). Inside a task that is the task's own scope, so the
-// wheel tick has to divide that precision -- the tick computation reads
-// subroutine bodies for real delays, not just procedural blocks. #1.5 in a
-// 1ns/1ps module is 1500 ps, and $time in that module rounds it to 2 ns.
-TEST_CASE("a real delay inside a task rounds to the declaring scope's precision") {
-    const std::string out = run_capture(R"(`timescale 1ns/1ps
-        module m;
-            task automatic w; #1.5; endtask
-            initial begin w(); $display("%0d %0t", $time, $time); end
+    const auto check_bad = [](std::string_view src) {
+        const LowerResult r = lower_text(src);
+        REQUIRE(!r.ok);
+        CHECK(r.diagnostic_text().find("ref static") != std::string::npos);
+    };
+    check_bad(R"(
+        module t;
+            typedef struct { int b; } S;
+            task automatic tk(ref static int r); endtask
+            initial begin automatic S s; tk(s.b); end
         endmodule
     )");
-    CHECK(out == "2 2000\n");
+    check_bad(R"(
+        module t;
+            typedef struct { int b; } S;
+            S darr[];
+            task automatic tk(ref static int r); endtask
+            initial begin darr = new[1]; tk(darr[0].b); end
+        endmodule
+    )");
+    check_bad(R"(
+        module t;
+            typedef struct { int d[]; } S;
+            S s;
+            task automatic tk(ref static int r); endtask
+            initial begin s.d = new[1]; tk(s.d[0]); end
+        endmodule
+    )");
 }

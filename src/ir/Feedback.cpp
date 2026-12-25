@@ -209,12 +209,10 @@ private:
             case Inst::Tag::Disable:
                 ex.disable(p.label, reach);
                 return Expr{};
-            case Inst::Tag::Ret:
-            case Inst::Tag::RetVoid:
-            case Inst::Tag::DisableAbort:
-            case Inst::Tag::Finish:
-                return Expr{};
             default:
+                if (ends_body(ir_.tag(i))) {
+                    return Expr{};
+                }
                 // A branch the code generator may add here derives its common edge
                 // from the executions reaching the instruction.
                 if (hosts_gen_(i)) {

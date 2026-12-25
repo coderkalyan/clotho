@@ -1,0 +1,5 @@
+countones width 4
+countbits 2
+onehot 1
+onehot0 0
+isunknown 1

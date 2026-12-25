@@ -680,13 +680,6 @@ struct ValueSweep {
     std::vector<uint8_t> leaf_z = std::vector<uint8_t>(leaves.size(), 0);
     std::vector<uint8_t> sig_x;
     std::vector<FnState> fns;
-    // For each member of an interface a virtual interface handle can reach, the
-    // signal every reachable instance holds for it (vif_member_sets). A write
-    // through a handle names one representative instance's signal, and so does a
-    // subroutine reached through a handle (Function::takes_iface_ctx), whose body
-    // addresses whichever instance the handle names: the bits of a set are joined
-    // every round, so a write to one is a write to all.
-    std::vector<std::vector<Signal>> vif_sets;
     bool                             changed = false;
 
     // The body being swept: its instructions' value types (Typing.h), and the
@@ -1022,12 +1015,9 @@ struct ValueSweep {
     // allowlist: a tag not named here is not assumed known.
     static bool known_four_state(Inst::Tag t) {
         switch (t) {
-            // LRM 6.16.9: atoi() and its kin return `integer` read from the
-            // string's characters, which hold no x or z.
+            // LRM 6.16.9: atoi() reads decimal digits only, which hold no x or z. The
+            // other atoi functions take x and z digits (5.7.1), so they are not listed.
             case Inst::Tag::StrAtoi:
-            case Inst::Tag::StrAtohex:
-            case Inst::Tag::StrAtooct:
-            case Inst::Tag::StrAtobin:
             // A string's bytes as a packed value: characters hold no x or z.
             case Inst::Tag::StrToPacked:
             // A real holds no x or z, so neither does the integer or bit pattern
@@ -1139,27 +1129,21 @@ struct ValueSweep {
                     break;
                 }
                 case Inst::Tag::ContainerReset:
-                case Inst::Tag::AssocNum:
                 case Inst::Tag::AssocExists:
                 case Inst::Tag::AssocDeleteKey:
-                case Inst::Tag::AssocDeleteAll:
                 case Inst::Tag::AssocFirst:
                 case Inst::Tag::AssocLast:
                 case Inst::Tag::AssocNext:
                 case Inst::Tag::AssocPrev:
-                    // num()/exists() and the traversal status are definite ints. A key
+                    // exists() and the traversal status are definite ints. A key
                     // with an x or z bit is never stored (LRM 7.8), so the key that a
                     // traversal writes has none.
                     val_z[raw] = 0;
                     val_x[raw] = 0;
                     break;
-                case Inst::Tag::AssocCopy:
-                    copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<AssocArg>(p.op_extra.extra).arg);
-                    val_z[raw] = 0;
-                    val_x[raw] = 0;
-                    break;
 
                 case Inst::Tag::ClassNew:
+                case Inst::Tag::ClassNewBare:
                     // The object handle is a 2-state 64-bit pointer; never x/z.
                     val_z[raw] = 0;
                     val_x[raw] = 0;
@@ -1230,9 +1214,7 @@ struct ValueSweep {
                     break;
                 }
                 case Inst::Tag::DynArrayNew:
-                case Inst::Tag::DynArraySize:
-                case Inst::Tag::DynArrayDelete:
-                    // size() is a definite int. New elements hold x, not z.
+                    // New elements hold x, not z.
                     val_z[raw] = 0;
                     val_x[raw] = 0;
                     break;
@@ -1241,9 +1223,9 @@ struct ValueSweep {
                     val_z[raw] = 0;
                     val_x[raw] = 0;
                     break;
-                case Inst::Tag::DynArrayCopy:
-                case Inst::Tag::DynArrayCopyQueue:
-                    copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<DynArrayArg>(p.op_extra.extra).arg);
+                case Inst::Tag::ContainerCopy:
+                case Inst::Tag::HandleCopyNb:
+                    copy_elements_z(ir, fn, p.binary.l, p.binary.r);
                     val_z[raw] = 0;
                     val_x[raw] = 0;
                     break;
@@ -1271,29 +1253,17 @@ struct ValueSweep {
                     val_x[raw] = 0;
                     break;
                 }
-                case Inst::Tag::QueueCopy:
-                case Inst::Tag::QueueCopyDyn:
-                case Inst::Tag::HandleCopyNb:
-                    copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<QueueArg>(p.op_extra.extra).arg);
-                    val_z[raw] = 0;
-                    val_x[raw] = 0;
-                    break;
                 case Inst::Tag::QueueAppendRange:
                     copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<QueueSliceInfo>(p.op_extra.extra).src);
                     val_z[raw] = 0;
                     val_x[raw] = 0;
                     break;
-                case Inst::Tag::QueueSize:
                 case Inst::Tag::QueueDeleteIdx:
-                case Inst::Tag::QueueDeleteAll:
-                case Inst::Tag::DynArrayReverse:
-                case Inst::Tag::DynArraySort:
-                case Inst::Tag::DynArrayRsort:
-                case Inst::Tag::DynArrayShuffle:
-                case Inst::Tag::QueueReverse:
-                case Inst::Tag::QueueSort:
-                case Inst::Tag::QueueRsort:
-                case Inst::Tag::QueueShuffle:
+                case Inst::Tag::ContainerSize:
+                case Inst::Tag::ContainerDelete:
+                case Inst::Tag::ContainerReverse:
+                case Inst::Tag::ContainerShuffle:
+                case Inst::Tag::ContainerSort:
                     // size() is a definite int; the rest are void statements that
                     // permute or write the handle's buffer, not a plane slot.
                     val_z[raw] = 0;
@@ -1682,6 +1652,7 @@ struct ValueSweep {
                 case Inst::Tag::ProgramExit:
                 case Inst::Tag::CaseViol:
                 case Inst::Tag::TaggedCheck:
+                case Inst::Tag::ReportIf:
                 case Inst::Tag::Severity:
                 case Inst::Tag::Fflush:
                 case Inst::Tag::SimTime:
@@ -1693,6 +1664,7 @@ struct ValueSweep {
                 case Inst::Tag::UrandomRange:
                 case Inst::Tag::ObjRandom:
                 case Inst::Tag::ObjRandSeed:
+                case Inst::Tag::ClassReset:
                 case Inst::Tag::RandcNext:
                 case Inst::Tag::EventTrigger:
                 case Inst::Tag::EventTriggerNb:
@@ -1711,15 +1683,14 @@ struct ValueSweep {
                 case Inst::Tag::StrCmp:
                 case Inst::Tag::StrICmp:
                 case Inst::Tag::StrRepl:
-                case Inst::Tag::TaggedFmtP:
                 case Inst::Tag::StrUpper:
                 case Inst::Tag::StrLower:
                 case Inst::Tag::StrSubstr:
-                case Inst::Tag::EnumName:
-                case Inst::Tag::ContainerFmtP:
+                case Inst::Tag::FormatP:
                 case Inst::Tag::StrFromPacked:
                 case Inst::Tag::StrToPacked:
                 case Inst::Tag::StrAppendPacked:
+                case Inst::Tag::StrAppendByte:
                 case Inst::Tag::StrAtoi:
                 case Inst::Tag::StrAtohex:
                 case Inst::Tag::StrAtooct:
@@ -1746,6 +1717,7 @@ struct ValueSweep {
                 case Inst::Tag::Ferror:
                 case Inst::Tag::FreadWord:
                 case Inst::Tag::FreadMem:
+                case Inst::Tag::WriteMem:
                 case Inst::Tag::TestPlusArgs:
                 case Inst::Tag::DumpFile:
                 case Inst::Tag::DumpVars:
@@ -1976,95 +1948,14 @@ std::vector<bool> locals_written_first(const Ir& ir, size_t nlocals) {
 }
 
 // Every signal a virtual interface handle can reach (DesignFacts::vif_reachable).
-// The frontend records which instance scopes a handle may name
-// (Module::vif_scopes); every instance of the same interface definition is
-// reachable, keyed on the definition name, which is what the state-type dedup
-// keys on too.
 std::vector<bool> vif_reachable(const Module& m) {
     std::vector<bool> reach(m.signals().size(), false);
-    if (m.vif_scopes.empty()) {
-        return reach;
-    }
-    std::vector<std::string_view>     defs;
-    std::vector<const InstanceScope*> work;
-    for (const InstanceScope& top : m.tops()) {
-        work.push_back(&top);
-    }
-    std::vector<const InstanceScope*> all;
-    while (!work.empty()) {
-        const InstanceScope* s = work.back();
-        work.pop_back();
-        all.push_back(s);
-        if (std::ranges::contains(m.vif_scopes, s->id)) {
-            defs.push_back(s->def_name);
-        }
-        for (const InstanceScope& c : s->children) {
-            work.push_back(&c);
+    for (const std::vector<Signal>& member : m.vif_members) {
+        for (const Signal s : member) {
+            reach[static_cast<uint32_t>(s)] = true;
         }
     }
-    for (const InstanceScope* s : all) {
-        if (std::ranges::contains(defs, std::string_view{ s->def_name })) {
-            for (const Signal sg : s->signals) {
-                reach[static_cast<uint32_t>(sg)] = true;
-            }
-        }
-    }
-
     return reach;
-}
-
-// The sets ValueSweep::vif_sets joins: for each interface definition a handle can
-// name, the n-th declared signal of every instance of it. Instances of one
-// definition declare the same signals in the same order; if they do not (two
-// parameterizations under one name), all their signals form one set, which is
-// coarser and still sound.
-std::vector<std::vector<Signal>> vif_member_sets(const Module& m) {
-    std::vector<std::vector<Signal>> sets;
-    if (m.vif_scopes.empty()) {
-        return sets;
-    }
-    std::vector<const InstanceScope*> work;
-    std::vector<const InstanceScope*> all;
-    std::vector<std::string_view>     defs;
-    for (const InstanceScope& top : m.tops()) {
-        work.push_back(&top);
-    }
-    while (!work.empty()) {
-        const InstanceScope* s = work.back();
-        work.pop_back();
-        all.push_back(s);
-        if (std::ranges::contains(m.vif_scopes, s->id) && !std::ranges::contains(defs, std::string_view{ s->def_name })) {
-            defs.push_back(s->def_name);
-        }
-        for (const InstanceScope& c : s->children) {
-            work.push_back(&c);
-        }
-    }
-    for (const std::string_view def : defs) {
-        std::vector<const InstanceScope*> inst;
-        for (const InstanceScope* s : all) {
-            if (s->def_name == def) {
-                inst.push_back(s);
-            }
-        }
-        const size_t n       = inst.front()->signals.size();
-        const bool   aligned = std::ranges::all_of(inst, [n](const InstanceScope* s) { return s->signals.size() == n; });
-        if (!aligned) {
-            std::vector<Signal>& set = sets.emplace_back();
-            for (const InstanceScope* s : inst) {
-                set.insert(set.end(), s->signals.begin(), s->signals.end());
-            }
-            continue;
-        }
-        for (size_t k = 0; k < n; ++k) {
-            std::vector<Signal>& set = sets.emplace_back();
-            for (const InstanceScope* s : inst) {
-                set.push_back(s->signals[k]);
-            }
-        }
-    }
-
-    return sets;
 }
 
 // DesignFacts::unit_twins: group the instances of every unit with more than
@@ -2242,7 +2133,7 @@ std::vector<bool> collect_vif_nba(const Module& m) {
                 continue;
             }
             const LvalueRoot r =
-              lvalue_root(ir, deferred || gated || handle ? ir.payload(idx).op_extra.op : ir.payload(idx).binary.l);
+              lvalue_root(ir, deferred || gated ? ir.payload(idx).op_extra.op : ir.payload(idx).binary.l);
             if (ir.tag(r.root) == Inst::Tag::IfaceSignal) {
                 vif_nba[static_cast<uint32_t>(
                   ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal.rep)] = true;
@@ -2264,7 +2155,7 @@ std::vector<bool> collect_vif_nba(const Module& m) {
         scan(fn.ir, fn.takes_iface_ctx);
     }
     if (any) {
-        spread_by_definition(m, vif_nba, std::logical_or<bool>{});
+        spread_over_vif_members(m, vif_nba, std::logical_or<bool>{});
     }
     return vif_nba;
 }
@@ -2299,7 +2190,7 @@ std::vector<std::array<bool, 3>> collect_vif_waits(const Module& m) {
         }
     }
     if (any[0] || any[1] || any[2]) {
-        spread_by_definition(m, vif_wait, [](std::array<bool, 3> a, const std::array<bool, 3>& b) {
+        spread_over_vif_members(m, vif_wait, [](std::array<bool, 3> a, const std::array<bool, 3>& b) {
             return std::array<bool, 3>{ a[0] || b[0], a[1] || b[1], a[2] || b[2] };
         });
     }
@@ -2451,7 +2342,6 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     // ---- Value lattices, iterated to fixpoint. ----
     ValueSweep vs{ .m = m, .leaves = ZLeaves(m) };
     vs.sig_x.assign(nsig, 0);
-    vs.vif_sets = vif_member_sets(m);
     std::vector<std::vector<ValueType>> proc_types(nproc);
     for (size_t k = 0; k < nproc; ++k) {
         proc_types[k] = value_types(m, m.processes()[k].ir);
@@ -2650,7 +2540,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         }
         // A write through a handle, or by a body reached through one, names the
         // representative instance: what one instance of a member may hold, all may.
-        for (const std::vector<Signal>& set : vs.vif_sets) {
+        for (const std::vector<Signal>& set : m.vif_members) {
             uint8_t x = 0;
             for (const Signal s : set) {
                 x |= vs.sig_x[static_cast<uint32_t>(s)];

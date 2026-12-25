@@ -1,10 +1,10 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
-#include <cstdio>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "ConfigMatrix.h"
 #include "Lower.h"
 #include "PosixIo.h"
@@ -14,50 +14,9 @@
 #include "runtime/Runtime.h"
 
 using namespace clotho;
+using test::run_capture;
 
 namespace {
-
-// JIT-run a design and return its stdout (the harness of class_test.cpp and
-// comb_fusion_test.cpp, unchanged). In-process rather than through
-// Subprocess.h, for two reasons: the child mode test_main.cpp implements takes
-// no configuration, so a subprocess run can select neither the stress cadence nor
-// a nursery size; and the collector's own counters are read back out of the
-// clotho_runtime this executable links, which only works if the design ran here.
-//
-// Every design in this file therefore ends by running out of events, never at
-// $finish. That is not stylistic: $finish longjmps out of live coroutine frames
-// (Subprocess.h, cooperative-finish.md:24-28) and a collector holding a frame
-// registry across that inherits the corruption directly -- abandoned frames are
-// never unlinked (garbage-collection.md). A $finish design here would be
-// testing the hazard, not the collector.
-std::string run_capture(std::string_view source, ir::SimulationConfig config) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module, nullptr, config);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[4096];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof buf, tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
 
 // One Immix block (Gc.h:36). The shipped default is 8 MiB
 // (SimConfig.h `gc_nursery_bytes`) and no design in this file allocates a tenth
@@ -3969,6 +3928,56 @@ TEST_CASE("gc: the control blocks of fork children are released with their proce
     CHECK(rt_proc_pool_blocks() <= 512u);
 }
 
+// A chain of processes that each fork the next and end holds no block for an ended one that
+// has no `process` object, and releases the others once their objects are collected.
+TEST_CASE("gc: a chain of processes that each fork the next and end keeps few blocks") {
+    const auto chain = [](bool named) {
+        return std::string(R"(
+            module m;
+                int n;
+                task automatic link();
+            )") + (named ? "automatic process p = process::self();" : "") + R"(
+                    if (n % 100 == 99) #1;
+                    if (++n < 12000)
+                        fork link(); join_none
+                endtask
+                initial begin
+                    automatic process p = process::self();
+                    link();
+                    #200 $display("n=%0d", n);
+                end
+            endmodule
+        )";
+    };
+    run_stats(chain(false), "n=12000\n", cadence_ordinary);
+    CHECK(rt_proc_pool_blocks() <= 64u);
+    run_stats(chain(true), "n=12000\n", cadence_ordinary);
+    CHECK(rt_proc_pool_blocks() <= 4096u);
+}
+
+// Collecting the object of an ended process leaves what it forked running, outside what
+// `wait fork` waits for and within what `disable fork` ends (LRM 9.6.1, 9.6.3).
+TEST_CASE("gc: the descendants of an ended process outlive its process object") {
+    constexpr std::string_view src = R"(
+        module m;
+            task automatic link();
+                automatic process p = process::self();
+                fork #50 $display("never"); join_none
+            endtask
+            initial begin
+                fork link(); join_none
+                repeat (20) #1;
+                wait fork;
+                $display("wf %0d", $time);
+                disable fork;
+                #100 $display("end");
+            end
+        endmodule
+    )";
+    run_stats(src, "wf 20\nend\n", cadence_ordinary);
+    run_stats(src, "wf 20\nend\n", cadence_stress);
+}
+
 // -- 9. Staging images are roots --------------------------------------------------
 //
 // `s <= #5 t` samples the right-hand side now and commits `s` five time units later
@@ -6125,7 +6134,7 @@ TEST_CASE("gc: a young object stored into a state struct member survives") {
 
 TEST_CASE("gc: a young object committed to a state slot by a nonblocking assignment survives") {
     check_state_store(state_store_design("Cell slot;",
-                                         "slot <= new; #1; slot.v = 4242; slot.tag = \"stored\";",
+                                         "begin Cell t = new; slot <= t; end #1; slot.v = 4242; slot.tag = \"stored\";",
                                          "$display(\"%0d %s\", slot.v, slot.tag);"),
                       "4242 stored\n");
 }
@@ -6710,4 +6719,30 @@ TEST_CASE("gc frames: a young collection reads the frames that ran and not the f
     const rt_gc_stats fl = run_stats(src, expected, cadence_ordinary, nursery_bytes_small, 1);
     CHECK(fl.young_collections == 0u);
     CHECK(fl.frames_read >= 300u);
+}
+
+// The clause of a sort runs once per element while the keys made so far and the elements are
+// only in containers (docs/design/containers.md, "Sorting").
+TEST_CASE("a sort whose clause allocates objects survives collection") {
+    constexpr std::string_view src = R"(
+        module m;
+            class node;
+                int id;
+                function new(int i); id = i; endfunction
+                function string name();
+                    node other = new(400 - id);
+                    return $sformatf("a name on the heap %03d", other.id);
+                endfunction
+            endclass
+            node q[$];
+            node n;
+            initial begin
+                for (int i = 0; i < 200; i++) begin n = new(i); q.push_back(n); end
+                q.sort() with (item.name());
+                $display("%s, %s, %0d", q[0].name(), q[199].name(), q.size());
+            end
+        endmodule
+    )";
+    check_cadences(src, "a name on the heap 201, a name on the heap 400, 200\n");
+    CHECK(run_stats(src, "a name on the heap 201, a name on the heap 400, 200\n", cadence_stress).collections > 0);
 }

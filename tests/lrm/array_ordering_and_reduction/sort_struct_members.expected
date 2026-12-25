@@ -1,0 +1,4 @@
+sort string: 1 2 0
+rsort string: 0 2 1
+sort real: 2 1 0
+rsort real: 0 1 2

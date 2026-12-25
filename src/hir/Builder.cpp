@@ -1,10 +1,14 @@
 #include "hir/Builder.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <iterator>
+#include <optional>
 #include <span>
 #include <vector>
+
+#include <ankerl/unordered_dense.h>
 
 #include "ir/BuilderImpl.h"
 
@@ -20,8 +24,9 @@ inline constexpr size_t kSharedOpcodes = 0
 #undef OPCODE
   ;
 
-// finish() gives every instruction the MIR opcode of the same number.
-static_assert(std::size(opcode_table) == kSharedOpcodes, "an opcode only HIR has needs a conversion");
+// finish() gives every shared instruction the MIR opcode of the same number, and expresses
+// `assign` and `assign_nb`, the opcodes only HIR has, in MIR's.
+static_assert(std::size(opcode_table) == kSharedOpcodes + 2, "an opcode only HIR has needs a conversion");
 
 // One value says that a record names no instruction, whatever the member.
 static_assert(ir::kNoWaitHandle == ir::kNoIndex && ir::kNoFormatValue == ir::kNoIndex);
@@ -48,6 +53,25 @@ public:
         mir_.push_back(mir);
     }
 
+    // As above, for one that a region lists as `members` instead of as `mir` alone.
+    void add(ir::Index mir, std::span<const ir::Index> members) {
+        expanded_.try_emplace(static_cast<uint32_t>(mir_.size()), members.begin(), members.end());
+        add(mir);
+    }
+
+    // Append to `out` what stands in a region list for the HIR instruction `i`.
+    template<class T>
+    void append(ir::Index i, std::vector<T>& out) const {
+        const auto it = expanded_.find(static_cast<uint32_t>(i));
+        if (it == expanded_.end()) {
+            out.push_back(static_cast<T>((*this)(i)));
+            return;
+        }
+        for (const ir::Index m : it->second) {
+            out.push_back(static_cast<T>(m));
+        }
+    }
+
     // The MIR index of the HIR index `i`; kNoIndex names no instruction and stays.
     ir::Index operator()(ir::Index i) const {
         if (i == ir::kNoIndex) {
@@ -64,10 +88,20 @@ public:
         }
     }
 
-    // A region: the MIR list of what its members were converted to.
+    // A region: the MIR list of what its members were converted to. It stays where the HIR
+    // list was unless a member stands for more than itself, which moves it to the end.
     ir::ExtraSlice region(ir::ExtraSlice r) {
-        operands(r);
-        return r;
+        const auto members =
+          from_.subspan(static_cast<uint32_t>(r.start), static_cast<uint32_t>(r.end) - static_cast<uint32_t>(r.start));
+        if (expanded_.empty() || std::ranges::none_of(members, [&](uint32_t i) { return expanded_.contains(i); })) {
+            operands(r);
+            return r;
+        }
+        const auto start = static_cast<ir::ExtraIndex>(to_.size());
+        for (const uint32_t i : members) {
+            append(static_cast<ir::Index>(i), to_);
+        }
+        return { start, static_cast<ir::ExtraIndex>(to_.size()) };
     }
 
     // The record of type R at `at`, and those of its runs.
@@ -109,9 +143,99 @@ private:
     std::vector<uint32_t>& to_;
     // MIR index of each HIR instruction converted so far.
     std::vector<ir::Index> mir_;
+    // What a region lists for an HIR instruction that stands for more than its own MIR one.
+    ankerl::unordered_dense::map<uint32_t, std::vector<ir::Index>> expanded_;
 };
 
+// `assign` in MIR, returning its store. A variable with `force` state (`state`, read through
+// `handle` when the write is through a virtual interface) keeps its value while a `force` or a
+// procedural `assign` owns it (LRM 10.6.2). A blocking update happens here, so it is tested
+// here; a nonblocking one happens in the NBA region, so its commit is handed the state.
+ir::Index emit_assign(ir::Builder&          mir,
+                      ir::InternPool&       pool,
+                      ir::Place             place,
+                      ir::Index             value,
+                      When                  when,
+                      const ir::ForceState* state,
+                      ir::Index             handle,
+                      ir::SourceLoc         l) {
+    const bool nonblocking = when == When::Nonblocking;
+    if (state == nullptr) {
+        return nonblocking ? mir.store_nb(place, value, l) : mir.store(place, value, l);
+    }
+    const auto site = [&](ir::Signal s) {
+        return handle == ir::kNoIndex ? mir.signal(s, l) : mir.iface_signal(handle, s, l);
+    };
+    if (nonblocking) {
+        std::optional<ir::Place> assign_site;
+        if (state->assign_site) {
+            assign_site = site(*state->assign_site);
+        }
+        return mir.store_nb_gated(place, value, site(state->force_site), assign_site, l);
+    }
+    const auto is_free = [&](ir::Signal s) {
+        const ir::Index cur  = mir.load(site(s), l);
+        const ir::Index none = mir.constant(pool.put_int(pool.int_type(32, false), 0), l);
+        return mir.binary(ir::Inst::Tag::CaseEq, cur, none, l);
+    };
+    ir::Index pred = is_free(state->force_site);
+    if (state->assign_site) {
+        pred = mir.binary(ir::Inst::Tag::Land, pred, is_free(*state->assign_site), l);
+    }
+    mir.open_region();
+    const ir::Index      store  = mir.store(place, value, l);
+    const ir::ExtraSlice then_r = mir.close_region();
+    mir.open_region();
+    const ir::ExtraSlice else_r = mir.close_region();
+    mir.cond(pred, then_r, else_r, l);
+
+    return store;
+}
+
 } // namespace
+
+ir::Index Builder::assign(ir::Place place, ir::Index value, ir::SourceLoc loc, When when) {
+    const Tag tag = when == When::Now ? Tag::Assign : Tag::AssignNb;
+
+    return emit({ tag, ir::InstPayload{ .binary = { ir::place_as_value(place), value } } }, loc);
+}
+
+const ir::ForceState* Builder::gate_of(size_t k, ir::Index& handle) const {
+    handle = ir::kNoIndex;
+    // A write a `force`, a procedural `assign` or a net resolver marks as its own passes.
+    if (mod_.force_states.empty() || override_marks_.contains(static_cast<uint32_t>(k))) {
+        return nullptr;
+    }
+    const auto at = static_cast<uint32_t>(root(place_at(payloads_[k].binary.l)));
+    if (tags_[at] == Tag::Signal) {
+        return mod_.force_state(payloads_[at].signal);
+    }
+    if (tags_[at] == Tag::IfaceSignal) {
+        const auto [op, member] = payloads_[at].op_extra;
+        handle                  = op;
+        return mod_.force_state(ir::decode_extra<ir::IfaceMember>(extra_, member).signal);
+    }
+    return nullptr;
+}
+
+std::vector<ir::Signal> Builder::force_sites() const {
+    std::vector<ir::Signal> sites;
+    if (mod_.force_states.empty()) {
+        return sites;
+    }
+    for (size_t k = 0; k < tags_.size(); ++k) {
+        if (tags_[k] != Tag::Assign && tags_[k] != Tag::AssignNb) {
+            continue;
+        }
+        ir::Index handle;
+        // Through a handle the state is that of whichever instance it names: no one signal.
+        if (const ir::ForceState* state = gate_of(k, handle);
+            state != nullptr && handle == ir::kNoIndex && !std::ranges::contains(sites, state->force_site)) {
+            sites.push_back(state->force_site);
+        }
+    }
+    return sites;
+}
 
 ir::Ir Builder::finish() {
     ir::Builder  mir(mod_);
@@ -130,6 +254,25 @@ ir::Ir Builder::finish() {
         const Tag             tag  = tags_[k];
         const ir::PayloadKind kind = ir::payload_kind(tag);
         ir::InstPayload       p    = payloads_[k];
+        if (tag == Tag::Assign || tag == Tag::AssignNb) {
+            ir::Index             handle;
+            const ir::ForceState* state = gate_of(k, handle);
+            const size_t          first = mir.scratch_.size();
+            const auto            store = emit_assign(mir,
+                                                      pool_,
+                                                      place_at(convert(p.binary.l)),
+                                                      convert(p.binary.r),
+                                                      tag == Tag::AssignNb ? When::Nonblocking : When::Now,
+                                                      state,
+                                                      convert(handle),
+                                                      locs_[k]);
+            if (state == nullptr) {
+                convert.add(store);
+            } else {
+                convert.add(store, std::span(mir.scratch_).subspan(first));
+            }
+            continue;
+        }
         ir::for_each_payload_operand(
           kind,
           p,
@@ -143,7 +286,7 @@ ir::Ir Builder::finish() {
     // emit() put every instruction in the open region; the root holds what this one's does.
     mir.scratch_.clear();
     for (const ir::Index i : scratch_) {
-        mir.scratch_.push_back(convert(i));
+        convert.append(i, mir.scratch_);
     }
     mir.ends_.reserve(ends_.size());
     for (const auto& [i, end] : ends_) {

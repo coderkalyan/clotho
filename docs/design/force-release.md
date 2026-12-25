@@ -52,22 +52,24 @@ scoped to the statically known forceable set.
   sees `force_site != its id` and stops writing (LRM last-wins). No `assign_val`
   is stored: `release` re-wakes an active `assign`'s own re-eval process, which
   recomputes the RHS.
-- Override writes are plain `Store`s emitted directly, bypassing the gate (no
-  `OverrideStore` op). Per site: `force v = rhs` sets `force_site = k` then
+- Override writes are `assign`s named by `hir::Builder::mark_override`, which the
+  gate passes: each becomes a plain `store` (there is no `OverrideStore` op) and
+  adds no wake on `force_site`. Per site: `force v = rhs` sets `force_site = k` then
   stores; the re-eval process (sensitive to the RHS reads) stores `if
   (force_site == k)`. `assign` stores `if (force_site == 0)` and its re-eval
   process is sensitive to RHS reads **and `force_site`**, which is what makes
   `release` reestablish it. `release` clears `force_site`; `deassign` clears
   `assign_site`.
-- Ordinary writers are gated on `force_site == 0 && assign_site == 0`; the gate
-  keys off the write's **root** signal, so whole writes, selects, packed-struct
-  members, RMW, concat-lvalue operands and call copy-out all use
-  `store_or_gate`. Release-hold falls out: while forced the write drops, after
+- Ordinary writers are gated on `force_site == 0 && assign_site == 0`. Lowering
+  emits an HIR `assign`, and `hir::Builder::finish` gates it where the **root**
+  signal of its place has state (`ir::Module::force_states`), so whole writes,
+  selects, packed-struct members, RMW, concat-lvalue operands and call copy-out
+  take one path. Release-hold falls out: while forced the write drops, after
   release the next write lands.
 - A module-level continuous `assign` and a child's output-port copy
   (`wire_ports`, an implicit continuous assignment, LRM 4.9.6) are gated and
-  made `force_site`-sensitive (`with_force_wake`, which also reaches concat
-  operands), so `release` reverts to them.
+  made `force_site`-sensitive (`add_continuous_process`, for every variable the
+  body assigns, `hir::Builder::force_sites`), so `release` reverts to them.
 - A nonblocking write is gated at commit time, in the NBA region
   (`StoreNbGated{lvalue, value, force_site, assign_site?}`): a `force` drops an
   NBA staged before it in the same step; one staged while forced lands if a
@@ -75,9 +77,9 @@ scoped to the statically known forceable set.
   `emit_block_commit_body`; a member written through a virtual interface
   replays through the record's instance (`emit_array_commit`, `arr_hold_`).
   Only a forceable target pays.
-- Override stores are marked (`ir::OverrideMark`, `Builder::mark_override`) for
-  the scheduler trace checker (rule R14); a mark changes no generated code and
-  is read only under `CLOTHO_EXTRA_ASSERTS`.
+- The same mark (`ir::OverrideMark`) reaches MIR for the scheduler trace checker
+  (rule R14); there it changes no generated code and is read only under
+  `CLOTHO_EXTRA_ASSERTS`.
 
 ## Nets
 

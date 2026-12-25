@@ -1,11 +1,11 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 
 #include <llvm/Support/raw_ostream.h>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "Subprocess.h"
@@ -14,6 +14,7 @@
 #include "runtime/svdpi.h"
 
 using namespace clotho;
+using test::run_capture;
 
 // DPI-C open-array imports (LRM 35.5.6.2) used by the open-array tests below. They
 // are external-linkage `extern "C"` symbols the JIT's process-symbol generator
@@ -115,45 +116,91 @@ void dpi_oa_inc_logic(const svOpenArrayHandle h) {
     }
 }
 
+// input + output: write the input's elements into the output in reverse order.
+void dpi_oa_reverse(const svOpenArrayHandle in, const svOpenArrayHandle out) {
+    const int n = svSize(in, 1);
+    for (int k = 0; k < n; ++k) {
+        *static_cast<int*>(svGetArrElemPtr1(out, svLow(out, 1) + k)) =
+          *static_cast<int*>(svGetArrElemPtr1(in, svHigh(in, 1) - k));
+    }
+}
+
+// inout: add one to each int element.
+void dpi_oa_increment(const svOpenArrayHandle h) {
+    for (int i = svLow(h, 1); i <= svHigh(h, 1); ++i) {
+        *static_cast<int*>(svGetArrElemPtr1(h, i)) += 1;
+    }
+}
+
+// inout: change nothing.
+void dpi_oa_keep(const svOpenArrayHandle) {}
+
+// Bit 0: the first index is in range, bit 1: one below it is NULL, bit 2: one above the
+// last is NULL (H.12.4). The 1 bit stands for the NULL test returning false.
+int dpi_oa_null_outside(const svOpenArrayHandle h) {
+    const int lo = svLow(h, 1);
+    const int hi = svHigh(h, 1);
+    return (svGetArrElemPtr1(h, lo) != nullptr) | ((svGetArrElemPtr1(h, lo - 1) == nullptr) << 1) |
+           ((svGetArrElemPtr1(h, hi + 1) == nullptr) << 2);
+}
+
+// An index above the range leaves the value of svGetBitArrElem1VecVal alone.
+unsigned dpi_oa_get_outside(const svOpenArrayHandle h) {
+    svBitVecVal v = 0x5a;
+    svGetBitArrElem1VecVal(&v, h, svHigh(h, 1) + 1);
+    return v;
+}
+
+// Bit 0: svLow is 0, bit 1: svHigh is -1, bit 2: $increment is -1, bit 3: no element
+// pointer. These are the answers for an empty dynamic dimension (LRM 20.7).
+int dpi_oa_empty_queries(const svOpenArrayHandle h) {
+    return (svLow(h, 1) == 0) | ((svHigh(h, 1) == -1) << 1) | ((svIncrement(h, 1) == -1) << 2) |
+           ((svGetArrElemPtr1(h, 0) == nullptr) << 3);
+}
+
+// The first two elements of the array as the raw C pointer shows them: p[0] * 100 + p[2].
+int dpi_oa_raw_order(const svOpenArrayHandle h) {
+    const int* p = static_cast<const int*>(svGetArrayPtr(h));
+    return p[0] * 100 + p[2];
+}
+
+// The number of elements whose svGetArrElemPtr1 is not the raw pointer plus the C index
+// (H.7.3: element min(L,R) has C index 0).
+int dpi_oa_elem_vs_raw(const svOpenArrayHandle h) {
+    int* const p   = static_cast<int*>(svGetArrayPtr(h));
+    const int  low = svLow(h, 1);
+    int        bad = 0;
+    for (int i = low; i <= svHigh(h, 1); ++i) {
+        bad += static_cast<int*>(svGetArrElemPtr1(h, i)) != p + (i - low);
+    }
+    return bad;
+}
+
+// inout: add k + 1 to the element of C index k, through the raw pointer.
+void dpi_oa_raw_bump(const svOpenArrayHandle h) {
+    int* p = static_cast<int*>(svGetArrayPtr(h));
+    for (int k = 0; k < svSize(h, 1); ++k) {
+        p[k] += k + 1;
+    }
+}
+
+// The first chunk of element 0 in C order, through the raw pointer.
+unsigned dpi_oa_raw_first_bitvec(const svOpenArrayHandle h) {
+    return static_cast<const svBitVecVal*>(svGetArrayPtr(h))[0];
+}
+
+// The size of the array the formal is bound to.
+int dpi_oa_count(const svOpenArrayHandle h) {
+    return svSize(h, 1);
+}
+
+int dpi_sub(int x, int y) {
+    return x - y;
+}
+
 } // extern "C"
 
 namespace {
-
-// JIT-run a module and capture stdout (mirrors string_test.cpp). The DPI imports
-// resolve against libc / libm, which are dynamic symbols in the test process, so
-// run_jit's process-symbol generator finds them with no --dpi-lib needed. The
-// scalar marshaling (int / longint / real) is exercised end to end; the
-// byte/shortint/bit/logic and svLogic x/z paths, and the --dpi-lib .so path, are
-// exercised at the CLI instead (see docs/design/dpi-c.md). `config` carries a
-// `--dpi-lib` object for the tests whose C calls an export.
-std::string run_capture(std::string_view source, const ir::SimulationConfig& config = {}) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module, nullptr, config);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
 
 // Lower a design expected to fail a DPI guard; return the rendered diagnostics.
 std::string lower_fail(std::string_view source) {
@@ -212,114 +259,6 @@ test::DesignRun run_captured_linking(std::string_view source, std::string_view o
 #endif
 
 } // namespace
-
-// An `int` DPI import maps to C `int` (i32) by value: the SV call passes the
-// value plane and reads the C return straight back (LRM 35.5.6). libc `abs`.
-TEST_CASE("DPI import: int argument and return") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" function int abs(input int x);
-          initial $display("%0d", abs(-7) + 1);
-        endmodule)";
-    CHECK(run_capture(src) == "8\n"); // abs(-7) == 7, used in arithmetic
-}
-
-// A `longint` maps to C `long long` (i64). libc `llabs`.
-TEST_CASE("DPI import: longint round-trips 64 bits") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" function longint llabs(input longint x);
-          initial $display("%0d", llabs(-64'd5000000000));
-        endmodule)";
-    CHECK(run_capture(src) == "5000000000\n");
-}
-
-// `real` maps to C `double`; the value rides the fp form across the boundary.
-// libm `sqrt` / `pow`, result narrowed to int to keep the assertion exact.
-TEST_CASE("DPI import: real argument and return") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" function real sqrt(input real x);
-          import "DPI-C" function real pow(input real b, input real e);
-          initial begin
-            $display("%0d", int'(sqrt(144.0)));
-            $display("%0d", int'(pow(2.0, 10.0)));
-          end
-        endmodule)";
-    CHECK(run_capture(src) == "12\n1024\n");
-}
-
-// A `pure` import (LRM 35.6) is marked readnone/willreturn; it must still
-// produce the right value. abs is effectively pure.
-TEST_CASE("DPI import: pure function runs correctly") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" pure function int abs(input int x);
-          initial $display("%0d", abs(-4));
-        endmodule)";
-    CHECK(run_capture(src) == "4\n");
-}
-
-// An `output` scalar (Phase 2): the C writes through a pointer; the backend
-// copies the C scratch back into the caller temp, which the CopyOutArg path
-// stores to the actual. libm `frexp(x, int* e)` returns the mantissa and writes
-// the exponent through its output pointer. 8.0 = 0.5 * 2^4.
-//
-// The paths libc cannot reach are exercised at the CLI instead: scalar `inout`;
-// scalar `logic` output/return incl. svLogic X/Z (exercises the z-elision fix in
-// Analysis.cpp); and Phase 3 packed vectors — `bit[N]` in/out/inout (svBitVecVal),
-// `logic[N]` carrying 0/1/x/z (svLogicVecVal, the aval/bval marshal), across
-// multi-chunk and non-32-aligned widths.
-TEST_CASE("DPI import: output argument") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" function real frexp(input real x, output int e);
-          initial begin
-            real mant; int ex;
-            mant = frexp(8.0, ex);
-            $display("%0d %0d", ex, int'(mant * 1000.0));
-          end
-        endmodule)";
-    CHECK(run_capture(src) == "4 500\n");
-}
-
-// A `chandle` (LRM 6.14) round-trips an opaque C pointer: it is lowered as a
-// 2-state i64 and marshaled to/from `void*`. libc `malloc`/`free` are the ideal
-// no-.so probe — malloc returns a chandle, free takes one; `null` / `==` / `!=`
-// are integer ops on the handle bits.
-TEST_CASE("DPI import: chandle round-trips an opaque pointer") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" function chandle malloc(input longint size);
-          import "DPI-C" function void    free(input chandle p);
-          chandle h;
-          initial begin
-            h = malloc(64);
-            $display("%b", h != null);   // malloc(64) succeeds -> non-null handle
-            free(h);
-            h = null;
-            $display("%b", h == null);    // 1
-          end
-        endmodule)";
-    CHECK(run_capture(src) == "1\n1\n");
-}
-
-// An `input string` passes the handle's bytes as a NUL-terminated `const char*`
-// (zero-copy — the rt_string NUL invariant makes rt_string_data a valid C string).
-// libc strlen is the no-.so probe. The return-string path (C returns char* ->
-// rt_dpi_str_out) is covered at the CLI instead; libc has no deterministic
-// char*-returning function.
-TEST_CASE("DPI import: input string passes a NUL-terminated char*") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" function longint strlen(input string s);
-          initial begin
-            $display("%0d", strlen("hello world"));   // 11
-            $display("%0d", strlen(""));               // 0 (empty-string NUL)
-          end
-        endmodule)";
-    CHECK(run_capture(src) == "11\n0\n");
-}
 
 // An open-array (`[]`) input formal (LRM 35.5.6.2) arrives as an svOpenArrayHandle
 // whose bounds come from the actual. A named-scalar (`int`) element is zero-copy —
@@ -489,6 +428,127 @@ TEST_CASE("DPI import: empty dynamic-array actual reads as size 0") {
     CHECK(run_capture(src) == "0\n");
 }
 
+// svGetArrElemPtr1 is NULL for an index outside the array (H.12.4), for an ascending and a
+// descending range alike: the bit for each check is set when it holds.
+TEST_CASE("DPI import: an element pointer outside the array is NULL") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_null_outside(input int a[]);
+          int d[3];
+          int e[4:2];
+          initial begin
+            $display("%0d", dpi_oa_null_outside(d));
+            $display("%0d", dpi_oa_null_outside(e));
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "7\n7\n");
+}
+
+// svGetBitArrElem1VecVal for an index outside the array copies nothing: the C variable keeps
+// the value it had (H.12.5 is silent here; Clotho does not touch memory outside the array).
+TEST_CASE("DPI import: a packed element read outside the array leaves the value alone") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_get_outside(input bit [15:0] a[]);
+          bit [15:0] bv[0:2];
+          initial $display("%0h", dpi_oa_get_outside(bv));
+        endmodule)";
+    CHECK(run_capture(src) == "5a\n");
+}
+
+// The queries of an empty dynamic array (LRM 20.7): $low 0, $high -1, $increment -1, and no
+// element.
+TEST_CASE("DPI import: queries of an empty dynamic array") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_empty_queries(input int a[]);
+          int da[];
+          initial $display("%0d", dpi_oa_empty_queries(da));
+        endmodule)";
+    CHECK(run_capture(src) == "15\n");
+}
+
+// A descending unpacked range is laid out from its lowest index up (H.7.3): the raw pointer's
+// p[0] is f[2] and p[2] is f[4] for `int f[4:2]`, and every element pointer agrees with it.
+TEST_CASE("DPI import: a descending open array is laid out from its lowest index") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_raw_order(input int a[]);
+          import "DPI-C" function int dpi_oa_elem_vs_raw(input int a[]);
+          int f[4:2];
+          initial begin
+            f[2] = 20; f[3] = 30; f[4] = 40;
+            $display("%0d", dpi_oa_raw_order(f));   // 20 * 100 + 40
+            $display("%0d", dpi_oa_elem_vs_raw(f)); // 0 mismatches
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "2040\n0\n");
+}
+
+// An inout descending array: C adds k + 1 to the element of C index k through the raw pointer,
+// so the copy back must put each value in the element that C index names (H.7.3).
+TEST_CASE("DPI import: an inout descending array is copied back to the right elements") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function void dpi_oa_raw_bump(inout int a[]);
+          int f[4:2];
+          initial begin
+            f[2] = 20; f[3] = 30; f[4] = 40;
+            dpi_oa_raw_bump(f);
+            $display("%0d %0d %0d", f[2], f[3], f[4]);  // 21 32 43
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "21 32 43\n");
+}
+
+// A packed element of a descending array: the raw chunk of C index 0 is bv[2], the lowest index.
+TEST_CASE("DPI import: a descending packed open array is laid out from its lowest index") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_raw_first_bitvec(input bit [15:0] a[]);
+          bit [15:0] bv[4:2];
+          initial begin
+            bv[2] = 16'd1; bv[3] = 16'd2; bv[4] = 16'd3;
+            $display("%0d", dpi_oa_raw_first_bitvec(bv));  // 1
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "1\n");
+}
+
+// A 1M-element packed open array passed from a function, from a function nested in another, from a
+// task and from a continuous assignment: the marshal buffer is on the heap, not the native stack
+// (LRM 35.5.6.1).
+TEST_CASE("DPI import: a large packed open array is passed from a function, a task and an assignment") {
+    constexpr std::string_view src = R"(
+        module t;
+          import "DPI-C" function int dpi_oa_count(input logic [7:0] a[]);
+          logic [7:0] m[0:1048575];
+          int s, c, k;
+          function automatic int h(); return dpi_oa_count(m); endfunction
+          function automatic int g(); return h(); endfunction
+          task automatic t_load(); k += dpi_oa_count(m); endtask
+          function automatic void load(); s += g(); endfunction
+          assign c = g();
+          initial begin
+            m[1] = 1;
+            load();
+            t_load();
+            #1 $display("s=%0d c=%0d k=%0d", s, c, k);
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "s=1048576 c=1048576 k=1048576\n");
+}
+
+// Every formal is named, so arguments can be bound by name (LRM 35.6).
+TEST_CASE("DPI import: named arguments bind when every formal is named") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_sub(input int x, input int y);
+          initial $display("%0d", dpi_sub(.y(2), .x(9)));   // 9 - 2
+        endmodule)";
+    CHECK(run_capture(src) == "7\n");
+}
+
 // Out-of-scope constructs must fail loudly with a TODO, never silently miscompile
 // (PRINCIPLES.md). Each is a distinct guard in build_dpi_import.
 TEST_CASE("DPI import: unsupported forms are rejected") {
@@ -535,36 +595,22 @@ TEST_CASE("DPI import: unsupported forms are rejected") {
             endmodule)";
         CHECK(lower_fail(src).find("open-array element type") != std::string::npos);
     }
-}
-
-// `context` (LRM 35.5.3) is accepted and lowers like a plain import — Clotho's
-// single flat design state needs no svScope. Here it lowers and runs (libc strlen).
-TEST_CASE("DPI import: context is accepted") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" context function longint strlen(input string s);
-          initial $display("%0d", strlen("hello"));   // 5
-        endmodule)";
-    CHECK(run_capture(src) == "5\n");
-}
-
-// A DPI import TASK (LRM 35.8), end to end against libc. `puts` is the exact
-// shape a task import needs from the harness: it takes the `input string` the
-// import path already marshals zero-copy, and it returns `int` -- which is what
-// an import task's C prototype returns anyway (35.8's disable channel), and which
-// the SV side never sees. So this covers the whole T1 import path with no
-// --dpi-lib: the i32 C return is declared and discarded, and the call site stays
-// an ordinary plain call rather than growing a task ramp.
-TEST_CASE("DPI import: a task lowers, runs, and discards its int return") {
-    constexpr std::string_view src = R"(
-        module m;
-          import "DPI-C" context puts = task sv_puts(input string s);
-          initial begin
-            sv_puts("from a DPI import task");
-            $display("back in SV");
-          end
-        endmodule)";
-    CHECK(run_capture(src) == "from a DPI import task\nback in SV\n");
+    SUBCASE("a named argument to an unnamed formal (LRM 35.6)") {
+        constexpr std::string_view src = R"(
+            module m;
+              import "DPI-C" function void f(input int);
+              initial f(.a(1));
+            endmodule)";
+        CHECK(lower_fail(src).find("cannot be bound by name") != std::string::npos);
+    }
+    SUBCASE("a named argument with an unnamed formal beside it (LRM 35.6)") {
+        constexpr std::string_view src = R"(
+            module m;
+              import "DPI-C" function void f(input int, input int b);
+              initial f(1, .b(2));
+            endmodule)";
+        CHECK(lower_fail(src).find("cannot be bound by name") != std::string::npos);
+    }
 }
 
 // The C declaration an import task gets: `int`-returning (LRM 35.8) even though
@@ -578,52 +624,6 @@ TEST_CASE("DPI import: a task declares an int-returning C prototype") {
         endmodule)";
     const std::string ir = emit_llvm_text(src);
     CHECK(ir.find("declare i32 @t(i32)") != std::string::npos);
-}
-
-// export "DPI-C" (LRM 35.5): the SV function is exposed as a C-callable thunk and
-// still works as an ordinary SV function. The full C-calls-into-SV round-trip
-// needs a .o linked via addObjectFile, so it is the verilator CLI cross-check
-// (docs/design/dpi-c.md); here we confirm the export directive lowers, the thunk
-// emits, and the design runs.
-TEST_CASE("DPI export: a design with export directives lowers and runs") {
-    // Exercises thunk emission for output/inout, packed-vector, and string export
-    // formals (the SV functions also work SV-side). The C-calls-into-SV round-trip
-    // for all these is the verilator CLI cross-check.
-    constexpr std::string_view src = R"(
-        module m;
-          export "DPI-C" function dbl;
-          export "DPI-C" function dm;
-          export "DPI-C" function bvid;
-          export "DPI-C" function slen;
-          function int  dbl(input int x); return x * 2; endfunction
-          function void dm(input int a, input int b, output int q, inout int r);
-            q = a / b; r = r + a % b;
-          endfunction
-          function int  bvid(input bit [15:0] v); return v[7:0]; endfunction
-          function int  slen(input string s); return s.len(); endfunction
-          int rr;
-          initial begin
-            rr = 1; dm(17, 5, rr, rr);            // SV-side use of the exports
-            $display("%0d %0d", dbl(21), rr);      // 42 3  (r = 1 + 17%5 = 3)
-          end
-        endmodule)";
-    CHECK(run_capture(src) == "42 3\n");
-}
-
-// An exported function may draw from the RNG (LRM 18.13) even though the C entry
-// that calls it has no calling process: the thunk passes the module-wide state,
-// which main seeds at startup. Emitting the thunk is what this covers -- the
-// C-calls-into-SV half is the verilator CLI cross-check -- plus the SV-side use,
-// where the draws come from the calling process instead.
-TEST_CASE("DPI export: an exported function may draw from the RNG") {
-    constexpr std::string_view src = R"(
-        module m;
-          export "DPI-C" function rnd;
-          function int rnd(); return $urandom; endfunction
-          int a, b;
-          initial begin a = rnd(); b = rnd(); $display("%0d", a != b); end
-        endmodule)";
-    CHECK(run_capture(src) == "1\n");
 }
 
 // Export out-of-scope forms loud-fail (collect_dpi_exports guards).
@@ -674,30 +674,108 @@ TEST_CASE("DPI export: unsupported forms are rejected") {
     }
 }
 
-// export "DPI-C" task (LRM 35.8): the SV task is exposed as a C-callable thunk and
-// still works as an ordinary SV task. As for exported functions, the C-calls-into-
-// SV round trip needs a .o linked through addObjectFile, which the doctest harness
-// does not wire -- that half is the verilator CLI cross-check recorded in
-// docs/design/dpi-c.md (measured byte-identical). Here: the directive lowers, the
-// thunk emits, and the design runs.
-TEST_CASE("DPI export: a design with an exported task lowers and runs") {
-    constexpr std::string_view src = R"(
-        module m;
-          export "DPI-C" task sv_note;
-          export "DPI-C" function get_base;
-          int base;
-          task sv_note(input int v, output int doubled);
-            doubled = v * 2 + base;
-          endtask
-          function int get_base(); return base; endfunction
-          int r;
-          initial begin
-            base = 100;
-            sv_note(4, r);                       // SV-side use of the exported task
-            $display("%0d %0d", r, get_base());  // 108 100
-          end
-        endmodule)";
-    CHECK(run_capture(src) == "108 100\n");
+// LRM 35.5.4, 35.7: an export takes no property and an import takes at most one.
+// Extra properties are diagnosed and skipped on the declaration line instead of
+// cascading into a function-body parse error on following lines.
+TEST_CASE("DPI property errors stay on the declaration line (LRM 35.5.4, 35.7)") {
+    auto check_no_cascade = [](std::string_view src, std::string_view expected_prop) {
+        const std::string err = lower_fail(src);
+        INFO(err);
+        CHECK(err.find("unexpected '" + std::string(expected_prop) + "' property in DPI declaration") !=
+              std::string::npos);
+        CHECK(err.find("expected statement") == std::string::npos);
+        CHECK(err.find("expected 'endfunction'") == std::string::npos);
+        CHECK(err.find("expected 'endtask'") == std::string::npos);
+        CHECK(err.find("redefinition") == std::string::npos);
+    };
+
+    SUBCASE("export with context on function") {
+        check_no_cascade(R"(
+            module t;
+              function int f(int a); return a; endfunction
+              export "DPI-C" context function f;
+              initial $display("illegal");
+            endmodule)",
+                         "context");
+    }
+    SUBCASE("export with pure on function") {
+        check_no_cascade(R"(
+            module t;
+              function int f(int a); return a; endfunction
+              export "DPI-C" pure function f;
+              initial $display("illegal");
+            endmodule)",
+                         "pure");
+    }
+    SUBCASE("export with context on task") {
+        check_no_cascade(R"(
+            module t;
+              task tk(); endtask
+              export "DPI-C" context task tk;
+              initial $display("illegal");
+            endmodule)",
+                         "context");
+    }
+    SUBCASE("export with context before c_identifier") {
+        check_no_cascade(R"(
+            module t;
+              function int f(int a); return a; endfunction
+              export "DPI-C" context c_f = function f;
+              initial $display("illegal");
+            endmodule)",
+                         "context");
+    }
+    SUBCASE("export with context after c_identifier") {
+        check_no_cascade(R"(
+            module t;
+              function int f(int a); return a; endfunction
+              export "DPI-C" c_f = context function f;
+              initial $display("illegal");
+            endmodule)",
+                         "context");
+    }
+    SUBCASE("import with two properties") {
+        check_no_cascade(R"(
+            module t;
+              import "DPI-C" context pure function int g(input int a);
+              initial $display("illegal");
+            endmodule)",
+                         "pure");
+    }
+    SUBCASE("import with three properties") {
+        check_no_cascade(R"(
+            module t;
+              import "DPI-C" context pure context function int g(input int a);
+              initial $display("illegal");
+            endmodule)",
+                         "pure");
+    }
+    SUBCASE("import with two properties before c_identifier") {
+        check_no_cascade(R"(
+            module t;
+              import "DPI-C" context pure c_g = function int g(input int a);
+              initial $display("illegal");
+            endmodule)",
+                         "pure");
+    }
+    SUBCASE("import with property after c_identifier") {
+        check_no_cascade(R"(
+            module t;
+              import "DPI-C" c_g = context function int g(input int a);
+              initial $display("illegal");
+            endmodule)",
+                         "context");
+    }
+    SUBCASE("valid single-property import and property-less export still lower") {
+        const LowerResult r = lower_text(R"(
+            module t;
+              function int f(int a); return a; endfunction
+              export "DPI-C" function f;
+              import "DPI-C" context function int g(input int a);
+              initial $display("ok");
+            endmodule)");
+        CHECK_MESSAGE(r.ok, r.diagnostic_text());
+    }
 }
 
 // The export-TASK thunk's shape, which is where T1 actually lives. Four things
@@ -837,74 +915,6 @@ TEST_CASE("DPI export: an exported function's thunk is unchanged by the task pat
     CHECK(thunk.find("rt_dpi_export_task_suspended") == std::string::npos);
     CHECK(thunk.find("rt_dpi_export_task_no_task_frame") == std::string::npos);
     CHECK(thunk.find("clotho.dpi.caller_proc") == std::string::npos);
-}
-
-// A multi-top design (LRM 23.3.1) may export from every top. slang hands Clotho one
-// entry per c_identifier, and each is collected by the Lowerer of the top that owns
-// it, so its thunk calls that top's own lowered function, handing it that instance's
-// record (@clotho.inst.<top>.ctx) -- nothing is resolved by scope at the C boundary.
-TEST_CASE("DPI export: multi-top design exports from each top") {
-    constexpr std::string_view src = R"(
-        module ta;
-          int va;
-          export "DPI-C" function ta_get;
-          function int ta_get(); return va; endfunction
-          initial begin va = 7; #1 $display("ta %0d", ta_get()); end
-        endmodule
-        module tb;
-          int vb;
-          export "DPI-C" function tb_get;
-          function int tb_get(); return vb; endfunction
-          initial begin vb = 9; #2 $display("tb %0d", tb_get()); end
-        endmodule)";
-    // Both tops lower and run, each function reading its own module's signal.
-    CHECK(run_capture(src) == "ta 7\ntb 9\n");
-
-    // One thunk per export, each reaching only its own top's state. A c_identifier
-    // collected twice would have been renamed `<name>.1` by llvm::Function::Create,
-    // so the absence of a rename is the routing invariant the frontend's duplicate
-    // check also guards.
-    const std::string ir_text = emit_llvm_text(src);
-    CHECK(ir_text.find("@ta_get.1") == std::string::npos);
-    CHECK(ir_text.find("@tb_get.1") == std::string::npos);
-
-    const std::string ta_thunk = llvm_definition(ir_text, "ta_get");
-    CHECK((ta_thunk.find("clotho.inst.ta.") != std::string::npos || ta_thunk.find(".fn.ta_get") != std::string::npos));
-    CHECK(ta_thunk.find("clotho.inst.tb.") == std::string::npos);
-    CHECK(ta_thunk.find(".fn.tb_get") == std::string::npos);
-
-    const std::string tb_thunk = llvm_definition(ir_text, "tb_get");
-    CHECK((tb_thunk.find("clotho.inst.tb.") != std::string::npos || tb_thunk.find(".fn.tb_get") != std::string::npos));
-    CHECK(tb_thunk.find("clotho.inst.ta.") == std::string::npos);
-    CHECK(tb_thunk.find(".fn.ta_get") == std::string::npos);
-}
-
-// A `$unit`- or package-scope export has no instance multiplicity (LRM 6.8): it
-// lowers once through the shared globals Lowerer, so exactly one top may collect it.
-// Collecting it per top would trip the duplicate-c_identifier guard, and unguarded
-// would let llvm::Function::Create rename the second thunk and bind C to whichever
-// won.
-TEST_CASE("DPI export: a $unit-scope export is collected once in a multi-top design") {
-    constexpr std::string_view src = R"(
-        function int u_get(); return 5; endfunction
-        export "DPI-C" function u_get;
-        module ta;
-          int va;
-          export "DPI-C" function ta_get;
-          function int ta_get(); return va + u_get(); endfunction
-          initial begin va = 7; #1 $display("ta %0d", ta_get()); end
-        endmodule
-        module tb;
-          export "DPI-C" function tb_get;
-          function int tb_get(); return u_get() * 2; endfunction
-          initial begin #2 $display("tb %0d", tb_get()); end
-        endmodule)";
-    CHECK(run_capture(src) == "ta 12\ntb 10\n");
-
-    const std::string ir_text = emit_llvm_text(src);
-    CHECK(ir_text.find("@u_get.1") == std::string::npos);
-    // The one $unit thunk belongs to no instance, so it reaches no instance state.
-    CHECK(llvm_definition(ir_text, "u_get").find("clotho.inst.") == std::string::npos);
 }
 
 // A design with NO top module at all (a bare package, or -- the real-world
@@ -1208,3 +1218,111 @@ TEST_CASE("DPI archive: an export is called from an archive member") {
 }
 
 #endif // !defined(_WIN32)
+
+// LRM 35.6.1: the input is copied in and the output copied out, so one array passed as both
+// reads its old values, under whichever name it is passed the second time.
+TEST_CASE("DPI import: one array as input and output of an open-array call") {
+    constexpr std::string_view src = R"(
+        module sub(ref int r[4]);
+          import "DPI-C" function void dpi_oa_reverse(input int a[], output int b[]);
+          initial begin #2 dpi_oa_reverse(r, m.p); $display("%p", r); end
+        endmodule
+        interface ifc; int v[4] = '{1,2,3,4}; modport mp(ref v); endinterface
+        module viamp(ifc i, ifc.mp p);
+          import "DPI-C" function void dpi_oa_reverse(input int a[], output int b[]);
+          initial begin #3 dpi_oa_reverse(i.v, p.v); $display("%p", i.v); end
+        endmodule
+        module m;
+          import "DPI-C" function void dpi_oa_reverse(input int a[], output int b[]);
+          int q[4] = '{1,2,3,4}, p[4] = '{1,2,3,4};
+          sub u(p);
+          ifc i();
+          viamp c(i, i.mp);
+          initial begin #1 dpi_oa_reverse(q, q); $display("%p", q); end
+        endmodule)";
+    CHECK(run_capture(src) == "'{4, 3, 2, 1}\n'{4, 3, 2, 1}\n'{4, 3, 2, 1}\n");
+}
+
+// LRM 13.5, 4.9.7: an `inout` actual is read where it names at the call and written where it
+// names at the return (docs/LRM_NOTES.md).
+TEST_CASE("DPI import: an inout open array is copied out to the element named at the return") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function void dpi_oa_increment(inout int a[]);
+          int n;
+          function int nx(); nx = n; n++; endfunction
+          int d[][2];
+          initial begin
+            d = new[3];
+            d[1] = '{10, 10};
+            dpi_oa_increment(d[nx()]);
+            $display("%p n=%0d", d, n);
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "'{'{0, 0}, '{1, 1}, '{0, 0}} n=2\n");
+}
+
+// LRM 7.8.7: the copy-out is an assignment, which creates a missing entry even when the
+// value it assigns is the one a read of the missing entry gave.
+TEST_CASE("DPI import: an inout open array creates a missing associative entry") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function void dpi_oa_keep(inout int a[]);
+          int aa[string][];
+          initial begin
+            dpi_oa_keep(aa["k"]);
+            $display("%0d", aa.exists("k"));
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "1\n");
+}
+
+// LRM 35.6.2: waiters see value changes, so calls that change nothing settle.
+TEST_CASE("DPI import: an inout open array C leaves alone wakes nothing") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function void dpi_oa_keep(inout int a[]);
+          int d[] = new[1], e[] = new[1], x, y;
+          always_comb begin x = d[0]; dpi_oa_keep(e); end
+          always_comb begin y = e[0]; dpi_oa_keep(d); end
+          initial #1 $display("settled");
+        endmodule)";
+    CHECK(run_capture(src) == "settled\n");
+}
+
+// LRM 35.6.2, 6.8: an initializer's function can call an import that writes a variable with
+// waiters, before the processes that wait exist.
+TEST_CASE("DPI import: an open array written from a variable initializer") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function void dpi_oa_fill_sq(output int a[]);
+          int mem[4];
+          bit ok = init();
+          wire [31:0] w = mem[3];
+          function bit init(); dpi_oa_fill_sq(mem); return 1; endfunction
+          initial #1 $display("%0d %0d", ok, w);
+        endmodule)";
+    CHECK(run_capture(src) == "1 9\n");
+}
+
+// LRM 6.24, 35.6.1.1: a cast to a matching type changes nothing. Any other cast gives the
+// formal its own type and range, which is refused (#976) rather than ignored.
+TEST_CASE("DPI import: a cast around an open-array actual") {
+    constexpr std::string_view matching = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_sum_int(input int a[]);
+          typedef int T[4];
+          int a[4] = '{1,2,3,4};
+          initial $display("%0d", dpi_oa_sum_int(T'(a)));
+        endmodule)";
+    CHECK(run_capture(matching) == "10\n");
+    constexpr std::string_view ranged = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_sum_int(input int a[]);
+          typedef int T[10:13];
+          int a[4];
+          initial $display("%0d", dpi_oa_sum_int(T'(a)));
+        endmodule)";
+    CHECK(lower_fail(ranged).find("#976") != std::string::npos);
+}
+

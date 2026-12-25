@@ -12,15 +12,7 @@ constexpr uint32_t none = InstanceTree::none;
 
 // Whether the instruction can end its body, or the run, before what follows it.
 bool may_leave(const Ir& ir, Index i, const DesignQueries& queries) {
-    switch (ir.tag(i)) {
-        case Inst::Tag::Finish:
-        case Inst::Tag::DisableAbort:
-        case Inst::Tag::Ret:
-        case Inst::Tag::RetVoid:
-            return true;
-        default:
-            return queries.call_may_finish(ir, i);
-    }
+    return ends_body(ir.tag(i)) || queries.call_may_finish(ir, i);
 }
 
 } // namespace

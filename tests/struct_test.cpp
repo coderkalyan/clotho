@@ -1,15 +1,14 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
 #include "Subprocess.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
+using test::run_capture;
 
 // Packed struct member access (LRM 7.2.1). Field lowering itself (the IR
 // Type::Kind::Struct, its field table, and the frontend-only guards) is
@@ -17,57 +16,6 @@ using namespace clotho;
 // since the one real bug found here (a field narrower than the struct's own
 // forced-4-state domain producing a mismatched LLVM type) only surfaced at
 // LLVM verification, not in the IR.
-
-namespace {
-
-// JIT-run a module and capture stdout (mirrors display_test.cpp).
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
-
-} // namespace
-
-TEST_CASE("blocking read and write of packed struct fields") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct packed {
-                logic [3:0] a;
-                bit [7:0] b;
-            } s_t;
-            s_t x;
-            initial begin
-                x.b = 8'hAB;
-                x.a = 4'h5;
-                $display("a=%h b=%h whole=%h", x.a, x.b, x);
-            end
-        endmodule
-    )") == "a=5 b=ab whole=5ab\n");
-}
 
 TEST_CASE("nonblocking write to a struct field") {
     CHECK(run_capture(R"(
@@ -90,53 +38,6 @@ TEST_CASE("nonblocking write to a struct field") {
     )") == "b=01\n");
 }
 
-// Regression: field `b` is 2-state (`bit`) but sibling field `a` is 4-state
-// (`logic`), so the whole struct's physical storage is forced 4-state (LRM
-// 6.11.2). The backend's PartSelect type inference inherits the base
-// signal's domain (correct for a domain-uniform vector/array, the only prior
-// case), so a bare struct-field read was 4-state-shaped even though `b`'s
-// declared type is 2-state — invisible until the value fed an arithmetic op
-// that trusts the declared type, which crashed LLVM verification (mismatched
-// operand widths). Fixed by resizing a MemberAccess read to the field's own
-// declared type before use.
-TEST_CASE("arithmetic on a 2-state field of an otherwise 4-state struct") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct packed {
-                logic [3:0] a;
-                bit [7:0] b;
-            } s_t;
-            s_t x;
-            initial begin
-                x.b = 8'd1;
-                x.b = x.b + 8'd1;
-                $display("b=%h", x.b);
-            end
-        endmodule
-    )") == "b=02\n");
-}
-
-// Same regression class, reached through a bit/range-select stacked on top
-// of a narrow-domain field (`x.b[7:4]`) rather than the bare field read.
-// SV can't chain a second bit/range-select onto that result (only member
-// access dots further), so this and the MemberAccess case above are the only
-// two points a struct field's value can escape into further computation.
-TEST_CASE("arithmetic on a range-select of a 2-state struct field") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct packed {
-                logic [3:0] a;
-                bit [7:0] b;
-            } s_t;
-            s_t x;
-            initial begin
-                x.b = 8'hF0;
-                $display("slice=%h add=%h", x.b[7:4], x.b[7:4] + 4'h1);
-            end
-        endmodule
-    )") == "slice=f add=0\n");
-}
-
 TEST_CASE("compound assignment to a struct field") {
     CHECK(run_capture(R"(
         module m;
@@ -152,107 +53,6 @@ TEST_CASE("compound assignment to a struct field") {
             end
         endmodule
     )") == "b=0f\n");
-}
-
-TEST_CASE("nested packed struct member access") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct packed {
-                logic [1:0] suba;
-                bit [3:0] subb;
-            } inner_t;
-            typedef struct packed {
-                inner_t x;
-                logic [2:0] y;
-            } outer_t;
-            outer_t o;
-            initial begin
-                o.x.suba = 2'b10;
-                o.x.subb = 4'hC;
-                o.y = 3'b101;
-                $display("whole=%h", o);
-            end
-        endmodule
-    )") == "whole=165\n");
-}
-
-TEST_CASE("packed union members overlay the LSB (LRM 7.3.1)") {
-    // Every member of a packed union overlays the least-significant bits, so a
-    // whole-value write is visible through the members and a member write is
-    // visible through the whole value. Byte-identical to iverilog.
-    CHECK(run_capture(R"(
-        module m;
-            typedef union packed {
-                logic [15:0] w;
-                struct packed { logic [7:0] hi; logic [7:0] lo; } b;
-                logic [15:0] aliasw;
-            } u_t;
-            u_t u;
-            initial begin
-                u.w = 16'hABCD;
-                $display("w=%h hi=%h lo=%h alias=%h", u.w, u.b.hi, u.b.lo, u.aliasw);
-                u.b.hi = 8'h12;
-                u.b.lo = 8'h34;
-                $display("w=%h hi=%h lo=%h", u.w, u.b.hi, u.b.lo);
-            end
-        endmodule
-    )") == "w=abcd hi=ab lo=cd alias=abcd\nw=1234 hi=12 lo=34\n");
-}
-
-TEST_CASE("packed union nested in a packed struct") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef union packed {
-                logic [15:0] w;
-                struct packed { logic [7:0] hi; logic [7:0] lo; } b;
-            } u_t;
-            typedef struct packed { logic [3:0] tag; u_t payload; } wrap_t;
-            wrap_t wr;
-            initial begin
-                wr.tag = 4'h5;
-                wr.payload.w = 16'hDEAD;
-                $display("tag=%h w=%h hi=%h", wr.tag, wr.payload.w, wr.payload.b.hi);
-                wr.payload.b.lo = 8'hEE;
-                $display("w=%h", wr.payload.w);
-            end
-        endmodule
-    )") == "tag=5 w=dead hi=de\nw=deee\n");
-}
-
-TEST_CASE("packed union x-propagates through overlaid members") {
-    CHECK(run_capture(R"(
-        module m;
-            union packed {
-                logic [7:0] a;
-                struct packed { logic [3:0] h; logic [3:0] l; } b;
-            } u;
-            initial begin
-                u.a = 8'bxxxx_0011;
-                $display("a=%b h=%b l=%b", u.a, u.b.h, u.b.l);
-            end
-        endmodule
-    )") == "a=xxxx0011 h=xxxx l=0011\n");
-}
-
-TEST_CASE("packed tagged union: setter, member read, whole value (LRM 7.3.2)") {
-    // A `tagged Member(value)` setter builds the flat {tag, payload}: tag
-    // (member index) in the high bit(s), payload in the low bits. Member read is
-    // the low payload; the whole value is the raw 33-bit vector. %b prints the
-    // raw bits rather than rendering the tag symbolically.
-    CHECK(run_capture(R"(
-        module m;
-            typedef union tagged packed { void Invalid; int Valid; } opt_t;
-            opt_t a, b;
-            initial begin
-                a = tagged Valid (42);
-                b = tagged Invalid;
-                $display("%0d %b %b %b", a.Valid, a, b, a == b);
-                b = a;
-                $display("%0d %b", b.Valid, a == b);
-            end
-        endmodule
-    )") == "42 100000000000000000000000000101010 000000000000000000000000000000000 0\n"
-           "42 1\n");
 }
 
 TEST_CASE("packed tagged union: narrow member gap is x for 4-state, run==param") {
@@ -304,23 +104,6 @@ TEST_CASE("tagged union: a member write does not retag; it checks the tag (LRM 1
     CHECK(run.err.find("7 |         a.Valid = 7;\n") != std::string::npos);
 }
 
-TEST_CASE("tagged union: writing the member the tag already selects is fine") {
-    // The other side of LRM 11.9: a member write is legal exactly while its own tag
-    // is current, and it updates only the payload.
-    CHECK(run_capture(R"(
-        module m;
-            typedef union tagged packed { void Invalid; int Valid; } opt_t;
-            opt_t a;
-            initial begin
-                a = tagged Valid (5);
-                a.Valid = 7;
-                a.Valid += 1;
-                $display("%0d %b", a.Valid, a);
-            end
-        endmodule
-    )") == "8 100000000000000000000000000001000\n");
-}
-
 TEST_CASE("tagged union: reading a member the tag does not select is a fatal (LRM 11.9)") {
     const std::string src = "module m;\n"
                             "    typedef union tagged packed { void Invalid; int Valid; } opt_t;\n"
@@ -341,7 +124,7 @@ TEST_CASE("tagged union: reading a member the tag does not select is a fatal (LR
 
 TEST_CASE("tagged union: a compound or concat member write is checked too (LRM 11.9)") {
     // Both reach the member lvalue through paths that used to skip the tag entirely
-    // (lower_compound_assign / store_concat), so both silently wrote a payload under
+    // (lower_compound_assign / write_target), so both silently wrote a payload under
     // a stale tag before the guard moved into lower_member_lvalue.
     const std::string compound = "module m;\n"
                                  "    typedef union tagged packed { void Invalid; int Valid; } opt_t;\n"
@@ -446,158 +229,51 @@ TEST_CASE("$cast task form into a packed tagged union with a tag that names no m
     CHECK(run.err.find("$cast: the source is not assignment compatible with the destination") != std::string::npos);
 }
 
-TEST_CASE("unpacked tagged union: LSB overlay under the synthesized tag (LRM 7.3.2)") {
-    // An unpacked tagged union lowers to the same flat {synthesized-tag, payload}
-    // value, so a member read is the low payload bits. Only the member the tag
-    // selects may be read (LRM 11.9), so this walks the tag along with the reads
-    // rather than reading one member through another's tag. iverilog and verilator
-    // have no tagged-union support; values are hand-checkable overlay.
+TEST_CASE("$cast into a packed structure checks its enum parts (LRM 6.24.2, docs/LRM_NOTES.md note 76)") {
+    // Oracle: LRM-derived. A packed struct's enum part holds a member or nothing (6.24.2 asks
+    // whether the value lies within the enumeration values). The check reaches a nested struct and
+    // an array element, and an x bit of an enum part is no member. A 4-state struct does not make
+    // a 2-state enum part accept an x bit.
     CHECK(run_capture(R"(
         module m;
-            typedef union tagged { void none; byte b; int w; } u_t;
-            u_t x;
+            typedef enum logic [1:0] {A = 0, B = 1} e_t;
+            typedef enum bit [1:0] {X = 2, Y = 3} b_t;
+            typedef struct packed { logic [3:0] v; e_t e; } s_t;
+            typedef struct packed { s_t inner; logic [1:0] p; } nest_t;
+            typedef struct packed { e_t [1:0] a; logic [3:0] pad; } arr_t;
+            typedef struct packed { logic pad; b_t t; } four_t;
+            s_t s; nest_t n; arr_t ar; four_t f; int ok;
             initial begin
-                x = tagged b (8'hAB);
-                $display("%h", x.b);
-                x = tagged w (32'hDEADBEEF);
-                $display("%h", x.w);
-                x.w = 32'h0000005A;
-                $display("%h", x.w);
+                s = '0;
+                ok = $cast(s, 6'b111111); $display("e 11: %0d %b", ok, s);
+                ok = $cast(s, 6'b110001); $display("e 01: %0d %b", ok, s);
+                ok = $cast(s, 6'bxxxx01); $display("x in v: %0d %b", ok, s);
+                ok = $cast(s, 6'bxxxx0x); $display("x in e: %0d %b", ok, s);
+                n = '0;
+                ok = $cast(n, 8'b0000_1100); $display("nested 11: %0d %b", ok, n);
+                ok = $cast(n, 8'b0000_0100); $display("nested 01: %0d %b", ok, n);
+                ar = '0;
+                ok = $cast(ar, 8'b11_00_0000); $display("element 1 11: %0d %b", ok, ar);
+                ok = $cast(ar, 8'b01_01_0000); $display("element 01 01: %0d %b", ok, ar);
+                ok = $cast(ar, 8'b01_10_0000); $display("element 0 10: %0d %b", ok, ar);
+                f = '0;
+                ok = $cast(f, 3'b0x1); $display("4-state struct, x in 2-state enum: %0d %b", ok, f);
+                ok = $cast(f, 3'bx11); $display("4-state struct, Y: %0d %b", ok, f);
+                ok = $cast(f, 3'b001); $display("4-state struct, not a member: %0d %b", ok, f);
             end
         endmodule
-    )") == "ab\ndeadbeef\n0000005a\n");
-}
-
-TEST_CASE("unpacked tagged union with a single void member (LRM 7.3.2)") {
-    // One member needs no tag bits and a void member has no payload, so the value
-    // holds no bits; the setter, `matches` and `%p` (a void member's tag prints
-    // alone, LRM 21.2.1.6) still work.
-    CHECK(run_capture(R"(
-        module m;
-            typedef union tagged { void A; } u_t;
-            u_t x;
-            initial begin
-                x = tagged A;
-                if (x matches tagged A) $display("A");
-                $display("%p", x);
-            end
-        endmodule
-    )") == "A\n'{A}\n");
-}
-
-TEST_CASE("tagged union pattern case: tag match, .var binding, filter (LRM 12.6)") {
-    // `case (u) matches`: first-match over tagged patterns; `.n` binds the
-    // payload, `&&& (n > 10)` filters. iverilog / verilator have no tagged-union
-    // support.
-    CHECK(run_capture(R"(
-        module m;
-            typedef union tagged packed { void Invalid; int Valid; } opt_t;
-            task automatic show(opt_t u);
-                case (u) matches
-                    tagged Invalid              : $display("invalid");
-                    tagged Valid .n &&& (n > 10): $display("big %0d", n);
-                    tagged Valid .n             : $display("small %0d", n);
-                endcase
-            endtask
-            initial begin
-                show(tagged Valid (42));
-                show(tagged Valid (3));
-                show(tagged Invalid);
-            end
-        endmodule
-    )") == "big 42\nsmall 3\ninvalid\n");
-}
-
-TEST_CASE("tagged union: if/else matches with pattern-var binding (LRM 12.6.2)") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef union tagged packed { void Invalid; int Valid; } opt_t;
-            opt_t a;
-            initial begin
-                a = tagged Valid (7);
-                if (a matches tagged Valid .n) $display("match %0d", n);
-                if (a matches tagged Invalid) $display("no"); else $display("else ok");
-            end
-        endmodule
-    )") == "match 7\nelse ok\n");
-}
-
-TEST_CASE("tagged union: ?: matches binds and single-evaluates the chosen arm") {
-    // `expr matches pattern ? a : b` (LRM 12.6.2). `.n` binds the payload; when
-    // an arm has an observable effect (a call), only the chosen arm evaluates
-    // (11.4.11 single-evaluation).
-    CHECK(run_capture(R"(
-        module m;
-            typedef union tagged packed { void Invalid; int Valid; } opt_t;
-            function automatic int side(int x); $display("eval %0d", x); return x; endfunction
-            initial begin
-                opt_t u;
-                u = tagged Valid (5);
-                $display("r=%0d", u matches tagged Valid .n ? side(n) : side(99));
-                u = tagged Invalid;
-                $display("r=%0d", u matches tagged Valid .n ? side(n) : side(99));
-            end
-        endmodule
-    )") == "eval 5\nr=5\neval 99\nr=99\n");
-}
-
-TEST_CASE("pattern case: default, unpacked-union tag, and structure pattern (LRM 12.6)") {
-    // A structure pattern binds and constant-matches per field; `.*` is a
-    // field wildcard.
-    CHECK(run_capture(R"(
-        module m;
-            typedef union tagged { void none; byte b; int w; } u_t;
-            typedef struct packed { logic [7:0] x; logic [7:0] y; } pt;
-            initial begin
-                u_t u;
-                pt p;
-                u = tagged w (100);
-                case (u) matches
-                    tagged none : $display("none");
-                    tagged b .c : $display("byte %0d", c);
-                    tagged w .d : $display("word %0d", d);
-                    default     : $display("def");
-                endcase
-                p = '{8'hAB, 8'hCD};
-                if (p matches '{x: 8'hAB, y: .yy}) $display("yy=%h", yy);
-                if (p matches '{x: .*, y: 8'h00}) $display("bad"); else $display("sok");
-            end
-        endmodule
-    )") == "word 100\nyy=cd\nsok\n");
-}
-
-TEST_CASE("casez/casex pattern case wildcards the label bits (LRM 12.6.1)") {
-    // LRM 12.6.1: casez/casex `matches` wildcard the z (casez) or x/z (casex)
-    // bits of the pattern's labels, over tag and member bits alike. Clotho is
-    // LRM-compliant here; iverilog/verilator have no tagged unions, so the
-    // expected values are hand-derived from the normative text.
-    CHECK(run_capture(R"(
-        module m;
-            typedef union tagged packed { void none; logic [7:0] data; } u_t;
-            task automatic zc(u_t u);
-                casez (u) matches
-                    tagged data 8'b1zzz_zzzz : $display("high");
-                    tagged data 8'b0000_zzzz : $display("lo0");
-                    tagged none              : $display("none");
-                    default                  : $display("other");
-                endcase
-            endtask
-            task automatic xc(u_t u);
-                casex (u) matches
-                    tagged data 8'b1xxx_xxxx : $display("xhigh");
-                    default                  : $display("xother");
-                endcase
-            endtask
-            initial begin
-                zc(tagged data (8'hC3));  // 1100_0011 -> high
-                zc(tagged data (8'h05));  // 0000_0101 -> lo0
-                zc(tagged data (8'h35));  // 0011_0101 -> other
-                zc(tagged none);
-                xc(tagged data (8'hC3));  // 1... -> xhigh
-                xc(tagged data (8'h35));  // 0... -> xother
-            end
-        endmodule
-    )") == "high\nlo0\nother\nnone\nxhigh\nxother\n");
+    )") == "e 11: 0 000000\n"
+           "e 01: 1 110001\n"
+           "x in v: 1 xxxx01\n"
+           "x in e: 0 xxxx01\n"
+           "nested 11: 0 00000000\n"
+           "nested 01: 1 00000100\n"
+           "element 1 11: 0 00000000\n"
+           "element 01 01: 1 01010000\n"
+           "element 0 10: 0 01010000\n"
+           "4-state struct, x in 2-state enum: 0 000\n"
+           "4-state struct, Y: 1 x11\n"
+           "4-state struct, not a member: 0 x11\n");
 }
 
 TEST_CASE("unpacked union overlays members at the LSB (flat value, LRM 7.3)") {
@@ -760,8 +436,9 @@ TEST_CASE("%p of a nested tagged union / packed struct / enum (LRM 21.2.1.6)") {
 TEST_CASE("%p of a packed struct, a plain union, and an enum (LRM 21.2.1.6)") {
     // Three more `shall` clauses that the aggregate-ABI dispatch used to miss, all
     // rendering as a bare decimal before: "A packed structure data type shall print
-    // its value as an assignment pattern with named elements", "For unions, only the
-    // first declared elements shall be printed", and "An enumerated data type shall
+    // its value as an assignment pattern with named elements", "All other singular data
+    // types shall print their values as they would unformatted", which covers a packed
+    // union (6.4, unsigned by default, 7.3.1), and "An enumerated data type shall
     // print its value as an enumeration name if the value is valid for that type.
     // Otherwise the value shall print according to the base type" — so a value
     // matching no member of a `byte`-based enum prints as a signed decimal (the
@@ -788,228 +465,11 @@ TEST_CASE("%p of a packed struct, a plain union, and an enum (LRM 21.2.1.6)") {
                 $display("%p", sb);
             end
         endmodule
-    )") == "'{a:-85, b:42} '{a:-85}\nGREEN\n3\n-9\n");
-}
-
-TEST_CASE("an escaped %%p does not consume the %p splice") {
-    // build_format substitutes the expansion at the first `%p` in the format text;
-    // scanning has to skip a `%%` escape, or `%%p` swallows the splice and leaves
-    // the real specifier for the runtime formatter to reject.
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { int x; } s_t;
-            s_t a, c;
-            initial begin
-                a = '{1};
-                c = '{2};
-                $display("%%p [%p] and [%p] 100%%", a, c);
-            end
-        endmodule
-    )") == "%p ['{x:1}] and ['{x:2}] 100%\n");
-}
-
-TEST_CASE("unique / unique0 if accepts a pattern condition (LRM 12.4.2 + 12.6.2)") {
-    // A pattern is a cond_predicate (LRM 12.6.2) and unique_priority attaches to
-    // `if (cond_predicate)` (12.4.2), so `unique if (x matches p)` is legal SV. It
-    // used to fail loudly because lower_unique_if collected a bare Expression per
-    // arm instead of the arm's condition list; a `&&&` filter failed even earlier,
-    // since it makes the cond_predicate multi-condition.
-    CHECK(run_capture(R"(
-        module m;
-            typedef union tagged packed { void Invalid; int Valid; } opt_t;
-            opt_t a;
-            initial begin
-                a = tagged Valid (5);
-                unique if (a matches tagged Valid .n) $display("v %0d", n);
-                else $display("inv");
-                a = tagged Invalid;
-                unique0 if (a matches tagged Valid .m) $display("v %0d", m);
-                else $display("inv");
-                a = tagged Valid (5);
-                unique if (a matches tagged Valid .p &&& (p > 10)) $display("big %0d", p);
-                else if (a matches tagged Valid .q &&& (q <= 10)) $display("small %0d", q);
-                else $display("none");
-            end
-        endmodule
-    )") == "v 5\ninv\nsmall 5\n");
-}
-
-// `&&&` joins the conditions of a cond_predicate (LRM 12.4, 12.6) and evaluates
-// them left to right, stopping at the first false one, like `&&` (LRM 11.3.5).
-// The oracle is that short-circuit, as lower_short_circuit records it; iverilog
-// has no `&&&`, so the observable evidence is a skipped trap or a skipped call.
-TEST_CASE("&&& guards a null class handle in an if (LRM 12.4)") {
-    // `h.x` on a null handle is a located fatal, so it must not run once the
-    // first conjunct is false.
-    CHECK(run_capture(R"(
-        module m;
-            class C; int x; endclass
-            C h;
-            initial begin
-                h = null;
-                if (h != null &&& h.x == 1) $display("yes"); else $display("no");
-                h = new; h.x = 1;
-                if (h != null &&& h.x == 1) $display("yes"); else $display("no");
-            end
-        endmodule
-    )") == "no\nyes\n");
-}
-
-TEST_CASE("&&& guards a null class handle in ?: (LRM 12.4, 11.4.11)") {
-    CHECK(run_capture(R"(
-        module m;
-            class C; int x; endclass
-            C h;
-            int r;
-            initial begin
-                h = null;
-                r = h != null &&& h.x == 1 ? 10 : 20; $display("r=%0d", r);
-                h = new; h.x = 1;
-                r = h != null &&& h.x == 1 ? 10 : 20; $display("r=%0d", r);
-            end
-        endmodule
-    )") == "r=20\nr=10\n");
-}
-
-TEST_CASE("&&& filter of a case ... matches item runs only after its pattern matched (LRM 12.6)") {
-    // The filter dereferences a null handle; it is reached only for the Valid
-    // subject. The `unique case` form evaluates every item's predicate up front
-    // (LRM 12.5.3 overlap check), and each filter must still be lazy inside it.
-    CHECK(run_capture(R"(
-        module m;
-            typedef union tagged packed { void Invalid; int Valid; } opt_t;
-            class C; int x; endclass
-            C h;
-            task automatic show(opt_t u);
-                case (u) matches
-                    tagged Valid .n &&& (h.x == n): $display("hit %0d", n);
-                    default                       : $display("miss");
-                endcase
-                unique case (u) matches
-                    tagged Valid .n &&& (h.x == n): $display("uhit %0d", n);
-                    tagged Invalid                : $display("uinv");
-                    default                       : $display("umiss");
-                endcase
-            endtask
-            initial begin
-                h = null;
-                show(tagged Invalid);
-                h = new; h.x = 7;
-                show(tagged Valid (7));
-                show(tagged Valid (8));
-            end
-        endmodule
-    )") == "miss\nuinv\nhit 7\nuhit 7\nmiss\numiss\n");
-}
-
-TEST_CASE("&&& skips a side-effecting conjunct after a false one, runs it on x (LRM 12.4)") {
-    // `f` counts its calls: a call after a definite 0 must not happen. An x
-    // conjunct decides nothing, so the next one still runs, exactly as `&&` does
-    // (function_test.cpp: "&& and || evaluate the right operand on an x/z left").
-    CHECK(run_capture(R"(
-        module m;
-            typedef union tagged packed { void Invalid; int Valid; } opt_t;
-            int cnt;
-            function automatic bit f(int v);
-                cnt++;
-                return v != 0;
-            endfunction
-            opt_t u;
-            bit a;
-            logic lx;
-            int r;
-            initial begin
-                a = 0;
-                if (a &&& f(1)) $display("t"); else $display("e");
-                $display("cnt=%0d", cnt);
-                a = 1;
-                if (a &&& f(1) &&& f(0) &&& f(1)) $display("t"); else $display("e");
-                $display("cnt=%0d", cnt);
-                lx = 1'bx;
-                if (lx &&& f(1)) $display("t"); else $display("e");
-                $display("cnt=%0d", cnt);
-                r = lx &&& f(0) ? 1 : 2; $display("r=%0d cnt=%0d", r, cnt);
-                a = 0;
-                r = a &&& f(1) ? 1 : 2; $display("r=%0d cnt=%0d", r, cnt);
-                unique if (a &&& f(1)) $display("t"); else $display("e");
-                $display("cnt=%0d", cnt);
-            end
-        endmodule
-    )") == "e\ncnt=0\ne\ncnt=2\ne\ncnt=3\nr=2 cnt=4\nr=2 cnt=4\ne\ncnt=4\n");
-}
-
-TEST_CASE("&&& chains see pattern bindings only where reached (LRM 12.6.2)") {
-    // A later conjunct reads the variable an earlier pattern bound; a pattern
-    // conjunct after a false conjunct is skipped with its subject expression.
-    CHECK(run_capture(R"(
-        module m;
-            typedef union tagged packed { void Invalid; int Valid; } opt_t;
-            class C; opt_t u; endclass
-            C h;
-            opt_t u;
-            int cnt;
-            function automatic bit f(int v);
-                cnt++;
-                return v != 0;
-            endfunction
-            function automatic opt_t g();
-                cnt++;
-                return tagged Valid (3);
-            endfunction
-            bit a;
-            int r;
-            initial begin
-                u = tagged Invalid;
-                if (u matches tagged Valid .n &&& f(n)) $display("t"); else $display("e");
-                $display("cnt=%0d", cnt);
-                u = tagged Valid (5);
-                if (u matches tagged Valid .n &&& (n > 0) &&& f(n - 5)) $display("t %0d", n); else $display("e");
-                $display("cnt=%0d", cnt);
-                if (u matches tagged Valid .n &&& (n > 9) &&& f(n)) $display("t %0d", n); else $display("e");
-                $display("cnt=%0d", cnt);
-                if (u matches tagged Valid .n &&& (n > 0) &&& f(n)) $display("t %0d", n); else $display("e");
-                $display("cnt=%0d", cnt);
-                r = u matches tagged Valid .n &&& (n > 3) ? n : 0; $display("r=%0d", r);
-                h = null;
-                if (h != null &&& h.u matches tagged Valid .n) $display("v %0d", n); else $display("none");
-                h = new; h.u = tagged Valid (4);
-                if (h != null &&& h.u matches tagged Valid .n) $display("v %0d", n); else $display("none");
-                cnt = 0;
-                a = 0;
-                if (a &&& g() matches tagged Valid .k) $display("k %0d", k); else $display("nk");
-                $display("cnt=%0d", cnt);
-                a = 1;
-                if (a &&& g() matches tagged Valid .k &&& (k == 3)) $display("k %0d", k); else $display("nk");
-                $display("cnt=%0d", cnt);
-            end
-        endmodule
-    )") == "e\ncnt=0\ne\ncnt=1\ne\ncnt=1\nt 5\ncnt=2\nr=5\nnone\nv 4\nnk\ncnt=0\nk 3\ncnt=1\n");
-}
-
-TEST_CASE("unique if keeps each arm's &&& chain lazy (LRM 12.4.2)") {
-    // Every arm's predicate is evaluated up front, but the null guard inside an
-    // arm still protects its own later conjunct.
-    CHECK(run_capture(R"(
-        module m;
-            class C; int x; endclass
-            C h;
-            initial begin
-                h = null;
-                unique if (h != null &&& h.x == 1) $display("one");
-                else if (h == null) $display("null");
-                h = new; h.x = 1;
-                unique if (h != null &&& h.x == 1) $display("one");
-                else if (h == null) $display("null");
-            end
-        endmodule
-    )") == "null\none\n");
+    )") == "'{a:-85, b:42} 171\nGREEN\n3\n-9\n");
 }
 
 TEST_CASE("%p of a queue of tagged unions names the tag") {
-    // LRM 21.2.1.6 requires `tag:value` for a tagged union, which the flat runtime
-    // container descriptor cannot express (it carries no member names). Such a
-    // container renders through the frontend's own element loop instead, so the
-    // member-named form is the same one a bare tagged union prints.
+    // LRM 21.2.1.6 requires `tag:value` for a tagged union, in a container as anywhere.
     CHECK(run_capture(R"(
         module m;
             typedef union tagged packed { void Invalid; int Valid; } opt_t;
@@ -1023,111 +483,11 @@ TEST_CASE("%p of a queue of tagged unions names the tag") {
     )") == "'{'{Valid:1}, '{Invalid}}\n");
 }
 
-// --- Unpacked structs (aggregate llvm::StructType backing, Stage 1) ---
-// An unpacked struct has no flat bit-vector value (LRM 7.2): each member owns
-// its own storage, addressed by a struct GEP (MemberSelect), not a bit offset.
-// (iverilog 13 does not support unpacked structs.)
-
-TEST_CASE("blocking read and write of unpacked struct members") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct {
-                logic [7:0] a;
-                bit  [3:0]  b;
-                logic       c;
-            } s_t;
-            s_t x;
-            initial begin
-                x.a = 8'hAB;
-                x.b = 4'd5;
-                x.c = 1'b1;
-                $display("a=%h b=%h c=%b", x.a, x.b, x.c);
-            end
-        endmodule
-    )") == "a=ab b=5 c=1\n");
-}
-
-TEST_CASE("unpacked struct member power-on: 4-state X, 2-state 0") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] a; bit [3:0] b; } s_t;
-            s_t x;
-            initial $display("a=%h b=%h", x.a, x.b);
-        endmodule
-    )") == "a=xx b=0\n");
-}
-
 // -- Struct member default initializers (LRM 7.2's struct_union_member
 // list_of_variable_decl_assignments, mirroring a class property default,
 // LRM 8.8): a field's own `= expr` applies when a variable of the struct
 // type is declared with no initializer of its own. iverilog has no unpacked
 // struct support.
-
-TEST_CASE("struct field default applies when the variable has no initializer") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { int x = 5; int y; } s_t;
-            s_t s;
-            initial $display("%0d %0d", s.x, s.y);
-        endmodule
-    )") == "5 0\n");
-}
-
-TEST_CASE("struct field default equal to a parameter") {
-    CHECK(run_capture(R"(
-        module m;
-            parameter int W = 8;
-            typedef struct { int x = W; int y = 5; } s_t;
-            s_t s;
-            initial $display("%0d %0d", s.x, s.y);
-        endmodule
-    )") == "8 5\n");
-}
-
-// An explicit variable initializer overrides every field default (it's a
-// whole different '{...} pattern, not merged with the type's defaults).
-TEST_CASE("an explicit variable initializer overrides struct field defaults") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { int x = 5; int y = 6; } s_t;
-            s_t s = '{x: 99, y: 100};
-            initial $display("%0d %0d", s.x, s.y);
-        endmodule
-    )") == "99 100\n");
-}
-
-// A field default nested inside another struct field applies recursively.
-TEST_CASE("a nested struct field's own default applies") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { int a = 7; } inner_t;
-            typedef struct { inner_t i; int b = 3; } outer_t;
-            outer_t o;
-            initial $display("%0d %0d", o.i.a, o.b);
-        endmodule
-    )") == "7 3\n");
-}
-
-// A static function-local with a struct field default is guarded loudly
-// (same "runs once, not per call" hazard as an explicit static-local
-// initializer): applying it per call would clobber a previous call's
-// mutations.
-// A static local struct's field-level defaults apply once before time zero
-// (LRM 13.4.2 / 7.2), then the object persists across calls.
-TEST_CASE("static local struct field default applies once") {
-    const std::string out = run_capture(R"(
-        module m;
-            typedef struct { int x = 5; } s_t;
-            function automatic int f();
-                static s_t s;
-                s.x++;
-                return s.x;
-            endfunction
-            initial $display("%0d %0d", f(), f());
-        endmodule
-    )");
-    CHECK(out == "6 7\n");  // init once to 5, ++ each call -> 6, 7
-}
 
 // LRM 7.2.2: "packet1 p1; // initialization defined by the typedef" -- a struct type's member
 // defaults apply to a variable of the type declared with no initializer of its own. Clotho reads that
@@ -1154,62 +514,6 @@ TEST_CASE("struct member defaults apply to array elements and class properties")
             end
         endmodule
     )") == "marr 5 5 9\nstatic 5 9 0\nprop 5 9 0\narr 5 9\n");
-}
-
-TEST_CASE("whole unpacked struct copy is field-wise") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] a; bit [3:0] b; } s_t;
-            s_t x, y;
-            initial begin
-                x.a = 8'h12; x.b = 4'hF;
-                y = x;
-                $display("y=%h %h", y.a, y.b);
-            end
-        endmodule
-    )") == "y=12 f\n");
-}
-
-TEST_CASE("unpacked struct assignment pattern initializes each member") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] a; bit [3:0] b; logic c; } s_t;
-            s_t x;
-            initial begin
-                x = '{a: 8'hA5, b: 4'h3, c: 1'b1};
-                $display("%h %h %b", x.a, x.b, x.c);
-            end
-        endmodule
-    )") == "a5 3 1\n");
-}
-
-TEST_CASE("unpacked struct declaration initializer") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] a; bit [3:0] b; } s_t;
-            s_t x = '{a: 8'h77, b: 4'hE};
-            initial $display("%h %h", x.a, x.b);
-        endmodule
-    )") == "77 e\n");
-}
-
-TEST_CASE("unpacked struct equality is field-wise; X makes it ambiguous (LRM 11.4.5)") {
-    // == / != reduce over members; an unknown member makes the relation
-    // ambiguous, so the result is X (docs/LRM_NOTES.md, note 13).
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] a; bit [3:0] b; } s_t;
-            s_t x, y, z;
-            initial begin
-                x.a = 8'h11; x.b = 4'h2;
-                y.a = 8'h11; y.b = 4'h2;
-                z.a = 8'h11; z.b = 4'h3;
-                $display("eq=%b ne=%b", x == y, x != z);
-                x.a = 8'hxx;
-                $display("xeq=%b", x == y);
-            end
-        endmodule
-    )") == "eq=1 ne=1\nxeq=x\n");
 }
 
 // Case equality (===/!==) over an unpacked struct / queue / dynamic array
@@ -1240,90 +544,6 @@ TEST_CASE("unpacked struct case-equality with a string member reuses the "
             end
         endmodule
     )") == "ceq=1 cne=0\nceq=0 cne=1\n");
-}
-
-// A class-handle leaf is a definite pointer or null, never x/z, so it is
-// case-equality-safe by the same reasoning as a string leaf.
-TEST_CASE("unpacked struct case-equality with a class-handle member") {
-    CHECK(run_capture(R"(
-        module m;
-            class c; int v; endclass
-            typedef struct { c h; int i; } s_t;
-            s_t x, y;
-            c o;
-            initial begin
-                o = new; x.h = o; y.h = o; x.i = 5; y.i = 5;
-                $display("ceq=%b", x === y);
-                y.h = null;
-                $display("ceq=%b cne=%b", x === y, x !== y);
-            end
-        endmodule
-    )") == "ceq=1\nceq=0 cne=1\n");
-}
-
-// A 4-state leaf can carry x/z, where case and logical equality differ: case
-// compares the bits as values (LRM 11.4.5, 12.5) and answers a known bit, logical
-// propagates x. Oracle: LRM 11.4.5, derived by hand.
-TEST_CASE("struct case-equality with a 4-state leaf compares x/z exactly (LRM 11.4.5)") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [3:0] a; int i; } s_t;
-            s_t x, y;
-            initial begin
-                x.a = 4'b01x0; x.i = 1; y.a = 4'b01x0; y.i = 1;
-                $display("%b %b %b", x === y, x !== y, x == y);
-                y.a = 4'b01z0;
-                $display("%b %b %b", x === y, x !== y, x == y);
-                y.a = 4'b0110;
-                $display("%b %b", x === y, x == y);
-                y.a = 4'b01x0; y.i = 2;
-                $display("%b %b", x === y, x == y);
-            end
-        endmodule
-    )") == "1 0 x\n0 1 x\n0 x\n0 0\n");
-}
-
-TEST_CASE("unpacked struct equality with a string member") {
-    // The string leaf compares by content (strcmp == 0), reduced with the
-    // scalar members like any other leaf.
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { string s; bit [3:0] b; } s_t;
-            s_t x, y;
-            initial begin
-                x.s = "hi"; x.b = 4'h2;
-                y.s = "hi"; y.b = 4'h2;
-                $display("eq=%b", x == y);
-                y.s = "ho";
-                $display("eq=%b ne=%b", x == y, x != y);
-            end
-        endmodule
-    )") == "eq=1\neq=0 ne=1\n");
-}
-
-// A real member compares through the FLOAT tag. This used to SEGFAULT with no
-// diagnostic: the backend's AggEq leaf compare converted the leaf to a real plane
-// and then ran `lower_compare(Inst::Tag::Eq, ...)`, the INTEGER compare, which read
-// the double's bit pattern as an integer image and walked planes a real plane does
-// not carry. Found while adding the aggregate `?:`, whose ambiguous path reaches the
-// same node, but it predated that. Verilator agrees on every line below.
-TEST_CASE("unpacked struct equality with a real member") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { real r; string s; } s_t;
-            typedef struct { real r; int n; } n_t;
-            s_t x, y; n_t p, q;
-            initial begin
-                x = '{r:1.5, s:"a"}; y = '{r:1.5, s:"a"};
-                $display("same=%0d", x == y);
-                y.r = 2.5; $display("diffreal=%0d", x == y);
-                y.r = 1.5; y.s = "b"; $display("diffstr=%0d", x == y);
-                p = '{r:0.1, n:3}; q = '{r:0.1, n:3};
-                $display("mixed=%0d ne=%0d", p == q, p != q);
-                q.r = 0.2; $display("mixeddiff=%0d", p == q);
-            end
-        endmodule
-    )") == "same=1\ndiffreal=0\ndiffstr=0\nmixed=1 ne=0\nmixeddiff=0\n");
 }
 
 // A real / string ELEMENT of a fixed array is fine under the same ambiguous
@@ -1362,37 +582,6 @@ TEST_CASE("ambiguous conditional over an array of reals or strings") {
             endmodule
         )") == "'{\"a\", \"\"}\n");
     }
-}
-
-TEST_CASE("arithmetic on a mixed-domain unpacked struct member") {
-    // A 2-state `bit` member beside a 4-state `logic` member: the member read
-    // must carry the member's own declared domain, not the aggregate's.
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] a; bit [7:0] b; } s_t;
-            s_t x;
-            initial begin
-                x.a = 8'd10;
-                x.b = 8'd20;
-                $display("sum=%0d", x.a + x.b);
-            end
-        endmodule
-    )") == "sum=30\n");
-}
-
-TEST_CASE("nested packed struct member inside an unpacked struct") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct packed { logic [3:0] hi; logic [3:0] lo; } byte_t;
-            typedef struct { byte_t p; logic [7:0] q; } s_t;
-            s_t x;
-            initial begin
-                x.p.hi = 4'hA; x.p.lo = 4'h5;
-                x.q = 8'hCD;
-                $display("p=%h q=%h", x.p, x.q);
-            end
-        endmodule
-    )") == "p=a5 q=cd\n");
 }
 
 // --- Unpacked struct nonblocking assignment (per-member aggregate shadow) ---
@@ -1593,72 +782,6 @@ TEST_CASE("partial NBA through a runtime array index into a struct member") {
 // --- Recursive aggregates: arbitrary nesting (array-of-struct, nested struct,
 // struct-with-array-member). Reads + blocking writes. ---
 
-TEST_CASE("array of unpacked struct: runtime-indexed member access") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] a; bit [3:0] b; } s_t;
-            s_t arr [0:3];
-            initial begin
-                for (int i = 0; i < 4; i++) begin
-                    arr[i].a = i[7:0];
-                    arr[i].b = i[3:0] + 4'd1;
-                end
-                $display("%h %h %h %h", arr[0].a, arr[2].a, arr[2].b, arr[3].b);
-            end
-        endmodule
-    )") == "00 02 3 4\n");
-}
-
-TEST_CASE("nested unpacked struct member access") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] a; bit [3:0] b; } inner_t;
-            typedef struct { inner_t inr; logic [7:0] tag; } outer_t;
-            outer_t o;
-            initial begin
-                o.inr.a = 8'h33; o.inr.b = 4'hC; o.tag = 8'h99;
-                $display("%h %h %h", o.inr.a, o.inr.b, o.tag);
-            end
-        endmodule
-    )") == "33 c 99\n");
-}
-
-TEST_CASE("unpacked struct with an unpacked-array member") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] mem [0:2]; logic v; } s_t;
-            s_t w;
-            initial begin
-                w.mem[0] = 8'h11; w.mem[1] = 8'h77; w.mem[2] = 8'h22; w.v = 1'b1;
-                $display("%h %h %h %b", w.mem[0], w.mem[1], w.mem[2], w.v);
-            end
-        endmodule
-    )") == "11 77 22 1\n");
-}
-
-TEST_CASE("array of unpacked struct power-on: 4-state members are X") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] a; bit [3:0] b; } s_t;
-            s_t arr [0:1];
-            initial $display("%h %h", arr[1].a, arr[1].b);
-        endmodule
-    )") == "xx 0\n");
-}
-
-TEST_CASE("two-dimensional array of unpacked struct") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] a; bit [3:0] b; } s_t;
-            s_t g [0:1][0:1];
-            initial begin
-                g[0][1].a = 8'hA1; g[1][0].b = 4'h7;
-                $display("%h %h", g[0][1].a, g[1][0].b);
-            end
-        endmodule
-    )") == "a1 7\n");
-}
-
 TEST_CASE("nested struct member nonblocking assignment") {
     CHECK(run_capture(R"(
         module m;
@@ -1679,52 +802,18 @@ TEST_CASE("nested struct member nonblocking assignment") {
 TEST_CASE("combinational reader wakes on a struct-array-member NBA commit") {
     CHECK(run_capture(R"(
         module m;
-            typedef struct { logic [7:0] mem [0:3]; logic [7:0] cnt; } s_t;
-            s_t w;
-            logic clk;
+            typedef struct { logic [7:0] mem [0:3]; } s_t;
+            s_t w; logic clk; logic [7:0] y;
+            always_comb y = w.mem[2];
             initial begin
-                clk = 0; w.cnt = 8'd0; w.mem[2] = 8'h55;
-                #1 clk = 1; #1 clk = 0; #1;
-                $display("%h %0d", w.mem[2], w.cnt);
+                clk = 0; w.mem[2] = 8'h55;
+                #1 $display("%h", y);
+                clk = 1;
+                #1 $display("%h", y);
             end
-            always @(posedge clk) w.cnt <= w.cnt + 8'd1;
+            always @(posedge clk) w.mem[2] <= 8'h66;
         endmodule
-    )") == "55 1\n");
-}
-
-TEST_CASE("whole-object copy of a nested struct is per-leaf") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] a; bit [3:0] b; } inner_t;
-            typedef struct { inner_t inr; logic [7:0] tag; } outer_t;
-            outer_t x, y;
-            initial begin
-                x.inr.a = 8'hAA; x.inr.b = 4'h5; x.tag = 8'h33;
-                y = x;
-                $display("%h %h %h", y.inr.a, y.inr.b, y.tag);
-            end
-        endmodule
-    )") == "aa 5 33\n");
-}
-
-// LRM 11.4.5: `==` is x only where no known bit already decides it; `===` compares x as a value.
-TEST_CASE("nested unpacked struct equality (x-propagating)") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] a; int n; } inner_t;
-            typedef struct { inner_t i; inner_t arr [2]; logic [3:0] t; } outer_t;
-            outer_t x, y;
-            initial begin
-                x.i = '{8'h5, 1}; x.arr[0] = '{8'h6, 2}; x.arr[1] = '{8'h7, 3}; x.t = 4'h3;
-                y = x;              $display("%b %b", x == y, x === y);
-                y.i.n = 9;          $display("%b %b", x == y, x === y);
-                y = x;
-                y.arr[1].a = 8'h8;  $display("%b %b", x == y, x === y);
-                y.arr[1].a = 'x;    $display("%b %b", x == y, x === y);
-                y.t = 4'h4;         $display("%b %b", x == y, x === y);
-            end
-        endmodule
-    )") == "1 1\n0 0\n0 0\nx 0\n0 0\n");
+    )") == "55\n66\n");
 }
 
 // --- Deferred nonblocking assignment through a runtime array index into an
@@ -1785,49 +874,6 @@ TEST_CASE("runtime-indexed nonblocking write into a struct array member") {
 // --- Whole-object blocking copy via a single llvm.memcpy (string-free
 // aggregate); the per-leaf path is kept only for string-containing ones. ---
 
-TEST_CASE("whole-object copy of a struct with an array member (memcpy)") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] mem [0:3]; logic [7:0] v; } s_t;
-            s_t x, y;
-            initial begin
-                for (int i = 0; i < 4; i++) x.mem[i] = i[7:0] + 8'd10;
-                x.v = 8'h99;
-                y = x;
-                $display("%h %h %h", y.mem[0], y.mem[3], y.v);
-            end
-        endmodule
-    )") == "0a 0d 99\n");
-}
-
-TEST_CASE("whole array-of-struct copy (memcpy)") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] a; bit [3:0] b; } s_t;
-            s_t p [0:2], q [0:2];
-            initial begin
-                for (int i = 0; i < 3; i++) begin p[i].a = i[7:0] + 8'd1; p[i].b = i[3:0]; end
-                q = p;
-                $display("%h %h %h", q[0].a, q[2].a, q[1].b);
-            end
-        endmodule
-    )") == "01 03 1\n");
-}
-
-TEST_CASE("copy a struct-array element into a struct variable") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] a; bit [3:0] b; } s_t;
-            s_t arr [0:3]; s_t y;
-            initial begin
-                for (int i = 0; i < 4; i++) begin arr[i].a = i[7:0] + 8'd5; arr[i].b = i[3:0]; end
-                y = arr[2];
-                $display("%h %h", y.a, y.b);
-            end
-        endmodule
-    )") == "07 2\n");
-}
-
 TEST_CASE("nonblocking whole-object copy over an array member commits deferred") {
     // A struct with an unpacked-array member: `y <= x` decomposes to per-leaf
     // StoreNb (each array element rides the deferred array-NBA queue), so y
@@ -1858,33 +904,6 @@ TEST_CASE("nonblocking whole-object copy over an array member commits deferred")
 
 // A whole blocking copy of a plain (string-free) unpacked array shares the
 // AggCopy / memcpy path with aggregates.
-
-TEST_CASE("whole plain unpacked array copy is an independent memcpy") {
-    CHECK(run_capture(R"(
-        module m;
-            logic [7:0] a [0:3], b [0:3];
-            initial begin
-                for (int i = 0; i < 4; i++) a[i] = i[7:0] + 8'd20;
-                b = a;
-                a[1] = 8'hFF;
-                $display("%h %h %h %h", b[0], b[1], b[3], a[1]);
-            end
-        endmodule
-    )") == "14 15 17 ff\n");
-}
-
-TEST_CASE("whole two-dimensional plain array copy") {
-    CHECK(run_capture(R"(
-        module m;
-            logic [7:0] a [0:1][0:1], b [0:1][0:1];
-            initial begin
-                a[0][0] = 8'hA; a[0][1] = 8'hB; a[1][0] = 8'hC; a[1][1] = 8'hD;
-                b = a;
-                $display("%h %h %h %h", b[0][0], b[0][1], b[1][0], b[1][1]);
-            end
-        endmodule
-    )") == "0a 0b 0c 0d\n");
-}
 
 TEST_CASE("unpacked struct passed by value to a function") {
     // The actual passes by pointer; the callee copies it into its frame, so a
@@ -2466,21 +1485,6 @@ TEST_CASE("aggregate subroutine arguments Clotho still refuses loudly") {
     }
 }
 
-TEST_CASE("whole unpacked struct as a $display %p operand renders a pattern") {
-    // %p expands the struct at lower time into `'{field:val, ...}` (LRM 21.2.1.6);
-    // integral leaves render as the clause's unformatted decimal (docs/LRM_NOTES.md, note 32).
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { logic [7:0] a; int b; } s_t;
-            s_t x;
-            initial begin
-                x.a = 8'hAB; x.b = 42;
-                $display("%p", x);
-            end
-        endmodule
-    )") == "'{a:171, b:42}\n");
-}
-
 TEST_CASE("chained continuous copy of a struct wakes downstream readers") {
     // A whole-object copy (AggCopy memcpy) into a signal must service its Any-edge
     // waiters, so a second `assign` sensitive to the first's target re-evaluates.
@@ -2595,24 +1599,6 @@ TEST_CASE("nested member select of a constant struct folds") {
 // aggregate; every consumer (load/store, NBA shadow + commit, deferred array
 // records, copies) must dispatch on the narrow shape. Values hand-checkable.
 
-TEST_CASE("2-state and real members compute and copy through narrow leaf slots") {
-    constexpr std::string_view src = R"(
-        module m;
-            typedef struct { bit [15:0] b; int i; real r; logic [7:0] l; } t;
-            t a, b2;
-            initial begin
-                a.b = 16'hBEEF; a.i = -7; a.r = 2.5; a.l = 8'h5A;
-                a.i = a.i + 10;
-                a.r = a.r * 2.0;
-                b2 = a;
-                a.b = 0;
-                $display("%h %0d %g %h", b2.b, b2.i, b2.r, b2.l);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "beef 3 5 5a\n");
-}
-
 TEST_CASE("NBA to a 2-state member commits through the narrow shadow") {
     constexpr std::string_view src = R"(
         module m;
@@ -2649,65 +1635,6 @@ TEST_CASE("NBA to a narrow leaf under an array index uses the deferred record") 
         endmodule
     )";
     CHECK(run_capture(src) == "7 3c 0\n");
-}
-
-TEST_CASE("struct members and array elements of uneven widths keep x and z through whole copies") {
-    // LRM 7.2.2, 7.6: a whole assignment copies every member and element. LRM 10.4.2: the
-    // right-hand side of <= is sampled before a[2].z changes. LRM 5.7.1: 32'hxz pads with x.
-    CHECK(run_capture(R"(
-module m;
-  typedef struct { bit [3:0] n; logic [7:0] z; logic [32:0] w; byte t; } s_t;
-  s_t a[0:2], b[0:2];
-  logic [32:0] f[0:2], g[0:2];
-  initial begin
-    a[0] = '{4'h1, 8'b1z0x01z0, {1'bz, 32'h89abcdef}, 8'h11};
-    a[1] = '{4'h2, 8'bzzzz0000, {1'b0, 32'h13579bdf}, 8'h22};
-    a[2] = '{4'h3, 8'b0101xxzz, {1'b1, 32'hxz}, 8'h33};
-    for (int i = 0; i < 3; i++) f[i] = a[i].w;
-    b = a; g = f;
-    b[1] <= a[2];
-    a[2].z = 0;
-    #1;
-    for (int i = 0; i < 3; i++) $display("%h %b %h %h | %h", b[i].n, b[i].z, b[i].w, b[i].t, g[i]);
-  end
-endmodule
-)") == "1 1z0x01z0 z89abcdef 11 | z89abcdef\n"
-       "3 0101xxzz 1xxxxxxxz 33 | 013579bdf\n"
-       "3 0101xxzz 1xxxxxxxz 33 | 1xxxxxxxz\n");
-}
-
-// Regression: a replicated assignment pattern ('{N{...}}) targeting an
-// unpacked struct stores only its per-repeat item list in slang's elements()
-// (nelems < the field count) -- emit_agg_store indexed elems[i] once per
-// field unconditionally, an out-of-bounds span read past a 1-element list for
-// a 3-field struct (SIGSEGV). Fixes sv-tests chapter-5/5.10-structure-replication.
-TEST_CASE("replicated assignment pattern into an unpacked struct decl initializer") {
-    constexpr std::string_view src = R"(
-        module m;
-            struct {int X,Y,Z;} XYZ = '{3{1}};
-            initial $display("%0d %0d %0d", XYZ.X, XYZ.Y, XYZ.Z);
-        endmodule
-    )";
-    CHECK(run_capture(src) == "1 1 1\n");
-}
-
-TEST_CASE("nested replicated patterns into a 2-D array of structs with an array field") {
-    constexpr std::string_view src = R"(
-        module m;
-            typedef struct { int a, b[4]; } ab_t;
-            int a, b, c;
-            initial begin
-                ab_t v1[1:0][2:0];
-                a = 10; b = 20; c = 30;
-                v1 = '{2{'{3{'{a,'{2{b,c}}}}}}};
-                $display("%0d %0d %0d %0d %0d",
-                         v1[0][0].a, v1[0][0].b[0], v1[0][0].b[1], v1[0][0].b[2], v1[0][0].b[3]);
-                $display("%0d %0d %0d %0d %0d",
-                         v1[1][2].a, v1[1][2].b[0], v1[1][2].b[1], v1[1][2].b[2], v1[1][2].b[3]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "10 20 30 20 30\n10 20 30 20 30\n");
 }
 
 // Selecting out of an aggregate function result -- `f().m`, `f()[i]` -- used to be
@@ -3156,29 +2083,6 @@ TEST_CASE("conditional operator over a fixed unpacked array") {
     }
 }
 
-// Aggregate equality is one recursion over the type, so nested combinations need no
-// case of their own. Oracle for every line: the
-// LRM 11.4.5 rules (definite mismatch 0, else any x gives x, else 1; case equality
-// compares x/z as values), different sizes or key sets a definite 0, derived by hand.
-TEST_CASE("aggregate equality composes: struct with an associative member") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { int k; int m[int]; } s_t;
-            s_t a, b;
-            initial begin
-                a.k = 1; b.k = 1; a.m[1] = 2; b.m[1] = 2;
-                $display("%b %b %b", a == b, a === b, a != b);
-                b.m[1] = 3;
-                $display("%b %b", a == b, a === b);
-                b.m[1] = 2; b.m[5] = 0;
-                $display("%b %b", a == b, a === b);
-                a.m[5] = 0; b.k = 2;
-                $display("%b %b", a == b, a === b);
-            end
-        endmodule
-    )") == "1 1 0\n0 0\n0 0\n0 0\n");
-}
-
 TEST_CASE("aggregate equality composes: associative array of structs with 4-state fields") {
     CHECK(run_capture(R"(
         module m;
@@ -3203,66 +2107,6 @@ TEST_CASE("aggregate equality composes: associative array of structs with 4-stat
     )");
     CHECK_FALSE(r.ok);
     CHECK(r.diagnostic_text().find("4-state-capable value element") != std::string::npos);
-}
-
-TEST_CASE("aggregate equality composes: queue of associative arrays, array of queues") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef int am_t[int];
-            am_t p[$], q[$];
-            am_t e1, e2;
-            int fa[0:1][$], fb[0:1][$];
-            initial begin
-                e1[1] = 5; e2[1] = 5;
-                p.push_back(e1); q.push_back(e2);
-                $display("%b %b", p == q, p === q);
-                e2[1] = 6; q[0] = e2;
-                $display("%b", p == q);
-                fa[0] = '{1, 2}; fb[0] = '{1, 2};
-                $display("%b %b", fa == fb, fa === fb);
-                fb[1].push_back(7);
-                $display("%b", fa == fb);
-            end
-        endmodule
-    )") == "1 1\n0\n1 1\n0\n");
-}
-
-TEST_CASE("aggregate equality: case equality of a container with 4-state elements") {
-    CHECK(run_capture(R"(
-        module m;
-            logic [3:0] a[$], b[$];
-            initial begin
-                a = '{4'b01x0, 4'b1}; b = '{4'b01x0, 4'b1};
-                $display("%b %b", a == b, a === b);
-                b[0] = 4'b01z0;
-                $display("%b %b", a == b, a === b);
-                b[0] = 4'b0000; a[0] = 4'b0000;
-                $display("%b %b", a == b, a === b);
-                b.push_back(1);
-                $display("%b %b", a == b, a === b);
-            end
-        endmodule
-    )") == "x 1\nx 0\n1 1\n0 0\n");
-}
-
-// Operand shapes: any expression of aggregate type is an operand.
-TEST_CASE("aggregate equality operands: function result, cast pattern, conditional") {
-    CHECK(run_capture(R"(
-        module m;
-            typedef struct { int a; logic [3:0] b; } s_t;
-            function automatic s_t mk(int x); s_t r; r.a = x; r.b = 4'h3; return r; endfunction
-            s_t s, t;
-            bit c;
-            initial begin
-                s.a = 1; s.b = 4'h3; t.a = 9; t.b = 4'h3; c = 1;
-                $display("%b %b", s == mk(1), s === mk(2));
-                $display("%b %b", s == s_t'{1, 4'h3}, s === s_t'{1, 4'h3});
-                $display("%b %b", (c ? s : t) == s, (c ? t : s) === s);
-                s.b = 4'bx;
-                $display("%b %b", s == mk(1), s === mk(1));
-            end
-        endmodule
-    )") == "1 0\n1 1\n1 0\nx 0\n");
 }
 
 // LRM 9.4.2: a copy is an event for `@(expression)` where the value of the expression changes. The
@@ -3306,4 +2150,41 @@ TEST_CASE("a whole struct copy wakes the waiters of the members it changed, and 
         endmodule
     )") == "x 1 0 0 0\nsame 0 0 0 0\ns 0 1 0 0\nq 0 0 1 0\nw 0 0 0 1\nref 1 1 0 0\ndefault 1 1 1 1\n"
            "class 2\nentry 1\n");
+}
+
+// LRM 11.4.11, 12.6: the pattern after `tagged member_identifier` is optional, so `?`
+// terminates the conditional predicate instead of starting a pattern.
+TEST_CASE("matches tagged with omitted pattern before ?: (LRM 12.6)") {
+    CHECK(run_capture(R"(
+        typedef union tagged { void I; int V; } U;
+        module m;
+            U u, v;
+            int r;
+            initial begin
+                u = tagged V 5;
+                v = tagged I;
+                r = u matches tagged I ? 1 : 2;
+                $display("v_miss=%0d", r);
+                r = v matches tagged I ? 1 : 2;
+                $display("i_hit=%0d", r);
+                r = u matches tagged V 5 &&& v matches tagged I ? 10 : 20;
+                $display("chain=%0d", r);
+                r = v matches tagged I ? (u matches tagged I ? 3 : 4) : 5;
+                $display("nested=%0d", r);
+                r = u matches tagged V .x ? x : 0;
+                $display("bind=%0d", r);
+                r = u matches tagged V (5) ? 7 : 8;
+                $display("paren=%0d", r);
+                u = tagged V -1;
+                r = u matches tagged V -1 ? 9 : 10;
+                $display("neg=%0d", r);
+                if (v matches tagged I)
+                    $display("if_ok");
+                case (v) matches
+                    tagged I: $display("case_ok");
+                    default:  $display("case_bad");
+                endcase
+            end
+        endmodule
+    )") == "v_miss=2\ni_hit=1\nchain=10\nnested=4\nbind=5\nparen=7\nneg=9\nif_ok\ncase_ok\n");
 }

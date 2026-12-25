@@ -1,50 +1,19 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
+using test::run_capture;
 
 // End-to-end real / shortreal semantics (LRM 6.12, 11.x, 21.2). Every golden
 // string here is cross-checked byte-for-byte against iverilog 12 unless a
 // comment says otherwise.
 
 namespace {
-
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
 
 // Expect the frontend (or slang) to reject `source` with `needle` in the
 // diagnostics.
@@ -99,26 +68,6 @@ TEST_CASE("real arithmetic and the LRM 11.4.3 power corners") {
     CHECK(out == "500\n3\n1\n9\n9.5\n-9.5\n");
 }
 
-TEST_CASE("real to integral conversion rounds half away from zero") {
-    // LRM 6.12.1: assignment / cast conversion rounds; x/z bits of an
-    // integral -> real conversion read as 0.
-    const std::string out = run_capture(R"(
-        module t;
-            integer   i;
-            bit [7:0] b8;
-            real      r;
-            initial begin
-                i = 2.5;   $display("%0d", i);  // 3
-                i = -1.5;  $display("%0d", i);  // -2
-                i = 35.2;  $display("%0d", i);  // 35
-                b8 = -1.5; $display("%0d", b8); // 254: wraps at the target width
-                r = 4'b10x1; $display("%g", r); // 9: x reads as 0
-            end
-        endmodule
-    )");
-    CHECK(out == "3\n-2\n35\n254\n9\n");
-}
-
 TEST_CASE("real to integral conversion is exact at the target's width and signedness (LRM 6.12.1)") {
     // The real is rounded to the nearest integer, ties away from zero, and that
     // integer is assigned to the target: a value the target holds is exact (an
@@ -159,25 +108,6 @@ TEST_CASE("real to integral conversion is exact at the target's width and signed
           "-1661992960\n"
           "3\n"
           "-3\n");
-}
-
-TEST_CASE("real comparisons and logical contexts are definite") {
-    const std::string out = run_capture(R"(
-        module t;
-            real r;
-            initial begin
-                r = 0.1 + 0.2;
-                $display("%0d", r == 0.3); // 0: binary floating point
-                $display("%0d", r < 0.31); // 1
-                $display("%0d", 2 > 1.5);  // 1: int operand converts to real
-                if (r) $display("truthy");
-                if (!(0.0)) $display("zero is false");
-                $display("%0d", r && 1.0);
-                $display("%0d", 0.0 || 0.0);
-            end
-        endmodule
-    )");
-    CHECK(out == "0\n1\n1\ntruthy\nzero is false\n1\n0\n");
 }
 
 TEST_CASE("real ?: follows the LRM 11.4.11 ambiguous-condition rule") {
@@ -278,92 +208,51 @@ TEST_CASE("the ambiguous ?: rule applies after the real promotion") {
     CHECK(out == "7.25 0\n3 0\n3 7.25\n");
 }
 
-// Accellera UVM `uvm_transaction::end_tr` (uvm_transaction.svh:829):
-//     this.end_time = (end_time == 0) ? $realtime : end_time;
-// $realtime is real and end_time is a `time`, so 11.4.11 makes the conditional
-// real and the store back into `time` is an ordinary 6.12.1 conversion — which
-// ROUNDS, not truncates, and rounds a half away from zero. Checked at nonzero,
-// fractional simulation times so the conversion is not trivially exact.
-// Byte-checked against iverilog 13.
-TEST_CASE("a time destination from `cond ? $realtime : time_var` rounds") {
-    const std::string out = run_capture(R"(`timescale 1ns/1ps
-        module t;
-            time et;
-            function automatic time end_tr(time end_time = 0);
-                return (end_time == 0) ? $realtime : end_time;
-            endfunction
-            initial begin
-                #1.5;
-                et = end_tr();
-                $display("frac  %0d", et);  // 1.5 -> 2
-                et = end_tr(7);
-                $display("given %0d", et);
-                #0.75;
-                et = 0;
-                et = (et == 0) ? $realtime : et;
-                $display("inline %0d", et); // 2.25 -> 2
-                #0.5;
-                et = 0;
-                et = (et == 0) ? $realtime : et;
-                $display("half  %0d", et);  // 2.75 -> 3
-            end
-        endmodule
-    )");
-    CHECK(out == "frac  2\ngiven 7\ninline 2\nhalf  3\n");
-}
-
-TEST_CASE("real signals: sensitivity, NBA, continuous assign, ports, arrays") {
-    const std::string out = run_capture(R"(
-        module sub(input var real in, output var real out);
-            assign out = in * 2.0; // continuous assign to a real variable (LRM 6.5)
-        endmodule
-
-        module t;
-            real r, cr;
-            shortreal s;
-            real arr [0:3];
-            sub u(.in(r), .out(cr));
-
-            always @(r) $display("r changed: %g", r); // any-change on a real
-
-            initial begin
-                #1 r = 1.25;
-                #1 r <= 7.5;   // NBA to a real
-                #1;
-                $display("cont: %g", cr);
-                s = 0.1;
-                $display("mix: %g", r + s); // shortreal promotes to real
-                arr[2] = 6.75;
-                $display("arr: %g", arr[2]);
-            end
-        endmodule
-    )");
-    CHECK(out == "r changed: 1.25\nr changed: 7.5\ncont: 15\nmix: 7.6\narr: 6.75\n");
-}
-
-TEST_CASE("reals default to 0.0, not X") {
-    // LRM 6.8 Table 6-7: real / shortreal power up at 0.0.
+// LRM 11.8.2: a real result converts a context-determined operand that is not real just
+// before the operator, and the second operand of `**` is self-determined (11.4.3). A
+// shortreal base therefore takes the real operator's path with its exponent converted to
+// real. ** is left associative (Table 11-2). The integral widths of Table 11-21 are unchanged.
+TEST_CASE("a shortreal ** operand of a real expression is a real power (LRM 11.8.2)") {
     const std::string out = run_capture(R"(
         module t;
+            localparam real K = 1.0 + shortreal'(3.0) ** 2;
             real r;
-            shortreal s;
-            initial $display("%g %g", r, s);
-        endmodule
-    )");
-    CHECK(out == "0 0\n");
-}
-
-TEST_CASE("%d of a real rounds; %e/%f/%g of an integral converts") {
-    const std::string out = run_capture(R"(
-        module t;
+            shortreal s = 3.0;
+            int i = 3;
+            longint big = 5;
+            logic [7:0] u = 2;
             initial begin
-                $display("%0d", 4.5);  // rounds half away from zero
-                $display("%0d", -4.5);
-                $display("%g", 7);     // integral under a real specifier
+                r = 1.0 + s ** 2;          $display("%g", r);
+                r = 1.0 + s ** i;          $display("%g", r);
+                r = 1.0 + s ** big;        $display("%g", r);
+                r = 1.0 + (s ** 2) ** 2;   $display("%g", r);
+                r = 1.0 + (2 ** s);        $display("%g", r);
+                r = 1.0 + s ** 1 ** 2;     $display("%g", r);
+                r = K;                     $display("%g", r);
+                $display("%b %b", s ** 2 > 8.5, 1.0 + s ** 2 == 10.0);
+                r = (s ** 2 > 8.0) ? 1.0 + s ** 2 : 2.0; $display("%g", r);
+                r = 1 ? s ** 2 : 1.0;      $display("%g", r);
+                r = 1.0 + (1 ? s ** 2 : 2); $display("%g", r);
+                $display("%0d %0d", $bits(u ** 2), $bits(2 ** u));
             end
         endmodule
     )");
-    CHECK(out == "5\n-5\n7\n");
+    CHECK(out == "10\n28\n244\n82\n9\n10\n10\n1 1\n10\n9\n10\n8 32\n");
+}
+
+// LRM 11.4.11: for a nonintegral result, arms that are logically equivalent give either one,
+// and other arms give the Table 7-1 value of the result type, 0.0 for real. A constant ?: follows
+// the same rule as the run-time one.
+TEST_CASE("a constant ?: of real arms with an ambiguous condition follows LRM 11.4.11") {
+    const std::string out = run_capture(R"(
+        module t;
+            localparam real A = 1'bx ? 3.0 : 3.0;
+            localparam real B = 1'bx ? 3.0 : 4.0;
+            localparam shortreal C = 1'bx ? shortreal'(2.5) : shortreal'(2.5);
+            initial $display("%g %g %g", A, B, C);
+        endmodule
+    )");
+    CHECK(out == "3 0 2.5\n");
 }
 
 TEST_CASE("%h / %o / %b / %x of a real round like %d, then format in that base") {
@@ -404,27 +293,6 @@ TEST_CASE("real ++/-- steps by 1.0 in for loops") {
 }
 
 // -- Rejections: illegal or unimplemented constructs fail loudly --
-
-TEST_CASE("operators illegal on reals are rejected") {
-    // Table 11-1: %, bitwise, shifts, ===, ==?, concat, reduction are illegal
-    // on real operands; slang rejects them during elaboration.
-    expect_reject("module m; real r; initial r = r % 2.0; endmodule", "real");
-    expect_reject("module m; real r; initial $display(r === 1.0); endmodule", "real");
-    expect_reject("module m; real r; initial $display({r, r}); endmodule", "concatenat");
-    expect_reject("module m; real r; initial $display(r << 1); endmodule", "real");
-    expect_reject("module m; real r; initial $display(~r); endmodule", "real");
-    expect_reject("module m; real r; initial $display(&r); endmodule", "real");
-    expect_reject("module m; real r; initial $display(r[0]); endmodule", "");
-}
-
-TEST_CASE("real nets, edge events, and casts slang rejects") {
-    // 6.7.1: built-in net types cannot carry real.
-    expect_reject("module m; wire real w; endmodule", "");
-    // 6.12 / 9.4.2: no edge event controls on reals.
-    expect_reject("module m; real r; always @(posedge r) ; endmodule", "");
-    // 6.24.1: size / sign casts require an integral operand.
-    expect_reject("module m; real r; int i; initial i = signed'(r); endmodule", "");
-}
 
 // A real `case` selector is supported: it matches by IEEE-754 equality
 // (docs/LRM_NOTES.md, note 19), as the cases in case_test.cpp pin. What stays rejected is
@@ -690,28 +558,6 @@ TEST_CASE("%u of a real in a runtime format is its IEEE 754 bit pattern") {
     )") == "8 0807060504030201\n4 0d0c0b0a\n");
 }
 
-// $timeformat with no arguments returns to the defaults of Table 20-3 (the smallest
-// precision, precision 0, no suffix, width 20), and its suffix may be a string
-// variable. Oracle: iverilog 13.
-TEST_CASE("$timeformat: no arguments reset the format, and the suffix may be a variable") {
-    CHECK(run_capture(R"(
-        `timescale 1ns/1ps
-        module m;
-            string sfx = " ps";
-            initial begin
-                $timeformat(-9, 2, " ns", 10);
-                #1 $display("[%t]", $realtime);
-                $timeformat;
-                $display("[%t]", $realtime);
-                $timeformat(-12, 0, sfx, 8);
-                $display("[%t]", $realtime);
-                $timeformat();
-                $display("[%t]", $realtime);
-            end
-        endmodule
-    )") == "[   1.00 ns]\n[                1000]\n[ 1000 ps]\n[                1000]\n");
-}
-
 // A runtime format with an operand wider than 64 bits under %f converts the whole
 // value with one rounding (iverilog 13 agrees: 2**70; the third rounds the
 // 53-bit boundary up where two roundings would not).
@@ -746,106 +592,6 @@ TEST_CASE("a real $fscanf / $sscanf destination is rejected") {
     CHECK(run_capture(
             R"(module m; int n, a; initial begin n = $sscanf("12", "%d", a); $display("%0d %0d", n, a); end endmodule)")
           == "1 12\n");
-}
-
-TEST_CASE("LRM 20.5 conversion system functions") {
-    const std::string out = run_capture(R"(
-        module t;
-            real r;
-            integer i;
-            reg [63:0] b64;
-            shortreal s;
-            reg [31:0] b32;
-            initial begin
-                i = $rtoi(123.45);   $display("%0d", i); // truncates
-                i = $rtoi(-15.7);    $display("%0d", i); // -15: toward zero
-                i = int'(-15.7);     $display("%0d", i); // -16: cast rounds (6.12.1)
-                r = $itor(123);      $display("%g", r);
-                b64 = $realtobits(1.0); $display("%0d", b64);
-                r = $bitstoreal(b64);   $display("%g", r);
-                s = 1.5;
-                b32 = $shortrealtobits(s); $display("%h", b32);
-                s = $bitstoshortreal(32'h3fc00000); $display("%g", s);
-                r = $bitstoreal($realtobits(3.14159)); $display("%g", r);
-            end
-        endmodule
-    )");
-    CHECK(out == "123\n-15\n-16\n123\n4607182418800017408\n1\n3fc00000\n1.5\n3.14159\n");
-}
-
-TEST_CASE("LRM 20.8.2 real math functions match C libm") {
-    const std::string out = run_capture(R"(
-        module t;
-            real r;
-            initial begin
-                $display("%g", $sqrt(9.0));
-                $display("%g", $ln($exp(2.0)));
-                $display("%g", $log10(1000.0));
-                $display("%g", $pow(2.0, 10.0));
-                $display("%g", $floor(2.9));
-                $display("%g", $ceil(2.1));
-                $display("%g", $cos(0.0));
-                $display("%g", $atan2(0.0, 1.0));
-                $display("%g", $hypot(3.0, 4.0));
-                $display("%g", $cosh(0.0));
-                // Pure-libm entries (no LLVM intrinsic): symbol-resolution risk.
-                $display("%g", $tan(0.0));
-                $display("%g", $asin(1.0) == $acos(-1.0) / 2.0);
-                $display("%g", $tanh(0.0));
-                $display("%g", $asinh(0.0));
-                $display("%g", $acosh(1.0));
-                $display("%g", $atanh(0.0));
-                $display("%g", $sqrt(2) * $sqrt(2) > 1.99); // integral arg converts
-                r = 16;
-                $display("%g", $sqrt(r)); // non-constant argument
-            end
-        endmodule
-    )");
-    CHECK(out == "3\n2\n3\n1024\n2\n3\n1\n0\n5\n1\n0\n1\n0\n0\n0\n0\n1\n4\n");
-}
-
-TEST_CASE("$realtime keeps the sub-unit fraction and %t accepts reals") {
-    // The fast child pins the wheel tick at 1ns; the top's unit is 10ns, so a
-    // 16ns event reads as 1.6 units from $realtime while $time rounds to 2
-    // (LRM 20.3.1 / 20.3.3).
-    const std::string out = run_capture(R"(
-        `timescale 1ns/1ns
-        module fast(output reg fire);
-            initial begin fire = 0; #16 fire = 1; end
-        endmodule
-        `timescale 10ns/1ns
-        module t;
-            wire fire;
-            fast f(fire);
-            initial begin
-                @(posedge fire);
-                $display("%g", $realtime);
-                $display("%0d", $time);
-                $timeformat(-9, 2, " ns", 10);
-                $display("%t", $realtime);
-                $display("%t", 1.5); // a raw real scales in the real domain
-            end
-        endmodule
-    )");
-    CHECK(out == "1.6\n2\n  16.00 ns\n  15.00 ns\n");
-}
-
-// $realtime is readable inside a plain function: the wheel is a module global
-// (clotho.wheel), not a body parameter, so a function reaches the clock exactly
-// as a task does. The value is scaled to the unit of the scope that DECLARES the
-// function (LRM 3.14.2.3) and keeps the sub-unit fraction $time rounds away.
-// Cross-checked against iverilog.
-TEST_CASE("$realtime inside a function keeps the sub-unit fraction") {
-    const std::string out = run_capture(R"(`timescale 1ns/1ps
-        module m;
-            function automatic real rt(); return $realtime; endfunction
-            initial begin
-                #1.5 $display("%0.4f %0d", rt(), $time);
-                #0.25 $display("%0.4f %0d", rt(), $time);
-            end
-        endmodule
-    )");
-    CHECK(out == "1.5000 2\n1.7500 2\n");
 }
 
 TEST_CASE("real function arguments, returns, and recursion") {

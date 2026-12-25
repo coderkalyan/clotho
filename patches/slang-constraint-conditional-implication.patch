@@ -1,0 +1,21 @@
+diff --git a/source/parsing/Parser_expressions.cpp b/source/parsing/Parser_expressions.cpp
+index 3cff02663..c7a1787f6 100644
+--- a/source/parsing/Parser_expressions.cpp
++++ b/source/parsing/Parser_expressions.cpp
+@@ -203,11 +203,11 @@ ExpressionSyntax& Parser::parseConditionalExpression(ExpressionSyntax& left,
+     if (options.has(ExpressionOptions::DisallowAttrs))
+         errorIfAttributes(attributes);
+ 
+-    // The second operand is delimited by `?` and `:`, so it takes any operator down to
+-    // `->` (except in a constraint, where `->` is left to the constraint parser). The
+-    // third ends where an operator binds more loosely than `?:` (IEEE 1800-2023
+-    // Table 11-2).
+-    auto& lhs = parseSubExpression(options,
++    // The second operand is delimited by `?` and `:`, so it is a full expression and
++    // takes `->` even inside a constraint (IEEE 1800-2023 11.4.11, A.8.3). The third
++    // ends where an operator binds more loosely than `?:` (Table 11-2), keeping
++    // ConstraintContext so a trailing `->` stays with the constraint parser.
++    auto& lhs = parseSubExpression(options & ~ExpressionOptions::ConstraintContext,
+                                    getPrecedence(SyntaxKind::LogicalImplicationExpression));
+     auto colon = expect(TokenKind::Colon);
+     auto& rhs = parseSubExpression(options, getPrecedence(SyntaxKind::ConditionalExpression));

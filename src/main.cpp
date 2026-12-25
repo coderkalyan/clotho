@@ -106,11 +106,11 @@ constexpr std::string_view kInternalError =
   "This is a bug in Clotho, not in your design. Please report it, with the\n"
   "design that triggered it, at https://github.com/coderkalyan/clotho/issues\n";
 
-// Runs in signal context, so it only writes a fixed string. The handler is
-// installed one-shot, so re-raising ends the process with the original signal and
-// the exit status still names it. A fault re-executes its instruction on return
-// and terminates the same way.
+// Runs in signal context, so it only finishes an open VCD dump and writes a fixed
+// string. The handler is installed one-shot, so re-raising ends the process with
+// the original signal and the exit status still names it.
 void print_internal_error(int sig) {
+    rt_vcd_crash_flush();
 #ifdef _WIN32
     _write(2, kInternalError.data(), static_cast<unsigned>(kInternalError.size()));
     std::signal(sig, SIG_DFL);
@@ -118,30 +118,6 @@ void print_internal_error(int sig) {
     (void)!write(STDERR_FILENO, kInternalError.data(), kInternalError.size());
 #endif
     std::raise(sig);
-}
-
-void install_internal_error_banner() {
-#ifdef _WIN32
-    constexpr int kSignals[] = { SIGABRT, SIGSEGV, SIGILL, SIGFPE };
-    for (int sig : kSignals) {
-        std::signal(sig, print_internal_error);
-    }
-#else
-    constexpr int kSignals[] = { SIGABRT, SIGSEGV, SIGILL, SIGFPE, SIGBUS, SIGTRAP };
-    // A separate stack, so a stack overflow still reaches the handler.
-    static char alt_stack[64 * 1024];
-    stack_t     ss = {};
-    ss.ss_sp       = alt_stack;
-    ss.ss_size     = sizeof(alt_stack);
-    sigaltstack(&ss, nullptr);
-    struct sigaction act = {};
-    act.sa_handler       = print_internal_error;
-    act.sa_flags         = SA_RESETHAND | SA_ONSTACK;
-    sigemptyset(&act.sa_mask);
-    for (int sig : kSignals) {
-        sigaction(sig, &act, nullptr);
-    }
-#endif
 }
 
 enum class Command : uint8_t { Build, Run, Lint, Synth, Lsp, Dap };
@@ -1072,6 +1048,42 @@ void report_timings(const clotho::Timings& t, Command command) {
 }
 
 #ifdef CLOTHO_SYNTH
+// What `synth` says of something its output leaves out.
+std::string describe(const clotho::legalize::Omission& o) {
+    using Kind = clotho::legalize::Omission::Kind;
+    using clotho::legalize::Finding;
+    const std::string name      = o.symbol.empty() ? std::string() : " '" + o.symbol + "'";
+    const std::string unwritten = "this cannot be written as SystemVerilog; ";
+    switch (o.kind) {
+        case Kind::RejectedProcess: {
+            const char* what = o.finding == Finding::Suspends         ? "a timing control here"
+                               : o.finding == Finding::Call           ? "this subroutine call"
+                               : o.finding == Finding::Fork           ? "a fork"
+                               : o.finding == Finding::UnmodelledJump ? "a break or continue in this position"
+                                                                      : "this construct";
+            return std::string(what) + " is not synthesizable; the process is left out";
+        }
+        case Kind::Process:
+            return unwritten + "the process is left out";
+        case Kind::Assignment:
+            return unwritten + (name.empty() ? "an assignment" : "the assignment to" + name) + " is left out";
+        case Kind::LoopIteration:
+            return "the iteration of a loop" + (name.empty() ? std::string() : " that assigns" + name) + " is left out";
+        case Kind::Declaration:
+            return (name.empty() ? std::string("a value the design needs") : "'" + o.symbol + "'") +
+                   " has no synthesizable type (" + o.detail + "); it is left out";
+        case Kind::Connection:
+            return unwritten + "the connection of port" + name + " is left out";
+        case Kind::Subroutine:
+            return "subroutine" + name + " cannot be written as SystemVerilog; its declaration is left out";
+        case Kind::OutsideInstance:
+            return (name.empty() ? std::string("a process") : "'" + o.symbol + "'") +
+                   " is outside every module instance; it is left out";
+    }
+
+    return "something is left out";
+}
+
 // Write `text` to `out`, or to stdout for "-".
 bool write_text(std::string_view out, const std::string& text) {
     if (out == "-") {
@@ -1194,7 +1206,7 @@ bool write_artifact(const clotho::LowerResult&                result,
 } // namespace
 
 int main(int argc, char** argv) {
-    install_internal_error_banner();
+    rt_catch_fatal_signals(print_internal_error);
 
     // Build the option set first: Clotho's, then slang's, on one CommandLine.
     auto                driver = std::make_unique<slang::driver::Driver>();
@@ -1544,13 +1556,70 @@ int main(int argc, char** argv) {
     config.as_written     = as_written;
     // `--diag-json -` puts the diagnostics on stdout as JSON, and then they are not also text.
     const bool json_to_stdout = driver->options.diagJson.has_value() && *driver->options.diagJson == "-";
+    clotho::LateCheck late_check;
+#ifdef CLOTHO_SYNTH
+    // What `synth` writes. It is made while the design's diagnostics are still open,
+    // so that what it leaves out is reported with them.
+    std::string synth_text;
+    std::string synth_sidecar;
+    if (command == Command::Synth) {
+        clotho::legalize::SynthConfig cfg;
+        if (options.target.has_value()) {
+            if (*options.target == "2005") {
+                cfg.target = clotho::legalize::Target::V2005;
+            } else if (*options.target != "sv") {
+                return usage_error(std::format("unknown --target '{}'; expected 2005 or sv", *options.target));
+            }
+        }
+        if (options.hierarchy.has_value()) {
+            if (*options.hierarchy == "flat") {
+                cfg.hierarchy = clotho::legalize::Hierarchy::Flat;
+            } else if (*options.hierarchy != "instances") {
+                return usage_error(
+                  std::format("unknown --hierarchy '{}'; expected flat or instances", *options.hierarchy));
+            }
+        }
+
+        late_check = [&, cfg](const clotho::ir::Module& module) {
+            // Without legalization this is a straight translation of what the design
+            // says. With it, each written signal is rebuilt from its guarded list and
+            // the branches the source left implicit are written out.
+            clotho::legalize::Result        res;
+            const clotho::legalize::Result* resp = nullptr;
+            if (options.no_legalize != true) {
+                res  = clotho::legalize::run(module,
+                                             nullptr,
+                                             { .honour_full_case     = options.full_case == true,
+                                               .honour_parallel_case = options.parallel_case == true,
+                                               .keep_guards          = true });
+                resp = &res;
+            }
+            std::vector<clotho::legalize::Omission> omissions;
+            synth_text = clotho::legalize::materialize(module, resp, cfg, &omissions);
+            if (options.sidecar.has_value()) {
+                synth_sidecar = clotho::legalize::sidecar(module, resp, cfg);
+            }
+            std::vector<clotho::Diagnostic> left_out;
+            left_out.reserve(omissions.size());
+            for (const clotho::legalize::Omission& o : omissions) {
+                left_out.push_back({ .severity = clotho::Severity::Error,
+                                     .reason   = clotho::ErrorReason::Unsupported,
+                                     .code     = "not-synthesizable",
+                                     .message  = describe(o),
+                                     .span     = o.span });
+            }
+            return left_out;
+        };
+    }
+#endif
     const clotho::LowerResult result = clotho::lower_driver(std::move(driver),
                                                             tp,
                                                             config.allow_system,
                                                             std::move(path_prefix_map),
                                                             options.allow_port_coercion == true,
                                                             config.stats,
-                                                            as_written);
+                                                            as_written,
+                                                            std::move(late_check));
     if (!result.diagnostics.empty() && !json_to_stdout) {
         std::print(stderr, "{}", result.diagnostic_text());
     }
@@ -1604,57 +1673,23 @@ int main(int argc, char** argv) {
 
 #ifdef CLOTHO_SYNTH
     if (command == Command::Synth) {
-        clotho::legalize::SynthConfig cfg;
-        if (options.target.has_value()) {
-            if (*options.target == "2005") {
-                cfg.target = clotho::legalize::Target::V2005;
-            } else if (*options.target != "sv") {
-                return usage_error(std::format("unknown --target '{}'; expected 2005 or sv", *options.target));
-            }
-        }
-        if (options.hierarchy.has_value()) {
-            if (*options.hierarchy == "flat") {
-                cfg.hierarchy = clotho::legalize::Hierarchy::Flat;
-            } else if (*options.hierarchy != "instances") {
-                return usage_error(
-                  std::format("unknown --hierarchy '{}'; expected flat or instances", *options.hierarchy));
-            }
-        }
-
-        // Without legalization this is a straight translation of what the design
-        // says. With it, each written signal is rebuilt from its guarded list and
-        // the branches the source left implicit are written out.
-        const bool                      legalize = options.no_legalize != true;
-        clotho::legalize::Result        res;
-        const clotho::legalize::Result* resp = nullptr;
-        if (legalize) {
-            res  = clotho::legalize::run(*result.module,
-                                         nullptr,
-                                         { .honour_full_case     = options.full_case == true,
-                                           .honour_parallel_case = options.parallel_case == true,
-                                           .keep_guards          = true });
-            resp = &res;
-        }
-        if (!write_text(out, clotho::legalize::materialize(*result.module, resp, cfg))) {
+        if (!write_text(out, synth_text)) {
             return 1;
         }
-        if (options.sidecar.has_value() &&
-            !write_text(*options.sidecar, clotho::legalize::sidecar(*result.module, resp, cfg))) {
+        if (options.sidecar.has_value() && !write_text(*options.sidecar, synth_sidecar)) {
             return 1;
         }
         if (want_time) {
             report_timings(timings, command);
         }
-        return 0;
+        return clotho::has_error(result.diagnostics) ? 1 : 0;
     }
 #endif
 
     if (command == Command::Run) {
         const auto resolve = clotho::loc_resolver(result);
         const int  rc      = clotho::ir::run_jit(*result.module, tp, config, plusargs, resolve);
-        // run_jit returns a negative sentinel on setup failure; the design's own
-        // status passes through unchanged.
-        status = rc < 0 ? 1 : rc;
+        status = clotho::ir::process_status(rc);
     } else {
         status = write_artifact(result, emit, out, target_ptr, config, tp) ? 0 : 1;
     }

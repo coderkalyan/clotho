@@ -22,14 +22,17 @@
 
 #include "InternPool.h"
 #include "Ir.h"
+#include "TypeModel.h"
 
 namespace clotho::ir {
 
 // One level of the scope a declared variable sits in below its instance, as the
 // VCD scope_type of LRM 21.7.2.1 names it: a sequential block, a fork, a function
-// or a task, or a generate block, which scope_type has no kind for.
+// or a task, or a generate block, which scope_type has no kind for. The outermost
+// level of a package's or `$unit`'s variable, which has no instance, is the
+// package or `$unit` itself.
 struct DumpScope {
-    enum class Kind : uint8_t { Begin, Fork, Function, Task, Generate };
+    enum class Kind : uint8_t { Begin, Fork, Function, Task, Generate, Package };
 
     Kind        kind = Kind::Begin;
     std::string name;
@@ -71,11 +74,17 @@ struct SignalInfo {
     // 1-bit logic placeholder; the value planes are never read or written, so
     // value-oriented passes (VCD, edge classification) skip it.
     bool is_event = false;
+    // A procedural variable of automatic lifetime that has signal storage, as one
+    // of a block in a static process does. It is not dumped (LRM 21.7.5).
+    bool automatic = false;
     // Force the canonical aggregate storage mirror (never may-z-narrowed) for an
     // unpacked array, even when a plain array would otherwise take flat storage.
     // Set on a compiler temp that materializes a by-value array actual so its
     // storage is layout-compatible with the callee's canonical aggregate formal.
     bool force_agg = false;
+    // The pending flag of a clocking block's synchronous drive (LRM 14.16). A drive
+    // lowers to plain stores, so a store of this flag is what says a body schedules one.
+    bool clocking_pend = false;
     // Elaboration-constant contents, as the pool value whose canonical bytes are
     // this signal's whole image (element-major planes for an array). Set only on
     // a compiler-materialized constant table: a parameter with an aggregate value
@@ -89,10 +98,21 @@ struct SignalInfo {
     // that it reaches the backend with it, whatever unit the signal lands in.
     uint32_t shared_notify = ~uint32_t{ 0 };
     // The block, function or task scopes the variable is declared in inside its
-    // instance, outermost first (empty: the instance's own scope). A whole-design
-    // dump nests the variable in them (LRM 21.7.2.1 scope_type, 21.7.5). The
-    // names are what the dump writes, so an unnamed block has one assigned.
+    // instance, package or `$unit`, outermost first. A whole-design dump nests
+    // the variable in them (LRM 21.7.2.1 scope_type, 21.7.5). The names are what
+    // the dump writes, so an unnamed block has one assigned. Empty for a variable
+    // of the instance's own scope, and for a package's or `$unit`'s that the dump
+    // neither writes nor warns of.
     std::vector<DumpScope> dump_scope;
+    // What the declaration tells a dump beyond `type`.
+    types::VcdDecl vcd;
+
+    // Whether this is a variable the source declares for a lifetime a dump can
+    // show: not an automatic one (LRM 21.7.5), and not one the compiler made,
+    // such as a function's implicit return variable, which has no location.
+    bool declared_static() const {
+        return !automatic && loc != SourceLoc{ 0 };
+    }
 
     bool operator==(const SignalInfo&) const = default;
 };
@@ -295,6 +315,21 @@ struct WaitEvent {
     bool operator==(const WaitEvent&) const = default;
 };
 
+// What thread runs a body. LRM 13.4.4 lets only a thread of an initial or always procedure
+// call a function that schedules an event (ir/Schedules.h).
+enum class CallerKind : uint8_t {
+    Unset, // no process: lowering states one for each
+    Allowed,
+    StaticInit,
+    Sampling,
+    Observed,
+    ClockDrive,
+    Final,
+    Continuous,
+    EventControl,
+    Postponed,
+};
+
 // One lowered process plus the metadata the IR body itself does not carry: how
 // it is activated and the wait events that wake it.
 struct Process {
@@ -362,17 +397,15 @@ struct Process {
     // Activation::Reactive and deliberately treat a reactive-home process as
     // NON-originating -- correct on the clause, not conservative.
     bool reactive_home = false;
-    // Whether code this process runs may spawn a background process — a
-    // `fork … join_none` inside a FUNCTION it calls (LRM 13.4.4). The LRM allows
-    // that only when "the thread calling the function is created by an initial
-    // procedure, always procedure, or fork block from one of those procedures",
-    // and requires an error otherwise, so this separates the two populations
-    // `Activation` conflates: a user `always` and a continuous assignment are both
-    // Activation::Always, and only the first is a procedure. False for every
-    // compiler-synthesized process, and for a `final` block, which is neither an
-    // initial nor an always procedure and runs after the drain has ended (a child
-    // pushed there could never be resumed). Read by check_spawn_roots.
-    bool spawn_root = false;
+    // What thread this body is (LRM 13.4.4). A user `always` and a continuous assignment
+    // are both Activation::Always, and only the first may schedule an event through a call.
+    // `final` may not: it runs after the drain has ended.
+    CallerKind caller_kind = CallerKind::Unset;
+    // The backend names the thread around each call of this body, for the statements it may
+    // reach to test (rt_schedule_check).
+    bool names_caller = false;
+    // This body writes a `fork` that stops the run if its thread may not.
+    bool checks_schedule = false;
     // Drives the net that an event control over an expression waits on (Lowerer::synth_event_net).
     // The backend evaluates it at each change of an operand rather than queueing it, so that the
     // net changes while the write that changed it is still running (LRM 9.4.2).
@@ -718,6 +751,13 @@ struct Function {
     // layout the instance record must describe for the substitution to be sound.
     bool   takes_iface_ctx = false;
     Signal ctx_member{ 0 };
+    // As Process's, for a body the runtime runs with no thread of its own ($strobe and
+    // $monitor arguments). Any other function runs on its caller's: Allowed.
+    CallerKind caller_kind  = CallerKind::Allowed;
+    bool       names_caller = false;
+    // A thread that may not schedule an event may run this body, so each statement in it
+    // that does tests for one.
+    bool checks_schedule = false;
     // True for a task: lowered as a coroutine that may suspend on timing controls.
     bool is_task = false;
     // True for a synthetic fork-child body (LRM 9.3.2): a coroutine spawned at a
@@ -864,6 +904,9 @@ struct ClassDesc {
     // its base chain (LRM 8.26.2: a subclass implicitly implements everything its
     // superclass implements). One bit each in the descriptor's bitmap.
     std::vector<uint32_t> iface_ids;
+    // An abstract (virtual or interface) class, of which there is no object (LRM 8.21): its
+    // tables are never dispatched through.
+    bool is_abstract = false;
 };
 
 // -- Functional coverage (LRM 19, docs/design/functional-coverage.md) ----------
@@ -917,12 +960,7 @@ struct CoverPoint {
     uint32_t weight   = 1;
     uint32_t goal     = 100;
     uint32_t at_least = 1;
-    // Set when the bins were created automatically (LRM 19.5.3): the coverage
-    // denominator is then `auto_total` = MIN(auto_bin_max, 2^M), per 19.11.1,
-    // which can exceed the number of bins actually laid out.
-    bool     is_auto    = false;
-    uint32_t auto_total = 0;
-    bool     is_signed  = false;
+    bool     is_signed = false;
     // option.comment and type_option.comment (LRM 19.7, 19.7.1), shown in the
     // coverage report: empty when unset.
     std::string inst_comment;
@@ -1025,6 +1063,24 @@ struct WeakClass {
     uint32_t referent_field = 0;
 };
 
+// An interface instance a virtual interface handle can name, by InstanceScope::id. `type` tells
+// the types of handle apart: definition and parameter values (LRM 25.9). A handle that can name
+// one instance can name all of the same type, and no other.
+struct VifScope {
+    uint32_t scope = 0;
+    uint32_t type  = 0;
+};
+
+// The state of a variable that a `force` or procedural `assign` statement targets (LRM 10.6):
+// hidden 2-state i32 signals, each 0 while the variable is free of that kind of statement and
+// otherwise the id of the one that holds it. A blocking or nonblocking assignment updates the
+// variable only while both are 0, a procedural `assign` only while `force_site` is.
+struct ForceState {
+    Signal force_site{ 0 };
+    // Only for a target of a procedural `assign` (LRM 10.6.1).
+    std::optional<Signal> assign_site;
+};
+
 class Module {
     // Owner of `pool`. Declared first so it is constructed before the reference.
     std::unique_ptr<InternPool> pool_owner_;
@@ -1063,12 +1119,16 @@ public:
     // Femtoseconds per wheel tick (the design's finest time unit). Used by %t to
     // convert a tick-valued time argument to real time. 1 when unitless.
     uint64_t tick_fs = 1;
-    // InstanceScope ids of the interface instances a virtual interface handle can
-    // name (LRM 25.9). Every instance of the same definition must then present one
-    // runtime context record and one canonical signal shape, because an access
-    // through a handle is emitted once for the definition. Empty when the design
-    // declares no virtual interface.
-    std::vector<uint32_t> vif_scopes;
+    // The interface instances a virtual interface handle can name (LRM 25.9). The instances one type of handle can name
+    // must present one runtime context record and one canonical signal shape, because an access through a handle is
+    // emitted once for all of them. Empty when the design declares no virtual interface.
+    std::vector<VifScope> vif_scopes;
+    // The signals of those instances, by member: each set is one member of one type of handle, with
+    // the signal of every instance that has one. What a design connects to an instance can leave a
+    // signal out of it (a bound port) or add one (a driver's storage), so the instances' signals
+    // correspond by name and not by position. A signal the compiler numbers within its instance can
+    // be stored differently from the others of its set.
+    std::vector<std::vector<Signal>> vif_members;
     // Per flat signal, 1 when it is the storage a child's port is bound to
     // (Import::Kind::Port: a bound value port, an inout): code of the child's unit
     // reaches it through a binding in every instance, so it takes one shape and
@@ -1117,6 +1177,16 @@ public:
     // named block per elaborated instance, so this is the length of the backend's
     // per-target occupant tables. Zero for a design with no `disable`.
     uint32_t disable_targets = 0;
+
+    // Keyed by flat signal. Lowering fills it before it finishes any body that assigns one of
+    // these variables (hir::Builder::finish reads it). Empty in a design that forces nothing.
+    ankerl::unordered_dense::map<uint32_t, ForceState> force_states;
+
+    // The state of `s`, or null when no `force` or procedural `assign` targets it.
+    [[nodiscard]] const ForceState* force_state(Signal s) const {
+        const auto it = force_states.find(static_cast<uint32_t>(s));
+        return it == force_states.end() ? nullptr : &it->second;
+    }
 
     // Append a signal; the returned Signal handle is its index in `signals`.
     Signal add_signal(SignalInfo info) {
@@ -1175,6 +1245,43 @@ public:
         signals_[static_cast<uint32_t>(s)].type = type;
     }
 
+    void set_process_names_caller(size_t process) {
+        processes_[process].names_caller = true;
+        names_callers_                   = true;
+    }
+
+    void set_process_checks_schedule(size_t process) {
+        processes_[process].checks_schedule = true;
+    }
+
+    void set_function_names_caller(FunctionId id) {
+        functions_[static_cast<uint32_t>(id)].names_caller = true;
+        names_callers_                                     = true;
+    }
+
+    // Whether any body names a thread around its calls (rt_caller_swap).
+    bool names_callers() const {
+        return names_callers_;
+    }
+
+    void set_function_checks_schedule(FunctionId id) {
+        functions_[static_cast<uint32_t>(id)].checks_schedule = true;
+    }
+
+    // Lowering failed somewhere, so what the module says of the design has holes: a class
+    // may lack its descriptor. Nothing simulates such a module.
+    void set_incomplete() {
+        incomplete_ = true;
+    }
+
+    bool incomplete() const {
+        return incomplete_;
+    }
+
+    void mark_clocking_pend(Signal s) {
+        signals_[static_cast<uint32_t>(s)].clocking_pend = true;
+    }
+
     std::span<const SignalInfo> signals() const {
         return signals_;
     }
@@ -1205,9 +1312,10 @@ public:
                         uint32_t                type_id,
                         uint32_t                decl_id,
                         std::vector<FunctionId> iface_slots = {},
-                        std::vector<uint32_t>   iface_ids   = {}) {
+                        std::vector<uint32_t>   iface_ids   = {},
+                        bool                    is_abstract = false) {
         class_descs_.push_back(
-          { class_ref, std::move(slots), type_id, decl_id, std::move(iface_slots), std::move(iface_ids) });
+          { class_ref, std::move(slots), type_id, decl_id, std::move(iface_slots), std::move(iface_ids), is_abstract });
     }
 
     // Record an interface class's bitmap bit (LRM 8.26). Keyed on the interned Ref
@@ -1365,6 +1473,8 @@ public:
 
 private:
     // Signal table; index == Signal handle.
+    bool                    incomplete_    = false;
+    bool                    names_callers_ = false;
     std::vector<SignalInfo> signals_;
     // Lowered processes, in creation order.
     std::vector<Process> processes_;
