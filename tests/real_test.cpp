@@ -208,6 +208,38 @@ TEST_CASE("the ambiguous ?: rule applies after the real promotion") {
     CHECK(out == "7.25 0\n3 0\n3 7.25\n");
 }
 
+// LRM 11.8.2: a real result converts a context-determined operand that is not real just
+// before the operator, and the second operand of `**` is self-determined (11.4.3). A
+// shortreal base therefore takes the real operator's path with its exponent converted to
+// real. ** is left associative (Table 11-2). The integral widths of Table 11-21 are unchanged.
+TEST_CASE("a shortreal ** operand of a real expression is a real power (LRM 11.8.2)") {
+    const std::string out = run_capture(R"(
+        module t;
+            localparam real K = 1.0 + shortreal'(3.0) ** 2;
+            real r;
+            shortreal s = 3.0;
+            int i = 3;
+            longint big = 5;
+            logic [7:0] u = 2;
+            initial begin
+                r = 1.0 + s ** 2;          $display("%g", r);
+                r = 1.0 + s ** i;          $display("%g", r);
+                r = 1.0 + s ** big;        $display("%g", r);
+                r = 1.0 + (s ** 2) ** 2;   $display("%g", r);
+                r = 1.0 + (2 ** s);        $display("%g", r);
+                r = 1.0 + s ** 1 ** 2;     $display("%g", r);
+                r = K;                     $display("%g", r);
+                $display("%b %b", s ** 2 > 8.5, 1.0 + s ** 2 == 10.0);
+                r = (s ** 2 > 8.0) ? 1.0 + s ** 2 : 2.0; $display("%g", r);
+                r = 1 ? s ** 2 : 1.0;      $display("%g", r);
+                r = 1.0 + (1 ? s ** 2 : 2); $display("%g", r);
+                $display("%0d %0d", $bits(u ** 2), $bits(2 ** u));
+            end
+        endmodule
+    )");
+    CHECK(out == "10\n28\n244\n82\n9\n10\n10\n1 1\n10\n9\n10\n8 32\n");
+}
+
 TEST_CASE("%h / %o / %b / %x of a real round like %d, then format in that base") {
     // Table 21-1 gives %d/%h/%x/%o/%b a common integral operand, and LRM
     // 21.2.1.2 converts a real argument to it by the LRM 6.12.1 rule: round
