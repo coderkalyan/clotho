@@ -224,3 +224,23 @@ TEST_CASE("$cast task form to an enum with a source outside the values is a run-
     CHECK(run.err.find("$cast: the source is not assignment compatible with the destination") != std::string::npos);
 }
 
+TEST_CASE("void'($cast(...)) is the function form: a failed cast answers 0 and reports nothing") {
+    // Oracle: LRM-derived. 13.4.1 lets a call's value be discarded by a cast to void, and 6.24.2
+    // says a function-form $cast "will never issue a run-time or compile-time error".
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            typedef enum {red, green} color_t;
+            color_t c = green;
+            initial begin
+                void'($cast(c, 10));
+                $display("%0d", c);
+                void'($cast(c, 0));
+                $display("%0d", c);
+            end
+        endmodule
+    )");
+
+    CHECK(run.out == "1\n0\n");
+    CHECK(test::design_exit_code(run) == 0);
+    CHECK(run.err.find("FATAL") == std::string::npos);
+}
