@@ -4173,6 +4173,31 @@ TEST_CASE("$fread start and count follow the declared address range") {
     std::remove(path);
 }
 
+// LRM 21.3.4.4: start and count are ignored when $fread loads an integral variable.
+TEST_CASE("$fread into an integral variable ignores start and count") {
+    const char* path = "clotho_fread_integral_args_test.bin";
+    write_file(path, std::string("ABCDEFGH", 8));
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, a, b, c, d, sx;
+            logic [15:0] v;
+            logic [15:0] w;
+            initial begin
+                fd = $fopen(")") + path + R"(", "rb");
+                a = $fread(v, fd, 2, 1);
+                b = $fread(w, fd, 99);
+                $display("%0d %h %0d %h", a, v, b, w);
+                c = $fread(v, fd, , 1);
+                d = $fread(w, fd, sx, 0);
+                $display("%0d %h %0d %h", c, v, d, w);
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "2 4142 2 4344\n2 4546 2 4748\n");
+    std::remove(path);
+}
+
 // -- Z elision --
 //
 // Signals the may-z analysis proves z-free store no z word (%logic.nz.W slots);
