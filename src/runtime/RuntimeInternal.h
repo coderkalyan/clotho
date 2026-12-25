@@ -661,6 +661,9 @@ void event_pend(void* handle);
 // Keep `e` alive for the rest of the run. The dump points at its trigger tick.
 void event_keep(rt_event* e);
 
+// Queue.cpp. Grow the ring, if it has to, so that it holds `need` elements.
+void queue_reserve(rt_queue* h, uint64_t need, uint64_t stride, const rt_alloc_site* site);
+
 } // namespace rt_internal
 
 // Defined in Io.cpp, set by rt_run in Scheduler.cpp.
