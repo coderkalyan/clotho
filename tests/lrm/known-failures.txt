@@ -1148,7 +1148,6 @@ refused "port_connections/unconnected_pull" #75 an undriven input of another kin
 refused "port_connections/unconnected_nettype" TODO: User-defined nettypes
 refused "port_connections/unconnected_trireg" TODO: Per-bit strength on net values
 refused "port_connections/port_select_inout" TODO: Net merging and aliasing below a whole net
-bug "port_connections/ref_clocked_bit_select" #434 the shared code fits only one instance
 refused "parameters/defparam_last_wins" #114 the first defparam wins
 refused "parameters/defparam_untyped_target" #72 defparam of an untyped parameter
 refused "parameters/dollar_literal" #164 `$+1` as an index

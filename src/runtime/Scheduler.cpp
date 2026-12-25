@@ -36,6 +36,10 @@ constexpr size_t nba_chunk_tail = 8;
 std::vector<NbaChunk> nba_chunks; // oldest first; records are appended to the last
 std::vector<NbaChunk> nba_spare;  // all of nba_chunk_bytes
 
+// What rt_nba_wake_later was asked for in this pass, in the order of the first request of each.
+using NbaWake = std::pair<void (*)(void*), void*>;
+ankerl::unordered_dense::set<NbaWake> nba_wakes;
+
 } // namespace
 
 extern "C" {
@@ -103,11 +107,20 @@ extern "C" void rt_nba_commit(void* to) {
         }
     }
     nba_chunks.erase(nba_chunks.begin(), nba_chunks.begin() + static_cast<ptrdiff_t>(done));
+    for (const auto& [wake, owner] : nba_wakes) {
+        wake(owner);
+    }
+    nba_wakes.clear();
+}
+
+extern "C" void rt_nba_wake_later(void (*wake)(void* owner), void* owner) {
+    nba_wakes.emplace(wake, owner);
 }
 
 extern "C" void rt_nba_reset(void) {
     nba_chunks.clear();
     nba_spare.clear();
+    nba_wakes.clear();
     rt_nba_log = {};
 }
 

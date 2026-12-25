@@ -730,6 +730,8 @@ protected:
         NbaHold              hold;
         uint32_t             anchor = SignalSlot::no_anchor; // the writer's instance
         llvm::Function*      fn     = nullptr;               // rt_nba_kind::commit
+        // void(owner): wakes the readers after the pass; null if each update does, or none reads.
+        llvm::Function*      wake = nullptr;
         std::vector<LogLeaf> leaves;                         // by rt_nba_kind::leaf
     };
 

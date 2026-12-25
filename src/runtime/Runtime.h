@@ -1261,6 +1261,9 @@ void* rt_nba_grow(uint32_t size);
 // Performs the updates that waited when `at` was `to`. Those created meanwhile stay.
 void rt_nba_commit(void* to);
 
+// Calls `wake(owner)` once when the pass has performed its updates, however often it is asked to.
+void rt_nba_wake_later(void (*wake)(void* owner), void* owner);
+
 // Forgets all updates.
 void rt_nba_reset(void);
 

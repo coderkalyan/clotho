@@ -701,8 +701,6 @@ private:
     // Signal edges with trigger_id_ >= 0 must be watched even with no coroutine waiter.
     std::vector<std::array<int32_t, 3>> trigger_id_;
     uint32_t                            n_triggers_ = 0;
-    // Not set by detached `->> @(x) e`.
-    std::vector<std::array<bool, 3>> intra_trigger_edge_;
     std::vector<BlockCommit>         block_commits_;
 
     // A body whose code other instances of its unit may run.
@@ -720,6 +718,9 @@ private:
     // Registers what the design has to do for a body it runs: commit its NBA blocks, fill
     // their first id and its imports into its instance's record.
     SharedBody keep(LoweredBody body);
+
+    // The commits of the log records `body` makes, each followed by its wake if it has one.
+    static std::vector<llvm::Function*> log_functions(const LoweredBody& body);
 
     // What instance `anchor` has to register to run the code of `rep`: the same blocks and
     // imports, of its own signals.

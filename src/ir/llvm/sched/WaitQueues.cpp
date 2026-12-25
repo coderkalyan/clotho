@@ -925,7 +925,7 @@ void BodyEmitter::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm:
     };
     if (design_.sched_state_.event_net_triggers) {
         b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
-    } else if (!design_.intra_trigger_edge_.empty()) {
+    } else if (!design_.trigger_id_.empty()) {
         wake(7u << PortLayout::mask_trig, false, "moment", [&] { b_.CreateCall(RUNTIME_FN(rt_intra_moment), {}); });
     }
     for (const uint32_t e : { static_cast<uint32_t>(Edge::Any), static_cast<uint32_t>(Edge::Positive),
@@ -1070,10 +1070,10 @@ void BodyEmitter::service_change_notify(const LValue& lv,
 // Records commit in statement execution order, not in the order Any/Pos/Neg buckets are scanned.
 void BodyEmitter::emit_release_moment(Signal sig, const EdgeFacts& f, bool canon) {
     // The change of an event net is the change of its operand.
-    if (design_.intra_trigger_edge_.empty() || design_.sched_state_.event_net_target[static_cast<uint32_t>(sig)]) {
+    if (design_.sched_state_.event_net_target[static_cast<uint32_t>(sig)]) {
         return;
     }
-    const auto&  listed = design_.intra_trigger_edge_[static_cast<uint32_t>(sig)];
+    const auto&  listed = design_.facts_.releases_update[static_cast<uint32_t>(sig)];
     llvm::Value* hit    = nullptr;
     const auto   add    = [&](Edge e, llvm::Value* fact) {
         if (fact == nullptr) {

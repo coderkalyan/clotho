@@ -33,7 +33,19 @@ public:
     void         log_bits(const LValue& lv, Plane rhs, const NbaHold& hold);
     void         log_string(const LValue& lv, Index rhs);
     void         log_container(Index i);
+    // How the readers of the signal a record writes learn of its update.
+    enum class LogWake : uint8_t {
+        Edges,  // now, by the edges of its one packed value
+        Change, // now, as one change
+        Pass,   // after the pass, once for all its changes
+        None,   // it has no readers
+    };
+    LogWake      log_wake(const LogCommit& log);
     void         emit_log_commit_fn(const LogCommit& log);
+    void         emit_log_wake_fn(const LogCommit& log);
+    void         begin_log_fn(llvm::Function* fn);
+    // Makes the code that follows work in the instance `owner` of the records.
+    void enter_log_owner(const LogCommit& log, llvm::Value* owner);
 
     template<auto M>
     llvm::Value* nba_log_field() {

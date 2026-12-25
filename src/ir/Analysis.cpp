@@ -2089,6 +2089,47 @@ std::vector<std::vector<Signal>> unit_twins(const Module& m) {
     return twins;
 }
 
+// DesignFacts::releases_update and triggers_event.
+void collect_releasing_edges(const Module& m, DesignFacts& facts) {
+    facts.releases_update.assign(m.signals().size(), {});
+    facts.triggers_event.assign(m.signals().size(), {});
+    const auto add = [&](std::vector<std::array<bool, 3>>& edges, Signal sig, uint32_t edge) {
+        if (!m.signal(sig).is_event) {
+            edges[static_cast<uint32_t>(sig)][edge] = true;
+        }
+    };
+    const auto scan = [&](const Ir& ir) {
+        for (size_t k = 0; k < ir.inst_count(); ++k) {
+            const auto i = static_cast<Index>(k);
+            if (ir.tag(i) == Inst::Tag::StoreNbEvent) {
+                for (const IntraTrigger& t : ir.intra_trigs(ir.payload(i).op_extra.extra)) {
+                    add(facts.releases_update, t.signal, t.edge);
+                }
+            } else if (ir.tag(i) == Inst::Tag::EventTriggerNbEvent) {
+                const auto info = ir.extra_data<EventDetachInfo>(ir.payload(i).op_extra.extra);
+                add(facts.triggers_event, info.signal, info.edge);
+            }
+        }
+    };
+    for (const Process& p : m.processes()) {
+        scan(p.ir);
+    }
+    for (uint32_t f = 0; f < m.function_count(); ++f) {
+        scan(m.function(static_cast<FunctionId>(f)).ir);
+    }
+    for (std::vector<std::array<bool, 3>>* edges : { &facts.releases_update, &facts.triggers_event }) {
+        for (const std::vector<Signal>& twins : facts.unit_twins) {
+            for (uint32_t e = 0; e < 3; ++e) {
+                const bool any =
+                  std::ranges::any_of(twins, [&](Signal s) { return (*edges)[static_cast<uint32_t>(s)][e]; });
+                for (const Signal s : twins) {
+                    (*edges)[static_cast<uint32_t>(s)][e] = any;
+                }
+            }
+        }
+    }
+}
+
 // Join the per-instruction bits of the bodies a unit's instances may run as one
 // code (DesignFacts::process_values / function_values). The backend lowers a unit's
 // group or subroutine once and runs it in every instance whose lowering would be the
@@ -2424,6 +2465,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
 
     // ---- Instances of one unit. ----
     facts.unit_twins = unit_twins(m);
+    collect_releasing_edges(m, facts);
 
     // ---- Virtual interface reach. ----
     facts.vif_reachable = vif_reachable(m);

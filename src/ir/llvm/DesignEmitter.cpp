@@ -304,10 +304,7 @@ std::vector<uint64_t> DesignEmitter::code_key(uint32_t anchor) const {
     for (uint32_t k = 0; k < inst.externs.size(); ++k) {
         const SignalSlot& s = slot_of(inst.externs[k]);
         key.push_back(inst.extern_at.at(static_cast<uint32_t>(inst.externs[k])));
-        // Code that writes the signal stages a leaf in the shadow or in the log.
-        for (const NbaLeaf& leaf : nba_.of(inst.externs[k])) {
-            key.push_back(static_cast<uint64_t>(leaf.route));
-        }
+        nba_.add_staging(inst.externs[k], key);
         if (mod_.signal(inst.externs[k]).is_event) {
             continue;
         }
@@ -322,6 +319,17 @@ std::vector<uint64_t> DesignEmitter::code_key(uint32_t anchor) const {
         key.push_back(inst.fn_extern_at.at(static_cast<uint32_t>(e)));
     }
     return key;
+}
+
+std::vector<llvm::Function*> DesignEmitter::log_functions(const LoweredBody& body) {
+    std::vector<llvm::Function*> fns;
+    for (const LogCommit& log : body.logged) {
+        fns.push_back(log.fn);
+        if (log.wake != nullptr) {
+            fns.push_back(log.wake);
+        }
+    }
+    return fns;
 }
 
 DesignEmitter::SharedBody DesignEmitter::keep(LoweredBody body) {
@@ -341,8 +349,7 @@ DesignEmitter::SharedBody DesignEmitter::keep(LoweredBody body) {
         use(used_imports_[body.anchor].signals, body.binds);
         use(used_imports_[body.anchor].functions, body.fbinds);
     }
-    std::vector<llvm::Function*> logged(body.logged.size());
-    std::ranges::transform(body.logged, logged.begin(), &LogCommit::fn);
+    std::vector<llvm::Function*> logged = log_functions(body);
     return SharedBody{ .fn                = body.fn,
                        .anchor            = body.anchor,
                        .taint             = body.taint,

@@ -81,7 +81,8 @@ CodeText::CodeText(llvm::Function* fn, const Helpers& helpers)
         // Function::print(OS, AAW*) hides Value's slot-tracker overload.
         fn->Value::print(os, mst_);
     }
-    own_ = operand_token(fn);
+    own_      = operand_token(fn);
+    own_name_ = fn->getName().str();
     ankerl::unordered_dense::set<const llvm::Constant*> seen;
     for (const llvm::BasicBlock& bb : *fn) {
         for (const llvm::Instruction& inst : bb) {
@@ -199,11 +200,11 @@ std::string CodeText::token(std::string_view tok, unsigned depth) {
         if (tok == own_) {
             return "@FN";
         }
-        // Its commits of the log of updates are named after it, and compared one by one.
-        const std::string own_log = fn_->getName().str() + ".log";
-        if (const std::string name = token_name(tok);
-            name.starts_with(own_log) && name.find_first_not_of("0123456789", own_log.size()) == std::string::npos) {
-            return "@FN" + name.substr(own_log.size() - 4);
+        // Its commits of the log of updates and their wakes are named after it, and compared one by one.
+        const std::string name = token_name(tok);
+        if (name.starts_with(own_name_) &&
+            (name.compare(own_name_.size(), 4, ".log") == 0 || name.compare(own_name_.size(), 5, ".wake") == 0)) {
+            return "@FN" + name.substr(own_name_.size());
         }
         if (const auto h = helpers_.find(std::string(tok)); h != helpers_.end() && depth < max_depth) {
             // A helper that calls itself, directly or around a cycle, names the one

@@ -56,19 +56,26 @@ public:
     uint32_t leaf_count(Ref type) const {
         return leaves_.count(type);
     }
+    // Whether an edge of the signal releases a nonblocking update or triggers an event
+    // (DesignFacts::releases_update, triggers_event), so that the place of each update of it
+    // among the others can be seen.
+    bool releases(Signal sig) const {
+        return releasing_[static_cast<uint32_t>(sig)];
+    }
+    // Appends to `key` all that the code of an assignment to the signal depends on here.
+    // Instances that assign to different signals share code only if this is the same.
+    void add_staging(Signal sig, std::vector<uint64_t>& key) const;
     // Whether a record of the signal with intra-assignment timing carries a mask of the bits to
     // write. A plain assignment can add one as well.
     bool masks_timed_records(Signal sig) const;
 
 private:
-    void collect_releasing(const Ir& body);
     void scan(const Module& m, const DesignFacts& facts, const Ir& body);
     void join_instances(const Module& m, const DesignFacts& facts);
 
     ZLeaves              leaves_;
     std::vector<NbaLeaf> plan_; // by leaf
-    // By signal, whether an edge of it releases a nonblocking update or trigger (LRM 9.4.5, 15.5.1).
-    std::vector<bool> releasing_;
+    std::vector<bool>    releasing_; // by signal
 };
 
 // The selects between a variable and a part of it.

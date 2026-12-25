@@ -73,19 +73,11 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
         if (ir.tag(idx) == Inst::Tag::StoreNbEvent) {
             const NbaTarget t = nba_target(ir, ir.payload(idx).op_extra.op);
             classify_intra_target(t);
-            // Every listed trigger needs its own dense id even when no other process is sensitive to it.
             const auto trigs = ir.intra_trigs(ir.payload(idx).op_extra.extra);
             for (const IntraTrigger& tr : trigs) {
                 if (mod_.signals()[static_cast<uint32_t>(tr.signal)].is_event) {
-                    // Event-object trigger: no dense id needed.
                     design_uses_event_triggers_   = true;
                     design_uses_intra_event_objs_ = true;
-                    continue;
-                }
-                intra_trigger_edge_[static_cast<uint32_t>(tr.signal)][tr.edge] = true;
-                int32_t& tid = trigger_id_[static_cast<uint32_t>(tr.signal)][tr.edge];
-                if (tid < 0) {
-                    tid = static_cast<int32_t>(n_triggers_++);
                 }
             }
             SignalSlot& ts = slots_[static_cast<uint32_t>(t.sig)];
@@ -96,11 +88,6 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
             const auto info = ir.extra_data<EventDetachInfo>(ir.payload(idx).op_extra.extra);
             if (mod_.signals()[static_cast<uint32_t>(info.signal)].is_event) {
                 design_uses_event_triggers_ = true;
-            } else {
-                int32_t& tid = trigger_id_[static_cast<uint32_t>(info.signal)][info.edge];
-                if (tid < 0) {
-                    tid = static_cast<int32_t>(n_triggers_++);
-                }
             }
             design_uses_detached_events_ = true;
             design_uses_nb_events_       = true; // it pends into the NBA region
@@ -120,8 +107,15 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
 
 // Must run after the slots' shapes are known.
 void DesignEmitter::nba_classify() {
+    // An edge that releases something has an id even when no process waits for it.
     trigger_id_.assign(mod_.signals().size(), { -1, -1, -1 });
-    intra_trigger_edge_.assign(mod_.signals().size(), { false, false, false });
+    for (uint32_t s = 0; s < trigger_id_.size(); ++s) {
+        for (uint32_t e = 0; e < 3; ++e) {
+            if (facts_.releases_update[s][e] || facts_.triggers_event[s][e]) {
+                trigger_id_[s][e] = static_cast<int32_t>(n_triggers_++);
+            }
+        }
+    }
     for (const Process& p : mod_.processes()) {
         nba_classify_ir(p.ir);
     }
@@ -151,22 +145,6 @@ void DesignEmitter::nba_classify() {
         if (std::ranges::any_of(set, [&](Signal x) { return is_intra_target(x); })) {
             std::ranges::copy_if(
               set, std::back_inserter(intra_nba_sigs_), [&](Signal x) { return !is_intra_target(x); });
-        }
-        for (uint32_t e = 0; e < 3; ++e) {
-            const bool releases =
-              std::ranges::any_of(set, [&](Signal x) { return intra_trigger_edge_[static_cast<uint32_t>(x)][e]; });
-            for (const Signal x : set) {
-                intra_trigger_edge_[static_cast<uint32_t>(x)][e] = releases;
-            }
-            const bool any = std::any_of(set.begin(), set.end(), [&](Signal x) {
-                return trigger_id_[static_cast<uint32_t>(x)][e] >= 0;
-            });
-            for (const Signal x : set) {
-                int32_t& tid = trigger_id_[static_cast<uint32_t>(x)][e];
-                if (any && tid < 0) {
-                    tid = static_cast<int32_t>(n_triggers_++);
-                }
-            }
         }
     }
     for (uint32_t i = 0; i < slots_.size(); ++i) {
@@ -263,8 +241,16 @@ void DesignEmitter::emit_nba_commits(LoweredBody& body) {
         BodyEmitter(*this).emit_block_commit_fn(body.blocks[b], name + ".nba" + std::to_string(b));
     }
     for (size_t k = 0; k < body.logged.size(); ++k) {
-        body.logged[k].fn->setName(name + ".log" + std::to_string(k));
-        BodyEmitter(*this).emit_log_commit_fn(body.logged[k]);
+        LogCommit& log = body.logged[k];
+        log.fn->setName(name + ".log" + std::to_string(k));
+        if (BodyEmitter(*this).log_wake(log) == BodyEmitter::LogWake::Pass) {
+            log.wake = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), { raw_ptr_ty() }, false),
+                                              llvm::Function::InternalLinkage,
+                                              log.fn->getName() + ".wake",
+                                              env_->llmod);
+            BodyEmitter(*this).emit_log_wake_fn(log);
+        }
+        BodyEmitter(*this).emit_log_commit_fn(log);
     }
 }
 
@@ -1038,40 +1024,66 @@ void BodyEmitter::log_container(Index i) {
                        queue_site_name(dlv));
 }
 
-// Performs a run of updates, as rt_nba_kind::commit. Lowered with the code that appends the records
-// and shared by the same instances, it reaches the variable and its force state through that code's
-// bindings, or in the instance a handle named.
-void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
-    auto*             ptr    = raw_ptr_ty();
-    auto*             i32    = b_.getInt32Ty();
-    llvm::Function*   fn     = log.fn;
-    const SignalSlot& s      = design_.slot_of(log.sig);
-    const bool        waited = design_.signal_has_waiters(log.sig);
-    const bool        one    = log.leaves.size() == 1;
+BodyEmitter::LogWake BodyEmitter::log_wake(const LogCommit& log) {
+    const SignalSlot& s = design_.slot_of(log.sig);
     // An edge is of one value (LRM 9.4.2), so each update of a packed variable is an event of its own.
-    const bool   scalar  = log.leaves.front().value == LogLeaf::Value::Bits && !s.is_agg && !s.is_array;
-    auto*        head_ty = rt_mirror_literal<rt_nba_rec>();
-    auto*        kind_ty = rt_mirror_literal<rt_nba_kind>();
-    const auto   head    = [&](llvm::Value* rec, uint32_t field) { return b_.CreateStructGEP(head_ty, rec, field); };
-    llvm::Value* first   = fn->getArg(0);
-    llvm::Value* end     = fn->getArg(1);
+    if (log.leaves.front().value == LogLeaf::Value::Bits && !s.is_agg && !s.is_array) {
+        return LogWake::Edges;
+    }
+    if (!design_.signal_has_waiters(log.sig)) {
+        return LogWake::None;
+    }
+    // Processes run after the pass, so only what a change releases can tell when it was.
+    return design_.nba_.releases(log.sig) ? LogWake::Change : LogWake::Pass;
+}
 
-    fn_         = fn;
-    state_      = design_.sym(design_.state_global_);
-    auto* entry = llvm::BasicBlock::Create(ctx_, "entry", fn);
-    auto* body  = llvm::BasicBlock::Create(ctx_, "log.update", fn);
-    auto* next  = llvm::BasicBlock::Create(ctx_, "log.next", fn);
-    auto* peek  = llvm::BasicBlock::Create(ctx_, "log.peek", fn);
-    auto* done  = llvm::BasicBlock::Create(ctx_, "log.done", fn);
-    b_.SetInsertPoint(entry);
-    llvm::Value*               owner = b_.CreateLoad(ptr, head(first, log_owner), "owner");
-    std::optional<CtxOverride> named;
+void BodyEmitter::begin_log_fn(llvm::Function* fn) {
+    fn_    = fn;
+    state_ = design_.sym(design_.state_global_);
+    b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn));
+}
+
+void BodyEmitter::enter_log_owner(const LogCommit& log, llvm::Value* owner) {
     if (log.by_handle) {
-        named.emplace(*this, owner, s.anchor);
+        ctx_override_        = owner;
+        ctx_override_anchor_ = design_.slot_of(log.sig).anchor;
     } else if (log.anchor != SignalSlot::no_anchor) {
         own_anchor_ = log.anchor;
         own_ctx_    = owner;
     }
+}
+
+void BodyEmitter::emit_log_wake_fn(const LogCommit& log) {
+    begin_log_fn(log.wake);
+    enter_log_owner(log, log.wake->getArg(0));
+    service_level_change(log.sig, b_.getTrue());
+    b_.CreateRetVoid();
+}
+
+// Performs a run of updates, as rt_nba_kind::commit. Lowered with the code that appends the records
+// and shared by the same instances, it reaches the variable and its force state through that code's
+// bindings, or in the instance a handle named.
+void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
+    auto*             ptr     = raw_ptr_ty();
+    auto*             i32     = b_.getInt32Ty();
+    llvm::Function*   fn      = log.fn;
+    const SignalSlot& s       = design_.slot_of(log.sig);
+    const LogWake     wake    = log_wake(log);
+    const bool        one     = log.leaves.size() == 1;
+    auto*             head_ty = rt_mirror_literal<rt_nba_rec>();
+    auto*             kind_ty = rt_mirror_literal<rt_nba_kind>();
+    const auto        head  = [&](llvm::Value* rec, uint32_t field) { return b_.CreateStructGEP(head_ty, rec, field); };
+    llvm::Value*      first = fn->getArg(0);
+    llvm::Value*      end   = fn->getArg(1);
+
+    begin_log_fn(fn);
+    auto*        entry = b_.GetInsertBlock();
+    auto*        body  = llvm::BasicBlock::Create(ctx_, "log.update", fn);
+    auto*        next  = llvm::BasicBlock::Create(ctx_, "log.next", fn);
+    auto*        peek  = llvm::BasicBlock::Create(ctx_, "log.peek", fn);
+    auto*        done  = llvm::BasicBlock::Create(ctx_, "log.done", fn);
+    llvm::Value* owner = b_.CreateLoad(ptr, head(first, log_owner), "owner");
+    enter_log_owner(log, owner);
     b_.CreateBr(body);
 
     b_.SetInsertPoint(body);
@@ -1100,7 +1112,7 @@ void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
             case LogLeaf::Value::Bits: {
                 const LeafPlanes live   = planes_at(leaf.shape, dest);
                 const LeafPlanes staged = planes_at(leaf.shape, value, /*packed=*/true);
-                if (!scalar) {
+                if (wake != LogWake::Edges) {
                     changed = update_changes(leaf.shape, live, staged, mask_at);
                     if (s.is_array) {
                         vcd_touch_element(log.sig, dest);
@@ -1116,7 +1128,7 @@ void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
                 break;
             }
             case LogLeaf::Value::String:
-                if (waited) {
+                if (wake != LogWake::None) {
                     changed =
                       b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_string_cmp), { dest, value }), b_.getInt32(0));
                 }
@@ -1126,7 +1138,10 @@ void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
                 emit_handle_move(dest, value, leaf.type);
                 break;
         }
-        changes.emplace_back(scalar ? any : b_.CreateOr(any, changed), b_.GetInsertBlock());
+        if (wake == LogWake::Change) {
+            service_level_change(log.sig, changed);
+        }
+        changes.emplace_back(wake == LogWake::Pass ? b_.CreateOr(any, changed) : any, b_.GetInsertBlock());
         b_.CreateBr(next);
     };
     llvm::Value* size = nullptr;
@@ -1172,10 +1187,14 @@ void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
     b_.CreateCondBr(same, body, done);
 
     b_.SetInsertPoint(done);
-    if (!scalar) {
-        if (waited) {
-            service_level_change(log.sig, so_far);
-        }
+    if (wake == LogWake::Pass) {
+        auto* later = llvm::BasicBlock::Create(ctx_, "log.changed", fn);
+        auto* ret   = llvm::BasicBlock::Create(ctx_, "log.ret", fn);
+        b_.CreateCondBr(so_far, later, ret);
+        b_.SetInsertPoint(later);
+        b_.CreateCall(RUNTIME_FN(rt_nba_wake_later), { log.wake, owner });
+        b_.CreateBr(ret);
+        b_.SetInsertPoint(ret);
     }
     b_.CreateRet(after);
 }
@@ -1416,8 +1435,8 @@ void BodyEmitter::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* t
     b_.SetInsertPoint(contb);
 }
 
-// A plain NBA to a signal that also takes timed writes: stages into the block shadow but the ready
-// list commits after it, so this write would lose to waiting records. Copies onto the list behind them
+// A plain NBA to a signal that also takes timed writes: it waits in the shadow or the log, but the
+// ready list commits after both, so this write would lose to waiting records. Copies onto the list behind them
 // to preserve creation order (LRM 10.4.2, 15.5.1).
 void BodyEmitter::emit_intra_nba_ordered(const LValue& lv, Plane rhs) {
     if (lv.wide_dyn) {

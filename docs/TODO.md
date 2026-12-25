@@ -148,7 +148,7 @@ milestones its shapes fall in:
 ### Assignment, events and processes
 
 - [~] **Deferred record with an owned payload or a target that is not a signal** (10.4.2,
-  9.4.5; M1, M2, M3) — a nonblocking record holds flat bits for a signal; it owns no handle,
+  9.4.5; M1, M2, M3) — a timed record holds flat bits for a signal; it owns no handle,
   has no heap-side payload, and cannot name a frame or an object.
   - [ ] **String or whole-container target of a timed form** (`s <= #5 t`, `q <= #2 r`) — the
     record has no owned-handle tail; needs an owned copy freed on every drop path.
