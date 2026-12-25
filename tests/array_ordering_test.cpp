@@ -1013,3 +1013,24 @@ TEST_CASE("a method that writes a queue assigns it") {
     CHECK_MESSAGE(r.ok, r.diagnostic_text());
     CHECK_MESSAGE(r.diagnostics.empty(), r.diagnostic_text());
 }
+
+// A variable an array method reads only in its `with` clause (LRM 7.12) is read by the
+// statement: `always_comb`, `@*` and `wait` follow it (9.2.2.2.1, 9.4.2.2, 9.4.3).
+TEST_CASE("array methods: a read in a with clause is waited on") {
+    const std::string out = test::run_capture(R"(
+        module m;
+            int a[2] = '{1, 2};
+            int k = 1, total, total_star;
+            int found[$];
+            always_comb total = a.sum(x) with (x * k);
+            always @* total_star = a.sum(x) with (x * k);
+            always_comb found = a.find(x) with (x > k);
+            initial begin wait (a.sum(x) with (x * k) == 30) $display("woke"); end
+            initial begin
+                #1 k = 10;
+                #1 $display("%0d %0d %0d", total, total_star, found.size());
+            end
+        endmodule
+    )");
+    CHECK(out == "woke\n30 30 0\n");
+}
