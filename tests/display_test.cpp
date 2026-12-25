@@ -810,3 +810,37 @@ TEST_CASE("constant $sformatf formats unpacked byte arrays under %s") {
     )");
     CHECK(out == "[ac][xy][hi][][   ac][ok][fn][lit]\neq\n");
 }
+
+// LRM 21.2.1.6, 5.9, 10.10: constant %p matches run-time %p for strings, packed unions, and empty arrays.
+TEST_CASE("constant $sformatf %p escapes strings, prints packed unions as numbers, and prints empty arrays as {}") {
+    const std::string out = run_capture(R"(
+        module m;
+            typedef union packed { struct packed { bit [3:0] a, b; } s; bit [7:0] r; } u_t;
+            typedef int amap_t[string];
+            function automatic amap_t empty_map();
+                amap_t m;
+                return m;
+            endfunction
+            localparam string P = "a\"b\\c\n\t";
+            localparam u_t U = 8'h12;
+            localparam int Q[$] = {};
+            localparam int D[] = {};
+            localparam amap_t M = empty_map();
+            localparam int NQ[$] = '{1, 2};
+            localparam int A[string] = '{"k\"1": 5};
+            localparam string F1 = $sformatf("%p %p %p %p %p", P, U, Q, D, M);
+            localparam string F2 = $sformatf("%p %p %p", "x\"y", NQ, A);
+            initial begin
+                $display("%s", F1);
+                $display("%p %p %p %p %p", P, U, Q, D, M);
+                $display("%s", F2);
+                $display("%p %p %p", "x\"y", NQ, A);
+            end
+        endmodule
+    )");
+    CHECK(out == R"("a\"b\\c\n\t" 18 {} {} {}
+"a\"b\\c\n\t" 18 {} {} {}
+"x\"y" '{1, 2} '{"k\"1":5}
+"x\"y" '{1, 2} '{"k\"1":5}
+)");
+}
