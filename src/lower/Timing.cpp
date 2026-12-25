@@ -552,8 +552,14 @@ ir::Signal Lowerer::synth_event_net(const Expression& e) {
 
     hir::Builder    b(module_);
     const ir::Place dst = b.signal(tmp, l);
-    const ir::Index rhs = b.convert(lower_expr(e, b), ty, e.type->isSigned(), l);
-    b.assign(dst, rhs, l);
+    ir::Index       val{};
+    {
+        // The temporaries of the expression belong to that process too, not to the frame around
+        // the wait.
+        const Restore<FnCtx*> frameless(fn_ctx_, nullptr);
+        val = lower_expr(e, b);
+    }
+    b.assign(dst, b.convert(val, ty, e.type->isSigned(), l), l);
     // What the functions the expression calls read re-evaluates it too (LRM 9.4.2),
     // which a continuous assignment's own rule leaves out (continuous_events).
     std::vector<ir::WaitEvent> events = continuous_events(e);

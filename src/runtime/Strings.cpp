@@ -428,7 +428,19 @@ extern "C" void rt_string_atoi_base(const rt_string* s, int32_t base, uint32_t* 
     const uint8_t accepts = static_cast<uint8_t>(
       NumberReader::kLeadingUnderscore | (base == 10 ? 0 : NumberReader::kUnknown | NumberReader::kQuestion));
     NumberReader number(base, accepts, { &must64, &may64, &z64, 1 });
-    number.read(str_data(s), str_data(s) + str_len(s));
+    const char* const end = number.read(str_data(s), str_data(s) + str_len(s));
+    // A leading x or z digit also fills the bits to its left, as in a literal (LRM 5.7.1).
+    const char* const first = std::find_if(str_data(s), end, [](char c) { return c != '_'; });
+    if (base != 10 && first != end && std::isxdigit(static_cast<unsigned char>(*first)) == 0) {
+        const auto     digits = static_cast<uint64_t>(std::count_if(first, end, [](char c) { return c != '_'; }));
+        const uint64_t bits   = digits * (base == 16 ? 4 : base == 8 ? 3 : 1);
+        if (bits < 32) {
+            const uint64_t fill = ~uint64_t{ 0 } << bits;
+            may64 |= fill;
+            must64 = (*first == 'x' || *first == 'X') ? must64 & ~fill : must64;
+            z64 |= (*first == 'x' || *first == 'X') ? 0 : fill;
+        }
+    }
     *must = static_cast<uint32_t>(must64);
     *may  = static_cast<uint32_t>(may64);
     *z    = static_cast<uint32_t>(z64);

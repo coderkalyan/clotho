@@ -4891,12 +4891,6 @@ private:
     void lower_readmem(const CallExpression& call, bool hex, bool write, hir::Builder& b);
 
     void lower_timeformat(const CallExpression& call, hir::Builder& b);
-    void lower_timeformat_set(const Expression& suffix_arg,
-                              const Expression& min_width_arg,
-                              ir::Index         units,
-                              ir::Index         precision,
-                              hir::Builder&     b,
-                              ir::SourceLoc     l);
 
     void lower_printtimescale(const CallExpression& call, hir::Builder& b);
     std::optional<slang::TimeScale> argument_time_scale(const CallExpression& call, std::string& text);
