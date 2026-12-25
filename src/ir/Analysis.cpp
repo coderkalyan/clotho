@@ -1618,6 +1618,7 @@ struct ValueSweep {
                 case Inst::Tag::Loop:
                 case Inst::Tag::Break:
                 case Inst::Tag::Continue:
+                case Inst::Tag::Attempt:
                 case Inst::Tag::NamedBlock:
                 case Inst::Tag::Disable:
                 case Inst::Tag::DisableRemote:

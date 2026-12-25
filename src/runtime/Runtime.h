@@ -572,6 +572,10 @@ typedef struct rt_ref_witness {
 // stamps.
 void rt_ref_check(const rt_ref_site* site, const rt_ref_witness* chain, const void* wheel);
 
+// 1 if a level of the chain is no longer current. Reports nothing: an `attempt` body is left
+// instead.
+int rt_ref_moved(const rt_ref_witness* chain);
+
 // -- Tagged-union member access inconsistent with the current tag (LRM 11.9) --
 
 // The site of one guarded tagged-union member access, emitted by the backend as
@@ -1871,6 +1875,10 @@ void* rt_assoc_default_ptr(rt_assoc* h, const rt_elem_ops* ops, int given, const
 
 // a.exists(key) -> 0/1 (LRM 7.9.1).
 int rt_assoc_exists(rt_assoc* h, const uint8_t* kptr, uint32_t klen);
+
+// 1 if the array has a default a literal gave it (LRM 7.9.11). The default rt_assoc_default_ptr
+// makes for reads of absent event entries is not one.
+int rt_assoc_default_given(const rt_assoc* h);
 
 // a.delete(key): remove one entry if present (LRM 7.9.2). Idempotent.
 void rt_assoc_delete_key(rt_assoc* h, const rt_elem_ops* ops, const uint8_t* kptr, uint32_t klen);

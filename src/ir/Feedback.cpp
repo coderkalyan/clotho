@@ -152,8 +152,9 @@ private:
         const Flow stepped = walk(ir_.region(lp.step), add(body, inner.cont), inner);
         // The test runs on entry (unless the loop tests at the bottom) and after each step.
         const Flow tests = lp.bottom_test != 0 ? stepped : add(entries, stepped);
-        walk(ir_.region(lp.cond), tests, inner);
-        const Flow exits = add(tests, cont, -1);
+        const Flow tested = walk(ir_.region(lp.cond), tests, inner);
+        // In an `attempt` body a test can leave before it decides.
+        const Flow exits = add(attempts_ != 0 ? tested : tests, cont, -1);
         assert(exits && "a loop's tests are known once its entries and continues are");
         for (auto& [label, f] : inner.disables) {
             ex.disable(label, f);
@@ -200,6 +201,12 @@ private:
                 // end from there, which no flow here accounts for.
                 return bi.remote != 0 ? probe(i, ProbeKind::BlockEnd) : add(fall, dis);
             }
+            case Inst::Tag::Attempt:
+                ++attempts_;
+                walk(ir_.region(ir_.extra_data<AttemptInfo>(p.extra).body), std::move(reach), ex);
+                --attempts_;
+                // A body that a failed check left goes on here too.
+                return probe(i, ProbeKind::After);
             case Inst::Tag::Break:
                 ex.brk = add(ex.brk, reach);
                 return Expr{};
@@ -221,7 +228,8 @@ private:
                     }
                     out_.reach.emplace_back(i, *reach);
                 }
-                if (tag_info(ir_.tag(i)).suspends || may_end_run_(i)) {
+                // In an `attempt` body a check can leave at any instruction.
+                if (tag_info(ir_.tag(i)).suspends || may_end_run_(i) || attempts_ != 0) {
                     return probe(i, ProbeKind::After);
                 }
                 return reach;
@@ -233,6 +241,8 @@ private:
     const std::function<bool(Index)>& hosts_gen_;
     BodyLayout                        out_;
     const bool                        entry_counted_;
+    // How many `attempt` bodies enclose the instruction being walked.
+    uint32_t attempts_ = 0;
 };
 
 const char* kind_name(BranchKind k) {

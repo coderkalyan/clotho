@@ -68,6 +68,11 @@ void BodyEmitter::add_elem_bounds_check(LValueInfo&       target,
                                     llvm::Value*      extent,
                                     int32_t           left,
                                     int32_t           right) {
+    // A place need not be loaded or stored to be used, so an `attempt` is left where it is formed.
+    if (in_attempt()) {
+        fail_attempt_unless(inrange, FaultKind::Index);
+        return;
+    }
     if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
         return;
     }
@@ -89,6 +94,10 @@ void BodyEmitter::add_select_bounds_check(LValueInfo&          target,
                                       BoundsWhat           what,
                                       uint32_t             container_width,
                                       uint32_t             sel_width) {
+    if (in_attempt()) {
+        fail_attempt_unless(v.fully, FaultKind::Index);
+        return;
+    }
     if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
         return;
     }
@@ -109,21 +118,25 @@ void BodyEmitter::emit_string_bounds_check(Index              at,
                                        Index              idx_expr,
                                        const std::string& name,
                                        bool               is_write) {
-    if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
+    if (!checks_bounds()) {
         return;
     }
     llvm::Value* len   = b_.CreateCall(RUNTIME_FN(rt_string_len), { str });
     llvm::Value* index = bounds_index(idx_expr);
-    emit_bounds_report(BoundsCheck{
-                         .inrange = b_.CreateAnd(b_.CreateICmpSGE(index, b_.getInt64(0)),
-                                                 b_.CreateICmpSLT(index, len)),
-                         .index   = index,
-                         .unknown = any_unknown(idx_expr),
-                         .extent  = len,
-                         .site = bounds_site_global(loc_text(idx_expr), loc_text(at), name,
-                                                    BoundsWhat::Char, 0, 0),
-                       },
-                       is_write);
+    llvm::Value* inrange = b_.CreateAnd(b_.CreateICmpSGE(index, b_.getInt64(0)), b_.CreateICmpSLT(index, len));
+    if (in_attempt()) {
+        fail_attempt_unless(b_.CreateAnd(inrange, b_.CreateNot(any_unknown(idx_expr))), FaultKind::Index);
+        return;
+    }
+    emit_bounds_report(
+      BoundsCheck{
+        .inrange = inrange,
+        .index   = index,
+        .unknown = any_unknown(idx_expr),
+        .extent  = len,
+        .site    = bounds_site_global(loc_text(idx_expr), loc_text(at), name, BoundsWhat::Char, 0, 0),
+      },
+      is_write);
 }
 
 // LRM 7.10.2.2 - 7.10.2.5. `limit` is `len` for insert, `len - 1` for delete.
@@ -132,26 +145,31 @@ void BodyEmitter::emit_queue_bounds_check(Index             at,
                                       Index             idx_expr,
                                       const LValueInfo& named,
                                       bool              allow_append) {
-    if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
+    if (!checks_bounds()) {
         return;
     }
     llvm::Value* len   = container_len(handle, named.type);
     llvm::Value* index = bounds_index(idx_expr);
     llvm::Value* hi    = allow_append ? b_.CreateICmpSLE(index, len) : b_.CreateICmpSLT(index, len);
-    emit_bounds_report(BoundsCheck{
-                         .inrange = b_.CreateAnd(b_.CreateICmpSGE(index, b_.getInt64(0)), hi),
-                         .index   = index,
-                         .unknown = any_unknown(idx_expr),
-                         .extent  = len,
-                         .site = bounds_site_global(loc_text(idx_expr), loc_text(at),
-                                                    bounds_name(named), BoundsWhat::QueueOp, 0, 0),
-                       },
-                       /*is_write=*/true);
+    llvm::Value* inrange = b_.CreateAnd(b_.CreateICmpSGE(index, b_.getInt64(0)), hi);
+    if (in_attempt()) {
+        fail_attempt_unless(b_.CreateAnd(inrange, b_.CreateNot(any_unknown(idx_expr))), FaultKind::Index);
+        return;
+    }
+    emit_bounds_report(
+      BoundsCheck{
+        .inrange = inrange,
+        .index   = index,
+        .unknown = any_unknown(idx_expr),
+        .extent  = len,
+        .site    = bounds_site_global(loc_text(idx_expr), loc_text(at), bounds_name(named), BoundsWhat::QueueOp, 0, 0),
+      },
+      /*is_write=*/true);
 }
 
 // LRM 7.10.2.4, 7.10.2.5, Table 7-1.
 void BodyEmitter::emit_empty_pop_bounds_check(Index at, llvm::Value* handle, const LValueInfo& named) {
-    if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
+    if (!checks_bounds()) {
         return;
     }
     llvm::Value* len = container_len(handle, named.type);
@@ -168,7 +186,7 @@ void BodyEmitter::emit_empty_pop_bounds_check(Index at, llvm::Value* handle, con
 
 // LRM 7.8.6. Warning is emitted only under --sanitize=bounds; null `kvalid` means statically valid.
 void BodyEmitter::emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueInfo& map, Index key, bool is_write) {
-    if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds) || kvalid == nullptr) {
+    if (!checks_bounds() || kvalid == nullptr) {
         return;
     }
     emit_bounds_report(
@@ -213,8 +231,43 @@ void BodyEmitter::emit_report_when(llvm::Value* hit, llvm::FunctionCallee report
     b_.SetInsertPoint(cont);
 }
 
+void BodyEmitter::fail_attempt_unless(llvm::Value* ok, FaultKind kind) {
+    if (const auto* c = llvm::dyn_cast<llvm::ConstantInt>(ok); c != nullptr && c->isOne()) {
+        return;
+    }
+    auto* fn   = b_.GetInsertBlock()->getParent();
+    auto* bad  = llvm::BasicBlock::Create(ctx_, "attempt.fail", fn);
+    auto* cont = llvm::BasicBlock::Create(ctx_, "attempt.ok", fn);
+    b_.CreateCondBr(ok, cont, bad, llvm::MDBuilder(ctx_).createBranchWeights(1u << 20, 1));
+    b_.SetInsertPoint(bad);
+    leave_attempt(kind);
+    b_.SetInsertPoint(cont);
+}
+
+// What the rest of the instruction would have undone is undone here.
+void BodyEmitter::leave_attempt(FaultKind kind) {
+    assert(in_attempt() && "a check is left only from an attempt body");
+    if (holds_event_nets_) {
+        emit_event_net_release();
+    }
+    for (llvm::Value* snap : str_chg_open_) {
+        b_.CreateCall(RUNTIME_FN(rt_string_deinit), { snap });
+    }
+    if (caller_outer_ != nullptr) {
+        b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, caller_outer_ });
+    }
+    attempt_->kind->addIncoming(b_.getInt32(static_cast<uint32_t>(kind)), b_.GetInsertBlock());
+    b_.CreateBr(leave_blocks(attempt_->block_depth, attempt_->end));
+    // The rest of the body may not run, so its NBAs from here on need a block of their own.
+    ++cur_seg_epoch_;
+}
+
 // Emitted before the access so the report fires regardless of whether the access proceeds.
 void BodyEmitter::emit_bounds_report(const BoundsCheck& bc, bool is_write) {
+    if (in_attempt()) {
+        fail_attempt_unless(bc.inrange, FaultKind::Index);
+        return;
+    }
     auto* fn   = b_.GetInsertBlock()->getParent();
     auto* bad  = llvm::BasicBlock::Create(ctx_, "bounds.bad", fn);
     auto* cont = llvm::BasicBlock::Create(ctx_, "bounds.ok", fn);
@@ -295,12 +348,10 @@ void BodyEmitter::emit_null_handle_check(llvm::Value* handle, Index at, NullKind
                     llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
 
     b_.SetInsertPoint(bad);
-    llvm::Value* now  = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
-    auto*        call =
-      b_.CreateCall(RUNTIME_FN(rt_null_handle), { null_site_global(loc_text(at), kind), now });
-    call->addFnAttr(llvm::Attribute::NoReturn);
-    call->addFnAttr(llvm::Attribute::Cold);
-    b_.CreateUnreachable();
+    end_failed(FaultKind::NullHandle, [&] {
+        llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
+        return b_.CreateCall(RUNTIME_FN(rt_null_handle), { null_site_global(loc_text(at), kind), now });
+    });
 
     b_.SetInsertPoint(cont);
 }
@@ -455,8 +506,14 @@ void BodyEmitter::emit_ref_epoch_check(const RefBinding& rb) {
     br2->setMetadata(llvm::LLVMContext::MD_prof, rare_true);
 
     b_.SetInsertPoint(moved);
-    llvm::Constant* const site = ref_site_global(loc_text(cur_inst_), rb.formal);
-    b_.CreateCall(RUNTIME_FN(rt_ref_check), { site, rb.chain, wheel_ })->addFnAttr(llvm::Attribute::Cold);
+    if (in_attempt()) {
+        // A deeper chain comes here with every level current too.
+        llvm::Value* const stale = b_.CreateCall(RUNTIME_FN(rt_ref_moved), { rb.chain });
+        fail_attempt_unless(b_.CreateICmpEQ(stale, b_.getInt32(0)), FaultKind::StaleRef);
+    } else {
+        llvm::Constant* const site = ref_site_global(loc_text(cur_inst_), rb.formal);
+        b_.CreateCall(RUNTIME_FN(rt_ref_check), { site, rb.chain, wheel_ })->addFnAttr(llvm::Attribute::Cold);
+    }
     b_.CreateBr(done);
 
     b_.SetInsertPoint(done);
@@ -485,15 +542,14 @@ void BodyEmitter::lower_tagged_check(Index i) {
                     llvm::MDBuilder(ctx_).createBranchWeights(1u << 20, 1));
 
     b_.SetInsertPoint(bad);
-    llvm::Value* now  = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
-    auto*        call = b_.CreateCall(
-      RUNTIME_FN(rt_tagged_access),
-      { tagged_site_global(loc_text(i), info),
-        b_.CreateZExt(must, b_.getInt64Ty()),
-        b_.CreateZExt(b_.CreateNot(defined), b_.getInt32Ty()), now });
-    call->addFnAttr(llvm::Attribute::NoReturn);
-    call->addFnAttr(llvm::Attribute::Cold);
-    b_.CreateUnreachable();
+    end_failed(FaultKind::TagMismatch, [&] {
+        llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
+        return b_.CreateCall(RUNTIME_FN(rt_tagged_access),
+                             { tagged_site_global(loc_text(i), info),
+                               b_.CreateZExt(must, b_.getInt64Ty()),
+                               b_.CreateZExt(b_.CreateNot(defined), b_.getInt32Ty()),
+                               now });
+    });
 
     b_.SetInsertPoint(cont);
 }

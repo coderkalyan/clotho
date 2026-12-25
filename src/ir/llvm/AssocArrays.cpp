@@ -256,7 +256,7 @@ void BodyEmitter::lower_assoc_traverse(Index i, Inst::Tag tag) {
     // LRM 7.9.6, 7.9.7, 7.8.4, 7.8.6. An invalid probe returns 0 and leaves the argument unchanged.
     const bool probes        = tag == Inst::Tag::AssocNext || tag == Inst::Tag::AssocPrev;
     const auto check_invalid = [&](llvm::Value* valid) {
-        if (valid == nullptr || !sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
+        if (valid == nullptr || !checks_bounds()) {
             return;
         }
         const Guarded arr = place(p.op, Access::Read);
@@ -273,7 +273,7 @@ void BodyEmitter::lower_assoc_traverse(Index i, Inst::Tag tag) {
     const AssocKeyInfo info = assoc_key_info(map.type);
     if (info.is_agg) {
         const AssocKey key = raw_key(key_lv, info.key_ty);
-        if (probes && key.fallible && sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
+        if (probes && key.fallible && checks_bounds()) {
             check_invalid(raw_key_valid(key));
         }
         // The call writes the key it finds, whose handles the collector has to learn of. A

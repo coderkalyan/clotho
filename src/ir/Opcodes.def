@@ -284,6 +284,12 @@ OPCODE(TaskCallVirtual,       "task_call_virtual",        CallVirtual, fx::enabl
 OPCODE(Loop,                  "loop",                     Extra,       fx::synth,   ty::none,      LoopInfo)
 OPCODE(Break,                 "break",                    None,        fx::synth,   ty::none)
 OPCODE(Continue,              "continue",                 None,        fx::synth,   ty::none)
+// A body in which a failed check (a null handle, an invalid index; FaultKind lists them) reports
+// nothing and ends nothing: control goes to the end of the region and the rest of the body does
+// not run. The value is the FaultKind, None when the body ran to its end. It catches nothing in a
+// function the body calls. Nothing defined in the body is used outside it; results leave through
+// stores, which may not happen, like a store in one arm of a `cond`.
+OPCODE(Attempt,               "attempt",                  Extra,       fx::none,    ty::i32,       AttemptInfo)
 // A block some `disable` targets. Neither it nor the disable ops are synthesizable: the
 // legalizer's guard narrowing models only Break and Continue, so claiming it would under-guard the
 // stores after a disable.
