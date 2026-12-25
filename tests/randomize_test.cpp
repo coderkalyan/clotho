@@ -438,3 +438,41 @@ TEST_CASE("only a class used for randomization draws from the creating thread at
     )";
     CHECK(run_capture(src) == "1 0\n");
 }
+
+// LRM 18.8: the nonvoid query form of rand_mode() only accepts singular variables.
+TEST_CASE("rand_mode() query rejects non-singular variables (LRM 18.8)") {
+    const LowerResult arr = lower_text(R"(
+        class C; rand bit [3:0] a [2]; endclass
+        module top;
+            C p = new;
+            initial $display("%0d", p.a.rand_mode());
+        endmodule
+    )");
+    CHECK_FALSE(arr.ok);
+    CHECK_MESSAGE(arr.diagnostic_text().find("singular") != std::string::npos, arr.diagnostic_text());
+    CHECK_MESSAGE(arr.diagnostic_text().find("unsupported-construct") == std::string::npos, arr.diagnostic_text());
+
+    const LowerResult sarr = lower_text(R"(
+        class C; static rand bit [3:0] a [2]; endclass
+        module top;
+            initial $display("%0d", C::a.rand_mode());
+        endmodule
+    )");
+    CHECK_FALSE(sarr.ok);
+    CHECK_MESSAGE(sarr.diagnostic_text().find("singular") != std::string::npos, sarr.diagnostic_text());
+
+    CHECK(run_capture(R"(
+        class C;
+            rand bit [3:0] a [2];
+            rand bit [3:0] x;
+        endclass
+        module top;
+            C p = new;
+            initial begin
+                p.a.rand_mode(0);
+                p.x.rand_mode(0);
+                $display("%0d", p.x.rand_mode());
+            end
+        endmodule
+    )") == "0\n");
+}
