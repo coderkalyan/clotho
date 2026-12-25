@@ -1457,11 +1457,11 @@ Clotho's reading:
   a sign does. A field with no digit, such as `_` or `-`, is a matching failure, not the
   end of the input.
 - `$value$plusargs` takes the same characters, and all of the remainder has to be the
-  number: `zz` under `%d`, or any white space, gives `'bx`. A remainder with no digit but
-  no illegal character gives 0. A value shorter than the target is zero-extended, also
+  number: `zz` or `-` under `%d`, or any white space, gives `'bx`. An empty remainder gives
+  0. A value shorter than the target is zero-extended, also
   one whose first digit is x or z.
 
-Code: `src/runtime/NumberText.h`, `src/runtime/Io.cpp` (`scan_run`, `value_plusargs_numeric`). Tests: `tests/llvm_backend_test.cpp` ("$sscanf numeric fields take every character of their set"), `tests/plusargs_test.cpp` ("$value$plusargs: underscores and unknown digits").
+Code: `src/runtime/NumberText.h`, `src/runtime/Io.cpp` (`read_number`, `rt_value_plusargs`). Tests: `tests/llvm_backend_test.cpp` ("$sscanf numeric fields take every character of their set"), `tests/plusargs_test.cpp` ("$value$plusargs: underscores and unknown digits").
 
 ## 89. What `atoreal` accepts beyond a real constant (6.16.10, 5.7.2)
 
@@ -1478,7 +1478,7 @@ The rest follows the text: an underscore may follow a digit and is ignored, and 
 that begins with no digits is 0, which includes `"inf"` and `"nan"`. Those two simulators
 stop at an underscore and accept both words.
 
-Decided by the project owner. Code: `src/runtime/Strings.cpp` (`parse_double`, `rt_string_atoreal`); for a constant expression, `patches/slang-string-ato-const.patch`. Tests: `tests/string_test.cpp` ("atoreal reads the real number a string begins with", "atoreal ignores underscores after a digit").
+Decided by the project owner. Code: `src/runtime/NumberText.h` (`RealReader`), `src/runtime/Strings.cpp` (`rt_string_atoreal`); for a constant expression, `patches/slang-string-ato-const.patch`. Tests: `tests/string_test.cpp` ("atoreal reads the real number a string begins with", "atoreal ignores underscores after a digit").
 
 ## 90. A condition with a 1 bit and x or z bits (12.4, 11.4.5)
 
@@ -4646,3 +4646,28 @@ if it were an antecedent.
 
 Inferred. Code: `src/Sva.cpp`. Tests: `tests/sva_test.cpp` ("a sequence that can never match is
 neither a property nor an antecedent").
+
+## 267. Real numbers in `$fscanf`, `$sscanf` and `$value$plusargs` (21.3.4.3, 21.6, 6.12.1, 6.24.1)
+
+- `.5` and `5.` are numbers under `%f`, `%e` and `%g`, and `.` is not: Table 21-7 sets no place for
+  the point. Against it, 5.7.2 wants a digit on both sides, for a literal.
+- `1e`, `1e+` and `1ex` are matching failures, and the characters before the offending one are
+  used up. The `e` can begin an exponent, so the field goes on with it. Against it, `1` is already
+  a number.
+- A number too small for the variable gives zero with its sign. 21.3.4.3 gives an infinity for one
+  too large, and `$value$plusargs` does the same.
+- A value converts to the type of the variable as a cast converts it. `%f` into an integral
+  variable rounds, and `%d`, `%h`, `%o`, `%b` and `%c` into a real give the number's value, with
+  x and z bits as 0. The text of `%f` becomes a `real` first, also for a `shortreal`. An infinity
+  gives an integral variable x, or 0 when it is 2-state, because no integer is nearest to it. A
+  plain assignment should too and does not yet (#754).
+- `%f` into a `string` or an array of byte and `%s` into a real are illegal, because no such cast
+  exists. Against it, no sentence forbids them.
+- `$value$plusargs` writes `'bx` unless all of the remainder is one number, for `1.5abc`, `1e` and
+  `-`. In a real that is 0.0.
+- `%F`, `%E`, `%G` and `%X` mean the same as in lower case. 21.3.4.3 names the upper-case form of
+  other letters only.
+
+Ruled by the LRM judges (Inferred). Code: `src/runtime/NumberText.h` (`RealReader`),
+`src/runtime/Io.cpp` (`read_number`, `store_field`), `src/lower/SystemTasks.cpp`
+(`check_scan_target`). Tests: `tests/lrm/formatted_input`.
