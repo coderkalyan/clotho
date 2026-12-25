@@ -325,7 +325,8 @@ void Lowerer::lower_timeformat(const CallExpression& call, hir::Builder& b) {
         return;
     }
     if (args.size() != 4) {
-        unsupported("$timeformat takes four arguments (units, precision, suffix, min_width) or none (LRM 20.4.3)");
+        cur_range_ = call.sourceRange;
+        illegal("$timeformat takes four arguments (units, precision, suffix, min_width) or none (LRM 20.4.3)");
     }
 
     const ir::Index units     = lower_expr(*args[0], b);
@@ -344,6 +345,27 @@ void Lowerer::lower_timeformat(const CallExpression& call, hir::Builder& b) {
     const ir::Index suffix_value = lower_expr(*args[2], b);
     const ir::Index min_width    = lower_expr(*args[3], b);
     b.timeformat(units, precision, suffix_value, min_width, l);
+}
+
+// The time scale of one global precision, 10^exponent seconds, in slang's form: 1, 10
+// or 100 of the coarsest unit not above it. The exponent is in -15..2 (the range of a
+// timeprecision), so one of the six units always applies.
+static slang::TimeScaleValue precision_time_scale(int32_t exponent) {
+    constexpr std::pair<int32_t, slang::TimeUnit> kUnits[] = {
+        { 0, slang::TimeUnit::Seconds },       { -3, slang::TimeUnit::Milliseconds },
+        { -6, slang::TimeUnit::Microseconds }, { -9, slang::TimeUnit::Nanoseconds },
+        { -12, slang::TimeUnit::Picoseconds }, { -15, slang::TimeUnit::Femtoseconds },
+    };
+    // The first unit at or below the exponent leaves 0, 1 or 2 steps of ten.
+    constexpr slang::TimeScaleMagnitude kSteps[] = { slang::TimeScaleMagnitude::One,
+                                                     slang::TimeScaleMagnitude::Ten,
+                                                     slang::TimeScaleMagnitude::Hundred };
+    for (const auto& [unit_exp, unit] : kUnits) {
+        if (unit_exp <= exponent) {
+            return slang::TimeScaleValue(unit, kSteps[exponent - unit_exp]);
+        }
+    }
+    return slang::TimeScaleValue(slang::TimeUnit::Femtoseconds, slang::TimeScaleMagnitude::One);
 }
 
 // $printtimescale [hier]: print "Time scale of (<path>) is <unit> / <prec>"
@@ -381,14 +403,16 @@ void Lowerer::lower_printtimescale(const CallExpression& call, hir::Builder& b) 
                 ts   = effective_time_scale(sym.as<CompilationUnitSymbol>(), tick_fs_ != 0);
                 path = ScopeName{ .text = sym.getHierarchicalPath() };
                 break;
-            case SymbolKind::Root:
-                // $root declares no timescale of its own, so it reports the
-                // simulator default. Its path text is spelled out because
-                // slang's path formatter escapes the leading '$' of the root
-                // symbol's name into "\$root ".
-                ts   = scope_->getCompilation().getDefaultTimeScale();
-                path = ScopeName{ .text = "$root" };
+            case SymbolKind::Root: {
+                // $root shows the simulation time unit, which is the global time
+                // precision, as both unit and precision (LRM 20.4.2, 3.14.3). Its
+                // path text is spelled out because slang's path formatter escapes
+                // the leading '$' of the root symbol's name into "\$root ".
+                const slang::TimeScaleValue precision = precision_time_scale(module_.timeformat_units);
+                ts                                    = slang::TimeScale(precision, precision);
+                path                                  = ScopeName{ .text = "$root" };
                 break;
+            }
             default:
                 internal_error("internal: $printtimescale argument must name a module instance, $unit or $root");
         }
@@ -887,6 +911,7 @@ std::string Lowerer::format_typename(const slang::ast::Type& type) {
     printer.options.anonymousTypeStyle = slang::ast::TypePrintingOptions::SystemName;
     printer.options.elideScopeNames = false;
     printer.options.skipScopedTypeNames = false;
+    printer.options.typenameStyle       = true;
     printer.append(type);
     return printer.toString();
 }
@@ -1826,20 +1851,18 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
         return lower_array_query(call, b, l);
     }
 
-    // $isunbounded (LRM 20.6.1): 1 if the operand is the unbounded literal
+    // $isunbounded (LRM 20.6.3): 1 if the operand is the unbounded literal
     // `$` or a parameter whose value is `$`, else 0. slang leaves the
     // argument unevaluated and answers from its type / the referenced
     // ParameterSymbol's value, so the call always folds to a 1-bit constant.
-    // The sole non-integer result is a hierarchical operand, which slang
-    // refuses to constant-evaluate.
     if (name == "$isunbounded") {
         const slang::ConstantValue cv = fold_const(call, Fold::Required);
         if (cv.isInteger()) {
             return b.constant(svint_to_ref(cv.integer(), lower_type(*call.type)), l);
         }
-        // TODO: $isunbounded of a hierarchical reference (LRM 20.6.1). Needs a
-        // constant-evaluation context that resolves across instances.
-        unsupported("$isunbounded of a hierarchical reference is not supported");
+        throw LowerError{ ErrorReason::Illegal,
+                          "argument to $isunbounded must be a parameter name (LRM 20.6.3)",
+                          to_source_span(call.arguments()[0]->sourceRange) };
     }
 
     // $typename (LRM 20.6.1): the operand's resolved type name as a string
@@ -3259,9 +3282,10 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
                 const std::string_view callee = lit->as<CallExpression>().getSubroutineName();
                 is_time                       = callee == "$time" || callee == "$stime" || callee == "$realtime";
             }
-            const bool str  = is_string_expr(*arg);
-            const bool fl   = arg->type->isFloating();
-            char       conv = str ? 's' : (fl ? 'g' : default_conv);
+            const bool str   = is_string_expr(*arg);
+            const bool bytes = arg->type->isByteArray();
+            const bool fl    = arg->type->isFloating();
+            char       conv  = str || bytes ? 's' : (fl ? 'g' : default_conv);
             if (next < pending.size()) {
                 conv = pending[next++].conv; // consumed by an earlier specifier
             } else if (fl) {
@@ -3270,10 +3294,10 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
                 // trailing zeros kept) matches iverilog byte for byte.
                 fmt += "%#g";
             } else {
-                // Bare value default: the task's radix, auto-sized
-                // (LRM §21.2.1.1); a string object formats as a string.
+                // Bare value default: the task's radix, auto-sized; a string or an
+                // array of byte formats as a string (LRM §21.2.1.1).
                 fmt += '%';
-                fmt += str ? 's' : default_conv;
+                fmt += conv;
             }
             if (conv == 'p') {
                 // Expand the aggregate operand into `'{...}` text plus a per-leaf
@@ -3300,7 +3324,7 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
             const ir::SourceLoc al = loc(*arg);
             const bool          real_conv =
               conv == 'e' || conv == 'E' || conv == 'f' || conv == 'F' || conv == 'g' || conv == 'G';
-            ir::Index v = lower_expr(*arg, b);
+            ir::Index v = bytes && conv == 's' ? byte_array_string(*arg, b) : lower_expr(*arg, b);
             // Whether the decimal conversions print `v` as a signed number: the
             // argument's own signedness, unless it is converted below.
             bool v_signed = arg->type->isSigned();
@@ -3456,6 +3480,12 @@ void Lowerer::lower_strobe(const CallExpression& call, hir::Builder& b, char def
 // (runtime change-detection, rt_monitor_emit). A new
 // $monitor replaces the previous; $monitoron/$monitoroff enable/disable.
 void Lowerer::lower_monitor(const CallExpression& call, hir::Builder& b, char default_conv, bool fd_arg) {
+    // LRM 21.2.3: a list is set up by a call "with one or more arguments". A call
+    // without any (for $fmonitor, without one after the descriptor) leaves the
+    // active list as it is.
+    if (call.arguments().size() == (fd_arg ? 1u : 0u)) {
+        return;
+    }
     const ir::FunctionId fid =
       build_deferred_body(call.arguments(), default_conv, loc(call), fd_arg, /*monitor=*/true);
     b.monitor_set(fid, loc(call));
@@ -3537,6 +3567,19 @@ std::string_view Lowerer::value_type_noun(const slang::ast::Type& t) {
         return "a virtual interface handle";
     }
     return "neither an integral, a real nor a string";
+}
+
+ir::Index Lowerer::byte_array_string(const Expression& e, hir::Builder& b) {
+    const ir::SourceLoc l    = loc(e);
+    const ir::Ref       ty   = lower_type(*e.type);
+    const ir::Place     from = lower_agg_eq_operand(e, b);
+    const TempCell      out  = make_temp_cell(module_.pool.string_type, "byte_text");
+    const ir::Place     text = out.lv(b, l);
+    b.assign(text, b.constant(string_value_ref(""), l), l);
+    emit_elem_loop(from, ty, b, l, [&](ir::Place elem) {
+        b.str_write(hir::Inst::Tag::StrAppendByte, out.lv(b, l), b.load(elem, l), l);
+    });
+    return b.load(out.lv(b, l), l);
 }
 
 // Lower the format expression and the value arguments of a $sformat /

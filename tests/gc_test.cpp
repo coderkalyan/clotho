@@ -6134,7 +6134,7 @@ TEST_CASE("gc: a young object stored into a state struct member survives") {
 
 TEST_CASE("gc: a young object committed to a state slot by a nonblocking assignment survives") {
     check_state_store(state_store_design("Cell slot;",
-                                         "slot <= new; #1; slot.v = 4242; slot.tag = \"stored\";",
+                                         "begin Cell t = new; slot <= t; end #1; slot.v = 4242; slot.tag = \"stored\";",
                                          "$display(\"%0d %s\", slot.v, slot.tag);"),
                       "4242 stored\n");
 }

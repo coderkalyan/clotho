@@ -141,7 +141,7 @@ public:
     // storage, so a later write to the variable changes what it reads.
     Index load(Place place, SourceLoc loc);
     // A string method or stream target that writes the string at `dst` from `value`
-    // (StrItoa, StrHextoa, StrOctoa, StrBintoa, StrRealtoa, StrAppendPacked).
+    // (StrItoa, StrHextoa, StrOctoa, StrBintoa, StrRealtoa, StrAppendPacked, StrAppendByte).
     Index str_write(Tag tag, Place dst, Index value, SourceLoc loc);
 
     // Nonblocking intra-assignment delay `lvalue <= #delay value` (LRM 9.4.5):

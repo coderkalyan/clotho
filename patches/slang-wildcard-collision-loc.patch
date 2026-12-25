@@ -1,0 +1,19 @@
+diff --git a/source/ast/Lookup.cpp b/source/ast/Lookup.cpp
+index bddc954ec..76a499f51 100644
+--- a/source/ast/Lookup.cpp
++++ b/source/ast/Lookup.cpp
+@@ -2122,9 +2122,12 @@ void Lookup::unqualifiedImpl(const Scope& scope, std::string_view name, LookupLo
+                         symbol->as<ExplicitImportSymbol>().importedSymbol() !=
+                             imports[0].imported) {
+ 
+-                        auto& diag = result.addDiag(scope, diag::ImportNameCollision, *sourceRange);
++                        // IEEE 1800-2023 26.3: the use brings the wildcard-imported name into
++                        // the scope, so the later declaration or explicit import is the error.
++                        auto& diag = result.addDiag(scope, diag::ImportNameCollision,
++                                                    symbol->location);
+                         diag << name;
+-                        diag.addNote(diag::NoteDeclarationHere, symbol->location);
++                        diag.addNote(diag::NotePreviousUsage, *sourceRange);
+                         diag.addNote(diag::NoteImportedFrom, imports[0].import->location);
+                         diag.addNote(diag::NoteDeclarationHere, imports[0].imported->location);
+                     }

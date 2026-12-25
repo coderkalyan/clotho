@@ -1696,6 +1696,7 @@ struct ValueSweep {
                 case Inst::Tag::StrFromPacked:
                 case Inst::Tag::StrToPacked:
                 case Inst::Tag::StrAppendPacked:
+                case Inst::Tag::StrAppendByte:
                 case Inst::Tag::StrAtoi:
                 case Inst::Tag::StrAtohex:
                 case Inst::Tag::StrAtooct:

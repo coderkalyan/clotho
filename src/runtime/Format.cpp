@@ -14,27 +14,70 @@ namespace rt_internal {
 
 TimeFormat timeformat;
 
+// The decimal digits of `v`, without leading zeros ("0" for zero).
+static std::string decimal_digits(unsigned __int128 v) {
+    std::string s;
+    do {
+        s.insert(s.begin(), static_cast<char>('0' + static_cast<int>(v % 10)));
+        v /= 10;
+    } while (v != 0);
+    return s;
+}
+
 // Render a tick-valued time `ticks` per the current $timeformat, appending the
 // unpadded number + suffix to `out` (LRM §20.4.3). The tick value scales to
 // femtoseconds, then to the display unit (10^units s); since fs = 10^-15 s, a
 // display unit of 10^units s is 10^(units+15) fs. The number is printed with
-// `precision` fractional digits. Field justification (to $timeformat's
-// min_width or an explicit %t width) is the caller's job. `negative` makes the
-// time minus `ticks`, written with a leading `-` that counts toward the field
-// width, as a negative %d does.
+// `precision` fractional digits, rounded half away from zero as a real converted to
+// an integer is (LRM 6.12.1). Field justification (to $timeformat's min_width or an
+// explicit %t width) is the caller's job. `negative` makes the time minus `ticks`, written
+// with a leading `-` that counts toward the field width, as a negative %d does.
+//
+// The digits are exact: the femtosecond count is a 128-bit integer and the
+// display unit only moves the decimal point, so no tick count loses low bits.
 void render_time(std::string& out, uint64_t ticks, bool negative) {
-    const double fs      = static_cast<double>(ticks) * static_cast<double>(timeformat.tick_fs);
-    double       divisor = 1.0;
-    for (int32_t k = 0; k < timeformat.units + 15; ++k) {
-        divisor *= 10.0;
+    const std::string digits = decimal_digits(static_cast<unsigned __int128>(ticks) * timeformat.tick_fs);
+    const auto        size   = static_cast<int64_t>(digits.size());
+    // Digits before the decimal point: the count shifted left by units + 15 places.
+    const int64_t point = size - (static_cast<int64_t>(timeformat.units) + 15);
+    std::string   whole;
+    std::string   frac;
+    if (point <= 0) {
+        whole = "0";
+        frac  = std::string(static_cast<size_t>(-point), '0') + digits;
+    } else if (point >= size) {
+        whole = digits + std::string(static_cast<size_t>(point - size), '0');
+    } else {
+        whole = digits.substr(0, static_cast<size_t>(point));
+        frac  = digits.substr(static_cast<size_t>(point));
     }
-    const double value = negative ? -(fs / divisor) : fs / divisor;
 
-    const int32_t prec = timeformat.precision < 0 ? 0 : timeformat.precision;
-    char          numbuf[64];
-    std::snprintf(numbuf, sizeof(numbuf), "%.*f", prec, value);
+    const auto prec = static_cast<size_t>(timeformat.precision < 0 ? 0 : timeformat.precision);
+    // The first digit past `prec` decides the rounding: 5 or more rounds the magnitude up.
+    const bool up = frac.size() > prec && frac[prec] >= '5';
+    frac.resize(prec, '0');
+    std::string all = whole + frac;
+    if (up) {
+        size_t k = all.size();
+        while (k > 0 && all[k - 1] == '9') {
+            all[--k] = '0';
+        }
+        if (k == 0) {
+            all.insert(0, 1, '1');
+        } else {
+            ++all[k - 1];
+        }
+    }
 
-    out += numbuf;
+    const size_t split = all.size() - prec;
+    if (negative) {
+        out += '-';
+    }
+    out.append(all, 0, split);
+    if (prec > 0) {
+        out += '.';
+        out.append(all, split, std::string::npos);
+    }
     out += timeformat.suffix;
 }
 
@@ -194,6 +237,21 @@ char unknown_decimal_char(const rt_arg& a, uint32_t words, uint64_t topm) {
     return all_z ? 'z' : 'Z';
 }
 
+// Appends the %s text of the `n` bytes `byte_at` returns, first character first. Leading
+// zeros are never printed (LRM 21.2.1.7; iverilog prints a space for each). A later zero
+// prints as a space (docs/LRM_NOTES.md, note 33).
+template<typename ByteAt>
+static void append_s_text(std::string& field, size_t n, ByteAt byte_at) {
+    size_t i = 0;
+    while (i < n && byte_at(i) == '\0') {
+        ++i;
+    }
+    for (; i < n; ++i) {
+        const char c = byte_at(i);
+        field += c == '\0' ? ' ' : c;
+    }
+}
+
 // Render one descriptor under the parsed specifier, appending to `out`.
 // Justification follows LRM §21.2.1.2: no explicit width sizes the field to the
 // largest possible value (decimal space-padded, other radices zero-padded, %t
@@ -317,28 +375,22 @@ void render_arg(std::string& out, const rt_arg& a, const clotho::FormatSpec& spe
         case 's':
         case 'S':
             if ((a.flags & 2u) != 0) {
-                // A string object: `val` is the rt_string handle pointer itself.
-                const auto* s = reinterpret_cast<const rt_string*>(a.val);
-                field.append(str_data(s), str_len(s));
+                // A string object: `val` is the rt_string handle pointer itself. It holds
+                // no zero byte (LRM 6.16) unless it is the text of an unpacked array of
+                // byte, whose trailing zeros fill the rest of the array (LRM 5.9).
+                const auto*      s = reinterpret_cast<const rt_string*>(a.val);
+                std::string_view text{ str_data(s), str_len(s) };
+                text = text.substr(0, text.find_last_not_of('\0') + 1);
+                append_s_text(field, text.size(), [text](size_t i) { return text[i]; });
                 break;
             }
-            // A packed value: ASCII chars most-significant first. Leading 0x00
-            // bytes are never printed (LRM §21.2.1.7 — iverilog deviates and
-            // prints a space per leading NUL; the LRM text and the §21.2.1.1
-            // example are explicit, so LRM wins). An embedded/trailing 0x00
-            // prints as a space (LRM silent; matches iverilog).
+            // A packed value: ASCII chars most-significant first.
             {
-                const auto byte = [&a](uint32_t j) {
-                    return static_cast<uint8_t>(a.val[j / 8] >> (8 * (j % 8)));
-                };
-                uint32_t k = (w + 7) / 8;
-                while (k > 0 && byte(k - 1) == 0) {
-                    --k;
-                }
-                while (k-- > 0) {
-                    const auto c = static_cast<char>(byte(k));
-                    field += c == '\0' ? ' ' : c;
-                }
+                const size_t n = (w + 7) / 8;
+                append_s_text(field, n, [&a, n](size_t i) {
+                    const size_t j = n - 1 - i;
+                    return static_cast<char>(a.val[j / 8] >> (8 * (j % 8)));
+                });
             }
             break;
         case 'e':
@@ -797,7 +849,9 @@ void io_ensure_init() {
         return;
     }
     mcd_channels[0] = { stdout };
-    fd_streams      = { { stdin }, { stdout }, { stderr } };
+    fd_streams      = { { .file = stdin, .writable = false },
+                        { .file = stdout, .readable = false },
+                        { .file = stderr, .readable = false } };
 }
 
 // Reconstruct a string from a right-justified packed-ASCII vector: byte 0 is the

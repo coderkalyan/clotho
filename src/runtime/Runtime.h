@@ -86,9 +86,11 @@ void* rt_strobe_pop(void);
 // + resumes that body with rt_monitor_active_record, which renders its arguments
 // and calls rt_monitor_emit — which prints only when the value of an argument
 // changed since the last emit, ignoring the $time / $stime / $realtime arguments
-// (rt_arg flags bit 3). $monitoron/$monitoroff map to rt_monitor_enable.
+// (rt_arg flags bit 3). $monitoroff maps to rt_monitor_off. $monitoron maps to
+// rt_monitor_on, which returns the body to run at once for its immediate display.
 void  rt_monitor_set(void* ramp, void* record);
-void  rt_monitor_enable(int32_t on);
+void  rt_monitor_off(void);
+void* rt_monitor_on(void);
 void* rt_monitor_active_ramp(void);
 void* rt_monitor_active_record(void);
 void  rt_monitor_emit(int32_t desc, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_arg* argv);
@@ -790,7 +792,7 @@ void rt_fclose(int32_t desc);
 int32_t rt_system(const char* cmd_buf, uint32_t cmd_len, int32_t cmd_fwd, int32_t has_arg);
 
 // The file read / positioning functions require an FD (a stream), not an MCD.
-// Each maps directly onto its C stdio analog.
+// Each behaves as its C stdio analog, on every platform (Stream, RuntimeInternal.h).
 
 // $fgetc(fd): read one byte, or -1 (EOF) on end of file / error.
 int32_t rt_fgetc(int32_t fd);
@@ -1053,17 +1055,18 @@ uint32_t rt_readmem(const char*    path_buf,
 
 // rt_vcd_row flags of a variable: bit 0 four-state (has x/z; clear for a 2-state
 // `{ iW }` slot, whose single iW word is read as the value, with must == may and no z
-// plane), bit 1 net (`wire` vs `reg` var), bit 2 real (the value word is an IEEE-754
-// bit pattern -- `$var real`, dumped as `r<decimal>`; width 64 double / 32
-// shortreal), bit 3 event (`$var event 1`, dumped as the bare pulse `1<id>` at each
-// trigger; `mm` is the address of the event variable rather than a value slot, and
-// `z` is null), bit 4 hidden (registered for the identifier code an alias row names,
-// with no `$var` line of its own: storage only an alias declares).
+// plane), bit 1 real (the value word is an IEEE-754 bit pattern, dumped as
+// `r<decimal>`; width 64 double / 32 shortreal), bit 2 event (dumped as the bare
+// pulse `1<id>` at each trigger; `mm` is the address of the event variable rather
+// than a value slot, and `z` is null), bit 3 hidden (registered for the identifier
+// code an alias row names, with no `$var` line of its own: storage only an alias
+// declares), bit 4 escaped (an ARRAY's leaf is an escaped identifier, LRM 5.6.1, so each
+// element is written `\<leaf> [<addr>]`).
 #define RT_VCD_FLAG_FOUR_STATE 1u
-#define RT_VCD_FLAG_NET        2u
-#define RT_VCD_FLAG_REAL       4u
-#define RT_VCD_FLAG_EVENT      8u
-#define RT_VCD_FLAG_HIDDEN     16u
+#define RT_VCD_FLAG_REAL       2u
+#define RT_VCD_FLAG_EVENT      4u
+#define RT_VCD_FLAG_HIDDEN     8u
+#define RT_VCD_FLAG_ESCAPED    16u
 
 // The scope_type of a `$scope` (LRM 21.7.2.1).
 #define RT_VCD_SCOPE_MODULE   0u
@@ -1080,13 +1083,19 @@ uint32_t rt_readmem(const char*    path_buf,
 //            `mm` its packed must|may plane pointer, `z` its z plane pointer (null
 //            for a never-z or 2-state slot), `index`
 //   ARRAY    a whole unpacked array (memory), one $var per element, named
-//            `<name>[<addr>]` over the declared address range [left:right]. Element
+//            `<name>[<addr>]` (`\<name> [<addr>]` with RT_VCD_FLAG_ESCAPED) over the
+//            declared address range [left:right]. Element
 //            k's planes sit at `mm + k*stride` (and `z + k*stride`, or z null).
 //            `width` / `flags` describe one element, `index` is the first's. One row
 //            keeps the emitted design independent of the array size.
 //   ALIAS    one more reference name for the variable of dump-var index `index`
 //            (registered before or after this row): a $var line on that variable's
 //            identifier code, which LRM 21.7.2.3 allows. `width` / `flags` as VAR.
+//            A one-bit variable is a scalar to a name with no range and a vector
+//            to one with a range, which write its values differently (21.7.2.2),
+//            so those that differ from the variable get a second code.
+// VAR, ARRAY and ALIAS rows also give what the $var line says of the declaration:
+// `var_type`, and `range`, the index range `[msb:lsb]` of a vector or else empty.
 #define RT_VCD_ROW_SCOPE   0u
 #define RT_VCD_ROW_UPSCOPE 1u
 #define RT_VCD_ROW_VAR     2u
@@ -1107,7 +1116,9 @@ typedef struct rt_vcd_row {
     int64_t        right;
     // The number rt_vcd_touch knows the variable by. The design assigns it, and
     // registration asserts that it numbers the variables the same way.
-    uint32_t index;
+    uint32_t    index;
+    const char* var_type;
+    const char* range;
 } rt_vcd_row;
 
 // $dumpfile: record the output path. When `forward` is 0 the path is a right-
@@ -1153,14 +1164,15 @@ void rt_vcd_all(void);
 void rt_vcd_dumpflush(void);
 
 // $dumplimit (LRM §21.7.1.5): stop dumping once the file reaches `bytes` bytes.
-// 0 means unlimited. May be called before or after $dumpvars. The writer checks
-// the count at instant boundaries, so the file never ends mid-instant: it holds
-// the last whole instant that fit plus a `$comment` recording the cutoff, and
+// 0 means unlimited. May be called before or after $dumpvars. The writer admits
+// each unit of text (a header line, a time marker, a section, a value change)
+// against the count, so the file never exceeds it: the dump stops before the first
+// unit that would not fit with the cutoff comment, which records the cutoff, and
 // dumping stays off for the rest of the run ($dumpon / $dumpall do not resume).
 void rt_vcd_limit(uint64_t bytes);
 
 // Final flush of the in-progress instant + output buffer, then close the file.
-// Called on normal simulation end and when a $finish stops the drain.
+// Called by rt_sim_run after the final blocks, however the run ended. The fatal exits call it too.
 void rt_vcd_close(void);
 
 // Called by a fatal signal's handler before the process ends: the file gets every
@@ -2073,6 +2085,10 @@ void rt_string_from_packed(rt_string* dst, const uint8_t* val, uint32_t width_bi
 // constant-folded `localparam string P = {>>{...}}` agree. X/Z bits read as 0
 // (the caller passes the val plane only).
 void rt_string_append_packed(rt_string* dst, const uint8_t* val, uint32_t width_bits, const rt_alloc_site* site);
+
+// Append one byte to `dst`, a zero byte included: an element of an unpacked array of byte
+// being read as text. Such a string is only a format argument (LRM 21.2.1.7).
+void rt_string_append_byte(rt_string* dst, uint32_t c, const rt_alloc_site* site);
 
 // Packed-integral cast of a string: writes the little-endian val plane of the
 // result into `out`, which is plane_bytes(width_bits) long. Characters pack
