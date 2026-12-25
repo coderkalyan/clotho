@@ -1211,6 +1211,45 @@ TEST_CASE("ternary over strings with an ambiguous condition") {
     CHECK(run_capture(src) == "[] 0\n[same]\n[]\n");
 }
 
+// The ?: of two string literals is a string (LRM 10.8, 11.4.11), so each arm takes the
+// string type. An ambiguous condition then gives "" (Table 7-1 for a string), not the bits
+// of the two literals merged. Equal arms are logically equivalent and return that value.
+TEST_CASE("ternary of string literals with an ambiguous condition is a string") {
+    constexpr std::string_view src = R"(
+        module m;
+            string sv, tv = "tt";
+            logic c;
+            localparam string KX = 1'bx ? "yes" : "no";
+            localparam string KE = 1'bz ? "ab" : "ab";
+            function automatic string f(string a); return a; endfunction
+            function automatic string g(); return c ? "yes" : "no"; endfunction
+            function automatic string h(logic x); return x ? "yes" : "no"; endfunction
+            initial begin
+                c = 1'bx;
+                sv = c ? "yes" : "no";
+                $display("[%s] %0d", sv, sv.len());
+                sv = c ? "yes" : (c ? "bc" : "de");
+                $display("[%s] %0d", sv, sv.len());
+                sv = c ? tv : "no";
+                $display("[%s] %0d", sv, sv.len());
+                sv = f(c ? "yes" : "no");
+                $display("[%s] %0d", sv, sv.len());
+                sv = g();
+                $display("[%s] %0d", sv, sv.len());
+                sv = h(c);
+                $display("[%s] %0d", sv, sv.len());
+                sv = c ? "ab" : "ab";
+                $display("[%s] %0d", sv, sv.len());
+                c = 1'b1;
+                sv = c ? "yes" : "no";
+                $display("[%s] %0d", sv, sv.len());
+                $display("[%s] [%s]", KX, KE);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "[] 0\n[] 0\n[] 0\n[] 0\n[] 0\n[] 0\n[ab] 2\n[yes] 3\n[] [ab]\n");
+}
+
 // A string ternary in a consumer that is not an assignment: the selected handle
 // is borrowed, exactly like a Load or a passed argument.
 TEST_CASE("ternary over strings feeds concat, compare, argument and display") {
@@ -2097,4 +2136,22 @@ TEST_CASE("string literals stay strings through replication, ?: and a cast") {
         endmodule
     )";
     CHECK(run_capture(src) == "1\n1\n1\n1\n");
+}
+
+// LRM 6.16: a string value cannot contain "\0", including results folded by $sformatf.
+TEST_CASE("constant $sformatf drops NUL characters") {
+    constexpr std::string_view src = R"(
+        module t;
+            localparam string P  = $sformatf("a%cb", 8'h0);
+            localparam int    PL = P.len();
+            localparam string E  = $sformatf("%c", 8'h0);
+            localparam int    EL = E.len();
+            localparam string U  = $sformatf("a%ub", 32'h0);
+            localparam int    UL = U.len();
+            localparam string OK = $sformatf("a%cb", 8'h41);
+            localparam int    OL = OK.len();
+            initial $display("%0d %0d %0d %0d %0d %0d %s %0d", P.len(), PL, E.len(), EL, U.len(), UL, OK, OL);
+        endmodule
+    )";
+    CHECK(run_capture(src) == "2 2 0 0 2 2 aAb 3\n");
 }

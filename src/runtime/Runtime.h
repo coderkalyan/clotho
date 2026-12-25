@@ -793,7 +793,7 @@ void rt_fclose(int32_t desc);
 int32_t rt_system(const char* cmd_buf, uint32_t cmd_len, int32_t cmd_fwd, int32_t has_arg);
 
 // The file read / positioning functions require an FD (a stream), not an MCD.
-// Each maps directly onto its C stdio analog.
+// Each behaves as its C stdio analog, on every platform (Stream, RuntimeInternal.h).
 
 // $fgetc(fd): read one byte, or -1 (EOF) on end of file / error.
 int32_t rt_fgetc(int32_t fd);
@@ -1056,17 +1056,18 @@ uint32_t rt_readmem(const char*    path_buf,
 
 // rt_vcd_row flags of a variable: bit 0 four-state (has x/z; clear for a 2-state
 // `{ iW }` slot, whose single iW word is read as the value, with must == may and no z
-// plane), bit 1 net (`wire` vs `reg` var), bit 2 real (the value word is an IEEE-754
-// bit pattern -- `$var real`, dumped as `r<decimal>`; width 64 double / 32
-// shortreal), bit 3 event (`$var event 1`, dumped as the bare pulse `1<id>` at each
-// trigger; `mm` is the address of the event variable rather than a value slot, and
-// `z` is null), bit 4 hidden (registered for the identifier code an alias row names,
-// with no `$var` line of its own: storage only an alias declares).
+// plane), bit 1 real (the value word is an IEEE-754 bit pattern, dumped as
+// `r<decimal>`; width 64 double / 32 shortreal), bit 2 event (dumped as the bare
+// pulse `1<id>` at each trigger; `mm` is the address of the event variable rather
+// than a value slot, and `z` is null), bit 3 hidden (registered for the identifier
+// code an alias row names, with no `$var` line of its own: storage only an alias
+// declares), bit 4 escaped (an ARRAY's leaf is an escaped identifier, LRM 5.6.1, so each
+// element is written `\<leaf> [<addr>]`).
 #define RT_VCD_FLAG_FOUR_STATE 1u
-#define RT_VCD_FLAG_NET        2u
-#define RT_VCD_FLAG_REAL       4u
-#define RT_VCD_FLAG_EVENT      8u
-#define RT_VCD_FLAG_HIDDEN     16u
+#define RT_VCD_FLAG_REAL       2u
+#define RT_VCD_FLAG_EVENT      4u
+#define RT_VCD_FLAG_HIDDEN     8u
+#define RT_VCD_FLAG_ESCAPED    16u
 
 // The scope_type of a `$scope` (LRM 21.7.2.1).
 #define RT_VCD_SCOPE_MODULE   0u
@@ -1083,13 +1084,19 @@ uint32_t rt_readmem(const char*    path_buf,
 //            `mm` its packed must|may plane pointer, `z` its z plane pointer (null
 //            for a never-z or 2-state slot), `index`
 //   ARRAY    a whole unpacked array (memory), one $var per element, named
-//            `<name>[<addr>]` over the declared address range [left:right]. Element
+//            `<name>[<addr>]` (`\<name> [<addr>]` with RT_VCD_FLAG_ESCAPED) over the
+//            declared address range [left:right]. Element
 //            k's planes sit at `mm + k*stride` (and `z + k*stride`, or z null).
 //            `width` / `flags` describe one element, `index` is the first's. One row
 //            keeps the emitted design independent of the array size.
 //   ALIAS    one more reference name for the variable of dump-var index `index`
 //            (registered before or after this row): a $var line on that variable's
 //            identifier code, which LRM 21.7.2.3 allows. `width` / `flags` as VAR.
+//            A one-bit variable is a scalar to a name with no range and a vector
+//            to one with a range, which write its values differently (21.7.2.2),
+//            so those that differ from the variable get a second code.
+// VAR, ARRAY and ALIAS rows also give what the $var line says of the declaration:
+// `var_type`, and `range`, the index range `[msb:lsb]` of a vector or else empty.
 #define RT_VCD_ROW_SCOPE   0u
 #define RT_VCD_ROW_UPSCOPE 1u
 #define RT_VCD_ROW_VAR     2u
@@ -1110,7 +1117,9 @@ typedef struct rt_vcd_row {
     int64_t        right;
     // The number rt_vcd_touch knows the variable by. The design assigns it, and
     // registration asserts that it numbers the variables the same way.
-    uint32_t index;
+    uint32_t    index;
+    const char* var_type;
+    const char* range;
 } rt_vcd_row;
 
 // $dumpfile: record the output path. When `forward` is 0 the path is a right-
@@ -1156,14 +1165,15 @@ void rt_vcd_all(void);
 void rt_vcd_dumpflush(void);
 
 // $dumplimit (LRM §21.7.1.5): stop dumping once the file reaches `bytes` bytes.
-// 0 means unlimited. May be called before or after $dumpvars. The writer checks
-// the count at instant boundaries, so the file never ends mid-instant: it holds
-// the last whole instant that fit plus a `$comment` recording the cutoff, and
+// 0 means unlimited. May be called before or after $dumpvars. The writer admits
+// each unit of text (a header line, a time marker, a section, a value change)
+// against the count, so the file never exceeds it: the dump stops before the first
+// unit that would not fit with the cutoff comment, which records the cutoff, and
 // dumping stays off for the rest of the run ($dumpon / $dumpall do not resume).
 void rt_vcd_limit(uint64_t bytes);
 
 // Final flush of the in-progress instant + output buffer, then close the file.
-// Called on normal simulation end and when a $finish stops the drain.
+// Called by rt_sim_run after the final blocks, however the run ended. The fatal exits call it too.
 void rt_vcd_close(void);
 
 // Called by a fatal signal's handler before the process ends: the file gets every
@@ -2232,8 +2242,9 @@ uint64_t rt_event_timer_take(void* timer);
 //
 // One block per THREAD -- a process body or a fork child, never a task activation
 // (a task runs in its caller's thread, so `process::self()` inside one names the
-// caller). It carries the status word LRM 9.7's `status()` reports, the `await`
-// waiter list, and the descendant tree `kill` / `disable fork` / `wait fork` walk.
+// caller). It carries the status word LRM 9.7's `status()` reports, the threads
+// waiting for it, the descendant tree `kill` and `disable fork` walk, and the
+// count of children `wait fork` waits for.
 //
 // Two storage tiers, because only one of them is dynamic: a statically created
 // process gets a slot in the backend's `clotho.proc_pcb` array (there are exactly
@@ -2243,14 +2254,15 @@ uint64_t rt_event_timer_take(void* timer);
 // a thread is parked on it, exactly as the event pool guarantees.
 //
 // A block outlives its thread while a `process` object still names it, because
-// LRM 9.7 lets a program read `FINISHED` / `KILLED` after the fact. That is the
-// whole reason the block is not simply frame-resident.
-// See docs/design/processes.md.
+// LRM 9.7 lets a program read `FINISHED` / `KILLED` after the fact and `kill` the
+// descendants. It also stays in the tree as long as it has children and something
+// can name it (see `rt_proc_thread_done`). See docs/design/processes.md.
 typedef struct rt_proc {
     // LRM 9.7 `state` in bits 0-2, flags above (RT_PROC_* below).
     uint32_t ctl;
-    // 1 while the thread is live, plus 1 while a `process` object names this block.
-    // A pooled block returns to the freelist when it reaches 0.
+    // 1 while the block is in the tree for its thread (live, or completed and still
+    // holding children), plus 1 while a `process` object names this block. A pooled
+    // block returns to the freelist when it reaches 0.
     uint32_t refs;
     // The activation-node stack whose head is the frame this thread is parked in,
     // which is what `kill` claims. A frame is on it from its start to its end.
@@ -2259,13 +2271,13 @@ typedef struct rt_proc {
     void* waiters;
     // Reserved: this thread's xoshiro256++ state (srandom / get_randstate).
     void* rng;
-    // Reserved: the fork record this thread decrements when killed.
-    void* join_rec;
+    // The frame-resident node of this thread while it is parked in `wait fork`, else null.
+    void* fork_waiter;
     // Weak memo: the `process` object naming this block, or null. Weak so a handle
     // the program has dropped can be collected; the object's finalizer clears it.
     void* obj;
-    // Descendant tree. `parent` always names a live thread or a static block: a
-    // completing thread re-parents its live children before unlinking itself.
+    // Descendant tree. `parent` is the thread that forked this one, unless that
+    // thread's block has left the tree (RT_PROC_ADOPTED).
     struct rt_proc* parent;
     struct rt_proc* first_child;
     struct rt_proc* next_sib;
@@ -2274,6 +2286,8 @@ typedef struct rt_proc {
     // subtree (here, plain memory work) and the force-wake that follows it
     // (generated code, because it touches the scheduler rings) can be separate.
     struct rt_proc* next_marked;
+    // Children this thread forked that have not completed, which `wait fork` waits for.
+    uint32_t live_children;
 } rt_proc;
 
 // LRM 9.7 `process::state`, the values slang's synthesized enum assigns.
@@ -2299,9 +2313,9 @@ enum {
     // The thread suspended ITSELF, so there is no source that could wake it at all
     // and only `resume` can.
     RT_PROC_SELF_PARKED = 1u << 11,
-    // The thread is parked in `wait fork`: it is woken when its last live descendant
-    // completes.
-    RT_PROC_WAIT_FORK = 1u << 12,
+    // `parent` did not fork this thread: its creator's block left the tree and it
+    // moved up, so `parent` does not count it in `live_children`.
+    RT_PROC_ADOPTED = 1u << 12,
     // Another thread could already have read WAITING off this thread, so its next
     // park is no change of state to tell a wait on `status()` about. Generated code
     // sets and clears it; the runtime only preserves it.
@@ -2310,6 +2324,9 @@ enum {
     // cleared by the epilogue of a task some `disable` names, so a fork branch that is
     // directly that task can tell its thread was terminated (LRM 9.6.3). Generated code only.
     RT_PROC_DISABLED_TASK = 1u << 14,
+    // The thread has completed and the block is still in the tree for it: it has
+    // children that something can still reach through it.
+    RT_PROC_DONE = 1u << 15,
 };
 
 // A pooled block for a fork child, linked in as a child of `parent` (which may be
@@ -2322,32 +2339,24 @@ void* rt_proc_alloc(void* parent);
 // descendants but not the caller. A thread that has already completed is skipped.
 // Generated code then force-wakes each one exactly once.
 void* rt_proc_mark_kill(void* pcb, uint32_t with_self);
+// The same for each of the `n` blocks at `pcbs`, as one chain: a program instance's
+// `initial`s (LRM 24.3, 24.7).
+void* rt_proc_mark_kill_list(void* const* pcbs, uint32_t n, uint32_t with_self);
 
-// End `pcb`'s thread: set FINISHED (or KILLED when an abort was marked), re-parent its live
-// children onto its own parent -- LRM 9.6.3 counts descendants of children that
-// already terminated -- and unlink it from the tree. Returns the `await` waiter
-// list head, which generated code walks (the wake pushes onto a codegen-owned
-// ring, so the runtime cannot do it), and clears it.
+// End `pcb`'s thread: set FINISHED (or KILLED when an abort was marked). Returns the
+// `await` waiter list head, which generated code walks (the wake pushes onto a
+// codegen-owned ring, so the runtime cannot do it), and clears it.
 //
-// `fork_waiters_out` receives a SECOND list to wake: the parent's, when the parent
-// is parked in `wait fork` and this completion emptied its subtree. The barrier is
-// exactly `first_child == NULL` thanks to the re-parenting above, and it has to be
-// tested here -- after the unlink, while the parent is still reachable.
-void* rt_proc_complete(void* pcb, void** fork_waiters_out);
+// `fork_waiter_out` receives the node of the parent parked in `wait fork` when this
+// was the last of its children to complete (LRM 9.6.1: the immediate ones), else null.
+void* rt_proc_complete(void* pcb, void** fork_waiter_out);
 
-// Move `from`'s live children under `to`, leaving `from` childless. LRM 24.3's
-// per-program termination: a program `initial` that reaches its end while a
-// SIBLING `initial` of the same program is still running must keep its
-// descendants reachable, because the clause terminates them only once EVERY
-// `initial` of that program has ended. rt_proc_complete would re-parent them onto
-// the ending thread's own parent, which is null for a statically created process,
-// dropping them out of the tree for good; so a program body hands them to its
-// program instance's termination root first -- a static block that is a tree node
-// and never a thread.
-void rt_proc_adopt(void* to, void* from);
-
-// Drop the reference the live thread held. Frees a pooled block whose last
-// reference this was.
+// The completed thread is done with its block. The block leaves the tree when it has
+// no children. It stays while it has some and a `process` object names it, since
+// `kill` on that handle ends them (LRM 9.7); when nothing names it, they move to its
+// parent, which `disable fork` and `kill` higher up reach them through (LRM 9.6.3).
+// So a chain of threads that each fork the next and end holds no blocks for the
+// ended ones. A static block is never freed and keeps its children.
 void rt_proc_thread_done(void* pcb);
 
 // Take / drop the reference a `process` object holds on the block it names. The

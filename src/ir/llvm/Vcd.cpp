@@ -24,6 +24,30 @@ std::string_view dump_leaf(std::string_view name) {
     return dot == std::string_view::npos ? name : name.substr(dot + 1);
 }
 
+// LRM 5.6.1 and 21.7.2.1. A reference is an identifier, so a name that is not a simple
+// identifier is written escaped, with its backslash. A scope name is a scope_identifier,
+// which is any ASCII text, so it is written as it is.
+bool vcd_simple_identifier(std::string_view s) {
+    const auto alpha = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; };
+    if (s.empty() || !alpha(s.front())) {
+        return false;
+    }
+    return std::ranges::all_of(s, [&](char c) { return alpha(c) || (c >= '0' && c <= '9') || c == '$'; });
+}
+
+// The reference of a variable, `name` as written, or of one element of it, `name[index]`. An
+// escaped name ends at white space, so its index follows a space.
+std::string vcd_reference(std::string_view leaf, std::string_view index = {}) {
+    const bool  escaped = !vcd_simple_identifier(leaf);
+    std::string ref     = escaped ? "\\" + std::string(leaf) : std::string(leaf);
+    if (!index.empty()) {
+        ref += escaped ? " [" : "[";
+        ref += index;
+        ref += ']';
+    }
+    return ref;
+}
+
 std::vector<DumpScope> dump_generate_path(std::string_view name) {
     std::vector<DumpScope> path;
     for (auto dot = name.find('.'); dot != std::string_view::npos; dot = name.find('.')) {
@@ -75,7 +99,7 @@ DumpNode dump_package_tree(const Module& mod) {
         const SignalInfo& info = mod.signal(sig);
         if (!info.declared_static() || info.dump_scope.empty() ||
             info.dump_scope.front().kind != DumpScope::Kind::Package ||
-            types::vcd_form(mod.pool, info.type) != types::VcdForm::Value) {
+            types::vcd_form(mod.pool, info.type, info.vcd.var_type) != types::VcdForm::Value) {
             continue;
         }
         dump_node(root, info.dump_scope).items.push_back({ .sig = sig, .alias = nullptr });
@@ -253,7 +277,8 @@ void DesignEmitter::vcd_index_signal(Signal sig, uint32_t& next) {
     if (info.name.empty()) {
         return;
     }
-    if (types::vcd_element_refusal(types::vcd_form(mod_.pool, info.type)) != nullptr) {
+    const types::VcdForm form = types::vcd_form(mod_.pool, info.type, info.vcd.var_type);
+    if (form == types::VcdForm::Omitted || types::vcd_element_refusal(form) != nullptr) {
         return;
     }
     const SignalSlot& s = slot_of(sig);
@@ -452,17 +477,26 @@ struct Emitter::VcdRows {
         return names.emplace(std::string(s), gv).first->second;
     }
 
-    // `label`, `mm` and `z` are the row's pointer members, which `row` leaves unset.
-    void add(const rt_vcd_row& row,
-             std::string_view  label = {},
-             llvm::Constant*   mm    = nullptr,
-             llvm::Constant*   z     = nullptr) {
+    // `label`, `mm`, `z` and what `decl` gives are the row's pointer members,
+    // which `row` leaves unset. A scope row has no `decl`.
+    void add(const rt_vcd_row&                    row,
+             std::string_view                     label = {},
+             const std::optional<types::VcdDecl>& decl  = std::nullopt,
+             llvm::Constant*                      mm    = nullptr,
+             llvm::Constant*                      z     = nullptr) {
         auto* const i32  = llvm::Type::getInt32Ty(mod.getContext());
         auto* const i64  = llvm::Type::getInt64Ty(mod.getContext());
         auto* const none = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(mod.getContext()));
         const auto  word = [&](uint32_t v) -> llvm::Constant* { return llvm::ConstantInt::get(i32, v); };
         const auto  wide = [&](int64_t v) -> llvm::Constant* { return llvm::ConstantInt::getSigned(i64, v); };
         const auto  at   = [&](llvm::Constant* p) -> llvm::Constant* { return p != nullptr ? p : none; };
+        llvm::Constant* var_type = none;
+        llvm::Constant* range    = none;
+        if (decl) {
+            var_type = name(types::vcd_var_type_name(decl->var_type));
+            range    = name(decl->is_vector ? "[" + std::to_string(decl->msb) + ":" + std::to_string(decl->lsb) + "]"
+                                            : std::string());
+        }
         rows.push_back(llvm::ConstantStruct::get(ty,
                                                  { word(row.kind),
                                                    word(static_cast<uint32_t>(label.size())),
@@ -475,7 +509,9 @@ struct Emitter::VcdRows {
                                                    word(row.stride),
                                                    wide(row.left),
                                                    wide(row.right),
-                                                   word(row.index) }));
+                                                   word(row.index),
+                                                   var_type,
+                                                   range }));
     }
 
     llvm::Module&                                       mod;
@@ -581,30 +617,34 @@ void DesignEmitter::vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a)
     if (a.info.name.empty() || index < 0) {
         return;
     }
-    std::string_view leaf = a.info.name;
-    if (const auto pos = leaf.rfind('.'); pos != std::string_view::npos) {
-        leaf = leaf.substr(pos + 1);
-    }
+    // The declared name: the flattened name of the alias carries the hierarchy, and a dot in an
+    // escaped name is not a level of it.
+    const std::string_view leaf = a.info.vcd.name;
     if (mod_.signal(a.target).is_event) {
         rows.add(
           { .kind = RT_VCD_ROW_ALIAS, .width = 1, .flags = RT_VCD_FLAG_EVENT, .index = static_cast<uint32_t>(index) },
-          leaf);
+          vcd_reference(leaf),
+          a.info.vcd);
         return;
     }
     const SignalSlot& s     = slot_of(a.target);
-    const uint32_t    flags = (s.four_state ? RT_VCD_FLAG_FOUR_STATE : 0u) | (a.info.is_net ? RT_VCD_FLAG_NET : 0u) |
-                              (s.is_real ? RT_VCD_FLAG_REAL : 0u);
+    const uint32_t    flags = (s.four_state ? RT_VCD_FLAG_FOUR_STATE : 0u) | (s.is_real ? RT_VCD_FLAG_REAL : 0u);
     if (!s.is_array) {
         rows.add({ .kind = RT_VCD_ROW_ALIAS, .width = s.width, .flags = flags, .index = static_cast<uint32_t>(index) },
-                 leaf);
+                 vcd_reference(leaf),
+                 a.info.vcd);
         return;
     }
-    const Type& at = std::get<Type>(mod_.pool.get(mod_.signal(a.target).type));
+    // By the alias's own declaration: a port's element addresses may differ from
+    // those of the array it shares, element by element from the left.
+    const int64_t left = a.info.vcd.elem_left;
+    const int64_t step = left <= a.info.vcd.elem_right ? 1 : -1;
     for (uint32_t k = 0; k < s.elem_count; ++k) {
-        const int64_t addr = at.left <= at.right ? at.left + static_cast<int64_t>(k) : at.left - static_cast<int64_t>(k);
+        const int64_t addr = left + step * static_cast<int64_t>(k);
         rows.add(
           { .kind = RT_VCD_ROW_ALIAS, .width = s.width, .flags = flags, .index = static_cast<uint32_t>(index) + k },
-          std::string(leaf) + "[" + std::to_string(addr) + "]");
+          vcd_reference(leaf, std::to_string(addr)),
+          a.info.vcd);
     }
 }
 
@@ -615,11 +655,14 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
     if (info.name.empty()) {
         return;
     }
-    std::string leaf = info.name;
-    if (const auto pos = leaf.rfind('.'); pos != std::string::npos) {
-        leaf = leaf.substr(pos + 1);
+    const types::VcdForm form = types::vcd_form(mod_.pool, info.type, info.vcd.var_type);
+    if (form == types::VcdForm::Omitted) {
+        return;
     }
-    const auto gep = [&](llvm::Type* ty, llvm::Constant* base, std::initializer_list<uint32_t> idx) {
+    // The declared name, not the flattened one, which carries the hierarchy and may have a dot
+    // in an escaped name.
+    const std::string_view leaf = info.vcd.name;
+    const auto             gep  = [&](llvm::Type* ty, llvm::Constant* base, std::initializer_list<uint32_t> idx) {
         std::vector<llvm::Constant*> v;
         for (const uint32_t i : idx) {
             v.push_back(b_.getInt32(i));
@@ -632,13 +675,13 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
                    .width = 1,
                    .flags = RT_VCD_FLAG_EVENT | hide,
                    .index = static_cast<uint32_t>(vcd_index_[static_cast<uint32_t>(sig)]) },
-                 leaf,
+                 vcd_reference(leaf),
+                 info.vcd,
                  gep(slot_of(sig).slot_ty, storage_address(slot_of(sig)), { 0, 0 }));
         return;
     }
     const SignalSlot& s = slot_of(sig);
     // Compiler-synthesized temporaries (SourceLoc{0}) are skipped.
-    const types::VcdForm form = types::vcd_form(mod_.pool, info.type);
     if (const char* what = types::vcd_element_refusal(form); what != nullptr) {
         if (info.loc == SourceLoc{ 0 }) {
             return;
@@ -646,13 +689,13 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
         throw BackendError{ ErrorReason::Unsupported,
                             std::string("VCD dump of ") + what + " signal '" + info.name + "' is not supported" };
     }
-    const uint32_t  flags   = (s.four_state ? RT_VCD_FLAG_FOUR_STATE : 0u) | (info.is_net ? RT_VCD_FLAG_NET : 0u) |
-                              (s.is_real ? RT_VCD_FLAG_REAL : 0u) | hide;
+    const uint32_t  flags   = (s.four_state ? RT_VCD_FLAG_FOUR_STATE : 0u) | (s.is_real ? RT_VCD_FLAG_REAL : 0u) | hide;
     const auto      index   = static_cast<uint32_t>(vcd_index_[static_cast<uint32_t>(sig)]);
     llvm::Constant* storage = storage_address(s);
     if (!s.is_array) {
         rows.add({ .kind = RT_VCD_ROW_VAR, .width = s.width, .flags = flags, .index = index },
-                 leaf,
+                 vcd_reference(leaf),
+                 info.vcd,
                  gep(s.slot_ty, storage, { 0, 0 }),
                  s.has_z ? gep(s.slot_ty, storage, { 0, 1 }) : nullptr);
         return;
@@ -665,15 +708,17 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
                             "VCD dump of multidimensional array '" + info.name + "' is not supported" };
     }
     const auto  stride = static_cast<uint32_t>(layout_of(s.slot_ty).extent().bytes);
+    // An escaped leaf takes its backslash and the index after a space (vcd_array).
     rows.add({ .kind   = RT_VCD_ROW_ARRAY,
                .width  = s.width,
-               .flags  = flags,
+               .flags  = flags | (vcd_simple_identifier(leaf) ? 0u : RT_VCD_FLAG_ESCAPED),
                .count  = s.elem_count,
                .stride = stride,
                .left   = at.left,
                .right  = at.right,
                .index  = index },
              leaf,
+             info.vcd,
              gep(s.slot_ty, storage, { 0, 0 }),
              s.has_z ? gep(s.slot_ty, storage, { 0, 1 }) : nullptr);
 }

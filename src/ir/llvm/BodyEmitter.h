@@ -1994,8 +1994,6 @@ private:
 
     llvm::Value* emit_abort_pending();
 
-    void emit_wait_abort_exit(llvm::BasicBlock* leave);
-
     llvm::Value* proc_arg();
 
     // The address of member `M` of the rt_proc at `pcb`.
@@ -2006,7 +2004,11 @@ private:
 
     llvm::Value* proc_pcb_slot(uint32_t proc_index);
 
-    llvm::Value* program_root_pcb(llvm::Value* inst);
+    // End what the `initial`s of program instance `inst` forked (LRM 24.3), and with
+    // `with_self` the `initial`s too (24.7).
+    void emit_program_kill(uint32_t inst, bool with_self);
+
+    llvm::GlobalVariable* program_initials_table();
 
     void emit_proc_state(uint32_t from, uint32_t to);
 
@@ -2036,7 +2038,9 @@ private:
 
     void emit_polls_with_suspend();
 
-    void lower_proc_kill(llvm::Value* target, bool with_self, bool branch_on_self = true);
+    void emit_proc_wake_marked(llvm::Value* chain);
+
+    void lower_proc_kill(llvm::Value* target, bool with_self);
 
     llvm::Value* proc_wait_node();
 
@@ -2047,6 +2051,11 @@ private:
     void emit_proc_suspend(llvm::Value* pcb);
 
     void emit_proc_resume(llvm::Value* pcb);
+
+    void emit_proc_wait_woken(llvm::Value*               detached,
+                              llvm::function_ref<void()> drop,
+                              llvm::BasicBlock*          park,
+                              llvm::BasicBlock*          done);
 
     void lower_wait_fork();
 

@@ -904,6 +904,7 @@ std::string Lowerer::format_typename(const slang::ast::Type& type) {
     printer.options.anonymousTypeStyle = slang::ast::TypePrintingOptions::SystemName;
     printer.options.elideScopeNames = false;
     printer.options.skipScopedTypeNames = false;
+    printer.options.typenameStyle       = true;
     printer.append(type);
     return printer.toString();
 }
@@ -1843,20 +1844,18 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
         return lower_array_query(call, b, l);
     }
 
-    // $isunbounded (LRM 20.6.1): 1 if the operand is the unbounded literal
+    // $isunbounded (LRM 20.6.3): 1 if the operand is the unbounded literal
     // `$` or a parameter whose value is `$`, else 0. slang leaves the
     // argument unevaluated and answers from its type / the referenced
     // ParameterSymbol's value, so the call always folds to a 1-bit constant.
-    // The sole non-integer result is a hierarchical operand, which slang
-    // refuses to constant-evaluate.
     if (name == "$isunbounded") {
         const slang::ConstantValue cv = fold_const(call, Fold::Required);
         if (cv.isInteger()) {
             return b.constant(svint_to_ref(cv.integer(), lower_type(*call.type)), l);
         }
-        // TODO: $isunbounded of a hierarchical reference (LRM 20.6.1). Needs a
-        // constant-evaluation context that resolves across instances.
-        unsupported("$isunbounded of a hierarchical reference is not supported");
+        throw LowerError{ ErrorReason::Illegal,
+                          "argument to $isunbounded must be a parameter name (LRM 20.6.3)",
+                          to_source_span(call.arguments()[0]->sourceRange) };
     }
 
     // $typename (LRM 20.6.1): the operand's resolved type name as a string

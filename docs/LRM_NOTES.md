@@ -3356,8 +3356,7 @@ randsequence").
 
 - `'sh8000_0000` is positive 2147483648 and at least 33 bits wide: an unsized number has "at least
 the minimum width needed to properly represent the value, including a sign bit". Against it, the
-`s` designator leaves the bit pattern alone, and `4'shf` is -1. Deviation: Clotho reads it as
-negative (#752).
+`s` designator leaves the bit pattern alone, and `4'shf` is -1.
 - `{'1, 1'b0}` is legal and equals `2'b10`: the unsized numbers of 11.4.12 are those of 5.7.1, "a
 simple decimal number or a number with a base specifier but no size specification", and `'1` is
 neither. Against it, 5.7.1 also calls `'1` "an unsized unsigned single-bit value".
@@ -3540,7 +3539,7 @@ a string wherever it stands, so `v = {{0{"a"}}, "bc"}` with a vector `v` needs a
 11.4.12.1 allows a zero replication beside a sized operand for parameterized code.
 - `s = c ? "yes" : "no";` gives `"no"` for a false `c` and `""` for an unknown one: each literal is
 assigned to a string. `{s, c ? "a" : "b"}` is legal too. Against it, 11.4.11 alone gives an
-integral value, which would need a cast. Deviation: Clotho merges the literals' bits (#756).
+integral value, which would need a cast.
 
 Ruled by the LRM judges (Inferred).
 
@@ -4103,6 +4102,9 @@ Ruled by the LRM judges (Inferred).
 - `$fopen` without a type truncates, and `w+` and `a+` files can be read: each appending row of the
 table says "Append", and update means "reading and writing". Against it, 21.3.4 allows reading
 "only if" the file was opened with an `r` or `r+` type.
+- A file opened with `a` or `a+` is at its end after `$fopen`, so `$ftell` gives its size and a
+read before a `$rewind` or `$fseek` gives EOF: Table 21-6 opens it "at EOF" (Inferred, not by
+the judges). Against it, C leaves the position of the first read open, and glibc starts at 0.
 - Text written to a byte array fills it from the left bound and zeroes the rest: an assignment sets
 its whole target. Against it, 5.9 names no fill value for arrays.
 - A dynamic array or queue of `byte` is a legal target and is resized to the text; an associative
@@ -4140,7 +4142,7 @@ too.
 failed `$fopen`. Against it, "the most recent file I/O operation" is unqualified. Deviation:
 some failures are not recorded (#298).
 - `$ftell` is one less after `$ungetc`, and stays 0 at the start: it gives where the next operation
-reads. Against it, "The file itself is unchanged". Deviation: it gives -1 at the start (#800).
+reads. Against it, "The file itself is unchanged".
 - `$fseek` with an operation other than 0, 1 or 2 returns -1 and does not move. Against it, no
 sentence calls it an error.
 
@@ -4201,7 +4203,8 @@ tasks and named or generate blocks belong to their module. Against it, 23.6 call
 Deviation: only the whole design is dumped (#62).
 - A block is no argument of `$dumpvars`: arguments "can specify entire modules or individual
 variables". Against it, they "specify which scopes of the model to dump".
-- `$dumpoff` leaves out reals, which have no x, and events, which would read as triggered. Against
+- `$dumpoff` leaves out reals, which have no x, and events, which would read as triggered, except an
+event that triggered in the step while dumping was on (21.7.1.4 records those changes). Against
 it, "every selected variable is dumped as an x value". Deviation: a real is written as `rNaN`.
 - `$dumpon` while on, `$dumpoff` while off, and either before `$dumpvars` write nothing, and so does
 `$dumpall` while off: nothing is recorded outside "the simulation period during which the dump
@@ -4233,10 +4236,16 @@ maintainer.
 interfaces are omitted, since only "some SystemVerilog types can be dumped". A net of a
 user-defined nettype follows its data type. Against it, `%p` can print an unpacked union.
 - `realtime` is written as `realtime`, and `wire logic [3:0]` as `wire`. Against it, `realtime` is
-a synonym of `real`, and the type table maps `logic` to `reg`. Deviation: var types are wrong
-(#766).
+a synonym of `real`, and the type table maps `logic` to `reg`.
 - An event appears only if it was triggered. Against it, `$dumpvars` lists "all variables dumped".
 - A name is written without a backslash when it is legal without one, and escaped otherwise.
+- Names share an identifier code only if their values are written in the same format (21.7.2.2:
+"Each type is dumped in its own format"), have one size and are equal whenever one is dumped. So a
+scalar and a `[0:0]` vector of one value have two codes. Against it, 21.7.2.3 b) lets names "be
+mapped" to one code and states no condition.
+- Each `$var` line gives the net type its name was declared with, also for nets the simulator merges
+(23.3.3.7); an `interconnect` takes that of the net it merges with. Against it, the merged net "shall
+be that of the dominating net".
 
 Ruled by the LRM judges (Inferred).
 
@@ -4316,15 +4325,13 @@ The base is part of the type. Against it, the rule names only signing. Deviation
 - One `$` stands for the whole of the array's name, `int$[0:1][0:2]`, and other arrays print as
 declared: `int$[$]`, `int$[]`, `int$[string]`. Against it, no rule mentions the latter.
 - The prefix is the hierarchical instance name, `top.s1.t_5`: each instance "creates a unique
-type". Against it, a module's name would fit the examples too. Deviation: the module is printed
-(#819), and a class loses its package (#817).
+type". Against it, a module's name would fit the examples too.
 - `reg` prints as `logic` and `realtime` as `real`, the two "denote the same type" rule. Against it,
-only typedefs are said to be resolved. Deviation: the source keyword is printed (#821).
+only typedefs are said to be resolved.
 - A class prints its scoped name, a net its data type, a handle its declared class, and a
 specialization adds its parameter values. The result of an operator is a plain vector, `bit
 signed[31:0]` for two `int`s, as computed values are `[n-1:0]`. Against it, `int` is as natural.
-Deviations: the operand type is kept (#820), and a typedef name is printed for a struct or enum
-alias (#783).
+Deviation: the operand type is kept (#820).
 
 Ruled by the LRM judges (Inferred).
 
