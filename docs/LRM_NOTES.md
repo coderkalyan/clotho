@@ -1405,11 +1405,16 @@ Ruled by the LRM judges (Inferred). Code: `src/lower/Assign.cpp`.
 ## 87. Coverage option values the standard gives no range (19.7, 19.10, 19.5.3)
 
 A negative `goal` or `at_least` is legal, and a negative `at_least` covers every bin from the
-start. `auto_bin_max = 0` is legal and creates no automatic bins for a coverpoint that is not of an enum type; an enum has one bin per
-constant whatever the option says (19.5.3). In a covergroup definition
-Clotho refuses all of these as unsupported.
+start. `auto_bin_max = 0` is legal and creates no automatic bins for a coverpoint that is not of an
+enum type; an enum has one bin per constant whatever the option says (19.5.3). In a covergroup
+definition Clotho refuses a negative `goal` or `at_least` as unsupported.
 
-Ruled by the LRM judges (Inferred). Code: `src/lower/Coverage.cpp`.
+A negative `auto_bin_max` has no meaning in 19.5.3 or 19.7, and neither forbids it. Clotho
+reports an error that names the option and its value when a coverpoint needs automatic bins
+whose number depends on it, which an enum coverpoint's does not (19.5.3). Where none does, the
+value has no effect.
+
+Ruled by the LRM judges (Inferred), except for the error. Code: `src/lower/Coverage.cpp`.
 
 ## 88. Characters of a number in `$fscanf`, `$sscanf` and `$value$plusargs` (21.3.4.3, 21.6, 5.7.1, 11.4.3)
 
@@ -3190,6 +3195,13 @@ and an identifier declares "only one item within a scope". Against it, 23.9 does
 coverpoints.
 - An unpacked array inside a bin's braces stands for its elements, as in an `inside` set, to which
 19.5.1 refers (11.4.13). Against it, 19.5.1.2 already has a form for arrays.
+- On a signed coverpoint, a range with one signed and one unsigned integer end and no `$` is one of
+bit patterns of the coverpoint's type, as 11.8.1 compares operands of which one is unsigned; 19.5.7
+does not say in which type such ends are ordered. An end the type can hold stands for its pattern,
+and an upper end above the largest pattern is clipped to it. A lower end above the largest pattern,
+a negative end the type cannot hold, or reversed patterns leave the range empty. On a signed byte,
+`[-3:8'hFE]` is -3 to -2, `[0:8'hFF]` is every value and `[-2:8'h03]` is empty. `$` is the type's
+own extreme in the type's order, so `[8'hFE:$]` is -2 to 127 (`cover_values_in_type`).
 
 Ruled by the LRM judges (Inferred).
 
@@ -3248,8 +3260,7 @@ Ruled by the LRM judges (Inferred).
 
 - `get_coverage()` looks at `type_option.weight` and `get_inst_coverage()` at `option.weight` to
 choose 0.0 or 100.0 for an empty item: a type method has no instance. Against it, 19.11 says "the
-covergroup's weight" for both. Deviation: a coverpoint's `get_inst_coverage()` ignores the
-instance's weight (#294).
+covergroup's weight" for both.
 - If all unmerged instance weights are 0 the result is 0.0, or 100.0 if the type weight is 0: "Any
 zero denominator in the coverage calculation". Against it, 19.11.1 says this of coverpoints only
 for no bins.
