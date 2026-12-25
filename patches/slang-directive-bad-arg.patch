@@ -1,0 +1,122 @@
+diff --git a/include/slang/parsing/Preprocessor.h b/include/slang/parsing/Preprocessor.h
+index 88d571c..08e4784 100644
+--- a/include/slang/parsing/Preprocessor.h
++++ b/include/slang/parsing/Preprocessor.h
+@@ -211,13 +211,13 @@ private:
+     Trivia handleElseDirective(Token directive);
+     Trivia handleEndIfDirective(Token directive);
+     Trivia handleTimeScaleDirective(Token directive);
+-    Trivia handleDefaultNetTypeDirective(Token directive);
++    std::pair<Trivia, Trivia> handleDefaultNetTypeDirective(Token directive);
+     Trivia handleLineDirective(Token directive);
+     Trivia handleUndefDirective(Token directive);
+     Trivia handleUndefineAllDirective(Token directive);
+     Trivia handleBeginKeywordsDirective(Token directive);
+     Trivia handleEndKeywordsDirective(Token directive);
+-    Trivia handleUnconnectedDriveDirective(Token directive);
++    std::pair<Trivia, Trivia> handleUnconnectedDriveDirective(Token directive);
+     Trivia handleNoUnconnectedDriveDirective(Token directive);
+     Trivia handleCellDefineDirective(Token directive);
+     Trivia handleEndCellDefineDirective(Token directive);
+diff --git a/source/parsing/Preprocessor.cpp b/source/parsing/Preprocessor.cpp
+index 6a3f71d..966056b 100644
+--- a/source/parsing/Preprocessor.cpp
++++ b/source/parsing/Preprocessor.cpp
+@@ -459,9 +459,13 @@ Token Preprocessor::handleDirectives(Token token) {
+                     case SyntaxKind::TimeScaleDirective:
+                         trivia.push_back(handleTimeScaleDirective(token));
+                         break;
+-                    case SyntaxKind::DefaultNetTypeDirective:
+-                        trivia.push_back(handleDefaultNetTypeDirective(token));
++                    case SyntaxKind::DefaultNetTypeDirective: {
++                        auto [directiveTrivia, skipped] = handleDefaultNetTypeDirective(token);
++                        trivia.push_back(directiveTrivia);
++                        if (skipped)
++                            trivia.push_back(skipped);
+                         break;
++                    }
+                     case SyntaxKind::LineDirective:
+                         trivia.push_back(handleLineDirective(token));
+                         break;
+@@ -484,9 +488,13 @@ Token Preprocessor::handleDirectives(Token token) {
+                             trivia.push_back(skipped);
+                         break;
+                     }
+-                    case SyntaxKind::UnconnectedDriveDirective:
+-                        trivia.push_back(handleUnconnectedDriveDirective(token));
++                    case SyntaxKind::UnconnectedDriveDirective: {
++                        auto [directiveTrivia, skipped] = handleUnconnectedDriveDirective(token);
++                        trivia.push_back(directiveTrivia);
++                        if (skipped)
++                            trivia.push_back(skipped);
+                         break;
++                    }
+                     case SyntaxKind::NoUnconnectedDriveDirective:
+                         trivia.push_back(handleNoUnconnectedDriveDirective(token));
+                         break;
+@@ -1202,7 +1210,7 @@ Trivia Preprocessor::handleLineDirective(Token directive) {
+     return Trivia(TriviaKind::Directive, result);
+ }
+ 
+-Trivia Preprocessor::handleDefaultNetTypeDirective(Token directive) {
++std::pair<Trivia, Trivia> Preprocessor::handleDefaultNetTypeDirective(Token directive) {
+     checkOutsideDesignElement(directive);
+ 
+     Token netType;
+@@ -1231,14 +1239,22 @@ Trivia Preprocessor::handleDefaultNetTypeDirective(Token directive) {
+             break;
+     }
+ 
++    Trivia skipped;
+     if (!netType) {
+         auto loc = directive.location() + directive.rawText().length();
+         addDiag(diag::ExpectedNetType, loc);
+         netType = Token::createMissing(alloc, TokenKind::WireKeyword, loc);
++        // Consume the invalid argument so the parser does not report it again
++        // as a syntax error (IEEE 1800-2023 22.8).
++        if (peek().kind != TokenKind::EndOfFile && peek().kind != TokenKind::Directive &&
++            peek().isOnSameLine()) {
++            SmallVector<Token, 2> bad{consume()};
++            skipped = Trivia(TriviaKind::SkippedTokens, bad.copy(alloc));
++        }
+     }
+ 
+     auto result = alloc.emplace<DefaultNetTypeDirectiveSyntax>(directive, netType);
+-    return Trivia(TriviaKind::Directive, result);
++    return {Trivia(TriviaKind::Directive, result), skipped};
+ }
+ 
+ Trivia Preprocessor::handleUndefDirective(Token directive) {
+@@ -1379,7 +1395,7 @@ std::pair<Trivia, Trivia> Preprocessor::handleProtectedDirective(Token directive
+     return {createSimpleDirective(directive), skippedTrivia};
+ }
+ 
+-Trivia Preprocessor::handleUnconnectedDriveDirective(Token directive) {
++std::pair<Trivia, Trivia> Preprocessor::handleUnconnectedDriveDirective(Token directive) {
+     checkOutsideDesignElement(directive);
+ 
+     Token strength;
+@@ -1393,14 +1409,22 @@ Trivia Preprocessor::handleUnconnectedDriveDirective(Token directive) {
+             break;
+     }
+ 
++    Trivia skipped;
+     if (!strength) {
+         auto loc = directive.location() + directive.rawText().length();
+         addDiag(diag::ExpectedDriveStrength, loc);
+         strength = Token::createMissing(alloc, TokenKind::Pull0Keyword, loc);
++        // Consume the invalid argument so the parser does not report it again
++        // as a syntax error (IEEE 1800-2023 22.9).
++        if (peek().kind != TokenKind::EndOfFile && peek().kind != TokenKind::Directive &&
++            peek().isOnSameLine()) {
++            SmallVector<Token, 2> bad{consume()};
++            skipped = Trivia(TriviaKind::SkippedTokens, bad.copy(alloc));
++        }
+     }
+ 
+     auto result = alloc.emplace<UnconnectedDriveDirectiveSyntax>(directive, strength);
+-    return Trivia(TriviaKind::Directive, result);
++    return {Trivia(TriviaKind::Directive, result), skipped};
+ }
+ 
+ Trivia Preprocessor::handleNoUnconnectedDriveDirective(Token directive) {

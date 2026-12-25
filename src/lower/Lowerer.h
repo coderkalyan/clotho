@@ -312,6 +312,9 @@ bool is_process_class(const slang::ast::ClassType& clt);
 // `super.new(default)` (LRM 8.17). slang gives it no body and no `this`.
 bool is_implicit_default_ctor(const slang::ast::SubroutineSymbol& ctor);
 
+// Whether `cgt` is declared in a class (LRM 19.4).
+bool is_embedded(const slang::ast::CovergroupType& cgt);
+
 // The base construction that is part of constructing a class (LRM 8.7, 8.13, 8.15,
 // 8.17), however it is spelled. Lowering alone asks for it: the scans of called code
 // follow written calls, so they do not see a base constructor that isn't written as
@@ -1623,6 +1626,11 @@ public:
     [[nodiscard]] std::span<const Diagnostic> recovered_diags() const {
         return diags_;
     }
+    // The first port that only the missing --allow-port-coercion refuses. Raised once
+    // every instance has passed, so a port that cannot be coerced is reported as that.
+    [[nodiscard]] const std::optional<LowerError>& port_needs_flag() const {
+        return port_needs_flag_;
+    }
     [[nodiscard]] bool poisoned() const {
         return poisoned_;
     }
@@ -2267,6 +2275,9 @@ private:
     void init_global_scope_signals(const Scope& scope);
 
     void build_inout_aliases(const InstanceSymbol& inst);
+
+    enum class PortShare : uint8_t { Ok, SelectPort, OtherWidth, NotWholeSignal };
+    static PortShare port_share(const PortSymbol& p, const Expression& conn);
 
     bool needs_port_coercion(const PortConnection& pc, const PortSymbol& p);
 
@@ -5467,7 +5478,9 @@ private:
 
     static bool is_array_lvalue_shape(const Expression& e);
 
-    bool array_copy_may_overlap(const Expression& dst, const Expression& src);
+    static bool selects_property(const Expression& e);
+
+    bool may_share_storage(const Expression& a, const Expression& b);
 
     ir::Place array_copy_source(const Expression& dst,
                                 const Expression& src,
@@ -5817,13 +5830,15 @@ private:
     // The signal a dump shows for each dumped formal (declare_static_formal).
     ankerl::unordered_dense::map<const FormalArgumentSymbol*, ir::Signal> formal_mirror_sigs_;
 
-    // An object handle paired with the class type that selects its layout, for
-    // the two scoped implicit-`this` overrides (ctor_this_ / default_arg_this_,
-    // declared with the rest of the state at the bottom of the class). Defined
-    // here, ahead of the member-function signatures that name it.
-    struct CtorThis {
+    // An object handle paired with the class type that selects its layout: what
+    // `this` means (current_object). Defined here, ahead of the member-function
+    // signatures that name it.
+    struct ThisObject {
         ir::Index handle;
         ir::Ref   cls;
+        // Whether a written `this` means it, as in a default argument value (LRM 8.11,
+        // 13.5.3). A property initializer may not write `this`.
+        bool names_this = false;
     };
 
     // The queue handle / type `$` resolves against while lowering the bounds of
@@ -6144,7 +6159,12 @@ private:
 
     ir::Index lower_copy_class(const slang::ast::CopyClassExpression& cc, hir::Builder& b);
 
-    void emit_class_body_copy(ir::Index dst, ir::Index src, ir::Ref class_ref, hir::Builder& b, ir::SourceLoc l);
+    void emit_class_body_copy(const slang::ast::ClassType& clt,
+                              ir::Index                    dst,
+                              ir::Index                    src,
+                              ir::Ref                      class_ref,
+                              hir::Builder&                b,
+                              ir::SourceLoc                l);
 
     ir::FunctionId copy_thunk_id(const slang::ast::ClassType& clt, ir::Ref class_ref);
 
@@ -6220,18 +6240,20 @@ private:
                         hir::Builder&                      b,
                         ir::SourceLoc                      l);
 
-    void emit_base_construction(const slang::ast::ClassType&       clt,
-                                ir::Index                          handle,
-                                hir::Builder&                      b,
-                                ir::SourceLoc                      l,
-                                std::span<const Expression* const> passed = {});
+    void emit_construction_start(const slang::ast::ClassType&       clt,
+                                 ir::Index                          handle,
+                                 hir::Builder&                      b,
+                                 ir::SourceLoc                      l,
+                                 std::span<const Expression* const> passed = {});
 
     void check_default_base_ctor(const slang::ast::ClassType& clt);
 
-    void emit_class_property_inits(const slang::ast::ClassType& clt,
-                                   ir::Index                    handle,
-                                   ir::Ref                      class_ref,
-                                   hir::Builder&                b);
+    void emit_class_property_inits(const slang::ast::ClassType& clt, ir::Index handle, hir::Builder& b);
+
+    // What `this` means where lowering stands (LRM 8.11): the object of the
+    // innermost default argument value or property initializer, else the method's
+    // own. Nullopt outside a class.
+    std::optional<ThisObject> current_object(hir::Builder& b, ir::SourceLoc l);
 
     std::optional<ir::Index> lower_process_method(const CallExpression&   call,
                                                   const SubroutineSymbol& sub,
@@ -6319,8 +6341,7 @@ private:
                                                  const SubroutineSymbol& sub,
                                                  hir::Builder&           b);
 
-    std::optional<CtorThis> default_arg_recv(const SubroutineSymbol&  sub,
-                                             std::optional<ir::Index> this_val);
+    std::optional<ThisObject> default_arg_recv(const SubroutineSymbol& sub, std::optional<ir::Index> this_val);
 
     std::pair<ir::Index, const slang::ast::ClassType*> implicit_this(hir::Builder& b, ir::SourceLoc l);
 
@@ -6553,9 +6574,10 @@ private:
         ir::Place               temp;
         const Expression*       actual;
         const slang::ast::Type* formal_ty;
-        // default_arg_this_ where the actual was built: a default one is evaluated in the
+        // this_object_ where the actual was built: a default one is evaluated in the
         // scope of the subroutine's declaration then and now (LRM 13.5.3).
-        std::optional<CtorThis> default_this;
+        std::optional<ThisObject> this_object;
+        bool                      only_if_changed = false; // a container, assigned if it differs
     };
 
     std::vector<ir::Operand> build_call_args(std::span<const FormalArgumentSymbol* const> formals,
@@ -6563,7 +6585,7 @@ private:
                                              std::vector<CopyOutArg>&                     outs,
                                              hir::Builder&                                b,
                                              ir::SourceLoc                                l,
-                                             const std::optional<CtorThis>&               recv = std::nullopt);
+                                             const std::optional<ThisObject>&             recv = std::nullopt);
 
     ir::Place agg_input_actual(const Expression& src, ir::Ref pty, hir::Builder& b, ir::SourceLoc l);
 
@@ -6571,7 +6593,20 @@ private:
 
     bool place_in_container_payload(const Expression& e);
 
-    bool container_actual_needs_temp(const Expression& actual, ir::Ref actual_ty, ir::Ref formal_ty);
+    bool passes_own_storage(std::span<const FormalArgumentSymbol* const> formals,
+                            std::span<const Expression* const>           actuals,
+                            size_t                                       i,
+                            ir::Ref                                      formal_ty);
+
+    static const Expression& argument_source(const Expression& actual);
+
+    static bool selects_entry(const Expression& e);
+
+    static bool is_dpi_import(const FormalArgumentSymbol& formal);
+
+    bool import_may_take_storage(std::span<const FormalArgumentSymbol* const> formals,
+                                 std::span<const Expression* const>           actuals,
+                                 size_t                                       i);
 
     void emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
@@ -7063,6 +7098,7 @@ private:
     const InferredClockMap* inferred_clocks_ = nullptr;
     // Port coercion (LRM 23.3.3.1); see set_allow_port_coercion.
     bool allow_port_coercion_ = false;
+    std::optional<LowerError> port_needs_flag_;
     // See set_merge_ports.
     bool merge_ports_ = true;
     // The ports build_inout_aliases coerced to inout: wire_ports copies nothing for them.
@@ -7098,33 +7134,28 @@ private:
     // QueueDollarCtx). Nullopt outside one; scoped by Restore, never assigned
     // bare.
     std::optional<QueueDollarCtx> queue_dollar_;
-    // The object under construction while a non-static property's DECLARATION
+    // What `this` means where the frame's own does not (current_object). One is the
+    // object under construction while a non-static property's DECLARATION
     // initializer is lowered, plus the allocated class type that selects its vtable
     // layout. LRM 8.7 runs those initializers as part of construction ("each
     // property defined in the class shall be initialized to its explicit default
     // value"), so `this` is in scope there and a bare `f()` in an initializer is an
-    // ordinary method call. emit_class_property_inits lowers them at the `new` site
+    // ordinary method call. emit_class_property_inits can lower them at a `new` site
     // though, which has no method frame to carry `this` — and whose frame `this`, if
     // it has one, belongs to a DIFFERENT object. Nullopt outside a property
     // initializer; scoped by Restore, never assigned bare.
-    // (CtorThis is defined next to class Restore, ahead of the member-function
+    //
+    // A DEFAULT argument value has one too. LRM 13.5.3 binds it in the scope of the
+    // subroutine DECLARATION, so an implicit `this` inside one names the CALL's
+    // receiver, never the caller's own `this`. slang materializes an omitted actual
+    // as the formal's cached default expression (CallExpression::bindArgs), which
+    // build_call_args detects by pointer identity.
+    //
+    // One scope for both, so the innermost of the two wins: a `new` inside a default
+    // value initializes the new object's properties against that object.
+    // (ThisObject is defined next to class Restore, ahead of the member-function
     // signatures that name it.)
-    std::optional<CtorThis> ctor_this_;
-    // The receiver context a DEFAULT argument expression evaluates against. LRM
-    // 13.5.3 binds a default in the scope of the subroutine DECLARATION, so an
-    // implicit `this` inside one — a bare method call or property reference of the
-    // callee's class — names the CALL's receiver, never the caller's own `this`.
-    // slang materializes an omitted actual as the formal's cached default
-    // expression (CallExpression::bindArgs), which build_call_args detects by
-    // pointer identity and scopes this override around lowering exactly that
-    // actual. Without it the caller's `this` was dispatched with the callee
-    // class's slot number: past the end of a smaller vtable that is the easyUVM
-    // begin_event.trigger() SIGSEGV, and inside a same-shape one a silent read of
-    // the wrong object. Nullopt outside a default-argument expression; scoped by
-    // Restore, never assigned bare. Checked ahead of ctor_this_ everywhere: a
-    // default is the innermost context, and the object under construction is a
-    // different object whenever the receiver was spelled out.
-    std::optional<CtorThis> default_arg_this_;
+    std::optional<ThisObject> this_object_;
     // Accumulates the declaration initializers (LRM 6.8) of the instance being lowered
     // into a run-once pre-init process owned by that instance. lower_instance closes
     // it (finalize_preinit) before descending into a child and at the end of the

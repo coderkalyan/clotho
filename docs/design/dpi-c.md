@@ -13,10 +13,10 @@ changes first.
 - `--dpi-lib` dispatches by **file format**, not by import-vs-export: `.so`
   (`dlopen`) or `.o`/`.a` (JIT-linked via ORC's own linker, both
   directions).
-- 1-D open arrays (LRM 35.5.6.2) work in every direction for import, except
+- 1-D open arrays (LRM 35.5.6.1) work in every direction for import, except
   that a dynamic-array actual for an `output` formal is illegal (LRM 7.7); a
-  named-scalar element is zero-copy, a packed element marshals through
-  constant-trip inline LLVM IR at any width.
+  packed element marshals through constant-trip inline LLVM IR at any width.
+  #583 lists the actuals that do not work yet.
 - DPI tasks: T1 (zero-time case) landed both directions, byte-identical to
   verilator.
 
@@ -168,7 +168,16 @@ changes first.
   accessors (all directions) are pure C over the canonical layout — no
   compiler/IR coupling — so DPI C that `#include`s `svdpi.h` and calls the
   real API now links, not just C that pokes the raw layout.
-- Open arrays: a named-scalar element is zero-copy; a packed element
+- Open arrays: a formal takes its actual's type and range (35.6.1.1) and is
+  passed as an ordinary argument, through a temporary and an assignment on
+  return. The backend only describes storage and marshals elements.
+- C is handed the actual itself only where no temporary could be told apart
+  (`import_may_take_storage`): the import is not `context`, the actual is a
+  whole variable, and no other argument can share its storage while one of the
+  two is written. If something waits on such an `output` / `inout` actual, its
+  value from before the call is kept to compare with, and waiters are woken on
+  a change.
+- A named-scalar element is zero-copy; a packed element
   marshals via inline LLVM IR at any width (a constant-trip loop, since the
   array size is compile-time-constant for a fixed unpacked array) rather
   than a width-specialized C fast path. An earlier C-marshal implementation

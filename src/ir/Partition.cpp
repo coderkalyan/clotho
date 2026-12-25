@@ -719,7 +719,7 @@ private:
                     .self_start              = src.self_start,
                     .starts_after_procedures = src.starts_after_procedures,
                     .reactive_home           = src.reactive_home,
-                    .spawn_root              = src.spawn_root,
+                    .caller_kind             = src.caller_kind,
                     .event_net               = src.event_net,
                     .span                    = src.span,
                     .ir                      = src.ir.rebased(loc),

@@ -435,6 +435,16 @@ FetchContent_Declare(
   # the lowerer reads the literal itself (is_unbounded_bound), and a string has no lowest
   # or highest value, so that side bounds nothing. Not upstream.
   #
+  # slang-class-super-new-block: slang found a `super.new` only as the constructor's
+  # first statement itself, so one inside `begin ... end` or after a label (LRM 8.15's
+  # first statement executed) was not taken for the base constructor call, and a base
+  # class with required arguments reported that nothing called it. Not upstream.
+  #
+  # slang-class-inherited-iface-impl: an inherited method that does not match the
+  # interface class a subclass implements (LRM 8.26) was reported on the base class's
+  # declaration, which is legal by itself. It is now reported at the `implements`
+  # clause, with a note at the inherited method. Not upstream.
+  #
   # slang-bits-class-handle: `$bits` of an expression that is, or holds, a class handle
   # (IEEE 1800-2023 20.6.2) folded to the size of the handle's declared class in every
   # constant context: a parameter, a packed dimension, a generate condition, and Clotho's
@@ -444,6 +454,18 @@ FetchContent_Declare(
   # one is, which a variable has no value for, so it is no constant: slang reports it where
   # one is required, and Clotho refuses the rest (Lowerer::bits_of_expr). The data-type
   # form keeps its size. Not upstream.
+  #
+  # slang-bits-dynamic-call: IEEE 1800-2023 20.6.2 says "It shall be an error to enclose a
+  # function that returns a dynamically sized data type". slang accepted such a call as the
+  # operand of `$bits`, folding one that returns a queue to the element's width and running
+  # one that returns a string. Not upstream.
+  #
+  # slang-string-ato-const: `atoi`, `atohex`, `atooct`, `atobin` and `atoreal` gave a
+  # constant expression another value than the runtime does (src/runtime/Strings.cpp):
+  # slang took a sign, which IEEE 1800-2023 6.16.9 says the conversion does not parse, gave
+  # 0 for a value over 32 bits where the note says it is truncated, and read `inf`, `nan`
+  # and hex floats as reals. What `atoreal` accepts is docs/LRM_NOTES.md, note 89. Not
+  # upstream.
   #
   # slang-array-query-non-array: IEEE 1800-2023 20.7 makes `$dimensions` 0 "for any
   # other type" (a real, a class handle, ...) and the other query functions 'x on such
@@ -766,6 +788,7 @@ add_library(clotho_ir_core STATIC
   src/ir/DesignQueries.cpp
   src/ir/ReactiveCheck.cpp
   src/ir/CallGraph.cpp
+  src/ir/Schedules.cpp
   src/ir/Eval.cpp
   src/ir/Feedback.cpp
   src/ir/Stability.cpp
