@@ -222,9 +222,11 @@ void svPutPartselLogic(svLogicVecVal* d, const svLogicVecVal s, int i, int w) {
 
 namespace {
 
-// SV index -> linear element position 0..nelem-1 (handles descending [left:right]).
-uint32_t open_pos(const rt_svopen* a, int i) {
-    return static_cast<uint32_t>(a->left <= a->right ? (i - a->left) : (a->left - i));
+// SV index -> linear element position 0..nelem-1 (handles descending [left:right]), or -1 when
+// `i` is outside the range (H.12.4).
+int64_t open_pos(const rt_svopen* a, int i) {
+    const int64_t p = a->left <= a->right ? int64_t{ i } - a->left : int64_t{ a->left } - i;
+    return p >= 0 && p < a->nelem ? p : -1;
 }
 
 // The range an array query answers for dimension `d`. Dimension 0 is the packed part,
@@ -275,9 +277,10 @@ int svHigh(const svOpenArrayHandle h, int d) {
         return r.left - 1;
     return r.left > r.right ? r.left : r.right;
 }
+// LRM 20.7: a queue or dynamic array dimension has $increment -1, empty or not.
 int svIncrement(const svOpenArrayHandle h, int d) {
     const OpenRange r = open_range(h, d);
-    return r.left >= r.right ? 1 : -1;
+    return r.size != 0 && r.left >= r.right ? 1 : -1;
 }
 int svSizeOfArray(const svOpenArrayHandle h) {
     const auto* a = static_cast<const rt_svopen*>(h);
@@ -286,27 +289,39 @@ int svSizeOfArray(const svOpenArrayHandle h) {
 void* svGetArrayPtr(const svOpenArrayHandle h) {
     return static_cast<const rt_svopen*>(h)->data;
 }
+// NULL for an index outside the range (H.12.4).
 void* svGetArrElemPtr1(const svOpenArrayHandle h, int indx1) {
     const auto* a = static_cast<const rt_svopen*>(h);
-    return static_cast<char*>(a->data) + static_cast<size_t>(open_pos(a, indx1)) * a->elem_bytes;
+    const int64_t p = open_pos(a, indx1);
+    return p < 0 ? nullptr : static_cast<char*>(a->data) + static_cast<size_t>(p) * a->elem_bytes;
 }
 // The element vecval copies span every chunk (elem_bytes = nchunks * sizeof(chunk)),
-// so a wide (33..64-bit) element's two svVecVal words move together.
+// so a wide (33..64-bit) element's two svVecVal words move together. An index outside the
+// range names no element: a get leaves `value` alone and a put writes nothing. H.12.5 is
+// silent on that case; this keeps C from touching memory outside the array.
 void svGetBitArrElem1VecVal(svBitVecVal* value, const svOpenArrayHandle h, int indx1) {
-    const auto* a = static_cast<const rt_svopen*>(h);
-    std::memcpy(value, svGetArrElemPtr1(h, indx1), a->elem_bytes);
+    const void* elem = svGetArrElemPtr1(h, indx1);
+    if (elem != nullptr) {
+        std::memcpy(value, elem, static_cast<const rt_svopen*>(h)->elem_bytes);
+    }
 }
 void svPutBitArrElem1VecVal(const svOpenArrayHandle h, svBitVecVal* value, int indx1) {
-    const auto* a = static_cast<const rt_svopen*>(h);
-    std::memcpy(svGetArrElemPtr1(h, indx1), value, a->elem_bytes);
+    void* elem = svGetArrElemPtr1(h, indx1);
+    if (elem != nullptr) {
+        std::memcpy(elem, value, static_cast<const rt_svopen*>(h)->elem_bytes);
+    }
 }
 void svGetLogicArrElem1VecVal(svLogicVecVal* value, const svOpenArrayHandle h, int indx1) {
-    const auto* a = static_cast<const rt_svopen*>(h);
-    std::memcpy(value, svGetArrElemPtr1(h, indx1), a->elem_bytes);
+    const void* elem = svGetArrElemPtr1(h, indx1);
+    if (elem != nullptr) {
+        std::memcpy(value, elem, static_cast<const rt_svopen*>(h)->elem_bytes);
+    }
 }
 void svPutLogicArrElem1VecVal(const svOpenArrayHandle h, svLogicVecVal* value, int indx1) {
-    const auto* a = static_cast<const rt_svopen*>(h);
-    std::memcpy(svGetArrElemPtr1(h, indx1), value, a->elem_bytes);
+    void* elem = svGetArrElemPtr1(h, indx1);
+    if (elem != nullptr) {
+        std::memcpy(elem, value, static_cast<const rt_svopen*>(h)->elem_bytes);
+    }
 }
 
 } // extern "C"

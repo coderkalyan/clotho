@@ -139,6 +139,29 @@ int dpi_sub(int x, int y) {
     return x - y;
 }
 
+// Bit 0: the first index is in range, bit 1: one below it is NULL, bit 2: one above the
+// last is NULL (H.12.4). The 1 bit stands for the NULL test returning false.
+int dpi_oa_null_outside(const svOpenArrayHandle h) {
+    const int lo = svLow(h, 1);
+    const int hi = svHigh(h, 1);
+    return (svGetArrElemPtr1(h, lo) != nullptr) | ((svGetArrElemPtr1(h, lo - 1) == nullptr) << 1) |
+           ((svGetArrElemPtr1(h, hi + 1) == nullptr) << 2);
+}
+
+// An index above the range leaves the value of svGetBitArrElem1VecVal alone.
+unsigned dpi_oa_get_outside(const svOpenArrayHandle h) {
+    svBitVecVal v = 0x5a;
+    svGetBitArrElem1VecVal(&v, h, svHigh(h, 1) + 1);
+    return v;
+}
+
+// Bit 0: svLow is 0, bit 1: svHigh is -1, bit 2: $increment is -1, bit 3: no element
+// pointer. These are the answers for an empty dynamic dimension (LRM 20.7).
+int dpi_oa_empty_queries(const svOpenArrayHandle h) {
+    return (svLow(h, 1) == 0) | ((svHigh(h, 1) == -1) << 1) | ((svIncrement(h, 1) == -1) << 2) |
+           ((svGetArrElemPtr1(h, 0) == nullptr) << 3);
+}
+
 } // extern "C"
 
 namespace {
@@ -367,6 +390,46 @@ TEST_CASE("DPI import: empty dynamic-array actual reads as size 0") {
           initial $display("%0d", dpi_oa_sum_int(da));   // 0, no crash
         endmodule)";
     CHECK(run_capture(src) == "0\n");
+}
+
+// svGetArrElemPtr1 is NULL for an index outside the array (H.12.4), for an ascending and a
+// descending range alike: the bit for each check is set when it holds.
+TEST_CASE("DPI import: an element pointer outside the array is NULL") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_null_outside(input int a[]);
+          int d[3];
+          int e[4:2];
+          initial begin
+            $display("%0d", dpi_oa_null_outside(d));
+            $display("%0d", dpi_oa_null_outside(e));
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "7\n7\n");
+}
+
+// svGetBitArrElem1VecVal for an index outside the array copies nothing: the C variable keeps
+// the value it had (H.12.5 is silent here; Clotho does not touch memory outside the array).
+TEST_CASE("DPI import: a packed element read outside the array leaves the value alone") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_get_outside(input bit [15:0] a[]);
+          bit [15:0] bv[0:2];
+          initial $display("%0h", dpi_oa_get_outside(bv));
+        endmodule)";
+    CHECK(run_capture(src) == "5a\n");
+}
+
+// The queries of an empty dynamic array (LRM 20.7): $low 0, $high -1, $increment -1, and no
+// element.
+TEST_CASE("DPI import: queries of an empty dynamic array") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_empty_queries(input int a[]);
+          int da[];
+          initial $display("%0d", dpi_oa_empty_queries(da));
+        endmodule)";
+    CHECK(run_capture(src) == "15\n");
 }
 
 // Every formal is named, so arguments can be bound by name (LRM 35.6).
