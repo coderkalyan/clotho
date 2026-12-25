@@ -533,3 +533,90 @@ TEST_CASE("virtual interface: queue, dynamic array and associative array element
     )");
     CHECK(out == "11 22 33\n11 41 51\n11 51\n1 1 1 0\n1 1 2\n1 1\n101\n");
 }
+
+// A member read behind a test of its handle is not evaluated while the handle is null (LRM
+// 11.3.5), so nothing is fatal (25.9). The process waits on the handle, and follows the
+// member once an instance is assigned, in each instance of the module.
+TEST_CASE("virtual interface: inferred sensitivity through a handle that is null") {
+    const std::string out = run_capture(R"(
+        interface ifc; logic s = 0; endinterface
+        module sub #(parameter int D = 0);
+            ifc i();
+            virtual ifc v;
+            int y;
+            logic a, z;
+            always_comb if (v != null) y = v.s ? 2 : 1; else y = 0;
+            always_comb a = v != null && v.s;
+            always @* z = v != null && v.s;
+            initial begin
+                #(1 + D) $display("%0d %b", y, a);
+                #2 v = i;
+                #2 $display("%0d %b %b", y, a, z);
+                #2 i.s = 1;
+                #2 $display("%0d %b %b", y, a, z);
+                #2 v = null;
+                #2 $display("%0d %b %b", y, a, z);
+            end
+        endmodule
+        module top;
+            sub #(0) first();
+            sub #(100) second();
+        endmodule
+    )");
+    const std::string one = "0 0\n1 0 0\n2 1 1\n0 0 0\n";
+    CHECK(out == one + one);
+}
+
+// An explicit control through a null handle is a use of it (LRM 25.9): fatal at the wait,
+// for a member by itself as for a term of a list.
+TEST_CASE("virtual interface: an event control on a member through a null handle is a located fatal") {
+    for (const std::string control : { "@(vi.a)", "@(posedge vi.a)" }) {
+        INFO(control);
+        const std::string src = "interface ifc; logic a = 0; endinterface\n"
+                                "module top;\n"
+                                "    ifc i();\n"
+                                "    virtual ifc vi;\n"
+                                "    initial begin\n"
+                                "        $display(\"before\");\n"
+                                "        #1 " +
+                                control +
+                                ";\n"
+                                "        $display(\"UNREACHABLE\");\n"
+                                "    end\n"
+                                "endmodule\n";
+
+        const test::DesignRun run = test::run_design_captured(src);
+
+        CHECK(run.out == "before\n");
+        CHECK(test::design_exit_code(run) != 0);
+        CHECK(run.err.find("fatal: use of a null virtual interface") != std::string::npos);
+        CHECK(run.err.find("source:7:") != std::string::npos);
+    }
+}
+
+// An initializer the body does not execute reads nothing through its class handle (LRM
+// 12.4), so waiting for what it would read is no use of a null handle (8.4).
+TEST_CASE("virtual interface: an initializer behind a guard reached through a null class handle") {
+    const std::string out = run_capture(R"(
+        interface ifc; logic [7:0] data; endinterface
+        class Agent; virtual ifc vif; endclass
+        module top;
+            ifc bus();
+            Agent ag;
+            logic en = 0;
+            logic [7:0] q;
+            always_comb begin
+                q = 0;
+                if (en) begin
+                    automatic logic [7:0] d = ag.vif.data;
+                    q = d;
+                end
+            end
+            initial begin
+                #1 ag = new; ag.vif = bus; bus.data = 8'h42; en = 1;
+                #1 $display("%h", q);
+            end
+        endmodule
+    )");
+    CHECK(out == "42\n");
+}
