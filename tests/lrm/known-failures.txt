@@ -490,11 +490,9 @@ bug "unions_and_pattern_matching/default_in_union" #504 illegal code accepted
 bug "unions_and_pattern_matching/if_z_is_no_wildcard" #383 legal code rejected
 bug "unions_and_pattern_matching/nonvoid_pattern_omitted" #504 illegal code accepted
 bug "unions_and_pattern_matching/soft_array" #383 legal code rejected
-bug "unions_and_pattern_matching/tagged_constant_function" #774 a tagged pattern in a constant function stops with an internal error
 bug "unions_and_pattern_matching/tagged_parameter" #504 illegal code accepted
 bug "unions_and_pattern_matching/tagged_value_not_primary" #504 illegal code accepted
 bug "unions_and_pattern_matching/void_member_nested_pattern" #504 illegal code accepted
-bug "unions_and_pattern_matching/x_z_match_themselves" #775 a `matches` constant loses its x and z bits against a 2-state value
 bug "unions_and_pattern_matching/pattern_real_constant" #746 a real or string constant pattern in `matches` crashes or is accepted
 bug "packed_and_unpacked_arrays/illegal_packed_named_int" #504 illegal code accepted
 bug "packed_and_unpacked_arrays/invalid_read_struct_member_default" #272 the default value of a type is computed in eight places that disagree
