@@ -1137,6 +1137,9 @@ extern "C" void rt_sim_run(void* state, void* wheel, void (*drain)(void*, void*)
         // The finals run: what a `$finish` held back it holds back no longer (R24).
         rt_trace_region(RT_TRACE_REG_FINAL);
 #endif
+        // A `$finish` that ended the drain does not keep the finals from running;
+        // one that a final block takes ends the simulation at once (LRM 9.2.3).
+        rt_finishing = 0;
         finals(state, wheel);
     }
 #ifdef CLOTHO_EXTRA_ASSERTS
