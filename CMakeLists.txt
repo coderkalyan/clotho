@@ -529,6 +529,13 @@ FetchContent_Declare(
   # a module item. slang refused one only without a label, and refused a legal one in the
   # action of an unlabeled module-item concurrent assertion (16.14.1). Not upstream.
   #
+  # slang-instance-array-part-select: LRM 23.3.3.5 gives each instance of an array a
+  # part-select of a packed connection, "iterating through the rightmost dimension
+  # first". slang scaled the offset by the size of the dimension before instead, so
+  # with unequal sizes two instances took one part and some bits reached none. It also
+  # split only a packed array, so an `int` or a packed struct was truncated in each
+  # instance (28.3.6 goes by bit length). Not upstream.
+  #
   PATCH_COMMAND  ${CMAKE_COMMAND} "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches"
                  "-DPATCH_SET_HASH=${clotho_slang_patch_hash}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplySlangPatch.cmake"

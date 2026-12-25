@@ -161,7 +161,6 @@ bug "port_declarations/nonansi_element_ports" #383 legal code rejected
 bug "port_declarations/nonansi_integer_without_range" #504 illegal code accepted
 bug "port_declarations/nonansi_range_only_on_variable" #504 illegal code accepted
 bug "port_declarations/null_ports" #383 legal code rejected, and #123
-bug "module_instances/array_packed_two_dimensions" #541 a vector over an array of instances
 bug "module_instances/bind_implicit_net_dotname" #504 illegal code accepted
 bug "module_instances/bind_implicit_net_none" #504 illegal code accepted
 bug "module_instances/dotname_array_split" #504 illegal code accepted
