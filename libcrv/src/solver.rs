@@ -12,14 +12,16 @@ use crate::random::{Choose, RandomSource, Uniform};
 use crate::request::{Request, Value};
 use crate::settle::{InvalidConstraint, Settled, settle};
 
-/// The [`Work`] after which a call stops: narrowing's rule applications, plus
-/// [`Plan::cost`] for each try. It bounds the time of a call that finds no solution.
+/// The [`Work`] after which a call stops: narrowing's rule applications, the tables
+/// of sum steps and [`Plan::cost`] for each try. The rest of planning is not charged.
+/// It bounds the time of a call that finds no solution.
 const WORK_LIMIT: u64 = 200_000;
 
 /// Why [`Solver::solve`] has no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SolveError {
-    /// Evaluating this constraint fails whatever the random variables are (18.5.12).
+    /// Evaluating this constraint is an error that does not depend on the random
+    /// variables (18.5.12).
     InvalidConstraint(ConstraintId),
     /// No solution was found within the limit of work, and none was ruled out.
     LimitReached,
@@ -30,7 +32,7 @@ impl fmt::Display for SolveError {
         match self {
             SolveError::InvalidConstraint(constraint) => write!(
                 f,
-                "evaluating constraint {} fails whatever the random variables are",
+                "evaluating constraint {} is an error that does not depend on the random variables",
                 constraint.index()
             ),
             SolveError::LimitReached => {
@@ -137,9 +139,10 @@ fn draw(
     // The solutions are the combinations of one solution of each group, so drawing
     // each group uniformly and on its own draws them uniformly.
     for group in narrowed.groups(model) {
-        let Some(plan) = Plan::new(model, narrowed, &group, buffer) else {
+        let Some(plan) = Plan::new(model, narrowed, &group) else {
             return Ok(false);
         };
+        work.spend(plan.build_cost());
         loop {
             let found = plan.attempt(buffer, choose);
             work.spend(plan.cost());
