@@ -11,6 +11,7 @@ and one other file:
 | `<name>.sv` | the design |
 | `<name>.expected` | what it prints to stdout; it must also exit with status 0 |
 | `<name>.illegal` | instead of `.expected`: the design must be rejected |
+| `<name>.args` | optional: the plusargs it runs with, such as `+V=1`, one per line |
 
 A `.illegal` file names the clause the design violates and the line at fault:
 
