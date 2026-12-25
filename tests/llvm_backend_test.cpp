@@ -1544,6 +1544,33 @@ TEST_CASE("$timeformat with a units or precision number out of range reports an 
             .out == "0x\n2000000x\n");
 }
 
+// LRM 3.14.3: the global time precision is the smallest of all the timescale directives in the design,
+// whether or not an element follows each one, and of the timeprecision and timeunit declarations. The
+// default %t unit is that precision (Table 20-3). Each design below has a 1ps precision that only a
+// directive or a package declaration gives, and no element uses it.
+TEST_CASE("the global precision counts a timescale that no element follows (LRM 3.14.3)") {
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+`timescale 1ns / 1ns
+module t;
+  initial #1 $display("%0t", $time);
+endmodule
+)") == "1000\n");
+    CHECK(run_capture(R"(package p;
+  timeunit 1ns;
+  timeprecision 1ps;
+endpackage
+`timescale 1ns / 1ns
+module t;
+  initial #1 $display("%0t", $time);
+endmodule
+)") == "1000\n");
+    CHECK(run_capture(R"(`timescale 1ns / 1ns
+module t;
+  initial #1 $display("%0t", $time);
+endmodule
+)") == "1\n");
+}
+
 // A %t time whose tick count does not fit 64 bits cannot be shown exactly, and the
 // LRM does not say what it means (docs/LRM_NOTES.md, note 40). A constant-format
 // real saturated (26cd52aa), but an integral operand wrapped: 2**61 ns over a 1ps

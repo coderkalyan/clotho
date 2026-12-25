@@ -616,6 +616,8 @@ uint64_t design_tick_fs(const InstanceSymbol& inst, bool& any_explicit);
 
 uint64_t design_min_precision_fs(const InstanceSymbol& inst);
 
+uint64_t source_min_precision_fs(const Compilation& comp);
+
 bool scope_declares_subroutine(const Scope& scope);
 
 uint64_t global_scope_tick_fs(const Scope& scope, const slang::TimeScale& ts);

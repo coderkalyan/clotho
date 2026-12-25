@@ -717,6 +717,13 @@ LowerResult lower_design(slang::ast::Compilation&                            com
     }
     const uint64_t tick_fs = any_explicit ? prec_fs : 0;
 
+    // The global precision (LRM 3.14.3) counts every directive and declaration in the
+    // source, used or not (docs/LRM_NOTES.md, note 247). It sets the default %t unit and
+    // $root, not the tick.
+    if (const uint64_t p = source_min_precision_fs(comp); p != 0 && (min_prec_fs == 0 || p < min_prec_fs)) {
+        min_prec_fs = p;
+    }
+
     // %t needs the real tick size (fs). In unitless mode (no `timescale anywhere)
     // a tick is one second, matching the seconds base the LRM and iverilog use
     // when no scale is set. The default %t time unit is the smallest design

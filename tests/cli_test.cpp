@@ -2118,4 +2118,20 @@ endmodule
         CHECK(r.out == out);
     }
 }
+
+// LRM 3.14.3: a `timescale that no element follows is in the design all the same, and sets the global
+// precision. This one is the last text of the file, so only the end-of-file trivia holds it. The
+// process reads the file; an in-memory source does not show that directive.
+TEST_CASE("cli: a timescale after the last element sets the global precision (LRM 3.14.3)") {
+    const Scratch  s;
+    const fs::path design = s.write("design.sv", R"(`timescale 1ns / 1ns
+module t;
+  initial #1 $display("%0t", $time);
+endmodule
+`timescale 1ns / 1ps
+)");
+    const Result   r      = s.run(std::format("run \"{}\"", design.string()));
+    CHECK(r.code == 0);
+    CHECK(r.out == "1000\n");
+}
 #endif // !defined(_WIN32)

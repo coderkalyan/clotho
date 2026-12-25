@@ -4275,8 +4275,7 @@ table gives a default for each.
 the range from 2 to -15". Against it, the clause never says "error". A units number outside the range,
 or a negative precision number, reports an error at run time and changes nothing.
 - The default unit of `%t` is the global precision, whichever construct set it. Against it, the
-table read literally speaks of directives only. Deviation: the global precision can be wrong
-(#827).
+table read literally speaks of directives only.
 
 Ruled by the LRM judges (Inferred).
 
@@ -4287,8 +4286,7 @@ so the next rule of 3.14.2.3 decides. Against it, 22.7 calls the default tool-sp
 reset.
 - Every precision in the compiled source counts towards the global one, also one that no element
 uses: 3.14.3 counts "all" statements and directives. Skipped `` `ifdef `` text does not count.
-Against it, the VPI speaks of the instantiated design. Deviation: an unused directive is ignored
-(#827).
+Against it, the VPI speaks of the instantiated design.
 - `#1step` is one global time step in every module: "The step time unit is equal to the global time
 precision". Against it, a delay is rounded to the module's precision, which would make it 0.
 Deviation: refused (#454).

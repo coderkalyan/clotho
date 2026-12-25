@@ -2,6 +2,7 @@
 
 #include "lower/Lowerer.h"
 
+#include <slang/syntax/SyntaxVisitor.h>
 #include <slang/text/CharInfo.h>
 
 namespace clotho::lower {
@@ -1197,6 +1198,55 @@ uint64_t design_min_precision_fs(const InstanceSymbol& inst) {
     }
 
     return min_fs;
+}
+
+// Smallest time precision (fs) of every `timescale directive and every timeprecision, or timeunit
+// with a precision, declaration in the source, whether or not a design element follows it. LRM 3.14.3
+// makes the global precision the minimum of all of them. Returns 0 if there is none.
+uint64_t source_min_precision_fs(const Compilation& comp) {
+    struct PrecisionVisitor : public slang::syntax::SyntaxVisitor<PrecisionVisitor> {
+        uint64_t min_fs = 0;
+
+        void note(const slang::parsing::Token& token) {
+            if (token.isMissing() || token.kind != slang::parsing::TokenKind::TimeLiteral) {
+                return;
+            }
+            const auto value = slang::TimeScaleValue::fromLiteral(token.realValue(), token.numericFlags().unit());
+            if (!value) {
+                return;
+            }
+            const uint64_t fs = tsv_to_fs(*value);
+            if (min_fs == 0 || fs < min_fs) {
+                min_fs = fs;
+            }
+        }
+
+        void handle(const slang::syntax::TimeUnitsDeclarationSyntax& syntax) {
+            if (syntax.keyword.kind == slang::parsing::TokenKind::TimePrecisionKeyword) {
+                note(syntax.time);
+            } else if (syntax.divider) {
+                note(syntax.divider->value);
+            }
+            visitDefault(syntax);
+        }
+
+        // A `timescale directive is trivia of the token after it, the end-of-file token
+        // included, so a directive that no element follows is visited here too.
+        void visitToken(slang::parsing::Token token) {
+            for (const auto& t : token.trivia()) {
+                if (t.kind == slang::parsing::TriviaKind::Directive &&
+                    t.syntax()->kind == slang::syntax::SyntaxKind::TimeScaleDirective) {
+                    note(t.syntax()->as<slang::syntax::TimeScaleDirectiveSyntax>().timePrecision);
+                }
+            }
+        }
+    };
+
+    PrecisionVisitor visitor;
+    for (const auto& tree : comp.getSyntaxTrees()) {
+        tree->root().visit(visitor);
+    }
+    return visitor.min_fs;
 }
 
 // True iff a package / `$unit` scope declares anything whose body can carry
