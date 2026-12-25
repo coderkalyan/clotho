@@ -341,8 +341,8 @@ void DesignEmitter::compute_fusion_groups() {
     // Bodies reaching $urandom cannot be thunks (no frame for RNG state).
     // Reactive-home processes cannot be thunks (bit 0 and bit 1 tags are mutually exclusive).
     const auto thunkable = [&](uint32_t k) {
-        return sched_state_.event_net[k] || (config_.thunk && facts_.processes[k].simple_always &&
-                                             !all[k].reactive_home && !queries_->proc_draws_rng(k));
+        return sched_state_.event_net[k] || (config_.thunk && needs_no_thread(k) && !all[k].reactive_home &&
+                                             !queries_->proc_draws_rng(k));
     };
 
     // Group size is capped; schedule group row counts are not.
@@ -426,7 +426,7 @@ void DesignEmitter::compute_fusion_groups() {
             bool           simple = config_.fuse && !sched_state_.event_net[u.procs.front()[o]];
             bool           thunk  = true;
             for (const auto& pj : u.procs) {
-                simple = simple && facts_.processes[pj[o]].simple_always && !facts_.processes[pj[o]].gen_counter;
+                simple = simple && needs_no_thread(pj[o]) && !facts_.processes[pj[o]].gen_counter;
                 thunk  = thunk && thunkable(pj[o]);
             }
             u.thunk[o] = thunk ? 1 : 0;

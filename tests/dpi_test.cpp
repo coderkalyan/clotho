@@ -1217,6 +1217,31 @@ TEST_CASE("DPI archive: an export is called from an archive member") {
     CHECK(run_capture(src, linking(CLOTHO_DPI_SCOPE_ARCHIVE)) == "42\n");
 }
 
+// LRM 35.8, 9.7: an exported function runs in the thread that called the import, so
+// process::self() in it is that thread, and a kill there ends it.
+TEST_CASE("DPI export: a function runs in the thread that called the import") {
+    CHECK(run_capture(R"(
+        module t;
+          process p, h;
+          import "DPI-C" context function void c_stop();
+          export "DPI-C" function sv_stop;
+          function void sv_stop(); h = process::self(); endfunction
+          initial begin p = process::self(); c_stop(); $display("%0d", h == p); end
+        endmodule)",
+                      linking(CLOTHO_DPI_STOP_OBJECT)) == "1\n");
+    CHECK(run_capture(R"(
+        module t;
+          process p;
+          int n;
+          import "DPI-C" context function void c_stop();
+          export "DPI-C" function sv_stop;
+          function void sv_stop(); p.kill(); n++; endfunction
+          initial begin p = process::self(); c_stop(); $display("never"); end
+          initial #1 $display("%0d %s", n, p.status().name());
+        endmodule)",
+                      linking(CLOTHO_DPI_STOP_OBJECT)) == "0 KILLED\n");
+}
+
 #endif // !defined(_WIN32)
 
 // LRM 35.6.1: the input is copied in and the output copied out, so one array passed as both

@@ -122,6 +122,29 @@ TEST_CASE("an unrelated class's virtual call does not share a program's $exit ov
     )") == "module\n");
 }
 
+// The function that runs $exit, the functions that called it and the thread's other
+// threads all stop, through a virtual call too.
+TEST_CASE("$exit in a function called from a fork child ends the program") {
+    CHECK(run_capture(R"(
+        module t;
+          p u();
+        endmodule
+        program p;
+          class B; virtual function int q(); return 0; endfunction endclass
+          class D extends B; function int q(); $exit; $display("never: q"); return 1; endfunction endclass
+          function void outer(B b); int x; x = b.q(); $display("never: outer"); endfunction
+          initial begin
+            D d;
+            d = new;
+            fork begin #2 outer(d); $display("never: child"); end join
+            $display("never: parent");
+          end
+          initial #5 $display("never: other initial");
+          final $display("final %0t", $time);
+        endprogram
+    )") == "final 2\n");
+}
+
 // Twin instances of one program run one body (cli_test: --stat=unit-code), and each `$exit`
 // ends the program it is in: p0 exits at 6 and takes its orphan and its sibling `initial`
 // with it, while p1 runs on untouched until it exits at 21.
@@ -197,28 +220,6 @@ TEST_CASE("$exit in a subroutine with no single owning program is rejected") {
         endprogram
     )",
                            "reachable from more than one program instance");
-}
-
-// TODO: $exit inside a function. A function is not a coroutine and has no abort
-// exit, and the abort poll that would carry the termination out to its caller is
-// emitted only after a suspending op -- a plain call is not one -- so the caller
-// would run on past the point 24.7 ends its thread. The shape that would carry
-// it is the may-finish closure $finish already uses.
-TEST_CASE("$exit inside a function is rejected") {
-    check_backend_rejected(R"(
-        module t;
-          bit clk = 0;
-          always #5 clk = ~clk;
-          p pi();
-          initial #100 $finish;
-        endmodule
-
-        program p;
-          function int bail(); $exit; return 1; endfunction
-          initial begin @(posedge t.clk); if (bail() == 1) $display("no"); end
-        endprogram
-    )",
-                           "`$exit` inside a function is not supported");
 }
 
 // $exit before a sibling `initial` has ever run. Both are seeded onto the reactive

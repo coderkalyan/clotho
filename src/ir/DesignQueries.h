@@ -121,19 +121,48 @@ public:
         return any_fn_may_finish_;
     }
 
-    // Whether instruction `i` is a call that can reach a $finish. A virtual one can wherever any
-    // subroutine does.
-    bool call_may_finish(const Ir& ir, Index i) const {
+    // Whether the subroutine can reach a `kill` or `$exit`, which may end the thread
+    // that called it.
+    bool may_kill(FunctionId id) const {
+        return may_kill_[static_cast<uint32_t>(id)];
+    }
+
+    bool any_fn_may_kill() const {
+        return any_fn_may_kill_;
+    }
+
+    // Whether the process calls a subroutine that acts on the thread running it
+    // (`process::self`, `disable fork`), so it must be one.
+    bool proc_needs_thread(const Process& p) const;
+
+    // What a call may do to the thread that makes it: end the simulation, or mark the thread itself
+    // for abort by `kill` or `$exit`.
+    struct Stops {
+        bool finish = false;
+        bool kill   = false;
+
+        bool any() const {
+            return finish || kill;
+        }
+    };
+
+    Stops stops_of(FunctionId id) const {
+        return { .finish = may_finish(id), .kill = may_kill(id) };
+    }
+
+    // The same for instruction `i`, which does neither if it is no call. A virtual call can reach any
+    // override.
+    Stops call_stops(const Ir& ir, Index i) const {
         switch (ir.tag(i)) {
             case Inst::Tag::Call:
-                return may_finish(ir.extra_data<CallInfo>(ir.payload(i).extra).func);
+                return stops_of(ir.extra_data<CallInfo>(ir.payload(i).extra).func);
             case Inst::Tag::TaskCall:
-                return may_finish(ir.extra_data<TaskCallInfo>(ir.payload(i).extra).func);
+                return stops_of(ir.extra_data<TaskCallInfo>(ir.payload(i).extra).func);
             case Inst::Tag::CallVirtual:
             case Inst::Tag::TaskCallVirtual:
-                return any_fn_may_finish();
+                return { .finish = any_fn_may_finish(), .kill = any_fn_may_kill() };
             default:
-                return false;
+                return {};
         }
     }
 
@@ -168,7 +197,7 @@ private:
     void build_shared_home_fns();
     void build_body_runs();
     void build_rng_fns(bool process_randstate);
-    void build_may_finish();
+    void build_may_stop();
 
     static bool ir_draws_rng(const Ir& ir);
 
@@ -198,6 +227,9 @@ private:
 
     std::vector<bool> may_finish_;
     bool              any_fn_may_finish_ = false;
+    std::vector<bool> may_kill_;
+    bool              any_fn_may_kill_ = false;
+    std::vector<bool> needs_thread_;
     bool              design_has_finish_ = false;
     bool              design_forks_      = false;
 

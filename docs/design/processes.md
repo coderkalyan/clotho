@@ -185,6 +185,23 @@ suspension point. Two mechanisms prevent the double wake.
 A killed thread's flag stays set forever, so no stale wait-list entry can wake
 it after its frame is gone.
 
+**A thread can also be marked while it runs**, by a `kill` it executes itself or
+that one of the functions, tasks or fork children it runs inline executes. So
+after a `kill`, and after a call that can reach a `kill` or `$exit` (a fact of
+the call graph; a virtual call can reach any override, and a DPI import any
+export), the body tests its mark and leaves. A function has the same exit for
+this as for `$finish`: its teardown, without the copy-out. Where a fork child can
+kill, all the children are created before any runs, so the walk marks the ones
+that have not started. A function called from code that no thread runs (a
+continuous assignment) is passed no control block and tests that first. A DPI
+export runs in the thread that called the import, whose control block the import
+call saves for it (LRM 35.8). A process that reaches `process::self` or
+`disable fork` through a call is a coroutine.
+
+An `expect` parks on a waiter list like `await`'s. A thread that leaves it by
+abort takes itself off, and the monitor runs an action block only while the list
+is not empty.
+
 **`kill` and `disable fork`** walk the target's subtree in the process tree,
 mark every live thread and force-wake it. **`disable` of a block or task**
 targets whatever is executing that code. A `disable` of an enclosing block of

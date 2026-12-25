@@ -1349,15 +1349,19 @@ private:
     llvm::Value* expect_queue_ptr(uint32_t monitor);
 
     llvm::Value* expect_trace_id(uint32_t monitor);
-    llvm::Value*      expect_handle_slot(llvm::Value* queue, llvm::Value* idx);
-
     void lower_expect_wait(Index i);
 
     void lower_expect_wake(Index i);
 
     void emit_finish_exit();
 
-    void emit_finish_check(Index call);
+    // Leave the body if what just ran in this thread finished the run or marked the thread
+    // for abort, as `stops` says it may.
+    void emit_stop_check(DesignQueries::Stops stops);
+
+    void emit_finish_check();
+
+    void emit_kill_check();
 
     void lower_finish(Index i);
 
@@ -2058,6 +2062,17 @@ private:
     // completion does it, for the trace (null: not known).
     void emit_proc_wake_waiters(llvm::Value* head, llvm::Value* who);
 
+    // Take every node of the list starting at `head` off it and `push` each thread that is
+    // not queued already.
+    void emit_wake_list(llvm::Value* head, llvm::function_ref<void(llvm::Value* thread)> push);
+
+    // Branch away while the run is finishing, leaving the insert point in the code to skip;
+    // returns the block to close it into, or null in a body that cannot end while finishing.
+    // Call it after the body is lowered, when `has_finish_exit_` is known.
+    llvm::BasicBlock* emit_unless_finishing();
+
+    void emit_wait_link(llvm::Value* node, llvm::Value* headp, llvm::Value* handle);
+
     void emit_proc_complete();
 
     void emit_pcb_acts_link();
@@ -2065,8 +2080,6 @@ private:
     void emit_pcb_acts_unlink();
 
     llvm::BasicBlock* proc_abort_exit() const;
-
-    void emit_proc_abort_poll();
 
     void emit_polls_with_suspend();
 
@@ -2077,8 +2090,6 @@ private:
     llvm::Value* proc_wait_node();
 
     void lower_proc_query(Index i);
-
-    void emit_proc_park_while_suspended();
 
     void emit_proc_suspend(llvm::Value* pcb);
 
@@ -2165,6 +2176,8 @@ private:
     bool runs_once_     = false;
     // LRM 24.3.
     bool in_program_body_ = false;
+    // Set once this body has a way out for a finishing run (emit_finish_exit).
+    bool has_finish_exit_ = false;
     // LRM 24.3.1. Kept separate from in_program_body_ (only `initial` counts toward implicit finish).
     bool in_reactive_home_body_ = false;
     bool in_reactive_home_fn_   = false;
