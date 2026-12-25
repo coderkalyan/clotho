@@ -125,15 +125,16 @@ processes), and changes none of them.
 - **Bins are static frontend-evaluated model data; the matcher is in the
   runtime.** Per coverpoint at lowering (`cover_point_model`,
   `cover_expand_bin`, `cover_auto_bins`): fold each bin payload into closed
-  ranges over the coverpoint's effective type (`$` to the type's extreme; every
-  bound truncated to the coverpoint width, 19.5.7; a reversed range
-  contributes nothing); distribute (`b` one bin; `b[]` one per value named
-  `b[value]`; `b[N]` N bins `b[0]..b[N-1]` of `B = max(1, floor(total/N))`
-  values with the remainder in the last, 19.5.1); with only ignore/illegal bins
-  synthesize automatic bins (19.5.3: an enum's cardinality named `auto[red]`,
-  else `min(2^M, auto_bin_max)` named `auto[v]` or `auto[low:high]`); record
-  `auto_total` = `MIN(auto_bin_max, 2^M)` separately, since 19.11.1 makes that
-  the denominator of an automatic coverpoint. Names are rendered here once
+  ranges over the coverpoint's effective type (`$` to the type's extreme; a
+  value the type cannot hold is dropped and a range cut to what it can,
+  19.5.7; a reversed range contributes nothing); distribute (`b` one bin;
+  `b[]` one per value named `b[value]`; `b[N]` N bins `b[0]..b[N-1]` of
+  `B = max(1, floor(total/N))` values with the remainder in the last, 19.5.1);
+  with only ignore/illegal bins synthesize automatic bins (19.5.3: an enum's
+  cardinality named `auto[red]`, else `min(2^M, auto_bin_max)` named `auto[v]`
+  or `auto[low:high]`); then drop from every other bin each range that ignored
+  and illegal values cover entirely, so that a bin they empty has no range
+  (19.5.5, 19.5.6; keeping them out of the counts is `rt_cover_hit`'s). Names are rendered here once
   because 19.11.3 merges bins across instances by name. The model is emitted as
   read-only LLVM constants (`cover_config_global`) mirroring
   `src/runtime/Coverage.h`, struct sizes cross-checked at `rt_cover_init`;
@@ -168,8 +169,8 @@ processes), and changes none of them.
   the model, config global and `rt_cover_init`.
 - The 19.11 arithmetic lives in the runtime beside the counters: a coverpoint
   ratio counts bins at or above `at_least`, skipping ignore, illegal, default
-  and value-less bins (19.11.1) with `auto_total` as the automatic
-  denominator; a group is the weighted average of its coverpoints (19.11); a
+  and value-less bins (19.11.1), user-defined and automatic alike; a group is
+  the weighted average of its coverpoints (19.11); a
   type the weighted average over instances (19.11.3); the zero-denominator
   table (19.11 a-d, 19.11.1 a-d, 19.11.2 a-d: weight nonzero returns 0.0,
   weight ZERO returns 100.0) is implemented once and reused at all three levels
