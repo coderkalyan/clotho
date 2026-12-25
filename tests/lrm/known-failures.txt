@@ -476,7 +476,7 @@ bug "coverpoint_value_bins/set_name_visibility" #383 legal code rejected, and TO
 bug "coverage_options/cross_option_struct_order" #383 legal code rejected
 bug "coverage_options/illegal_assign_weight_real" #504 illegal code accepted
 bug "coverage_options/illegal_weight_real" #504 illegal code accepted
-bug "coverage_options/option_struct_order" #664 reading a covergroup's whole `option` or `type_option` fails, and #383 legal code rejected, and TODO: Bit-level stream buffer, and TODO: Functional coverage beyond constant integral bins sampled by one event
+bug "coverage_options/option_struct_order" #383 legal code rejected, and TODO: Bit-level stream buffer, and TODO: Functional coverage beyond constant integral bins sampled by one event
 bug "coverage_computation/illegal_one_count_argument" #504 illegal code accepted
 bug "coverage_computation/point_zero_denominator" #709 a type query of a coverpoint uses the declared weight
 bug "coverage_computation/stop_clocking_event" #659 a covergroup's clocking event samples in Observed, not at the event
@@ -1725,7 +1725,7 @@ refused "coverpoint_value_bins/cp_name_from_variable" TODO: Functional coverage 
 refused "coverpoint_value_bins/cp_name_visibility" TODO: Functional coverage beyond constant integral bins sampled by one event
 refused "coverpoint_value_bins/cp_type_real" TODO: Functional coverage beyond constant integral bins sampled by one event
 refused "coverpoint_value_bins/default_array_not_counted" TODO: Functional coverage beyond constant integral bins sampled by one event
-refused "coverpoint_value_bins/fixed_array_size_zero" #351 an illegal size is reported as unsupported, and #663 covergroup definition errors are reported at `new`, not at their line
+refused "coverpoint_value_bins/fixed_array_size_zero" #351 an illegal size is reported as unsupported
 refused "coverpoint_value_bins/fixed_array_wide" TODO: Functional coverage beyond constant integral bins sampled by one event
 refused "coverpoint_value_bins/range_tolerance" TODO: Functional coverage beyond constant integral bins sampled by one event
 refused "coverpoint_value_bins/real_default" TODO: Functional coverage beyond constant integral bins sampled by one event
