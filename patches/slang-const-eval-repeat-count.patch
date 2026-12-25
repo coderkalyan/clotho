@@ -1,0 +1,34 @@
+--- a/source/ast/statements/LoopStatements.cpp
++++ b/source/ast/statements/LoopStatements.cpp
+@@ -261,19 +261,19 @@
+     if (cv.bad())
+         return ER::Fail;
+ 
+-    std::optional<int64_t> oc = cv.integer().as<int64_t>();
+-    if (!oc || oc < 0) {
+-        if (cv.integer().hasUnknown())
+-            oc = 0;
+-        else {
+-            auto& diag = context.addDiag(diag::ValueOutOfRange, count.sourceRange);
+-            diag << cv << 0 << INT64_MAX;
+-            return ER::Fail;
+-        }
+-    }
++    // A real count is rounded to an integer (LRM 6.12.1), in a type wide enough for
++    // any finite double so that a large one cannot wrap to a small one.
++    if (cv.isReal() || cv.isShortReal())
++        cv = cv.convertToInt(1025, true, false);
+ 
+-    int64_t c = *oc;
+-    for (int64_t i = 0; i < c; i++) {
++    // A negative, unknown or high-impedance count is zero (LRM 12.7.2).
++    const SVInt& value = cv.integer();
++    if (value.hasUnknown() || (value.isSigned() && value.isNegative()))
++        return ER::Success;
++
++    // A count past 64 bits cannot run out before the evaluator's step limit does.
++    uint64_t c = value.as<uint64_t>().value_or(UINT64_MAX);
++    for (uint64_t i = 0; i < c; i++) {
+         ER result = body.eval(context);
+         if (result != ER::Success) {
+             if (result == ER::Break)
