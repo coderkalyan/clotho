@@ -72,7 +72,7 @@ the same rule. Every overflowing operation prints one run-time warning on stderr
 suppressed, naming the queue (when it is a design variable) and giving the element count
 it could not hold; Icarus Verilog also warns on each.
 
-Code: `src/runtime/Queue.cpp` (`q_apply_bound_ops`, `rt_queue_drop_tail`), `src/runtime/Containers.cpp` (`rt_queue_assign`, `rt_queue_assign_dynarr`), `src/runtime/Reports.cpp` (`rt_queue_overflow_report`). Tests: `tests/queue_test.cpp` ("a bounded queue keeps its first N+1 elements on every write path"), `tests/lrm/queues/bounded_push_back_overflow`, `tests/lrm/queues/bounded_push_front_overflow`, `tests/lrm/array_locator_methods/find_all`.
+Code: `src/runtime/Sequence.h` (`apply_bound`), `src/runtime/Queue.cpp` (`rt_queue_drop_tail`), `src/runtime/Containers.cpp` (`rt_queue_append_range`, `rt_queue_assign`, `rt_queue_assign_dynarr`), `src/runtime/Reports.cpp` (`rt_queue_overflow_report`). Tests: `tests/queue_test.cpp` ("a bounded queue keeps its first N+1 elements on every write path"), `tests/lrm/queues/bounded_push_back_overflow`, `tests/lrm/queues/bounded_push_front_overflow`, `tests/lrm/array_locator_methods/find_all`.
 
 ## 7. Unknown elements in `min` and `max` (7.12.1)
 
@@ -3885,8 +3885,7 @@ value or array of values", and a queue of elements is an array of values. Deviat
 the locators (#65) and the reductions (#717) on associative arrays.
 - `item.index` can be asked only about dimension 1, and another dimension is an error, at run time
 if the number is not constant: a method visits the elements of one dimension, so it has one index.
-Against it, 7.12.4 numbers the higher dimensions. Deviation: a constant one is reported as
-unsupported (#738).
+Against it, 7.12.4 numbers the higher dimensions.
 - `q.min(, i)` is legal and `i` is unused: the syntax allows it, and only an iterator argument
 "without also specifying a with clause" is banned. Against it, the reason for that ban applies to
 `i` too. Deviation: Clotho rejects it (#383).
@@ -3901,7 +3900,7 @@ Ruled by the LRM judges (Inferred).
 
 - `unique`, `min` and `max` without `with` are illegal on class handles and unpacked structures:
 the clause may be omitted only "if the relational operators (<, >, ==) are defined" for the element
-type. No passage speaks against it. Deviation: Clotho accepts class handles (#736).
+type. No passage speaks against it.
 - `unique` and `unique_index` compare bit for bit, x and z included; each NaN is its own entry and
 0.0 and -0.0 are one. The result has one entry "for each of the expression values found", and x is
 a value. Against it, 7.12.1 names `==`, not `===`.
@@ -4264,7 +4263,7 @@ formats".
 - `precision_number` counts fractional digits, and a negative one is an error: the example calls 5
 "five fractional digits". Against it, the range is stated for it and `units_number` alike.
 - `$timeformat` takes four arguments or none: the syntax brackets them as one group. Against it, the
-table gives a default for each. Deviation: two are reported as unsupported (#829).
+table gives a default for each.
 - An out-of-range argument is an error, and that call changes nothing: units "shall be integers in
 the range from 2 to -15". Against it, the clause never says "error". Deviation: not checked (#576).
 - The default unit of `%t` is the global precision, whichever construct set it. Against it, the
@@ -4481,8 +4480,7 @@ number may be macros. Against it, the ban on split tokens could cover the contac
 - A formal named in another formal's default is not replaced: expansion "does not introduce new uses
 of the formal arguments". Against it, the sentence is about macro usages.
 - A comment counts as one space and its commas and parentheses separate nothing: `` `"a/**/b`" `` is
-`"a b"`. Against it, a comment "shall not become part of the substituted text". Deviation: no space
-is left (#824).
+`"a b"`. Against it, a comment "shall not become part of the substituted text".
 - A comma directly inside `[]` belongs to the argument, as in `m[i,j]`. Against it, the syntax box
 asks for an expression.
 - The `MACRO4` example of 22.5.1 has typing errors, two kinds of dash among them; the behaviour it
@@ -4494,7 +4492,7 @@ Ruled by the LRM judges (Inferred; a string literal between `` `" `` is Text).
 
 - `` `__LINE__ `` in macro text gives the line on which the usage ends, and in an argument its own
 line: text waits "until the macro is used", and lines count "as each line is read". Against it, the
-first line of the usage serves messages better. Deviation: the first line (#825).
+first line of the usage serves messages better.
 - The condition of `` `ifdef `` may stand on the next line: the directive runs to `` `endif ``.
 Against it, support for several lines is to be specified.
 - A `` `pragma `` ends at its newline: "compiler directives shall be all on one line". Against it,

@@ -2104,3 +2104,40 @@ TEST_CASE("a whole struct copy wakes the waiters of the members it changed, and 
     )") == "x 1 0 0 0\nsame 0 0 0 0\ns 0 1 0 0\nq 0 0 1 0\nw 0 0 0 1\nref 1 1 0 0\ndefault 1 1 1 1\n"
            "class 2\nentry 1\n");
 }
+
+// LRM 11.4.11, 12.6: the pattern after `tagged member_identifier` is optional, so `?`
+// terminates the conditional predicate instead of starting a pattern.
+TEST_CASE("matches tagged with omitted pattern before ?: (LRM 12.6)") {
+    CHECK(run_capture(R"(
+        typedef union tagged { void I; int V; } U;
+        module m;
+            U u, v;
+            int r;
+            initial begin
+                u = tagged V 5;
+                v = tagged I;
+                r = u matches tagged I ? 1 : 2;
+                $display("v_miss=%0d", r);
+                r = v matches tagged I ? 1 : 2;
+                $display("i_hit=%0d", r);
+                r = u matches tagged V 5 &&& v matches tagged I ? 10 : 20;
+                $display("chain=%0d", r);
+                r = v matches tagged I ? (u matches tagged I ? 3 : 4) : 5;
+                $display("nested=%0d", r);
+                r = u matches tagged V .x ? x : 0;
+                $display("bind=%0d", r);
+                r = u matches tagged V (5) ? 7 : 8;
+                $display("paren=%0d", r);
+                u = tagged V -1;
+                r = u matches tagged V -1 ? 9 : 10;
+                $display("neg=%0d", r);
+                if (v matches tagged I)
+                    $display("if_ok");
+                case (v) matches
+                    tagged I: $display("case_ok");
+                    default:  $display("case_bad");
+                endcase
+            end
+        endmodule
+    )") == "v_miss=2\ni_hit=1\nchain=10\nnested=4\nbind=5\nparen=7\nneg=9\nif_ok\ncase_ok\n");
+}

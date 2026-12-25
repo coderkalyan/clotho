@@ -1329,6 +1329,33 @@ TEST_CASE("%t of an operand with an x or z bit prints one character, in a consta
                  "[ z ns] [Z ns] [X ns     ]\n");
 }
 
+// LRM Syntax 20-5: $timeformat takes four arguments or none.
+TEST_CASE("$timeformat rejects wrong argument counts (LRM 20.4.3)") {
+    for (const char* call : { "$timeformat(-9);", "$timeformat(-9, 2);", "$timeformat(-9, 2, \" ns\");" }) {
+        CAPTURE(call);
+        const LowerResult r = lower_text(std::string("module m; initial ") + call + " endmodule");
+        CHECK_FALSE(r.ok);
+        CHECK_MESSAGE(r.diagnostic_text().find("unsupported-construct") == std::string::npos, r.diagnostic_text());
+        CHECK_MESSAGE(r.diagnostic_text().find("four arguments") != std::string::npos, r.diagnostic_text());
+    }
+    {
+        const LowerResult r = lower_text("module m; initial $timeformat(-9, 2, \" ns\", 10, 0); endmodule");
+        CHECK_FALSE(r.ok);
+        CHECK_MESSAGE(r.diagnostic_text().find("too many arguments") != std::string::npos, r.diagnostic_text());
+    }
+    CHECK(run_capture(R"(
+        `timescale 1ns/1ns
+        module m;
+            initial begin
+                $timeformat(-9, 1, " ns", 0);
+                #5 $display("%t", $realtime);
+                $timeformat;
+                $display("[%0t]", $realtime);
+            end
+        endmodule
+    )") == "5.0 ns\n[5]\n");
+}
+
 // A %t time whose tick count does not fit 64 bits cannot be shown exactly, and the
 // LRM does not say what it means (docs/LRM_NOTES.md, note 40). A constant-format
 // real saturated (26cd52aa), but an integral operand wrapped: 2**61 ns over a 1ps
