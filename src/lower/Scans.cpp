@@ -2452,4 +2452,89 @@ void ReactiveSafetyChecker::handle(const CallExpression& c) {
     }
 }
 
+namespace {
+
+// Finds a place `shares` answers for, or a call that can read any storage.
+template<class Shares>
+struct ReadScan : ASTVisitor<ReadScan<Shares>, VisitFlags::Expressions> {
+    explicit ReadScan(Shares shares)
+      : shares(std::move(shares)) {}
+
+    Shares shares;
+    bool   found = false;
+
+    template<typename T>
+    void handle(const T& node) {
+        if (found) {
+            return;
+        }
+        if constexpr (std::is_base_of_v<Expression, T>) {
+            switch (node.kind) {
+                case ExpressionKind::NamedValue:
+                case ExpressionKind::HierarchicalValue:
+                case ExpressionKind::ElementSelect:
+                case ExpressionKind::RangeSelect:
+                case ExpressionKind::MemberAccess:
+                    found = shares(static_cast<const Expression&>(node));
+                    break;
+                case ExpressionKind::Call:
+                    // A subroutine of the design; a system function reads its arguments.
+                    found = !static_cast<const Expression&>(node).as<CallExpression>().isSystemCall();
+                    break;
+                case ExpressionKind::NewClass:
+                case ExpressionKind::CopyClass:
+                    found = true;
+                    break;
+                default:
+                    break;
+            }
+        }
+        if (!found) {
+            this->visitDefault(node);
+        }
+    }
+};
+
+} // namespace
+
+bool Lowerer::source_may_read(const Expression& source, const Expression& target) {
+    const auto any_of = [&](std::span<const Expression* const> operands) {
+        return std::ranges::any_of(
+          operands, [&](const Expression* op) { return source_may_read(source, unwrap_lvalue_elem(*op)); });
+    };
+    if (const auto* pattern = as_assignment_pattern(target)) {
+        return any_of(pattern->elements());
+    }
+    if (target.kind == ExpressionKind::Concatenation) {
+        return any_of(target.as<ConcatenationExpression>().operands());
+    }
+    ReadScan scan([&](const Expression& read) {
+        // A constant is no storage.
+        const ValueSymbol* root = lvalue_root(read);
+        if (root != nullptr && (root->kind == SymbolKind::Parameter || root->kind == SymbolKind::EnumValue)) {
+            return false;
+        }
+        return may_share_storage(target, read);
+    });
+    source.visit(scan);
+    return scan.found;
+}
+
+bool Lowerer::builds_in_target(const Expression& source) {
+    if (as_assignment_pattern(source) != nullptr) {
+        return true;
+    }
+    switch (source.kind) {
+        case ExpressionKind::ConditionalOp:
+        case ExpressionKind::Streaming:
+            return true;
+        case ExpressionKind::NewArray: {
+            const Expression* init = source.as<slang::ast::NewArrayExpression>().initExpr();
+            return init != nullptr && as_assignment_pattern(*init) != nullptr;
+        }
+        default:
+            return false;
+    }
+}
+
 } // namespace clotho::lower

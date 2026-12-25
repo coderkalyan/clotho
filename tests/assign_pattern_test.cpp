@@ -251,3 +251,91 @@ TEST_CASE("associative array literal: unsupported shapes are rejected") {
         endmodule
     )").find("aggregate value element") != std::string::npos);
 }
+
+// 4.9.3, 10.4.1: a blocking assignment computes its right-hand side with the values from
+// before it writes, whatever the target and however the source is spelled.
+TEST_CASE("a source that reads its own target sees the values from before the assignment") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef struct { int a; int b; } s_t;
+            typedef struct { int q[$]; int f[2]; byte d[]; } h_t;
+            typedef int pair_t[2];
+            class C;
+                s_t p = '{1, 2};
+                function void swap(); p = '{p.b, p.a}; endfunction
+            endclass
+            s_t    s = '{1, 2}, sa[2] = '{'{1, 2}, '{3, 4}}, as[string];
+            int    f[2] = '{1, 2}, x[2][4] = '{'{1, 2, 3, 4}, '{0, 0, 0, 0}}, y[$][];
+            pair_t g = '{1, 2};
+            h_t    h;
+            int    d[] = '{1, 2, 3}, q[$] = '{1, 2}, aa[string];
+            byte   bytes[] = '{1, 2, 3};
+            int    c = 1;
+            C      o;
+            function automatic int first(); return f[0]; endfunction
+            task automatic swapr(ref s_t r, ref s_t w); w = '{r.b, r.a}; endtask
+            initial begin
+                s = '{s.b, s.a};
+                $display("%p", s);
+                s = c ? '{s.b, s.a} : s;
+                $display("%p", s);
+                sa[0] = '{sa[0].b, sa[0].a};
+                sa = '{sa[1], sa[0]};
+                f = '{f[1], f[0]};
+                g = pair_t'{g[1], g[0]};
+                $display("%p %p %p", sa, f, g);
+                f = '{first() + 1, first()};
+                $display("%p", f);
+                d = '{d[2], d[1], d[0]};
+                $display("%p", d);
+                d = new[3]('{d[2], d[1], d[0]});
+                q = '{q[1], q[0]};
+                $display("%p %p", d, q);
+                aa = '{"a": 1, "b": 2};
+                aa = '{"a": aa["b"], "b": aa["a"]};
+                as["x"] = '{1, as.num()};
+                $display("%p %p", aa, as);
+                h.q = '{1, 2};
+                h.f = '{3, 4};
+                h.d = '{5, 6};
+                h = '{'{h.q[1], h.q[0]}, '{h.f[1], h.f[0]}, '{h.d[1], h.d[0]}};
+                $display("%p", h);
+                bytes = {>>{bytes}};
+                $display("%p", bytes);
+                x[0][1:2] = '{x[0][2], x[0][1]};
+                x[0][c +: 2] = '{x[0][c+1], x[0][c]};
+                $display("%p", x[0]);
+                begin
+                    int t0[] = '{0, 5, 6, 0};
+                    y.push_back(t0);
+                end
+                y[0][1:2] = '{y[0][2], y[0][1]};
+                $display("%p", y);
+                begin
+                    int k[2] = '{1, 2};
+                    s = '{1, 2};
+                    '{k[1], k[0]} = k;
+                    '{s.b, s.a} = s;
+                    $display("%p %p", k, s);
+                end
+                o = new;
+                o.swap();
+                s = '{1, 2};
+                swapr(s, s);
+                $display("%p %p", o.p, s);
+            end
+        endmodule
+    )") == "'{a:2, b:1}\n"
+           "'{a:1, b:2}\n"
+           "'{'{a:3, b:4}, '{a:2, b:1}} '{2, 1} '{2, 1}\n"
+           "'{3, 2}\n"
+           "'{3, 2, 1}\n"
+           "'{1, 2, 3} '{2, 1}\n"
+           "'{\"a\":2, \"b\":1} '{\"x\":'{a:1, b:0}}\n"
+           "'{q:'{2, 1}, f:'{4, 3}, d:'{6, 5}}\n"
+           "'{1, 2, 3}\n"
+           "'{1, 2, 3, 4}\n"
+           "'{'{0, 6, 5, 0}}\n"
+           "'{2, 1} '{a:2, b:1}\n"
+           "'{a:2, b:1} '{a:2, b:1}\n");
+}

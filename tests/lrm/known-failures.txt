@@ -127,7 +127,6 @@ bug "continuous_assignments/illegal_mixed_concat" #504 illegal code accepted
 bug "continuous_assignments/illegal_variable_strength" #504 illegal code accepted
 bug "continuous_assignments/nettype_whole" #383 legal code rejected, and TODO: User-defined nettypes
 bug "continuous_assignments/strength_vector_supply" #501 the strength is not ignored
-bug "nonblocking_assignments/blocking_pattern_swap" #489 the new values are read
 bug "nonblocking_assignments/nba_class_new" #486 illegal code accepted
 bug "nonblocking_assignments/nba_dynamic_array_new" #486 illegal code accepted
 bug "nonblocking_assignments/nba_every_update_performed" #344 only the last update of a time step is seen
@@ -559,7 +558,6 @@ bug "assignment_patterns/packed_vector_keyed" #748 index keys on an `int` or `in
 bug "assignment_patterns/queue_replication_zero" #383 legal code rejected, and #749 assigning a replication pattern to a queue ignores the count
 bug "assignment_patterns/queue_replication" #749 assigning a replication pattern to a queue ignores the count
 bug "assignment_patterns/queue_self_reference" #749 assigning a replication pattern to a queue ignores the count
-bug "assignment_patterns/self_reference" #489 the new values are read
 bug "type_compatibility_and_casting/bitstream_from_class" #757 a bit-stream cast of a class handle does not read the object
 bug "type_compatibility_and_casting/bitstream_from_this" #757 a bit-stream cast of a class handle does not read the object
 bug "type_compatibility_and_casting/bitstream_dynamic_elements" #744 a bit-stream cast between two aggregate types is refused or crashes

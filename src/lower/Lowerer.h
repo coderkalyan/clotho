@@ -5019,6 +5019,8 @@ private:
 
     AssignTarget bind_target(const Expression& target, hir::Builder& b);
 
+    ir::Place evaluate_aside(const Expression& source, const slang::ast::Type& type, hir::Builder& b);
+
     ir::Index read_target(const AssignTarget& target, hir::Builder& b, ir::SourceLoc l);
 
     void write_target(const AssignTarget& target,
@@ -5434,7 +5436,17 @@ private:
 
     static bool is_array_lvalue_shape(const Expression& e);
 
-    bool array_copy_may_overlap(const Expression& dst, const Expression& src);
+    static bool selects_property(const Expression& e);
+
+    bool may_share_storage(const Expression& a, const Expression& b);
+
+    // Whether evaluating `source` can read the storage `target` writes, which a concatenation
+    // or assignment pattern spreads over its operands. True where that cannot be told.
+    bool source_may_read(const Expression& source, const Expression& target);
+
+    // Whether `source` is stored into its target part by part, each part read as it goes. A
+    // concatenation is not: a queue's is built aside, and no other target takes one.
+    static bool builds_in_target(const Expression& source);
 
     ir::Place array_copy_source(const Expression& dst,
                                 const Expression& src,

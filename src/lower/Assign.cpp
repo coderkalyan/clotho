@@ -1723,6 +1723,20 @@ void Lowerer::check_subroutine_nba_target(const Expression& lhs, bool through_ha
     }
 }
 
+// The value of `source` in a temporary of the target's type, `type`.
+ir::Place Lowerer::evaluate_aside(const Expression& source, const slang::ast::Type& type, hir::Builder& b) {
+    const ir::SourceLoc l  = loc(source);
+    const ir::Ref       ty = lower_type(type);
+    if (is_handle_ref(ty)) {
+        const ir::Place tmp = make_arg_temp(ty, b, l);
+        emit_container_store(tmp, ty, source, b, l);
+        return tmp;
+    }
+    const ir::Place tmp = make_canonical_agg_temp(ty, b, l);
+    emit_agg_store(tmp, ty, unwrap_conversion(source), b, l);
+    return tmp;
+}
+
 // Lower an assignment. Returns the raw stored value (the RHS as written,
 // before LHS-type truncation) so an assignment used as an rvalue (LRM 11.3.1,
 // `y = (x = 5)`) can recover its value; the caller truncates to the LHS type.
@@ -1825,6 +1839,22 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
                         "lvalue is not supported");
         }
         return lower_pattern_assign(a.left(), a.right(), b, loc(a), when);
+    }
+    // A blocking assignment evaluates its source before it changes its target (LRM 4.9.3,
+    // 10.4.1). A source stored part by part goes straight into the target where it cannot
+    // read it, and otherwise into a temporary that is assigned once.
+    if (const Expression& src = unwrap_conversion(a.right());
+        !a.isNonBlocking() && !a.isCompound() && a.timingControl == nullptr && builds_in_target(src) &&
+        (is_aggregate(*a.left().type) || is_unpacked_array(a.left()) || is_dyn_array(a.left()) ||
+         is_queue(a.left()) || is_assoc(a.left())) &&
+        source_may_read(a.right(), a.left())) {
+        const AssignTarget target = bind_target(a.left(), b);
+        const ir::Place    tmp    = evaluate_aside(a.right(), *a.left().type, b);
+        write_target_from(target, tmp, *a.left().type, b, loc(a));
+        if (const auto* place = std::get_if<ir::Place>(&target.storage)) {
+            return ir::place_as_value(*place);
+        }
+        return true_const(b, loc(a));
     }
     if (is_aggregate(*a.left().type)) {
         // Whole unpacked-struct assignment: decompose to per-member stores
@@ -2160,7 +2190,13 @@ ir::Index Lowerer::lower_pattern_assign(const Expression& target,
         unsupported("assignment-pattern lvalue from a non-variable right-hand value is "
                     "not supported");
     }
-    const ir::Place from = lower_lvalue(src, b, Access::Read);
+    ir::Place from = lower_lvalue(src, b, Access::Read);
+    // The targets are written one by one, each from the source as it then is.
+    if (when.at == hir::When::Now && source_may_read(src, target)) {
+        const ir::Place tmp = make_canonical_agg_temp(rty, b, l);
+        emit_agg_copy(tmp, from, rty, b, l);
+        from = tmp;
+    }
     write_target_from(bind_target(target, b), from, *rhs_expr.type, b, l, when);
     return true_const(b, l);
 }
