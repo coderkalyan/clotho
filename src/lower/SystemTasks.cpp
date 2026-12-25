@@ -2826,9 +2826,10 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
                 const std::string_view callee = lit->as<CallExpression>().getSubroutineName();
                 is_time                       = callee == "$time" || callee == "$stime" || callee == "$realtime";
             }
-            const bool str  = is_string_expr(*arg);
-            const bool fl   = arg->type->isFloating();
-            char       conv = str ? 's' : (fl ? 'g' : default_conv);
+            const bool str   = is_string_expr(*arg);
+            const bool bytes = arg->type->isByteArray();
+            const bool fl    = arg->type->isFloating();
+            char       conv  = str || bytes ? 's' : (fl ? 'g' : default_conv);
             if (next < pending.size()) {
                 conv = pending[next++].conv; // consumed by an earlier specifier
             } else if (fl) {
@@ -2837,10 +2838,10 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
                 // trailing zeros kept) matches iverilog byte for byte.
                 fmt += "%#g";
             } else {
-                // Bare value default: the task's radix, auto-sized
-                // (LRM §21.2.1.1); a string object formats as a string.
+                // Bare value default: the task's radix, auto-sized; a string or an
+                // array of byte formats as a string (LRM §21.2.1.1).
                 fmt += '%';
-                fmt += str ? 's' : default_conv;
+                fmt += conv;
             }
             if (conv == 'p') {
                 const PrintArg      p  = lower_print_arg(*arg, b);
@@ -2862,7 +2863,7 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
             const ir::SourceLoc al = loc(*arg);
             const bool          real_conv =
               conv == 'e' || conv == 'E' || conv == 'f' || conv == 'F' || conv == 'g' || conv == 'G';
-            ir::Index v = lower_expr(*arg, b);
+            ir::Index v = bytes && conv == 's' ? byte_array_string(*arg, b) : lower_expr(*arg, b);
             // Whether the decimal conversions print `v` as a signed number: the
             // argument's own signedness, unless it is converted below.
             bool v_signed = arg->type->isSigned();
@@ -3106,6 +3107,19 @@ std::string_view Lowerer::value_type_noun(const slang::ast::Type& t) {
         return "a virtual interface handle";
     }
     return "neither an integral, a real nor a string";
+}
+
+ir::Index Lowerer::byte_array_string(const Expression& e, hir::Builder& b) {
+    const ir::SourceLoc l    = loc(e);
+    const ir::Ref       ty   = lower_type(*e.type);
+    const ir::Place     from = lower_agg_eq_operand(e, b);
+    const TempCell      out  = make_temp_cell(module_.pool.string_type, "byte_text");
+    const ir::Place     text = out.lv(b, l);
+    b.assign(text, b.constant(string_value_ref(""), l), l);
+    emit_elem_loop(from, ty, b, l, [&](ir::Place elem) {
+        b.str_write(hir::Inst::Tag::StrAppendByte, out.lv(b, l), b.load(elem, l), l);
+    });
+    return b.load(out.lv(b, l), l);
 }
 
 // Lower the format expression and the value arguments of a $sformat /

@@ -171,7 +171,7 @@ Index BasicBuilder<I>::load(Place place, SourceLoc loc) {
 template<class I>
 Index BasicBuilder<I>::str_write(Tag tag, Place dst, Index value, SourceLoc loc) {
     assert((tag == Tag::StrItoa || tag == Tag::StrHextoa || tag == Tag::StrOctoa || tag == Tag::StrBintoa ||
-            tag == Tag::StrRealtoa || tag == Tag::StrAppendPacked) &&
+            tag == Tag::StrRealtoa || tag == Tag::StrAppendPacked || tag == Tag::StrAppendByte) &&
            "not a string-writing tag");
     return emit({ tag, InstPayload{ .binary = { dst.i_, value } } }, loc);
 }

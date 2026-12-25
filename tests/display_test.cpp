@@ -31,6 +31,31 @@ TEST_CASE("left justification") {
     )") == ":7    :\n:ab   :\n:   ab:\n");
 }
 
+// LRM 21.2.1.1, 21.2.1.7: an unpacked array of byte is text, from its left bound. A zero byte
+// prints nothing before the first character or after the last one; between two characters it
+// prints as in a packed value (docs/LRM_NOTES.md, note 33).
+TEST_CASE("an unpacked array of byte prints as a string") {
+    CHECK(run_capture(R"(
+        module m;
+            byte          fixed [6:0] = '{0, "a", 0, " ", "b", 0, 0};
+            byte          zeros [0:2];
+            byte unsigned queue [$]   = '{"q"};
+            byte          dyn []      = '{0, "d", "y", 0};
+            byte          empty [];
+            initial begin
+                $display("[%s][%4s][%s][%s][%s][%3s]", fixed, queue, dyn[1:1], empty, zeros, zeros);
+                $display(queue, "|", dyn);
+                $strobe("strobe %s", queue);
+                queue[0] = "s";
+                #1 $monitor("monitor %s", queue);
+                #1 queue.push_back("r");
+                #1 queue[0] = "z";
+                #1 $display($sformatf("<%s>", queue));
+            end
+        endmodule
+    )") == "[a  b][   q][d][][][   ]\nq|dy\nstrobe s\nmonitor s\nmonitor sr\nmonitor zr\n<zr>\n");
+}
+
 // A named fork is a named block (LRM 9.3.4; 9.3.5 for a label before `fork`), so it
 // is a scope %m names, for each of its children, its declarations and the deferred
 // prints and action blocks inside them; an unnamed fork adds nothing. Nested forks

@@ -552,6 +552,13 @@ extern "C" void rt_string_append_packed(rt_string* dst, const uint8_t* val, uint
     str_set_len(dst, len);
 }
 
+extern "C" void rt_string_append_byte(rt_string* dst, uint32_t c, const rt_alloc_site* site) {
+    const uint64_t len = str_len(dst);
+    str_reserve(dst, len + 1, site);
+    str_data(dst)[len] = static_cast<char>(c);
+    str_set_len(dst, len + 1);
+}
+
 extern "C" void rt_string_to_packed(const rt_string* s, uint8_t* out, uint32_t width_bits) {
     // Buffer sizing mirrors ir::plane_bytes (InternPool.h) — the backend allocas
     // exactly one val plane and loads an iW from it.
