@@ -2171,6 +2171,12 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             return lower_lvalue(expr.as<AssignmentExpression>().left(), b, access);
         case ExpressionKind::NamedValue:
         case ExpressionKind::HierarchicalValue:
+            if (const auto opt = cover_option_struct(expr)) {
+                if (access != Access::Read) {
+                    unsupported("assigning a whole coverage option structure is not supported");
+                }
+                return materialize_cover_option(*opt, *expr.type, b, l);
+            }
             // A hierarchical lvalue (`top.u1.sig = …`, LRM 23.6) writes the
             // target instance's signal; the resolved symbol goes through the
             // ordinary signal path (selects below recurse to this base).
@@ -2192,6 +2198,12 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             return lower_range_select(rs, base, b, l);
         }
         case ExpressionKind::MemberAccess:
+            if (const auto opt = cover_option_struct(expr)) {
+                if (access != Access::Read) {
+                    unsupported("assigning a whole coverage option structure is not supported");
+                }
+                return materialize_cover_option(*opt, *expr.type, b, l);
+            }
             return lower_member_lvalue(expr.as<MemberAccessExpression>(), b, l, access);
         case ExpressionKind::Call:
             // A dynamic-array / queue-returning call is an lvalue: its result

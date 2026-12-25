@@ -1420,27 +1420,18 @@ const slang::ast::CovergroupType& Lowerer::cover_type_owning(const slang::ast::S
     return type->asSymbol().as<slang::ast::CovergroupType>();
 }
 
-
-// `h.option.f`, `h.cp.option.f` and the `type_option` forms (LRM 19.7, 19.7.1, 19.10): the
-// options are implicit structs on the covergroup, each coverpoint and each cross.
-std::optional<Lowerer::CoverOptRef> Lowerer::cover_option_ref(const Expression& e) {
-    if (e.kind != ExpressionKind::MemberAccess) {
-        return std::nullopt;
-    }
-    const auto& outer = e.as<slang::ast::MemberAccessExpression>();
-    if (outer.member.kind != SymbolKind::Field) {
-        return std::nullopt;
-    }
-    // `x.option.f` names the option struct through a member access, `cg::type_option.f` and
-    // `cg::cp::type_option.f` through the static property itself.
-    const Expression&         base   = outer.value();
+// `h.option`, `h.cp.option`, `h.type_option`, `cg::type_option` and the cross
+// forms (LRM 19.7, 19.7.1, 19.10): the implicit option / type_option structs.
+std::optional<Lowerer::CoverOptRef> Lowerer::cover_option_struct(const Expression& e) {
+    // `x.option` / `x.type_option` arrive through a member access, `cg::type_option`
+    // and `cg::cp::type_option` through the static property itself.
     const slang::ast::Symbol* member = nullptr;
     const Expression*         x      = nullptr;
-    if (base.kind == ExpressionKind::MemberAccess) {
-        member = &base.as<slang::ast::MemberAccessExpression>().member;
-        x      = &base.as<slang::ast::MemberAccessExpression>().value();
-    } else if (base.kind == ExpressionKind::NamedValue || base.kind == ExpressionKind::HierarchicalValue) {
-        member = &base.as<slang::ast::ValueExpressionBase>().symbol;
+    if (e.kind == ExpressionKind::MemberAccess) {
+        member = &e.as<slang::ast::MemberAccessExpression>().member;
+        x      = &e.as<slang::ast::MemberAccessExpression>().value();
+    } else if (e.kind == ExpressionKind::NamedValue || e.kind == ExpressionKind::HierarchicalValue) {
+        member = &e.as<slang::ast::ValueExpressionBase>().symbol;
     } else {
         return std::nullopt;
     }
@@ -1462,7 +1453,6 @@ std::optional<Lowerer::CoverOptRef> Lowerer::cover_option_ref(const Expression& 
     CoverOptRef r;
     r.is_type  = prop->name == "type_option";
     r.on_cross = where == SymbolKind::CoverCross;
-    r.field    = outer.member.name;
     r.cgt      = &cover_type_owning(*owner);
     if (x == nullptr) {
         r.handle = nullptr;
@@ -1484,8 +1474,139 @@ std::optional<Lowerer::CoverOptRef> Lowerer::cover_option_ref(const Expression& 
     return r;
 }
 
-// A read of an instance option. The ones nothing can assign after the definition are
-// constants of the type; weight, goal, at_least and the strings live in the instance.
+// `h.option.f`, `h.cp.option.f` and the `type_option` forms (LRM 19.7, 19.7.1, 19.10).
+std::optional<Lowerer::CoverOptRef> Lowerer::cover_option_ref(const Expression& e) {
+    if (e.kind != ExpressionKind::MemberAccess) {
+        return std::nullopt;
+    }
+    const auto& outer = e.as<slang::ast::MemberAccessExpression>();
+    if (outer.member.kind != SymbolKind::Field) {
+        return std::nullopt;
+    }
+    std::optional<CoverOptRef> r = cover_option_struct(outer.value());
+    if (!r) {
+        return std::nullopt;
+    }
+    r->field = outer.member.name;
+    return r;
+}
+
+// Read one field of an option / type_option struct. Used by both member reads
+// and whole-struct materialization so the two always return the same values.
+ir::Index Lowerer::lower_cover_option_field(const CoverOptRef&      r,
+                                            uint32_t                idx,
+                                            ir::Index               h,
+                                            std::string_view        field,
+                                            const slang::ast::Type& field_type,
+                                            hir::Builder&           b,
+                                            ir::SourceLoc           l) {
+    const ir::Ref ty    = lower_type(field_type);
+    const auto    konst = [&](uint64_t v) { return b.constant(module_.pool.put_int(ty, v), l); };
+    const auto    which = [&](uint32_t id) { return int_const(id, 32, b, l); };
+    if (r.is_type) {
+        // LRM 19.7.1, 19.11.3. With merge_instances false (true is refused below),
+        // type coverage is the weighted average of the instances.
+        if (field == "comment") {
+            return b.cover_query(ir::CoverOp::TypeOptGetStr,
+                                 { { which(RT_COVER_OPT_COMMENT) } },
+                                 module_.pool.string_type,
+                                 idx,
+                                 r.point,
+                                 l);
+        }
+        if (field == "weight" || field == "goal") {
+            const ir::Index tv =
+              b.cover_query(ir::CoverOp::TypeOptGet,
+                            { { which(field == "weight" ? RT_COVER_OPT_WEIGHT : RT_COVER_OPT_GOAL) } },
+                            make_int_type(64, true),
+                            idx,
+                            r.point,
+                            l);
+            return b.convert(tv, ty, true, l);
+        }
+        // These type options cannot be set away from their Table 19-3 defaults yet.
+        if (field == "strobe" || field == "merge_instances" || field == "distribute_first") {
+            return konst(0);
+        }
+        if (field == "real_interval") {
+            return b.constant(module_.pool.put_real(ty, 1.0), l);
+        }
+        unsupported("coverage option 'type_option." + std::string(field) + "' cannot be read here");
+    }
+    const CoverDecl& decl  = cover_decls_.at(r.cgt);
+    const bool       group = r.point == RT_COVER_OPT_GROUP;
+    const CoverOpts& o     = group ? decl.group : decl.point_opts[r.point];
+    const ir::Ref    i64   = make_int_type(64, true);
+
+    if (field == "auto_bin_max") {
+        return konst(o.auto_bin_max);
+    }
+    if (field == "detect_overlap") {
+        return konst(o.detect_overlap ? 1 : 0);
+    }
+    if (group && field == "per_instance") {
+        return konst(o.per_instance ? 1 : 0);
+    }
+    if (group && field == "get_inst_coverage") {
+        return konst(o.get_inst_coverage ? 1 : 0);
+    }
+    if (group && field == "cross_retain_auto_bins") {
+        return konst(1);
+    }
+    uint32_t id = 0;
+    if (field == "weight") {
+        id = RT_COVER_OPT_WEIGHT;
+    } else if (field == "goal") {
+        id = RT_COVER_OPT_GOAL;
+    } else if (field == "at_least") {
+        id = RT_COVER_OPT_AT_LEAST;
+    } else if (group && field == "cross_num_print_missing") {
+        id = RT_COVER_OPT_CROSS_NUM_PRINT_MISSING;
+    } else if (field == "comment" || (group && field == "name")) {
+        return b.cover_query(ir::CoverOp::OptGetStr,
+                             { { h, which(field == "name" ? RT_COVER_OPT_NAME : RT_COVER_OPT_COMMENT) } },
+                             module_.pool.string_type,
+                             idx,
+                             r.point,
+                             l);
+    } else {
+        unsupported("coverage option '" + std::string(field) + "' cannot be read here");
+    }
+    const ir::Index v = b.cover_query(ir::CoverOp::OptGet, { { h, which(id) } }, i64, idx, r.point, l);
+    return b.convert(v, ty, true, l);
+}
+
+// Materialize a whole option / type_option struct into a temporary by reading
+// each member through lower_cover_option_field (LRM 19.10).
+ir::Place Lowerer::materialize_cover_option(const CoverOptRef&      r,
+                                            const slang::ast::Type& sty,
+                                            hir::Builder&           b,
+                                            ir::SourceLoc           l) {
+    if (r.on_cross) {
+        unsupported("cross coverage (LRM 19.6) is not supported");
+    }
+    const uint32_t idx = cover_type_of(*r.cgt);
+    ir::Index      h{};
+    if (!r.is_type) {
+        if (r.handle == nullptr) {
+            internal_error("internal: an instance option with no covergroup handle");
+        }
+        h = lower_expr(*r.handle, b);
+        b.cover_ctl(ir::CoverOp::Check, { { h } }, idx, 0, l);
+    }
+    const ir::Ref   ty    = lower_type(sty);
+    const ir::Place tmp   = make_canonical_agg_temp(ty, b, l);
+    const auto&     st    = sty.getCanonicalType().as<slang::ast::UnpackedStructType>();
+    uint32_t        index = 0;
+    for (const auto& f : static_cast<const Scope&>(st).membersOfType<slang::ast::FieldSymbol>()) {
+        const ir::Index val  = lower_cover_option_field(r, idx, h, f.name, f.getType(), b, l);
+        const ir::Place slot = b.member_select(tmp, index++, ty, l);
+        assign_place(slot, val, b, l);
+    }
+    return tmp;
+}
+
+// A read of an instance or type option member.
 ir::Index Lowerer::lower_cover_option_read(const slang::ast::MemberAccessExpression& ma,
                                            const CoverOptRef&                        r,
                                            hir::Builder&                             b) {
@@ -1493,83 +1614,16 @@ ir::Index Lowerer::lower_cover_option_read(const slang::ast::MemberAccessExpress
     if (r.on_cross) {
         unsupported("cross coverage (LRM 19.6) is not supported");
     }
-    if (r.is_type) {
-        const uint32_t   tidx  = cover_type_of(*r.cgt);
-        const ir::Ref    tty   = lower_type(*ma.type);
-        const std::string_view tf = r.field;
-        const auto       which = [&](uint32_t id) { return int_const(id, 32, b, l); };
-        if (tf == "comment") {
-            return b.cover_query(ir::CoverOp::TypeOptGetStr,
-                                 { { which(RT_COVER_OPT_COMMENT) } },
-                                 module_.pool.string_type,
-                                 tidx,
-                                 r.point,
-                                 l);
+    const uint32_t idx = cover_type_of(*r.cgt);
+    ir::Index      h{};
+    if (!r.is_type) {
+        if (r.handle == nullptr) {
+            internal_error("internal: an instance option with no covergroup handle");
         }
-        if (tf != "weight" && tf != "goal") {
-            // TODO: reading the remaining type options (strobe, merge_instances,
-            // distribute_first, real_interval).
-            unsupported("coverage option 'type_option." + std::string(tf) + "' cannot be read here");
-        }
-        const ir::Index tv = b.cover_query(ir::CoverOp::TypeOptGet,
-                                           { { which(tf == "weight" ? RT_COVER_OPT_WEIGHT : RT_COVER_OPT_GOAL) } },
-                                           make_int_type(64, true),
-                                           tidx,
-                                           r.point,
-                                           l);
-        return b.convert(tv, tty, true, l);
+        h = lower_expr(*r.handle, b);
+        b.cover_ctl(ir::CoverOp::Check, { { h } }, idx, 0, l);
     }
-    if (r.handle == nullptr) {
-        internal_error("internal: an instance option with no covergroup handle");
-    }
-    const uint32_t   idx   = cover_type_of(*r.cgt);
-    const CoverDecl& decl  = cover_decls_.at(r.cgt);
-    const bool             group = r.point == RT_COVER_OPT_GROUP;
-    const CoverOpts& o     = group ? decl.group : decl.point_opts[r.point];
-    const ir::Ref    ty    = lower_type(*ma.type);
-    const ir::Ref    i64   = make_int_type(64, true);
-    const auto       konst = [&](uint64_t v) { return b.constant(module_.pool.put_int(ty, v), l); };
-    const auto       which = [&](uint32_t id) { return int_const(id, 32, b, l); };
-    const std::string_view f = r.field;
-
-    if (f == "auto_bin_max") {
-        return konst(o.auto_bin_max);
-    }
-    if (f == "detect_overlap") {
-        return konst(o.detect_overlap ? 1 : 0);
-    }
-    if (group && f == "per_instance") {
-        return konst(o.per_instance ? 1 : 0);
-    }
-    if (group && f == "get_inst_coverage") {
-        return konst(o.get_inst_coverage ? 1 : 0);
-    }
-    if (group && f == "cross_retain_auto_bins") {
-        return konst(1);
-    }
-    const ir::Index h  = lower_expr(*r.handle, b);
-    uint32_t        id = 0;
-    b.cover_ctl(ir::CoverOp::Check, { { h } }, idx, 0, l);
-    if (f == "weight") {
-        id = RT_COVER_OPT_WEIGHT;
-    } else if (f == "goal") {
-        id = RT_COVER_OPT_GOAL;
-    } else if (f == "at_least") {
-        id = RT_COVER_OPT_AT_LEAST;
-    } else if (group && f == "cross_num_print_missing") {
-        id = RT_COVER_OPT_CROSS_NUM_PRINT_MISSING;
-    } else if (f == "comment" || (group && f == "name")) {
-        return b.cover_query(ir::CoverOp::OptGetStr,
-                             { { h, which(f == "name" ? RT_COVER_OPT_NAME : RT_COVER_OPT_COMMENT) } },
-                             module_.pool.string_type,
-                             idx,
-                             r.point,
-                             l);
-    } else {
-        unsupported("coverage option '" + std::string(f) + "' cannot be read here");
-    }
-    const ir::Index v = b.cover_query(ir::CoverOp::OptGet, { { h, which(id) } }, i64, idx, r.point, l);
-    return b.convert(v, ty, true, l);
+    return lower_cover_option_field(r, idx, h, r.field, *ma.type, b, l);
 }
 
 // `h.option.f = e` and `h.cp.option.f = e` (LRM 19.7: "Other instance-specific options can

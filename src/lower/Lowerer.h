@@ -6453,7 +6453,22 @@ private:
         std::string_view                  field;
     };
 
+    std::optional<CoverOptRef> cover_option_struct(const Expression& e);
+
     std::optional<CoverOptRef> cover_option_ref(const Expression& e);
+
+    ir::Index lower_cover_option_field(const CoverOptRef&      r,
+                                       uint32_t                idx,
+                                       ir::Index               h,
+                                       std::string_view        field,
+                                       const slang::ast::Type& field_type,
+                                       hir::Builder&           b,
+                                       ir::SourceLoc           l);
+
+    ir::Place materialize_cover_option(const CoverOptRef&      r,
+                                       const slang::ast::Type& sty,
+                                       hir::Builder&           b,
+                                       ir::SourceLoc           l);
 
     ir::Index lower_cover_option_read(const MemberAccessExpression& ma, const CoverOptRef& r, hir::Builder& b);
 

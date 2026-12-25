@@ -1420,3 +1420,127 @@ TEST_CASE("covergroup definition errors are reported at their own line") {
         CHECK(r.diagnostic_text().find(":8:") != std::string::npos);
     }
 }
+
+// LRM 19.10: option and type_option are implicitly declared structs on a
+// covergroup, coverpoint and cross. Reading the whole struct returns the same
+// values as reading each member, including after procedural assignments.
+TEST_CASE("reading whole option and type_option structs matches their members (LRM 19.10)") {
+    CHECK(
+      run_capture(R"(
+        module t;
+          bit x;
+          covergroup cg;
+            type_option.weight = 5;
+            cp: coverpoint x {
+              option.auto_bin_max = 2;
+              type_option.goal = 80;
+            }
+          endgroup
+          cg g = new;
+          initial begin
+            var type(cg::type_option) tg;
+            var type(cg::cp::type_option) tp;
+            var type(g.option) og;
+            var type(g.cp.option) op;
+            $display("tg0 %p", cg::type_option);
+            $display("tp0 %p", cg::cp::type_option);
+            $display("og0 %p", g.option);
+            $display("op0 %p", g.cp.option);
+            $display("hg0 %p", g.type_option);
+            $display("hp0 %p", g.cp.type_option);
+
+            cg::type_option.weight = 7;
+            cg::type_option.goal = 60;
+            cg::type_option.comment = "tc";
+            cg::cp::type_option.comment = "ptc";
+            g.option.weight = 3;
+            g.option.goal = 75;
+            g.option.at_least = 2;
+            g.option.comment = "gc";
+            g.option.name = "gn";
+            g.cp.option.weight = 4;
+            g.cp.option.comment = "pc";
+
+            tg = cg::type_option;
+            tp = cg::cp::type_option;
+            og = g.option;
+            op = g.cp.option;
+            $display("tg1 %p", cg::type_option);
+            $display("tp1 %p", cg::cp::type_option);
+            $display("og1 %p", g.option);
+            $display("op1 %p", g.cp.option);
+            $display("eq %0d %0d %0d %0d",
+                     tg.weight == cg::type_option.weight && tg.goal == cg::type_option.goal &&
+                       tg.comment == cg::type_option.comment && tg.strobe == cg::type_option.strobe &&
+                       tg.merge_instances == cg::type_option.merge_instances &&
+                       tg.distribute_first == cg::type_option.distribute_first &&
+                       tg.real_interval == cg::type_option.real_interval,
+                     tp.weight == cg::cp::type_option.weight && tp.goal == cg::cp::type_option.goal &&
+                       tp.comment == cg::cp::type_option.comment &&
+                       tp.real_interval == cg::cp::type_option.real_interval,
+                     og.name == g.option.name && og.weight == g.option.weight &&
+                       og.goal == g.option.goal && og.comment == g.option.comment &&
+                       og.at_least == g.option.at_least && og.auto_bin_max == g.option.auto_bin_max &&
+                       og.cross_num_print_missing == g.option.cross_num_print_missing &&
+                       og.cross_retain_auto_bins == g.option.cross_retain_auto_bins &&
+                       og.detect_overlap == g.option.detect_overlap &&
+                       og.per_instance == g.option.per_instance &&
+                       og.get_inst_coverage == g.option.get_inst_coverage,
+                     op.weight == g.cp.option.weight && op.goal == g.cp.option.goal &&
+                       op.comment == g.cp.option.comment && op.at_least == g.cp.option.at_least &&
+                       op.auto_bin_max == g.cp.option.auto_bin_max &&
+                       op.detect_overlap == g.cp.option.detect_overlap);
+          end
+        endmodule
+    )") ==
+      "tg0 '{weight:5, goal:100, comment:\"\", strobe:0, merge_instances:0, distribute_first:0, real_interval:1}\n"
+      "tp0 '{weight:1, goal:80, comment:\"\", real_interval:1}\n"
+      "og0 '{name:\"t.cg\", weight:1, goal:100, comment:\"\", at_least:1, auto_bin_max:64, cross_num_print_missing:0, "
+      "cross_retain_auto_bins:1, detect_overlap:0, per_instance:0, get_inst_coverage:0}\n"
+      "op0 '{weight:1, goal:100, comment:\"\", at_least:1, auto_bin_max:2, detect_overlap:0}\n"
+      "hg0 '{weight:5, goal:100, comment:\"\", strobe:0, merge_instances:0, distribute_first:0, real_interval:1}\n"
+      "hp0 '{weight:1, goal:80, comment:\"\", real_interval:1}\n"
+      "tg1 '{weight:7, goal:60, comment:\"tc\", strobe:0, merge_instances:0, distribute_first:0, real_interval:1}\n"
+      "tp1 '{weight:1, goal:80, comment:\"ptc\", real_interval:1}\n"
+      "og1 '{name:\"gn\", weight:3, goal:75, comment:\"gc\", at_least:2, auto_bin_max:64, cross_num_print_missing:0, "
+      "cross_retain_auto_bins:1, detect_overlap:0, per_instance:0, get_inst_coverage:0}\n"
+      "op1 '{weight:4, goal:100, comment:\"pc\", at_least:2, auto_bin_max:2, detect_overlap:0}\n"
+      "eq 1 1 1 1\n");
+
+    // Cross options remain refused with cross coverage.
+    CHECK(reject(R"(
+        module t;
+          bit a, b;
+          covergroup cg;
+            cr: cross a, b;
+          endgroup
+          cg g = new;
+          initial $display("%p", g.cr.option);
+        endmodule
+    )")
+            .find("cross coverage") != std::string::npos);
+    CHECK(reject(R"(
+        module t;
+          bit a, b;
+          covergroup cg;
+            cr: cross a, b;
+          endgroup
+          initial $display("%p", cg::cr::type_option);
+        endmodule
+    )")
+            .find("cross coverage") != std::string::npos);
+
+    // Writing a whole option struct is refused cleanly rather than aborting.
+    CHECK(reject(R"(
+        module t;
+          bit x;
+          covergroup cg; coverpoint x; endgroup
+          cg g = new;
+          initial begin
+            var type(g.option) o;
+            g.option = o;
+          end
+        endmodule
+    )")
+            .find("whole coverage option structure") != std::string::npos);
+}
