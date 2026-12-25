@@ -839,3 +839,95 @@ module t;
 endmodule
 )") == "15\n13 4\n13 5\n77 9\n71\n");
 }
+
+// LRM 13.3.1, 13.4.2, 10.6.2: a formal of a static task or function is a static
+// variable, so it may appear on the right-hand side of `force` and procedural `assign`.
+TEST_CASE("force: static subroutine formal on the right-hand side") {
+    // Issue #1110: static task formal.
+    CHECK(run_capture_finish(R"(
+        module top;
+          logic [7:0] x = 1;
+          task f(logic [7:0] k); force x = k; endtask
+          initial begin force x = 2; f(9); #1 $display("%0d", x); end
+        endmodule
+    )") == "9\n");
+
+    // Reentry updates the static formal, so the active force tracks the new value.
+    CHECK(run_capture_finish(R"(
+        module top;
+          logic [7:0] x = 1;
+          task f(bit do_force, logic [7:0] k); if (do_force) force x = k; endtask
+          initial begin
+            force x = 2;
+            f(1, 9);
+            #1 $display("%0d", x);
+            f(0, 4);
+            #1 $display("%0d", x);
+          end
+        endmodule
+    )") == "9\n4\n");
+
+    // Static function, output formal, wide vector, 4-state, packed struct, and wait.
+    CHECK(run_capture_finish(R"(
+        module top;
+          typedef struct packed { logic [3:0] a; logic [3:0] b; } s_t;
+          logic [7:0] x = 1, y = 0, z = 0;
+          logic [127:0] w = 0;
+          logic [3:0] ps = 0;
+          function void ff(logic [7:0] k); force x = k; endfunction
+          task fout(output logic [7:0] k); k = 8'b10xz_0101; force y = k; endtask
+          task fwait(logic [7:0] k); force z = k; #2 k = 5; #2 $display("in %0d", z); endtask
+          task fwide(logic [127:0] k); force w = k; endtask
+          task fstruct(s_t k); force ps = k.a; endtask
+          task fnever(logic [7:0] k); force x = k; endtask
+          initial begin
+            force x = 2; force y = 2; force z = 2; force w = 2; force ps = 2;
+            ff(9);
+            fout(z);
+            fwait(7);
+            fwide(128'h1234_5678_9abc_def0_0000_0000_0000_0009);
+            fstruct('{4'd6, 4'd3});
+            if (0) fnever(99);
+            #1 $display("%0d %b %0h %0d", x, y, w, ps);
+          end
+        endmodule
+    )") == "in 5\n9 10xz0101 123456789abcdef00000000000000009 6\n");
+
+    // Procedural continuous `assign` on a static task formal.
+    CHECK(run_capture_finish(R"(
+        module top;
+          logic [7:0] x = 1;
+          task f(logic [7:0] k); assign x = k; endtask
+          initial begin if (x == 99) assign x = 2; f(9); #1 $display("%0d", x); end
+        endmodule
+    )") == "9\n");
+
+    // Package static task formal.
+    CHECK(run_capture_finish(R"(
+        package p;
+          logic [7:0] x = 1;
+          task f(logic [7:0] k); force x = k; endtask
+        endpackage
+        module top;
+          initial begin force p::x = 2; p::f(9); #1 $display("%0d", p::x); end
+        endmodule
+    )") == "9\n");
+
+    // Interface array called through a virtual interface (two instances).
+    CHECK(run_capture_finish(R"(
+        interface ifc;
+          logic [7:0] m = 0, n = 1;
+          initial if (m == 99) force n = 5;
+          task fo(logic [7:0] k); force n = k; endtask
+        endinterface
+        module top;
+          ifc arr[2]();
+          virtual ifc v;
+          initial begin
+            v = arr[0]; v.fo(3);
+            v = arr[1]; v.fo(7);
+            #1 $display("%0d %0d", arr[0].n, arr[1].n);
+          end
+        endmodule
+    )") == "3 7\n");
+}
