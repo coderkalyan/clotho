@@ -114,6 +114,18 @@ fn expect(result: &Set, wanted: &[u64], exact: bool, described: bool, context: &
     }
 }
 
+/// Asserts that `result` is well formed and has exactly the members `wanted`.
+fn expect_members(result: &Set, wanted: &[u64], context: &dyn Debug) {
+    check_invariants(result, context);
+    let got = members(result);
+    if let Some(lost) = missing(wanted, &got) {
+        panic!("{context:?}: lost value {lost}, result {result:?}");
+    }
+    if let Some(extra) = missing(&got, wanted) {
+        panic!("{context:?}: extra value {extra}, result {result:?}");
+    }
+}
+
 /// A set narrow enough to enumerate, with what the checks need to know about it.
 struct Operand {
     set: Set,
@@ -168,13 +180,88 @@ fn check_unary(operand: &Operand, arguments: &[u64]) {
     let inverted: Vec<u64> = members.iter().rev().map(|&v| !v & max).collect();
     expect(&set.invert(), &inverted, true, d, &("invert", set));
     for &a in arguments {
-        let rest: Vec<u64> = members.iter().copied().filter(|&v| v != a).collect();
-        expect(&set.without(a), &rest, true, d, &("without", set, a));
+        // `without` gives a subset of the set: the set itself if removing the value would take
+        // more than `MAX_RANGES` ranges.
+        let result = set.without(a);
+        let splits = |r: &Range| r.low < a && a < r.high;
+        if set.ranges().len() == MAX_RANGES && set.contains(a) && set.ranges().iter().any(splits) {
+            assert_eq!(result, *set, "without({a})");
+        } else {
+            let rest: Vec<u64> = members.iter().copied().filter(|&v| v != a).collect();
+            expect_members(&result, &rest, &("without", set, a));
+        }
         // The widths here are far below 64 bits, so the sum does not overflow.
         let mut sums: Vec<u64> = members.iter().map(|&v| (v + a) & max).collect();
         sums.sort_unstable();
         expect(&set.add_constant(a), &sums, d, d, &("add_constant", set, a));
     }
+}
+
+/// The sums, or differences, of a member of each operand, modulo `2^width`, in increasing order.
+fn sums(left: &Operand, right: &Operand, subtract: bool) -> Vec<u64> {
+    let max = left.set.width().max_value();
+    let mut found = vec![false; max as usize + 1];
+    for &x in &left.members {
+        for &y in &right.members {
+            // 2^width divides 2^64, so wrapping at 64 bits first does not change the result.
+            let value = if subtract {
+                x.wrapping_sub(y)
+            } else {
+                x.wrapping_add(y)
+            };
+            found[(value & max) as usize] = true;
+        }
+    }
+    (0..=max).filter(|&v| found[v as usize]).collect()
+}
+
+/// The masks `(zeros, ones)` of the bits of a sum, or difference, that are known because that bit
+/// of both operands and the carry into it are.
+fn known_sum(first: &Set, second: &Set, subtract: bool) -> (u64, u64) {
+    let bit = |set: &Set, index: u32| {
+        let known = (set.zeros() | set.ones()) >> index & 1 == 1;
+        known.then_some(set.ones() >> index & 1 == 1)
+    };
+    // `x - y` is `x + !y + 1`.
+    let mut carry = Some(subtract);
+    let (mut zeros, mut ones) = (0, 0);
+    for index in 0..first.width().bits() {
+        let other = bit(second, index).map(|value| value ^ subtract);
+        let inputs = [bit(first, index), other, carry];
+        if let [Some(x), Some(y), Some(z)] = inputs {
+            if x ^ y ^ z {
+                ones |= 1 << index;
+            } else {
+                zeros |= 1 << index;
+            }
+        }
+        // The carry out is the value that at least two of the three have.
+        let twice = |value| inputs.iter().filter(|&&i| i == Some(value)).count() >= 2;
+        carry = [false, true].into_iter().find(|&value| twice(value));
+    }
+    (zeros, ones)
+}
+
+/// The members of `left.intersect(right)`, a subset of `left`. It has the values in both, `common`,
+/// unless they take more than `MAX_RANGES` ranges. Then it has every member of `left` from the
+/// least to the greatest of them that has the known bits of `right`.
+fn intersection(left: &Operand, right: &Operand, common: &[u64]) -> Vec<u64> {
+    let (first, second) = (&left.set, &right.set);
+    let (zeros, ones) = (first.zeros() | second.zeros(), first.ones() | second.ones());
+    // Each pair of ranges whose overlap holds a value with all known bits gives one range.
+    let pairs = first
+        .ranges()
+        .iter()
+        .flat_map(|a| second.ranges().iter().map(move |b| (a, b)));
+    let pieces = pairs
+        .filter(|(a, b)| (a.low.max(b.low)..=a.high.min(b.high)).any(|v| matches(v, zeros, ones)));
+    if pieces.count() <= MAX_RANGES {
+        return common.to_vec();
+    }
+    let hull = common[0]..=common[common.len() - 1];
+    let kept = left.members.iter().copied();
+    kept.filter(|&v| hull.contains(&v) && matches(v, zeros, ones))
+        .collect()
 }
 
 /// Checks every operation on two sets of the same width.
@@ -185,19 +272,38 @@ fn check_binary(left: &Operand, right: &Operand) {
         left.members.iter().partition(|&&v| right.contains(v));
     let (both, joined) = (first.intersect(second), first.union(second));
     let context = ("intersect", first, second);
-    expect(&both, &common, true, described, &context);
+    expect_members(&both, &intersection(left, right, &common), &context);
     let mut either = [left.members.as_slice(), &right.members].concat();
     either.sort_unstable();
     either.dedup();
     let context = ("union", first, second);
     expect(&joined, &either, described, described, &context);
-    // Each relation must not be claimed if a value contradicts it, and must be if described.
-    let check = |claimed: bool, counterexample: Option<&u64>, name: &str| {
-        let right = counterexample.map_or(claimed || !described, |_| !claimed);
-        assert!(right, "{name} of {first:?} and {second:?} is {claimed}");
-    };
-    check(first.is_subset(second), only_left.first(), "is_subset");
-    check(first.is_disjoint(second), common.first(), "is_disjoint");
+    // Sums and differences must be exact if one plain operand is a single value.
+    let exact = described && (left.members.len() == 1 || right.members.len() == 1);
+    for (name, result, subtract) in [
+        ("add", first.add(second), false),
+        ("subtract", first.subtract(second), true),
+    ] {
+        let context = (name, first, second);
+        let wanted = sums(left, right, subtract);
+        expect(&result, &wanted, exact, exact, &context);
+        let (zeros, ones) = known_sum(first, second, subtract);
+        assert!(
+            result.is_empty() || (zeros & !result.zeros() == 0 && ones & !result.ones() == 0),
+            "{context:?}: known zeros {zeros:#x} and ones {ones:#x} missing from {result:?}"
+        );
+    }
+    assert_eq!(
+        first.is_disjoint(second),
+        common.is_empty(),
+        "is_disjoint of {first:?} and {second:?}"
+    );
+    // `is_subset` must not be claimed if a value contradicts it, and must be if described.
+    let claimed = first.is_subset(second);
+    let right = only_left
+        .first()
+        .map_or(claimed || !described, |_| !claimed);
+    assert!(right, "is_subset of {first:?} and {second:?} is {claimed}");
 }
 
 /// Every operation on all sets, and pairs of sets, of widths 1 to 3: every set of values
@@ -215,7 +321,8 @@ fn every_set_and_pair_up_to_width_3() {
             let listed = Set::from_ranges(width, values.iter().map(|&v| span(v, v)));
             expect(&listed, &values, true, true, &values);
             for zeros in 0..=max {
-                for ones in (0..=max).filter(|ones| ones & zeros == 0) {
+                // Conflicting masks give the empty set.
+                for ones in 0..=max {
                     let known = |values: &[u64]| -> Vec<u64> {
                         let kept = values.iter().copied();
                         kept.filter(|&v| matches(v, zeros, ones)).collect()
@@ -371,6 +478,26 @@ fn merging_past_the_limit() {
     check_unary(&even, &[54, 65_000]);
     let odd = Operand::new(even.set.add_constant(7));
     check_binary(&even, &odd);
+
+    // Known bits must remove the odd points before the limit applies.
+    let pair = [span(0, 1000), span(2000, 3000)];
+    let evens = Operand::new(make(16, &pair).intersect(&bits));
+    let mut points: Vec<Range> = (0..63).map(|i| span(4 * i + 1, 4 * i + 1)).collect();
+    points.push(span(990, 2010));
+    check_binary(&evens, &crowded(&points));
+
+    // Removing 634 from the other operand takes 65 ranges: the result must stay within `a`.
+    let a = crowded(&spaced(0, 10, 9, 64));
+    let b = make(16, &[span(0, 633), span(635, 65_535)]);
+    expect_members(&a.set.intersect(&b), &a.members, &"all but 634");
+
+    // Bits that all values of the ranges share stay known when ranges are merged.
+    for (number, step) in [(65, 2), (200, 4)] {
+        let points = spaced(0, step, 1, number);
+        let merged = crowded(&points);
+        let aligned = merged.members.iter().all(|v| v % step == 0);
+        assert!(aligned, "multiples of {step}: {:?}", merged.set);
+    }
 }
 
 /// A set of width 64 and the ranges it must have.
@@ -379,7 +506,7 @@ type Case<'a> = (Set, &'a [(u64, u64)]);
 /// Nothing overflows at width 64: ends at `u64::MAX`, known bit 63 and `count()` of 2^64.
 #[test]
 fn width_64() {
-    assert!([0, 65, u32::MAX].map(Width::new) == [None; 3]);
+    assert!([0, 65, 257, u32::MAX].map(Width::new) == [None; 4]);
     assert_eq!(MAX_RANGES, 64);
     for bits in 1..=64 {
         let width = make_width(bits);
@@ -393,9 +520,10 @@ fn width_64() {
     let bits = |zeros, ones| Set::from_bits(width, zeros, ones);
     let full = Set::full(width);
     let (zero, last) = (Set::single(width, 0), Set::single(width, MAX));
+    let one = Set::single(width, 1);
     let wrapped = range(MAX - 2, MAX).add_constant(1);
     let rounded = range(TOP - 3, TOP + 3).intersect(&bits(0, TOP));
-    let cases: [Case<'_>; 12] = [
+    let cases: [Case<'_>; 17] = [
         (make(64, &[span(0, MAX), span(MAX, MAX)]), &[(0, MAX)]),
         (range(MAX, 0), &[]),
         (full.without(0), &[(1, MAX)]),
@@ -409,6 +537,11 @@ fn width_64() {
         (last.intersect(&bits(1, 0)), &[]),
         (zero.intersect(&bits(0, 1)), &[]),
         (rounded, &[(TOP, TOP + 3)]),
+        (full.union(&last), &[(0, MAX)]),
+        (range(0, MAX - 1).union(&last), &[(0, MAX)]),
+        (full.add(&full), &[(0, MAX)]),
+        (range(MAX - 2, MAX).add(&one), &[(0, 0), (MAX - 1, MAX)]),
+        (range(0, 9).subtract(&one), &[(0, 8), (MAX, MAX)]),
     ];
     for (case, (set, wanted)) in cases.into_iter().enumerate() {
         check_invariants(&set, &case);
@@ -445,8 +578,13 @@ fn width_64() {
     assert!(zero.is_disjoint(&last) && !full.is_disjoint(&last));
     assert_eq!((last.as_single(), full.as_single()), (Some(MAX), None));
 
-    // Gaps wider than 32 bits are still compared correctly when merging.
-    let points: Vec<u64> = (0..64).map(|i| i << 57).chain([MAX]).collect();
+    // Gaps wider than 32 bits are compared in full. The smallest, 2^56 + 2^31, is not at the left
+    // and is larger in its low 32 bits than the others, which are mostly 2^57 + 1.
+    let step = (1 << 57) + 1;
+    let middle = 31 * step + (1 << 56) + (1 << 31);
+    let mut points: Vec<u64> = (0..32).map(|i| i * step).collect();
+    points.extend((0..32).map(|i| middle + i * step));
+    points.push(MAX);
     let set = Set::from_ranges(width, points.iter().map(|&p| span(p, p)));
     assert_eq!(set.ranges(), merged_ranges(&points), "{set:?}");
 }
@@ -492,6 +630,8 @@ fn documented_panics() {
             for (a, b) in [(narrow, other), (other, narrow)] {
                 assert_panics(|| _ = a.intersect(b), &("intersect", a, b));
                 assert_panics(|| _ = a.union(b), &("union", a, b));
+                assert_panics(|| _ = a.add(b), &("add", a, b));
+                assert_panics(|| _ = a.subtract(b), &("subtract", a, b));
                 assert_panics(|| _ = a.is_subset(b), &("is_subset", a, b));
                 assert_panics(|| _ = a.is_disjoint(b), &("is_disjoint", a, b));
             }

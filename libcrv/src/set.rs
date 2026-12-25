@@ -11,18 +11,21 @@
 //! 1. The ranges are sorted, disjoint and not adjacent, and `low <= high <= max` in each.
 //! 2. Both ends of every range are members.
 //! 3. No bit is in both `zeros` and `ones`, and neither has a bit above the width.
-//! 4. A bit that is 0 in every value of every range is in `zeros`; likewise for 1 and `ones`.
-//!    The empty set has no ranges and no known bits.
+//! 4. A bit that is 0 in every value of every range is in `zeros`; likewise for 1 and `ones`. The
+//!    masks can hold more bits than that. The empty set has no ranges and no known bits.
 //! 5. There are at most [`MAX_RANGES`] ranges.
 //!
 //! An operation never drops a value that belongs in its result, but the result may contain more.
+//! [`Set::intersect`] and [`Set::without`] also return only members of `self`, so they never make a
+//! set larger.
 
 use smallvec::SmallVec;
 
 use crate::Width;
 
 /// The most ranges a set holds. An operation that would need more closes the smallest gaps between
-/// neighboring ranges, the leftmost first among equal ones.
+/// neighboring ranges, the leftmost first among equal ones. [`Set::intersect`] and
+/// [`Set::without`] do something else, because closing a gap can add a value that `self` lacks.
 pub(crate) const MAX_RANGES: usize = 64;
 
 /// The values from `low` to `high`, both included.
@@ -89,50 +92,32 @@ impl Set {
     }
 
     /// The members of `sorted` that have the given known bits, merged down to [`MAX_RANGES`]
-    /// ranges. Every set is built here.
-    ///
-    /// `sorted` is ordered by `low`; its ranges may overlap or touch, and each has
-    /// `low <= high <= max`. The masks have no bit above the width, but they may conflict.
+    /// ranges. The arguments are as for [`matching_ranges`].
     fn normalized(
         width: Width,
-        mut zeros: u64,
-        mut ones: u64,
+        zeros: u64,
+        ones: u64,
         sorted: impl IntoIterator<Item = Range>,
     ) -> Set {
-        let max = width.max_value();
-        let mut ranges = Ranges::new();
-        if zeros & ones == 0 {
-            for range in sorted {
-                // Move both ends inward to values that have the known bits. This keeps every
-                // member, and keeps the ranges ordered by `low`.
-                let low = matching_at_least(range.low, zeros, ones, max);
-                let high = matching_at_most(range.high, zeros, ones, max);
-                let (Some(low), Some(high)) = (low, high) else {
-                    continue;
-                };
-                if low > high {
-                    continue;
-                }
-                match ranges.last_mut() {
-                    // Saturating: a range that ends at `u64::MAX` reaches every later one.
-                    Some(last) if low <= last.high.saturating_add(1) => {
-                        last.high = last.high.max(high);
-                    }
-                    _ => ranges.push(Range { low, high }),
-                }
-            }
-        }
-        limit_ranges(&mut ranges);
+        let ranges = matching_ranges(width.max_value(), zeros, ones, sorted);
+        Set::assemble(width, zeros, ones, ranges)
+    }
+
+    /// The set of `ranges`, merged down to [`MAX_RANGES`], where `ranges` comes from
+    /// [`matching_ranges`] with these known bits. Every set is built here.
+    fn assemble(width: Width, mut zeros: u64, mut ones: u64, mut ranges: Ranges) -> Set {
         if ranges.is_empty() {
             (zeros, ones) = (0, 0);
         } else {
             // This moves no range end: each end is a value of its range, so it already has every
             // bit that all values of the ranges share. For the same reason the masks stay
-            // disjoint.
-            let (range_zeros, range_ones) = implied_bits(&ranges, max);
+            // disjoint. It comes before merging, which adds values that can lack these bits.
+            let (range_zeros, range_ones) = implied_bits(&ranges, width.max_value());
             zeros |= range_zeros;
             ones |= range_ones;
         }
+        // Merging keeps range ends, so they stay members.
+        limit_ranges(&mut ranges);
         let set = Set {
             width,
             zeros,
@@ -267,25 +252,45 @@ impl Set {
         value
     }
 
+    /// Whether every value of `range`, one of the ranges of this set, is a member.
+    fn holds_every_value(&self, range: Range) -> bool {
+        // Each bit up to the highest one in which the ends differ takes both values within the
+        // range, so a known bit there excludes some value. The bits above are the same in every
+        // value of the range, and the ends have the known bits.
+        (self.zeros | self.ones) & varying_bits(range) == 0
+    }
+
+    /// The number of members in `range`, one of the ranges of this set, less 1. Both ends are
+    /// members, so there is at least one.
+    fn last_offset(&self, range: Range) -> u64 {
+        if self.holds_every_value(range) {
+            range.high - range.low
+        } else {
+            self.rank(range.high) - self.rank(range.low)
+        }
+    }
+
     /// The number of members.
     pub(crate) fn count(&self) -> u128 {
-        // Both ends are members, so a range holds one more than the difference of their ranks.
         self.ranges
             .iter()
-            .map(|range| u128::from(self.rank(range.high) - self.rank(range.low)) + 1)
+            .map(|&range| u128::from(self.last_offset(range)) + 1)
             .sum()
     }
 
     /// The member with `index` smaller members. Panics if there are not that many members.
     pub(crate) fn nth(&self, mut index: u64) -> u64 {
-        for range in &self.ranges {
-            let first = self.rank(range.low);
-            let last = self.rank(range.high);
-            if index <= last - first {
-                return self.value_of_rank(first + index);
+        for &range in &self.ranges {
+            let last_offset = self.last_offset(range);
+            if index <= last_offset {
+                return if self.holds_every_value(range) {
+                    range.low + index
+                } else {
+                    self.value_of_rank(self.rank(range.low) + index)
+                };
             }
-            // `index` exceeds `last - first`, so this neither overflows nor goes below 0.
-            index -= last - first + 1;
+            // `index` exceeds `last_offset`, so this neither overflows nor goes below 0.
+            index -= last_offset + 1;
         }
         panic!("index out of range");
     }
@@ -305,8 +310,7 @@ impl Set {
                 }))
     }
 
-    /// Whether no value is a member of both. The answer is as reliable as that of
-    /// [`Set::is_subset`].
+    /// Whether no value is a member of both. The answer is always exact.
     pub(crate) fn is_disjoint(&self, other: &Set) -> bool {
         self.intersect(other).is_empty()
     }
@@ -315,7 +319,10 @@ impl Set {
         assert_eq!(self.width, other.width, "sets of different widths");
     }
 
-    /// The members of both sets; exact unless [`MAX_RANGES`] is reached.
+    /// The members of both sets, and possibly more members of `self`, but never a value that
+    /// `self` lacks. Exact unless the result would need more than [`MAX_RANGES`] ranges; then it
+    /// is the members of `self` that have the known bits of both and lie between the smallest and
+    /// the largest common member.
     pub(crate) fn intersect(&self, other: &Set) -> Set {
         self.assert_same_width(other);
         let mut overlaps = Ranges::new();
@@ -334,15 +341,24 @@ impl Set {
                 theirs += 1;
             }
         }
-        Set::normalized(
-            self.width,
-            self.zeros | other.zeros,
-            self.ones | other.ones,
-            overlaps,
-        )
+        let max = self.width.max_value();
+        let (zeros, ones) = (self.zeros | other.zeros, self.ones | other.ones);
+        let mut ranges = matching_ranges(max, zeros, ones, overlaps);
+        if ranges.len() > MAX_RANGES {
+            // Clipping the ranges of `self` adds no range and no value to them.
+            let (least, greatest) = (ranges[0].low, ranges[ranges.len() - 1].high);
+            let clipped = self.ranges.iter().filter_map(|range| {
+                let low = range.low.max(least);
+                let high = range.high.min(greatest);
+                (low <= high).then_some(Range { low, high })
+            });
+            ranges = matching_ranges(max, zeros, ones, clipped);
+        }
+        Set::assemble(self.width, zeros, ones, ranges)
     }
 
-    /// The members of either set, and possibly more.
+    /// The members of either set, and possibly more. The union with an empty set is the other set
+    /// unchanged, known bits included.
     pub(crate) fn union(&self, other: &Set) -> Set {
         self.assert_same_width(other);
         // The empty set has no known bits, so it would erase those of the other operand.
@@ -371,7 +387,7 @@ impl Set {
         // Leave out only the ranges in which every value is a member. A range with a value that
         // lacks the known bits stays, because that value belongs in the result.
         for range in &self.ranges {
-            if self.rank(range.high) - self.rank(range.low) != range.high - range.low {
+            if !self.holds_every_value(*range) {
                 continue;
             }
             if let Some(low) = next
@@ -388,7 +404,8 @@ impl Set {
         Set::normalized(self.width, 0, 0, rest)
     }
 
-    /// The members other than `value`; exact unless [`MAX_RANGES`] is reached. Panics if `value`
+    /// The members other than `value`, and never a value that `self` lacks. Exact unless the result
+    /// would need more than [`MAX_RANGES`] ranges; then it is `self` unchanged. Panics if `value`
     /// does not fit the width.
     pub(crate) fn without(&self, value: u64) -> Set {
         assert_fits(self.width, value);
@@ -412,48 +429,80 @@ impl Set {
                 ]
             }
         });
-        Set::normalized(self.width, self.zeros, self.ones, pieces.flatten())
+        let max = self.width.max_value();
+        let ranges = matching_ranges(max, self.zeros, self.ones, pieces.flatten());
+        if ranges.len() > MAX_RANGES {
+            return self.clone();
+        }
+        Set::assemble(self.width, self.zeros, self.ones, ranges)
+    }
+
+    /// The sums `x + y`, modulo 2 to the power of the width, of all members `x` of this set and
+    /// `y` of `other`, and possibly more.
+    pub(crate) fn add(&self, other: &Set) -> Set {
+        self.assert_same_width(other);
+        let max = self.width.max_value();
+        let mut sums = Ranges::new();
+        for first in &self.ranges {
+            for second in &other.ranges {
+                // The sums of two ranges are all the integers from the sum of the lows to the sum
+                // of the highs.
+                let low = u128::from(first.low) + u128::from(second.low);
+                let high = u128::from(first.high) + u128::from(second.high);
+                if high - low >= u128::from(max) {
+                    // There are at least 2 to the power of the width of them: every value.
+                    sums.push(Range { low: 0, high: max });
+                    continue;
+                }
+                // `max` has the bits of the width, so this reduces modulo 2 to their number.
+                let low = low as u64 & max;
+                let high = high as u64 & max;
+                if low <= high {
+                    sums.push(Range { low, high });
+                } else {
+                    // The range passes `max` and continues at 0.
+                    sums.push(Range { low, high: max });
+                    sums.push(Range { low: 0, high });
+                }
+            }
+        }
+        sums.sort_unstable_by_key(|range| range.low);
+        let (zeros, ones) = self.known_bits_of_sum(other);
+        Set::normalized(self.width, zeros, ones, sums)
     }
 
     /// The sums `x + value`, modulo 2 to the power of the width, of all members `x`, and possibly
     /// more. Panics if `value` does not fit the width.
     pub(crate) fn add_constant(&self, value: u64) -> Set {
-        assert_fits(self.width, value);
-        let max = self.width.max_value();
-        let mut shifted = Ranges::new();
-        for range in &self.ranges {
-            // 2 to the power of the width divides 2^64, so wrapping and then masking is right.
-            let low = range.low.wrapping_add(value) & max;
-            let high = range.high.wrapping_add(value) & max;
-            if low <= high {
-                shifted.push(Range { low, high });
-            } else {
-                // The range passes `max` and continues at 0.
-                shifted.push(Range { low, high: max });
-                shifted.push(Range { low: 0, high });
-            }
-        }
-        shifted.sort_unstable_by_key(|range| range.low);
-        let (zeros, ones) = self.known_bits_of_sum(value);
-        Set::normalized(self.width, zeros, ones, shifted)
+        self.add(&Set::single(self.width, value))
     }
 
-    /// The bits of `x + addend` that are the same for every `x` with the known bits, as
-    /// `(zeros, ones)`, as far as each bit of `x` and the carry into it are known.
-    fn known_bits_of_sum(&self, addend: u64) -> (u64, u64) {
+    /// The differences `x - y`, modulo 2 to the power of the width, of all members `x` of this set
+    /// and `y` of `other`, and possibly more.
+    pub(crate) fn subtract(&self, other: &Set) -> Set {
+        // With `m` the largest value of the width, `!x` is `m - x`. So `!(!x + y)` is
+        // `m - (m - x + y)`, which is `x - y`, all modulo 2 to the power of the width.
+        self.invert().add(other).invert()
+    }
+
+    /// The bits of `x + y` that are the same for every `x` with the known bits of this set and
+    /// `y` with those of `other`, as `(zeros, ones)`, as far as each bit of `x` and `y` and the
+    /// carry into it are known.
+    fn known_bits_of_sum(&self, other: &Set) -> (u64, u64) {
         let (mut zeros, mut ones) = (0, 0);
         for bit in 0..self.width.bits() {
             let mask = 1 << bit;
             let below = mask - 1;
-            // The carry into this bit does not decrease as the lower bits of `x` grow, so it is
-            // known if the smallest and the largest lower bits `x` can have give the same carry.
-            // The sums cannot overflow: each term is below 2^63.
-            let least_carry = (self.ones & below) + (addend & below) >= mask;
-            let most_carry = (!self.zeros & below) + (addend & below) >= mask;
-            if (self.zeros | self.ones) & mask == 0 || least_carry != most_carry {
+            // The carry into this bit does not decrease as the lower bits of `x` or `y` grow, so
+            // it is known if the smallest and the largest lower bits they can have give the same
+            // carry. The sums cannot overflow: each term is below 2^63.
+            let least_carry = (self.ones & below) + (other.ones & below) >= mask;
+            let most_carry = (!self.zeros & below) + (!other.zeros & below) >= mask;
+            let both_known = (self.zeros | self.ones) & (other.zeros | other.ones) & mask != 0;
+            if !both_known || least_carry != most_carry {
                 continue;
             }
-            if ((self.ones ^ addend) & mask != 0) != least_carry {
+            if ((self.ones ^ other.ones) & mask != 0) != least_carry {
                 ones |= mask;
             } else {
                 zeros |= mask;
@@ -477,6 +526,41 @@ impl Set {
 /// Panics if `value` has a bit above `width`.
 fn assert_fits(width: Width, value: u64) {
     assert!(value <= width.max_value(), "value wider than the set");
+}
+
+/// The values of the ranges in `sorted` that have the given known bits, as sorted ranges that are
+/// not adjacent and that start and end at such values.
+///
+/// `sorted` is ordered by `low`; its ranges may overlap or touch, and each has `low <= high <= max`.
+/// The masks have no bit above `max`, but they may conflict.
+fn matching_ranges(
+    max: u64,
+    zeros: u64,
+    ones: u64,
+    sorted: impl IntoIterator<Item = Range>,
+) -> Ranges {
+    let mut ranges = Ranges::new();
+    if zeros & ones != 0 {
+        return ranges;
+    }
+    for range in sorted {
+        // Move both ends inward to values that have the known bits. This keeps every such value,
+        // and keeps the ranges ordered by `low`.
+        let low = matching_at_least(range.low, zeros, ones, max);
+        let high = matching_at_most(range.high, zeros, ones, max);
+        let (Some(low), Some(high)) = (low, high) else {
+            continue;
+        };
+        if low > high {
+            continue;
+        }
+        match ranges.last_mut() {
+            // Saturating: a range that ends at `u64::MAX` reaches every later one.
+            Some(last) if low <= last.high.saturating_add(1) => last.high = last.high.max(high),
+            _ => ranges.push(Range { low, high }),
+        }
+    }
+    ranges
 }
 
 /// The smallest value from `value` to `max` that has 0 in the bits of `zeros` and 1 in the bits of
@@ -545,15 +629,18 @@ fn limit_ranges(ranges: &mut Ranges) {
     ranges.truncate(last + 1);
 }
 
+/// The highest bit in which the ends of `range` differ and every bit below it. The values of the
+/// range agree above these bits, and each of these bits takes both values within the range.
+fn varying_bits(range: Range) -> u64 {
+    let differing = range.low ^ range.high;
+    u64::MAX.checked_shr(differing.leading_zeros()).unwrap_or(0)
+}
+
 /// The bits that are 0, and those that are 1, in every value of every range, as `(zeros, ones)`.
 /// `ranges` is not empty.
 fn implied_bits(ranges: &[Range], max: u64) -> (u64, u64) {
     ranges.iter().fold((max, max), |(zeros, ones), range| {
-        // The values of a range agree above the highest bit in which its ends differ. From that
-        // bit down, every bit takes both values somewhere in the range.
-        let differing = range.low ^ range.high;
-        let varying = u64::MAX.checked_shr(differing.leading_zeros()).unwrap_or(0);
-        let shared = max & !varying;
+        let shared = max & !varying_bits(*range);
         (zeros & shared & !range.low, ones & shared & range.low)
     })
 }
