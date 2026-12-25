@@ -1184,7 +1184,7 @@ void BodyEmitter::finish_mem_load(const MemTarget& t, llvm::Value* changed, cons
         if (t.container || p.ref_wake_fn != nullptr) {
             notify_container_mutation(p);
         } else {
-            service_signal_container_mutation(p.sig);
+            service_level_change(p.sig, b_.getTrue());
         }
         b_.CreateBr(cont);
         b_.SetInsertPoint(cont);
