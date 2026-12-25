@@ -57,9 +57,21 @@ void BodyEmitter::emit_event_net_call(LlvmBuilder& b, llvm::Value* wake) {
     auto* const        ptr   = llvm::PointerType::getUnqual(ctx_);
     llvm::Value* const entry = b.CreateLoad(ptr, b.CreateStructGEP(wake_ty(), wake, 2));
     llvm::Value* const rec   = b.CreateLoad(ptr, b.CreateStructGEP(wake_ty(), wake, 3));
+    // The net runs inside the write that changed an operand, on whatever thread wrote. It is
+    // not that thread (LRM 13.4.4); it names itself around its own calls.
+    ModuleEnv* const home  = std::exchange(env_, &root_env_);
+    llvm::Value*     outer = nullptr;
+    if (mod_.names_callers()) {
+        outer = b.CreateCall(RUNTIME_FN(rt_caller_swap),
+                             { design_.sched_state_.wheel_gv, llvm::ConstantPointerNull::get(ptr) });
+    }
     b.CreateCall(llvm::FunctionType::get(b.getVoidTy(), { ptr, ptr, ptr }, false),
                  entry,
                  { wake, rec, design_.sched_state_.wheel_gv });
+    if (outer != nullptr) {
+        b.CreateCall(RUNTIME_FN(rt_caller_swap), { design_.sched_state_.wheel_gv, outer });
+    }
+    env_ = home;
 }
 
 // The functions of root that evaluate event nets, and what they share.

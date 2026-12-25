@@ -741,8 +741,6 @@ struct Function {
     // A thread that may not schedule an event may run this body, so each statement in it
     // that does tests for one.
     bool checks_schedule = false;
-    // Running it can reach a statement that schedules an event.
-    bool may_schedule = false;
     // True for a task: lowered as a coroutine that may suspend on timing controls.
     bool is_task = false;
     // True for a synthetic fork-child body (LRM 9.3.2): a coroutine spawned at a
@@ -1226,6 +1224,7 @@ public:
 
     void set_process_names_caller(size_t process) {
         processes_[process].names_caller = true;
+        names_callers_                   = true;
     }
 
     void set_process_checks_schedule(size_t process) {
@@ -1234,14 +1233,16 @@ public:
 
     void set_function_names_caller(FunctionId id) {
         functions_[static_cast<uint32_t>(id)].names_caller = true;
+        names_callers_                                     = true;
+    }
+
+    // Whether any body names a thread around its calls (rt_caller_swap).
+    bool names_callers() const {
+        return names_callers_;
     }
 
     void set_function_checks_schedule(FunctionId id) {
         functions_[static_cast<uint32_t>(id)].checks_schedule = true;
-    }
-
-    void set_function_may_schedule(FunctionId id) {
-        functions_[static_cast<uint32_t>(id)].may_schedule = true;
     }
 
     // Lowering failed somewhere, so what the module says of the design has holes: a class
@@ -1449,7 +1450,8 @@ public:
 
 private:
     // Signal table; index == Signal handle.
-    bool                    incomplete_ = false;
+    bool                    incomplete_    = false;
+    bool                    names_callers_ = false;
     std::vector<SignalInfo> signals_;
     // Lowered processes, in creation order.
     std::vector<Process> processes_;
