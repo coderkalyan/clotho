@@ -27,9 +27,11 @@ namespace clotho::ir {
 
 // One level of the scope a declared variable sits in below its instance, as the
 // VCD scope_type of LRM 21.7.2.1 names it: a sequential block, a fork, a function
-// or a task, or a generate block, which scope_type has no kind for.
+// or a task, or a generate block, which scope_type has no kind for. The outermost
+// level of a package's or `$unit`'s variable, which has no instance, is the
+// package or `$unit` itself.
 struct DumpScope {
-    enum class Kind : uint8_t { Begin, Fork, Function, Task, Generate };
+    enum class Kind : uint8_t { Begin, Fork, Function, Task, Generate, Package };
 
     Kind        kind = Kind::Begin;
     std::string name;
@@ -71,6 +73,9 @@ struct SignalInfo {
     // 1-bit logic placeholder; the value planes are never read or written, so
     // value-oriented passes (VCD, edge classification) skip it.
     bool is_event = false;
+    // A procedural variable of automatic lifetime that has signal storage, as one
+    // of a block in a static process does. It is not dumped (LRM 21.7.5).
+    bool automatic = false;
     // Force the canonical aggregate storage mirror (never may-z-narrowed) for an
     // unpacked array, even when a plain array would otherwise take flat storage.
     // Set on a compiler temp that materializes a by-value array actual so its
@@ -89,9 +94,10 @@ struct SignalInfo {
     // that it reaches the backend with it, whatever unit the signal lands in.
     uint32_t shared_notify = ~uint32_t{ 0 };
     // The block, function or task scopes the variable is declared in inside its
-    // instance, outermost first (empty: the instance's own scope). A whole-design
-    // dump nests the variable in them (LRM 21.7.2.1 scope_type, 21.7.5). The
-    // names are what the dump writes, so an unnamed block has one assigned.
+    // instance, package or `$unit`, outermost first (empty: the instance's own
+    // scope). A whole-design dump nests the variable in them (LRM 21.7.2.1
+    // scope_type, 21.7.5). The names are what the dump writes, so an unnamed
+    // block has one assigned.
     std::vector<DumpScope> dump_scope;
 
     bool operator==(const SignalInfo&) const = default;

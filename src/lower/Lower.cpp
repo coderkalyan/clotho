@@ -369,7 +369,7 @@ const char* vcd_unrepresentable(const ir::InternPool& pool, ir::Ref type) {
 void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vector<Diagnostic>& out) {
     for (const ir::Signal sig : sc.signals) {
         const ir::SignalInfo& info = m.signal(sig);
-        if (info.name.empty() || info.is_event || info.loc == ir::SourceLoc{ 0 }) {
+        if (info.name.empty() || info.is_event || info.automatic || info.loc == ir::SourceLoc{ 0 }) {
             continue;
         }
         const char* what = vcd_unrepresentable(m.pool, info.type);

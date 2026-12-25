@@ -33,32 +33,51 @@ std::vector<DumpScope> dump_generate_path(std::string_view name) {
     return path;
 }
 
-DumpNode dump_tree(const Module& mod, const InstanceScope& sc) {
-    DumpNode   root;
-    const auto node_at = [&](const std::vector<DumpScope>& path) -> DumpNode& {
-        DumpNode* n = &root;
-        for (const DumpScope& step : path) {
-            auto it = std::ranges::find(n->nodes, step, &DumpNode::step);
-            if (it == n->nodes.end()) {
-                it =
-                  n->nodes.insert(n->nodes.end(), DumpNode{ .step = step, .items = {}, .nodes = {}, .instances = {} });
-            }
-            n = &*it;
+DumpNode& dump_node(DumpNode& root, const std::vector<DumpScope>& path) {
+    DumpNode* n = &root;
+    for (const DumpScope& step : path) {
+        auto it = std::ranges::find(n->nodes, step, &DumpNode::step);
+        if (it == n->nodes.end()) {
+            it = n->nodes.insert(n->nodes.end(), DumpNode{ .step = step, .items = {}, .nodes = {}, .instances = {} });
         }
-        return *n;
-    };
-    size_t next_alias = 0;
+        n = &*it;
+    }
+    return *n;
+}
+
+DumpNode dump_tree(const Module& mod, const InstanceScope& sc) {
+    DumpNode root;
+    size_t   next_alias = 0;
     for (uint32_t k = 0; k <= sc.signals.size(); ++k) {
         for (; next_alias < sc.aliases.size() && sc.aliases[next_alias].pos == k; ++next_alias) {
             const InstanceScope::Alias& a = sc.aliases[next_alias];
-            node_at(a.info.dump_scope).items.push_back({ .sig = Signal{ 0 }, .alias = &a });
+            dump_node(root, a.info.dump_scope).items.push_back({ .sig = Signal{ 0 }, .alias = &a });
         }
-        if (k < sc.signals.size()) {
-            node_at(mod.signal(sc.signals[k]).dump_scope).items.push_back({ .sig = sc.signals[k], .alias = nullptr });
+        // An automatic variable makes no item, so a block that holds nothing else makes no scope.
+        if (k < sc.signals.size() && !mod.signal(sc.signals[k]).automatic) {
+            dump_node(root, mod.signal(sc.signals[k]).dump_scope)
+              .items.push_back({ .sig = sc.signals[k], .alias = nullptr });
         }
     }
     for (const InstanceScope& child : sc.children) {
-        node_at(dump_generate_path(child.name)).instances.push_back(&child);
+        dump_node(root, dump_generate_path(child.name)).instances.push_back(&child);
+    }
+    return root;
+}
+
+// The variables of the packages and `$unit`, one child per package. No instance
+// scope lists them. A variable of a type VCD has no form for, or of more than one
+// unpacked dimension, is left out: LRM 21.7.5 gives a mapping to some types only.
+DumpNode dump_package_tree(const Module& mod, llvm::function_ref<bool(Ref)> has_form) {
+    DumpNode root;
+    for (uint32_t i = 0; i < mod.signals().size(); ++i) {
+        const Signal      sig{ i };
+        const SignalInfo& info = mod.signal(sig);
+        if (info.dump_scope.empty() || info.dump_scope.front().kind != DumpScope::Kind::Package ||
+            !has_form(info.type)) {
+            continue;
+        }
+        dump_node(root, info.dump_scope).items.push_back({ .sig = sig, .alias = nullptr });
     }
     return root;
 }
@@ -75,6 +94,8 @@ uint32_t vcd_scope_kind(DumpScope::Kind kind) {
             return RT_VCD_SCOPE_FUNCTION;
         case DumpScope::Kind::Task:
             return RT_VCD_SCOPE_TASK;
+        case DumpScope::Kind::Package:
+            return RT_VCD_SCOPE_MODULE; // LRM 21.7.2.1 has no scope_type for a package
     }
     throw BackendError{ ErrorReason::Internal, "internal: unknown dump scope kind" };
 }
@@ -133,7 +154,16 @@ bool Emitter::design_uses_vcd() const {
     return false;
 }
 
-// Must stay in lockstep with vcd_plan_var and vcd_plan_scope_tree.
+bool DesignEmitter::vcd_package_form(Ref type) const {
+    const Type& t = std::get<Type>(mod_.pool.get(type));
+    if (t.kind == Type::Kind::UnpackedArray &&
+        std::get<Type>(mod_.pool.get(t.element)).kind == Type::Kind::UnpackedArray) {
+        return false;
+    }
+    return vcd_unrepresentable(type) == nullptr;
+}
+
+// Must stay in lockstep with vcd_register_fn.
 void DesignEmitter::build_vcd_index() {
     design_uses_vcd_ = design_uses_vcd();
     first_vcd_.assign(tree_.size(), -1);
@@ -163,6 +193,15 @@ void DesignEmitter::build_vcd_index() {
         for (const InstanceScope& top : tops) {
             vcd_index_scope(top, next);
         }
+        const auto index_package = [&](auto&& self, const DumpNode& n) -> void {
+            for (const DumpNode::Item& item : n.items) {
+                vcd_index_signal(item.sig, next);
+            }
+            for (const DumpNode& sub : n.nodes) {
+                self(self, sub);
+            }
+        };
+        index_package(index_package, dump_package_tree(mod_, [&](Ref type) { return vcd_package_form(type); }));
     }
 }
 
@@ -474,6 +513,7 @@ llvm::Function* BodyEmitter::vcd_register_fn() {
         for (const InstanceScope& top : tops) {
             design_.vcd_plan_scope_tree(rows, top);
         }
+        design_.vcd_plan_packages(rows);
     }
     auto* const arr   = llvm::ArrayType::get(rows.ty, rows.rows.size());
     auto* const table = new llvm::GlobalVariable(env_->llmod, arr, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage,
@@ -495,6 +535,22 @@ llvm::Function* BodyEmitter::vcd_register_fn() {
     design_.verifying_ = verifying;
     design_.recording_ = recording;
     return decls_.vcd_register_fn;
+}
+
+// Each package and `$unit` is a scope beside the top instances (LRM 21.7.1.2:
+// "all the variables in the model").
+void DesignEmitter::vcd_plan_packages(VcdRows& rows) {
+    const auto plan_node = [&](auto&& self, const DumpNode& n) -> void {
+        for (const DumpNode::Item& item : n.items) {
+            vcd_plan_var(rows, item.sig);
+        }
+        for (const DumpNode& sub : n.nodes) {
+            rows.add({ .kind = RT_VCD_ROW_SCOPE, .flags = vcd_scope_kind(sub.step.kind) }, sub.step.name);
+            self(self, sub);
+            rows.add({ .kind = RT_VCD_ROW_UPSCOPE });
+        }
+    };
+    plan_node(plan_node, dump_package_tree(mod_, [&](Ref type) { return vcd_package_form(type); }));
 }
 
 void DesignEmitter::vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc) {

@@ -535,6 +535,9 @@ private:
     void vcd_index_signal(Signal sig, uint32_t& next);
 
     void vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc);
+    void vcd_plan_packages(VcdRows& rows);
+    // Whether a package's or `$unit`'s variable of `type` can be dumped.
+    bool vcd_package_form(Ref type) const;
     void vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a);
 
     void vcd_plan_var(VcdRows& rows, Signal sig, bool hidden = false);

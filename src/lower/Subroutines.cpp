@@ -1868,7 +1868,8 @@ bool Lowerer::static_formal_dumped(const SubroutineSymbol& sub, const FormalArgu
     }
     const Scope* owner = sub.getParentScope();
 
-    return owner != nullptr && owner->asSymbol().kind != SymbolKind::ClassType && home_of(owner).has_value();
+    return owner != nullptr && (owner->asSymbol().kind == SymbolKind::Package ||
+                                owner->asSymbol().kind == SymbolKind::CompilationUnit || home_of(owner).has_value());
 }
 
 std::optional<ir::Signal> Lowerer::declare_static_formal(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa) {

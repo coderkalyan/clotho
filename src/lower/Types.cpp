@@ -852,6 +852,7 @@ void Lowerer::register_global_scope_signals(const Scope& scope) {
         info.type     = lower_type(vs.getType());
         info.is_event = vs.getType().isEvent();
         info.dir      = ir::SignalInfo::Direction::Internal;
+        info.dump_scope = dump_scope_of(&scope);
 
         sigmap_[&vs] = register_signal(std::move(info));
     }
@@ -1699,6 +1700,9 @@ ir::Signal Lowerer::declare_local(const ValueSymbol& vs) {
     // here), so omitting it crashed the backend rather than failing loudly.
     info.is_event = vs.getType().isEvent();
     info.dir      = ir::SignalInfo::Direction::Internal;
+    if (const auto* var = vs.as_if<VariableSymbol>()) {
+        info.automatic = var->lifetime == slang::ast::VariableLifetime::Automatic;
+    }
 
     const ir::Signal sig = register_signal(std::move(info));
     sigmap_[&vs]         = sig;
@@ -1708,10 +1712,11 @@ ir::Signal Lowerer::declare_local(const ValueSymbol& vs) {
 
 // The dump scopes of a variable declared in `decl` (SignalInfo::dump_scope): each
 // begin-end or fork-join block, function, task and generate block between it and
-// its instance. LRM 21.7.2.1 gives a $scope a scope_identifier, which an unnamed
-// block lacks; it is dumped as `unnamedblk<N>`, N the block's position among the
-// unnamed blocks of its scope. A class method's variables stay in the instance's
-// scope: scope_type has no class.
+// its instance, package or `$unit`, and that package or `$unit` itself. LRM
+// 21.7.2.1 gives a $scope a scope_identifier, which an unnamed block lacks; it is
+// dumped as `unnamedblk<N>`, N the block's position among the unnamed blocks of
+// its scope. A class method's variables stay in the instance's scope: scope_type
+// has no class.
 std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope* decl) {
     using Kind = ir::DumpScope::Kind;
     std::vector<ir::DumpScope> path;
@@ -1740,6 +1745,12 @@ std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope* decl) {
             path.push_back({ Kind::Generate,
                              entry ? gen_entry_name(up->asSymbol().as<slang::ast::GenerateBlockArraySymbol>(), block)
                                    : std::string(block.getExternalName()) });
+        } else if (sym.kind == SymbolKind::Package) {
+            path.push_back({ Kind::Package, std::string(sym.name) });
+            break;
+        } else if (sym.kind == SymbolKind::CompilationUnit) {
+            path.push_back({ Kind::Package, "$unit" });
+            break;
         } else if (sym.kind != SymbolKind::GenerateBlockArray) {
             break;
         }
