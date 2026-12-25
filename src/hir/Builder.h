@@ -33,6 +33,7 @@ public:
     // keeps that from happening.
     using BasicBuilder::Mark;
     using BasicBuilder::mark;
+    using BasicBuilder::move_to_end;
     using BasicBuilder::rollback;
 
     // The tag and payload of an instruction already emitted, for lowering to look back at

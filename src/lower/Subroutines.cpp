@@ -1346,14 +1346,7 @@ ir::FunctionId Lowerer::function_id(const SubroutineSymbol& sub) {
 // delegation sets it: a constant fold inside the body resolves against it, and at
 // drain time the scope we were lowering when the body was reserved is long gone.
 void Lowerer::build_reserved_body(const SubroutineSymbol& sub, ir::FunctionId id) {
-    const Restore<const Scope*> scope(scope_, sub.getParentScope());
-    const Restore<uint64_t>     mul(time_mul_);
-    const Restore<uint64_t>     prec(prec_over_tick_);
-    if (tick_fs_ != 0) {
-        if (const Scope* decl = sub.getParentScope()) {
-            apply_time_scale(*decl);
-        }
-    }
+    const DeclScope decl(*this, sub.getParentScope());
     if (sub.subroutineKind == SubroutineKind::Task) {
         build_task(sub, id);
     } else {
@@ -1393,20 +1386,26 @@ void Lowerer::build_foreign_subroutines(const InstanceSymbol& top) {
     }
 }
 
-bool Lowerer::has_pending_bodies() const {
-    return !body_pending_.empty();
+std::optional<size_t> Lowerer::next_pending_body(bool rand_only) const {
+    for (size_t k = body_pending_.size(); k-- > 0;) {
+        if (!rand_only || std::holds_alternative<PendingRandBodies>(body_pending_[k])) {
+            return k;
+        }
+    }
+    return std::nullopt;
 }
 
-// Build every body reserved but not yet built, until none is left: a body reaches
-// classes of its own, whose vtables reserve more. Runs at a phase boundary -- the
-// end of lower_globals, the end of each top -- which is the whole point, because
-// that is where the state a body reads is complete.
+// Build every body reserved but not yet built, or with `rand_only` every class's
+// randomization bodies, until none is left: a body reaches classes of its own,
+// whose vtables reserve more. Runs at a phase boundary -- the end of
+// lower_globals, the end of each top -- where the state a body reads is complete,
+// and ahead of a declaration initializer (emit_initializer).
 //
 // The shared globals Lowerer owns package/$unit bodies (function_id delegates
 // them), so a top's drain has to reach into it too, and either drain can feed the
 // other: a global body lowers a class, whose vtable reserves a method this
 // Lowerer owns. Hence the loop rather than two calls.
-void Lowerer::drain_pending_bodies() {
+void Lowerer::drain_pending_bodies(bool rand_only) {
     const Restore<bool> immediate(defer_bodies_, false);
     // A body built from here was forced into existence by vtable completeness,
     // not by a call the design executes -- so an unsupported construct inside
@@ -1417,20 +1416,29 @@ void Lowerer::drain_pending_bodies() {
     // included, whether or not the design ever calls into it.
     const Restore<bool> stub(stub_unsupported_bodies_, true);
     while (true) {
-        if (!body_pending_.empty()) {
-            const PendingBody next = body_pending_.back();
-            body_pending_.pop_back();
-            if (const auto* method = std::get_if<PendingSubroutine>(&next)) {
-                build_reserved_body(*method->sub, method->id);
-            } else {
-                const auto&         rand = std::get<PendingRandBodies>(next);
+        if (const std::optional<size_t> k = next_pending_body(rand_only)) {
+            const PendingBody next = body_pending_[*k];
+            body_pending_.erase(body_pending_.begin() + static_cast<ptrdiff_t>(*k));
+            // A drain ahead of an initializer can run inside another body, whose
+            // named blocks recover() must not clear.
+            const Restore<std::vector<OpenBlock>> blocks(named_blocks_, {});
+            // A rejected construct is recorded and the other bodies are still built.
+            recover([&] {
+                if (const auto* method = std::get_if<PendingSubroutine>(&next)) {
+                    build_reserved_body(*method->sub, method->id);
+                    return;
+                }
+                const auto& rand = std::get<PendingRandBodies>(next);
+                // The hooks of a package class are built by globals_.
+                Lowerer&            globals = is_globals() ? *this : *globals_;
                 const Restore<bool> policy(stub_unsupported_bodies_, rand.stub_unsupported);
+                const Restore<bool> global_policy(globals.stub_unsupported_bodies_, rand.stub_unsupported);
                 build_rand_bodies(*rand.clt, rand.class_ref);
-            }
+            });
             continue;
         }
-        if (globals_ != nullptr && globals_ != this && globals_->has_pending_bodies()) {
-            globals_->drain_pending_bodies();
+        if (!is_globals() && globals_->next_pending_body(rand_only)) {
+            globals_->drain_pending_bodies(rand_only);
             continue;
         }
         return;

@@ -1259,13 +1259,25 @@ void Lowerer::lower_var_initializer(const VariableSymbol& vs) {
     }
     hir::Builder&       b = *preinit_;
     const ir::SourceLoc l = loc(*init);
-    if (is_aggregate(vs.getType()) || is_unpacked_container(vs.getType())) {
-        emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, b, l);
-    } else {
-        const ir::Place dst = value_lvalue(vs, b, l);
-        const ir::Index rhs = lower_expr(*init, b);
-        b.assign(dst, rhs, l);
-    }
+    emit_initializer([&] {
+        if (is_aggregate(vs.getType()) || is_unpacked_container(vs.getType())) {
+            emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, b, l);
+        } else {
+            const ir::Place dst = value_lvalue(vs, b, l);
+            const ir::Index rhs = lower_expr(*init, b);
+            b.assign(dst, rhs, l);
+        }
+    });
+}
+
+void Lowerer::emit_initializer(slang::function_ref<void()> emit) {
+    const hir::Builder::Mark start = preinit_->mark();
+    emit();
+    const hir::Builder::Mark end = preinit_->mark();
+    // The globals Lowerer builds no method body before the tops have registered
+    // the interface instances a virtual interface handle can name (lower_globals).
+    drain_pending_bodies(/*rand_only=*/is_globals());
+    preinit_->move_to_end(start, end);
 }
 
 // Close the open declaration initializers into a run-once PreInit process of

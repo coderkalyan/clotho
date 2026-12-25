@@ -6280,6 +6280,44 @@ private:
         Restore<slang::SourceRange>     range_;
     };
 
+    // The names and time scale of the scope that declares a body being built, which
+    // are not those of whatever scope reached it (LRM 3.14.2.3).
+    class DeclScope {
+    public:
+        DeclScope(Lowerer& l, const Scope* decl)
+          : scope_(l.scope_, decl)
+          , mul_(l.time_mul_)
+          , prec_(l.prec_over_tick_) {
+            if (l.tick_fs_ != 0 && decl != nullptr) {
+                l.apply_time_scale(*decl);
+            }
+        }
+
+    private:
+        Restore<const Scope*> scope_;
+        Restore<uint64_t>     mul_;
+        Restore<uint64_t>     prec_;
+    };
+
+    // The context of a synthesized method of the class `cls` (LRM 8.11): formal k is
+    // Local k, `this` the first, and no other body's object or frame is visible.
+    struct MethodFrame {
+        MethodFrame(Lowerer& l, ir::Ref cls, std::initializer_list<ir::Ref> formals)
+          : param_types{ cls }
+          , no_this(l.this_object_, std::nullopt)
+          , fn_scope(l, &ctx) {
+            param_types.insert(param_types.end(), formals);
+            ctx.local_types = param_types;
+            ctx.has_this    = true;
+            ctx.this_class  = cls;
+        }
+
+        std::vector<ir::Ref>                param_types;
+        FnCtx                               ctx;
+        Restore<std::optional<ThisObject>> no_this;
+        FnScope                             fn_scope;
+    };
+
     // The PreInit segment of the instance that declares a static, while the
     // lowering that declares it runs somewhere else. A subroutine body is built at
     // its first call site, which can be in another instance (`a.f()`), and a static
@@ -6481,9 +6519,21 @@ private:
 
     void build_reserved_body(const SubroutineSymbol& sub, ir::FunctionId id);
 
-    bool has_pending_bodies() const;
+    // The queued body to build next: the last one, or with `rand_only` the last of a
+    // class's randomization bodies.
+    std::optional<size_t> next_pending_body(bool rand_only) const;
 
-    void drain_pending_bodies();
+    void drain_pending_bodies(bool rand_only = false);
+
+    // Whether this is the Lowerer of the package and `$unit` scopes, or the only one.
+    bool is_globals() const {
+        return globals_ == nullptr || globals_ == this;
+    }
+
+    // Append a declaration initializer to preinit_, which `emit` does. The bodies
+    // that queues are built now, and the initializers of the statics they reach go
+    // ahead of it: the call it makes then sees them initialized.
+    void emit_initializer(slang::function_ref<void()> emit);
 
     static bool is_vif_call(const CallExpression& call);
 
