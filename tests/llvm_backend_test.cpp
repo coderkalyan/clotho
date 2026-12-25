@@ -4289,7 +4289,7 @@ TEST_CASE("$fread accepts omitted start and count arguments") {
                 b = $fread(off, fd, , 2);
                 c = $fread(dyn, fd, , 1);
                 d = $fread(aa, fd, , 1);
-                e = $fread(up, fd, 2, );
+                e = $fread(up, fd, 2);
                 $display("%0d %c%c%c%c | %0d %c%c%c%c | %0d %c%c%c | %0d %c | %0d",
                          a, up[0], up[1], up[2], up[3],
                          b, off[2], off[3], off[4], off[5],
