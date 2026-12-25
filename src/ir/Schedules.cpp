@@ -205,7 +205,13 @@ std::vector<ScheduleViolation> check_schedules(Module& m) {
     const EdgeKind entering  = followed | EdgeKind::ForkChild | EdgeKind::DpiExport;
     const auto     is_fork   = [](const Ir& ir, Index i) { return ir.tag(i) == Inst::Tag::Fork; };
     const auto     schedules = [&](const Ir& ir, Index i) { return schedules_event(m, ir, i); };
-    const auto     in_process = [&](const Ir& ir, Index i) { return forbidden_in(m, ir, i, /*in_function=*/false); };
+    // A process's own statements that schedule an event. A `final` block holds only what a
+    // function may (LRM 9.2.3), so its statements are judged as a function's.
+    const auto own_forbidden = [&](const Process& p) {
+        return [&m, function_body = p.caller_kind == CallerKind::Final](const Ir& ir, Index i) {
+            return forbidden_in(m, ir, i, function_body);
+        };
+    };
     const auto     first_at  = [](const Ir& ir, const auto& pred) -> std::optional<Index> {
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
             if (pred(ir, static_cast<Index>(k))) {
@@ -233,10 +239,10 @@ std::vector<ScheduleViolation> check_schedules(Module& m) {
             stops.push_back(id);
         }
     }
-    const bool forking_process = std::ranges::any_of(m.processes(), [&](const Process& p) {
-        return p.caller_kind != CallerKind::Allowed && first_at(p.ir, in_process).has_value();
+    const bool writes_own = std::ranges::any_of(m.processes(), [&](const Process& p) {
+        return p.caller_kind != CallerKind::Allowed && first_at(p.ir, own_forbidden(p)).has_value();
     });
-    if (events.empty() && !forking_process) {
+    if (events.empty() && !writes_own) {
         return out;
     }
 
@@ -296,21 +302,21 @@ std::vector<ScheduleViolation> check_schedules(Module& m) {
         if (kind == CallerKind::Allowed) {
             continue;
         }
-        // A `final` block can hold a `fork` of its own. Its other statements are not
-        // calls, and the synthesized processes store nonblocking.
-        const bool writes_fork = first_at(p.ir, in_process).has_value();
-        if (writes_fork) {
-            if (const std::optional<Index> at =
-                  reaching.sure_part(p.ir, calls.sites(p), in_process, [](const CallSite&) {})) {
+        // The synthesized processes store nonblocking by design, so only the statements a
+        // process's own source holds are judged here.
+        const auto own          = own_forbidden(p);
+        const bool writes_sched = first_at(p.ir, own).has_value();
+        if (writes_sched) {
+            if (const std::optional<Index> at = reaching.sure_part(p.ir, calls.sites(p), own, [](const CallSite&) {})) {
                 out.push_back({ ScheduleViolation::CertainCall, kind, p.ir.loc(*at), p.ir.loc(*at) });
                 continue;
             }
         }
         bool       refused = false;
         const bool may     = judge(p.ir, calls.sites(p), kind, /*runs=*/true, refused);
-        if (!refused && (may || writes_fork)) {
+        if (!refused && (may || writes_sched)) {
             m.set_process_names_caller(k);
-            if (writes_fork) {
+            if (writes_sched) {
                 m.set_process_checks_schedule(k);
             }
         }

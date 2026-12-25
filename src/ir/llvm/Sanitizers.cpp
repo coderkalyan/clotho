@@ -271,11 +271,15 @@ llvm::GlobalVariable* BodyEmitter::caller_record(CallerKind kind) {
 std::optional<llvm::Value*> BodyEmitter::emit_schedule_guard(Index i) {
     const Inst::Tag t     = ir_->tag(i);
     const bool      fork  = t == Inst::Tag::Fork;
+    // A final block's statements are a function's (LRM 9.2.3), so they are checked as one's.
+    const bool                  function_body = cur_fn_ != nullptr || member_.caller == CallerKind::Final;
+    const bool                  checked       = member_.checks_schedule && forbidden_in(mod_, *ir_, i, function_body);
     std::optional<llvm::Value*> outer;
-    if (member_.caller != CallerKind::Allowed && (fork || tag_info(t).calls)) {
+    // The check reads the caller the thread set, so a statement that is checked sets it too.
+    if (member_.caller != CallerKind::Allowed && (fork || tag_info(t).calls || checked)) {
         outer = b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, caller_record(member_.caller) });
     }
-    if (member_.checks_schedule && forbidden_in(mod_, *ir_, i, /*in_function=*/cur_fn_ != nullptr)) {
+    if (checked) {
         b_.CreateCall(RUNTIME_FN(rt_schedule_check), { wheel_, loc_global(loc_text(i)), b_.getInt32(fork ? 1 : 0) });
     }
     return outer;

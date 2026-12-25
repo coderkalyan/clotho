@@ -1977,7 +1977,7 @@ private:
 
     ir::FunctionId virtual_sig_id(const slang::ast::SubroutineSymbol& sub);
 
-    static bool is_super_call(const slang::ast::CallExpression& call);
+    static bool names_class_version(const slang::ast::CallExpression& call);
 
     static bool is_unpacked_array(const slang::ast::Expression& e);
 
@@ -4647,16 +4647,14 @@ private:
 
     std::vector<EnumMember> enum_members(const slang::ast::EnumType& et);
 
-    // An enum's name table for `enum_name`: each member's value as its three
-    // planes (enum_name_table) plus its source name. The value buffers must outlive the builder call,
-    // so they travel with the rows; `valbufs` is reserved up front so the spans in
-    // `rows` never dangle behind a reallocation.
-    struct EnumNameTable {
-        std::vector<std::vector<uint8_t>>     valbufs;
-        std::vector<hir::Builder::EnumNameRow> rows;
+    // An enum's enumerators for a PrintKind::Enum node: each value as its three planes
+    // (enum_name_table) plus its source name.
+    struct EnumNameRow {
+        std::vector<uint8_t> value;
+        std::string_view     name;
     };
 
-    EnumNameTable enum_name_table(const slang::ast::EnumType& et);
+    std::vector<EnumNameRow> enum_name_table(const slang::ast::EnumType& et);
 
     ir::Index lower_enum_method(std::string_view            name,
                                 const slang::ast::EnumType& et,
@@ -4672,6 +4670,21 @@ private:
                               const CallExpression& call,
                               hir::Builder&         b,
                               const ir::SourceLoc   l);
+
+    // Adds to `acc` the bits of `lv`, of type `ty`, that `mask` counts (LRM 20.9, 6.24.3): a
+    // container is walked element by element, a string byte by byte, and a struct field by field, so
+    // the operand is never packed into one value. `ty` must pass counts_by_leaves.
+    void add_bit_count(ir::Place           lv,
+                       ir::Ref             ty,
+                       uint32_t            mask,
+                       const TempCell&     acc,
+                       hir::Builder&       b,
+                       const ir::SourceLoc l);
+    void add_string_bit_count(ir::Index           str,
+                              uint32_t            mask,
+                              const TempCell&     acc,
+                              hir::Builder&       b,
+                              const ir::SourceLoc l);
 
     ir::Index bits_of_expr(const Expression& e, hir::Builder& b, ir::SourceLoc l);
 
@@ -4701,16 +4714,33 @@ private:
 
     ir::Index lower_string_method(std::string_view name, const CallExpression& call, hir::Builder& b);
 
+    // A packed value whose tagged union tag names no member, or whose enum part is no member
+    // of the enum, is not a value of the type ($cast, docs/LRM_NOTES.md note 76).
+    bool      packed_needs_check(const slang::ast::Type& ct, bool enums);
+    ir::Index packed_valid(ir::Index               v,
+                           const slang::ast::Type& ct,
+                           bool                    four,
+                           bool                    enums,
+                           hir::Builder&           b,
+                           ir::SourceLoc           l);
+    ir::Index enum_member_test(ir::Index                   v,
+                               ir::Ref                     ty,
+                               const slang::ast::EnumType& et,
+                               hir::Builder&               b,
+                               ir::SourceLoc               l);
+    ir::Index enum_source_valid(ir::Index               sv,
+                                const slang::ast::Type& st,
+                                const slang::ast::Type& dt,
+                                hir::Builder&           b,
+                                ir::SourceLoc           l);
+    ir::Index string_fits(ir::Index s, uint32_t width, hir::Builder& b, ir::SourceLoc l);
+
     // How the hierarchical name of the scope being lowered (LRM 21.2.1.3) is spelled.
     // Code that belongs to one instance starts the name with that instance's path and
     // reads it at run time (Inst::Tag::InstPath), so the code is the same in every
     // instance of its specialization; `text` is then what follows the path. Anywhere
     // else the whole name is static text: package and `$unit` code, which sits under
     // no instance, and a subroutine reached through a virtual interface, which serves
-    // A packed value holding a packed tagged union whose tag names no member is not a value
-    // of the type ($cast, docs/LRM_NOTES.md note 76).
-    bool      packed_has_tagged_union(const slang::ast::Type& ct);
-    ir::Index packed_tags_valid(ir::Index v, const slang::ast::Type& ct, hir::Builder& b, ir::SourceLoc l);
     // every instance.
     struct ScopeName {
         bool        in_instance = false;
@@ -4746,53 +4776,19 @@ private:
                                std::vector<PendingSpec>& pending,
                                hir::Builder&             b);
 
-    void expand_p_arg(const Expression& arg, std::string& frag, std::vector<ir::FmtArg>& args, hir::Builder& b);
-
     static const Scope& union_scope(const slang::ast::Type& ct);
-
-    ir::Index packed_slice(ir::Index v, uint32_t lsb, ir::Ref fty, hir::Builder& b, ir::SourceLoc l);
-
-    bool expand_p_packed(ir::Index                v,
-                         const slang::ast::Type&  sty,
-                         std::string&             frag,
-                         std::vector<ir::FmtArg>& args,
-                         hir::Builder&            b,
-                         ir::SourceLoc            l);
 
     static std::optional<std::string_view> handle_p_name(const slang::ast::Type& ct);
 
-    ir::Index handle_p_render(ir::Index v, std::string_view name, hir::Builder& b, ir::SourceLoc l);
+    void append_print_desc(std::string& desc, const slang::ast::Type& sty);
 
-    void expand_p_scalar(ir::Index                v,
-                         const slang::ast::Type&  sty,
-                         std::string&             frag,
-                         std::vector<ir::FmtArg>& args,
-                         hir::Builder&            b,
-                         ir::SourceLoc            l);
-
-    void expand_p_lvalue(ir::Place                lv,
-                         ir::Ref                  ty,
-                         const slang::ast::Type*  sty,
-                         std::string&             frag,
-                         std::vector<ir::FmtArg>& args,
-                         hir::Builder&            b,
-                         ir::SourceLoc            l);
-
-    ir::Index build_container_p_string(ir::Place               lv,
-                                       ir::Ref                 ty,
-                                       const ir::Type&         t,
-                                       const slang::ast::Type* sty,
-                                       hir::Builder&           b,
-                                       ir::SourceLoc           l);
-
-    ir::Index build_assoc_p_string(ir::Place               lv,
-                                   ir::Ref                 ty,
-                                   const ir::Type&         t,
-                                   const slang::ast::Type* sty,
-                                   hir::Builder&           b,
-                                   ir::SourceLoc           l);
-
-    static std::pair<size_t, size_t> find_p_spec(std::string_view fmt);
+    // A %p argument, evaluated: the operand of its format_p.
+    struct PrintArg {
+        ir::Operand value;
+        ir::Ref     type;
+        std::string desc;
+    };
+    PrintArg lower_print_arg(const Expression& arg, hir::Builder& b);
 
     void build_format(std::span<const Expression* const> format_args,
                       std::string&                       fmt,
@@ -5415,6 +5411,12 @@ private:
                              WriteWhen                               when = {});
 
     ir::Index lower_converted(const Expression&       operand,
+                              const slang::ast::Type& to,
+                              bool                    sign_extend,
+                              hir::Builder&           b,
+                              ir::SourceLoc           l);
+    ir::Index convert_lowered(ir::Index               v,
+                              const Expression&       operand,
                               const slang::ast::Type& to,
                               bool                    sign_extend,
                               hir::Builder&           b,

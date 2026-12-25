@@ -1061,6 +1061,8 @@ private:
 
     void lower_queue_push(Index i, bool front);
 
+    void lower_format_p(Index i);
+
     void lower_queue_pop(Index i, bool front);
 
     void lower_queue_insert(Index i);

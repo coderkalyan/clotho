@@ -939,6 +939,28 @@ TEST_CASE("$finish with a diagnostic-level argument passes the level through") {
     CHECK(ir.find(", i32 2)") != std::string::npos);
 }
 
+// LRM Table 20-1: the level of $finish and $stop is read at run time when it is not a
+// constant. 0 prints nothing, 2 adds the resource line, and any other value, x included,
+// takes 1 (docs/LRM_NOTES.md, note 248).
+TEST_CASE("$finish and $stop read a run-time level: 0 prints nothing, 2 adds statistics, others take 1") {
+    const auto finish_err = [](std::string_view decl, std::string_view arg) {
+        return run_capture_stderr("module m; " + std::string(decl) + " initial #1 $finish(" + std::string(arg) +
+                                  "); endmodule");
+    };
+    CHECK(finish_err("int lv = 0;", "lv").empty());
+    CHECK(finish_err("int lv = 1;", "lv - 1").empty());
+    CHECK(finish_err("int lv = 1;", "lv").find("$finish called at 1 s\n") != std::string::npos);
+    CHECK(finish_err("int lv = 1;", "lv").find("Memory:") == std::string::npos);
+    CHECK(finish_err("int lv = 1;", "lv + 1").find("$finish called at 1 s\n  Memory: ") != std::string::npos);
+    CHECK(finish_err("int lv = 1;", "lv + 2").find("$finish called at 1 s\n") != std::string::npos);
+    CHECK(finish_err("int lv = 1;", "lv + 2").find("Memory:") == std::string::npos);
+    CHECK(finish_err("logic [1:0] lv = 2'bx0;", "lv").find("$finish called at 1 s\n") != std::string::npos);
+    CHECK(finish_err("logic [1:0] lv = 2'bx0;", "lv").find("Memory:") == std::string::npos);
+    CHECK(run_capture_stderr("module m; int lv = 0; initial #1 $stop(lv); endmodule").empty());
+    CHECK(run_capture_stderr("module m; int lv = 1; initial #1 $stop(lv); endmodule").find("$stop called at 1 s\n") !=
+          std::string::npos);
+}
+
 // LRM §20.2 / Table 20-1: the default $finish (level 1) prints "simulation time
 // and location" — verified vs iverilog, which prints a banner with the time and
 // file:line. Clotho routes it to stderr (a diagnostic), so the design's stdout

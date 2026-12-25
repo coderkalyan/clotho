@@ -1,0 +1,16 @@
+diff --git a/source/ast/expressions/AssignmentExpressions.cpp b/source/ast/expressions/AssignmentExpressions.cpp
+index 8a3c0a530..dc60de0fa 100644
+--- a/source/ast/expressions/AssignmentExpressions.cpp
++++ b/source/ast/expressions/AssignmentExpressions.cpp
+@@ -297,11 +297,6 @@ Expression& AssignmentExpression::fromSyntax(Compilation& compilation,
+     if (isNonBlocking)
+         assignFlags = AssignFlags::NonBlocking;
+ 
+-    if (isNonBlocking && context.flags.has(ASTFlags::Final)) {
+-        context.addDiag(diag::NonblockingInFinal, syntax.sourceRange());
+-        return badExpr(compilation, nullptr);
+-    }
+-
+     if (!context.flags.has(ASTFlags::AssignmentAllowed)) {
+         if (!context.flags.has(ASTFlags::NonProcedural) &&
+             !context.flags.has(ASTFlags::AssignmentDisallowed)) {

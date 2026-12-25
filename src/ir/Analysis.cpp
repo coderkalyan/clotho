@@ -1015,12 +1015,9 @@ struct ValueSweep {
     // allowlist: a tag not named here is not assumed known.
     static bool known_four_state(Inst::Tag t) {
         switch (t) {
-            // LRM 6.16.9: atoi() and its kin return `integer` read from the
-            // string's characters, which hold no x or z.
+            // LRM 6.16.9: atoi() reads decimal digits only, which hold no x or z. The
+            // other atoi functions take x and z digits (5.7.1), so they are not listed.
             case Inst::Tag::StrAtoi:
-            case Inst::Tag::StrAtohex:
-            case Inst::Tag::StrAtooct:
-            case Inst::Tag::StrAtobin:
             // A string's bytes as a packed value: characters hold no x or z.
             case Inst::Tag::StrToPacked:
             // A real holds no x or z, so neither does the integer or bit pattern
@@ -1687,12 +1684,10 @@ struct ValueSweep {
                 case Inst::Tag::StrCmp:
                 case Inst::Tag::StrICmp:
                 case Inst::Tag::StrRepl:
-                case Inst::Tag::TaggedFmtP:
                 case Inst::Tag::StrUpper:
                 case Inst::Tag::StrLower:
                 case Inst::Tag::StrSubstr:
-                case Inst::Tag::EnumName:
-                case Inst::Tag::ContainerFmtP:
+                case Inst::Tag::FormatP:
                 case Inst::Tag::StrFromPacked:
                 case Inst::Tag::StrToPacked:
                 case Inst::Tag::StrAppendPacked:

@@ -107,17 +107,45 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         // once (9.2.3) and keeps the other final procedures from running.
         //
         // The optional 0/1/2 argument selects the exit-message verbosity
-        // (LRM Table 20-1); slang guarantees it is a constant, defaulting to
-        // 1 when omitted. The runtime prints the banner (time + location) for
-        // level >= 1.
-        uint32_t level = 1;
-        if (!call.arguments().empty()) {
-            const slang::ConstantValue cv = fold_const(*call.arguments()[0], Fold::Required);
-            if (cv.isInteger()) {
-                level = cv.integer().as<uint32_t>().value_or(1);
-            }
+        // (LRM Table 20-1). The runtime prints the banner (time + location) for
+        // level >= 1. A constant is folded. Any other argument is read at run
+        // time: 0 and 2 select their levels, and every other value, x included,
+        // selects 1 (docs/LRM_NOTES.md, note 248).
+        const std::string banner = finish_banner(call, name);
+        const bool        stop   = name == "$stop";
+        if (call.arguments().empty()) {
+            b.finish(banner, 1, loc(call), stop);
+            return;
         }
-        b.finish(finish_banner(call, name), level, loc(call), name == "$stop");
+        const Expression&          arg = *call.arguments()[0];
+        const slang::ConstantValue cv  = fold_const(arg, Fold::Required);
+        if (cv.isInteger()) {
+            b.finish(banner, cv.integer().as<uint32_t>().value_or(1), loc(call), stop);
+            return;
+        }
+        const ir::SourceLoc l = loc(call);
+        if (!arg.type->isIntegral()) {
+            b.finish(banner, 1, l, stop);
+            return;
+        }
+        // Compared at 64 bits, so no value truncates onto 0 or 2. A 4-state level
+        // keeps its x bits, and a branch on an x result takes the else path.
+        const ir::Ref   wide  = make_int_type(64, arg.type->isFourState());
+        const ir::Index level = coerce(lower_expr(arg, b), *arg.type, wide, b, l);
+        const auto      is = [&](uint64_t k) { return b.binary(hir::Inst::Tag::Eq, level, iconst(wide, k, b, l), l); };
+        b.open_region();
+        b.finish(banner, 0, l, stop);
+        const ir::ExtraSlice zero = b.close_region();
+        b.open_region();
+        b.open_region();
+        b.finish(banner, 2, l, stop);
+        const ir::ExtraSlice two = b.close_region();
+        b.open_region();
+        b.finish(banner, 1, l, stop);
+        const ir::ExtraSlice one = b.close_region();
+        b.cond(is(2), two, one, l);
+        const ir::ExtraSlice other = b.close_region();
+        b.cond(is(0), zero, other, l);
         return;
     }
     if (name == "$info" || name == "$warning" || name == "$error" || name == "$fatal") {
@@ -2092,7 +2120,7 @@ std::optional<ir::Operand> Lowerer::lower_user_call(const CallExpression& call, 
         lower_task_call(call, sub, b, this_val);
         return std::nullopt;
     }
-    const bool is_virtual = this_val && is_user_virtual(sub) && !is_super_call(call);
+    const bool is_virtual = this_val && is_user_virtual(sub) && !names_class_version(call);
     // Resolve (and lazily lower) a direct callee up front — this also surfaces
     // formal-side guards (e.g. ref-arg restrictions) before arg marshaling. A
     // virtual call instead sources its callee from the vtable below, never
@@ -2159,7 +2187,7 @@ void Lowerer::lower_task_call(const CallExpression&    call,
     // virtual task's callee is slang's degenerate associated subroutine, which has
     // no body to lower — its prototype stub supplies the signature instead
     // (virtual_sig_id).
-    const bool is_virtual = this_val && is_user_virtual(sub) && !is_super_call(call);
+    const bool is_virtual = this_val && is_user_virtual(sub) && !names_class_version(call);
     // LRM 16.4.2: a wait inside the task is a flush point of the PROCESS that called it. The
     // backend threads the calling thread's report generation through the call (a published
     // global, read at the task's entry), and a task that waits flushes it where it resumes

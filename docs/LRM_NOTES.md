@@ -36,7 +36,7 @@ union one flat value as wide as its widest member, with every member overlaying
 the least significant bits: a member select is a low part-select, and a write to
 a narrower member leaves the bits above it untouched. Members must be integral.
 
-Code: `src/lower/Types.cpp` (`lower_type`), `src/lower/SystemTasks.cpp` (`expand_p_packed`). Tests: `tests/struct_test.cpp` ("unpacked union overlays members at the LSB (flat value, LRM 7.3)", "unpacked union: whole-union copy and nesting in an unpacked struct").
+Code: `src/lower/Types.cpp` (`lower_type`), `src/lower/SystemTasks.cpp` (`append_print_desc`). Tests: `tests/struct_test.cpp` ("unpacked union overlays members at the LSB (flat value, LRM 7.3)", "unpacked union: whole-union copy and nesting in an unpacked struct").
 
 ## 4. Reading an element that does not exist (7.4.5, 7.10.2, Table 7-1)
 
@@ -379,7 +379,7 @@ the implementation's, and Clotho separates them with `, `. A tagged union whose
 tag is x, z or names no member has no valid member, so its whole value prints as
 one decimal leaf.
 
-Code: `src/lower/SystemTasks.cpp` (`expand_p_lvalue`, `expand_p_packed`), `src/runtime/Containers.cpp` (`rt_tagged_format_p`). Tests: `tests/display_test.cpp` ("%p renders unpacked aggregates as assignment patterns (LRM 21.2.1.6)"), `tests/struct_test.cpp` ("%p of a tagged union whose tag is x falls back to the flat value"), `tests/lrm/display_formatting/pattern_struct.sv`. Design: `docs/design/data-model.md` (tagged unions).
+Code: `src/lower/SystemTasks.cpp` (`append_print_desc`), `src/runtime/Pattern.cpp` (`rt_format_p`). Tests: `tests/display_test.cpp` ("%p renders unpacked aggregates as assignment patterns (LRM 21.2.1.6)"), `tests/struct_test.cpp` ("%p of a tagged union whose tag is x falls back to the flat value"), `tests/lrm/display_formatting/pattern_struct.sv`. Design: `docs/design/data-model.md` (tagged unions).
 
 ## 33. Leading NUL bytes under `%s` (21.2.1.7)
 
@@ -3464,13 +3464,13 @@ Ruled by the LRM judges (Inferred).
 - `$cast` to an enum checks the value before converting it: with `enum bit [1:0] {A, B} e;`,
 `$cast(e, 5)` and `$cast(e, 1'bx)` return 0 and leave `e` alone. 6.24.2 asks "whether an expression
 lies within the enumeration values". Against it, converting first, as for a static cast, would make
-5 into `B`. Deviation: Clotho converts first (#758).
+5 into `B`.
 - `$cast` between an `int` and a 32-bit unpacked struct returns 0, and as a task is a run-time
 error: "the arguments are singular" is true only when both are, so the pair needs assignment
 compatibility. Against it, the static cast is legal. Deviation: Clotho refuses a struct (#726).
 - `$cast` works between `int` and `string`, but a string goes into an `int` only with exactly four
 characters; any other length returns 0. Both explicit casts exist, and a wrong length is a run-time
-size error. Against it, 6.24.2 defines validity by types only. Deviation: internal error (#760).
+size error. Against it, 6.24.2 defines validity by types only.
 
 Ruled by the LRM judges (Inferred).
 
@@ -3514,8 +3514,7 @@ Ruled by the LRM judges (Inferred; the hierarchical name is Text).
 
 - `atohex`, `atooct` and `atobin` take x, z and `?` as digits, and `atoi` does not: 6.16.9 scans
 "digits", and those of 5.7.1 include them. `"0x1F".atohex()` is `32'h00000x1f`. Against it,
-`$sscanf` and `$readmemh` list x and z explicitly and 6.16.9 does not. Deviation: Clotho stops at
-them (#755).
+`$sscanf` and `$readmemh` list x and z explicitly and 6.16.9 does not.
 - A value that does not fit keeps its low 32 bits: `atoi("4294967297")` is 1. "Truncation is
 possible without warning" (6.16.9), and truncation drops high bits. Against it, the clause does not
 say which bits.
@@ -3889,8 +3888,7 @@ Against it, 7.12.4 numbers the higher dimensions.
 `i` too. Deviation: Clotho rejects it (#383).
 - `a[5:3].find_index` returns indices of `a`, 3 to 5: a slice is a selection of the array's
 elements, and 7.12.4 speaks of "the actual array indices". A queue slice is a new queue and counts
-from 0. Against it, numbering every slice from 0 would give one rule. Deviation: a constant
-function gets positions (#735).
+from 0. Against it, numbering every slice from 0 would give one rule.
 
 Ruled by the LRM judges (Inferred).
 
@@ -4028,13 +4026,12 @@ Ruled by the LRM judges (Inferred).
 and not unpacked arrays: the bullets define the former and exclude only arrays. Against it, they
 "shall not be used with any unpacked aggregate type".
 - `%p` prints an untagged packed union as one number, `18` for `8'h12`, since it is singular.
-Against it, "only the first declared elements" is said of unions without qualification. Deviation:
-the first member is printed (#805).
+Against it, "only the first declared elements" is said of unions without qualification.
 - `%p` prints an empty array as `{}`, a structure holding one as `'{q:{}, n:1}`, and a `void` member
 as `'{Invalid}`: the output is "a legal interpretation of the assignment pattern syntax". Against
-it, `{}` alone is not a pattern. Deviation: an empty array prints as `'{}` (#804).
+it, `{}` alone is not a pattern.
 - `%p` escapes quotation marks, backslashes and newlines in strings, by the same rule. Against it,
-`%p` is to print the value. Deviation: they are copied raw (#806).
+`%p` is to print the value.
 
 Ruled by the LRM judges (Inferred).
 
@@ -4308,8 +4305,7 @@ the syntax shows `( n )` only with an argument.
 dropped. It "causes the simulator to exit". Against it, nothing forbids finishing the step first.
 - `$finish` and `$stop` accept 0, 1 and 2. A constant 3 is a compile error; a variable holding 3 is
 reported, prints as 1 and still finishes: the syntax is `0 | 1 | 2`, and the argument only selects
-the message. Against it, 20.2 has no "shall". Deviation: larger and non-constant values are
-accepted (#826).
+the message. Against it, 20.2 has no "shall". Deviation: larger values are accepted (#826).
 - The "module that invoked" a time function is the design element containing the call, a package or
 program included, which 3.14.2.2 gives a time unit of its own. Against it, the word is "module".
 
