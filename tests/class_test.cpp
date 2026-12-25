@@ -2378,6 +2378,34 @@ TEST_CASE("a call through super or a class scope in parentheses runs the named c
     )") == "1 1 1 -1\n101 1 11\n");
 }
 
+// LRM 8.23, 8.15, 11.12: `A::f()` and `super.f()` keep their class-scoped syntax
+// when passed through a `let` argument, parenthesized, or nested.
+TEST_CASE("A::f() and super.f() stay statically bound through a let argument") {
+    CHECK(run_capture(R"(
+        module m;
+            class A;
+                virtual function int f(); return 1; endfunction
+            endclass
+            class B extends A;
+                virtual function int f(); return 2; endfunction
+                task go();
+                    let L1(a) = a;
+                    let L2(a) = (a);
+                    let L3(int a) = a;
+                    let L4(bit a) = a;
+                    let L5(a) = L1(a);
+                    $display("%0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                             L1(A::f()), (L1(A::f())), L2(A::f()), L1((A::f())),
+                             L3(A::f()), L4(A::f()), L5(A::f()), L1(super.f()),
+                             L1(this.f()));
+                endtask
+            endclass
+            B b;
+            initial begin b = new; b.go(); end
+        endmodule
+    )") == "1 1 1 1 1 1 1 1 2\n");
+}
+
 // LRM 20.6.2, 6.23: `$bits` and `type` read the type of a call and do not make it.
 TEST_CASE("a pure virtual method can be named where the call is not evaluated") {
     CHECK(run_capture(R"(
