@@ -4166,8 +4166,7 @@ Ruled by the LRM judges (Inferred).
 ## 243. What the VCD dump tasks write (21.7.1, 21.7.2)
 
 - A real is written with `%.16g`, the format the clause requires, so 0.1 + 0.2 is `r0.3`. Against
-it, the stated purpose is to keep 53 bits. Deviation: Clotho writes the shortest round-tripping
-decimal (#834).
+it, the stated purpose is to keep 53 bits.
 - `$dumpfile;` writes `dump.vcd`: "The filename is optional". Against it, the syntax requires it.
 - `$dumpvars(1)` covers the variables of every top-level module, and levels count instances only:
 tasks and named or generate blocks belong to their module. Against it, 23.6 calls each a level.

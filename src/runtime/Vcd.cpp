@@ -8,6 +8,9 @@
 
 #include "RuntimeInternal.h"
 
+#include <deque>
+#include <span>
+
 using namespace rt_internal;
 
 namespace {
@@ -19,7 +22,8 @@ namespace {
 // per-variable shadow, and appends backend-neutral records to a buffer. A writer
 // thread formats whole buffers into VCD text and owns the file. Storage (var
 // table, shadows, record buffers, the 1 MiB output buffer) is allocated once at
-// the first $dumpvars.
+// the first $dumpvars. After a crash, rt_vcd_crash_flush has the writer finish
+// the dump up to the last step the sim thread completed.
 
 // 64-bit words needed to hold `width` bits.
 inline uint32_t vcd_nwords(uint32_t width) {
@@ -101,6 +105,16 @@ struct VcdEngine {
 
 VcdEngine g_vcd;
 
+// The state a crash handler shares with the writer (rt_vcd_crash_flush).
+std::atomic<bool> vcd_writer_live{ false };
+std::atomic<bool> vcd_crashed{ false }; // a flush was asked for
+std::atomic<bool> vcd_saved{ false };   // ... and the writer finished it
+// Counts the writes of the output buffer, so the handler can tell a writer at work
+// from a stuck one.
+std::atomic<uint32_t> vcd_progress{ 0 };
+// The leading bytes of g_vcd.recbuf that end with a completed time step.
+std::atomic<size_t> vcd_sealed{ 0 };
+
 // All VCD text is rendered into g_vcd.iobuf and written in bulk. This avoids the
 // per-character locked stdio (std::fputc takes the FILE lock on every call), which
 // dominated the formatter's cost. The buffer is written by whichever thread is
@@ -111,6 +125,7 @@ void vcd_flush_out() {
         std::fwrite(g_vcd.iobuf, 1, g_vcd.out_len, g_vcd.file);
         g_vcd.written += g_vcd.out_len;
         g_vcd.out_len = 0;
+        vcd_progress.fetch_add(1, std::memory_order_relaxed);
     }
 }
 
@@ -272,8 +287,8 @@ void vcd_read_planes(const VcdVar& v, uint64_t* out) {
 // Emit a real's value change: `r<decimal> <id>` (LRM §21.7.2.1). The slot holds
 // the IEEE-754 bit pattern in its value word -- 64 bits for `real`, 32 for
 // `shortreal`, which widens to double so the file carries one representation.
-// The decimal is the shortest round-tripping form (std::to_chars), so a reader's
-// strtod recovers the exact bits; iverilog's %.16g can lose the last ulp.
+// The decimal is the `%.16g` the clause gives. fmt formats it, since snprintf's
+// decimal point follows a locale a DPI library may set.
 // A real has no x/z, so the only way `may` can differ from `must` is the all-x
 // $dumpoff section (vcd_scan_section), which prints as NaN -- iverilog's spelling,
 // and the one value no real can otherwise round-trip to.
@@ -287,7 +302,7 @@ void vcd_emit_real(const VcdVar& v, const uint64_t* must, const uint64_t* may) {
         const double d = v.width == 32
                            ? static_cast<double>(std::bit_cast<float>(static_cast<uint32_t>(must[0])))
                            : std::bit_cast<double>(must[0]);
-        len            = shortest_double(buf, d);
+        len            = fmt::format_to_n(buf, sizeof(buf), "{:.16g}", d).size;
     }
     vcd_put('r');
     vcd_puts(std::string_view(buf, len));
@@ -522,7 +537,7 @@ bool vcd_limit_reached() {
 // Format one record byte buffer to the output file. Reads only the record bytes
 // and the read-only var table (no diff / shadow state), so it runs on the writer
 // thread while the sim thread fills the next buffer.
-void vcd_write_records(const std::vector<uint8_t>& buf) {
+void vcd_write_records(std::span<const uint8_t> buf) {
     if (vcd_limit_hit.load(std::memory_order_relaxed)) {
         return; // capped: a buffer may begin inside the instant that was dropped
     }
@@ -568,31 +583,61 @@ void vcd_write_records(const std::vector<uint8_t>& buf) {
 // var table and file are the only shared state: the table is read-only after
 // vcd_start, and after the thread spawns the file is written by the writer
 // alone (the header is written earlier, on the sim thread, before the spawn).
+// After a crash the writer also reads the sealed part of the sim thread's buffer.
 
 constexpr size_t kVcdBuffers      = 8;             // record buffers in the pool
 constexpr size_t kVcdHandoffBytes = 64u * 1024u;   // hand off once a buffer holds this many bytes
 
 clotho::rt::OsThread               vcd_thread;
 clotho::rt::OsMutex                vcd_mu;
-clotho::rt::OsCond                 vcd_cv_ready;   // writer waits for filled buffers
+// Posted once per filled buffer, once to stop the writer and once by a crash
+// handler, which may not signal a condition variable.
+clotho::rt::OsSemaphore            vcd_wake;
 clotho::rt::OsCond                 vcd_cv_free;    // sim waits for a recycled buffer
 clotho::rt::OsCond                 vcd_cv_idle;    // $dumpflush waits for the writer to catch up
-std::queue<std::vector<uint8_t>>   vcd_ready;      // filled buffers awaiting write
+std::deque<std::vector<uint8_t>>   vcd_ready;      // filled buffers awaiting write
 std::vector<std::vector<uint8_t>>  vcd_pool;       // recycled empty buffers
 size_t                             vcd_inflight = 0;  // buffers handed off but not yet written
-bool                               vcd_stop     = false;
+
+// The writer's last work when the process has crashed: the queued buffers, then
+// the sim thread's buffer up to its last completed step. The lock keeps the sim
+// thread, should another thread be the one that crashed, from taking either away.
+void vcd_save() {
+#if !defined(_WIN32)
+    // A write to a closed pipe or past the file size limit then fails, rather than
+    // ending the process with a signal other than the crash's.
+    sigset_t block;
+    sigemptyset(&block);
+    sigaddset(&block, SIGPIPE);
+    sigaddset(&block, SIGXFSZ);
+    pthread_sigmask(SIG_BLOCK, &block, nullptr);
+#endif
+    clotho::rt::OsLock lk(vcd_mu);
+    // Nothing is freed: the crashed thread may hold the allocator's lock.
+    for (const std::vector<uint8_t>& buf : vcd_ready) {
+        vcd_write_records(buf);
+        vcd_flush_out();
+    }
+    vcd_write_records({ g_vcd.recbuf.data(), vcd_sealed.load(std::memory_order_acquire) });
+    vcd_flush_out();
+    vcd_saved.store(true, std::memory_order_release);
+}
 
 void vcd_writer_loop() {
     for (;;) {
+        vcd_wake.wait();
+        if (vcd_crashed.load(std::memory_order_acquire)) {
+            vcd_save();
+            return;
+        }
         std::vector<uint8_t> buf;
         {
             clotho::rt::OsLock lk(vcd_mu);
-            vcd_cv_ready.wait(lk, [] { return !vcd_ready.empty() || vcd_stop; });
             if (vcd_ready.empty()) {
-                return;   // stop requested and nothing left to write
+                return; // the stop request, posted after every buffer
             }
             buf = std::move(vcd_ready.front());
-            vcd_ready.pop();
+            vcd_ready.pop_front();
         }
         vcd_write_records(buf);   // format + write outside the lock
         {
@@ -621,10 +666,11 @@ void vcd_handoff() {
     std::vector<uint8_t> next = std::move(vcd_pool.back());
     vcd_pool.pop_back();
     next.clear();
-    vcd_ready.push(std::move(g_vcd.recbuf));
+    vcd_ready.push_back(std::move(g_vcd.recbuf));
     ++vcd_inflight;
     g_vcd.recbuf = std::move(next);
-    vcd_cv_ready.notify_one();
+    vcd_sealed.store(0, std::memory_order_relaxed);
+    vcd_wake.post();
 }
 
 // Sim-thread side of the $dumplimit cap: has the writer reported the file full?
@@ -868,11 +914,14 @@ static void vcd_start() {
         b.reserve(cap);
         vcd_pool.push_back(std::move(b));
     }
-    vcd_stop     = false;
     vcd_inflight = 0;
-    if (!vcd_thread.start(vcd_writer_loop)) {
+    vcd_sealed.store(0, std::memory_order_relaxed);
+    vcd_crashed.store(false, std::memory_order_relaxed);
+    vcd_saved.store(false, std::memory_order_relaxed);
+    if (!vcd_wake.open() || !vcd_thread.start(vcd_writer_loop)) {
         format_fatal("$dumpvars: cannot start the VCD writer thread");
     }
+    vcd_writer_live.store(true, std::memory_order_release);
     g_vcd.started = true;
 }
 
@@ -929,6 +978,7 @@ extern "C" void rt_vcd_flush(uint64_t tick) {
     if (!any) {
         g_vcd.recbuf.resize(mark);
     }
+    vcd_sealed.store(g_vcd.recbuf.size(), std::memory_order_release);
     // Hand the batch to the writer once it is large enough; small instants
     // accumulate to amortize the handoff. The remainder flushes at $dumpflush /
     // close. A step that leaves the dump off hands off at once, as no later step
@@ -978,23 +1028,42 @@ extern "C" void rt_vcd_dumpflush(void) {
     std::fflush(g_vcd.file);
 }
 
+// How long a crash handler waits on a writer that writes nothing.
+static constexpr int kVcdCrashIdleMs = 1000;
+
+extern "C" void rt_vcd_crash_flush(void) {
+#if !defined(_WIN32)
+    // Nothing to do without a writer, when the writer is what crashed, or when a
+    // flush is already under way.
+    if (!vcd_writer_live.load(std::memory_order_acquire) || vcd_thread.is_current() ||
+        vcd_crashed.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    vcd_wake.post();
+    const timespec millisecond{ .tv_sec = 0, .tv_nsec = 1000000 };
+    uint32_t       seen = vcd_progress.load(std::memory_order_relaxed);
+    for (int idle = 0; idle < kVcdCrashIdleMs && !vcd_saved.load(std::memory_order_acquire); ++idle) {
+        nanosleep(&millisecond, nullptr);
+        if (const uint32_t now = vcd_progress.load(std::memory_order_relaxed); now != seen) {
+            seen = now;
+            idle = 0;
+        }
+    }
+#endif
+}
+
 // Stop the writer thread and reset all threading state. Safe to call when no
 // thread was ever spawned (a $dumpvars that never ran).
 static void vcd_shutdown_writer() {
     if (vcd_thread.joinable()) {
-        {
-            clotho::rt::OsLock lk(vcd_mu);
-            vcd_stop = true;
-            vcd_cv_ready.notify_all();
-        }
+        vcd_wake.post();
         vcd_thread.join();
+        vcd_writer_live.store(false, std::memory_order_release);
+        vcd_wake.close();
     }
-    while (!vcd_ready.empty()) {
-        vcd_ready.pop();
-    }
+    vcd_ready.clear();
     vcd_pool.clear();
     vcd_inflight = 0;
-    vcd_stop     = false;
     // The cap outlives the engine struct (both threads read it), so it resets here
     // with the rest of the cross-thread state.
     vcd_limit.store(0, std::memory_order_relaxed);

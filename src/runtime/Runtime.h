@@ -1114,6 +1114,20 @@ void rt_vcd_limit(uint64_t bytes);
 // Called on normal simulation end and when a $finish stops the drain.
 void rt_vcd_close(void);
 
+// Called by a fatal signal's handler before the process ends: the file gets every
+// record up to the last completed time step, a section at least. Async-signal-safe.
+// Returns once that is written, or immediately when nothing can write it (no dump,
+// the writer itself crashed, a flush is under way), or after the writer makes no
+// progress for a second. A no-op on Windows.
+void rt_vcd_crash_flush(void);
+
+// Run `handler` for every signal that ends a process on an internal fault
+// (SIGABRT, SIGSEGV and their like), once: the disposition is the default again
+// while it runs, so raising the signal again, or a second one, ends the process.
+// It runs on a stack of its own in the calling thread, so a stack overflow
+// reaches it.
+void rt_catch_fatal_signals(void (*handler)(int));
+
 // -- $random --
 //
 // $random (LRM 1800-2023 §20.15.1): return the next value of the simulator's
