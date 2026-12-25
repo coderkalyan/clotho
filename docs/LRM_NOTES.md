@@ -4417,7 +4417,7 @@ dimensions inside it, that a query on a constant is a constant, and the rule for
 
 - A `$random` draw that exceeds the largest integer returns 2147483647: the C code leaves the
 conversion undefined, and the arguments "bound the values returned". Against it, keeping the low
-bits gives a large negative number. Deviation: -2147483648 (#822).
+bits gives a large negative number.
 - The first seed is the tool's choice, so no output of an unseeded call is portable; 0 is the
 natural one. Against it, the values are to repeat "across different implementations".
 - Where the algorithm of Annex N returns early, as `$dist_uniform(s, 3, 3)` does, the seed is
