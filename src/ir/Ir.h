@@ -617,8 +617,10 @@ struct AssocArg {
     static constexpr auto fields = std::tuple{ &AssocArg::arg, &AssocArg::assoc_type };
 };
 
-// Extra payload for `read_mem`: a $readmemh / $readmemb load of a file into an
-// unpacked array (LRM 21.4). The filename value is the instruction's `op`: either a
+// Extra payload for `read_mem`, a $readmemh / $readmemb load of a file into an
+// unpacked array (LRM 21.4), and `write_mem`, a $writememh / $writememb of an array to
+// a file (LRM 21.5), which takes the same arguments and only reads the array; "load"
+// below means either. The filename value is the instruction's `op`: either a
 // packed-ASCII vector (the backend spills its must-bits to a byte buffer) or a
 // string value (the backend reads the rt_string handle's bytes at the call site).
 // `target` is the array lvalue the load names -- a whole memory, an element of a
@@ -648,7 +650,7 @@ struct ReadMemInfo {
     Ref type;
     // The UnpackedArray type of `target` for an indexed slice, else unused.
     Ref base_type;
-    // 1 for $readmemh, 0 for $readmemb.
+    // 1 for hex digits ($readmemh / $writememh), 0 for binary ones.
     uint32_t hex;
     // kMemSliceNone, kMemSliceUp (`+:`), kMemSliceDown (`-:`) or kMemSliceQueue.
     uint32_t slice;
@@ -1601,6 +1603,15 @@ struct TaggedNameEntry {
     uint32_t name_len;
 
     static constexpr auto fields = std::tuple{ &TaggedNameEntry::name_at, &TaggedNameEntry::name_len };
+};
+
+// What a `report_if` reports. The kind selects the runtime report and the sanitizer that
+// gates it, so a new report-only check adds a kind here and no instruction.
+enum class ReportKind : uint32_t {
+    // An array query function's run-time dimension number selects a dimension LRM 20.7
+    // forbids (an associative one without an integral index type). The query answers 'x;
+    // `--sanitize=bounds` reports it.
+    QueryDimForbidden,
 };
 
 // Extra payload for `tagged_check`: everything the LRM 11.9 diagnostic needs

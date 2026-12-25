@@ -1173,7 +1173,7 @@ is -1 for a `byte` index and `@1ff` is outside it: what `$writememh` writes must
 tasks take `start`, `finish` and `@` as 64-bit numbers, so the addresses of a wider index
 are its 64-bit values.
 
-Deviation: Clotho reads `@ff` as 255 and does not check that an address names a member (#797). A wildcard `[*]` index (7.8.1) is an unsigned one of 64 bits. As for
+Deviation: Clotho does not check that an address names a member (#797). A wildcard `[*]` index (7.8.1) is an unsigned one of 64 bits. As for
 a memory, a file of fewer words than a bounded range (`start` and `finish` both given) is warned
 of, and one of any length is not for an array whose range has no end.
 
@@ -1246,6 +1246,32 @@ keeps note 55 (a start outside reads nothing and warns). Reading before this: th
 on from the clipped address and loaded the words that fell inside.
 
 Code: `src/runtime/Io.cpp` (`rt_readmem`). Tests: `tests/llvm_backend_test.cpp` ("$readmem with a start or finish outside a whole memory loads nothing").
+
+## 971. The words and files of `$writememh` / `$writememb` (21.5)
+
+21.5 gives the syntax, has an existing file overwritten, and has the files "readable by $readmemb
+and $readmemh". The task reads the array `memory_name` selects, and `start` and `finish` choose
+addresses of it, in the order a load takes (21.4): `start` through `finish`, descending when
+`finish` is below, upward from a `start` alone, else the whole array from its lowest address.
+
+Ruled by the LRM judges (Inferred):
+
+- A `start` or `finish` outside the selected array (too large for a 64-bit address included), or
+  with an x or z bit, is a run-time error:
+  nothing is written and an existing file is left as it was (notes 69 and 73 for a load).
+- A slice partly outside its array has a word for each of its addresses, x (0 if 2-state) where
+  there is no element, as a read gives it (7.4.5, note 5). No error.
+- A row that does not exist (an invalid index, an absent entry) is written as a row of such words
+  (Table 7-1), and creates no entry. A dynamic array, queue or associative array that does not
+  exist or is empty leaves an empty file.
+
+An associative index that no 64-bit `@` address holds is left out, with a warning. A negative one
+is written in the width of the index (note 70). The addresses of an unsigned index order as
+unsigned numbers, and a `start` or `finish` its type has no value for is outside the array.
+
+Code: `src/runtime/Io.cpp` (`write_words`, `write_assoc_words`, `MemFile`). Tests:
+`tests/lrm/memory_files/write_*.sv`, `tests/llvm_backend_test.cpp` ("$writemem writes what a read
+of its array gives", "$writemem warns of an associative index that no address holds").
 
 ## 74. `next` and `prev` with an x or z index argument (7.9.6, 7.9.7, 7.8.4, 7.8.6)
 
@@ -4148,12 +4174,12 @@ Ruled by the LRM judges (Inferred; L and H, and the suppressed conversion, are T
 too wide for a 2-state integer is truncated: it is "an out of range value". Against it, "a given
 type" could include `byte`. Deviation: not checked (#634).
 - `$writememh` writes the numeric value of an enumerated element, which `$readmemh` takes back.
-Against it, "ordinal" usually means position. Deviation: not implemented (#58).
+Against it, "ordinal" usually means position.
 - A short file need not draw a warning unless the call gives both addresses, though it may: the
 example makes the "final check" only in that case. Against it, a default range is implied too.
 - Missing elements of an associative array are skipped on writing, each entry with its address:
 writing defaults would create elements on reading back. Against it, a missing element does read as
-a value. Deviation: not implemented (#58).
+a value.
 - `?` is not a digit of a data file: 21.4 lists x, z and the underscore. Against it, 5.7.1 makes
 `?` another z. Deviation: accepted (#803).
 - An underscore is allowed in an `@` address, and an x or z digit there is an error. Against it,
@@ -4169,8 +4195,7 @@ Ruled by the LRM judges (Inferred).
 ## 243. What the VCD dump tasks write (21.7.1, 21.7.2)
 
 - A real is written with `%.16g`, the format the clause requires, so 0.1 + 0.2 is `r0.3`. Against
-it, the stated purpose is to keep 53 bits. Deviation: Clotho writes the shortest round-tripping
-decimal (#834).
+it, the stated purpose is to keep 53 bits.
 - `$dumpfile;` writes `dump.vcd`: "The filename is optional". Against it, the syntax requires it.
 - `$dumpvars(1)` covers the variables of every top-level module, and levels count instances only:
 tasks and named or generate blocks belong to their module. Against it, 23.6 calls each a level.
@@ -4313,7 +4338,8 @@ Ruled by the LRM judges (Inferred).
 "for a definition of legal types", which has none of them. A packed or `soft` union gives its
 largest member, plus its tag. Against it, the example of 6.24.1 takes `$bits` of a structure with
 such members. Deviation: accepted (#504).
-- Strings, resizable arrays, class handles and anything that contains one are dynamically sized:
+- For `$bits` (note 981 has the array queries), strings, resizable arrays, class handles and
+anything that contains one are dynamically sized:
 `$bits` of such a type name is an error and of a variable is legal. Annex P includes "data types
 that include such data types". Against it, `typedef int T[3][];` has a fixed first dimension.
 Deviation: a call returning one is accepted (#333).
@@ -4336,7 +4362,7 @@ a packed struct alone reports 1.
 - A scalar has the range `[0:0]`: an n-bit type is treated as `[n-1:0]`. Against it, a scalar has
 no range. Deviation: it has no dimension (#781).
 - A string answers like a dynamic array of bytes: `$left`, `$right`, `$size` and `$increment` of
-`"abc"` give 0, 2, 3 and -1. Against it, 6.24.3 says so for casts. Deviation: refused (#119).
+`"abc"` give 0, 2, 3 and -1. Against it, 6.24.3 says so for casts.
 - `$dimensions` of an array with a string index is legal: the ban is on "use on associative array
 dimensions", and it names none. Against it, "these functions" could include it.
 
@@ -4345,20 +4371,47 @@ Ruled by the LRM judges (Inferred).
 ## 252. Bounds and dimension arguments of the array query functions (20.7)
 
 - A dimension argument with an x or z bit gives x, as an unknown index is treated like one out of
-bounds. Against it, 20.7 does not mention unknown values. Deviation: a constant one is an error
-(#167).
+bounds. Against it, 20.7 does not mention unknown values.
 - A part-select or an operator result has the range `[n-1:0]`, and an unpacked slice `[0:n-1]`:
 they are bounds of a type, which is fixed at elaboration while the position need not be. Against
 it, 21.4 speaks of "the bounds of the slice's range". Deviation: the selected indices are kept
 (#815).
 - The functions that ask about one dimension are illegal on a wildcard index, since `*` is no
-"index types with integral values". Against it, the indices are integral. A run-time dimension
-crashes (#166).
+"index types with integral values". Against it, the indices are integral.
 - A bound that does not fit the 32-bit result keeps its low bits, so an `int unsigned` key of
 `32'hF0000000` makes `$high` negative. Against it, the result is then not the highest index.
-Deviation: the result has the index type (#777).
+The maintainer's decision below covers wider index types.
 
 Ruled by the LRM judges (Inferred).
+
+Maintainer's decisions:
+
+- A run-time dimension number that selects an associative dimension without an integral index
+type gives x, where a constant one is an error. `--sanitize=bounds` reports it. Inside a
+constant function, such a run-time number is an error at elaboration, as the constant is.
+- A query on an associative dimension whose index type is wider than 32 bits returns a 4-state
+value of that width and signedness, a deliberate departure from "The return type is integer":
+the same clause asks for the lowest and highest allocated index, which an `integer` cannot
+hold. For an unsigned index type, the -1 of `$increment` is then all ones.
+- Extending that decision, not yet signed off: with a dimension number only known at run time,
+such an array's query returns a signed 4-state type that holds each value of the index type,
+one bit wider than an unsigned one, so that -3 and -1 of another dimension keep their value.
+
+## 981. When an array query is a constant expression (20.7, 11.2.1)
+
+- A query on a variable is a constant only if the outermost dimension of its first argument is
+fixed, whatever the element types, the inner dimensions and the function: 20.7 asks that the
+type operator on the argument "return some fixed-size type". `$size(names)` of `string
+names[3]` is 3, while `$size(dd, 2)` and `$dimensions(dd)` of `int dd[][3]` are no constants,
+although neither value can change, and no query on a plain `string` variable is one. Against
+it, `$bits` counts an array of strings as dynamically sized.
+- A query on a constant, such as a parameter that is a dynamic array, is a constant. Against it,
+20.7 states its conditions without separating constants from variables.
+- A type name follows the same line: with `typedef int T[3][];`, `$size(T)` is 3.
+
+Ruled by the LRM judges. Inferred, not yet signed off: that a fixed outermost dimension is
+enough with strings, class handles, events, `chandle`s, virtual interfaces or variable-sized
+dimensions inside it, that a query on a constant is a constant, and the rule for type names.
 
 ## 253. `$random`, seeds and `$dist_*` (18.13, 20.14, Annex N)
 

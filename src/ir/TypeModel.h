@@ -144,6 +144,83 @@ inline Ref leaf_type(const InternPool& pool, Ref ref) {
     return t.kind == Type::Kind::UnpackedArray ? leaf_type(pool, t.element) : ref;
 }
 
+// What a value change dump makes of a signal of a type (LRM 21.7.5), from what the
+// IR type tells: a chandle, a covergroup handle and an unpacked union lower to
+// integers and count as values.
+enum class VcdForm : uint8_t {
+    // A bit vector, a real, a named event, or a one-dimensional unpacked array of
+    // vectors or reals.
+    Value,
+    // A virtual interface, or an array of events: what a $var would hold is a
+    // reference's bits.
+    Reference,
+    // No $var holds it, whole or by element.
+    String,
+    Queue,
+    DynArray,
+    Assoc,
+    Class,
+    UnpackedStruct,
+    // More than one unpacked dimension, of elements that each have a form.
+    Multidimensional,
+};
+
+inline VcdForm vcd_form(const InternPool& pool, Ref ref) {
+    const Type& outer = type_of(pool, ref);
+    const bool  array = outer.kind == Type::Kind::UnpackedArray;
+    const Type& leaf  = type_of(pool, leaf_type(pool, ref));
+    switch (leaf.kind) {
+        case Type::Kind::String:
+            return VcdForm::String;
+        case Type::Kind::Queue:
+            return VcdForm::Queue;
+        case Type::Kind::DynArray:
+            return VcdForm::DynArray;
+        case Type::Kind::Assoc:
+            return VcdForm::Assoc;
+        case Type::Kind::Class:
+            return VcdForm::Class;
+        case Type::Kind::Struct:
+            if (!leaf.is_packed) {
+                return VcdForm::UnpackedStruct;
+            }
+            break;
+        default:
+            break;
+    }
+    if (array && type_of(pool, outer.element).kind == Type::Kind::UnpackedArray) {
+        return VcdForm::Multidimensional;
+    }
+    if (leaf.kind == Type::Kind::VirtualIface || (array && leaf.kind == Type::Kind::Event)) {
+        return VcdForm::Reference;
+    }
+    return VcdForm::Value;
+}
+
+// What a diagnostic calls a type whose elements have no $var form, else nullptr.
+// A multidimensional array of elements that have one gets its own diagnostic.
+inline const char* vcd_element_refusal(VcdForm form) {
+    switch (form) {
+        case VcdForm::String:
+            return "string";
+        case VcdForm::Queue:
+            return "queue";
+        case VcdForm::DynArray:
+            return "dynamic array";
+        case VcdForm::Assoc:
+            return "associative array";
+        case VcdForm::Class:
+            return "class handle";
+        case VcdForm::UnpackedStruct:
+            return "unpacked struct";
+        case VcdForm::Value:
+        case VcdForm::Reference:
+        case VcdForm::Multidimensional:
+            break;
+    }
+    return nullptr;
+}
+
 // Total leaf count across every unpacked-array dimension; 1 for a non-array.
 // This is the stride unit of the FLAT array storage model.
 inline uint32_t array_leaf_count(const InternPool& pool, Ref ref) {
