@@ -6,6 +6,7 @@
 
 #include <doctest/doctest.h>
 
+#include <format>
 #include <string>
 #include <string_view>
 
@@ -480,6 +481,51 @@ TEST_CASE("array query functions (LRM 20.7): the result type of an associative d
     CHECK(run_capture(src) == "x x x 64\n"
                               "-5 1099511627776 9223372036854775807 2\n"
                               "1 -1 32\n");
+}
+
+// docs/LRM_NOTES.md note 252: with a number only known at run time, the type over an
+// unsigned index wider than 32 bits still holds the bounds of the other dimensions.
+TEST_CASE("array query functions (LRM 20.7): a run-time number on a fixed dimension under a wide index") {
+    constexpr std::string_view src = R"(
+        module t;
+            int a [longint unsigned][-3:3];
+            int n = 2;
+            initial $display("%0d %0d %0d", $left(a, n), $increment(a, n), $left(a, n) < 0);
+        endmodule
+    )";
+    CHECK(run_capture(src) == "-3 -1 1\n");
+}
+
+// A constant function and the running design give one value of one width.
+TEST_CASE("array query functions (LRM 20.7): a constant function answers as at run time") {
+    constexpr std::string_view src = R"(
+        module t;
+            function automatic logic [79:0] f(int n);
+                int a [longint][3];
+                return {8'hAA, $size(a, n)};
+            endfunction
+            localparam logic [79:0] C2 = f(2), C9 = f(9);
+            int two = 2, nine = 9;
+            initial begin
+                $display("%h %h", C2, C9);
+                $display("%h %h", f(two), f(nine));
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "00aa0000000000000003 00aaxxxxxxxxxxxxxxxx\n"
+                              "00aa0000000000000003 00aaxxxxxxxxxxxxxxxx\n");
+}
+
+// LRM 20.7: a query in a constant expression needs an operand of a fixed-size type. A
+// dimension that a variable-sized operand does not have is no constant x.
+TEST_CASE("array query functions (LRM 20.7): a constant query of a variable-sized operand is an error") {
+    for (const std::string_view call : { "$size(aw, 2)", "$size(q, 5)" }) {
+        CAPTURE(call);
+        const LowerResult r =
+          lower_text(std::format("module t; int aw[*]; int q[$]; localparam X = {}; endmodule", call));
+        CHECK_FALSE(r.ok);
+        CHECK(r.diagnostic_text().find("not allowed in a constant expression") != std::string::npos);
+    }
 }
 
 // The `iff` guard (LRM 9.4.2.3) must be honored, not dropped: a posedge with the

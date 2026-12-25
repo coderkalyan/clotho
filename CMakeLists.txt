@@ -451,12 +451,14 @@ FetchContent_Declare(
   # dimension. Not upstream.
   #
   # slang-array-query-run-time-dimension: exports the dimension walk of the patch above, which
-  # it must follow, as Type::getDimension. IEEE 1800-2023 20.7: a constant out-of-range
-  # dimension gives 'x, which slang rejected; only dimension 1 of an associative array is
-  # restricted by the index type, where any constant dimension was; `$right` of a signed index
-  # type is its highest value, not all ones; a query on an associative dimension returns
-  # `integer`, not the index type, unless the index is wider than 32 bits, then a 4-state value
-  # of its width (LRM_NOTES 252). Not upstream.
+  # it must follow, as Type::getDimension, and what a type alone answers as
+  # Type::getArrayQuery. IEEE 1800-2023 20.7: a constant out-of-range dimension gives 'x,
+  # which slang rejected; only dimension 1 of an associative array is restricted by the index
+  # type, where any constant dimension was; `$right` of a signed index type is its highest
+  # value, not all ones; a constant query of a variable-sized operand needs its value; a query
+  # on an associative dimension returns `integer`, not the index type, unless the index is
+  # wider than 32 bits, then a 4-state type that holds its values (LRM_NOTES 252). Not
+  # upstream.
   #
   # slang-conditional-implication: Table 11-2 ranks `?:` above `->` and `<->`, so
   # `a ? b : c -> d` is `(a ? b : c) -> d`. slang parsed `c -> d` as the third operand.

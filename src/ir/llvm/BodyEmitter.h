@@ -1333,7 +1333,6 @@ private:
         QueueOp  = 4,
         EmptyPop = 5,
         AssocKey = 6,
-        QueryDim = 7,
     };
 
     // -- Places --

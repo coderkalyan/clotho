@@ -250,10 +250,6 @@ typedef enum rt_bounds_what {
     // RT_BOUNDS_EMPTY_POP) there is no bound to report -- x/z is the whole
     // finding.
     RT_BOUNDS_ASSOC_KEY = 6,
-    // An array query function whose run-time dimension number selects a dimension LRM
-    // 20.7 forbids (an associative one without an integral index type). No index and no
-    // bound: the report is the fact itself.
-    RT_BOUNDS_QUERY_DIM = 7,
 } rt_bounds_what;
 
 // The source position of an expression or statement, emitted by the backend as a
@@ -457,6 +453,10 @@ typedef struct rt_null_site {
 // and this only makes that silent outcome audible. Non-fatal. Like rt_bounds_report it
 // goes quiet after a few reports from one `site`.
 void rt_divzero_report(const rt_loc* site, uint64_t now);
+
+// --sanitize=bounds: an array query function whose run-time dimension number selects an
+// associative dimension without an integral index (LRM 20.7). The query gives x.
+void rt_query_dim_report(const rt_loc* site, uint64_t now);
 
 // A 4-state value whose planes break the encoding's invariants (must & ~may == 0,
 // z only on unknown bits), caught by a check generated only under

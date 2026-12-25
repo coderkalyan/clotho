@@ -886,129 +886,62 @@ std::optional<uint32_t> Lowerer::count_control_class(const Expression& ctrl) {
 }
 
 // The array query functions (LRM 20.7). A call slang folds is a constant. Otherwise the
-// answer needs the state of a variable-sized first dimension, a dimension number that is
-// only known at run time, or the type of an operand slang does not fold (a hierarchical
-// reference). Dimensions are numbered by Type::getDimension, as in a constant.
+// dimension number is only known at run time, or slang has no value for the operand. An
+// answer the operand's type decides is slang's (Type::getArrayQuery); the rest reads the
+// state of a variable-sized first dimension.
 ir::Index Lowerer::lower_array_query(std::string_view      name,
                                      const CallExpression& call,
                                      hir::Builder&         b,
                                      const ir::SourceLoc   l) {
-    // The operand is inspected for its type, and evaluated only for the state of a
-    // variable-sized dimension. The dimension number is a value: unless it is a constant,
-    // it is evaluated, even where the answer does not depend on it (slang folds any
-    // number on an operand without dimensions, dropping its calls and increments).
-    const ir::Ref result_ty = lower_type(*call.type);
-    if (call.arguments().size() < 2 || fold_const(*call.arguments()[1], Fold::Runtime)) {
-        const slang::ConstantValue cv = fold_const(call, Fold::Required);
-        if (cv.isInteger()) {
-            return b.constant(svint_to_ref(cv.integer(), result_ty), l);
-        }
+    // The dimension number is a value, so a call in it runs.
+    const Fold fold =
+      call.arguments().size() > 1 && has_user_call(*call.arguments()[1]) ? Fold::Runtime : Fold::Required;
+    const slang::ConstantValue cv        = fold_const(call, fold);
+    const ir::Ref              result_ty = lower_type(*call.type);
+    if (cv.isInteger()) {
+        return b.constant(svint_to_ref(cv.integer(), result_ty), l);
     }
 
-    const Expression& arr = *call.arguments()[0];
-    // The result is `integer`, or a 4-state value of a wider associative index type (see
-    // slang-array-query-run-time-dimension.patch), so it can always hold x.
-    const auto number = [&](int32_t v) {
-        const ir::Index i = b.constant(module_.pool.put_int(make_int_type(32, false), static_cast<uint32_t>(v)), l);
-        return b.convert(i, result_ty, /*sign_extend=*/true, l);
+    const Expression& arr      = *call.arguments()[0];
+    const auto        constant = [&](const slang::SVInt& v) {
+        const slang::ConstantValue typed =
+          slang::ConstantValue(v).convertToInt(call.type->getBitWidth(), call.type->isSigned(), true);
+        return b.constant(svint_to_ref(typed.integer(), result_ty), l);
     };
-    const auto x_value = [&]() {
-        const slang::SVInt x = slang::SVInt::createFillX(call.type->getBitWidth(), call.type->isSigned());
-        return b.constant(svint_to_ref(x, result_ty), l);
-    };
+    const slang::parsing::KnownSystemName query = call.getKnownSystemName();
 
-    if (name == "$dimensions" || name == "$unpacked_dimensions") {
-        int32_t count = 0;
-        while (const slang::ast::Type* t = arr.type->getDimension(count + 1)) {
-            if (name == "$unpacked_dimensions" && !t->isUnpackedArray()) {
-                break;
-            }
-            ++count;
-        }
-        return number(count);
-    }
-
-    // LRM 20.7: "Use on associative array dimensions is restricted to index types with
-    // integral values." A constant number that selects any other is slang's error; a
-    // run-time one gives 'x.
-    const auto forbidden = [](const slang::ast::Type& t) {
-        const slang::ast::Type* key = t.getAssociativeIndexType();
-        return t.isAssociativeArray() && (key == nullptr || !key->isIntegral());
-    };
-
-    // Dimension 1 when its size can change: a string, queue, dynamic array or
-    // associative array, from its state now.
-    const auto first_dim = [&]() -> ir::Index {
-        if (name == "$left") {
-            return number(0);
-        }
-        if (name == "$increment") {
-            return number(-1);
-        }
+    // Dimension 1 when its size can change, from its state now: the $right, $high and
+    // $size of a string, queue, dynamic array or associative array, and the $low of the
+    // last.
+    const auto state = [&]() -> ir::Index {
         if (is_assoc(arr) && name != "$size") {
-            const slang::ast::Type& key    = *arr.type->getAssociativeIndexType();
-            const ir::Ref           key_ty = lower_type(key);
-            const auto              result = [&](ir::Index v) { return b.convert(v, result_ty, key.isSigned(), l); };
-            if (name == "$right") {
-                // "the highest possible index value"
-                slang::SVInt max(key.getBitWidth(), 0, key.isSigned());
-                max.setAllOnes();
-                return result(b.constant(svint_to_ref(key.isSigned() ? max.lshr(1) : max, key_ty), l));
-            }
             // The lowest or highest allocated index, 'x if there is none.
-            const ir::Place a_lv = lower_lvalue(arr, b, Access::Read);
-            const TempCell  temp = make_temp_cell(key_ty, "arrq_key");
-            using Step           = hir::Builder::AssocStep;
+            const slang::ast::Type& key  = *arr.type->getAssociativeIndexType();
+            const ir::Place         a_lv = lower_lvalue(arr, b, Access::Read);
+            const TempCell          temp = make_temp_cell(lower_type(key), "arrq_key");
+            using Step                   = hir::Builder::AssocStep;
             const ir::Index found =
               b.convert(b.assoc_traverse(
                           a_lv, temp.lv(b, l), name == "$low" ? Step::First : Step::Last, lower_type(*arr.type), l),
                         make_int_type(1, false),
                         false,
                         l);
-            return b.select(found, result(b.load(temp.lv(b, l), l)), x_value(), l);
-        }
-        if (name == "$low") {
-            return number(0);
+            const ir::Index index = b.convert(b.load(temp.lv(b, l), l), result_ty, key.isSigned(), l);
+            return b.select(found, index, constant(slang::SVInt::createFillX(32, true)), l);
         }
         // A string is one dynamic dimension of its characters (LRM 6.16, 20.7).
         const ir::Index elements = arr.type->isString() ? b.unary(hir::Inst::Tag::StrLen, lower_expr(arr, b), l)
                                                         : b.container_size(lower_lvalue(arr, b, Access::Read), l);
         const ir::Index size     = b.convert(elements, result_ty, call.type->isSigned(), l);
         // $right and $high of an empty one are -1.
-        return name == "$size" ? size : b.binary(hir::Inst::Tag::Sub, size, number(1), l);
-    };
-
-    // The answer for dimension `k`, of type `t`.
-    const auto answer = [&](const slang::ast::Type& t, int32_t k) -> ir::Index {
-        if (!t.hasFixedRange()) {
-            // A variable-sized dimension past the first is 'x for a run-time number
-            // (LRM 20.7.1 makes a constant one an error).
-            return k == 1 && !forbidden(t) ? first_dim() : x_value();
-        }
-        const slang::ConstantRange r = t.getFixedRange();
-        if (name == "$left") {
-            return number(r.left);
-        }
-        if (name == "$right") {
-            return number(r.right);
-        }
-        if (name == "$low") {
-            return number(r.lower());
-        }
-        if (name == "$high") {
-            return number(r.upper());
-        }
-        if (name == "$increment") {
-            return number(r.left >= r.right ? 1 : -1);
-        }
-        return number(static_cast<int32_t>(r.width()));
+        return name == "$size" ? size : b.binary(hir::Inst::Tag::Sub, size, constant(slang::SVInt(32, 1, true)), l);
     };
 
     const std::optional<int32_t> fixed_number =
       call.arguments().size() < 2 ? 1 : try_const_int(*call.arguments()[1], Fold::Runtime);
     if (fixed_number) {
-        const slang::ast::Type* t = arr.type->getDimension(*fixed_number);
-        return t != nullptr ? answer(*t, *fixed_number) : x_value();
+        const std::optional<slang::SVInt> known = arr.type->getArrayQuery(query, *fixed_number);
+        return known ? constant(*known) : state();
     }
 
     // Compared in at least 32 bits, as a signed number, so that neither the width nor
@@ -1019,13 +952,24 @@ ir::Index Lowerer::lower_array_query(std::string_view      name,
     const ir::Ref     nty = make_int_type(std::max(32u, b.type_of(v).width), b.type_of(v).four_state);
     const ir::Index   n   = b.convert(v, nty, true, l);
 
-    ir::Index result = x_value();
+    ir::Index result = constant(slang::SVInt::createFillX(32, true));
     for (int32_t k = 1; const slang::ast::Type* t = arr.type->getDimension(k); ++k) {
         const ir::Index selected = b.binary(hir::Inst::Tag::CaseEq, n, b.constant(module_.pool.put_int(nty, k), l), l);
-        if (forbidden(*t)) {
-            b.report_if(selected, ir::ReportKind::QueryDimForbidden, l);
+        if (const std::optional<slang::SVInt> known = arr.type->getArrayQuery(query, k)) {
+            const slang::ast::Type* key = t->getAssociativeIndexType();
+            if (t->isAssociativeArray() && (key == nullptr || !key->isIntegral())) {
+                b.report_if(selected, ir::ReportKind::QueryDimForbidden, l);
+            }
+            result = b.select(selected, constant(*known), result, l);
         } else {
-            result = b.select(selected, answer(*t, k), result, l);
+            // The array's state, read only if its dimension is the one selected: a
+            // null handle on the way to it is otherwise no error.
+            b.open_region();
+            const ir::Index      current = state();
+            const ir::ExtraSlice read    = b.close_region();
+            b.open_region();
+            const ir::ExtraSlice keep = b.close_region();
+            result                    = b.select_lazy(selected, read, current, keep, result, l);
         }
     }
     return result;

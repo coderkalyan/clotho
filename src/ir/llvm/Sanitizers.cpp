@@ -186,19 +186,23 @@ void BodyEmitter::emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueI
 void BodyEmitter::lower_report_if(Index i) {
     const auto& p = ir_->payload(i).op_imm;
     switch (static_cast<ReportKind>(p.imm)) {
-        case ReportKind::QueryDimForbidden:
+        case ReportKind::QueryDimForbidden: {
             if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
                 return;
             }
-            emit_bounds_report(
-              BoundsCheck{
-                .inrange = b_.CreateIsNull(must_of(value_of(p.op), type_of(p.op).four_state)),
-                .index   = b_.getInt64(0),
-                .extent  = b_.getInt64(0),
-                .site    = bounds_site_global(loc_text(i), loc_text(i), "", BoundsWhat::QueryDim, 0, 0),
-              },
-              /*is_write=*/false);
+            auto* fn   = b_.GetInsertBlock()->getParent();
+            auto* bad  = llvm::BasicBlock::Create(ctx_, "query.bad", fn);
+            auto* cont = llvm::BasicBlock::Create(ctx_, "query.ok", fn);
+            auto* br   = b_.CreateCondBr(b_.CreateIsNull(must_of(value_of(p.op), type_of(p.op).four_state)), cont, bad);
+            br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1u << 20, 1));
+
+            b_.SetInsertPoint(bad);
+            llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
+            b_.CreateCall(RUNTIME_FN(rt_query_dim_report), { loc_global(loc_text(i)), now });
+            b_.CreateBr(cont);
+            b_.SetInsertPoint(cont);
             return;
+        }
     }
 }
 

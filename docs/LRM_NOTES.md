@@ -4366,6 +4366,9 @@ type gives x, where a constant one is an error. `--sanitize=bounds` reports it.
 value of that width and signedness, a deliberate departure from "The return type is integer":
 the same clause asks for the lowest and highest allocated index, which an `integer` cannot
 hold. For an unsigned index type, the -1 of `$increment` is then all ones.
+- Extending that decision, not yet signed off: with a dimension number only known at run time,
+such an array's query returns a signed 4-state type that holds each value of the index type,
+one bit wider than an unsigned one, so that -3 and -1 of another dimension keep their value.
 
 ## 253. `$random`, seeds and `$dist_*` (18.13, 20.14, Annex N)
 

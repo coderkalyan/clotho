@@ -339,7 +339,8 @@ OPCODE(ContainerFmtP,         "container_fmt_p",          OpType,      fx::none,
 // would refuse every tagged union.
 OPCODE(TaggedCheck,           "tagged_check",             OpExtra,     fx::hw,      ty::none,      TaggedCheckInfo)
 // A report-only check: op is a 1-bit predicate, imm a ReportKind. No value and no effect on the
-// design's state; a kind whose sanitizer is off lowers to nothing.
+// design's state. A kind whose sanitizer is off generates no code, but the instruction still
+// keeps the process that holds it from being fused or removed.
 OPCODE(ReportIf,              "report_if",                OpImm,       fx::hw,      ty::none)
 OPCODE(TaggedFmtP,            "tagged_fmt_p",             OpExtra,     fx::none,    ty::str,       TaggedFmtInfo)
 // Bytes MSB first, 0x00 bytes dropped.
