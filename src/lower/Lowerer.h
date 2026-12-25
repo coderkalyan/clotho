@@ -3882,6 +3882,11 @@ private:
 
     void check_output_skew(const ClockingBlockSymbol& cb, const ClockVarSymbol& cv);
 
+    // Whether a clocking skew's delay (LRM 14.3) is an explicit `#0`. Refuses, as illegal,
+    // a delay that is neither a time literal nor a constant that evaluates to a
+    // non-negative integer.
+    bool skew_delay_is_zero(const Expression& delay);
+
     void collect_clocking_block(const ClockingBlockSymbol& cb);
 
     void lower_clocking_block(const ClockingBlockSymbol& cb);
