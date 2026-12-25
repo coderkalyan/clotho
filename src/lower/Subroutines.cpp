@@ -1566,6 +1566,34 @@ void Lowerer::emit_unsupported_body_stub(const SubroutineSymbol& sub,
     b.finish(banner + "$fatal", 1, el);
 }
 
+namespace {
+// Formals read on the right-hand side of a `force` or procedural `assign` in `body`,
+// which add_pca_reeval evaluates in a separate continuous process without frame locals.
+ankerl::unordered_dense::set<const FormalArgumentSymbol*> pca_rhs_formals(const Statement& body) {
+    struct Scan : ASTVisitor<Scan, VisitFlags::AllGood> {
+        ankerl::unordered_dense::set<const FormalArgumentSymbol*> out;
+        bool                                                      in_rhs = false;
+
+        void handle(const ProceduralAssignStatement& s) {
+            if (s.assignment.kind == ExpressionKind::Assignment) {
+                const bool prev = in_rhs;
+                in_rhs          = true;
+                s.assignment.as<AssignmentExpression>().right().visit(*this);
+                in_rhs = prev;
+            }
+        }
+        void handle(const NamedValueExpression& nv) {
+            if (in_rhs && nv.symbol.kind == SymbolKind::FormalArgument) {
+                out.insert(&nv.symbol.as<FormalArgumentSymbol>());
+            }
+        }
+    };
+    Scan scan;
+    body.visit(scan);
+    return scan.out;
+}
+} // namespace
+
 // Lower one task body into the reserved slot. Like build_function, but the task
 // is void and becomes a coroutine: the backend emits the parameter copy-in /
 // copy-out (output / inout pass by pointer) and the completion handshake, so
@@ -1601,11 +1629,15 @@ void Lowerer::build_task(const SubroutineSymbol& sub, ir::FunctionId id) {
     // Allocate the formals' frame Locals first so formal k maps to Local k (the
     // backend's prologue / epilogue rely on this). No Arg copy is emitted: the
     // backend copies parameters in (and output / inout back out) per direction.
+    const auto pca_formals = sub.defaultLifetime == slang::ast::VariableLifetime::Static
+                               ? pca_rhs_formals(sub.getBody())
+                               : ankerl::unordered_dense::set<const FormalArgumentSymbol*>{};
     for (const FormalArgumentSymbol* fa : sub.getArguments()) {
         param_types.push_back(lower_type(fa->getType()));
         arg_dirs.push_back(to_arg_dir(fa->direction));
         fn_local(*fa);
-        if (const std::optional<ir::Signal> mirror = declare_static_formal(sub, *fa)) {
+        if (const std::optional<ir::Signal> mirror =
+              declare_static_formal(sub, *fa, /*force_mirror=*/pca_formals.contains(fa))) {
             ctx.formal_mirrors.emplace_back(fa, *mirror);
         }
     }
@@ -1919,13 +1951,14 @@ ir::Signal Lowerer::declare_static_return(const SubroutineSymbol& sub) {
 }
 
 // A formal of a static subroutine is a static variable (LRM 13.3.2, 13.4.2), so a
-// whole-design dump shows it (21.7.1.2), in the subroutine's own scope (21.7.2.1).
+// whole-design dump shows it (21.7.1.2), in the subroutine's own scope (21.7.2.1),
+// and a `force` or procedural `assign` re-eval process can read it (10.6.2).
 // An automatic subroutine's formals live and die with one call, and a class
 // method's would land in the instance's scope, where its name collides with the
 // instance's own. A `ref` formal is the caller's variable. Integral, floating,
 // and 1-D fixed-size unpacked arrays of those are mirrored.
-bool Lowerer::static_formal_dumped(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa) {
-    if (!design_dumps_vcd_ || sub.defaultLifetime != slang::ast::VariableLifetime::Static ||
+bool Lowerer::static_formal_mirrorable(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa) {
+    if (sub.defaultLifetime != slang::ast::VariableLifetime::Static ||
         fa.direction == slang::ast::ArgumentDirection::Ref) {
         return false;
     }
@@ -1945,8 +1978,16 @@ bool Lowerer::static_formal_dumped(const SubroutineSymbol& sub, const FormalArgu
     }
     const SymbolKind kind = owner->asSymbol().kind;
 
-    return kind == SymbolKind::Package || kind == SymbolKind::CompilationUnit ? design_dumps_packages_
-                                                                              : home_of(owner).has_value();
+    return kind == SymbolKind::Package || kind == SymbolKind::CompilationUnit || home_of(owner).has_value();
+}
+
+bool Lowerer::static_formal_dumped(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa) {
+    if (!design_dumps_vcd_ || !static_formal_mirrorable(sub, fa)) {
+        return false;
+    }
+    const SymbolKind kind = sub.getParentScope()->asSymbol().kind;
+
+    return kind == SymbolKind::Package || kind == SymbolKind::CompilationUnit ? design_dumps_packages_ : true;
 }
 
 // A static function's implicit return variable is a static variable (LRM 13.4.1,
@@ -1967,8 +2008,10 @@ bool Lowerer::static_return_dumped(const SubroutineSymbol& sub) {
     return type.isIntegral() || type.isFloating() || type.isEvent();
 }
 
-std::optional<ir::Signal> Lowerer::declare_static_formal(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa) {
-    if (!static_formal_dumped(sub, fa)) {
+std::optional<ir::Signal> Lowerer::declare_static_formal(const SubroutineSymbol&     sub,
+                                                         const FormalArgumentSymbol& fa,
+                                                         bool                        force_mirror) {
+    if (!(static_formal_dumped(sub, fa) || (force_mirror && static_formal_mirrorable(sub, fa)))) {
         return std::nullopt;
     }
     if (const auto it = formal_mirror_sigs_.find(&fa); it != formal_mirror_sigs_.end()) {
@@ -2031,6 +2074,9 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
     // formal's Local is redirected to the passed actual pointer. No IR-level Arg
     // copy is emitted for any direction. An aggregate formal is passed by pointer
     // and copied into its Local by the backend's aggregate copy-in.
+    const auto pca_formals = sub.defaultLifetime == slang::ast::VariableLifetime::Static
+                               ? pca_rhs_formals(sub.getBody())
+                               : ankerl::unordered_dense::set<const FormalArgumentSymbol*>{};
     for (const FormalArgumentSymbol* fa : sub.getArguments()) {
         if (is_agg_abi_type(fa->getType()) && fa->direction != slang::ast::ArgumentDirection::Ref) {
             // An aggregate output / inout formal (LRM 13.5): the backend copies
@@ -2044,7 +2090,8 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
         param_types.push_back(lower_type(fa->getType()));
         arg_dirs.push_back(to_arg_dir(fa->direction));
         fn_local(*fa);
-        if (const std::optional<ir::Signal> mirror = declare_static_formal(sub, *fa)) {
+        if (const std::optional<ir::Signal> mirror =
+              declare_static_formal(sub, *fa, /*force_mirror=*/pca_formals.contains(fa))) {
             ctx.formal_mirrors.emplace_back(fa, *mirror);
         }
     }
