@@ -96,11 +96,11 @@ enum {
     RT_TRACE_ORG_REACTIVE_CONT = 1u << 12,
 };
 
-// How rt_trace_block reports an activation and a `disable` target, which is the head of the
-// target's list of occupants.
+// How rt_trace_block reports an activation and a list of occupants by its head: a `disable`
+// target's, or the activation list of the activation's thread (LRM 9.7).
 enum {
     // The activation links its node on the list: it enters a block some `disable` names from
-    // outside, or the task some `disable` names.
+    // outside, or the task some `disable` names, or it starts, on its thread's list.
     RT_TRACE_BLOCK_ENTER = 0,
     // It unlinks the node: the end of the block, an exit that skips it, the epilogue.
     RT_TRACE_BLOCK_EXIT = 1,
