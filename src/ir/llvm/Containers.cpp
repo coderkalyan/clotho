@@ -545,11 +545,14 @@ LValue BodyEmitter::dyn_agg_elem_lvalue(const LValueInfo& container,
     return sel;
 }
 
+// The element is there where `inrange`. A bounds report holds the index to `legal`, which
+// also covers a write that a full bounded queue discards (LRM 7.10.5).
 Guarded BodyEmitter::element_select(const LValue& el, const LValueInfo& named, Index at, Index idx_expr,
-                                llvm::Value* inrange, llvm::Value* unknown, llvm::Value* extent) {
+                                llvm::Value* inrange, llvm::Value* unknown, llvm::Value* extent,
+                                llvm::Value* legal) {
     Guarded g(el);
     g.require(b_, inrange);
-    add_elem_bounds_check(g, at, named, idx_expr, inrange, unknown, extent);
+    add_elem_bounds_check(g, at, named, idx_expr, legal, unknown, extent);
     return g;
 }
 

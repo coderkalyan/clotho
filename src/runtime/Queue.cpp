@@ -212,7 +212,7 @@ extern "C" void rt_queue_grow(rt_queue*            h,
     assert(h->len == h->cap && "a ring only grows when it is full");
     assert(at <= h->len && "an element goes before a live one or at the end");
     assert(stride > 0 && "an element slot is at least one byte");
-    const uint64_t newcap = h->cap < 4 ? 4 : h->cap * 2;
+    const uint64_t newcap = rt_internal::grown_capacity(h->cap);
     auto*          buf    = static_cast<uint8_t*>(rt_alloc_elems_checked(newcap, stride, site, rt_diag_now()));
     // `elem` may lie in the old buffer, so it is copied before anything there moves.
     copy_element(ops, buf + at * stride, elem, site);

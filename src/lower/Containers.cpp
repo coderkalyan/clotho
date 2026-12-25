@@ -834,20 +834,16 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
 }
 
 // Element address for a variable-size array (dynamic array or queue) index
-// over the handle lvalue `base`. Handles the queue `$` selector (q[$] is the
-// last element, index size-1; size-1 == -1 selects the OOB default on an
-// empty queue).
+// over the handle lvalue `base`. In a queue's index `$` is the last element of
+// that queue, index size-1 (LRM 7.10): -1 on an empty queue reads the default,
+// and `$+1` is the element a write appends (7.10.1).
 ir::Place Lowerer::var_elem_select(const ElementSelectExpression& es,
                                    ir::Place                      base,
                                    hir::Builder&                  b,
                                    ir::SourceLoc                  l) {
     const ir::Ref arr_ty = lower_type(*es.value().type);
-    if (is_queue(es.value()) && es.selector().type->isUnbounded()) {
-        const ir::Ref   i32  = make_int_type(32, false);
-        const ir::Index size = b.container_size(base, l);
-        const ir::Index idx  = b.binary(hir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
-        return b.elem_select(base, idx, arr_ty, l);
-    }
+    const Restore<std::optional<QueueDollarCtx>> dollar_guard(
+      queue_dollar_, is_queue(es.value()) ? std::optional(QueueDollarCtx{ base, arr_ty }) : queue_dollar_);
     const ir::Place sel = b.elem_select(base, lower_index(es.selector(), b), arr_ty, l);
     // The select carries the extent of what was indexed, so a bounds report
     // can underline `grid[a]` under the `[b]` of `grid[a][b]` rather than

@@ -141,15 +141,43 @@ Guarded BodyEmitter::slice_place(Guarded lv, const ArrSlice& as) {
     return lv;
 }
 
+llvm::Value* BodyEmitter::append_past_end(const Guarded& box, llvm::Value* handle, Index at, const ElemSelect& es) {
+    llvm::Value* const len = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 2));
+    llvm::Value*       appends =
+      b_.CreateAnd(elem_index_below(value_of(es.index), type_of(es.index), len).at_end,
+                   b_.CreateNot(any_unknown(es.index)));
+    // A queue that is an element which is not there is a throwaway, which takes no element.
+    if (box.valid() != nullptr) {
+        appends = b_.CreateAnd(appends, box.valid());
+    }
+    auto* const fn   = b_.GetInsertBlock()->getParent();
+    auto* const grow = llvm::BasicBlock::Create(ctx_, "queue.append", fn);
+    auto* const cont = llvm::BasicBlock::Create(ctx_, "queue.append.cont", fn);
+    b_.CreateCondBr(appends, grow, cont, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
+    b_.SetInsertPoint(grow);
+    engine_call(RUNTIME_FN(rt_queue_append_default),
+                { handle,
+                  design_.elem_ops_global(box.type),
+                  queue_bound_of(box),
+                  alloc_site_global(loc_text(at), "queue", queue_site_name(box)) });
+    emit_gc_container_barrier(box);
+    b_.CreateBr(cont);
+    b_.SetInsertPoint(cont);
+    return appends;
+}
+
 // An element of a dynamic array (LRM 7.5) or a queue (7.10). The buffer is addressed only
-// below its length, and an x or z index is invalid like one out of range (7.4.5).
+// below its length, and an x or z index is invalid like one out of range (7.4.5). A write
+// to element [$+1] of a queue appends it first (7.10.1).
 Guarded BodyEmitter::container_elem_place(const Guarded& box, Index at, const ElemSelect& es, Access access) {
     const bool    queue = is_queue_type(box.type);
     const DynElem e     = design_.dynarr_elem(box.type);
     auto* const   slot  = queue ? queue_slot_ty() : dynarr_slot_ty();
     // A write to an element is a change of the container (LRM 9.4.3).
     llvm::Value* const handle = lv_handle_ptr(box, access == Access::Read ? HandleUse::Read : HandleUse::Mutate);
-    const auto         word   = [&](unsigned field) -> llvm::Value* {
+    llvm::Value* const appends =
+      queue && access == Access::Create ? append_past_end(box, handle, at, es) : nullptr;
+    const auto word = [&](unsigned field) -> llvm::Value* {
         return b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(slot, handle, field));
     };
     llvm::Value* const data = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(slot, handle, 0));
@@ -184,13 +212,15 @@ Guarded BodyEmitter::container_elem_place(const Guarded& box, Index at, const El
     }
     el.epoch_chain = box.epoch_chain;
     el.epoch_chain.push_back(b_.CreateStructGEP(slot, handle, handle_epoch_field(box.type)));
-    return element_select(el, box, at, es.index, inrange, unknown, len);
+    llvm::Value* const legal = appends != nullptr ? b_.CreateOr(inrange, appends) : inrange;
+    return element_select(el, box, at, es.index, inrange, unknown, len, legal);
 }
 
 // The entry `key` of an associative array, or without a key the array's `'{default: v}` slot
-// (LRM 7.9.11). `Create` allocates an absent entry (7.8.7), `Read` and `Existing` do not
+// (LRM 7.9.11). `Create` and `Reference` allocate an absent entry (7.8.7), `Read` and `Existing` do not
 // (7.8.6); an absent entry and an x or z key give a place that is not valid.
 Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, Access access) {
+    const bool            creates    = access == Access::Create || access == Access::Reference;
     const Ref             assoc_type = map.type;
     const DynElem         e          = design_.dynarr_elem(assoc_type);
     const Ref             elem       = e.elem_type;
@@ -260,7 +290,7 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
 
     llvm::Value* slot  = nullptr;
     llvm::Value* found = nullptr;
-    if (access == Access::Create) {
+    if (creates) {
         // A new entry holds its key while its element is built, and that collects where
         // the element holds events: the array is recorded before the call too, so that the
         // first such collection finds what the key names.
@@ -272,12 +302,12 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
     }
     if (!key) {
         slot = dflt();
-    } else if (access == Access::Create && k.raw) {
+    } else if (creates && k.raw) {
         slot = engine_call(RUNTIME_FN(rt_assoc_put_raw), { handle, ops, k.ptr, k.desc, site() });
         if (k.fallible) {
             found = b_.CreateIsNotNull(slot);
         }
-    } else if (access == Access::Create) {
+    } else if (creates) {
         slot = pointer_if(
           k.valid,
           [&]() -> llvm::Value* {
@@ -304,7 +334,7 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
         }
     }
 
-    if (key && access == Access::Create) {
+    if (key && creates) {
         barrier();
     }
 

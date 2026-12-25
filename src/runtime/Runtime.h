@@ -1496,6 +1496,11 @@ typedef struct rt_queue {
 // tests that itself, so that the test inlines into a design and this does not.
 void rt_queue_grow(rt_queue* h, const rt_elem_ops* ops, uint64_t at, const void* elem, const rt_alloc_site* site);
 
+// Append one element at its type's default value: what a write to element [$+1] does first
+// (LRM 7.10.1). A queue at its bound stays as it is and reports the overflow (7.10.5). A
+// ring this call replaces stays readable until a later call replaces another.
+void rt_queue_append_default(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, const rt_alloc_site* site);
+
 // Destroy the elements of a bounded queue past its limit and keep the first
 // `bound + 1` (LRM 7.10.5: elements beyond the bound are discarded), then report the overflow at `site`
 // (rt_queue_overflow_report). Called only when `bound != 0 && h->len > bound + 1`, for

@@ -28,6 +28,11 @@ inline uint64_t ring_slot(uint64_t head, uint64_t cap, uint64_t i) {
     return s >= cap ? s - cap : s;
 }
 
+// The capacity a full ring grows to: geometric, so repeated appends stay amortised O(1).
+inline uint64_t grown_capacity(uint64_t cap) {
+    return cap < 4 ? 4 : cap * 2;
+}
+
 // The elements of a container by position: `len` of them in a buffer of `cap` slots, the
 // first at slot `head`, wrapping at the end of the buffer.
 //

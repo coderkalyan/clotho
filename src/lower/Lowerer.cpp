@@ -78,7 +78,8 @@ ir::Index Lowerer::lower_index(const Expression& e, hir::Builder& b) {
 }
 
 ir::Index Lowerer::as_signed_number(ir::Index v, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l) {
-    if (t.isSigned()) {
+    // `$` alone is a signed `int`: the last index, -1 on an empty queue.
+    if (t.isSigned() || t.isUnbounded()) {
         return v;
     }
     const uint32_t width = std::max(64u, static_cast<uint32_t>(t.getBitWidth()) + 1);

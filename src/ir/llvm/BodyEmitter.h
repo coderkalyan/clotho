@@ -1024,7 +1024,8 @@ private:
                                llvm::Value*      slot_index);
 
     Guarded element_select(const LValue& el, const LValueInfo& named, Index at, Index idx_expr,
-                           llvm::Value* inrange, llvm::Value* unknown, llvm::Value* extent);
+                           llvm::Value* inrange, llvm::Value* unknown, llvm::Value* extent,
+                           llvm::Value* legal);
 
     void lower_queue_push(Index i, bool front);
 
@@ -1214,10 +1215,11 @@ private:
     ElemPos fixed_elem_pos(Plane idx, ValueType t, int32_t left, int32_t right);
 
     // A dynamic-array / queue index `idx < len`; `idx64` addresses the element
-    // only when `below`.
+    // only when `below`. `at_end` is `idx == len`.
     struct ElemBelow {
-        llvm::Value* idx64 = nullptr;
-        llvm::Value* below = nullptr;
+        llvm::Value* idx64  = nullptr;
+        llvm::Value* below  = nullptr;
+        llvm::Value* at_end = nullptr;
     };
 
     ElemBelow elem_index_below(Plane idx, ValueType t, llvm::Value* len);
@@ -1350,6 +1352,10 @@ private:
     Guarded slice_place(Guarded lv, const ArrSlice& as);
 
     Guarded container_elem_place(const Guarded& box, Index at, const ElemSelect& es, Access access);
+
+    // LRM 7.10.1. A write to Q[$+1] of the queue `box` first appends the element. Returns
+    // whether the index was that one, for which no bounds report is due.
+    llvm::Value* append_past_end(const Guarded& box, llvm::Value* handle, Index at, const ElemSelect& es);
 
     Guarded entry_place(const Guarded& map, std::optional<Index> key, Access access);
 

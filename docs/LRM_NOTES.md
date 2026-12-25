@@ -3840,7 +3840,7 @@ Ruled by the LRM judges (Inferred).
 - A nonexistent queue element passed by reference is a detached variable, `q[$+1]` included, and a
 method that updates one is ignored, except on `q[$+1]`, where it creates the element. A method that
 changes its element is a write; passing by reference is not, and only associative arrays allocate
-for it. Against it, 7.8.7 could be extended to `q[$+1]`. Deviation: `q[$+1]` is refused (#164).
+for it. Against it, 7.8.7 could be extended to `q[$+1]`.
 - `assign y = q[0];` is illegal and `assign n = q.size();` is legal: "elements or members of dynamic
 variables" are for procedural code, and "dynamic" means a size that can change, not a lifetime.
 Against it, the term is undefined there.
