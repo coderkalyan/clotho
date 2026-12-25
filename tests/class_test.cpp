@@ -1930,3 +1930,25 @@ TEST_CASE("super.new inside begin-end or after a label calls the base constructo
         endmodule
     )") == "5 6 7\n");
 }
+
+// LRM 8.9, 10.4.2: a static property is one variable of the class, so it takes a
+// nonblocking assignment however it is named, updated in the NBA region.
+TEST_CASE("class static property: a nonblocking assignment through every spelling") {
+    CHECK(run_capture(R"(
+        module top;
+            class C;
+                static int sp, st, sm;
+                task put(); sm <= 3; endtask
+                task scoped(); C::st <= 2; endtask
+            endclass
+            C h = new;
+            initial begin
+                h.sp <= 1;
+                h.scoped();
+                h.put();
+                $display("%0d %0d %0d", C::sp, C::st, C::sm);
+                #1 $display("%0d %0d %0d", C::sp, C::st, C::sm);
+            end
+        endmodule
+    )") == "0 0 0\n1 2 3\n");
+}

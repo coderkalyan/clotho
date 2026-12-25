@@ -259,6 +259,9 @@ enum class Access : uint8_t {
     Write,
 };
 
+// What a container built-in method does to its receiver (LRM 7.9 / 7.10 / 7.12).
+Access method_access(std::string_view name);
+
 // What a store to a property of this type can classify, and therefore which change
 // notifiers the property may carry (LRM 9.4.2: "any change in the value").
 enum class PropNotify : uint8_t {
@@ -391,6 +394,7 @@ struct ClassPropReadScan : slang::ast::ASTVisitor<ClassPropReadScan, VisitFlags:
     void handle(const MemberAccessExpression& ma);
     void handle(const CallExpression& call);
     void handle(const slang::ast::ElementSelectExpression& es);
+    void handle(const VariableDeclStatement& d);
 
     // An event member or element of an aggregate class property, which `wait` parks on
     // like an event property (event_props).
@@ -464,6 +468,7 @@ struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGo
     void handle(const slang::ast::NamedValueExpression& e);
     void handle(const slang::ast::HierarchicalValueExpression& e);
     void handle(const MemberAccessExpression& ma);
+    void handle(const VariableDeclStatement& d);
 };
 
 CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides);
@@ -649,8 +654,17 @@ bool same_member_read(const MemberAccessExpression& a, const MemberAccessExpress
 // static subscription cannot name either, so a body that reads one waits in its own
 // code (Lowerer::emit_inferred_park).
 struct HandleReads {
-    std::vector<const MemberAccessExpression*> vif;
-    std::vector<const Expression*>             props;
+    struct Vif {
+        const MemberAccessExpression* read;
+        // The process writes nothing the handle expression reads, so the handle it
+        // evaluates to after the body is the one the body read through
+        // (SensitivityCollector::mark_stable_handles).
+        bool stable_handle = false;
+        // Read only in an initializer or a `with` clause.
+        bool inner = false;
+    };
+    std::vector<Vif>               vif;
+    std::vector<const Expression*> props;
 
     bool any() const {
         return !vif.empty() || !props.empty();
@@ -681,6 +695,13 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
     std::vector<ir::Signal>                reads;   // in first-seen order
     ankerl::unordered_dense::set<uint32_t> seen;    // dedup for `reads`
     ankerl::unordered_dense::set<uint32_t> written; // assignment targets / locals
+    // Members that are the target of an assignment, through a handle or in a struct.
+    ankerl::unordered_dense::set<const slang::ast::Symbol*> written_members;
+    // What a call can change without an assignment to it: the object of a built-in method
+    // that reorders or resizes, and a `ref` argument. A task's writes are not walked at all.
+    ankerl::unordered_dense::set<const slang::ast::Symbol*> call_written;
+    bool                                                    calls_task = false;
+    void                                                    note_call_writes(const CallExpression& c);
     // User functions already descended into, so a function called from several
     // sites (or a recursive one) is walked at most once.
     ankerl::unordered_dense::set<const SubroutineSymbol*> entered;
@@ -709,6 +730,16 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
       , declare_static(declare_static) {}
 
     std::optional<ir::Signal> lookup(const ValueSymbol& sym);
+
+    // Walking a declaration initializer or a `with` clause. The class properties read
+    // there wait for mark_stable_handles, and the functions entered from there are noted
+    // apart (entered_inner).
+    bool                                                  in_inner_expression = false;
+    std::vector<const Expression*>                        inner_props;
+    ankerl::unordered_dense::set<const SubroutineSymbol*> entered_inner;
+
+    // Set HandleReads::Vif::stable_handle, once the whole body has been walked.
+    void mark_stable_handles();
 
     void record_read(const ValueSymbol& sym);
 
@@ -1526,8 +1557,10 @@ public:
     // Whether the design calls $dumpvars anywhere (DumpvarsScan), known before
     // anything lowers: a static subroutine's formals are declared as dumpable
     // variables only then, so a design that never dumps pays nothing for them.
-    void set_design_dumps_vcd(bool v) {
-        design_dumps_vcd_ = v;
+    // `packages`: the variables of packages and `$unit` are dumped too.
+    void set_design_dumps_vcd(bool v, bool packages) {
+        design_dumps_vcd_      = v;
+        design_dumps_packages_ = packages;
     }
 
     // Point this Lowerer at the design-wide waited-on-property table (WaitPropScan).
@@ -2310,7 +2343,7 @@ private:
 
     // The scopes below its instance that a variable declared in `decl` is dumped
     // in (SignalInfo::dump_scope), outermost first.
-    std::vector<ir::DumpScope> dump_scope_of(const Scope* decl);
+    std::vector<ir::DumpScope> dump_scope_of(const Scope* decl, const slang::ast::Type& type);
     uint32_t                   unnamed_block_ordinal(const slang::ast::StatementBlockSymbol& block);
 
     static bool is_const_table_symbol(const ValueSymbol& s);
@@ -2654,6 +2687,8 @@ private:
 
     const ValueSymbol* pca_target_var(const Expression& lhs, const char* verb);
 
+    void check_force_target_singular(const Expression& lhs, const char* verb);
+
     // Build a continuous re-eval process that stores `a.right()` into `v` while
     // `pred_fn(rb)` holds, sensitive to the RHS reads plus `extra` wait events. A store that
     // applies an override to a variable (`apply` ForceApply or AssignApply) is marked with the
@@ -2776,6 +2811,8 @@ private:
 
     ir::Place gate_bit_lvalue(ir::Signal sig, uint32_t bit, hir::Builder& b, ir::SourceLoc l);
 
+    void check_gate_output_width(const Expression& left);
+
     ir::Index gate_output_value(const Expression& left, ir::Index val, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index gate_input_value(const GateInput& in, hir::Builder& b, ir::SourceLoc l, bool pass_z = false);
@@ -2863,7 +2900,8 @@ private:
     // event variable. `@(ev[i])`, `@(obj.e)`, `@(s.e)` and `@(<formal>)` are the
     // cases; each names an object that no signal identifies.
     bool events_merge_ = false;
-    bool design_dumps_vcd_ = false;
+    bool design_dumps_vcd_      = false;
+    bool design_dumps_packages_ = false;
 
     bool event_wait_needs_handle(const Expression& e);
 
@@ -2976,7 +3014,7 @@ private:
 
     ir::Index event_handle(const Expression& e, hir::Builder& b);
 
-    uint32_t repeat_count_const(const Expression& e);
+    std::optional<uint64_t> const_repeat_count(const Expression& e);
 
     void lower_event_trigger(const EventTriggerStatement& ev, hir::Builder& b);
 
@@ -4520,7 +4558,7 @@ private:
 
     void lower_dumpvars(const CallExpression& call, hir::Builder& b);
 
-    void lower_readmem(const CallExpression& call, bool hex, hir::Builder& b);
+    void lower_readmem(const CallExpression& call, bool hex, bool write, hir::Builder& b);
 
     void lower_timeformat(const CallExpression& call, hir::Builder& b);
 
@@ -4536,12 +4574,12 @@ private:
 
     ir::Index lower_string_arg(const Expression& expr, hir::Builder& b);
 
-    ir::Index lower_address_arg(const Expression& expr, hir::Builder& b);
+    ir::Index lower_address_arg(const Expression& expr, hir::Builder& b, bool write);
 
-    // The array a $readmem / $fread loads (LRM 21.4, 21.3.4.4), as ReadMemInfo and
-    // FreadMemInfo name it: `target` the array lvalue, or the one an indexed slice
-    // selects from, and `type` the array the load fills. `slice_end` is the last index
-    // of a slice of a queue, whose first is `slice_base`.
+    // The array a $readmem / $fread loads or a $writemem writes (LRM 21.4, 21.3.4.4, 21.5),
+    // as ReadMemInfo and FreadMemInfo name it: `target` the array lvalue, or the one an
+    // indexed slice selects from, and `type` the array the task names. `slice_end` is the
+    // last index of a slice of a queue, whose first is `slice_base`.
     struct MemTarget {
         std::optional<ir::Place> target{};
         ir::Ref                  type       = ir::Ref::Invalid;
@@ -4553,9 +4591,10 @@ private:
 
     static bool is_mem_target_shape(const Expression& e);
 
-    MemTarget lower_mem_target(const Expression& e, hir::Builder& b);
+    // `access` is what the task does with the array: a load writes it, a $writemem reads it.
+    MemTarget lower_mem_target(const Expression& e, hir::Builder& b, Access access);
 
-    void lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, hir::Builder& b);
+    void lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, hir::Builder& b, Access access);
 
     std::pair<ir::Index, ir::Index> lower_queue_bounds(const RangeSelectExpression& rs, hir::Builder& b);
 
@@ -4598,6 +4637,10 @@ private:
                               const ir::SourceLoc   l);
 
     ir::Index bits_of_expr(const Expression& e, hir::Builder& b, ir::SourceLoc l);
+
+    ir::Index lower_array_query(const CallExpression& call,
+                                hir::Builder&         b,
+                                const ir::SourceLoc   l);
 
     ir::Index bitstream_width(ir::Place lv, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l);
 
@@ -4771,7 +4814,7 @@ private:
 
     IntraNbTiming lower_intra_nb_delay(const Expression& delay_expr, hir::Builder& b);
 
-    void check_subroutine_nba_target(const Expression& lhs, bool through_handle = false);
+    void check_nba_target(const Expression& lhs);
 
     ir::Operand lower_assign(const AssignmentExpression& a, hir::Builder& b);
 
@@ -4978,8 +5021,6 @@ private:
                                               ir::Ref           container_ty,
                                               hir::Builder&     b,
                                               ir::SourceLoc     l);
-
-    static Access method_access(std::string_view name);
 
     ir::Operand lower_queue_method(std::string_view name, const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 

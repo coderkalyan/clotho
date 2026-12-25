@@ -2,6 +2,8 @@
 
 #include "lower/Lowerer.h"
 
+#include "slang/ast/SystemSubroutine.h"
+
 namespace clotho::lower {
 
 // Lower a $system shell-exec call (LRM §20.17.1), returning the i32 result
@@ -91,13 +93,27 @@ void Lowerer::lower_dumpvars(const CallExpression& call, hir::Builder& b) {
     b.dump_vars(loc(call));
 }
 
-// A $readmem start / finish address or a $fread start / count, as the 64-bit value
-// the runtime takes. The operand widens by its own signedness (LRM 11.8.3, as
-// coerce does): an unsigned `reg [7:0]` holding 200 is address 200, not -56. It
-// keeps its domain, so the backend can still see an x or z bit.
-ir::Index Lowerer::lower_address_arg(const Expression& expr, hir::Builder& b) {
-    const ir::Ref i64 = make_int_type(64, expr.type->isFourState());
-    return coerce(lower_expr(expr, b), *expr.type, i64, b, loc(expr));
+// A start / finish address of a memory task or a $fread start / count, as a signed number that
+// holds the whole argument, 65 bits or more. The operand widens by its own signedness (LRM
+// 11.8.3, as coerce does): an unsigned `reg [7:0]` holding 200 is address 200, not -56. It
+// keeps its domain, so the backend can still see an x or z bit, and a value that a 64-bit
+// address cannot hold. A real is rounded, and the conversion wraps one that is too large, so a
+// `write`, which judges the address, first turns NaN and a magnitude of 2^64 or more into 2^65.
+ir::Index Lowerer::lower_address_arg(const Expression& expr, hir::Builder& b, bool write) {
+    using T                 = hir::Inst::Tag;
+    const ir::SourceLoc l   = loc(expr);
+    ir::Index           v   = lower_expr(expr, b);
+    const bool          big = write && expr.type->isFloating();
+    if (big) {
+        const ir::Ref ty   = lower_type(*expr.type);
+        const auto    real = [&](double x) { return b.constant(module_.pool.put_real(ty, x), l); };
+        const auto    fits =
+          b.binary(T::Land, b.binary(T::FLt, v, real(0x1p64), l), b.binary(T::FGt, v, real(-0x1p64), l), l);
+        v = b.select(fits, v, real(0x1p65), l);
+    }
+    const auto    width = big ? 67u : std::max(static_cast<uint32_t>(expr.type->getBitWidth()), 64u) + 1;
+    const ir::Ref wide  = make_int_type(width, expr.type->isFourState());
+    return coerce(v, *expr.type, wide, b, l);
 }
 
 // Whether the memory argument of $readmem / $fread names what the load can fill
@@ -151,19 +167,19 @@ bool Lowerer::is_mem_target_shape(const Expression& e) {
 // A slice of a queue differs in that its bounds are runtime values and clip to the
 // queue (LRM 7.10.1), so it is the queue plus the first and last index it selects, and
 // the backend finds the elements that are left (kMemSliceQueue).
-Lowerer::MemTarget Lowerer::lower_mem_target(const Expression& e, hir::Builder& b) {
+Lowerer::MemTarget Lowerer::lower_mem_target(const Expression& e, hir::Builder& b, Access access) {
     MemTarget t;
     t.type = lower_type(*e.type);
     if (e.kind == ExpressionKind::RangeSelect) {
         const RangeSelectExpression& rs = e.as<RangeSelectExpression>();
         if (is_queue(rs.value())) {
-            lower_queue_slice_target(rs, t, b);
+            lower_queue_slice_target(rs, t, b, access);
             return t;
         }
         guard_indexed_array_slice(rs);
         const auto    w        = std::max(static_cast<uint32_t>(rs.left().type->getBitWidth()), 32u) + 2;
         const ir::Ref extended = make_int_type(w, rs.left().type->isFourState());
-        t.target               = lower_lvalue(rs.value(), b, Access::Write);
+        t.target               = lower_lvalue(rs.value(), b, access);
         t.base_type            = lower_type(*rs.value().type);
         if (rs.getSelectionKind() == RangeSelectionKind::Simple) {
             const ir::Type slice_type = std::get<ir::Type>(module_.pool.get(t.type));
@@ -174,7 +190,7 @@ Lowerer::MemTarget Lowerer::lower_mem_target(const Expression& e, hir::Builder& 
         t.slice_base = b.convert(lower_expr(rs.left(), b), extended, rs.left().type->isSigned(), loc(rs.left()));
         return t;
     }
-    t.target = lower_lvalue(e, b, Access::Write);
+    t.target = lower_lvalue(e, b, access);
     return t;
 }
 
@@ -186,8 +202,8 @@ Lowerer::MemTarget Lowerer::lower_mem_target(const Expression& e, hir::Builder& 
 // any integral expression and can spell `$`, the last index of `q`. It widens by its own
 // signedness, with room for the arithmetic of an indexed slice, so that an x or z bit and a
 // negative bound keep their meaning; `$` is a signed `int`.
-void Lowerer::lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, hir::Builder& b) {
-    t.target    = lower_lvalue(rs.value(), b, Access::Write);
+void Lowerer::lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, hir::Builder& b, Access access) {
+    t.target    = lower_lvalue(rs.value(), b, access);
     t.base_type = lower_type(*rs.value().type);
     t.slice     = ir::kMemSliceQueue;
     const Restore<std::optional<QueueDollarCtx>> dollar_guard(queue_dollar_, QueueDollarCtx{ *t.target, t.base_type });
@@ -234,7 +250,9 @@ std::pair<ir::Index, ir::Index> Lowerer::lower_queue_bounds(const RangeSelectExp
     return { b.binary(hir::Inst::Tag::Sub, base, nm1, l), base };
 }
 
-// $readmemh / $readmemb (LRM §21.4): load a file into an unpacked-array memory.
+// $readmemh / $readmemb (LRM §21.4): load a file into an unpacked-array memory, and
+// $writememh / $writememb (LRM §21.5, `write`): write one to a file, with the same
+// arguments.
 // Forms: (file, mem), (file, mem, start), (file, mem, start, finish). The memory is a
 // whole unpacked array (a plain name or hierarchical reference) of fixed size or a
 // dynamic array or queue, whose size the load does not change (21.4.1), or an
@@ -245,31 +263,33 @@ std::pair<ir::Index, ir::Index> Lowerer::lower_queue_bounds(const RangeSelectExp
 // array. The filename is a string literal, string-typed expression, or integral value
 // holding packed ASCII (LRM §21.4), and the optional address bounds are general
 // runtime values.
-void Lowerer::lower_readmem(const CallExpression& call, bool hex, hir::Builder& b) {
-    const auto args = call.arguments();
+void Lowerer::lower_readmem(const CallExpression& call, bool hex, bool write, hir::Builder& b) {
+    const std::string task = write ? "$writemem" : "$readmem";
+    const auto        args = call.arguments();
     if (args.size() < 2 || args.size() > 4) {
-        internal_error("internal: $readmem requires 2 to 4 arguments");
+        internal_error("internal: " + task + " requires 2 to 4 arguments");
     }
-    // slang (post-8.0) binds the memory as a system-task output argument: an
+    // slang (post-8.0) binds the memory of $readmem as a system-task output argument: an
     // AssignmentExpression whose left side is the target lvalue, the same
-    // shape a user task's output actual has. Unwrap to the target.
+    // shape a user task's output actual has. Unwrap to the target. That of $writemem is
+    // the array itself.
     const Expression* mem_arg = args[1];
     if (mem_arg->kind == ExpressionKind::Assignment) {
         mem_arg = &mem_arg->as<AssignmentExpression>().left();
     }
     const Expression& mem = *mem_arg;
     if (!is_mem_target_shape(mem)) {
-        unsupported("$readmem target must be an unpacked array variable, an element of one or a slice of one");
+        unsupported(task + " target must be an unpacked array variable, an element of one or a slice of one");
     }
     const ir::Index  filename   = lower_expr(*args[0], b);
-    const MemTarget  target     = lower_mem_target(mem, b);
+    const MemTarget  target     = lower_mem_target(mem, b, write ? Access::Read : Access::Write);
     ir::Index        start      = ir::kNoIndex;
     ir::Index        finish     = ir::kNoIndex;
     if (args.size() >= 3) {
-        start = lower_address_arg(*args[2], b);
+        start = lower_address_arg(*args[2], b, write);
     }
     if (args.size() >= 4) {
-        finish = lower_address_arg(*args[3], b);
+        finish = lower_address_arg(*args[3], b, write);
     }
     const ir::ReadMemInfo info{ .start      = start,
                                 .finish     = finish,
@@ -279,7 +299,11 @@ void Lowerer::lower_readmem(const CallExpression& call, bool hex, hir::Builder& 
                                 .base_type  = target.base_type,
                                 .hex        = hex ? 1u : 0u,
                                 .slice      = target.slice };
-    b.read_mem(filename, *target.target, info, loc(call));
+    if (write) {
+        b.write_mem(filename, *target.target, info, loc(call));
+    } else {
+        b.read_mem(filename, *target.target, info, loc(call));
+    }
 }
 
 // $timeformat(units, precision, suffix, min_width): set the %t format for all
@@ -883,6 +907,95 @@ std::optional<uint32_t> Lowerer::count_control_class(const Expression& ctrl) {
         return ir::CountZ;
     }
     return bit.value != 0 ? ir::CountOne : ir::CountZero;
+}
+
+// The array query functions (LRM 20.7). A call slang folds is a constant. Otherwise the
+// dimension number is only known at run time, or slang has no value for the operand. An
+// answer the operand's type decides is slang's (Type::getArrayQuery); the rest reads the
+// state of a variable-sized first dimension.
+ir::Index Lowerer::lower_array_query(const CallExpression& call,
+                                     hir::Builder&         b,
+                                     const ir::SourceLoc   l) {
+    // The dimension number is a value, so a call in it runs.
+    const Fold fold =
+      call.arguments().size() > 1 && has_user_call(*call.arguments()[1]) ? Fold::Runtime : Fold::Required;
+    const slang::ConstantValue cv        = fold_const(call, fold);
+    const ir::Ref              result_ty = lower_type(*call.type);
+    if (cv.isInteger()) {
+        return b.constant(svint_to_ref(cv.integer(), result_ty), l);
+    }
+
+    const Expression& arr      = *call.arguments()[0];
+    const auto        constant = [&](const slang::SVInt& v) {
+        const slang::ConstantValue typed =
+          slang::ConstantValue(v).convertToInt(call.type->getBitWidth(), call.type->isSigned(), true);
+        return b.constant(svint_to_ref(typed.integer(), result_ty), l);
+    };
+    using Name       = slang::parsing::KnownSystemName;
+    const Name query = call.getKnownSystemName();
+
+    // Dimension 1 when its size can change, from its state now: the $right, $high and
+    // $size of a string, queue, dynamic array or associative array, and the $low of the
+    // last.
+    const auto state = [&]() -> ir::Index {
+        if (is_assoc(arr) && query != Name::Size) {
+            // The lowest or highest allocated index, 'x if there is none.
+            const slang::ast::Type& key  = *arr.type->getAssociativeIndexType();
+            const ir::Place         a_lv = lower_lvalue(arr, b, Access::Read);
+            const TempCell          temp = make_temp_cell(lower_type(key), "arrq_key");
+            using Step                   = hir::Builder::AssocStep;
+            const ir::Index found =
+              b.convert(b.assoc_traverse(
+                          a_lv, temp.lv(b, l), query == Name::Low ? Step::First : Step::Last, lower_type(*arr.type), l),
+                        make_int_type(1, false),
+                        false,
+                        l);
+            const ir::Index index = b.convert(b.load(temp.lv(b, l), l), result_ty, key.isSigned(), l);
+            return b.select(found, index, constant(slang::SVInt::createFillX(32, true)), l);
+        }
+        // A string is one dynamic dimension of its characters (LRM 6.16, 20.7).
+        const ir::Index elements = arr.type->isString() ? b.unary(hir::Inst::Tag::StrLen, lower_expr(arr, b), l)
+                                                        : b.container_size(lower_lvalue(arr, b, Access::Read), l);
+        const ir::Index size     = b.convert(elements, result_ty, call.type->isSigned(), l);
+        // $right and $high of an empty one are -1.
+        return query == Name::Size ? size : b.binary(hir::Inst::Tag::Sub, size, constant(slang::SVInt(32, 1, true)), l);
+    };
+
+    const std::optional<int32_t> fixed_number =
+      call.arguments().size() < 2 ? 1 : try_const_int(*call.arguments()[1], Fold::Runtime);
+    if (fixed_number) {
+        const std::optional<slang::SVInt> known = slang::ast::getArrayQuery(*arr.type, query, *fixed_number);
+        return known ? constant(*known) : state();
+    }
+
+    // Compared in at least 32 bits, as a signed number, so that neither the width nor
+    // the sign of the expression can turn one dimension number into another. An x or z
+    // bit matches none.
+    const Expression& dim = *call.arguments()[1];
+    const ir::Index   v   = as_signed_number(lower_expr(dim, b), *dim.type, b, l);
+    const ir::Ref     nty = make_int_type(std::max(32u, b.type_of(v).width), b.type_of(v).four_state);
+    const ir::Index   n   = b.convert(v, nty, true, l);
+
+    ir::Index result = constant(slang::SVInt::createFillX(32, true));
+    for (int32_t k = 1; const slang::ast::Type* t = arr.type->getDimension(k); ++k) {
+        const ir::Index selected = b.binary(hir::Inst::Tag::CaseEq, n, b.constant(module_.pool.put_int(nty, k), l), l);
+        if (const std::optional<slang::SVInt> known = slang::ast::getArrayQuery(*arr.type, query, k)) {
+            if (t->hasNonIntegralIndex()) {
+                b.report_if(selected, ir::ReportKind::QueryDimForbidden, l);
+            }
+            result = b.select(selected, constant(*known), result, l);
+        } else {
+            // The array's state, read only if its dimension is the one selected: a
+            // null handle on the way to it is otherwise no error.
+            b.open_region();
+            const ir::Index      current = state();
+            const ir::ExtraSlice read    = b.close_region();
+            b.open_region();
+            const ir::ExtraSlice keep = b.close_region();
+            result                    = b.select_lazy(selected, read, current, keep, result, l);
+        }
+    }
+    return result;
 }
 
 // Runtime lowering for the utility bit-query functions (LRM 20.9; $bits of an
@@ -1705,147 +1818,10 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
         return lower_bit_query(name, call, b, l);
     }
 
-    // An array query inspects its operand for the type only, but its dimension
-    // argument (LRM 20.7) is a value, so only a call in that one has to run.
-    const Fold array_query_fold =
-      call.arguments().size() > 1 && has_user_call(*call.arguments()[1]) ? Fold::Runtime : Fold::Required;
-
-    // $size (LRM 20.7): const-folds in slang for a fixed-size array; a runtime
-    // queue / dynamic array cannot fold and reaches here — it is exactly the
-    // collection's .size() (the sole/first dimension is 0..len-1).
-    if (name == "$size" && !call.arguments().empty()) {
-        const slang::ConstantValue cv = fold_const(call, array_query_fold);
-        if (cv.isInteger()) {
-            return b.constant(svint_to_ref(cv.integer(), lower_type(*call.type)), l);
-        }
-        const Expression& arr = *call.arguments()[0];
-        if (is_dyn_array(arr) || is_queue(arr) || is_assoc(arr)) {
-            return b.convert(b.container_size(lower_lvalue(arr, b, Access::Read), l),
-                             lower_type(*call.type),
-                             call.type->isSigned(),
-                             l);
-        }
-        // TODO: $size(coll, dim) on a multidimensional dynamic collection.
-        unsupported("$size of this operand is not supported");
-    }
-
-    // Remaining array query functions (LRM 20.7): $dimensions /
-    // $unpacked_dimensions / $left / $right / $low / $high / $increment.
-    //
-    // $dimensions / $unpacked_dimensions are pure TYPE walks (slang's
-    // ArrayDimensionFunction::eval never reads the operand's value), so they
-    // constant-fold below regardless of whether the operand is dynamically
-    // sized: confirmed against slang's QueryFuncs.cpp and empirically (a
-    // dynamic array / queue / associative array operand still folds).
-    //
-    // The other five need the operand's runtime state per slang's own eval
-    // (ArrayQueryFunction::getDim always evaluates the operand's value, even
-    // though most of the individual results below do not actually depend on
-    // it), so a non-constant fold reaches here. Per 20.7, for a queue or
-    // dynamic array dimension: $left = $low = 0 and $increment = -1
-    // unconditionally (never a runtime $left-vs-$right comparison — the empty
-    // case is not a special case, it falls out of the $right formula below);
-    // only $right / $high (= size - 1) need the runtime size. Per 20.7's
-    // associative-array paragraph (integral-key only; a non-integral key is
-    // already refused by slang's checkArguments with QueryOnAssociativeWildcard
-    // before Clotho ever sees the call): $left = 0 and $increment = -1
-    // unconditionally, $right is the index type's maximum representable value
-    // (a type constant, not a "currently allocated" query), and only $low /
-    // $high need a runtime key walk (lowest / highest currently allocated key,
-    // 'x if the map is empty).
+    // Array query functions (LRM 20.7).
     if (name == "$dimensions" || name == "$unpacked_dimensions" || name == "$left" || name == "$right" ||
-        name == "$low" || name == "$high" || name == "$increment") {
-        const slang::ConstantValue cv = fold_const(call, array_query_fold);
-        if (cv.isInteger()) {
-            return b.constant(svint_to_ref(cv.integer(), lower_type(*call.type)), l);
-        }
-
-        // Reachable only for $left/$right/$low/$high/$increment on a
-        // dynamically-sized operand. LRM 20.7.1 makes a non-first dimension
-        // argument into a dynamically-sized dimension a compile error (slang
-        // raises it before Clotho runs), and a fixed inner dimension folds
-        // above regardless of an outer dynamic one -- so the only dimension
-        // shape here is "absent, or the constant 1", selecting the operand's
-        // own dynamic (or associative) dimension.
-        if (call.arguments().size() > 1) {
-            const slang::ConstantValue   dim_cv = fold_const(*call.arguments()[1], Fold::Runtime);
-            const std::optional<int32_t> dim_ix =
-              dim_cv.isInteger() ? dim_cv.integer().as<int32_t>() : std::nullopt;
-            if (dim_ix != 1) {
-                // TODO: a non-constant dimension argument on a dynamically-sized
-                // operand (LRM 20.7.1). A constant dimension other than 1 here
-                // would already have folded above (a fixed inner dimension) or
-                // been a compile error (a nested dynamic dimension), so only a
-                // genuinely runtime dimension index reaches this refusal.
-                unsupported("array query function with a non-constant dimension argument on a "
-                            "dynamically-sized operand is not supported");
-            }
-        }
-
-        const Expression& arr       = *call.arguments()[0];
-        const ir::Ref     result_ty = lower_type(*call.type);
-        if (is_dyn_array(arr) || is_queue(arr)) {
-            if (name == "$left" || name == "$low") {
-                return b.constant(svint_to_ref(slang::SVInt(32, 0, true), result_ty), l);
-            }
-            if (name == "$increment") {
-                return b.constant(svint_to_ref(slang::SVInt(32, uint64_t(-1), true), result_ty), l);
-            }
-            // $right / $high: size - 1, computed in the signed RESULT type
-            // (never the unsigned size type), so an empty collection's 0 - 1
-            // lands on -1 per 20.7 rather than an unsigned wraparound.
-            const ir::Place arr_lv = lower_lvalue(arr, b, Access::Read);
-            const ir::Index size   = b.container_size(arr_lv, l);
-            const ir::Index one   = b.constant(svint_to_ref(slang::SVInt(32, 1, true), result_ty), l);
-            return b.binary(hir::Inst::Tag::Sub, b.convert(size, result_ty, call.type->isSigned(), l), one, l);
-        }
-        if (is_assoc(arr)) {
-            // A non-integral key would already have failed the semantic check
-            // above (QueryOnAssociativeWildcard) for this no-dimension-argument
-            // shape, so the key here is always integral (LRM 20.7's "restricted
-            // to index types with integral values").
-            if (name == "$left") {
-                return b.constant(svint_to_ref(slang::SVInt(32, 0, true), result_ty), l);
-            }
-            if (name == "$increment") {
-                return b.constant(svint_to_ref(slang::SVInt(32, uint64_t(-1), true), result_ty), l);
-            }
-            if (name == "$right") {
-                // The index type's maximum representable BIT PATTERN (all bits
-                // set), matching slang's RightFunction::eval exactly -- for a
-                // SIGNED key type this reads back as -1, not the largest
-                // positive value. That is 20.7's "highest possible index value"
-                // as slang's own reference eval defines it, and Clotho's
-                // const-fold path above already returns that same value for any
-                // case that folds, so the runtime path here has to match it.
-                slang::SVInt max_val(call.type->getBitWidth(), 0, call.type->isSigned());
-                max_val.setAllOnes();
-                return b.constant(svint_to_ref(max_val, result_ty), l);
-            }
-            // $low / $high: the lowest / highest currently ALLOCATED key, or
-            // 'x if the map is empty (LRM 20.7) -- the same assoc_traverse
-            // First/Last primitive a.first(k)/a.last(k) use (LRM 7.9.4), into a
-            // compiler temp, muxed against 'x when the traversal finds nothing.
-            const ir::Ref    aty  = lower_type(*arr.type);
-            const ir::Place  a_lv = lower_lvalue(arr, b, Access::Read);
-            const TempCell   key  = make_temp_cell(result_ty, "arrq_key");
-            const ir::Ref    bit1 = make_int_type(1, false);
-            using Step            = hir::Builder::AssocStep;
-            const ir::Index found = b.convert(
-              b.assoc_traverse(a_lv, key.lv(b, l), name == "$low" ? Step::First : Step::Last, aty, l), bit1, false, l);
-            const ir::Layout lay = module_.pool.layout(result_ty);
-            const uint32_t   w   = lay.width == 0 ? 1 : lay.width;
-            const ir::Index  x_const =
-              lay.domain == ir::Domain::Four
-                ? b.constant(svint_to_ref(slang::SVInt::createFillX(w, call.type->isSigned()), result_ty), l)
-                : b.constant(module_.pool.put_int(result_ty, 0), l);
-            const ir::Index key_val = b.load(key.lv(b, l), l);
-            return b.select(found, key_val, x_const, l);
-        }
-
-        // TODO: a multidimensional dynamic collection (matches the $size arm's
-        // boundary above) and a runtime `string` operand.
-        unsupported("array query function on a dynamically-sized operand is not supported");
+        name == "$low" || name == "$high" || name == "$increment" || name == "$size") {
+        return lower_array_query(call, b, l);
     }
 
     // $isunbounded (LRM 20.6.1): 1 if the operand is the unbounded literal
@@ -2121,14 +2097,14 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
                 unsupported("$fread into an associative array needs an integral index type (LRM 21.4.1)");
             }
             const ir::Index  fd        = lower_expr(*args[1], b);
-            const MemTarget  mem       = lower_mem_target(target, b);
+            const MemTarget  mem       = lower_mem_target(target, b, Access::Write);
             ir::Index        start     = ir::kNoIndex;
             ir::Index        cnt       = ir::kNoIndex;
             if (args.size() >= 3) {
-                start = lower_address_arg(*args[2], b);
+                start = lower_address_arg(*args[2], b, /*write=*/false);
             }
             if (args.size() >= 4) {
-                cnt = lower_address_arg(*args[3], b);
+                cnt = lower_address_arg(*args[3], b, /*write=*/false);
             }
             const ir::FreadMemInfo info{ .start      = start,
                                          .count      = cnt,

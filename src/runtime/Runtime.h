@@ -455,6 +455,10 @@ typedef struct rt_null_site {
 // goes quiet after a few reports from one `site`.
 void rt_divzero_report(const rt_loc* site, uint64_t now);
 
+// --sanitize=bounds: an array query function whose run-time dimension number selects an
+// associative dimension without an integral index (LRM 20.7). The query gives x.
+void rt_query_dim_report(const rt_loc* site, uint64_t now);
+
 // A 4-state value whose planes break the encoding's invariants (must & ~may == 0,
 // z only on unknown bits), caught by a check generated only under
 // CLOTHO_EXTRA_ASSERTS. A Clotho bug, not the design's: prints a located internal
@@ -955,6 +959,22 @@ void rt_fread_range_report(const rt_loc* site, int64_t start, int64_t decl_left,
 // §21.3.6).
 void rt_fflush(int32_t desc);
 
+// The `flags` of rt_readmem and rt_readmem_assoc, as described at each.
+enum {
+    rt_mem_hex          = 1u << 0,
+    rt_mem_start        = 1u << 1,
+    rt_mem_finish       = 1u << 2,
+    rt_mem_four_state   = 1u << 3,
+    rt_mem_path_forward = 1u << 4,
+    rt_mem_narrow       = 1u << 5,
+    rt_mem_slice        = 1u << 6,
+    rt_mem_signed_index = 1u << 7,
+    rt_mem_no_array     = 1u << 8,
+    rt_mem_write        = 1u << 9,
+    rt_mem_fixed        = 1u << 10,
+    rt_mem_bad_address  = 1u << 11,
+};
+
 // $readmemh / $readmemb (LRM 1800-2023 §21.4): load a hex/binary text file into an
 // unpacked-array memory. `path_buf`/`path_len` carry the filename as a packed-ASCII
 // vector, or as bytes in natural order when flags bit4 is set (a string-object
@@ -975,7 +995,15 @@ void rt_fflush(int32_t desc);
 // the first word that exists is at slot `ring_head`, the next after it, wrapping at
 // `ring_cap` slots. `flags` bit0=hex, bit1=has_start, bit2=has_finish,
 // bit3=four_state, bit4=path_forward, bit5=narrow (a 2-state memory of bare iW leaves),
-// bit6=slice (`start` and `finish` have to lie in the declared range, or nothing is loaded).
+// bit6=slice (`start` and `finish` have to lie in the declared range, or nothing is loaded),
+// bit9=write, and for a write bit10=fixed-size array or indexed slice, bit11=`start` or
+// `finish` has an x or z bit or is too large for an address.
+// A write is $writememh / $writememb (LRM 21.5): the same words are written to the file, one
+// leaf per line in the digits of $display, `start` to `finish` in that order, `start` upward
+// when only it is given, else all from the lowest address. No `@` lines. The file is created
+// or emptied even for an array of no words. With bit10 an address with no storage is written
+// as x (0 in a 2-state array). A `start` or `finish` outside the range, unknown or too large is an error,
+// and the file is left alone. Returns 0.
 // An `@` address of the file outside the range the task names ends the load with an error,
 // the words before it staying loaded (LRM 21.4); `site` locates that and the load's other
 // diagnostics at the call (null for none). Returns the number of leaves the load changed.
@@ -1116,6 +1144,20 @@ void rt_vcd_limit(uint64_t bytes);
 // Final flush of the in-progress instant + output buffer, then close the file.
 // Called on normal simulation end and when a $finish stops the drain.
 void rt_vcd_close(void);
+
+// Called by a fatal signal's handler before the process ends: the file gets every
+// record up to the last completed time step, a section at least. Async-signal-safe.
+// Returns once that is written, or immediately when nothing can write it (no dump,
+// the caller is a forked child, the writer itself crashed, a flush is under way), or after the writer makes no
+// progress for a second. A no-op on Windows.
+void rt_vcd_crash_flush(void);
+
+// Run `handler` for every signal that ends a process on an internal fault
+// (SIGABRT, SIGSEGV and their like), once: the disposition is the default again
+// while it runs, so raising the signal again, or a second one, ends the process.
+// It runs on a stack of its own in the calling thread, so a stack overflow
+// reaches it.
+void rt_catch_fatal_signals(void (*handler)(int));
 
 // -- $random --
 //
@@ -1826,8 +1868,9 @@ int rt_assoc_step_raw(rt_assoc* h, void* key, const rt_key_table* t, uint32_t st
 //
 // rt_readmem_assoc `flags`: bit0=hex, bit1=has_start, bit2=has_finish, bit3=four_state,
 // bit4=path_forward, bit5=narrow, bit7=signed index, bit8=names no array (a target that is
-// invalid at run time: nothing is loaded). Returns the number of leaves the load changed, an
-// element it created counting as one.
+// invalid at run time: nothing is loaded), bit9=write, bit11 (see rt_readmem). A write puts an `@`
+// line before each element whose index lies in the range and creates no element. Returns the
+// number of leaves the load changed, an element it created counting as one.
 uint32_t rt_readmem_assoc(const char*          path_buf,
                           uint32_t             path_len,
                           rt_assoc*            handle,
@@ -2154,8 +2197,8 @@ typedef struct rt_proc {
     // 1 while the thread is live, plus 1 while a `process` object names this block.
     // A pooled block returns to the freelist when it reaches 0.
     uint32_t refs;
-    // Reserved: the activation-node stack whose head is the frame this thread is
-    // parked in, which is what `kill` claims. Null until that phase lands.
+    // The activation-node stack whose head is the frame this thread is parked in,
+    // which is what `kill` claims. A frame is on it from its start to its end.
     void* acts;
     // `await` waiter list head: frame-resident nodes in the awaiting threads.
     void* waiters;

@@ -1329,6 +1329,10 @@ void BodyEmitter::lower_inst(Index i) {
             lower_tagged_check(i);
             return;
 
+        case Inst::Tag::ReportIf:
+            lower_report_if(i);
+            return;
+
         case Inst::Tag::Severity:
             // LRM 20.10, 16.3. $fatal terminates via a separate Finish node.
             lower_severity(i);
@@ -1414,6 +1418,7 @@ void BodyEmitter::lower_inst(Index i) {
             return;
 
         case Inst::Tag::ReadMem:
+        case Inst::Tag::WriteMem:
             lower_readmem(i);
             return;
 
