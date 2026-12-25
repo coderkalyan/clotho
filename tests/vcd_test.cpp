@@ -1820,3 +1820,59 @@ TEST_CASE("vcd: unpacked-array formals of static subroutines dump their elements
     CHECK(contains(after, "b111 "));  // o[0] = 7
     CHECK(contains(after, "b1000 ")); // o[1] = 8
 }
+
+TEST_CASE("vcd: a port connected to a package variable dumps under $dumpvars(0, top)") {
+    // LRM 21.7.1.2: $dumpvars(0, top) dumps every variable under top, including
+    // ports aliased to package variables that the dump does not list directly.
+    const std::string src = R"(
+        package p;
+          logic [3:0] bus = 0;
+          logic [3:0] inv = 4'd2;
+          logic [3:0] outv;
+          logic [3:0] arr[2] = '{4'd1, 4'd2};
+        endpackage
+        module sub(
+          ref logic [3:0] r,
+          input logic [3:0] a,
+          output logic [3:0] o,
+          ref logic [3:0] ar[2]
+        );
+          initial begin
+            #1 r = 4'd3;
+            o = a + 4'd4;
+            ar[1] = 4'd9;
+          end
+        endmodule
+        module top;
+          sub u(p::bus, p::inv, p::outv, p::arr);
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars(0, top);
+            #3 $finish;
+          end
+        endmodule
+    )";
+    const std::string vcd = run_vcd(src);
+    using Vars            = std::map<std::string, std::set<std::string>>;
+    CHECK(scope_vars(vcd) ==
+          Vars{ { "module top/module u",
+                  { "reg 4 ar[0] [3:0]", "reg 4 ar[1] [3:0]", "reg 4 o [3:0]", "reg 4 r [3:0]", "wire 4 a [3:0]" } } });
+    const std::string after = changes_of(vcd).substr(changes_of(vcd).find("#1\n"));
+    CHECK(contains(after, "b11 "));   // r = 3
+    CHECK(contains(after, "b110 "));  // o = 2 + 4
+    CHECK(contains(after, "b1001 ")); // ar[1] = 9
+
+    // Bare $dumpvars still lists both the package variable and the port alias.
+    const std::string bare_src = R"(
+        package p; logic [3:0] bus = 0; endpackage
+        module sub(ref logic [3:0] r); initial begin #1 r = 3; end endmodule
+        module top;
+          sub u(p::bus);
+          initial begin $dumpfile("OUT.vcd"); $dumpvars; #2 $finish; end
+        endmodule
+    )";
+    const std::string bare_vcd = run_vcd(bare_src);
+    CHECK(scope_vars(bare_vcd) ==
+          Vars{ { "module p", { "reg 4 bus [3:0]" } }, { "module top/module u", { "reg 4 r [3:0]" } } });
+    CHECK(changes_of(bare_vcd).substr(changes_of(bare_vcd).find("#1\n")) == "#1\nb11 !\n");
+}

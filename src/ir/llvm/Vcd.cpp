@@ -218,6 +218,18 @@ void DesignEmitter::build_vcd_index() {
             }
         };
         index_package(index_package, dump_package_tree(mod_));
+        // An alias target outside every instance and outside the dumped packages
+        // (e.g. a package variable connected to a port under $dumpvars(0, top))
+        // still needs a hidden dump var so the port alias has an index (LRM 21.7.1.2).
+        for (uint32_t si = 0; si < mod_.signals().size(); ++si) {
+            if (vcd_hidden_[si] == 1 && vcd_index_[si] < 0) {
+                const uint32_t before = next;
+                vcd_index_signal(static_cast<Signal>(si), next);
+                if (next != before) {
+                    vcd_hidden_[si] = 3;
+                }
+            }
+        }
     }
 }
 
@@ -579,6 +591,11 @@ void DesignEmitter::vcd_plan_packages(VcdRows& rows) {
         }
     };
     plan_node(plan_node, dump_package_tree(mod_));
+    for (uint32_t si = 0; si < mod_.signals().size(); ++si) {
+        if (vcd_hidden_[si] == 3) {
+            vcd_plan_var(rows, static_cast<Signal>(si), /*hidden=*/true);
+        }
+    }
 }
 
 void DesignEmitter::vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc) {

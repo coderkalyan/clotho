@@ -702,7 +702,7 @@ private:
     std::vector<int32_t>  vcd_index_;
     // By instance: the dump index of its first signal, or -1.
     std::vector<int32_t> first_vcd_;
-    // 1 = named by a scope alias; 2 = registered hidden (dumped under the alias name only).
+    // 1 = named by a scope alias; 2 = hidden in its instance scope; 3 = hidden after packages.
     std::vector<uint8_t> vcd_hidden_;
     // Every function the three caches above hold, in whichever module: the helpers the
     // shared-code check compares by their code (CodeText::Helpers).
