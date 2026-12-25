@@ -1931,6 +1931,45 @@ TEST_CASE("super.new inside begin-end or after a label calls the base constructo
     )") == "5 6 7\n");
 }
 
+// LRM 8.17: super.new shall be the first executable statement of the constructor. A call
+// after another statement is refused at the call alone: the base arguments it names are
+// not also reported as missing. A derived constructor with no super.new still reports them.
+TEST_CASE("class: a super.new after another statement is refused at the call alone") {
+    constexpr std::string_view bodies[] = {
+        "d = 1; super.new(2);",
+        "begin d = 1; super.new(2); end",
+        "if (d == 0) super.new(2);",
+    };
+    for (const auto body : bodies) {
+        const LowerResult r      = lower_text("module m;\n"
+                                              "  class Base; function new(int n); endfunction endclass\n"
+                                              "  class Derived extends Base;\n"
+                                              "    int d;\n"
+                                              "    function new(); " +
+                                              std::string(body) +
+                                              " endfunction\n"
+                                              "  endclass\n"
+                                              "endmodule\n");
+        int               errors = 0;
+        for (const auto& d : r.diagnostics) {
+            if (d.severity == Severity::Error) {
+                errors++;
+                CHECK(d.message.find("must provide arguments") == std::string::npos);
+            }
+        }
+        CHECK_MESSAGE(errors == 1, body);
+        clotho::test::check_error(r, ErrorReason::Illegal, "can only be called from the first statement");
+    }
+
+    const LowerResult none = lower_text("module m;\n"
+                                        "  class Base; function new(int n); endfunction endclass\n"
+                                        "  class Derived extends Base;\n"
+                                        "    function new(); endfunction\n"
+                                        "  endclass\n"
+                                        "endmodule\n");
+    clotho::test::check_error(none, ErrorReason::Illegal, "must provide arguments");
+}
+
 // LRM 8.9, 10.4.2: a static property is one variable of the class, so it takes a
 // nonblocking assignment however it is named, updated in the NBA region.
 TEST_CASE("class static property: a nonblocking assignment through every spelling") {
