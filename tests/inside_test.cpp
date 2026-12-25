@@ -208,3 +208,22 @@ TEST_CASE("inside: tolerance widening matches between constants and run time") {
           "abs_ss 1 1\n"
           "abs_us 0 0\n");
 }
+
+// LRM Table 11-1, 11.4.13: with integral A and shortreal B, A*B multiplies in
+// shortreal before dividing by 100.0 in real, matching constant evaluation.
+TEST_CASE("inside: relative tolerance with shortreal B multiplies in shortreal") {
+    const std::string out = run_capture(R"(
+        module m;
+          localparam int A_SR = 16777217;
+          localparam shortreal B_SR = 100.0;
+          int a_sr = 16777217;
+          shortreal b_sr = 100.0;
+          localparam bit C_SRI = 33554434 inside {[A_SR +%- B_SR]};
+          localparam bit C_SRR = 33554434.0 inside {[A_SR +%- B_SR]};
+          initial $display("%b %b %b %b",
+            33554434 inside {[a_sr +%- b_sr]}, C_SRI,
+            33554434.0 inside {[a_sr +%- b_sr]}, C_SRR);
+        endmodule
+    )");
+    CHECK(out == "0 0 0 0\n");
+}

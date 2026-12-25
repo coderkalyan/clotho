@@ -1231,8 +1231,11 @@ ir::Index Lowerer::inside_integral_tol(const ValueRangeExpression& vr, ir::Index
     const ir::Ref real_ty = module_.pool.real_type;
     ir::Index     scaled;
     if (bx.type->isFloating()) {
-        const ir::Index ar = b.float_cvt(a_signed ? T::SItoF : T::UItoF, a_int, real_ty, l);
-        scaled             = b.binary(T::FMul, ar, coerce(bv, *bx.type, real_ty, b, loc(bx)), l);
+        // LRM Table 11-1: A*B uses B's floating type (shortreal stays shortreal)
+        // before dividing by 100.0 in real.
+        const ir::Ref   mul_ty = lower_type(*bx.type);
+        const ir::Index ar     = b.float_cvt(a_signed ? T::SItoF : T::UItoF, a_int, mul_ty, l);
+        scaled                 = b.float_cvt(T::FResize, b.binary(T::FMul, ar, bv, l), real_ty, l);
     } else {
         // LRM 11.8.1, 11.8.2: A*B uses the common sign of A and B when widening both.
         const bool      c_signed = a_signed && bx.type->isSigned();
