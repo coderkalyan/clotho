@@ -560,9 +560,9 @@ Code: `src/lower/Subroutines.cpp` (`declare_static_return`, `implicit_return_ref
 - an **input** port whose net the module drives itself (an `assign`, a gate output, a child's output port): the outer net sees that driver when coerced and does not when copied;
 - an **output** port whose outer net has other drivers (another assignment, gate or output port reaching the same bits, or the pull of a `tri0` / `tri1` / supply net), when the module **reads** its own net: it sees the resolved value when coerced and only its own drivers when copied. "The same bits" is decided as the driver tracking decides it: constant and genvar selects of a packed, multi-dimensional or unpacked-array net (an element, a part select, an indexed `+:` / `-:` select) are told apart per instance, so the instances of a generate loop that each drive their own slice of one net, as basejump_stl's `bsg_wormhole_concentrator_in` does with `.data_o(fifo_data_lo[i])`, do not count against each other. A net's continuous drivers cannot be indexed at run time (slang rejects it), so the whole-net fallback covers only a shape the tracking cannot place.
 
-A module that only drives its output net cannot tell, and any number of output ports driving one net is the multiple-driver case 23.3.3.2 permits, so those are accepted. A variable port is never coerced (23.3.3.2), and an unconnected port has no outer net. The message says which case it is and names `--allow-port-coercion`. A modport port is not copied: it names the interface's own item, "a local name for a hierarchical reference" (25.5). Of modport ports, only a net listed as `input` or `output` can meet these two cases.
+A module that only drives its output net cannot tell, and any number of output ports driving one net is the multiple-driver case 23.3.3.2 permits, so those are accepted. A variable port is never coerced (23.3.3.2), and an unconnected port has no outer net. The message says which case it is, and names `--allow-port-coercion` when the flag would coerce the port. A modport port is not copied: it names the interface's own item, "a local name for a hierarchical reference" (25.5). Of modport ports, only a net listed as `input` or `output` can meet these two cases.
 
-`--allow-port-coercion` coerces exactly those ports: the inner net takes the outer net's storage, as for an `inout` port, so every driver of both resolves together. It needs a port connected to a whole net of its own width; a variable, a select, a concatenation, an expression or another width is an error. slang's own `port-coercion` warnings ("coerced to 'inout'") are not shown, since they flag every net with a port driver beside another driver and claim a coercion that did not happen. iverilog always coerces, so it matches the flag and not the default.
+`--allow-port-coercion` coerces exactly those ports: the inner net takes the outer net's storage, as for an `inout` port, so every driver of both resolves together. It needs a port connected to a whole net of its own width; a variable, a select, a concatenation, an expression or another width is an error with or without the flag. slang's own `port-coercion` warnings ("coerced to 'inout'") are not shown, since they flag every net with a port driver beside another driver and claim a coercion that did not happen. iverilog always coerces, so it matches the flag and not the default.
 
 Code: `src/lower/Types.cpp` (`needs_port_coercion`, `build_inout_aliases`). Tests: `tests/xhier_test.cpp` ("an input port the module drives is refused unless coercion is allowed", "an output port read by its module while its net has other drivers is refused unless coercion is allowed", "ports whose coercion changes nothing are accepted by default").
 
@@ -1386,13 +1386,13 @@ literal without x or z bits is 2-state, so `1` is an `int`.
 
 Decided by the project owner. The types are slang's; `map` itself is not lowered (#63).
 
-## 82. A forking function in a `$strobe` or `$monitor` argument (13.4.4, 4.4.2.9)
+## 82. A scheduling function in a `$strobe` or `$monitor` argument (13.4.4, 4.4.2.9)
 
 The standard does not say when such an argument is evaluated. Clotho evaluates it in the Postponed
 region, where no thread of an initial or always procedure makes the call and no side effect is
-allowed, so calling a function that forks there is an error.
+allowed, so reaching a statement there that forks or schedules an event is an error.
 
-Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`check_spawn_roots`). Tests:
+Ruled by the LRM judges (Inferred). Code: `src/ir/Schedules.cpp` (`check_schedules`). Tests:
 `tests/fork_test.cpp`.
 
 ## 83. A forking function exported through DPI (13.4.4, 35.2.1, 35.7)
@@ -1402,7 +1402,7 @@ subroutine call creates no thread (9.5), so it is the thread that called the imp
 is legal when an initial or always procedure made that call. Clotho refuses the export as
 unsupported (#336).
 
-Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`check_spawn_roots`). Tests:
+Ruled by the LRM judges (Inferred). Code: `src/ir/Schedules.cpp` (`check_schedules`). Tests:
 `tests/fork_test.cpp`.
 
 ## 84. `force` of an element of an unpacked array variable (10.6.2)
@@ -1479,10 +1479,7 @@ The rest follows the text: an underscore may follow a digit and is ignored, and 
 that begins with no digits is 0, which includes `"inf"` and `"nan"`. Those two simulators
 stop at an underscore and accept both words.
 
-Not implemented for a constant expression, such as a `localparam`, which slang evaluates by
-other rules (#387).
-
-Decided by the project owner. Code: `src/runtime/Strings.cpp` (`parse_double`, `rt_string_atoreal`). Tests: `tests/string_test.cpp` ("atoreal reads the real number a string begins with", "atoreal ignores underscores after a digit").
+Decided by the project owner. Code: `src/runtime/Strings.cpp` (`parse_double`, `rt_string_atoreal`); for a constant expression, `patches/slang-string-ato-const.patch`. Tests: `tests/string_test.cpp` ("atoreal reads the real number a string begins with", "atoreal ignores underscores after a digit").
 
 ## 90. A condition with a 1 bit and x or z bits (12.4, 11.4.5)
 
@@ -2610,6 +2607,9 @@ Ruled by the LRM judges (Inferred).
 - The initializers of one class's properties run in declaration order: `int a = 1; int b = a + 1;`
   gives 2. 10.5 calls an initializer "a special case of procedural assignment". Against it, 8.7 says
   only that "each property defined in the class shall be initialized" and names no order.
+- An event property without an initializer keeps what a call from the base constructor assigned to
+  it: the event it had is not given back, since that handle may already be stored elsewhere. Against
+  it, 8.7 gives such a property its uninitialized value after the base constructor.
 - Static properties of one class are initialized in declaration order too; between two classes the
   standard gives no order, only that all "shall occur before any initial or always procedures are
   started" (6.8, 10.5). Against it, 10.5 states no order even within a class.

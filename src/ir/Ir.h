@@ -842,6 +842,7 @@ enum class CoverOp : uint32_t {
     OptGet,    // an integer option -> 64-bit signed
     OptGetStr, // a string option (comment, name) -> string
     // CoverCtl.
+    Check,      // a method or option access through a handle: null is a located fatal (LRM 8.4)
     Hit,        // one coverpoint's sampled value: match bins and count
     Start,      // h.start() / h.stop()
     StartPoint, // h.cp.start() / h.cp.stop()
@@ -924,6 +925,7 @@ constexpr bool cover_op_names_type(CoverOp op) {
         case CoverOp::PointCovered:
         case CoverOp::PointTotal:
         case CoverOp::DesignCoverage:
+        case CoverOp::Check:
         case CoverOp::Hit:
         case CoverOp::Start:
         case CoverOp::StartPoint:
@@ -1221,6 +1223,14 @@ struct ExpectInfo {
     MonitorId monitor{};
 
     static constexpr auto fields = std::tuple{ &ExpectInfo::monitor };
+};
+
+// Extra payload for `class_reset`: members [first, first + count) of the class body.
+struct ClassResetInfo {
+    uint32_t first;
+    uint32_t count;
+
+    static constexpr auto fields = std::tuple{ &ClassResetInfo::first, &ClassResetInfo::count };
 };
 
 // Extra payload for `randc_next`: the state of one `randc` property's cycle (LRM
@@ -1892,7 +1902,7 @@ static_assert(std::is_trivially_copyable_v<InstPayload>);
 // being flattened into a lie here. z-absorption is not here either: the value sweep
 // (Analysis.cpp) already switches on every tag to say how each op propagates z.
 //
-// Five independent questions: none is the inverse of another. Where false is the
+// Independent questions: none is the inverse of another. Where false is the
 // refusing answer (`pure`, `synthesizable`) a new opcode should keep it until shown
 // otherwise.
 struct TagInfo {
@@ -1943,6 +1953,13 @@ struct TagInfo {
     // static, a call that cannot be inlined -- are the legalizer's job, not this
     // table's.
     bool synthesizable = false;
+
+    // Runs other bodies and goes on when they return (a `fork` does not).
+    bool calls = false;
+
+    // Can leave the body, or end the run, so that what follows may not execute. A
+    // `break` or `continue` leaves only a loop.
+    bool leaves_body = false;
 };
 
 // The effect combinations the opcodes have.
@@ -1959,6 +1976,14 @@ inline constexpr TagInfo blocks{ .blocks_thunk = true };
 inline constexpr TagInfo parks{ .blocks_thunk = true, .suspends = true };
 // A park that arms the wake word.
 inline constexpr TagInfo arms{ .blocks_thunk = true, .arms_wake = true, .suspends = true };
+// A function call.
+inline constexpr TagInfo call{ .calls = true };
+// A task enable.
+inline constexpr TagInfo enable{ .blocks_thunk = true, .suspends = true, .calls = true };
+// Leaves the body: a return, a disable, $finish or $exit.
+inline constexpr TagInfo leaves{ .leaves_body = true };
+// A return, which is also hardware.
+inline constexpr TagInfo returns{ .synthesizable = true, .leaves_body = true };
 } // namespace fx
 
 // How the type of the value an opcode produces follows from its operands and payload; compute_type
