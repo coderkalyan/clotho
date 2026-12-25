@@ -10,6 +10,9 @@
 //! - A variable is offered its narrowed set of values, or the part of that set in
 //!   the lists of the `inside` expressions that have to hold. Narrowing loses no
 //!   solution, and every solution satisfies those expressions.
+//! - Some variables are chosen together by a *direct* step, for a `unique` or a sum
+//!   (see [`direct`]). Such a step gives every combination that satisfies its
+//!   operator with the same probability, which every solution does.
 //! - A variable is *computed* instead of chosen if a node that has to have one value
 //!   determines it from other operands (see [`computed`]). It is a function of the
 //!   chosen values, and in a solution it has the value that this function gives. So
@@ -33,15 +36,18 @@
 //! a solution says nothing about which solution follows.
 
 mod computed;
+mod direct;
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, VecDeque};
 
 use smallvec::{SmallVec, smallvec};
 
 use self::computed::{Computation, Needs};
+use self::direct::{Sum, Unfit, Unique};
 use crate::evaluate::evaluate;
-use crate::model::{Expr, Model, Node};
+use crate::model::{Expr, Model, Node, UnaryOperator};
 use crate::narrow::{Group, Narrowed};
 use crate::random::Choose;
 use crate::rules::{Domain, inverse};
@@ -51,10 +57,17 @@ use crate::set::{Range, Set, overlaps};
 /// it.
 type Parts = SmallVec<[(Set, u128); 1]>;
 
+/// The most entries the tables of the sum steps of one plan may have together, 1 MiB.
+const TABLE_ENTRIES: usize = 1 << 16;
+
 /// One step of a try. It writes the values of expressions into the buffer.
 enum Step<'m> {
     /// Writes a variable: one of the members of `parts`, all equally likely.
     Draw { variable: Expr, parts: Parts },
+    /// Writes distinct values for several variables.
+    Unique(Unique),
+    /// Writes values for several variables that have a wanted sum.
+    Sum(Sum),
     /// Writes a variable: the one value with which the computation's path gives its
     /// value. The try misses if the variable cannot have it.
     Compute {
@@ -74,25 +87,25 @@ enum Step<'m> {
 /// What one try of a group does.
 ///
 /// A try works in a buffer with one value for each expression of the model, at its
-/// [`Expr::index`], `None` if undefined. All plans of a model can share it.
+/// [`Expr::index`], `None` if undefined. All plans of a model can share it, also
+/// plans for different narrowings whose tries alternate: a try reads only what it has
+/// written itself.
 pub(crate) struct Plan<'m> {
     model: &'m Model,
     variables: Vec<Expr>,
+    /// The operands with one possibility, which every try writes first, as they are
+    /// the same in every solution but no step writes them.
+    constants: Vec<(usize, Option<u64>)>,
     /// In the order they run.
     steps: Vec<Step<'m>>,
     cost: u64,
+    build_cost: u64,
 }
 
 impl<'m> Plan<'m> {
-    /// The plan for `group`, one of `narrowed.groups(model)`. Writes into `buffer`
-    /// the values that the steps read and no step writes. `None`: a variable has no
-    /// value left, so there is no solution.
-    pub(crate) fn new(
-        model: &'m Model,
-        narrowed: &Narrowed,
-        group: &Group,
-        buffer: &mut [Option<u64>],
-    ) -> Option<Plan<'m>> {
+    /// The plan for `group`, one of `narrowed.groups(model)`. `None`: there is no
+    /// solution.
+    pub(crate) fn new(model: &'m Model, narrowed: &Narrowed, group: &Group) -> Option<Plan<'m>> {
         // A set holds a limited number of ranges, so membership in a longer list can
         // be left to check. Drawing from the list itself makes that check needless.
         let mut lists: BTreeMap<usize, Cow<[Range]>> = BTreeMap::new();
@@ -118,6 +131,7 @@ impl<'m> Plan<'m> {
 
         let mut choices = Vec::with_capacity(items.len());
         let mut needs = vec![Needs::new(); items.len()];
+        let mut constants = Vec::new();
         let mut operands = 0;
         for (at, &expr) in items.iter().enumerate() {
             if let Node::Variable(_) = model.node(expr) {
@@ -136,8 +150,7 @@ impl<'m> Plan<'m> {
             for operand in relevant {
                 operands += 1;
                 match narrowed.decided(operand) {
-                    // An operand with one possibility has it in every solution.
-                    Some(value) => buffer[operand.index()] = value,
+                    Some(value) => constants.push((operand.index(), value)),
                     None => {
                         let found = items.binary_search_by_key(&operand.index(), |e| e.index());
                         needs[at].push(found.expect("an item"));
@@ -145,6 +158,56 @@ impl<'m> Plan<'m> {
                 }
             }
         }
+
+        let item = |expr: Expr| {
+            let found = items.binary_search_by_key(&expr.index(), |each| each.index());
+            found.ok()
+        };
+        // Sums claim their variables first, then computations, then `unique`, which
+        // takes what is left of its operands: an equality gives a value for certain,
+        // where distinct values give it only by chance.
+        let mut claimed = vec![false; items.len()];
+        let mut direct = Vec::new();
+        let mut entries = TABLE_ENTRIES;
+        for &expr in &group.unsettled {
+            let Some((variables, low, high)) = sum_terms(model, narrowed, expr) else {
+                continue;
+            };
+            let at: Vec<usize> = variables.iter().filter_map(|&v| item(v)).collect();
+            if at.iter().any(|&at| claimed[at]) {
+                continue;
+            }
+            let terms = at.iter().map(|&at| {
+                let parts = choices[at].clone().expect("a variable");
+                (items[at], parts)
+            });
+            match Sum::new(terms, low, high, entries) {
+                Ok(sum) => {
+                    entries -= sum.entries();
+                    operands += at.len();
+                    at.iter().for_each(|&at| claimed[at] = true);
+                    direct.push((at, Step::Sum(sum)));
+                }
+                Err(Unfit::NoSolution) => return None,
+                Err(Unfit::TooLarge) => {}
+            }
+        }
+
+        let uniques: Vec<Vec<usize>> = group
+            .unsettled
+            .iter()
+            .filter_map(|&expr| match model.node(expr) {
+                Node::Unique(operands) if narrowed.decided(expr) == Some(Some(1)) => {
+                    let variables = operands
+                        .iter()
+                        .filter(|&&each| matches!(model.node(each), Node::Variable(_)));
+                    Some(variables.filter_map(|&each| item(each)).collect())
+                }
+                _ => None,
+            })
+            .collect();
+        let mut distinct = vec![false; items.len()];
+        uniques.iter().flatten().for_each(|&at| distinct[at] = true);
 
         let starts: Vec<Expr> = group
             .unsettled
@@ -155,9 +218,27 @@ impl<'m> Plan<'m> {
                     && narrowed.decided(expr).flatten().is_some()
             })
             .collect();
-        let count = |at: usize| choices[at].as_ref().map_or(0, count_of);
-        let mut computations =
-            computed::choose(model, narrowed, &items, &starts, count, &mut needs);
+        let rank = |at: usize| {
+            let count = choices[at].as_ref().map_or(0, count_of);
+            (!claimed[at]).then_some((distinct[at], Reverse(count)))
+        };
+        let mut computations = computed::choose(model, narrowed, &items, &starts, rank, &mut needs);
+
+        for mut at in uniques {
+            at.retain(|&at| !claimed[at] && computations[at].is_none());
+            at.sort_unstable();
+            at.dedup();
+            if at.len() < 2 {
+                continue;
+            }
+            let members = at.iter().map(|&at| {
+                claimed[at] = true;
+                (items[at], choices[at].clone().expect("a variable"))
+            });
+            let unique = Unique::new(members.collect())?;
+            operands += at.len() + at.len() * at.len() / 64;
+            direct.push((at, Step::Unique(unique)));
+        }
 
         // A step runs as soon as what it needs is there, so that a failed check
         // spares as much as possible; the next variable is drawn only when no other
@@ -165,56 +246,85 @@ impl<'m> Plan<'m> {
         let mut users = vec![Needs::new(); items.len()];
         let mut waiting = Vec::with_capacity(items.len());
         let mut ready = VecDeque::new();
-        let mut draws = Vec::new();
+        // What can be chosen at any time, by the first item written.
+        let mut choosing: Vec<(Vec<usize>, Option<Step>)> = direct
+            .into_iter()
+            .map(|(at, step)| (at, Some(step)))
+            .collect();
         for (at, needed) in needs.iter().enumerate() {
             waiting.push(needed.len());
             for &operand in needed {
                 users[operand].push(at);
             }
             if computations[at].is_none() && choices[at].is_some() {
-                draws.push(at);
+                if !claimed[at] {
+                    choosing.push((vec![at], None));
+                }
             } else if needed.is_empty() {
                 ready.push_back(at);
             }
         }
-        let mut draws = draws.into_iter();
+        choosing.sort_unstable_by_key(|(at, _)| at.iter().copied().min());
+        let mut choosing = choosing.into_iter();
         let mut steps = Vec::with_capacity(items.len());
-        while let Some(at) = ready.pop_front().or_else(|| draws.next()) {
-            let expr = items[at];
-            steps.push(match (choices[at].take(), computations[at].take()) {
-                (Some(parts), None) => Step::Draw {
-                    variable: expr,
-                    parts,
-                },
-                (Some(parts), Some(computation)) => {
-                    operands += needs[at].len() + computation.path.len();
-                    Step::Compute {
-                        variable: expr,
-                        parts,
-                        computation,
+        loop {
+            let mut written = SmallVec::<[usize; 1]>::new();
+            if let Some(at) = ready.pop_front() {
+                let expr = items[at];
+                written.push(at);
+                steps.push(match (choices[at].take(), computations[at].take()) {
+                    (parts, Some(computation)) => {
+                        operands += needs[at].len() + computation.path.len();
+                        Step::Compute {
+                            variable: expr,
+                            parts: parts.expect("a variable"),
+                            computation,
+                        }
                     }
-                }
-                (None, _) => {
-                    let unsettled = &group.unsettled;
-                    let unsettled =
-                        unsettled.binary_search_by_key(&expr.index(), |each| each.index());
-                    let check = unsettled.is_ok().then(|| narrowed.domain(expr).clone());
-                    let node = model.node(expr);
-                    Step::Evaluate { expr, node, check }
-                }
-            });
-            for &user in &users[at] {
+                    (_, None) => {
+                        let unsettled = &group.unsettled;
+                        let unsettled =
+                            unsettled.binary_search_by_key(&expr.index(), |each| each.index());
+                        let check = unsettled.is_ok().then(|| narrowed.domain(expr).clone());
+                        let node = model.node(expr);
+                        Step::Evaluate { expr, node, check }
+                    }
+                });
+            } else if let Some((at, direct)) = choosing.next() {
+                steps.push(direct.unwrap_or_else(|| Step::Draw {
+                    variable: items[at[0]],
+                    parts: choices[at[0]].take().expect("a variable"),
+                }));
+                written.extend(at);
+            } else {
+                break;
+            }
+            for &user in written.iter().flat_map(|&at| &users[at]) {
                 waiting[user] -= 1;
                 if waiting[user] == 0 {
                     ready.push_back(user);
                 }
             }
         }
-        debug_assert_eq!(steps.len(), items.len(), "what steps need has no cycle");
+        debug_assert!(
+            waiting.iter().all(|&left| left == 0),
+            "what steps need has no cycle"
+        );
+        constants.sort_unstable_by_key(|&(at, _)| at);
+        constants.dedup();
+        let operands = operands + constants.len();
+        let sums = steps.iter().filter_map(|step| match step {
+            Step::Sum(sum) => Some(sum),
+            _ => None,
+        });
+        let build_cost = sums.clone().map(Sum::build_cost).sum();
+        let pick_cost: u64 = sums.map(Sum::try_cost).sum();
         Some(Plan {
             model,
             variables: group.variables.clone(),
-            cost: 1 + (steps.len() + operands) as u64 / 16,
+            constants,
+            cost: 1 + (steps.len() + operands) as u64 / 16 + pick_cost / 16,
+            build_cost,
             steps,
         })
     }
@@ -224,17 +334,27 @@ impl<'m> Plan<'m> {
         &self.variables
     }
 
-    /// One try. `true`: [`values`](Self::values) is a solution of the group. `buffer`
-    /// is the one the plan was made with.
+    /// One try. `true`: [`values`](Self::values) is a solution of the group, until
+    /// another try uses `buffer`.
     pub(crate) fn attempt(&self, buffer: &mut [Option<u64>], choose: &mut impl Choose) -> bool {
+        for &(at, value) in &self.constants {
+            buffer[at] = value;
+        }
         for step in &self.steps {
             match step {
                 Step::Draw { variable, parts } => {
                     let index = choose.below(count_of(parts));
-                    let at = parts.partition_point(|&(_, end)| end <= u128::from(index));
-                    // The members before this part are fewer than `index`.
-                    let before = at.checked_sub(1).map_or(0, |last| parts[last].1 as u64);
-                    buffer[variable.index()] = Some(parts[at].0.nth(index - before));
+                    buffer[variable.index()] = Some(member(parts, index));
+                }
+                Step::Unique(unique) => {
+                    if !unique.attempt(buffer, choose) {
+                        return false;
+                    }
+                }
+                Step::Sum(sum) => {
+                    if !sum.attempt(buffer, choose) {
+                        return false;
+                    }
                 }
                 Step::Compute {
                     variable,
@@ -251,8 +371,7 @@ impl<'m> Plan<'m> {
                         };
                         value = found;
                     }
-                    let at = parts.partition_point(|(set, _)| set.max() < Some(value));
-                    if !parts.get(at).is_some_and(|(set, _)| set.contains(value)) {
+                    if !holds(parts, value) {
                         return false;
                     }
                     buffer[variable.index()] = Some(value);
@@ -285,6 +404,18 @@ impl<'m> Plan<'m> {
         self.cost
     }
 
+    /// What building the plan counts as work, on top of what planning does.
+    pub(crate) fn build_cost(&self) -> u64 {
+        self.build_cost
+    }
+
+    /// The number of steps that write several variables.
+    #[cfg(test)]
+    pub(crate) fn direct(&self) -> usize {
+        let direct = |step: &&Step| matches!(step, Step::Unique(_) | Step::Sum(_));
+        self.steps.iter().filter(direct).count()
+    }
+
     /// The number of variables that a try computes.
     #[cfg(test)]
     pub(crate) fn computed(&self) -> usize {
@@ -300,6 +431,8 @@ impl<'m> Plan<'m> {
             .iter()
             .try_fold(1u128, |product, step| match step {
                 Step::Draw { parts, .. } => product.checked_mul(count_of(parts)),
+                Step::Unique(unique) => unique.bounds().try_fold(product, u128::checked_mul),
+                Step::Sum(sum) => product.checked_mul(sum.count()),
                 Step::Compute { .. } | Step::Evaluate { .. } => Some(product),
             })
     }
@@ -308,6 +441,75 @@ impl<'m> Plan<'m> {
 /// The number of members of all `parts`, which are not empty.
 fn count_of(parts: &Parts) -> u128 {
     parts.last().expect("a value").1
+}
+
+/// The member of `parts` with `index` smaller ones.
+fn member(parts: &Parts, index: u64) -> u64 {
+    let at = parts.partition_point(|&(_, end)| end <= u128::from(index));
+    // The members before this part are fewer than `index`.
+    let before = at.checked_sub(1).map_or(0, |last| parts[last].1 as u64);
+    parts[at].0.nth(index - before)
+}
+
+/// The part that `value` would be in.
+fn part_of(parts: &Parts, value: u64) -> usize {
+    parts.partition_point(|(set, _)| set.max() < Some(value))
+}
+
+fn holds(parts: &Parts, value: u64) -> bool {
+    let part = parts.get(part_of(parts, value));
+    part.is_some_and(|(set, _)| set.contains(value))
+}
+
+/// The number of members of `parts` below `value`, if it is one.
+fn index_of(parts: &Parts, value: u64) -> Option<u64> {
+    let at = part_of(parts, value);
+    let index = parts.get(at)?.0.index_of(value)?;
+    let before = at.checked_sub(1).map_or(0, |last| parts[last].1 as u64);
+    Some(before + index)
+}
+
+/// The variables of a sum node that a [`Sum`] step can draw, and the range that their
+/// values have to add up to. That is so if each operand with more than one value is a
+/// variable or the zero extension of one, no two the same, and the sum cannot wrap.
+fn sum_terms(model: &Model, narrowed: &Narrowed, expr: Expr) -> Option<(Vec<Expr>, u128, u128)> {
+    let Node::Sum(operands) = model.node(expr) else {
+        return None;
+    };
+    let domain = narrowed.domain(expr);
+    let (low, high) = (domain.values.min()?, domain.values.max()?);
+    let mut constant = 0u128;
+    let mut most = 0u128;
+    let mut variables = Vec::with_capacity(operands.len());
+    for &operand in operands {
+        if let Some(value) = narrowed.decided(operand) {
+            constant += u128::from(value?);
+            continue;
+        }
+        let variable = match model.node(operand) {
+            Node::Unary {
+                operator: UnaryOperator::ZeroExtend,
+                operand,
+            } => *operand,
+            _ => operand,
+        };
+        if !matches!(model.node(variable), Node::Variable(_)) {
+            return None;
+        }
+        most += u128::from(narrowed.domain(variable).values.max()?);
+        variables.push(variable);
+    }
+    let mut sorted: Vec<usize> = variables.iter().map(|v| v.index()).collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let wraps = constant + most > u128::from(model.width(expr).max_value());
+    if variables.len() < 2 || sorted.len() < variables.len() || wraps {
+        return None;
+    }
+    // Totals below 0 are none, which [`Sum`] sees from `low > high`.
+    let high = u128::from(high).checked_sub(constant)?;
+    let low = u128::from(low).saturating_sub(constant);
+    Some((variables, low, high))
 }
 
 /// The members of `values`, restricted to the ranges of `list` if there is one.
@@ -328,4 +530,4 @@ fn parts(values: &Set, list: Option<&[Range]>) -> Parts {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

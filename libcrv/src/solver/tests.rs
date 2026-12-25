@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::model::{Model, ModelBuilder};
 use crate::random::{Choose, Uniform};
-use crate::reference::{Answer, Problem, SplitMix64, answer, require};
+use crate::reference::{Answer, One, Problem, SplitMix64, answer, require};
 use crate::request::{Request, Value};
 use crate::width::Width;
 
@@ -19,11 +19,11 @@ fn seeded(seed: u64) -> impl FnMut() -> u64 {
 }
 
 /// The result of one call, with its own copy of the values.
-fn solve(solver: &mut Solver, request: Request, seed: u64) -> Result<Option<Vec<u64>>, SolveError> {
+fn solve(solver: &mut One, request: Request, seed: u64) -> Result<Option<Vec<u64>>, SolveError> {
     let mut random = seeded(seed);
     solver
         .solve(request, &mut random)
-        .map(|values| values.map(<[u64]>::to_vec))
+        .map(|values| values.map(|values| values.to_vec()))
 }
 
 /// A call may end with [`SolveError::LimitReached`] instead of `None` if there is no
@@ -36,11 +36,11 @@ fn random_problems_give_solutions_of_the_reference() {
         let problem = Problem::generate(number);
         let description = &problem.description;
         let expected = answer(&problem.model, problem.request());
-        let mut solver = Solver::new(problem.model.clone());
+        let mut solver = One::new(problem.model.clone());
         for seed in 0..3 {
             match (solve(&mut solver, problem.request(), seed), &expected) {
-                (Err(SolveError::InvalidConstraint(found)), Answer::Invalid(id)) => {
-                    assert_eq!(found, *id, "{description}");
+                (Err(SolveError::InvalidConstraint { part, constraint }), Answer::Invalid(id)) => {
+                    assert_eq!((part, constraint), (0, *id), "{description}");
                 }
                 (Ok(None), Answer::Solutions(solutions)) => {
                     assert!(solutions.is_empty(), "there are solutions\n{description}");
@@ -70,7 +70,7 @@ fn random_problems_give_solutions_of_the_reference() {
 fn the_same_seed_gives_the_same_values() {
     for number in 0..200 {
         let problem = Problem::generate(number);
-        let mut solver = Solver::new(problem.model.clone());
+        let mut solver = One::new(problem.model.clone());
         let first = solve(&mut solver, problem.request(), 7);
         // Other calls in between, with all variables random and all constraints off.
         let values = vec![Value::Random; problem.values.len()];
@@ -85,7 +85,7 @@ fn the_same_seed_gives_the_same_values() {
         let description = &problem.description;
         let again = solve(&mut solver, problem.request(), 7);
         assert_eq!(format!("{first:?}"), format!("{again:?}"), "{description}");
-        let mut fresh = Solver::new(problem.model.clone());
+        let mut fresh = One::new(problem.model.clone());
         let again = solve(&mut fresh, problem.request(), 7);
         assert_eq!(format!("{first:?}"), format!("{again:?}"), "{description}");
     }
@@ -108,12 +108,12 @@ fn assert_uniform(model: Model, name: &str) {
         .iter()
         .map(|solution| (solution.clone(), 0))
         .collect();
-    let mut solver = Solver::new(model);
+    let mut solver = One::new(model);
     let mut random = seeded(1);
     for _ in 0..draws {
         let drawn = solver.solve(request, &mut random).expect("a small problem");
         let drawn = drawn.expect("there are solutions");
-        let count = counts.get_mut(drawn);
+        let count = counts.get_mut(drawn.values);
         *count.unwrap_or_else(|| panic!("{name}: {drawn:?} is no solution")) += 1;
     }
     let expected = draws as f64 / solutions.len() as f64;
@@ -214,7 +214,7 @@ fn draws_of(model: Model) -> Vec<Vec<u64>> {
         values: &values,
         enabled: &enabled,
     };
-    let mut solver = Solver::new(model);
+    let mut solver = One::new(model);
     let mut random = seeded(2);
     (0..64)
         .map(|_| {
@@ -281,13 +281,10 @@ fn disjoint_values_cannot_be_equal() {
         values: &values,
         enabled: &enabled,
     };
-    let result = solve(&mut Solver::new(model), request, 1);
+    let result = solve(&mut One::new(model), request, 1);
     assert!(matches!(result, Ok(None)), "{result:?}");
 }
 
-/// Each `x` has one `y` for which the product is right, if `x` is odd, so plain draws
-/// hit a solution with probability 2^-65. A solver that finds one is right too, but
-/// there is one, so `None` is not.
 /// Two long lists without a common value: the sets that narrowing works with can
 /// overlap, and drawing finds that there is nothing to draw.
 #[test]
@@ -300,7 +297,7 @@ fn long_lists_without_a_common_value_have_no_solution() {
     let x = m.variable_in(width(32), &even).expr();
     let listed = m.inside(x, &odd);
     require(&mut m, listed);
-    let mut solver = Solver::new(m.finish().unwrap());
+    let mut solver = One::new(m.finish().unwrap());
     let request = Request {
         values: &[Value::Random],
         enabled: &[true],
@@ -318,7 +315,7 @@ fn an_equation_of_a_sum_never_misses() {
         let sum = m.add(x, y);
         let equal = m.equal(sum, z);
         require(&mut m, equal);
-        let mut solver = Solver::new(m.finish().unwrap());
+        let mut solver = One::new(m.finish().unwrap());
         let request = Request {
             values: &[Value::Random; 3],
             enabled: &[true],
@@ -343,6 +340,111 @@ fn an_equation_of_a_sum_never_misses() {
 }
 
 #[test]
+fn more_distinct_values_than_there_are_have_no_solution() {
+    let mut m = ModelBuilder::new();
+    let x: Vec<_> = (0..5).map(|_| m.variable(width(2)).expr()).collect();
+    let unique = m.unique(&x);
+    require(&mut m, unique);
+    let mut solver = One::new(m.finish().unwrap());
+    let request = Request {
+        values: &[Value::Random; 5],
+        enabled: &[true],
+    };
+    assert_eq!(solve(&mut solver, request, 1), Ok(None));
+}
+
+/// Forty terms with a total of 1000 have more than 2^128 combinations, so that no
+/// table is built for them. There are solutions, so `None` is wrong.
+#[test]
+fn a_sum_beyond_the_table_is_never_without_solution() {
+    let mut m = ModelBuilder::new();
+    let x: Vec<_> = (0..40).map(|_| m.variable(width(16)).expr()).collect();
+    let wide: Vec<_> = x.iter().map(|&x| m.zero_extend(x, width(32))).collect();
+    let sum = m.sum(width(32), &wide);
+    let total = m.constant(width(32), 1000);
+    let equal = m.equal(sum, total);
+    require(&mut m, equal);
+    let mut solver = One::new(m.finish().unwrap());
+    let request = Request {
+        values: &[Value::Random; 40],
+        enabled: &[true],
+    };
+    for seed in 0..20 {
+        match solve(&mut solver, request, seed) {
+            Ok(Some(values)) => assert!(solver.model().accepts(&values)),
+            // Without a table only one term is computed, and the others rarely add
+            // up to at most the total.
+            other => assert_eq!(other, Err(SolveError::LimitReached)),
+        }
+    }
+}
+
+/// Three 64-bit terms can wrap, so the total of 10 is modulo 2^64 and the values are
+/// not bounded by it.
+#[test]
+fn a_wide_sum_that_wraps_takes_large_values() {
+    let mut m = ModelBuilder::new();
+    let x: Vec<_> = (0..3).map(|_| m.variable(width(64)).expr()).collect();
+    let sum = m.sum(width(64), &x);
+    let ten = m.constant(width(64), 10);
+    let equal = m.equal(sum, ten);
+    require(&mut m, equal);
+    let draws = draws_of(m.finish().unwrap());
+    for values in &draws {
+        let total = values.iter().fold(0u64, |total, &v| total.wrapping_add(v));
+        assert_eq!(total, 10, "{values:?}");
+    }
+    assert!(draws.iter().flatten().any(|&value| value > 10));
+}
+
+#[test]
+fn wide_variables_can_be_unique() {
+    let mut m = ModelBuilder::new();
+    let x: Vec<_> = (0..3).map(|_| m.variable(width(64)).expr()).collect();
+    let unique = m.unique(&x);
+    require(&mut m, unique);
+    for values in draws_of(m.finish().unwrap()) {
+        let [a, b, c] = values[..] else {
+            panic!("three values, not {values:?}");
+        };
+        assert!(a != b && a != c && b != c, "{values:?}");
+    }
+}
+
+/// As many variables as there are values, so that each value comes once.
+#[test]
+fn sixteen_unique_nibbles_take_every_value() {
+    let mut m = ModelBuilder::new();
+    let x: Vec<_> = (0..16).map(|_| m.variable(width(4)).expr()).collect();
+    let unique = m.unique(&x);
+    require(&mut m, unique);
+    for mut values in draws_of(m.finish().unwrap()) {
+        values.sort_unstable();
+        assert_eq!(values, (0..16).collect::<Vec<_>>());
+    }
+}
+
+/// A count above 2^64 takes two words, of which the first is the high one, and takes
+/// others if they are not below it.
+#[test]
+fn wide_uniform_values_are_exact() {
+    let count = 3 << 63;
+    let wide = |words: &[u64]| {
+        let mut source = scripted(words);
+        Uniform::new(&mut source).below_wide(count)
+    };
+    assert_eq!(wide(&[0, 7]), 7);
+    assert_eq!(wide(&[1 << 63, 5]), 1 << 64 | 5);
+    assert_eq!(wide(&[1 << 63, u64::MAX, 0, 9]), 9);
+    // The first pair is the count itself.
+    assert_eq!(wide(&[1 << 63, 1 << 63, 0, 9]), 9);
+    assert_eq!(wide(&[1 << 63, (1 << 63) - 1]), count - 1);
+}
+
+/// Each `x` has one `y` for which the product is right, if `x` is odd, so plain draws
+/// hit a solution with probability 2^-65. A solver that finds one is right too, but
+/// there is one, so `None` is not.
+#[test]
 fn problem_beyond_plain_draws_reaches_the_limit() {
     let mut m = ModelBuilder::new();
     let x = m.variable(width(64)).expr();
@@ -352,7 +454,7 @@ fn problem_beyond_plain_draws_reaches_the_limit() {
     let target = m.constant(width(64), number);
     let equal = m.equal(product, target);
     require(&mut m, equal);
-    let mut solver = Solver::new(m.finish().unwrap());
+    let mut solver = One::new(m.finish().unwrap());
     let request = Request {
         values: &[Value::Random; 2],
         enabled: &[true],
@@ -380,8 +482,8 @@ fn blocks_switch_their_constraints_together() {
     m.constraint(low, below);
     let small = m.less(x, nine);
     m.constraint(low, small);
-    let mut solver = Solver::new(m.finish().unwrap());
-    let call = |solver: &mut Solver, limit: Value, enabled: [bool; 2]| {
+    let mut solver = One::new(m.finish().unwrap());
+    let call = |solver: &mut One, limit: Value, enabled: [bool; 2]| {
         let request = Request {
             values: &[Value::Random, limit],
             enabled: &enabled,
@@ -398,7 +500,9 @@ fn blocks_switch_their_constraints_together() {
             < 2
     );
     let invalid = call(&mut solver, Value::Error, [true, true]).unwrap_err();
-    assert!(matches!(invalid, SolveError::InvalidConstraint(id) if id.index() == 1));
+    assert!(
+        matches!(invalid, SolveError::InvalidConstraint { part: 0, constraint } if constraint.index() == 1)
+    );
     assert!(
         call(&mut solver, Value::Error, [false, true])
             .unwrap()

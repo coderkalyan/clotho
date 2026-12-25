@@ -4,8 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The solver of each model of constraints (LRM 18): made on first use, kept for all
-// objects of the class, dropped when a run starts. Nothing else calls crv::Solver, and no
+// The solver of the run (LRM 18), which holds the model of each class that has been
+// solved: a model is given to it on first use and serves all objects of the class. It is
+// dropped when a run starts. Nothing else calls crv::Solver, and no
 // other file of the runtime refers to this one, so that only a design with constraints
 // links libcrv. A call allocates nothing once its model and its buffers exist.
 
@@ -29,7 +30,9 @@ Pending g_pending;
 // [object of the session]; token 0 is a call without a session.
 std::vector<std::vector<std::vector<uint64_t>>> g_results;
 
-ankerl::unordered_dense::map<const rt_crv_model*, crv::Solver> g_solvers;
+// The run's one solver and the models it has been given.
+std::optional<crv::Solver>                                        g_solver;
+ankerl::unordered_dense::map<const rt_crv_model*, crv::ModelId> g_models;
 
 std::vector<uint64_t>& results_of(uint64_t session) {
     const uint32_t object = session == 0 ? 0 : rand_object_index(session);
@@ -43,8 +46,9 @@ std::vector<uint64_t>& results_of(uint64_t session) {
     return objects[object];
 }
 
-void drop_solvers() {
-    g_solvers.clear();
+void drop_solver() {
+    g_solver.reset();
+    g_models.clear();
 }
 
 void set_value(uint32_t variable, crv::Value value) {
@@ -54,19 +58,24 @@ void set_value(uint32_t variable, crv::Value value) {
     g_pending.values[variable] = value;
 }
 
-crv::Solver& solver_of(const rt_crv_model* model) {
-    const auto it = g_solvers.find(model);
-    if (it != g_solvers.end()) {
+crv::ModelId model_of(const rt_crv_model* model) {
+    const auto it = g_models.find(model);
+    if (it != g_models.end()) {
         return it->second;
     }
-    g_crv_reset                       = drop_solvers;
-    std::optional<crv::Solver> solver = crv::Solver::make({ model->bytes, static_cast<size_t>(model->length) });
-    const char* const          error  = solver ? solver->error() : "the model cannot be read";
-    if (error != nullptr) {
-        fatal_report({ .kind     = ReportKind::Internal,
-                       .headline = fmt::format("the constraints of class {}: {}", model->class_name, error) });
+    if (!g_solver) {
+        g_crv_reset = drop_solver;
+        g_solver.emplace();
     }
-    return g_solvers.emplace(model, std::move(*solver)).first->second;
+    const std::optional<crv::ModelId> id = g_solver->add({ model->bytes, static_cast<size_t>(model->length) });
+    if (!id) {
+        fatal_report({ .kind     = ReportKind::Internal,
+                       .headline = fmt::format("the constraints of class {} cannot be read: {}",
+                                               model->class_name,
+                                               g_solver->error() != nullptr ? g_solver->error() : "") });
+    }
+    g_models.emplace(model, *id);
+    return *id;
 }
 
 } // namespace
@@ -92,11 +101,11 @@ extern "C" void rt_crv_put(uint32_t variable, uint64_t value) {
 }
 
 extern "C" uint64_t rt_crv_solve(const rt_crv_model* model, uint64_t session, uint64_t* rng) {
-    crv::Solver& solver = solver_of(model);
+    const crv::ModelId id = model_of(model);
     g_pending.values.resize(model->variable_count, crv::error_value);
     g_pending.enabled.resize(model->block_count, 0);
-    const crv::SolveResult result =
-      solver.solve(g_pending.values, g_pending.enabled, [rng] { return xoshiro_next(rng); });
+    const crv::Part        part   = crv::part(id, g_pending.values, g_pending.enabled);
+    const crv::SolveResult result = g_solver->solve({ &part, 1 }, [rng] { return xoshiro_next(rng); });
     switch (result.status) {
         case crv::Status::Solved:
             results_of(session).assign(result.values.begin(), result.values.end());
@@ -120,13 +129,15 @@ extern "C" uint64_t rt_crv_solve(const rt_crv_model* model, uint64_t session, ui
                            .headline = fmt::format("randomize() of class {}: the solver reached its limit without "
                                                    "finding or ruling out a solution",
                                                    model->class_name) });
+        // No model has a `solve before`, which lowering refuses.
+        case crv::Status::CircularOrder:
         case crv::Status::InternalError:
             break;
     }
     fatal_report({ .kind     = ReportKind::Internal,
                    .headline = fmt::format("the constraint solver failed in randomize() of class {}: {}",
                                            model->class_name,
-                                           solver.error() != nullptr ? solver.error() : "") });
+                                           g_solver->error() != nullptr ? g_solver->error() : "") });
 }
 
 extern "C" uint64_t rt_crv_result(uint64_t session, uint32_t variable) {

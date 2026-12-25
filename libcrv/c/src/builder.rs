@@ -245,6 +245,21 @@ fn exprs(model: &mut ModelBuilder, operator: &'static str, operands: &[CrvExpr])
         .collect()
 }
 
+/// The variables with the indices of these, or `None` with the error recorded.
+fn variables(model: &mut ModelBuilder, list: &[CrvVariable]) -> Option<Vec<crv::Variable>> {
+    let variables = list.iter().enumerate();
+    variables
+        .map(|(position, variable)| {
+            let found = model.variable_at(variable.index);
+            if found.is_none() {
+                let problem = OperandError::NoVariable(variable.index);
+                model.fail("solve_before", position, problem);
+            }
+            found
+        })
+        .collect()
+}
+
 /// The result of a call for an operator that does not exist.
 fn unknown(model: &mut ModelBuilder, operator: &'static str, number: u32) -> CrvExpr {
     made(model.fail(operator, 0, OperandError::NoOperator(number)))
@@ -641,6 +656,39 @@ pub unsafe extern "C" fn crv_builder_sum(
             let operands = exprs(m, "sum", array(operands, count));
             let width = width(m, "sum", width_bits);
             made(m.sum(width, &operands))
+        })
+    }
+}
+
+/// While the block is enabled, the variables of `before` are solved before those of
+/// `after` (`solve ... before`). This changes how likely each solution is, never which
+/// values are solutions.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use. `before`
+/// and `after` point to as many variables as their counts say.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_solve_before(
+    builder: *mut CrvBuilder,
+    block: u32,
+    before: *const CrvVariable,
+    before_count: usize,
+    after: *const CrvVariable,
+    after_count: usize,
+) {
+    // SAFETY: the caller's guarantee about the builder and the arrays.
+    unsafe {
+        build(builder, |m| {
+            let before = variables(m, array(before, before_count));
+            let after = variables(m, array(after, after_count));
+            let Some(block) = m.block_id(block) else {
+                m.fail("solve_before", 0, OperandError::NoBlock(block));
+                return;
+            };
+            if let (Some(before), Some(after)) = (before, after) {
+                m.solve_before(block, &before, &after);
+            }
         })
     }
 }

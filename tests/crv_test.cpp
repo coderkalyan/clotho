@@ -20,8 +20,9 @@ TEST_CASE("libcrv solves constraints and reports that there is no solution") {
     m.constraint(c, m.less_equal(len, max_len));
     const crv::Finished finished = m.finish();
     REQUIRE(finished.model.has_value());
-    std::optional<crv::Solver> solver = crv::Solver::make(*finished.model);
-    REQUIRE(solver.has_value());
+    crv::Solver                      solver;
+    const std::optional<crv::ModelId> model = solver.add(*finished.model);
+    REQUIRE(model.has_value());
 
     std::uint64_t state  = 1;
     auto          random = [&state] {
@@ -32,13 +33,15 @@ TEST_CASE("libcrv solves constraints and reports that there is no solution") {
     };
     const std::array<std::uint8_t, 1> enabled{ 1 };
     std::array<crv::Value, 3>         values{ crv::random_value, crv::random_value, crv::known(10) };
+    // Refers to the arrays, so it follows changes of the values.
+    const crv::Part call_part = crv::part(*model, values, enabled);
     for (int call = 0; call < 100; ++call) {
-        const crv::SolveResult result = solver->solve(values, enabled, random);
+        const crv::SolveResult result = solver.solve({ &call_part, 1 }, random);
         REQUIRE(result.status == crv::Status::Solved);
         CHECK(result.values[0] <= 10);
         CHECK(result.values[2] == 10);
         CHECK((result.values[1] != 0 || result.values[0] < 4));
     }
     values = { crv::known(5), crv::known(0), crv::known(10) };
-    CHECK(solver->solve(values, enabled, random).status == crv::Status::NoSolution);
+    CHECK(solver.solve({ &call_part, 1 }, random).status == crv::Status::NoSolution);
 }
