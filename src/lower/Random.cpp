@@ -1607,9 +1607,9 @@ ir::Place Lowerer::result_slot(const RsProdItem&      item,
 }
 
 // Reserve the FunctionId of one of class `clt`'s two synthesized randomization
-// bodies, queueing both for drain_pending_bodies. The id has to exist now
+// bodies, recording the class for drain_rand_bodies. The id has to exist now
 // (compute_vtable is filling the slot with it) and the body cannot be built now
-// (see randomize_fn_).
+// (see rand_pending_).
 ir::FunctionId Lowerer::rand_body_id(const slang::ast::ClassType& clt,
                                      ir::Ref                      class_ref,
                                      ir::Ref                      return_type,
@@ -1622,16 +1622,22 @@ ir::FunctionId Lowerer::rand_body_id(const slang::ast::ClassType& clt,
     map[&clt]               = id;
     own_function(id, clt, &map == &randomize_fn_ ? ".randomize" : ".randops");
     if (randomize_fn_.contains(&clt) && randops_fn_.contains(&clt)) {
-        body_pending_.emplace_back(PendingRandBodies{ &clt, class_ref, stub_unsupported_bodies_ });
+        rand_pending_.emplace_back(&clt, class_ref);
     }
     return id;
 }
 
-// Build `clt`'s two randomization bodies.
-void Lowerer::build_rand_bodies(const slang::ast::ClassType& clt, ir::Ref class_ref) {
-    const DeclScope decl(*this, clt.getParentScope());
-    build_randomize_body(clt, class_ref, randomize_fn_.at(&clt));
-    build_randops_body(clt, class_ref, randops_fn_.at(&clt));
+// Build every deferred randomization body. Runs from the outermost
+// lower_class_type frame, where every class this lowering reached has its vtable
+// numbering; a body built here can reach a further class, whose own bodies join
+// the list and are drained by the same loop.
+void Lowerer::drain_rand_bodies() {
+    while (!rand_pending_.empty()) {
+        const auto [clt, class_ref] = rand_pending_.back();
+        rand_pending_.pop_back();
+        build_randomize_body(*clt, class_ref, randomize_fn_.at(clt));
+        build_randops_body(*clt, class_ref, randops_fn_.at(clt));
+    }
 }
 
 // The most-derived USER declaration of `pre_randomize` / `post_randomize` in
@@ -1711,6 +1717,7 @@ bool Lowerer::is_rand_handle(const RandProp& p) {
 // Step 1 solves nothing, so Assign is a draw per active variable and the result is
 // always 1. A constraint solver replaces exactly that step.
 void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref class_ref, ir::FunctionId id) {
+    const DeclScope     decl(*this, clt.getParentScope());
     const ir::SourceLoc l   = to_source_loc(clt.location);
     const ir::Ref       u64 = make_int_type(64, false);
     const ir::Ref       i32 = make_int_type(32, false);
@@ -2135,11 +2142,12 @@ ir::Index Lowerer::emit_enum_pick(std::span<const slang::SVInt> values,
 // 18.13.4, 18.13.5), whose words it hands over one at a time. One slot with an
 // opcode rather than four slots: these are rare calls, and the vtable is per class.
 void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class_ref, ir::FunctionId id) {
+    const DeclScope     decl(*this, clt.getParentScope());
     const ir::SourceLoc l   = to_source_loc(clt.location);
     const ir::Ref       u64 = make_int_type(64, false);
     MethodFrame         frame(*this, class_ref, { u64, u64 });
     hir::Builder        b(module_);
-    const ClassRand             rd = class_rand_.at(&clt); // a copy, as in build_randomize_body
+    const ClassRand     rd = class_rand_.at(&clt); // a copy, as in build_randomize_body
     if (rd.present) {
         const ir::Index self    = b.load(b.local(0, class_ref, l), l);
         const ir::Place body    = b.handle_deref(self, class_ref, l);

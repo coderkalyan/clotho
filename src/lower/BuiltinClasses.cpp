@@ -42,6 +42,9 @@ ir::Ref Lowerer::lower_process_class(const slang::ast::ClassType& clt) {
     register_shared_notifier(clt, ref, 0, /*container=*/false);
     class_rand_.emplace(&clt, ClassRand{});
     compute_vtable(clt, ref);
+    if (class_depth_ == 1) {
+        drain_rand_bodies();
+    }
     return ref;
 }
 
@@ -69,10 +72,14 @@ ir::Ref Lowerer::lower_semaphore_class(const slang::ast::ClassType& clt) {
     push_sync_body(clt, fields);
     module_.pool.set_struct_fields(fid, std::move(fields));
     register_sync_notifier(clt, ref);
-    // As in lower_process_class, the reserved randomization slots need an (empty)
-    // rand block for the generated bodies to read.
+    // Same two obligations lower_process_class has: the reserved randomization
+    // slots need an (empty) rand block for the generated bodies to read, and the
+    // outermost frame drains the ids compute_vtable reserved.
     class_rand_.emplace(&clt, ClassRand{});
     compute_vtable(clt, ref);
+    if (class_depth_ == 1) {
+        drain_rand_bodies();
+    }
     return ref;
 }
 
@@ -232,6 +239,9 @@ ir::Ref Lowerer::lower_mailbox_class(const slang::ast::ClassType& clt) {
     register_sync_notifier(clt, ref);
     class_rand_.emplace(&clt, ClassRand{});
     compute_vtable(clt, ref);
+    if (class_depth_ == 1) {
+        drain_rand_bodies();
+    }
     return ref;
 }
 
@@ -308,10 +318,13 @@ ir::Ref Lowerer::lower_weak_class(const slang::ast::ClassType& clt) {
     std::vector<ir::FieldRow> fields;
     push_weak_body(clt, ref, fields);
     module_.pool.set_struct_fields(fid, std::move(fields));
-    // As in lower_process_class: an (empty) rand block for the reserved
-    // randomization slots.
+    // The two obligations lower_process_class has: an (empty) rand block for the
+    // reserved randomization slots, and the outermost frame's drain.
     class_rand_.emplace(&clt, ClassRand{});
     compute_vtable(clt, ref);
+    if (class_depth_ == 1) {
+        drain_rand_bodies();
+    }
     abandon.committed = true;
     return ref;
 }

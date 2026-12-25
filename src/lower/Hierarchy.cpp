@@ -824,12 +824,6 @@ void Lowerer::lower_top(const InstanceSymbol& top, std::string_view prefix) {
     // Classify reuses the scope tree Collect built (Emit has not yet moved
     // it out); it only reads node pointers to walk children in order.
     lower_instance(top, prefix, Pass::Classify, &top_scope_, top.name);
-    // The randomization bodies of the classes laid out so far: a static that only
-    // they reach is initialized in the head process below, ahead of any
-    // initializer that calls randomize().
-    scope_stack_.push_back(&top_scope_);
-    drain_pending_bodies(/*rand_only=*/true);
-    scope_stack_.pop_back();
     // Whatever Collect and Classify appended (a constant table seeded or a function
     // static first reached from a continuous driver) is the top's own head process,
     // ahead of every process the Emit walk creates, as it was ahead of every
@@ -956,8 +950,6 @@ void Lowerer::lower_globals(const Compilation& comp, const RootSymbol& root) {
     for (const CompilationUnitSymbol* unit : root.compilationUnits) {
         init_static_class_props(*unit);
     }
-    // As in lower_top; a method body waits (above).
-    drain_pending_bodies(/*rand_only=*/true);
     finalize_preinit(ir::Process::no_scope);
 }
 

@@ -6523,21 +6523,9 @@ private:
 
     void build_reserved_body(const SubroutineSymbol& sub, ir::FunctionId id);
 
-    // The queued body to build next: the last one, or with `rand_only` the last of a
-    // class's randomization bodies.
-    std::optional<size_t> next_pending_body(bool rand_only) const;
+    bool has_pending_bodies() const;
 
-    void drain_pending_bodies(bool rand_only = false);
-
-    // Whether this is the Lowerer of the package and `$unit` scopes, or the only one.
-    bool is_globals() const {
-        return globals_ == nullptr || globals_ == this;
-    }
-
-    // Append a declaration initializer to preinit_, which `emit` does. The bodies
-    // that queues are built now, and the initializers of the statics they reach go
-    // ahead of it: the call it makes then sees them initialized.
-    void emit_initializer(slang::function_ref<void()> emit);
+    void drain_pending_bodies();
 
     static bool is_vif_call(const CallExpression& call);
 
@@ -6617,7 +6605,7 @@ private:
                                 ir::Ref                                                                     return_type,
                                 ankerl::unordered_dense::map<const slang::ast::ClassType*, ir::FunctionId>& map);
 
-    void build_rand_bodies(const slang::ast::ClassType& clt, ir::Ref class_ref);
+    void drain_rand_bodies();
 
     void emit_rand_hook(const slang::ast::ClassType& clt,
                         std::string_view             name,
@@ -7395,25 +7383,13 @@ private:
     // model's coverpoint expressions belong to the right instance's signals.
     ankerl::unordered_dense::map<const slang::ast::CovergroupType*, CoverDecl>  cover_decls_;
     ankerl::unordered_dense::map<const slang::ast::CovergroupType*, LowerError> cover_failed_;
-    // Bodies reserved but not yet lowered, drained at a phase boundary by
-    // drain_pending_bodies: a class's randomization bodies (rand_body_id), and the
-    // subroutines compute_vtable reserves. The flag says to reserve a subroutine
-    // rather than build it. It is set only while a vtable is being filled, which is
-    // the one place a subroutine build hangs off lowering a TYPE; every other
+    // Bodies reserved by compute_vtable but not yet lowered, and the flag that says
+    // to reserve rather than build. Set only while a vtable is being filled, which
+    // is the one place a body build hangs off lowering a TYPE; every other
     // function_id call site is a statement or an expression, already a stable point.
-    struct PendingSubroutine {
-        const SubroutineSymbol* sub;
-        ir::FunctionId          id;
-    };
-    struct PendingRandBodies {
-        const slang::ast::ClassType* clt;
-        ir::Ref                      class_ref;
-        // stub_unsupported_bodies_ where the class was laid out.
-        bool stub_unsupported;
-    };
-    using PendingBody = std::variant<PendingSubroutine, PendingRandBodies>;
-    bool                     defer_bodies_ = false;
-    std::vector<PendingBody> body_pending_;
+    // Drained at a phase boundary by drain_pending_bodies.
+    bool                                                                     defer_bodies_ = false;
+    std::vector<std::pair<const SubroutineSymbol*, ir::FunctionId>>          body_pending_;
     // Body-build failure policy (see drain_pending_bodies): true while building
     // vtable-forced bodies, where an unsupported construct in a CLASS METHOD
     // compiles to a warning plus a run-time fatal stub instead of refusing the
@@ -7495,12 +7471,15 @@ private:
     // ordinal in the base and in every class derived from it.
     ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> rand_ordinal_;
     // Class -> the FunctionIds of its two synthesized bodies. The ids are reserved by
-    // compute_vtable and the bodies are built later, by drain_pending_bodies: a body
+    // compute_vtable and the bodies are built later, by drain_rand_bodies: a body
     // dispatches into the classes its `rand` handles point at, and with a cycle
     // (`rand A next`, or a mutual pair) one of those has no vtable numbering yet at
     // the point its holder is being laid out.
     ankerl::unordered_dense::map<const slang::ast::ClassType*, ir::FunctionId> randomize_fn_;
     ankerl::unordered_dense::map<const slang::ast::ClassType*, ir::FunctionId> randops_fn_;
+    std::vector<std::pair<const slang::ast::ClassType*, ir::Ref>>              rand_pending_;
+    // Depth of the lower_class_type recursion; the outermost frame drains the list.
+    uint32_t class_depth_ = 0;
     // The built-in `process` class (LRM 9.7): the name of the hidden body field
     // holding the thread control-block pointer. Not a legal SV identifier, so it
     // cannot collide with a property name.

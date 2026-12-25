@@ -2171,28 +2171,26 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
         // frame / object happened to be mid-lowering.
         const Restore<FnCtx*>                  no_frame(fn_ctx_, nullptr);
         const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
-        emit_initializer([&] {
-            if (is_aggregate(prop.getType()) || is_unpacked_container(prop.getType())) {
-                // The shared slot is ordinary aggregate signal storage (register_signal
-                // with the lowered type, exactly like a module-level variable), so an
-                // unpacked array / queue / dynamic array / associative array
-                // initializer builds into it through the same element-wise,
-                // handle-aware path a module-level declaration initializer takes
-                // (lower_var_initializer). A plain scalar `assign` would bit-blast the
-                // container's handle instead.
-                emit_struct_store(pb.signal(sig, il), pty, *init, pb, il);
-            } else if (prop.getType().getCanonicalType().isString()) {
-                // A string assigns as a whole handle, never through coerce: an integer
-                // conversion rejects a string value outright. Mirrors emit_class_property_inits' string case.
-                const ir::Place dst = pb.signal(sig, il);
-                const ir::Index val = lower_expr(*init, pb);
-                pb.assign(dst, val, il);
-            } else {
-                const ir::Place dst = pb.signal(sig, il);
-                const ir::Index val = coerce(lower_expr(*init, pb), *init->type, pty, pb, il);
-                pb.assign(dst, val, il);
-            }
-        });
+        if (is_aggregate(prop.getType()) || is_unpacked_container(prop.getType())) {
+            // The shared slot is ordinary aggregate signal storage (register_signal
+            // with the lowered type, exactly like a module-level variable), so an
+            // unpacked array / queue / dynamic array / associative array
+            // initializer builds into it through the same element-wise,
+            // handle-aware path a module-level declaration initializer takes
+            // (lower_var_initializer). A plain scalar `assign` would bit-blast the
+            // container's handle instead.
+            emit_struct_store(pb.signal(sig, il), pty, *init, pb, il);
+        } else if (prop.getType().getCanonicalType().isString()) {
+            // A string assigns as a whole handle, never through coerce: an integer
+            // conversion rejects a string value outright. Mirrors emit_class_property_inits' string case.
+            const ir::Place dst = pb.signal(sig, il);
+            const ir::Index val = lower_expr(*init, pb);
+            pb.assign(dst, val, il);
+        } else {
+            const ir::Place dst = pb.signal(sig, il);
+            const ir::Index val = coerce(lower_expr(*init, pb), *init->type, pty, pb, il);
+            pb.assign(dst, val, il);
+        }
         home_init.commit();
     } else if (aggregate_has_field_defaults(prop.getType())) {
         // No initializer of its own: the field-level defaults its struct type

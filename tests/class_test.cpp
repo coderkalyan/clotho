@@ -255,22 +255,56 @@ TEST_CASE("class static property: initializer reading another class's static") {
     CHECK(run_capture(src) == "a=8 b=7\n");
 }
 
-// A virtual method a declaration initializer calls sees the statics it reaches
-// initialized, as a function it calls does (LRM 6.8, 8.20).
-TEST_CASE("class static property: initialized ahead of an initializer that calls a virtual method using it") {
-    constexpr std::string_view src = R"(
-        module m;
-            class C;
-                static int lim = 10;
-                int got;
-                virtual function void hook(); got = lim; lim++; endfunction
-            endclass
-            function automatic int f(); C c = new; c.hook(); return c.got; endfunction
-            int v = f();
-            initial $display("v=%0d lim=%0d", v, C::lim);
-        endmodule
-    )";
-    CHECK(run_capture(src) == "v=10 lim=11\n");
+// A static's initializer runs after the module variables and the statics it reads
+// (LRM 6.8, 8.9), whether or not the class has a virtual method or a randomize() hook,
+// and a variable initializer declared later sees it.
+TEST_CASE("class static property: initialized after what its initializer reads") {
+    SUBCASE("a module variable, in a class with a virtual method") {
+        CHECK(run_capture(R"(
+            module m;
+                int g = 5;
+                class C; static int s = g; virtual function int get(); return s; endfunction endclass
+                C c = new;
+                initial $display("s=%0d", c.get());
+            endmodule
+        )") == "s=5\n");
+    }
+    SUBCASE("an earlier static of the same class") {
+        CHECK(run_capture(R"(
+            module m;
+                class C;
+                    static C inst = new;
+                    static int id = inst.seed + 1;
+                    int seed = 41;
+                    virtual function int get(); return id; endfunction
+                endclass
+                initial $display("id=%0d", C::inst.get());
+            endmodule
+        )") == "id=42\n");
+    }
+    SUBCASE("another class's static, in a class with a randomize hook") {
+        CHECK(run_capture(R"(
+            module m;
+                class Cfg; static int limit = 100; static function int get(); return limit; endfunction endclass
+                class Pkt;
+                    static int max = Cfg::get();
+                    rand bit [7:0] x;
+                    int seen;
+                    function void pre_randomize(); seen = max; endfunction
+                endclass
+                function automatic int first();
+                    Pkt p;
+                    int lim;
+                    lim = Cfg::get();
+                    p = new;
+                    void'(p.randomize());
+                    return p.seen;
+                endfunction
+                int v = first();
+                initial $display("v=%0d max=%0d", v, Pkt::max);
+            endmodule
+        )") == "v=100 max=100\n");
+    }
 }
 
 // Zero cost: a class with NO initialized static contributes nothing to PreInit.
