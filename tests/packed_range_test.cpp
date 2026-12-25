@@ -516,16 +516,55 @@ TEST_CASE("array query functions (LRM 20.7): a constant function answers as at r
                               "00aa0000000000000003 00aaxxxxxxxxxxxxxxxx\n");
 }
 
-// LRM 20.7: a query in a constant expression needs an operand of a fixed-size type. A
-// dimension that a variable-sized operand does not have is no constant x.
-TEST_CASE("array query functions (LRM 20.7): a constant query of a variable-sized operand is an error") {
-    for (const std::string_view call : { "$size(aw, 2)", "$size(q, 5)" }) {
+// LRM 20.7: a query in a constant expression needs an operand of a fixed-size type,
+// whether or not the answer depends on what it holds.
+TEST_CASE("array query functions (LRM 20.7): a constant query of a dynamically sized operand is an error") {
+    for (const std::string_view call : { "$size(aw, 2)",
+                                         "$size(q, 5)",
+                                         "$size(q, 2)",
+                                         "$size(dd, 2)",
+                                         "$size(ai, 2)",
+                                         "$dimensions(q)" }) {
         CAPTURE(call);
-        const LowerResult r =
-          lower_text(std::format("module t; int aw[*]; int q[$]; localparam X = {}; endmodule", call));
+        const LowerResult r = lower_text(
+          std::format("module t; int aw[*]; int q[$]; int dd[][3]; int ai[int][3]; localparam X = {}; endmodule", call));
         CHECK_FALSE(r.ok);
         CHECK(r.diagnostic_text().find("not allowed in a constant expression") != std::string::npos);
     }
+}
+
+// Events are of fixed size, so their array has no second dimension to speak of: x. In a
+// constant function an answer the type gives evaluates no operand, as at run time.
+TEST_CASE("array query functions (LRM 20.7): what a constant query evaluates") {
+    constexpr std::string_view src = R"(
+        module t;
+            event e [3];
+            localparam integer N = $size(e, 2);
+            function automatic int f();
+                int q[$][$];
+                int i = 0;
+                int s = $left(q[i++]);
+                return i;
+            endfunction
+            localparam int C = f();
+            initial $display("%0d %0d %0d", N, C, f());
+        endmodule
+    )";
+    CHECK(run_capture(src) == "x 0 0\n");
+}
+
+// LRM 20.7: the return type is integer. A constant number types the call the same way in
+// a branch that a constant rules out as in any other.
+TEST_CASE("array query functions (LRM 20.7): the type does not depend on whether the branch is taken") {
+    constexpr std::string_view src = R"(
+        module t;
+            int w [longint unsigned][-3:3];
+            localparam Z = 0;
+            int z = 0;
+            initial $display("%0d %0d", $bits(Z ? $left(w, 2) : 5), $bits(z ? $left(w, 2) : 5));
+        endmodule
+    )";
+    CHECK(run_capture(src) == "32 32\n");
 }
 
 // The `iff` guard (LRM 9.4.2.3) must be honored, not dropped: a posedge with the

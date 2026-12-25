@@ -2,6 +2,8 @@
 
 #include "lower/Lowerer.h"
 
+#include "slang/ast/SystemSubroutine.h"
+
 namespace clotho::lower {
 
 // Lower a $system shell-exec call (LRM §20.17.1), returning the i32 result
@@ -889,8 +891,7 @@ std::optional<uint32_t> Lowerer::count_control_class(const Expression& ctrl) {
 // dimension number is only known at run time, or slang has no value for the operand. An
 // answer the operand's type decides is slang's (Type::getArrayQuery); the rest reads the
 // state of a variable-sized first dimension.
-ir::Index Lowerer::lower_array_query(std::string_view      name,
-                                     const CallExpression& call,
+ir::Index Lowerer::lower_array_query(const CallExpression& call,
                                      hir::Builder&         b,
                                      const ir::SourceLoc   l) {
     // The dimension number is a value, so a call in it runs.
@@ -908,13 +909,14 @@ ir::Index Lowerer::lower_array_query(std::string_view      name,
           slang::ConstantValue(v).convertToInt(call.type->getBitWidth(), call.type->isSigned(), true);
         return b.constant(svint_to_ref(typed.integer(), result_ty), l);
     };
-    const slang::parsing::KnownSystemName query = call.getKnownSystemName();
+    using Name       = slang::parsing::KnownSystemName;
+    const Name query = call.getKnownSystemName();
 
     // Dimension 1 when its size can change, from its state now: the $right, $high and
     // $size of a string, queue, dynamic array or associative array, and the $low of the
     // last.
     const auto state = [&]() -> ir::Index {
-        if (is_assoc(arr) && name != "$size") {
+        if (is_assoc(arr) && query != Name::Size) {
             // The lowest or highest allocated index, 'x if there is none.
             const slang::ast::Type& key  = *arr.type->getAssociativeIndexType();
             const ir::Place         a_lv = lower_lvalue(arr, b, Access::Read);
@@ -922,7 +924,7 @@ ir::Index Lowerer::lower_array_query(std::string_view      name,
             using Step                   = hir::Builder::AssocStep;
             const ir::Index found =
               b.convert(b.assoc_traverse(
-                          a_lv, temp.lv(b, l), name == "$low" ? Step::First : Step::Last, lower_type(*arr.type), l),
+                          a_lv, temp.lv(b, l), query == Name::Low ? Step::First : Step::Last, lower_type(*arr.type), l),
                         make_int_type(1, false),
                         false,
                         l);
@@ -934,13 +936,13 @@ ir::Index Lowerer::lower_array_query(std::string_view      name,
                                                         : b.container_size(lower_lvalue(arr, b, Access::Read), l);
         const ir::Index size     = b.convert(elements, result_ty, call.type->isSigned(), l);
         // $right and $high of an empty one are -1.
-        return name == "$size" ? size : b.binary(hir::Inst::Tag::Sub, size, constant(slang::SVInt(32, 1, true)), l);
+        return query == Name::Size ? size : b.binary(hir::Inst::Tag::Sub, size, constant(slang::SVInt(32, 1, true)), l);
     };
 
     const std::optional<int32_t> fixed_number =
       call.arguments().size() < 2 ? 1 : try_const_int(*call.arguments()[1], Fold::Runtime);
     if (fixed_number) {
-        const std::optional<slang::SVInt> known = arr.type->getArrayQuery(query, *fixed_number);
+        const std::optional<slang::SVInt> known = slang::ast::getArrayQuery(*arr.type, query, *fixed_number);
         return known ? constant(*known) : state();
     }
 
@@ -955,9 +957,8 @@ ir::Index Lowerer::lower_array_query(std::string_view      name,
     ir::Index result = constant(slang::SVInt::createFillX(32, true));
     for (int32_t k = 1; const slang::ast::Type* t = arr.type->getDimension(k); ++k) {
         const ir::Index selected = b.binary(hir::Inst::Tag::CaseEq, n, b.constant(module_.pool.put_int(nty, k), l), l);
-        if (const std::optional<slang::SVInt> known = arr.type->getArrayQuery(query, k)) {
-            const slang::ast::Type* key = t->getAssociativeIndexType();
-            if (t->isAssociativeArray() && (key == nullptr || !key->isIntegral())) {
+        if (const std::optional<slang::SVInt> known = slang::ast::getArrayQuery(*arr.type, query, k)) {
+            if (t->hasNonIntegralIndex()) {
                 b.report_if(selected, ir::ReportKind::QueryDimForbidden, l);
             }
             result = b.select(selected, constant(*known), result, l);
@@ -1786,7 +1787,7 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
     // Array query functions (LRM 20.7).
     if (name == "$dimensions" || name == "$unpacked_dimensions" || name == "$left" || name == "$right" ||
         name == "$low" || name == "$high" || name == "$increment" || name == "$size") {
-        return lower_array_query(name, call, b, l);
+        return lower_array_query(call, b, l);
     }
 
     // $isunbounded (LRM 20.6.1): 1 if the operand is the unbounded literal

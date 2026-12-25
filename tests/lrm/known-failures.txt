@@ -766,7 +766,6 @@ bug "query_functions/bits_real_illegal" #504 illegal code accepted
 bug "query_functions/bits_unpacked_union_illegal" #504 illegal code accepted
 bug "query_functions/bounds_part_select" #815 a part-select or slice keeps the selected indices as its range
 bug "query_functions/bounds_slice" #815 a part-select or slice keeps the selected indices as its range
-bug "query_functions/dimensions_constant_queue_illegal" #504 illegal code accepted
 bug "query_functions/dimensions_element_nonarray" #816 array queries count a dimension for enum, packed struct or string elements
 bug "query_functions/dimensions_enum" #816 array queries count a dimension for enum, packed struct or string elements
 bug "query_functions/isunbounded_dollar_illegal" #504 illegal code accepted
@@ -2115,7 +2114,6 @@ refused "memory_files/assoc_wildcard" #58 `$writememh` / `$writememb` are not im
 bug "memory_files/uneven_subarrays" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets
 bug "random_variables_and_randomize/interface_handle_inactive" #564 `rand_mode` acts on the object, not the handle
 bug "query_functions/dimensions_constant_enum" #816 array queries count a dimension for enum, packed struct or string elements
-bug "query_functions/dimensions_constant_string_illegal" #504 illegal code accepted
 bug "tasks_and_arguments/default_label_from_outside" #911 a default argument sees the labels of an enum declared in its own subroutine's header
 bug "tasks_and_arguments/default_own_label_illegal" #911 a default argument sees the labels of an enum declared in its own subroutine's header
 refused "memory_files/write_2state" #58 `$writememh` / `$writememb` are not implemented

@@ -1,10 +1,11 @@
 Needs slang-array-query-non-array.patch, which sorts first. The function that says which
-type supplies dimension n becomes Type::getDimension, and Type::getArrayQuery answers
+type supplies dimension n becomes Type::getDimension, and getArrayQuery answers
 what a type alone decides (IEEE 1800-2023 20.7), so that Clotho's lowering of a run-time
 dimension number follows both. A constant dimension that is out of range gives 'x instead
 of being rejected, only the selection of dimension 1 is restricted by an associative
 array's index type, $right of a signed index type has its sign bit clear, and a constant
-query needs an operand of a fixed-size type or one with a constant value. A query returns
+query of an operand with a dimension and a dynamically sized type needs its value. A query
+returns
 `integer`, not the index type, unless the index type is wider than 32 bits: then a 4-state
 type that holds its values (docs/LRM_NOTES.md, note 252). slang's own tests are changed
 to match.
@@ -12,15 +13,7 @@ to match.
 diff --git a/include/slang/ast/types/Type.h b/include/slang/ast/types/Type.h
 --- a/include/slang/ast/types/Type.h
 +++ b/include/slang/ast/types/Type.h
-@@ -9,6 +9,7 @@
- 
- #include "slang/ast/Symbol.h"
- #include "slang/numeric/ConstantValue.h"
-+#include "slang/parsing/KnownSystemName.h"
- #include "slang/syntax/SyntaxNode.h"
- #include "slang/util/LanguageVersion.h"
- 
-@@ -294,6 +295,20 @@
+@@ -294,10 +294,20 @@
      /// Returns the element type if this is an array type; otherwise returns nullptr.
      const Type* getArrayElementType() const;
  
@@ -30,21 +23,21 @@ diff --git a/include/slang/ast/types/Type.h b/include/slang/ast/types/Type.h
 +    /// dimension of its own.
 +    const Type* getDimension(int32_t n) const;
 +
-+    /// Answers the array query function @a query (IEEE 1800-2023 20.7) for dimension
-+    /// @a n of this type, where the type alone decides the answer: x for a dimension
-+    /// that is missing, that has no integral index or that is variable-sized past the
-+    /// first. Returns nullopt where the current state of a variable-sized first
-+    /// dimension is needed. The value has its natural width and signedness, not that of
-+    /// the call. $dimensions and $unpacked_dimensions ignore @a n.
-+    std::optional<SVInt> getArrayQuery(parsing::KnownSystemName query, int32_t n) const;
-+
      /// Returns the index type if this is an associative array and it has a non-wildcard
      /// index type specified. Otherwise, returns nullptr.
      const Type* getAssociativeIndexType() const;
+ 
++    /// Returns true if this is an associative array without an integral index type:
++    /// a wildcard, string or class index, for example.
++    bool hasNonIntegralIndex() const;
++
+     /// Returns true if the type can represent a string-like value; this includes
+     /// the string type itself as well as byte arrays and all integral types.
+     bool canBeStringLike() const;
 diff --git a/source/ast/types/Type.cpp b/source/ast/types/Type.cpp
 --- a/source/ast/types/Type.cpp
 +++ b/source/ast/types/Type.cpp
-@@ -859,6 +859,78 @@
+@@ -859,6 +859,24 @@
      }
  }
  
@@ -66,67 +59,92 @@ diff --git a/source/ast/types/Type.cpp b/source/ast/types/Type.cpp
 +    return nullptr;
 +}
 +
-+std::optional<SVInt> Type::getArrayQuery(parsing::KnownSystemName query, int32_t n) const {
-+    using parsing::KnownSystemName;
+ const Type* Type::getAssociativeIndexType() const {
+     const Type& t = getCanonicalType();
+     if (t.kind == SymbolKind::AssociativeArrayType)
+@@ -866,6 +884,11 @@
+     return nullptr;
+ }
+ 
++bool Type::hasNonIntegralIndex() const {
++    const Type* index = getAssociativeIndexType();
++    return isAssociativeArray() && (!index || !index->isIntegral());
++}
++
+ bool Type::canBeStringLike() const {
+     const Type& t = getCanonicalType();
+     return t.isIntegral() || t.isString() || t.isByteArray();
+diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs.cpp
+--- a/source/ast/builtins/QueryFuncs.cpp
++++ b/source/ast/builtins/QueryFuncs.cpp
+@@ -17,6 +17,66 @@
+ #include "slang/diagnostics/ConstEvalDiags.h"
+ #include "slang/diagnostics/SysFuncsDiags.h"
+ 
++namespace slang::ast {
++
++std::optional<SVInt> getArrayQuery(const Type& argType, parsing::KnownSystemName query,
++                                               int32_t n) {
 +    auto number = [](int32_t value) { return SVInt(32, uint64_t(value), true); };
 +
-+    if (query == KnownSystemName::Dimensions || query == KnownSystemName::UnpackedDimensions) {
++    if (query == parsing::KnownSystemName::Dimensions || query == parsing::KnownSystemName::UnpackedDimensions) {
 +        int32_t count = 0;
-+        while (auto type = getDimension(count + 1)) {
-+            if (query == KnownSystemName::UnpackedDimensions && !type->isUnpackedArray())
++        while (auto type = argType.getDimension(count + 1)) {
++            if (query == parsing::KnownSystemName::UnpackedDimensions && !type->isUnpackedArray())
 +                break;
 +            count++;
 +        }
 +        return number(count);
 +    }
 +
-+    const Type* type = getDimension(n);
++    const Type* type = argType.getDimension(n);
 +    if (!type)
 +        return SVInt::createFillX(32, true);
 +
 +    if (type->hasFixedRange()) {
 +        const ConstantRange range = type->getFixedRange();
 +        switch (query) {
-+            case KnownSystemName::Left:
++            case parsing::KnownSystemName::Left:
 +                return number(range.left);
-+            case KnownSystemName::Right:
++            case parsing::KnownSystemName::Right:
 +                return number(range.right);
-+            case KnownSystemName::Low:
++            case parsing::KnownSystemName::Low:
 +                return number(range.lower());
-+            case KnownSystemName::High:
++            case parsing::KnownSystemName::High:
 +                return number(range.upper());
-+            case KnownSystemName::Increment:
++            case parsing::KnownSystemName::Increment:
 +                return number(range.isDescending() ? 1 : -1);
-+            default:
++            case parsing::KnownSystemName::Size:
 +                return number(int32_t(range.width()));
++            default:
++                SLANG_UNREACHABLE;
 +        }
 +    }
 +
 +    const bool isAssoc = type->isAssociativeArray();
-+    const Type* indexType = type->getAssociativeIndexType();
-+    if (n != 1 || (isAssoc && (!indexType || !indexType->isIntegral())))
++    if (n != 1 || type->hasNonIntegralIndex())
 +        return SVInt::createFillX(32, true);
 +
-+    if (query == KnownSystemName::Left || (query == KnownSystemName::Low && !isAssoc))
++    if (query == parsing::KnownSystemName::Left || (query == parsing::KnownSystemName::Low && !isAssoc))
 +        return number(0);
-+    if (query == KnownSystemName::Increment)
++    if (query == parsing::KnownSystemName::Increment)
 +        return number(-1);
-+    if (query == KnownSystemName::Right && isAssoc) {
++    if (query == parsing::KnownSystemName::Right && isAssoc) {
 +        // The highest possible index value.
-+        SVInt highest(indexType->getBitWidth(), 0, indexType->isSigned());
++        const Type& indexType = *type->getAssociativeIndexType();
++        SVInt highest(indexType.getBitWidth(), 0, indexType.isSigned());
 +        highest.setAllOnes();
-+        return indexType->isSigned() ? highest.lshr(1) : highest;
++        return indexType.isSigned() ? highest.lshr(1) : highest;
 +    }
 +    return std::nullopt;
 +}
 +
- const Type* Type::getAssociativeIndexType() const {
-     const Type& t = getCanonicalType();
-     if (t.kind == SymbolKind::AssociativeArrayType)
-diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs.cpp
---- a/source/ast/builtins/QueryFuncs.cpp
-+++ b/source/ast/builtins/QueryFuncs.cpp
-@@ -191,28 +191,14 @@
++} // namespace slang::ast
++
+ namespace slang::ast::builtins {
+ 
+ using namespace syntax;
+@@ -191,28 +251,51 @@
      }
  };
  
@@ -140,19 +158,52 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
 -            return nullptr;
 -        type = type->getArrayElementType();
 -    }
--
++// Whether a type is dynamically sized, as $bits has it (docs of 6.24.3): a string, a
++// resizable array, a class handle, or anything that contains one.
++static bool isDynamicallySized(const Type& type) {
++    auto& ct = type.getCanonicalType();
++    if (ct.isString() || ct.isClass() || ct.isDynamicallySizedArray())
++        return true;
+ 
 -    if (type->isArray() || type->isString() ||
 -        (type->isIntegral() && (!type->isScalar() || type == &argType))) {
 -        return type;
--    }
++    if (ct.isUnpackedArray())
++        return isDynamicallySized(*ct.getArrayElementType());
++
++    if (ct.isUnpackedStruct()) {
++        for (auto field : ct.as<UnpackedStructType>().fields) {
++            if (isDynamicallySized(field->getType()))
++                return true;
++        }
+     }
 -    return nullptr;
--}
--
++    else if (ct.isUnpackedUnion()) {
++        for (auto field : ct.as<UnpackedUnionType>().fields) {
++            if (isDynamicallySized(field->getType()))
++                return true;
++        }
++    }
++    return false;
+ }
+ 
++// IEEE 1800-2023 20.7: a query is legal in a constant expression only if the type of its
++// operand is of fixed size. Outside a function, an operand that has a dimension and
++// isn't is therefore evaluated, and the query fails if it has no constant value. In a
++// constant function a call is ordinary code, which evaluates its operand only where the
++// answer depends on it, as at run time. A data type has no value.
++static bool needsConstantOperand(const EvalContext& context, const Expression& operand) {
++    return !context.inFunction() && operand.kind != ExpressionKind::DataType &&
++           operand.type->getDimension(1) && isDynamicallySized(*operand.type);
++}
++
  class ArrayQueryFunction : public SystemSubroutine {
  public:
 -    using SystemSubroutine::SystemSubroutine;
 +    explicit ArrayQueryFunction(KnownSystemName knownNameId) :
-+        SystemSubroutine(knownNameId, SubroutineKind::Function) {}
++        SystemSubroutine(knownNameId, SubroutineKind::Function) {
++        convertsResultToCallType = true;
++    }
  
 +    ConstantValue eval(EvalContext& context, const Args& args, SourceRange,
 +                       const CallExpression::SystemCallInfo&) const final;
@@ -160,7 +211,7 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
      bool isArgUnevaluated(size_t index) const final { return index == 0; }
  
      const Expression& bindArgument(size_t index, const ASTContext& context,
-@@ -230,175 +216,79 @@
+@@ -230,175 +313,81 @@
              return comp.getErrorType();
  
          // IEEE 1800-2023 20.7: an argument for which $dimensions returns 0 (a real, a
@@ -194,8 +245,9 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
                  return badArg(context, *args[1]);
  
              // Try to verify the dimension index if it's a constant.
+-            if (!context.inUnevaluatedBranch() && !checkDim(context, args, knownIndex))
 +            knownIndex.reset();
-             if (!context.inUnevaluatedBranch() && !checkDim(context, args, knownIndex))
++            if (!checkDim(context, args, knownIndex))
                  return comp.getErrorType();
          }
 -        else {
@@ -226,7 +278,8 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
 +        // Dimension 1 is the associative one: if it is the one selected, ensure that
 +        // the index type is integral.
 +        auto indexType = type.getAssociativeIndexType();
-+        if (knownIndex == 1 && (!indexType || !indexType->isIntegral())) {
++        if (knownIndex == 1 && type.hasNonIntegralIndex() &&
++            (args.size() == 1 || !context.inUnevaluatedBranch())) {
 +            context.addDiag(diag::QueryOnAssociativeWildcard, args[0]->sourceRange) << name;
 +            return comp.getErrorType();
          }
@@ -259,7 +312,7 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
 +        // on the associative dimension returns a 4-state value of the index type. With a
 +        // number only known at run time the type has to hold that and every bound of the
 +        // other dimensions, so it is signed, and one bit wider for an unsigned index.
-+        if (!indexType || !indexType->isIntegral() || indexType->getBitWidth() <= 32 ||
++        if (type.hasNonIntegralIndex() || indexType->getBitWidth() <= 32 ||
 +            (knownIndex && knownIndex != 1)) {
 +            return comp.getIntegerType();
          }
@@ -373,11 +426,12 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
 -
 -        if (*index != 1) {
 +        const Type* type = args[0]->type->getDimension(*resultIndex);
-+        if (type && !type->hasFixedRange() && *resultIndex != 1) {
++        if (type && !type->hasFixedRange() && *resultIndex != 1 &&
++            !context.inUnevaluatedBranch()) {
              context.addDiag(diag::DynamicDimensionIndex, args[0]->sourceRange)
                  << iv << args[1]->sourceRange;
              return false;
-@@ -408,138 +298,79 @@
+@@ -408,138 +397,69 @@
      }
  };
  
@@ -432,8 +486,7 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
 -}
 +    const Type& type = *args[0]->type;
 +    const Type* selected = type.getDimension(index);
-+    const bool needsState = selected && !selected->hasFixedRange();
-+    if (needsState) {
++    if (selected && !selected->hasFixedRange()) {
 +        // We can only refer to the current state of the outermost dimension,
 +        // because otherwise we won't know which subelement this refers to.
 +        if (index != 1) {
@@ -448,8 +501,7 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
 -    if (dim.hardFail)
 -        return nullptr;
 +        // This only works on associative arrays if they have an integral index type.
-+        auto indexType = selected->getAssociativeIndexType();
-+        if (selected->isAssociativeArray() && (!indexType || !indexType->isIntegral())) {
++        if (selected->hasNonIntegralIndex()) {
 +            context.addDiag(diag::QueryOnAssociativeWildcard, args[0]->sourceRange) << name;
 +            return nullptr;
 +        }
@@ -466,26 +518,19 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
 -        if (dim.map.empty())
 -            return SVInt::createFillX(dim.indexType->getBitWidth(), dim.indexType->isSigned());
 -        return dim.map.rbegin()->first;
-+    // IEEE 1800-2023 20.7: a constant expression needs an operand of a fixed-size type. A
-+    // fixed dimension of any other operand is answered from its type all the same, except
-+    // that a dimension it does not have, and any dimension of an array without an integral
-+    // index, need its value.
++    auto result = getArrayQuery(type, knownNameId, index);
 +    ConstantValue operand;
-+    const bool noIntegralIndex = type.isAssociativeArray() &&
-+                                 (!type.getAssociativeIndexType() ||
-+                                  !type.getAssociativeIndexType()->isIntegral());
-+    if (needsState || (!context.inFunction() && type.getDimension(1) && !type.isFixedSize() &&
-+                       (!selected || noIntegralIndex))) {
++    if (!result || needsConstantOperand(context, *args[0])) {
 +        operand = args[0]->eval(context);
 +        if (!operand)
 +            return nullptr;
      }
++    if (result)
++        return *result;
  
 -    return SVInt(32, uint64_t(dim.range.upper()), true);
 -}
-+    if (auto result = type.getArrayQuery(knownNameId, index))
-+        return *result;
- 
+-
 -ConstantValue LeftFunction::eval(EvalContext& context, const Args& args, SourceRange,
 -                                 const CallExpression::SystemCallInfo&) const {
 -    DimResult dim = getDim(context, args);
@@ -573,7 +618,7 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
  
      bool isArgUnevaluated(size_t) const final { return true; }
  
-@@ -561,7 +392,7 @@
+@@ -561,7 +481,7 @@
              return badArg(context, *args[0]);
  
          // Spec says we have to disallow this case.
@@ -582,7 +627,7 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
              args[0]->kind == ExpressionKind::DataType) {
              context.addDiag(diag::QueryOnDynamicType, args[0]->sourceRange) << name;
              return comp.getErrorType();
-@@ -575,18 +406,8 @@
+@@ -575,18 +495,11 @@
          if (!noHierarchical(context, *args[0]))
              return nullptr;
  
@@ -592,9 +637,11 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
 -                break;
 -            count++;
 -        }
--
++        if (needsConstantOperand(context, *args[0]) && !args[0]->eval(context))
++            return nullptr;
+ 
 -        return SVInt(32, uint64_t(count), true);
-+        return *args[0]->type->getArrayQuery(knownNameId, 1);
++        return *getArrayQuery(*args[0]->type, knownNameId, 1);
      }
 -
 -private:
@@ -602,7 +649,7 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
  };
  
  void Builtins::registerQueryFuncs() {
-@@ -596,18 +417,16 @@
+@@ -596,18 +509,16 @@
      REGISTER(Bits);
      REGISTER(Typename);
      REGISTER(IsUnbounded);
@@ -631,33 +678,51 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
 diff --git a/source/ast/expressions/CallExpression.cpp b/source/ast/expressions/CallExpression.cpp
 --- a/source/ast/expressions/CallExpression.cpp
 +++ b/source/ast/expressions/CallExpression.cpp
-@@ -680,7 +680,25 @@
+@@ -680,7 +680,13 @@
      // Delegate system calls to their appropriate handler.
      if (isSystemCall()) {
          auto& callInfo = std::get<1>(subroutine);
 -        return callInfo.subroutine->eval(context, arguments(), sourceRange, callInfo);
 +        auto result = callInfo.subroutine->eval(context, arguments(), sourceRange, callInfo);
 +
-+        // An array query answers with a value of its natural width; the type of the
-+        // call, which checkArguments picks, is what it converts to.
-+        switch (callInfo.subroutine->knownNameId) {
-+            case parsing::KnownSystemName::Left:
-+            case parsing::KnownSystemName::Right:
-+            case parsing::KnownSystemName::Low:
-+            case parsing::KnownSystemName::High:
-+            case parsing::KnownSystemName::Increment:
-+            case parsing::KnownSystemName::Size:
-+                if (result)
-+                    return result.convertToInt(type->getBitWidth(), type->isSigned(),
-+                                               type->isFourState());
-+                break;
-+            default:
-+                break;
++        if (result && callInfo.subroutine->convertsResultToCallType) {
++            return result.convertToInt(type->getBitWidth(), type->isSigned(),
++                                       type->isFourState());
 +        }
 +        return result;
      }
  
      const SubroutineSymbol& symbol = *std::get<0>(subroutine);
+diff --git a/include/slang/ast/SystemSubroutine.h b/include/slang/ast/SystemSubroutine.h
+--- a/include/slang/ast/SystemSubroutine.h
++++ b/include/slang/ast/SystemSubroutine.h
+@@ -24,6 +24,15 @@
+ /// subroutine in the language. System subroutines must be
+ /// registered with the compilation in order to be findable
+ /// via name lookup.
++/// Answers the array query function @a query (IEEE 1800-2023 20.7) for dimension @a n
++/// of @a type, where the type alone decides the answer: x for a dimension that is
++/// missing, that has no integral index or that is variable-sized past the first.
++/// Returns nullopt where the current state of a variable-sized first dimension is
++/// needed. The value has its natural width and signedness, not that of a call.
++/// $dimensions and $unpacked_dimensions ignore @a n.
++SLANG_EXPORT std::optional<SVInt> getArrayQuery(const Type& type, parsing::KnownSystemName query,
++                                                int32_t n);
++
+ class SLANG_EXPORT SystemSubroutine {
+ public:
+     using KnownSystemName = parsing::KnownSystemName;
+@@ -48,6 +57,10 @@
+     /// to the caller.
+     bool neverReturns = false;
+ 
++    /// True if eval gives a value of its own width and signedness, which the caller
++    /// converts to the type of the call.
++    bool convertsResultToCallType = false;
++
+     /// Possible ways in which the subroutine may use a `with` clause.
+     enum class WithClauseMode {
+         /// The subroutine does not use a `with` clause.
 diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
 --- a/scripts/diagnostics.txt
 +++ b/scripts/diagnostics.txt
@@ -695,14 +760,49 @@ diff --git a/tests/unittests/ast/EvalTests.cpp b/tests/unittests/ast/EvalTests.c
 diff --git a/tests/unittests/ast/SystemFuncTests.cpp b/tests/unittests/ast/SystemFuncTests.cpp
 --- a/tests/unittests/ast/SystemFuncTests.cpp
 +++ b/tests/unittests/ast/SystemFuncTests.cpp
-@@ -577,8 +577,8 @@
+@@ -503,7 +503,7 @@
+ module m;
+     logic [3:1][2:5] foo [3][][$];
+ 
+-    localparam int p1 = $left(foo, 4);  // fine
++    localparam int p1 = $left(foo, 4);  // foo is of dynamic size
+     localparam int p2 = $right(foo[0]); // not constant
+     localparam int p3 = $left(foo, p2);
+     localparam int p4 = $right(foo, p2);
+@@ -572,22 +572,24 @@
+     CHECK(p24.getValue().str() == "logic[67:0]");
+ 
+     auto& diags = compilation.getAllDiagnostics();
+-    // IEEE 1800-2023 20.7: p15 (a scalar) and p21 (a real) are legal calls.
+-    REQUIRE(diags.size() == 14);
++    // IEEE 1800-2023 20.7: p15 (a scalar) and p21 (a real) are legal calls, and a query in a
++    // constant expression needs an operand of a fixed-size type (p1).
++    REQUIRE(diags.size() == 15);
      CHECK(diags[0].code == diag::ConstEvalNonConstVariable);
-     CHECK(diags[1].code == diag::DynamicDimensionIndex);
+-    CHECK(diags[1].code == diag::DynamicDimensionIndex);
++    CHECK(diags[1].code == diag::ConstEvalNonConstVariable);
      CHECK(diags[2].code == diag::DynamicDimensionIndex);
 -    CHECK(diags[3].code == diag::DimensionIndexInvalid);
 -    CHECK(diags[4].code == diag::DimensionIndexInvalid);
-+    CHECK(diags[3].code == diag::ConstEvalNonConstVariable);
++    CHECK(diags[3].code == diag::DynamicDimensionIndex);
 +    CHECK(diags[4].code == diag::ConstEvalNonConstVariable);
      CHECK(diags[5].code == diag::ConstEvalNonConstVariable);
-     CHECK(diags[6].code == diag::TooManyArguments);
-     CHECK(diags[7].code == diag::BadSystemSubroutineArg);
+-    CHECK(diags[6].code == diag::TooManyArguments);
+-    CHECK(diags[7].code == diag::BadSystemSubroutineArg);
+-    CHECK(diags[8].code == diag::QueryOnDynamicType);
+-    CHECK(diags[9].code == diag::DynamicDimensionIndex);
+-    CHECK(diags[10].code == diag::TooManyArguments);
+-    CHECK(diags[11].code == diag::QueryOnDynamicType);
+-    CHECK(diags[12].code == diag::QueryOnAssociativeWildcard);
++    CHECK(diags[6].code == diag::ConstEvalNonConstVariable);
++    CHECK(diags[7].code == diag::TooManyArguments);
++    CHECK(diags[8].code == diag::BadSystemSubroutineArg);
++    CHECK(diags[9].code == diag::QueryOnDynamicType);
++    CHECK(diags[10].code == diag::DynamicDimensionIndex);
++    CHECK(diags[11].code == diag::TooManyArguments);
++    CHECK(diags[12].code == diag::QueryOnDynamicType);
+     CHECK(diags[13].code == diag::QueryOnAssociativeWildcard);
++    CHECK(diags[14].code == diag::QueryOnAssociativeWildcard);
+ }
+ 
+ TEST_CASE("$printtimescale, $timeunit, $timeprecision") {

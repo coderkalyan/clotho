@@ -4361,7 +4361,11 @@ Ruled by the LRM judges (Inferred).
 Maintainer's decisions:
 
 - A run-time dimension number that selects an associative dimension without an integral index
-type gives x, where a constant one is an error. `--sanitize=bounds` reports it.
+type gives x, where a constant one is an error. `--sanitize=bounds` reports it. Inside a
+constant function, such a run-time number is an error at elaboration, as the constant is.
+- A constant query needs a fixed-size type. A type is dynamically sized if it is, or holds, a
+string, a resizable array or a class handle (note 250); arrays of events, `chandle`s and virtual
+interfaces are of fixed size.
 - A query on an associative dimension whose index type is wider than 32 bits returns a 4-state
 value of that width and signedness, a deliberate departure from "The return type is integer":
 the same clause asks for the lowest and highest allocated index, which an `integer` cannot

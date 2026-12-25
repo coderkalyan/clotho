@@ -452,10 +452,10 @@ FetchContent_Declare(
   #
   # slang-array-query-run-time-dimension: exports the dimension walk of the patch above, which
   # it must follow, as Type::getDimension, and what a type alone answers as
-  # Type::getArrayQuery. IEEE 1800-2023 20.7: a constant out-of-range dimension gives 'x,
+  # getArrayQuery. IEEE 1800-2023 20.7: a constant out-of-range dimension gives 'x,
   # which slang rejected; only dimension 1 of an associative array is restricted by the index
   # type, where any constant dimension was; `$right` of a signed index type is its highest
-  # value, not all ones; a constant query of a variable-sized operand needs its value; a query
+  # value, not all ones; a constant query of a dynamically sized operand needs its value; a query
   # on an associative dimension returns `integer`, not the index type, unless the index is
   # wider than 32 bits, then a 4-state type that holds its values (LRM_NOTES 252). Not
   # upstream.
