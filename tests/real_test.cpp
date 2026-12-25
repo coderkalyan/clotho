@@ -39,14 +39,16 @@ TEST_CASE("real literals, parameters, and display formats") {
                 $display("%g", PI);
                 $display("%g", Q);
                 $display("%f", 1.0 / 3.0);
-                $display(2.0 ** -1);      // bare real: %#g, matching iverilog
+                $display(2.0 ** -1);      // bare real: %g (LRM 21.2.1.1, 20.3.3)
+                $display(1.6,, 0.0,, 1.5e10);
+                $display(s);
                 $display("%8.3f|", PI);   // C width/precision passthrough
                 $display("%-8.2e|", 12345.0);
                 $display("%e", 1e-3);
             end
         endmodule
     )");
-    CHECK(out == "1.5 0.25\n3.14159\n2.5\n0.333333\n0.500000\n   3.142|\n1.23e+04|\n1.000000e-03\n");
+    CHECK(out == "1.5 0.25\n3.14159\n2.5\n0.333333\n0.5\n1.6 0 1.5e+10\n0.25\n   3.142|\n1.23e+04|\n1.000000e-03\n");
 }
 
 TEST_CASE("real arithmetic and the LRM 11.4.3 power corners") {

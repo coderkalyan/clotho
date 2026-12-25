@@ -147,26 +147,46 @@ TEST_CASE("%m inside a named fork in a subroutine names the subroutine then the 
             end
         endmodule
     )") == "tk t.tk\ntask fork t.tsk.TF\ntk t.tk\ntask fork block t.tsk2.TF.B\n"
-           "function fork t.fn.FF\nmethod fork t.C.run.CF\n");
+           "function fork t.fn.FF\nmethod fork t.C::run.CF\n");
 }
 
 // A method is a scope of its class (LRM 21.2.1.5 names the subroutine invoking %m;
-// 8.3 makes the class a scope): `t.C.run`, as Icarus Verilog 13 prints it. The
-// defining class names a virtual method called through a base handle. Covers
-// static, constructor-adjacent randomize callbacks, a parameterized class, an
-// extern method, a nested class, a package class and a $unit class.
+// 8.3 makes the class a scope; 37.10 joins package, $unit and class scopes with
+// "::"): `t.C::run`. The defining class names a virtual method called through a base
+// handle. Covers static, constructor-adjacent randomize callbacks, a parameterized
+// class, an extern method, a nested class, a package class, a $unit class, and
+// constant `$sformatf("%m")` evaluated by slang.
 TEST_CASE("%m inside a class method names the class") {
     CHECK(run_capture(R"(
         package pk;
-            class P; function void run(); $display("pkg %m"); endfunction endclass
+            function automatic void f();
+                localparam string S = $sformatf("%m");
+                $display("pkg_fn %m %s", S);
+            endfunction
+            class P;
+                function void run();
+                    localparam string S = $sformatf("%m");
+                    $display("pkg %m %s", S);
+                endfunction
+            endclass
         endpackage
-        class U; function void run(); $display("unit %m"); endfunction endclass
+        function automatic void uf();
+            localparam string S = $sformatf("%m");
+            $display("unit_fn %m %s", S);
+        endfunction
+        class U;
+            function void run();
+                localparam string S = $sformatf("%m");
+                $display("unit %m %s", S);
+            endfunction
+        endclass
         module t;
             class B; virtual function void v(); $display("base %m"); endfunction endclass
             class C extends B;
                 rand int x;
                 function void run();
-                    $display("run %m");
+                    localparam string S = $sformatf("%m");
+                    $display("run %m %s", S);
                     begin : NB $display("block %m"); end
                     $display("sformatf %s", $sformatf("%m"));
                 endfunction
@@ -188,26 +208,74 @@ TEST_CASE("%m inside a class method names the class") {
                 pk::P p = new;
                 U u = new;
                 c.run(); c.tr(); C::s(); b.v(); c.e(); void'(c.randomize());
-                n.run(); q.run(); p.run(); u.run();
+                n.run(); q.run(); pk::f(); p.run(); uf(); u.run();
             end
         endmodule
-    )") == "run t.C.run\nblock t.C.run.NB\nsformatf t.C.run\nfork t.C.tr.F\nstatic t.C.s\n"
-           "derived t.C.v\nextern t.C.e\npre t.C.pre_randomize\npost t.C.post_randomize\n"
-           "nested t.C.N.run\nparam t.Q.run\npkg pk.P.run\nunit $unit.U.run\n");
+    )") == "run t.C::run t.C::run\nblock t.C::run.NB\nsformatf t.C::run\nfork t.C::tr.F\n"
+           "static t.C::s\nderived t.C::v\nextern t.C::e\npre t.C::pre_randomize\n"
+           "post t.C::post_randomize\nnested t.C::N::run\nparam t.Q::run\n"
+           "pkg_fn pk::f pk::f\npkg pk::P::run pk::P::run\n"
+           "unit_fn $unit::uf $unit::uf\nunit $unit::U::run $unit::U::run\n");
 }
 
-// A `%` in an instance's name is text, not a conversion: the name may be an escaped
-// identifier.
-TEST_CASE("%m prints the % of an escaped instance name literally") {
+// `%m` keeps the backslash and trailing space of escaped identifiers (including
+// keywords) and leaves valid simple identifiers bare (LRM 5.6.1, 23.6). Constant
+// `$sformatf("%m")` evaluated by slang must match. A `%` in an escaped name is
+// text, not a conversion.
+TEST_CASE("%m prints escaped names with backslash and space and keeps % literal") {
     CHECK(run_capture(R"(
         module leaf;
-            initial $display("in %m");
+            localparam string S = $sformatf("%m|");
+            initial $display("in %m|%s", S);
+        endmodule
+        module mid;
+            leaf u ();
         endmodule
         module top;
             leaf \u%d ();
             leaf \v%s ();
+            leaf \a+b ();
+            leaf \wire ();
+            leaf \cpu3 ();
+            mid \c*d ();
         endmodule
-    )") == "in top.u%d\nin top.v%s\n");
+    )") == "in top.\\u%d |top.\\u%d |\nin top.\\v%s |top.\\v%s |\n"
+           "in top.\\a+b |top.\\a+b |\nin top.\\wire |top.\\wire |\n"
+           "in top.cpu3|top.cpu3|\nin top.\\c*d .u|top.\\c*d .u|\n");
+}
+
+TEST_CASE("%m escapes generate blocks, subroutines, classes, packages and named blocks") {
+    CHECK(run_capture(R"(
+        package \p+k ;
+            function automatic void \f+n ();
+                $display("pk %m");
+            endfunction
+        endpackage
+        module leaf;
+            initial $display("arr %m");
+        endmodule
+        module top;
+            leaf \m+a [0:1] ();
+            if (1) begin : \g+1
+                initial begin : \b+1
+                    $display("blk %m");
+                end
+            end
+            for (genvar i = 0; i < 1; i++) begin : \wire
+                initial $display("gen %m");
+            end
+            class \c+1 ;
+                static function void \s+1 ();
+                    $display("cls %m");
+                endfunction
+            endclass
+            initial begin
+                \p+k ::\f+n ();
+                \c+1 ::\s+1 ();
+            end
+        endmodule
+    )") == "arr top.\\m+a [0]\narr top.\\m+a [1]\nblk top.\\g+1 .\\b+1 \n"
+           "gen top.\\wire [0]\npk \\p+k ::\\f+n \ncls top.\\c+1 ::\\s+1 \n");
 }
 
 // -- Rejections: everything unimplemented fails loudly at lower time --
@@ -741,4 +809,106 @@ TEST_CASE("$strobe and $monitor print a %p argument when the value changes (LRM 
     CHECK(run_capture(src) == "'{X} {} '{'{1}} C\n'{X} {} '{'{1}} C\n'{X} '{X} '{'{1}} C\n"
                               "'{X} '{X} '{'{1}} C\n'{X} '{2} '{'{1}} C\n'{X} '{2} '{'{1, 2}} C\n"
                               "'{X} '{2} '{'{1, 2}} C\nstrobe '{2}\n");
+}
+
+// LRM 21.2.1.6: "a null handle value shall print the word null".
+TEST_CASE("%p of null prints null") {
+    const std::string out = run_capture(R"(
+        module m;
+            bit c = 1;
+            chandle ch = null;
+            initial $display("%p %0p %p %p", null, null, c ? null : null, ch);
+        endmodule
+    )");
+    CHECK(out == "null null null null\n");
+}
+
+// LRM 6.24.1, 6.24.3, 21.2.1.6: %p prints the cast's type and value, not the operand's.
+TEST_CASE("%p honors explicit and bit-stream casts") {
+    const std::string out = run_capture(R"(
+        module m;
+            typedef bit [7:0] b8_t;
+            typedef byte ba_t[4];
+            typedef byte ba2_t[4];
+            typedef struct { byte a; byte b; } pair_t;
+            typedef struct { shortint x; } one_t;
+            typedef struct { byte a; byte b; byte c; byte d; } quad_t;
+            int iv[1] = '{32'h01020304};
+            pair_t p = '{8'h01, 8'h02};
+            ba_t b = '{1, 2, 3, 4};
+            initial begin
+                $display("%p %p %p %p %p", int'("a"), b8_t'("a"), "a", string'("a"), ba_t'(iv));
+                $display("%p %p %p %p", pair_t'(16'h0102), one_t'(p), ba_t'(quad_t'(32'h01020304)), ba2_t'(b));
+            end
+        endmodule
+    )");
+    CHECK(out == "97 97 \"a\" \"a\" '{1, 2, 3, 4}\n"
+                 "'{a:1, b:2} '{x:258} '{1, 2, 3, 4} '{1, 2, 3, 4}\n");
+}
+
+// LRM 21.2.1.7, 21.3.3, 21.2.1.1: constant %s and default formatting accept unpacked byte arrays.
+TEST_CASE("constant $sformatf formats unpacked byte arrays under %s") {
+    const std::string out = run_capture(R"(
+        module m;
+            localparam byte P[2] = '{"a", "c"};
+            localparam byte D[] = '{"x", "y"};
+            localparam byte Q[$] = '{"h", "i"};
+            localparam byte E[$] = {};
+            localparam byte Z[3] = '{0, "a", "c"};
+            localparam byte R[1:0] = '{"o", "k"};
+            localparam string L = "lit";
+            function automatic string fmt();
+                byte a[2] = '{"f", "n"};
+                return $sformatf("%s", a);
+            endfunction
+            localparam string SP = $sformatf("%s", P);
+            localparam string SD = $sformatf("%s", D);
+            localparam string SQ = $sformatf("%s", Q);
+            localparam string SE = $sformatf("%s", E);
+            localparam string SZ = $sformatf("%5s", Z);
+            localparam string SR = $sformatf("%s", R);
+            localparam string SF = fmt();
+            localparam string SL = $sformatf("%s", L);
+            initial begin
+                $display("[%s][%s][%s][%s][%s][%s][%s][%s]", SP, SD, SQ, SE, SZ, SR, SF, SL);
+                if ($sformatf("%s", P) == "ac")
+                    $display("eq");
+            end
+        endmodule
+    )");
+    CHECK(out == "[ac][xy][hi][][   ac][ok][fn][lit]\neq\n");
+}
+
+// LRM 21.2.1.6, 5.9, 10.10: constant %p matches run-time %p for strings, packed unions, and empty arrays.
+TEST_CASE("constant $sformatf %p escapes strings, prints packed unions as numbers, and prints empty arrays as {}") {
+    const std::string out = run_capture(R"(
+        module m;
+            typedef union packed { struct packed { bit [3:0] a, b; } s; bit [7:0] r; } u_t;
+            typedef int amap_t[string];
+            function automatic amap_t empty_map();
+                amap_t m;
+                return m;
+            endfunction
+            localparam string P = "a\"b\\c\n\t";
+            localparam u_t U = 8'h12;
+            localparam int Q[$] = {};
+            localparam int D[] = {};
+            localparam amap_t M = empty_map();
+            localparam int NQ[$] = '{1, 2};
+            localparam int A[string] = '{"k\"1": 5};
+            localparam string F1 = $sformatf("%p %p %p %p %p", P, U, Q, D, M);
+            localparam string F2 = $sformatf("%p %p %p", "x\"y", NQ, A);
+            initial begin
+                $display("%s", F1);
+                $display("%p %p %p %p %p", P, U, Q, D, M);
+                $display("%s", F2);
+                $display("%p %p %p", "x\"y", NQ, A);
+            end
+        endmodule
+    )");
+    CHECK(out == R"("a\"b\\c\n\t" 18 {} {} {}
+"a\"b\\c\n\t" 18 {} {} {}
+"x\"y" '{1, 2} '{"k\"1":5}
+"x\"y" '{1, 2} '{"k\"1":5}
+)");
 }

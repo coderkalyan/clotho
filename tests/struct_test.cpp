@@ -2231,3 +2231,70 @@ TEST_CASE("packed tagged union pattern in a constant function matches run time (
     CHECK(run_capture(src) == "c=1 21 99 -5 42 0 55 77 1 3 1 1 123\n"
                               "r=1 21 99 -5 42 0 55 77 1 3 1 1 123\n");
 }
+
+// LRM 7.2.2: constant evaluation initializes variables of an unpacked struct type with
+// each member's default value, including nested structs, unpacked arrays, and implicit
+// return variables. Explicit initializers override defaults, and out-of-range array
+// reads keep Table 7-1 defaults (LRM 7.4.5).
+TEST_CASE("constant function applies unpacked struct member defaults (LRM 7.2.2)") {
+    CHECK(run_capture(R"(
+        module t;
+            localparam int BASE = 10;
+            typedef struct {
+                int a = 1;
+                int b;
+                int c = BASE + 2;
+            } inner_t;
+            typedef struct {
+                inner_t x;
+                int y = 5;
+            } outer_t;
+
+            function automatic int f_local();
+                inner_t v;
+                return v.a * 100 + v.b * 10 + v.c;
+            endfunction
+
+            function automatic int f_nested();
+                outer_t o;
+                return o.x.a * 100 + o.x.c + o.y;
+            endfunction
+
+            function automatic int f_array();
+                inner_t arr[2];
+                return arr[0].a + arr[1].c;
+            endfunction
+
+            function automatic int f_explicit();
+                inner_t v = '{a: 3, b: 4, c: 7};
+                return v.a * 100 + v.b * 10 + v.c;
+            endfunction
+
+            function automatic inner_t f_ret();
+                f_ret.b = 9;
+            endfunction
+
+            function automatic int f_oob();
+                inner_t arr[2];
+                return arr[5].a;
+            endfunction
+
+            localparam int P_LOCAL    = f_local();
+            localparam int P_NESTED   = f_nested();
+            localparam int P_ARRAY    = f_array();
+            localparam int P_EXPLICIT = f_explicit();
+            localparam inner_t P_RET  = f_ret();
+            localparam int P_OOB      = f_oob();
+
+            initial begin
+                $display("%0d %0d", P_LOCAL, f_local());
+                $display("%0d %0d", P_NESTED, f_nested());
+                $display("%0d %0d", P_ARRAY, f_array());
+                $display("%0d %0d", P_EXPLICIT, f_explicit());
+                // Runtime implicit return variable defaults are tracked separately (#272).
+                $display("%0d", P_RET.a * 100 + P_RET.b * 10 + P_RET.c);
+                $display("%0d %0d", P_OOB, f_oob());
+            end
+        endmodule
+    )") == "112 112\n117 117\n13 13\n347 347\n202\n0 0\n");
+}

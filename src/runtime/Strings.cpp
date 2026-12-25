@@ -463,8 +463,8 @@ extern "C" void rt_string_atoi_base(const rt_string* s, int32_t base, uint32_t* 
     uint64_t      must64 = 0;
     uint64_t      may64  = 0;
     uint64_t      z64    = 0;
-    const uint8_t accepts =
-      static_cast<uint8_t>(NumberReader::kLeadingUnderscore | (base == 10 ? 0 : NumberReader::kUnknown));
+    const uint8_t accepts = static_cast<uint8_t>(
+      NumberReader::kLeadingUnderscore | (base == 10 ? 0 : NumberReader::kUnknown | NumberReader::kQuestion));
     NumberReader number(base, accepts, { &must64, &may64, &z64, 1 });
     number.read(str_data(s), str_data(s) + str_len(s));
     *must = static_cast<uint32_t>(must64);
