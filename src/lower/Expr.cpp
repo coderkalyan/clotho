@@ -380,7 +380,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
                 unsupported("'$' is not supported in this context");
             }
             const ir::Ref   i32  = make_int_type(32, false);
-            const ir::Index size = b.queue_size(queue_dollar_->src, queue_dollar_->qty, l);
+            const ir::Index size = b.container_size(queue_dollar_->src, l);
             return b.binary(hir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
         }
         case ExpressionKind::MinTypMax:
@@ -949,7 +949,7 @@ ir::Index Lowerer::inside_container_pred(const Expression& m,
     const TempCell  hit      = make_temp_cell(log1, "inside_hit");
     const TempCell  idx      = make_temp_cell(i32, "inside_idx");
     const TempCell  bound    = make_temp_cell(i32, "inside_n");
-    const ir::Index size     = is_queue(m) ? b.queue_size(arr, aty, l) : b.dyn_array_size(arr, aty, l);
+    const ir::Index size     = b.container_size(arr, l);
     const ir::Place hit_lv   = hit.lv(b, l);
     const ir::Index hit_init = b.constant(module_.pool.put_int(log1, 0), l);
     b.assign(hit_lv, hit_init, l);
