@@ -82,7 +82,11 @@ int run_design(const char* path) {
     if (const char* const limit = std::getenv("CLOTHO_TEST_ACTIVATION_LIMIT"); limit != nullptr) {
         config.activation_limit = std::stoull(limit);
     }
-    return clotho::ir::run_jit(*r.module, /*timings=*/nullptr, config, /*plusargs=*/{}, clotho::loc_resolver(r));
+    const int status =
+      clotho::ir::run_jit(*r.module, /*timings=*/nullptr, config, /*plusargs=*/{}, clotho::loc_resolver(r));
+    // A setup failure is a negative status. Exit with 1, as `clotho run` does: Windows'
+    // std::system returns the child's status, where -1 also means that nothing started.
+    return status < 0 ? 1 : status;
 }
 
 // Lower-design child mode: lower the file through the driver, as the LRM suites'
