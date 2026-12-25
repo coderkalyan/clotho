@@ -896,13 +896,6 @@ void BodyEmitter::emit_polls_with_suspend() {
     }
 }
 
-llvm::Value* BodyEmitter::emit_proc_mark_kill(llvm::Value* target, bool with_self, llvm::Value* chain) {
-    if (chain == nullptr) {
-        chain = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
-    }
-    return b_.CreateCall(RUNTIME_FN(rt_proc_mark_kill), { target, b_.getInt32(with_self ? 1 : 0), chain });
-}
-
 // Wake the threads `chain` marked, each once, so that each reaches its poll (LRM 9.7, 9.6.3).
 // A thread in the suspension loop is pushed (like `resume` does); the calling thread is skipped.
 void BodyEmitter::emit_proc_wake_marked(llvm::Value* chain) {
@@ -963,7 +956,8 @@ void BodyEmitter::emit_proc_wake_marked(llvm::Value* chain) {
 // `kill` and `disable fork`. The calling thread, when `target` names it, takes its own abort
 // exit: nothing else will resume it to notice the mark.
 void BodyEmitter::lower_proc_kill(llvm::Value* target, bool with_self) {
-    emit_proc_wake_marked(emit_proc_mark_kill(target, with_self));
+    emit_proc_wake_marked(
+      b_.CreateCall(RUNTIME_FN(rt_proc_mark_kill), { target, b_.getInt32(with_self ? 1 : 0) }));
     if (with_self && pcb_ != nullptr && proc_abort_exit() != nullptr) {
         auto* cont = llvm::BasicBlock::Create(ctx_, "kill.other", b_.GetInsertBlock()->getParent());
         b_.CreateCondBr(b_.CreateICmpEQ(target, pcb_), leave_blocks(0, proc_abort_exit()), cont);

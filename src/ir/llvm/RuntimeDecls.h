@@ -78,6 +78,9 @@ struct RuntimeDecls {
 
     llvm::ArrayType*      program_inst_live_arr_ty = nullptr;
 
+    // Per program instance, the control blocks of its `initial`s.
+    llvm::GlobalVariable* program_initials_gv = nullptr;
+
     // Per-group generation globals of a group that belongs to no instance, created
     // lazily; an instance's groups keep theirs in its record (RecordPart::DeferGeneration).
     std::vector<llvm::GlobalVariable*> defer_gen_gv;

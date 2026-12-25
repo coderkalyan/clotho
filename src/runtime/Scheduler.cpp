@@ -1619,13 +1619,14 @@ extern "C" void* rt_proc_alloc(void* parent) {
     return p;
 }
 
-extern "C" void* rt_proc_mark_kill(void* pcb, uint32_t with_self, void* marked) {
-    auto* root  = static_cast<rt_proc*>(pcb);
-    auto* chain = static_cast<rt_proc*>(marked);
+namespace {
+
+// Mark the live blocks of `root`'s subtree and prepend them to `chain`.
+rt_proc* proc_mark_kill(rt_proc* root, bool with_self, rt_proc* chain) {
     // Depth-first over the subtree, using `parent` to backtrack rather than a stack:
     // the tree is arbitrarily deep (a UVM phase forks per component) and this runs
     // inside a simulation step.
-    rt_proc* p = with_self != 0 ? root : root->first_child;
+    rt_proc* p = with_self ? root : root->first_child;
     while (p != nullptr) {
         const uint32_t state = p->ctl & RT_PROC_STATE_MASK;
         if (state != RT_PROC_FINISHED && state != RT_PROC_KILLED && (p->ctl & RT_PROC_ABORT) == 0) {
@@ -1650,6 +1651,20 @@ extern "C" void* rt_proc_mark_kill(void* pcb, uint32_t with_self, void* marked) 
             break;
         }
         p = p->next_sib;
+    }
+    return chain;
+}
+
+} // namespace
+
+extern "C" void* rt_proc_mark_kill(void* pcb, uint32_t with_self) {
+    return proc_mark_kill(static_cast<rt_proc*>(pcb), with_self != 0, nullptr);
+}
+
+extern "C" void* rt_proc_mark_kill_list(void* const* pcbs, uint32_t n, uint32_t with_self) {
+    rt_proc* chain = nullptr;
+    for (uint32_t i = 0; i < n; ++i) {
+        chain = proc_mark_kill(static_cast<rt_proc*>(pcbs[i]), with_self != 0, chain);
     }
     return chain;
 }

@@ -3928,8 +3928,8 @@ TEST_CASE("gc: the control blocks of fork children are released with their proce
     CHECK(rt_proc_pool_blocks() <= 512u);
 }
 
-// A chain of processes that each fork the next and end holds no block for the ended ones,
-// whether or not each took its own `process` object.
+// A chain of processes that each fork the next and end holds no block for an ended one that
+// has no `process` object, and releases the others once their objects are collected.
 TEST_CASE("gc: a chain of processes that each fork the next and end keeps few blocks") {
     const auto chain = [](bool named) {
         return std::string(R"(
@@ -3953,6 +3953,29 @@ TEST_CASE("gc: a chain of processes that each fork the next and end keeps few bl
     CHECK(rt_proc_pool_blocks() <= 64u);
     run_stats(chain(true), "n=12000\n", cadence_ordinary);
     CHECK(rt_proc_pool_blocks() <= 4096u);
+}
+
+// Collecting the object of an ended process leaves what it forked running, outside what
+// `wait fork` waits for and within what `disable fork` ends (LRM 9.6.1, 9.6.3).
+TEST_CASE("gc: the descendants of an ended process outlive its process object") {
+    constexpr std::string_view src = R"(
+        module m;
+            task automatic link();
+                automatic process p = process::self();
+                fork #50 $display("never"); join_none
+            endtask
+            initial begin
+                fork link(); join_none
+                repeat (20) #1;
+                wait fork;
+                $display("wf %0d", $time);
+                disable fork;
+                #100 $display("end");
+            end
+        endmodule
+    )";
+    run_stats(src, "wf 20\nend\n", cadence_ordinary);
+    run_stats(src, "wf 20\nend\n", cadence_stress);
 }
 
 // -- 9. Staging images are roots --------------------------------------------------

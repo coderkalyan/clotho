@@ -219,6 +219,18 @@ TEST_CASE("process: wait fork waits for immediate children, not their descendant
     CHECK(run_capture(R"(
         module t;
           initial begin
+            fork
+              fork #5; join_none
+              #10;
+            join_none
+            wait fork;
+            $display("wf %0d", $time);
+          end
+        endmodule
+    )") == "wf 10\n");
+    CHECK(run_capture(R"(
+        module t;
+          initial begin
             fork #1; #2; join_none
             do_test();
           end
@@ -373,11 +385,11 @@ TEST_CASE("process: a kill or disable ends a wait for another thread") {
           initial begin
             #3 killed.kill();
             disable b;
-            disable w;
-            $display("%s", killed.status().name());
+            #1 disable w;
+            #1 $display("%s", killed.status().name());
           end
         endmodule
-    )") == "KILLED\nleft b 3\nleft w 3\nother 10\ndone 23\ndone 23\n");
+    )") == "left b 3\nleft w 4\nKILLED\nother 10\ndone 23\ndone 24\n");
 }
 
 // 9.7: suspension does not end `await` or `wait fork`; a process whose wait is over while it is
@@ -392,7 +404,7 @@ TEST_CASE("process: a suspended process leaves await and wait fork when it is re
             wait fork;
             $display("a %0t", $time);
           end
-          initial begin b = process::self(); a.await(); $display("b %0t", $time); end
+          initial begin b = process::self(); wait (a != null); a.await(); $display("b %0t", $time); end
           initial begin #1 a.suspend(); b.suspend(); #10 a.resume(); #10 b.resume(); end
         endmodule
     )") == "a 11\nb 21\n");

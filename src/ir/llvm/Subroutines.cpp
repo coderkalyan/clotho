@@ -1288,8 +1288,8 @@ void BodyEmitter::lower_task(FunctionId id) {
     emit_pcb_acts_unlink();
     emit_fork_record_abandon();
     if (f.is_fork_child) {
-        // A fork child is a thread (LRM 9.7): publish FINISHED, re-parent children,
-        // wake `await`ers. A `disable`-ended one is KILLED.
+        // A fork child is a thread (LRM 9.7): publish FINISHED, wake `await`ers and a
+        // parent in `wait fork`. A `disable`-ended one is KILLED.
         emit_proc_disable_kill();
     }
     if (own_process) {

@@ -2287,11 +2287,14 @@ enum {
 void* rt_proc_alloc(void* parent);
 
 // Mark `pcb`'s whole live subtree for abort (LRM 9.7 `kill` ends the process "and
-// all its descendants", 9.6.3 says the same for `disable fork`) and prepend them to
-// `chain`, linked through `next_marked`; returns the new head. `with_self` is 0 for
-// `disable fork`, which kills the descendants but not the caller. A thread that has
-// already completed is skipped. Generated code then force-wakes each one exactly once.
-void* rt_proc_mark_kill(void* pcb, uint32_t with_self, void* chain);
+// all its descendants", 9.6.3 says the same for `disable fork`) and return them as a
+// chain through `next_marked`. `with_self` is 0 for `disable fork`, which kills the
+// descendants but not the caller. A thread that has already completed is skipped.
+// Generated code then force-wakes each one exactly once.
+void* rt_proc_mark_kill(void* pcb, uint32_t with_self);
+// The same for each of the `n` blocks at `pcbs`, as one chain: a program instance's
+// `initial`s (LRM 24.3, 24.7).
+void* rt_proc_mark_kill_list(void* const* pcbs, uint32_t n, uint32_t with_self);
 
 // End `pcb`'s thread: set FINISHED (or KILLED when an abort was marked). Returns the
 // `await` waiter list head, which generated code walks (the wake pushes onto a

@@ -1974,8 +1974,11 @@ private:
 
     llvm::Value* proc_pcb_slot(uint32_t proc_index);
 
-    // The threads of program instance `inst`'s `initial`s and everything they forked (LRM 24.3).
+    // End what the `initial`s of program instance `inst` forked (LRM 24.3), and with
+    // `with_self` the `initial`s too (24.7).
     void emit_program_kill(uint32_t inst, bool with_self);
+
+    llvm::GlobalVariable* program_initials_table();
 
     void emit_proc_state(uint32_t from, uint32_t to);
 
@@ -2004,9 +2007,6 @@ private:
     void emit_proc_abort_poll();
 
     void emit_polls_with_suspend();
-
-    // Mark `target`'s subtree for abort and prepend what it marked to `chain` (null: empty).
-    llvm::Value* emit_proc_mark_kill(llvm::Value* target, bool with_self, llvm::Value* chain = nullptr);
 
     void emit_proc_wake_marked(llvm::Value* chain);
 

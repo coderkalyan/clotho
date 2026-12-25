@@ -280,12 +280,40 @@ void BodyEmitter::lower_program_exit(Index i) {
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "exit.dead", fn_));
 }
 
-void BodyEmitter::emit_program_kill(uint32_t inst, bool with_self) {
-    llvm::Value* chain = nullptr;
-    for (const uint32_t p : design_.sched_state_.program_inst_procs[inst]) {
-        chain = emit_proc_mark_kill(proc_pcb_slot(p), with_self, chain);
+llvm::GlobalVariable* BodyEmitter::program_initials_table() {
+    if (decls_.program_initials_gv != nullptr) {
+        return decls_.program_initials_gv;
     }
-    emit_proc_wake_marked(chain);
+    auto* const                  ptr    = raw_ptr_ty();
+    llvm::GlobalVariable* const  blocks = proc_pcb_table();
+    std::vector<llvm::Constant*> rows;
+    for (const std::vector<uint32_t>& procs : design_.sched_state_.program_inst_procs) {
+        std::vector<llvm::Constant*> row;
+        row.reserve(procs.size());
+        for (const uint32_t p : procs) {
+            llvm::Constant* at[] = { b_.getInt32(0), b_.getInt32(p) };
+            row.push_back(llvm::ConstantExpr::getInBoundsGetElementPtr(decls_.proc_pcb_arr_ty, blocks, at));
+        }
+        auto* ty = llvm::ArrayType::get(ptr, row.size());
+        rows.push_back(new llvm::GlobalVariable(root_env_.llmod, ty, true, llvm::GlobalValue::InternalLinkage,
+                                                llvm::ConstantArray::get(ty, row), "clotho.program_initials.row"));
+    }
+    auto* ty                   = llvm::ArrayType::get(ptr, rows.size());
+    decls_.program_initials_gv = new llvm::GlobalVariable(root_env_.llmod, ty, true,
+                                                          llvm::GlobalValue::InternalLinkage,
+                                                          llvm::ConstantArray::get(ty, rows),
+                                                          "clotho.program_initials");
+    return decls_.program_initials_gv;
+}
+
+// One walk over a table, so that each site costs the same however many `initial`s there are.
+void BodyEmitter::emit_program_kill(uint32_t inst, bool with_self) {
+    auto* const table = design_.sym(program_initials_table());
+    auto* const row   = b_.CreateLoad(
+      raw_ptr_ty(), b_.CreateInBoundsGEP(raw_ptr_ty(), table, program_inst_value(inst)));
+    const auto n = static_cast<uint32_t>(design_.sched_state_.program_inst_procs[inst].size());
+    emit_proc_wake_marked(b_.CreateCall(RUNTIME_FN(rt_proc_mark_kill_list),
+                                        { row, b_.getInt32(n), b_.getInt32(with_self ? 1 : 0) }));
 }
 
 uint32_t DesignEmitter::program_inst_of(uint32_t proc_index) const {
