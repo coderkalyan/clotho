@@ -131,7 +131,6 @@ bug "procedural_continuous_assignments/illegal_force_clocking_output_variable" #
 bug "procedural_continuous_assignments/illegal_force_mixed_variable" #504 illegal code accepted
 bug "procedural_continuous_assignments/illegal_release_mixed_variable" #504 illegal code accepted
 bug "procedural_continuous_assignments/override_ref_argument" #493 the forced variable changes
-bug "procedural_continuous_assignments/release_whole_net" TODO: `release` of part of a wider net force
 bug "nets_and_resolution/interconnect_joins" #383 legal code rejected
 bug "nets_and_resolution/port_reg" #504 illegal code accepted
 bug "nets_and_resolution/strength_highz_value" #488 the z level is ignored
@@ -836,7 +835,6 @@ refused "procedural_continuous_assignments/force_class_handle" #315 force of a s
 refused "procedural_continuous_assignments/force_delayed_assignment" #108 a delayed assignment to a force target
 refused "procedural_continuous_assignments/force_in_subroutines" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/force_input_port_and_always_comb" TODO: `force` of an input or inout port target
-refused "procedural_continuous_assignments/force_net_array_element" TODO: `force` / `release` of an unpacked array or aggregate net, or of one element of an unpacked net array
 refused "procedural_continuous_assignments/force_net_concat" TODO: `force` / `release` of a concatenation
 refused "procedural_continuous_assignments/force_second_execution" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/force_string" #315 force of a string or class handle

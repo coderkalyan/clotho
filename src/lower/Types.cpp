@@ -1358,7 +1358,7 @@ bool Lowerer::net_is_read(const ValueSymbol& sym) {
 // assignment, gate output or child output port written in the module's own body, to
 // bits the port connects. A driver from outside (a hierarchical assignment) is not
 // the module's, and the port's own copy is not an assignment at all. Bits are
-// compared as the driver tracking does (net_region_of): constant and genvar selects
+// compared as the driver tracking does (net_bits): constant and genvar selects
 // of packed, multi-dimensional and unpacked-array nets are told apart, and a
 // run-time index covers the whole net. Fails closed (true) when no top is known.
 bool Lowerer::port_driven_inside(const PortSymbol& p) {
@@ -1373,13 +1373,13 @@ bool Lowerer::port_driven_inside(const PortSymbol& p) {
     }
     const Symbol*     body = &p.getParentScope()->asSymbol();
     const Expression* sel  = p.getInternalExpr();
-    const NetRegion   mine = sel != nullptr ? net_region_of(*sel, net) : kWholeNet;
+    const NetBits     mine = sel != nullptr ? net_bits(*sel, net) : whole_net();
     for (const Expression* w : it->second) {
         const auto where = write_in_.find(w);
         if (where == write_in_.end() || static_cast<const Symbol*>(where->second) != body) {
             continue;
         }
-        if (mine.overlaps(net_region_of(*w, net))) {
+        if (mine.overlaps(net_bits(*w, net))) {
             return true;
         }
     }
@@ -1389,7 +1389,7 @@ bool Lowerer::port_driven_inside(const PortSymbol& p) {
 // Whether the net `own` (one target of an output port connection) roots at has a
 // driver besides this connection that can reach the same bits: another assignment,
 // gate output or port connection, or the pull of its net type. Bits are compared as
-// the driver tracking does (net_region_of), so the instances of a generate loop that
+// the driver tracking does (net_bits), so the instances of a generate loop that
 // each drive a constant slice of one net do not count against each other; a
 // run-time index covers the whole net. Fails closed (true) when no top is known.
 bool Lowerer::other_driver_of(const Expression& own) {
@@ -1409,9 +1409,9 @@ bool Lowerer::other_driver_of(const Expression& own) {
     if (it == writes_.end()) {
         return false;
     }
-    const NetRegion mine = net_region_of(own, root);
+    const NetBits mine = net_bits(own, root);
     for (const Expression* w : it->second) {
-        if (w != &own && mine.overlaps(net_region_of(*w, root))) {
+        if (w != &own && mine.overlaps(net_bits(*w, root))) {
             return true;
         }
     }
@@ -1628,17 +1628,18 @@ ir::Signal Lowerer::register_hidden_signal_in(ir::InstanceScope& node, ir::Signa
 // The one hidden signal named `of`'s name plus `suffix`, holding storage the
 // compiler keeps beside `of`. It takes its unit and scope from `of`, so there are
 // as many of it as of `of`, whichever Lowerer of the design asks first.
-ir::Signal Lowerer::companion_signal(ir::Signal of, std::string_view suffix, ir::Ref type) {
+ir::Signal Lowerer::companion_signal(ir::Signal of, std::string_view suffix, ir::Ref type, bool is_net) {
     const auto  id  = static_cast<uint32_t>(of);
     std::string key = std::to_string(id) + std::string(suffix);
     if (const auto it = owners_->companions.find(key); it != owners_->companions.end()) {
         return it->second;
     }
     ir::SignalInfo info;
-    info.name = module_.signal(of).name + std::string(suffix);
-    info.loc  = module_.signal(of).loc;
-    info.type = type;
-    info.dir  = ir::SignalInfo::Direction::Internal;
+    info.name   = module_.signal(of).name + std::string(suffix);
+    info.loc    = module_.signal(of).loc;
+    info.type   = type;
+    info.is_net = is_net;
+    info.dir    = ir::SignalInfo::Direction::Internal;
     // A declared signal of an instance has its unit through its scope; any other
     // has it recorded.
     const auto       scope = signal_scope_.find(id);
