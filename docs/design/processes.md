@@ -193,8 +193,10 @@ export), the body tests its mark and leaves. A function has the same exit for
 this as for `$finish`: its teardown, without the copy-out. Where a fork child can
 kill, all the children are created before any runs, so the walk marks the ones
 that have not started. A function called from code that no thread runs (a
-continuous assignment, a DPI export) is passed no control block and tests that
-first. A process that reaches `process::self` or `disable fork` through a call
+continuous assignment) is passed no control block and tests that first. A DPI
+export runs in the thread that called the import, whose control block the import
+call saves for it (LRM 35.8), and so does a `$exit` there end that thread's
+program. A process that reaches `process::self` or `disable fork` through a call
 is a coroutine.
 
 An `expect` parks on a waiter list like `await`'s. A thread that leaves it by
