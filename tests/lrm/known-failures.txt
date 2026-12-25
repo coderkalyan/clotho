@@ -763,15 +763,12 @@ bug "compiler_directives/directive_over_lines" #504 illegal code accepted
 bug "compiler_directives/formal_escaped" #504 illegal code accepted
 bug "compiler_directives/formal_keyword" #504 illegal code accepted
 bug "compiler_directives/keywords_in_macro_text" #383 legal code rejected
-bug "compiler_directives/keywords_missing_interface" #791 an identifier like `endinterface` is recovered as the keyword
 bug "compiler_directives/line_after_text" #504 illegal code accepted
 bug "compiler_directives/line_with_comment" #504 illegal code accepted
 bug "compiler_directives/line_number_zero" #504 illegal code accepted
 bug "dpi/call_named_unnamed" #794 binding an unnamed formal by name crashes the compiler
 bug "dpi/export_of_import" #383 legal code rejected
-bug "dpi/export_property" #795 a property on a DPI declaration causes errors on later lines
 bug "dpi/import_no_result_type" #504 illegal code accepted
-bug "dpi/import_two_properties" #795 a property on a DPI declaration causes errors on later lines
 bug "dpi/result_enum" #383 legal code rejected
 bug "dpi/signature_agree" #383 legal code rejected
 bug "dpi/signature_packed_bounds" #504 illegal code accepted
