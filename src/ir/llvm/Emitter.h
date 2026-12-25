@@ -218,8 +218,6 @@ protected:
         ModuleEnv* saved_;
     };
 
-    std::string unit_symbol(const Instance& inst) const;
-
     // -- LLVM type helpers --
 
     llvm::IntegerType* int_ty(uint32_t width) const;
@@ -415,12 +413,6 @@ protected:
 
     static std::string normalize_shape(llvm::Function* fn, llvm::ModuleSlotTracker* mst = nullptr,
                                        bool number_inst_symbols = true);
-
-    // -- Branch feedback --
-
-    // The prefix of the symbols of root's own code (what belongs to no unit, and
-    // the link glue): a unit named like the design cannot collide with it.
-    static constexpr std::string_view kRootSymbol = "clotho.root";
 
     llvm::Constant* block_not_queued();
 
@@ -688,12 +680,6 @@ protected:
 
     // -- State --
 
-    // Each thunk group's activation counter, by group: an owner and a slot, or
-    // slot -1 for none.
-    struct FeedbackCounter {
-        uint32_t owner = 0;
-        int64_t  slot  = -1;
-    };
     // The program instance whose exit a body reaches (LRM 24.3), or one of these.
     static constexpr uint32_t kNoProgramInst = ~0u;
     // LRM 24.7. Refused when reached by multiple program instances or design code.

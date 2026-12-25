@@ -92,7 +92,7 @@ ModuleEnv* DesignEmitter::subroutine_env(FunctionId id) {
 
 std::string DesignEmitter::subroutine_base(const Function& f) {
     if (const uint32_t a = subroutine_anchor(f); a != SignalSlot::no_anchor) {
-        return unit_symbol(tree_[a]);
+        return tree_.code_symbol(a);
     }
     return f.unit_key.empty() ? std::string(kRootSymbol) : f.unit_key;
 }
@@ -134,7 +134,7 @@ std::vector<uint64_t> DesignEmitter::subroutine_key(uint32_t f, const std::vecto
         } else {
             key.push_back(c == id ? 0 : reinterpret_cast<uintptr_t>(fn_decls_[static_cast<uint32_t>(c)]));
         }
-        key.push_back(callee_may_finish(c) ? 1 : 0);
+        key.push_back(queries_->may_finish(c) ? 1 : 0);
     }
     return key;
 }

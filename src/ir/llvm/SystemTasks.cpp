@@ -360,8 +360,8 @@ void BodyEmitter::emit_finish_exit() {
     b_.CreateBr(fn_exit_->teardown_bb);
 }
 
-void BodyEmitter::emit_finish_check(bool callee_may_finish) {
-    if (!callee_may_finish) {
+void BodyEmitter::emit_finish_check(Index call) {
+    if (!design_.queries_->call_may_finish(*ir_, call)) {
         return;
     }
     auto* leave = llvm::BasicBlock::Create(ctx_, "finish.leave", fn_);
@@ -371,15 +371,6 @@ void BodyEmitter::emit_finish_check(bool callee_may_finish) {
     b_.SetInsertPoint(leave);
     emit_finish_exit();
     b_.SetInsertPoint(go);
-}
-
-bool DesignEmitter::callee_may_finish(FunctionId id) const {
-    return queries_->may_finish(id);
-}
-
-// Any virtual call is treated as may-finish when any may-finish subroutine exists.
-bool DesignEmitter::virtual_call_may_finish() const {
-    return queries_->any_fn_may_finish();
 }
 
 void BodyEmitter::lower_finish(Index i) {
