@@ -215,7 +215,6 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
             return cached->second;
         }
     }
-    check_default_base_ctor(clt);
     t.element         = base_ref;
     const ir::Ref ref = module_.pool.put(ir::Item{ t });
     bind_class_type(clt, ref);
@@ -1310,37 +1309,6 @@ void Lowerer::emit_base_construction(const slang::ast::ClassType&       clt,
     if (base.base != nullptr) {
         emit_ctor_call(*base.base, base.ctor, base.actuals, handle, b, l);
     }
-}
-
-// 8.18 hides a local constructor from subclasses, so the class cannot be extended
-// (8.17 NOTE 1). slang checks every way of reaching it but `default`.
-void Lowerer::check_default_base_ctor(const slang::ast::ClassType& clt) {
-    const slang::ast::SubroutineSymbol* const own = clt.getConstructor();
-    if (own == nullptr || !own->flags.has(slang::ast::MethodFlags::DefaultedSuperArg)) {
-        return;
-    }
-    const slang::ast::ClassType&              base = *base_class_of(clt);
-    const slang::ast::SubroutineSymbol* const ctor = base.getConstructor();
-    if (ctor == nullptr || ctor->visibility != slang::ast::Visibility::Local ||
-        slang::ast::Lookup::isVisibleFrom(*ctor, clt)) {
-        return;
-    }
-    // The `default` is in the extends specifier or in the written argument list.
-    const auto&        extends = *clt.getSyntax()->as<slang::syntax::ClassDeclarationSyntax>().extendsClause;
-    slang::SourceRange where   = extends.sourceRange();
-    if (extends.defaultedArg != nullptr) {
-        where = extends.defaultedArg->sourceRange();
-    } else if (const auto* syntax = own->getSyntax()) {
-        for (const auto* port : syntax->as<slang::syntax::FunctionDeclarationSyntax>().prototype->portList->ports) {
-            if (port->kind == slang::syntax::SyntaxKind::DefaultFunctionPort) {
-                where = port->sourceRange();
-            }
-        }
-    }
-    throw LowerError{ ErrorReason::Illegal,
-                      "'default' cannot call the constructor of class '" + std::string(base.name) +
-                        "': it is declared 'local' (LRM 8.18)",
-                      to_source_span(where) };
 }
 
 // Apply a class's non-static property default initializers to a freshly-new'd

@@ -1946,3 +1946,55 @@ TEST_CASE("enum label forward reference in classes and bind directives") {
     )")
             .find("used before its declaration") != std::string::npos);
 }
+
+// LRM 8.17, 8.18: `default` cannot reach a local base constructor (even in an unused
+// class) or inherit a default value that refers to a local member through a handle.
+TEST_CASE("default constructor checks visibility of base constructor and default expressions") {
+    CHECK(fails(R"(
+        class Base; local function new(int a); endfunction endclass
+        class A extends Base(default);
+          static int n = 3;
+          static function int f(); return n; endfunction
+        endclass
+        module t; initial $display("%0d", A::f()); endmodule
+    )")
+            .find("local") != std::string::npos);
+
+    CHECK(fails(R"(
+        class Base; local function new(int a = 1); endfunction endclass
+        class A extends Base;
+          function new(int x, default); endfunction
+        endclass
+        module t; endmodule
+    )")
+            .find("local") != std::string::npos);
+
+    CHECK(fails(R"(
+        class Base;
+          local int loc = 5;
+          static Base inst;
+          int v;
+          function new(int a = (inst == null) ? 1 : inst.loc); v = a; endfunction
+        endclass
+        class A extends Base(default); endclass
+        module t;
+          A a, b;
+          initial begin a = new; Base::inst = a; b = new; $display("%0d", b.v); end
+        endmodule
+    )")
+            .find("local") != std::string::npos);
+
+    CHECK(run_capture(R"(
+        class Base;
+          protected int p = 5;
+          static Base inst;
+          int v;
+          protected function new(int a = (inst == null) ? 1 : inst.p); v = a; endfunction
+        endclass
+        class A extends Base(default); endclass
+        module t;
+          A a, b;
+          initial begin a = new; Base::inst = a; b = new; $display("%0d", b.v); end
+        endmodule
+    )") == "5\n");
+}

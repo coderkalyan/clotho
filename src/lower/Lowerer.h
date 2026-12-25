@@ -6239,8 +6239,6 @@ private:
                                 ir::SourceLoc                      l,
                                 std::span<const Expression* const> passed = {});
 
-    void check_default_base_ctor(const slang::ast::ClassType& clt);
-
     void emit_class_property_inits(const slang::ast::ClassType& clt,
                                    ir::Index                    handle,
                                    ir::Ref                      class_ref,
