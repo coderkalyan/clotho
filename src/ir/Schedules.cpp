@@ -36,33 +36,9 @@ bool schedules_event(const Module& m, const Ir& ir, Index i) {
     }
 }
 
-CallerKind caller_of(const Process& p) {
-    if (p.spawn_root) {
-        return CallerKind::Allowed;
-    }
-    if (p.event_net) {
-        return CallerKind::EventControl;
-    }
-    switch (p.activation) {
-        case Activation::PreInit:
-            return CallerKind::StaticInit;
-        case Activation::Preponed:
-            return CallerKind::Sampling;
-        case Activation::Observed:
-            return CallerKind::Observed;
-        case Activation::ReNba:
-            return CallerKind::ClockDrive;
-        case Activation::Final:
-            return CallerKind::Final;
-        default:
-            // Every remaining shape is a continuous driver: an `assign`, a net-declaration
-            // assignment, a gate, a port copy, a wire resolver.
-            return CallerKind::Continuous;
-    }
-}
-
 const CallerDesc& describe(CallerKind kind) {
-    static constexpr std::array<CallerDesc, 9> kDescs{ {
+    static constexpr std::array<CallerDesc, 10> kDescs{ {
+      { "a body of no process", false },
       { "an initial or always procedure", false },
       { "a static variable initializer", false },
       { "an assertion sampling process", false },

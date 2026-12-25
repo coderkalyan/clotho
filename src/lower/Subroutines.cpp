@@ -1778,6 +1778,8 @@ ir::FunctionId Lowerer::build_deferred_body(std::span<const Expression* const> a
                                        .arg_dirs    = {},
                                        .local_types = std::move(ctx.local_types),
                                        .is_task     = true,
+                                       // It runs in Postponed, with no thread of its own.
+                                       .caller_kind = ir::CallerKind::Postponed,
                                        .ir          = b.finish() });
     if (failure) {
         throw *failure;

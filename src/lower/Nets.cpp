@@ -1354,6 +1354,7 @@ void Lowerer::emit_wire_resolvers() {
             body = pb.finish();
         }
         add_process(ir::Process{ .activation    = ir::Activation::Always,
+                                 .caller_kind   = ir::CallerKind::Continuous,
                                  .wait_events   = std::move(wait_events),
                                  .self_start    = true,
                                  .reactive_home = reactive_home,
@@ -1508,6 +1509,7 @@ void Lowerer::add_continuous_process(std::vector<ir::WaitEvent> wait_events,
         wait_events.push_back(ir::WaitEvent{ .signal = site, .edge = ir::Edge::Any });
     }
     add_process(ir::Process{ .activation    = ir::Activation::Always,
+                             .caller_kind   = ir::CallerKind::Continuous,
                              .wait_events   = std::move(wait_events),
                              .self_start    = true,
                              .reactive_home = reactive_home || in_program_,
@@ -2561,6 +2563,7 @@ Lowerer::GateInput Lowerer::lower_gate_input(const Expression& e, std::string_vi
         wait_events.push_back(ir::WaitEvent{ .signal = s, .edge = ir::Edge::Any });
     }
     add_process(ir::Process{ .activation  = ir::Activation::Always,
+                             .caller_kind = ir::CallerKind::Continuous,
                              .wait_events = std::move(wait_events),
                              .self_start  = true,
                              .span        = ir::SourceSpan{ l, l },

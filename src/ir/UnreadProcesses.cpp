@@ -358,7 +358,7 @@ void remove_unread_processes(Design& design) {
         // assignment, whose only effect is storing. Such a body always finishes;
         // what can keep a time step from ending is a set of them waking one
         // another, which keep_wake_cycles keeps. Which region a body runs in
-        // (reactive_home) and whether it could spawn (spawn_root, a call's
+        // (reactive_home) and whether it could spawn (caller_kind, a call's
         // question) do not matter to a body with no effect.
         std::vector<BodyUses> body(np);
         std::vector<uint8_t>  removable(np, 0);

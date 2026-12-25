@@ -298,12 +298,10 @@ struct WaitEvent {
     bool operator==(const WaitEvent&) const = default;
 };
 
-// One lowered process plus the metadata the IR body itself does not carry: how
-// it is activated and the wait events that wake it.
-// What makes the thread that runs a body one that may not schedule an event: LRM 13.4.4
-// lets only a thread of an initial or always procedure call a function that does
-// (ir/Schedules.h).
+// What thread runs a body. LRM 13.4.4 lets only a thread of an initial or always procedure
+// call a function that schedules an event (ir/Schedules.h).
 enum class CallerKind : uint8_t {
+    Unset, // no process: lowering states one for each
     Allowed,
     StaticInit,
     Sampling,
@@ -315,6 +313,8 @@ enum class CallerKind : uint8_t {
     Postponed,
 };
 
+// One lowered process plus the metadata the IR body itself does not carry: how
+// it is activated and the wait events that wake it.
 struct Process {
     // Whether the process runs once at startup or re-arms on its wait events.
     Activation activation = Activation::Always;
@@ -380,20 +380,13 @@ struct Process {
     // Activation::Reactive and deliberately treat a reactive-home process as
     // NON-originating -- correct on the clause, not conservative.
     bool reactive_home = false;
-    // Whether code this process runs may spawn a background process — a
-    // `fork … join_none` inside a FUNCTION it calls (LRM 13.4.4). The LRM allows
-    // that only when "the thread calling the function is created by an initial
-    // procedure, always procedure, or fork block from one of those procedures",
-    // and requires an error otherwise, so this separates the two populations
-    // `Activation` conflates: a user `always` and a continuous assignment are both
-    // Activation::Always, and only the first is a procedure. False for every
-    // compiler-synthesized process, and for a `final` block, which is neither an
-    // initial nor an always procedure and runs after the drain has ended (a child
-    // pushed there could never be resumed). Read by check_spawn_roots.
-    bool spawn_root = false;
-    // Set where this body may reach a scheduling statement and its thread may not: the
-    // backend names the thread around each call, for that statement to test.
-    CallerKind caller = CallerKind::Allowed;
+    // What thread this body is (LRM 13.4.4). A user `always` and a continuous assignment
+    // are both Activation::Always, and only the first may schedule an event through a call.
+    // `final` may not: it runs after the drain has ended.
+    CallerKind caller_kind = CallerKind::Unset;
+    // The backend names the thread around each call of this body, for the statements it may
+    // reach to test (rt_schedule_check).
+    bool names_caller = false;
     // This body writes a `fork` that stops the run if its thread may not.
     bool checks_schedule = false;
     // Drives the net that an event control over an expression waits on (Lowerer::synth_event_net).
@@ -741,13 +734,16 @@ struct Function {
     // layout the instance record must describe for the substitution to be sound.
     bool   takes_iface_ctx = false;
     Signal ctx_member{ 0 };
-    // True for a task: lowered as a coroutine that may suspend on timing controls.
-    // As Process::caller, for a body the runtime calls with no thread of its own ($strobe and
-    // $monitor arguments).
-    CallerKind caller = CallerKind::Allowed;
-    // A forbidden thread may run this body, so each statement in it that schedules an event
-    // tests for one.
+    // As Process's, for a body the runtime runs with no thread of its own ($strobe and
+    // $monitor arguments). Any other function runs on its caller's: Allowed.
+    CallerKind caller_kind  = CallerKind::Allowed;
+    bool       names_caller = false;
+    // A thread that may not schedule an event may run this body, so each statement in it
+    // that does tests for one.
     bool checks_schedule = false;
+    // Running it can reach a statement that schedules an event.
+    bool may_schedule = false;
+    // True for a task: lowered as a coroutine that may suspend on timing controls.
     bool is_task = false;
     // True for a synthetic fork-child body (LRM 9.3.2): a coroutine spawned at a
     // `fork`, whose completion epilogue decrements a shared join record and wakes
@@ -1228,20 +1224,34 @@ public:
         signals_[static_cast<uint32_t>(s)].type = type;
     }
 
-    void set_process_caller(size_t process, CallerKind kind) {
-        processes_[process].caller = kind;
+    void set_process_names_caller(size_t process) {
+        processes_[process].names_caller = true;
     }
 
     void set_process_checks_schedule(size_t process) {
         processes_[process].checks_schedule = true;
     }
 
-    void set_function_caller(FunctionId id, CallerKind kind) {
-        functions_[static_cast<uint32_t>(id)].caller = kind;
+    void set_function_names_caller(FunctionId id) {
+        functions_[static_cast<uint32_t>(id)].names_caller = true;
     }
 
     void set_function_checks_schedule(FunctionId id) {
         functions_[static_cast<uint32_t>(id)].checks_schedule = true;
+    }
+
+    void set_function_may_schedule(FunctionId id) {
+        functions_[static_cast<uint32_t>(id)].may_schedule = true;
+    }
+
+    // Lowering failed somewhere, so what the module says of the design has holes: a class
+    // may lack its descriptor. Nothing simulates such a module.
+    void set_incomplete() {
+        incomplete_ = true;
+    }
+
+    bool incomplete() const {
+        return incomplete_;
     }
 
     void mark_clocking_pend(Signal s) {
@@ -1439,6 +1449,7 @@ public:
 
 private:
     // Signal table; index == Signal handle.
+    bool                    incomplete_ = false;
     std::vector<SignalInfo> signals_;
     // Lowered processes, in creation order.
     std::vector<Process> processes_;

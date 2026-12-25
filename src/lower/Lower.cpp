@@ -679,7 +679,7 @@ void check_spawn_roots(ir::Module& m, bool classes_complete, std::vector<Diagnos
         }
     }
     const bool forking_process = std::ranges::any_of(m.processes(), [&](const ir::Process& p) {
-        return ir::caller_of(p) != ir::CallerKind::Allowed && first_at(p.ir, is_fork).has_value();
+        return p.caller_kind != ir::CallerKind::Allowed && first_at(p.ir, is_fork).has_value();
     });
     if (events.empty() && !forking_process) {
         return;
@@ -721,7 +721,7 @@ void check_spawn_roots(ir::Module& m, bool classes_complete, std::vector<Diagnos
 
     for (size_t k = 0; k < m.processes().size(); ++k) {
         const ir::Process&   p    = m.processes()[k];
-        const ir::CallerKind kind = ir::caller_of(p);
+        const ir::CallerKind kind = p.caller_kind;
         if (kind == ir::CallerKind::Allowed) {
             continue;
         }
@@ -737,7 +737,7 @@ void check_spawn_roots(ir::Module& m, bool classes_complete, std::vector<Diagnos
         bool       refused = false;
         const bool may     = judge(calls.sites(p), kind, refused);
         if (!refused && (may || writes_fork)) {
-            m.set_process_caller(k, kind);
+            m.set_process_names_caller(k);
             if (writes_fork) {
                 m.set_process_checks_schedule(k);
             }
@@ -760,7 +760,7 @@ void check_spawn_roots(ir::Module& m, bool classes_complete, std::vector<Diagnos
             judged[static_cast<uint32_t>(body)] = true;
             bool refused                        = false;
             if (judge(calls.sites(body), ir::CallerKind::Postponed, refused)) {
-                m.set_function_caller(body, ir::CallerKind::Postponed);
+                m.set_function_names_caller(body);
             }
         }
     };

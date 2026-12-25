@@ -98,7 +98,8 @@ struct MemberState {
     // In a thunk, the block its $finish exits share, built by the first of them
     // (emit_finish_exit). It releases this member's temporaries.
     llvm::BasicBlock* finish_bb = nullptr;
-    // LRM 13.4.4, as Process::caller and checks_schedule say for this body.
+    // LRM 13.4.4: the thread to name around the calls of this body (Allowed: none), and
+    // whether its statements that schedule test the running thread.
     CallerKind caller          = CallerKind::Allowed;
     bool       checks_schedule = false;
 };

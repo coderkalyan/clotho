@@ -1578,7 +1578,8 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
     // previous tick's sample rather than this one's.
     emit_history_shift(hist, edge, b, l);
 
-    add_process(ir::Process{ .activation = ir::Activation::Observed,
+    add_process(ir::Process{ .activation  = ir::Activation::Observed,
+                             .caller_kind = ir::CallerKind::Observed,
                              // Not a subscription: an Observed process is resumed once
                              // per time slot, never woken by a net event. Kept as the
                              // record of which event delimits this monitor's cycle --
@@ -2088,6 +2089,7 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
     emit_history_shift(hist, edge, b, l);
 
     add_process(ir::Process{ .activation  = ir::Activation::Observed,
+                             .caller_kind = ir::CallerKind::Observed,
                              .wait_events = { ir::WaitEvent{ .signal = mon.clock, .edge = mon.edge } },
                              .self_start  = false,
                              .span        = mon.span,
@@ -2330,8 +2332,11 @@ void Lowerer::emit_monitor_finish(const ir::AssertionMonitor& mon,
 
     if (mon.tracking == ir::AssertionTracking::Counted) {
         emit_counted_finish(mon, st, act, b, l);
-        add_process(ir::Process{
-          .activation = ir::Activation::Final, .span = mon.span, .ir = b.finish(), .scope = cur_scope_id() });
+        add_process(ir::Process{ .activation  = ir::Activation::Final,
+                                 .caller_kind = ir::CallerKind::Final,
+                                 .span        = mon.span,
+                                 .ir          = b.finish(),
+                                 .scope       = cur_scope_id() });
         return;
     }
 
@@ -2390,8 +2395,11 @@ void Lowerer::emit_monitor_finish(const ir::AssertionMonitor& mon,
         b.cond(held, then_region, else_region, l, /*unlikely=*/true);
     }
 
-    add_process(
-      ir::Process{ .activation = ir::Activation::Final, .span = mon.span, .ir = b.finish(), .scope = cur_scope_id() });
+    add_process(ir::Process{ .activation  = ir::Activation::Final,
+                             .caller_kind = ir::CallerKind::Final,
+                             .span        = mon.span,
+                             .ir          = b.finish(),
+                             .scope       = cur_scope_id() });
 }
 
 } // namespace clotho::lower

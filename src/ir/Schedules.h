@@ -22,9 +22,6 @@ namespace clotho::ir {
 // 175).
 bool schedules_event(const Module& m, const Ir& ir, Index i);
 
-// The kind of thread that runs `p`.
-CallerKind caller_of(const Process& p);
-
 struct CallerDesc {
     const char* name; // "a continuous assignment"
     // Only a `fork` is an error: whether 13.4.4 forbids the rest there is open (#351).
