@@ -25,3 +25,7 @@ all = { level = "warn", priority = -1 }
 dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"
+
+[profile.test]
+# The exhaustive tests of the narrowing rules need it.
+opt-level = 2

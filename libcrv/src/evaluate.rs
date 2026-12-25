@@ -66,7 +66,7 @@ pub(crate) fn evaluate(
 
 /// The result of a one-operand operator on the width and value of its operand. The
 /// caller cuts it to the width of the expression.
-pub(crate) fn unary(operator: UnaryOperator, (width, value): (Width, Option<u64>)) -> Option<u64> {
+fn unary(operator: UnaryOperator, (width, value): (Width, Option<u64>)) -> Option<u64> {
     let value = value?;
     Some(match operator {
         UnaryOperator::Not => !value,
