@@ -2386,11 +2386,11 @@ TEST_CASE("a pure virtual method can be named where the call is not evaluated") 
             virtual function byte f(); return 7; endfunction
             function void go();
                 var type(C::f()) v = 8'h85;
-                $display("%0d %0d", $bits(C::f()), v);
+                $display("%0d %0d", $bits(C::f() + 16'd0), v);
             endfunction
         endclass
         module t; D d = new; initial d.go(); endmodule
-    )") == "8 -123\n");
+    )") == "16 -123\n");
 }
 
 // LRM 8.21: a pure virtual method has no implementation, so a call that names it through `super`
@@ -2403,6 +2403,14 @@ TEST_CASE("a pure virtual method cannot be called through super or a class scope
         module t; D d = new; initial $display(d.f()); endmodule
     )");
     CHECK(direct.find("pure virtual method 'f'") != std::string::npos);
+
+    // The method that makes such a call need not be called itself for the design to be illegal.
+    const std::string never = fails(R"(
+        virtual class C; pure virtual function int f(); endclass
+        class D extends C; virtual function int f(); return (super.f()); endfunction endclass
+        module t; endmodule
+    )");
+    CHECK(never.find("pure virtual method 'f'") != std::string::npos);
 
     CHECK(fails(R"(
         virtual class C; pure virtual function int f(); endclass
