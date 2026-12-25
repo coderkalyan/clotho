@@ -465,10 +465,11 @@ std::optional<ir::Index> Lowerer::lower_iterator_index(const CallExpression& cal
         return std::nullopt;
     }
     if (args.size() > 1 &&
-        const_uint(*args[1], "the dimension argument of an iterator index method (LRM 7.12.1)") != 1) {
-        // TODO: `item.index(d)` for d > 1 needs multidimensional array
-        // manipulation methods, which need multidimensional dynamic arrays.
-        unsupported("the iterator index method is only supported for dimension 1");
+        const_uint(*args[1], "the dimension argument of an iterator index method (LRM 7.12.4)") != 1) {
+        // LRM 7.12.4: an array method iterator visits dimension 1 only, so it
+        // has no index for any other dimension.
+        cur_range_ = call.sourceRange;
+        illegal("the iterator index method is only valid for dimension 1 (LRM 7.12.4)");
     }
     for (size_t k = iter_stack_.size(); k-- > 0;) {
         if (iter_stack_[k].var == &sym) {
@@ -614,6 +615,15 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
         illegal("array method '" + std::string(name) +
                 "' needs a `with` clause whose value can be compared: the relational operators are not "
                 "defined for an unpacked struct or array (LRM 7.12.1, 7.12.3)");
+    }
+    if ((name == "min" || name == "max" || name == "unique" || name == "unique_index") && !kty.isNumeric() &&
+        !kty.getCanonicalType().isString()) {
+        // LRM 7.12.1: min, max, unique and unique_index require relational operators
+        // (<, >, ==), which are not defined for class handles (8.4), chandles, events
+        // or virtual interfaces.
+        cur_range_ = iter_expr != nullptr ? iter_expr->sourceRange : call.sourceRange;
+        illegal("array method '" + std::string(name) +
+                "' needs a `with` clause whose value has relational operators defined (LRM 7.12.1)");
     }
     const ir::Ref   i32   = make_int_type(32, false);
     const ir::Ref   bit1  = make_int_type(1, false);
