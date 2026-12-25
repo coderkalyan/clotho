@@ -147,26 +147,46 @@ TEST_CASE("%m inside a named fork in a subroutine names the subroutine then the 
             end
         endmodule
     )") == "tk t.tk\ntask fork t.tsk.TF\ntk t.tk\ntask fork block t.tsk2.TF.B\n"
-           "function fork t.fn.FF\nmethod fork t.C.run.CF\n");
+           "function fork t.fn.FF\nmethod fork t.C::run.CF\n");
 }
 
 // A method is a scope of its class (LRM 21.2.1.5 names the subroutine invoking %m;
-// 8.3 makes the class a scope): `t.C.run`, as Icarus Verilog 13 prints it. The
-// defining class names a virtual method called through a base handle. Covers
-// static, constructor-adjacent randomize callbacks, a parameterized class, an
-// extern method, a nested class, a package class and a $unit class.
+// 8.3 makes the class a scope; 37.10 joins package, $unit and class scopes with
+// "::"): `t.C::run`. The defining class names a virtual method called through a base
+// handle. Covers static, constructor-adjacent randomize callbacks, a parameterized
+// class, an extern method, a nested class, a package class, a $unit class, and
+// constant `$sformatf("%m")` evaluated by slang.
 TEST_CASE("%m inside a class method names the class") {
     CHECK(run_capture(R"(
         package pk;
-            class P; function void run(); $display("pkg %m"); endfunction endclass
+            function automatic void f();
+                localparam string S = $sformatf("%m");
+                $display("pkg_fn %m %s", S);
+            endfunction
+            class P;
+                function void run();
+                    localparam string S = $sformatf("%m");
+                    $display("pkg %m %s", S);
+                endfunction
+            endclass
         endpackage
-        class U; function void run(); $display("unit %m"); endfunction endclass
+        function automatic void uf();
+            localparam string S = $sformatf("%m");
+            $display("unit_fn %m %s", S);
+        endfunction
+        class U;
+            function void run();
+                localparam string S = $sformatf("%m");
+                $display("unit %m %s", S);
+            endfunction
+        endclass
         module t;
             class B; virtual function void v(); $display("base %m"); endfunction endclass
             class C extends B;
                 rand int x;
                 function void run();
-                    $display("run %m");
+                    localparam string S = $sformatf("%m");
+                    $display("run %m %s", S);
                     begin : NB $display("block %m"); end
                     $display("sformatf %s", $sformatf("%m"));
                 endfunction
@@ -188,12 +208,14 @@ TEST_CASE("%m inside a class method names the class") {
                 pk::P p = new;
                 U u = new;
                 c.run(); c.tr(); C::s(); b.v(); c.e(); void'(c.randomize());
-                n.run(); q.run(); p.run(); u.run();
+                n.run(); q.run(); pk::f(); p.run(); uf(); u.run();
             end
         endmodule
-    )") == "run t.C.run\nblock t.C.run.NB\nsformatf t.C.run\nfork t.C.tr.F\nstatic t.C.s\n"
-           "derived t.C.v\nextern t.C.e\npre t.C.pre_randomize\npost t.C.post_randomize\n"
-           "nested t.C.N.run\nparam t.Q.run\npkg pk.P.run\nunit $unit.U.run\n");
+    )") == "run t.C::run t.C::run\nblock t.C::run.NB\nsformatf t.C::run\nfork t.C::tr.F\n"
+           "static t.C::s\nderived t.C::v\nextern t.C::e\npre t.C::pre_randomize\n"
+           "post t.C::post_randomize\nnested t.C::N::run\nparam t.Q::run\n"
+           "pkg_fn pk::f pk::f\npkg pk::P::run pk::P::run\n"
+           "unit_fn $unit::uf $unit::uf\nunit $unit::U::run $unit::U::run\n");
 }
 
 // A `%` in an instance's name is text, not a conversion: the name may be an escaped
