@@ -491,6 +491,12 @@ FetchContent_Declare(
   # it and it cannot name one. slang looked in the subroutine first. The labels of an
   # enum type that a formal declares inline stay visible. Not upstream.
   #
+  # slang-matching-type-hash: LRM 8.25 makes specializations over matching types
+  # (6.22.1) one class. slang compared their hashes first, which told `int` from
+  # `bit signed [31:0]` and one declaration of `virtual I` from another. It also gave
+  # one class to `logic` and `logic [0:0]`, and one check to instances whose type
+  # arguments `$typename` or a struct's fields tell apart. Not upstream.
+  #
   # slang-for-type-reference: Annex A footnote 18, a type reference in a variable
   # declaration needs `var`; slang did not ask for it in a `for` initializer. Not
   # upstream.
