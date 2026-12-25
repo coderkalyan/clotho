@@ -1,0 +1,22 @@
+diff --git a/source/parsing/Preprocessor.cpp b/source/parsing/Preprocessor.cpp
+index 675bd32..6a3f71d 100644
+--- a/source/parsing/Preprocessor.cpp
++++ b/source/parsing/Preprocessor.cpp
+@@ -1558,10 +1558,13 @@ bool Preprocessor::evalConditionalExpr(
+                     SLANG_UNREACHABLE;
+             }
+         }
+-        case SyntaxKind::NamedConditionalDirectiveExpression:
+-            return macros.find(
+-                       expr.as<NamedConditionalDirectiveExpressionSyntax>().name.valueText()) !=
+-                   macros.end();
++        case SyntaxKind::NamedConditionalDirectiveExpression: {
++            // Directive names, including intrinsic __FILE__ and __LINE__, are treated
++            // as undefined by `ifdef, `ifndef, and `elsif (IEEE 1800-2023 22.6).
++            auto name = expr.as<NamedConditionalDirectiveExpressionSyntax>().name.valueText();
++            auto it = macros.find(name);
++            return it != macros.end() && !it->second.isIntrinsic();
++        }
+         default:
+             SLANG_UNREACHABLE;
+     }

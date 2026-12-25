@@ -784,7 +784,6 @@ bug "compiler_directives/default_nettype_supply" #790 a rejected directive argum
 bug "compiler_directives/define_keyword_name" #504 illegal code accepted
 bug "compiler_directives/directive_in_directive" #504 illegal code accepted
 bug "compiler_directives/directive_over_lines" #504 illegal code accepted
-bug "compiler_directives/directive_names_not_defined" #788 `ifdef` treats `__LINE__` and `__FILE__` as defined
 bug "compiler_directives/formal_escaped" #504 illegal code accepted
 bug "compiler_directives/formal_keyword" #504 illegal code accepted
 bug "compiler_directives/keywords_in_macro_text" #383 legal code rejected

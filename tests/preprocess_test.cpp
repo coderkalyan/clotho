@@ -210,3 +210,38 @@ endmodule
     CHECK(run_args({ top.string() }) == "taken else\ndone\n");
 }
 
+// -- directive names in `ifdef / `elsif / `ifndef (LRM 22.6) ------------
+
+TEST_CASE("`ifdef and `elsif treat compiler directive names as undefined") {
+    ScratchDir dir;
+    const auto top = dir.write("top.sv", R"(
+module t;
+  initial begin
+`ifdef __LINE__
+    $display("bad line");
+`elsif __FILE__
+    $display("bad file");
+`elsif (define || __LINE__)
+    $display("bad expr");
+`else
+    $display("none");
+`endif
+`ifndef __LINE__
+    $display("no line");
+`endif
+`ifndef __FILE__
+    $display("no file");
+`endif
+`ifdef __slang__
+    $display("builtin");
+`endif
+`define USER_MACRO 1
+`ifdef USER_MACRO
+    $display("user");
+`endif
+  end
+endmodule
+)");
+    CHECK(run_args({ top.string() }) == "none\nno line\nno file\nbuiltin\nuser\n");
+}
+
