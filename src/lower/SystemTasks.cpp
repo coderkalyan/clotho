@@ -2947,7 +2947,10 @@ void Lowerer::append_print_desc(std::string& desc, const slang::ast::Type& sty) 
 }
 
 Lowerer::PrintArg Lowerer::lower_print_arg(const Expression& arg, hir::Builder& b) {
-    if (const Expression& src = unwrap_conversion(arg); src.kind == ExpressionKind::StringLiteral) {
+    // Strip only implicit conversions so an explicit cast keeps its own type
+    // (LRM 6.24.1, 6.24.3, 21.2.1.6).
+    const Expression& src = arg.unwrapImplicitConversions();
+    if (src.kind == ExpressionKind::StringLiteral) {
         // "A string data type or string literal shall print its value as a string
         // enclosed in quotes." A bare literal is an integral packed value (LRM 5.9).
         return { b.constant(string_value_ref(src.as<StringLiteral>().getValue()), loc(arg)),
@@ -2966,9 +2969,34 @@ Lowerer::PrintArg Lowerer::lower_print_arg(const Expression& arg, hir::Builder& 
     std::string   desc;
     append_print_desc(desc, *arg.type);
     if (is_agg_abi_ref(ty) || is_handle_ref(ty)) {
+        if (src.kind == ExpressionKind::Conversion) {
+            const auto& cv = src.as<ConversionExpression>();
+            if (cv.conversionKind == ConversionKind::BitstreamCast && is_agg_abi_ref(ty) && arg.type->isFixedSize() &&
+                cv.operand().type->isFixedSize()) {
+                const ir::SourceLoc l   = loc(arg);
+                const Expression*   cur = &cv.operand();
+                while (cur->kind == ExpressionKind::Conversion &&
+                       cur->as<ConversionExpression>().conversionKind == ConversionKind::BitstreamCast &&
+                       cur->type->isFixedSize() && cur->as<ConversionExpression>().operand().type->isFixedSize()) {
+                    cur = &cur->as<ConversionExpression>().operand();
+                }
+                const ir::Index raw =
+                  is_agg_bitstream_operand(*cur)
+                    ? serialize_agg_lvalue(lower_agg_eq_operand(*cur, b), lower_type(*cur->type), b, l)
+                    : lower_expr(*cur, b);
+                const ir::Place tmp = make_canonical_agg_temp(ty, b, l);
+                StreamUnpack    u{ .src = raw, .pos = static_cast<uint32_t>(arg.type->getBitstreamWidth()) };
+                unpack_stream_agg(tmp, ty, u, b, l);
+                return { tmp, ty, std::move(desc) };
+            }
+            if (arg.type->isEquivalent(*cv.operand().type)) {
+                return { lower_array_operand(unwrap_conversion(cv.operand()), b), ty, std::move(desc) };
+            }
+            unsupported("explicit cast to '" + arg.type->toString() + "' in %p is not supported");
+        }
         // An indexed slice of an unpacked array has no storage of its own (its first
         // position is a run-time value), so lower_array_operand copies it into a temp.
-        return { lower_array_operand(unwrap_conversion(arg), b), ty, std::move(desc) };
+        return { lower_array_operand(src, b), ty, std::move(desc) };
     }
     return { lower_expr(arg, b), ty, std::move(desc) };
 }
