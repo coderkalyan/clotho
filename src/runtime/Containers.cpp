@@ -393,24 +393,13 @@ extern "C" void rt_queue_append_default(rt_queue*            h,
                                         const rt_elem_ops*   ops,
                                         uint64_t             bound,
                                         const rt_alloc_site* site) {
-    // A full bounded queue would discard the element immediately (LRM 7.10.5), so none is made.
-    if (bound != 0 && h->len > bound) {
-        rt_queue_overflow_report(site, bound, h->len + 1, rt_diag_now());
-        return;
+    // A push of the constant image, which owns nothing, and then the default built over it:
+    // an event is a new object for each element (LRM Table 6-7).
+    const uint64_t len = h->len;
+    rt_queue_push_back(h, ops, bound, ops->proto, site);
+    if (h->len != len) {
+        elem_init_unpublished(ops, sequence_of(h, ops->stride).at(len), 0, 1);
     }
-    const uint64_t stride = ops->stride;
-    if (h->len == h->cap) {
-        const uint64_t newcap = grown_capacity(h->cap);
-        auto*          buf    = static_cast<uint8_t*>(rt_alloc_elems_checked(newcap, stride, site, rt_diag_now()));
-        sequence_of(h, stride).copy_bytes(buf, 0, h->len);
-        buffer_free(h->base, h->cap * stride);
-        h->base = buf;
-        h->head = 0;
-        h->cap  = newcap;
-    }
-    elem_init_unpublished(ops, sequence_of(h, stride).at(h->len), 0, 1);
-    ++h->len;
-    ++h->epoch;
 }
 
 extern "C" void rt_queue_reverse(rt_queue* h, const rt_elem_ops* ops) {

@@ -1507,6 +1507,9 @@ void rt_queue_append_default(rt_queue* h, const rt_elem_ops* ops, uint64_t bound
 // does not belong in the code a design inlines.
 void rt_queue_drop_tail(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, const rt_alloc_site* site);
 
+// Report, at `site`, the element a bounded queue at its bound does not take (LRM 7.10.5).
+void rt_queue_discard(const rt_queue* h, uint64_t bound, const rt_alloc_site* site);
+
 // The run-time warning for a bounded queue that was handed more elements than it
 // holds: `wanted` is how many the operation would have left in it, `bound` the `[$:N]`
 // max index. Printed once per overflowing operation, never suppressed.

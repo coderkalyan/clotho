@@ -1635,7 +1635,7 @@ TEST_CASE("the runtime bitcode calls nothing but runtime functions left out of i
                                               "rt_key_buf_grow",
                                               "rt_key_encode_nested",
                                               "rt_queue_assign",
-                                              "rt_queue_delete_all",
+                                              "rt_queue_delete_all", "rt_queue_discard",
                                               "rt_queue_drop_tail",
                                               "rt_queue_grow",
                                               "rt_string_assign",
@@ -2125,4 +2125,26 @@ TEST_CASE("a mailbox method does not append to a queue") {
     )") == "'{} 0 0\n"
            "'{1, 2} 0\n"
            "'{9, 2}\n");
+}
+
+// 7.10.5 discards what a write puts past the bound, and 7.10.3 lists what outdates a
+// reference: a write that leaves a full bounded queue as it was does neither.
+TEST_CASE("a write a full bounded queue discards outdates no reference") {
+    const Captured c = run_capture_both(R"(
+        module m;
+            int q[$:1] = '{1, 2};
+            task automatic t(ref int r);
+                q.push_back(3);
+                q.insert(2, 4);
+                q[$+1] = 5;
+                r = 7;
+            endtask
+            initial begin
+                t(q[0]);
+                $display("%p", q);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "'{7, 2}\n");
+    CHECK(count_of_text(c.err, "3 elements do not fit, it holds at most 2 ([$:1])") == 3);
 }
