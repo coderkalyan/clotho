@@ -1,0 +1,10 @@
+first 97
+ungetc first 0
+second 97
+first 81
+first 98
+first 99
+first -1
+feof first 1
+feof second 0
+second 98

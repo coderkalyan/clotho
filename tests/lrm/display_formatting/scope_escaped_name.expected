@@ -1,0 +1,4 @@
+top.\a+b .x
+top.cpu3.x
+top.\wire .x
+top.\c*d .u.x

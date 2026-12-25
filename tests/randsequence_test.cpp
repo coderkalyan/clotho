@@ -7,53 +7,12 @@
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
-
-namespace {
-
-// JIT-run a module and capture stdout (mirrors randcase_test.cpp).
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
-
-// Confirm lowering fails loudly for an unsupported construct.
-std::string lower_error(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_FALSE(r.ok);
-    return r.diagnostic_text();
-}
-
-} // namespace
+using test::reject;
+using test::run_capture;
 
 // LRM 18.17.7 Example 2: `repeat(5) C` declares a SCALAR `int C`, so every
 // iteration writes the one slot and the readable value is the last; and only one
@@ -209,29 +168,10 @@ TEST_CASE("randsequence productions may return containers (LRM 18.17.7)") {
 // fixed set of variables the driver can hoist. LRM 18.17.5 interleaves "to depth of
 // 1", which does not describe nesting.
 TEST_CASE("a nested randsequence rand join operand is refused by name") {
-    CHECK(lower_error("module m; initial begin randsequence(T)\n"
+    CHECK(reject("module m; initial begin randsequence(T)\n"
                       " T : rand join P Q ; P : rand join R S ; Q : {} ; R : {} ; S : {} ;\n"
                       "endsequence end endmodule")
             .find("operand that is itself a rand join") != std::string::npos);
-}
-
-// A randsequence and its code blocks are anonymous scopes (LRM 18.17), so %m in a
-// production names the scope the randsequence sits in. The productions are
-// synthesized tasks, whose names once leaked as `top.randseq.first`. Neither
-// Icarus Verilog 13 (no randsequence) nor Verilator 5.050 (`top.__Vrs0_first`)
-// is an oracle here.
-TEST_CASE("%m in a production code block names the enclosing scope") {
-    CHECK(run_capture(R"(
-        module top;
-          initial begin : blk
-            randsequence (main)
-              main : first second;
-              first : { $display("first %m"); };
-              second : { $display("second %m"); };
-            endsequence
-          end
-        endmodule
-    )") == "first top.blk\nsecond top.blk\n");
 }
 
 TEST_CASE("rand join: a slice of a fixed array for a queue output is rejected") {

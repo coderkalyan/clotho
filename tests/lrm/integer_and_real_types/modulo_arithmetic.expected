@@ -1,0 +1,5 @@
+unsigned up 0
+unsigned down 15
+signed -8
+int -2147483648
+longint -9223372036854775808

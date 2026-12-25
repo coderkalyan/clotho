@@ -1,0 +1,7 @@
+module t;
+  logic [7:0] v;
+  initial begin
+    v = 8' d6;
+    $display("%h", v);
+  end
+endmodule

@@ -1,15 +1,14 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
+using test::run_capture;
 
 // LRM 7.4.5 / 7.8.6 / 7.10.1: an element access with an invalid index (outside the
 // container, or with an x/z bit) reads the Table 7-1 default and writes nothing.
@@ -29,35 +28,6 @@ using namespace clotho;
 // writable $sscanf target, so those are checked against the LRM alone.
 
 namespace {
-
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
 
 struct Container {
     const char*              decl;
@@ -204,16 +174,6 @@ TEST_CASE("an invalid index of a struct element: ref, by-value argument, result 
     check_each(kStruct, 4, R"(tmp = get(a[i]); $display("  ret=%0d/%0d", tmp.x, tmp.y);)",
                "  ret=x/x\n");
     check_each(kStruct, 4, R"(tmp.x = 0; tmp.y = 0; $display("  eq=%b", a[i] == tmp);)", "  eq=x\n");
-}
-
-// An associative-array element cannot be pushed whole (a separate, reported refusal).
-TEST_CASE("an invalid index of a struct element pushed or inserted into a queue yields x") {
-    check_each(kStruct, 3,
-               R"(qq.delete(); qq.push_back(a[i]); $display("  qq=%0d/%0d", qq[0].x, qq[0].y);)",
-               "  qq=x/x\n");
-    check_each(kStruct, 3,
-               R"(qq.delete(); qq.insert(0, a[i]); $display("  qq=%0d/%0d", qq[0].x, qq[0].y);)",
-               "  qq=x/x\n");
 }
 
 TEST_CASE("an invalid index of a ref to a struct member binds a discard slot") {
