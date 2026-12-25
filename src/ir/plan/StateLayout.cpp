@@ -88,8 +88,75 @@ StateLayout::StateLayout(const Module&                        mod,
     };
     std::vector<Group>                                                   groups;
     std::map<std::pair<std::string_view, std::vector<uint32_t>>, uint32_t> known;
+
+    // The instances one type of handle can name are one group, whatever each of them holds: a
+    // region has a signal's position for every member of the type (Module::vif_members), and an
+    // instance without the member leaves its field unused.
+    constexpr uint32_t    none_of_these = ~0u;
+    std::vector<uint32_t> handle_type; // by instance; empty without virtual interfaces
+    std::vector<uint32_t> column;      // by signal, among the members of its instance's type
+    if (!mod.vif_scopes.empty()) {
+        handle_type.assign(tree.size(), none_of_these);
+        for (const VifScope& v : mod.vif_scopes) {
+            if (const uint32_t a = tree.of_scope(v.scope); a != InstanceTree::none) {
+                handle_type[a] = v.type;
+            }
+        }
+        column.assign(mod.signals().size(), none_of_these);
+        std::map<uint32_t, uint32_t> columns; // by type
+        // A member's columns by shape: what the compiler numbers within an instance can give
+        // one name to storage of two shapes.
+        std::vector<std::pair<uint32_t, uint32_t>> shapes;
+        for (const std::vector<Signal>& member : mod.vif_members) {
+            uint32_t& next = columns[handle_type[tree.owner(member.front())]];
+            shapes.clear();
+            for (const Signal sig : member) {
+                const uint32_t shape = storage.shape(mod.signal(sig).type);
+                auto           it    = std::ranges::find(shapes, shape, &std::pair<uint32_t, uint32_t>::first);
+                if (it == shapes.end()) {
+                    it = shapes.insert(shapes.end(), { shape, next++ });
+                }
+                column[static_cast<uint32_t>(sig)] = it->second;
+            }
+        }
+    }
+    const auto named_by_handle = [&](uint32_t a) { return !handle_type.empty() && handle_type[a] != none_of_these; };
+    std::map<uint32_t, uint32_t> of_type; // the group of each type of handle
+
     for (const uint32_t a : tree.bottom_up()) {
         const std::span<const Signal> signals = tree[a].signals;
+        if (named_by_handle(a)) {
+            const auto [it, fresh] = of_type.try_emplace(handle_type[a], static_cast<uint32_t>(groups.size()));
+            if (fresh) {
+                groups.push_back({ a, {}, {} });
+            }
+            region_of_[a] = it->second;
+            Group& group  = groups[it->second];
+            for (const Signal sig : signals) {
+                const uint32_t k = column[static_cast<uint32_t>(sig)];
+                assert(k != none_of_these && "a signal of an instance a handle can name is a member");
+                if (k >= group.parts.size()) {
+                    group.parts.resize(k + 1, Part{ Ref::Invalid, 0, {}, false });
+                    group.unneeded.resize(k + 1, 1);
+                }
+                const Part p   = part_of(sig);
+                Part&      all = group.parts[k];
+                if (all.type == Ref::Invalid) {
+                    all = p;
+                } else {
+                    assert(storage.shape(all.type) == storage.shape(p.type) && "a member is stored alike");
+                    for (uint32_t e = 0; e < 3; ++e) {
+                        all.wait[e] = all.wait[e] || p.wait[e];
+                    }
+                    all.flags  = std::max(all.flags, p.flags);
+                    all.handle = all.handle || p.handle;
+                }
+                if (unneeded[static_cast<uint32_t>(sig)] == 0) {
+                    group.unneeded[k] = 0;
+                }
+            }
+            continue;
+        }
         std::vector<Part>             parts;
         std::vector<uint32_t>         key;
         parts.reserve(signals.size());
@@ -130,8 +197,10 @@ StateLayout::StateLayout(const Module&                        mod,
         regions_.back().instance = group.instance;
     }
     for (uint32_t a = 0; a < tree.size(); ++a) {
+        const bool named = named_by_handle(a);
         for (size_t k = 0; k < tree[a].signals.size(); ++k) {
-            places_[static_cast<uint32_t>(tree[a].signals[k])] = places[region_of_[a]][k];
+            const auto s = static_cast<uint32_t>(tree[a].signals[k]);
+            places_[s]   = places[region_of_[a]][named ? column[s] : k];
         }
     }
 

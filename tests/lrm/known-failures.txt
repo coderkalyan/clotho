@@ -217,8 +217,6 @@ bug "modports/import_default_scope" #383 legal code rejected
 bug "modports/import_default_from_prototype" #546 the prototype's default argument
 bug "modports/inout_net_resolves" #545 drivers through a modport
 bug "virtual_interfaces/assign_follows_handle" #383 legal code rejected
-bug "virtual_interfaces/clocking_event_rebind" #437 a clocking block through a handle
-bug "virtual_interfaces/clocking_event" #437 a clocking block through a handle
 bug "virtual_interfaces/force_follows_handle" #383 legal code rejected
 bug "virtual_interfaces/force_release" #494 legal code rejected
 bug "virtual_interfaces/illegal_assertion_procedural" TODO: Assertion item declared inside a clocking block, and #586
