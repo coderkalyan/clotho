@@ -2,3 +2,42 @@
 
 //! Random values that satisfy constraints, with the distribution IEEE 1800-2023
 //! clause 18 requires.
+//!
+//! A problem is a [`Model`]: random variables, inputs and Boolean constraints over
+//! them, made with a [`ModelBuilder`].
+//!
+//! ```
+//! use crv::{ModelBuilder, Width};
+//!
+//! // rand bit [7:0] len;  rand bit [1:0] kind;
+//! // constraint c { kind == 0 -> len < 4;  len <= max_len; }
+//! let byte = Width::new(8).unwrap();
+//! let mut m = ModelBuilder::new();
+//! let len = m.variable(byte);
+//! let kind = m.variable(Width::new(2).unwrap());
+//! let max_len = m.input(byte);
+//!
+//! let zero = m.constant(Width::new(2).unwrap(), 0);
+//! let four = m.constant(byte, 4);
+//! let is_zero = m.equal(kind, zero);
+//! let short = m.less(len, four);
+//! let c1 = m.implies(is_zero, short);
+//! m.constraint(c1);
+//! let c2 = m.less_equal(len, max_len);
+//! m.constraint(c2);
+//!
+//! let model = m.finish()?;
+//! assert!(model.accepts(&[/* max_len */ 10], &[/* len */ 3, /* kind */ 0]));
+//! assert!(!model.accepts(&[10], &[5, 0]));
+//! # Ok::<(), crv::ModelError>(())
+//! ```
+
+mod evaluate;
+mod model;
+mod width;
+
+pub use model::{
+    BinaryOperator, ConstraintId, Expr, Model, ModelBuilder, ModelError, Node, OperandError,
+    UnaryOperator,
+};
+pub use width::Width;
