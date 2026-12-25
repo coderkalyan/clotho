@@ -791,7 +791,6 @@ bug "compiler_directives/keywords_missing_interface" #791 an identifier like `en
 bug "compiler_directives/line_after_text" #504 illegal code accepted
 bug "compiler_directives/line_with_comment" #504 illegal code accepted
 bug "compiler_directives/line_number_zero" #504 illegal code accepted
-bug "compiler_directives/line_number_and_file" #789 `__FILE__` prints garbage after a later `line directive
 bug "compiler_directives/unconnected_drive_supply" #790 a rejected directive argument is also reported as a syntax error
 bug "dpi/call_named_unnamed" #794 binding an unnamed formal by name crashes the compiler
 bug "dpi/export_of_import" #383 legal code rejected

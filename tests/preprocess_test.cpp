@@ -245,3 +245,25 @@ endmodule
     CHECK(run_args({ top.string() }) == "none\nno line\nno file\nbuiltin\nuser\n");
 }
 
+// -- `__FILE__` stability across later `line directives (LRM 22.12) ----
+
+TEST_CASE("`__FILE__ survives later `line directives") {
+    ScratchDir dir;
+    const auto top = dir.write("top.sv", R"(
+module t;
+  initial begin
+`line 1 "inner.v" 1
+    $display("%s %0d", `__FILE__, `__LINE__);
+`line 20 "outer.v" 2
+    $display("%s %0d", `__FILE__, `__LINE__);
+`line 100 "third.v" 0
+    $display("%s %0d", `__FILE__, `__LINE__);
+`line 200 "a_much_longer_virtual_filename_beyond_sso.v" 0
+    $display("%s %0d", `__FILE__, `__LINE__);
+  end
+endmodule
+)");
+    CHECK(run_args({ top.string() }) ==
+          "inner.v 1\nouter.v 20\nthird.v 100\na_much_longer_virtual_filename_beyond_sso.v 200\n");
+}
+
