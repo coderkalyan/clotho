@@ -193,6 +193,9 @@ const rt_arg& coerce_dyn_arg(const rt_arg& a, char conv, CoercedArg& scratch, co
 
 void render_p_scalar(std::string& out, const rt_arg& a);
 
+// Append the `n` bytes at `p` as a string literal (LRM 5.9), as `%p` prints a string.
+void append_quoted(std::string& out, const char* p, uint64_t n);
+
 void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg* argv, const rt_fmt_dyn* dyn = nullptr);
 
 // One channel or FD: its stream, null when not open, and the errno its most recent

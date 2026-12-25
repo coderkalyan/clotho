@@ -704,6 +704,7 @@ add_library(clotho_runtime STATIC
   src/runtime/Containers.cpp
   src/runtime/Format.cpp
   src/runtime/Io.cpp
+  src/runtime/Pattern.cpp
   src/runtime/Queue.cpp
   src/runtime/Random.cpp
   src/runtime/Reports.cpp
@@ -847,6 +848,7 @@ add_library(clotho_ir STATIC
   src/ir/llvm/GcEmit.cpp
   src/ir/llvm/Inst.cpp
   src/ir/llvm/KeyTables.cpp
+  src/ir/llvm/PrintTables.cpp
   src/ir/llvm/Ops.cpp
   src/ir/llvm/Peepholes.cpp
   src/ir/llvm/Places.cpp
@@ -1130,6 +1132,7 @@ add_library(clotho_runtime_exe STATIC
   src/runtime/Containers.cpp
   src/runtime/Format.cpp
   src/runtime/Io.cpp
+  src/runtime/Pattern.cpp
   src/runtime/Queue.cpp
   src/runtime/Random.cpp
   src/runtime/Reports.cpp

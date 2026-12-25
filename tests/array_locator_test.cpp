@@ -290,3 +290,33 @@ TEST_CASE("unique and unique_index reject types without relational operators (LR
         endmodule
     )") == "2 3\n");
 }
+
+// LRM 7.12.1 and 7.12.4: an index locator reports the array's indices. A fixed-size array with a
+// descending or non-zero-based range numbers its elements from its declared bounds, and a queue
+// numbers them from 0. A constant function and the run time agree.
+TEST_CASE("index locators report the declared indices in constant functions and at run time") {
+    constexpr std::string_view src = R"(
+module m;
+  function automatic int first_above(int k);
+    int a[7:4] = '{10, 21, 32, 43};
+    return a.find_first_index(x) with (x > k)[0];
+  endfunction
+  function automatic int last_eq(int k);
+    int b[1:3] = '{5, 7, 7};
+    return b.find_last_index(x) with (x == k)[0];
+  endfunction
+  function automatic int queue_last();
+    int q[$] = {10, 21, 32, 21};
+    return q.find_last_index(x) with (x == 21)[0];
+  endfunction
+  localparam int P1 = first_above(20);
+  localparam int P2 = last_eq(7);
+  localparam int P4 = queue_last();
+  initial begin
+    $display("%0d %0d %0d", P1, P2, P4);
+    $display("%0d %0d %0d", first_above(20), last_eq(7), queue_last());
+  end
+endmodule
+)";
+    CHECK(run_capture(src) == "6 3 3\n6 3 3\n");
+}

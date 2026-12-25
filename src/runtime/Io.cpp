@@ -353,10 +353,10 @@ extern "C" void* rt_monitor_active_record() {
 
 namespace {
 
-// rt_arg flags bit 3: a bare $time / $stime / $realtime call.
-constexpr uint32_t kArgTime = 8;
+// rt_arg flags bit 3: an argument a monitor does not compare.
+constexpr uint32_t kArgUnwatched = 8;
 
-// The bytes that identify the values of every argument except the time calls, in
+// The bytes that identify the values of every argument a monitor compares, in
 // argument order: what $monitor compares from one time step to the next. A value
 // is its planes (a real its bit pattern, a string its characters), so two values
 // that print alike but differ, such as a %c of a vector whose high bits changed,
@@ -365,7 +365,7 @@ std::string monitor_key_image(uint32_t argc, const rt_arg* argv) {
     std::string key;
     for (uint32_t k = 0; k < argc; ++k) {
         const rt_arg& a = argv[k];
-        if ((a.flags & kArgTime) != 0) {
+        if ((a.flags & kArgUnwatched) != 0) {
             continue;
         }
         if ((a.flags & 2u) != 0) {
@@ -2401,6 +2401,20 @@ void rt_dpi_unpack_logicvec(const uint32_t* in, uint32_t nchunks, uint32_t* must
         must[k] = aval & ~bval;
         may[k]  = aval | bval;
         z[k]    = bval & ~aval;
+    }
+}
+
+void rt_dpi_oa_reverse_copy(void*       dst,
+                            uint32_t    dst_stride,
+                            const void* src,
+                            uint32_t    src_stride,
+                            uint32_t    n,
+                            uint32_t    elem_bytes) {
+    auto*       d = static_cast<char*>(dst);
+    const auto* s = static_cast<const char*>(src);
+    for (uint32_t k = 0; k < n; ++k) {
+        std::memcpy(
+          d + static_cast<size_t>(n - 1 - k) * dst_stride, s + static_cast<size_t>(k) * src_stride, elem_bytes);
     }
 }
 

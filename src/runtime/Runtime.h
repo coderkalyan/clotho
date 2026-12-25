@@ -31,8 +31,9 @@ typedef struct rt_arg {
     //        double bit pattern (shortreal is widened to double by the codegen)
     //        and xz / z are null; it renders via the %e / %f / %g family (LRM
     //        21.2, Table 21-2).
-    // Bit 3: the argument is a bare $time / $stime / $realtime call, which
-    //        rt_monitor_emit leaves out of its change detection.
+    // Bit 3: rt_monitor_emit leaves the argument out of its change detection: a bare
+    //        $time / $stime / $realtime call, or a %p text, whose value another
+    //        argument gives.
     // Bit 4: with bit 2, the real was a shortreal: only %u / %z tell it from a
     //        real, since they transfer the representation of the data (32 bits).
     uint32_t flags;
@@ -1657,28 +1658,6 @@ void rt_queue_move(rt_queue* dst, rt_queue* src, const rt_elem_ops* ops);
 void rt_queue_append_range(rt_queue* dst, const rt_queue* src, const rt_elem_ops* ops,
                            uint64_t bound, int64_t lo, int64_t hi, const rt_alloc_site* site);
 
-// Render a queue (is_queue != 0) or dynamic array as `%p` text `'{e0, ...}`
-// (LRM 21.2.1.6) into `out`. An integral element has at most 64 bits. `site`
-// locates the format for an allocation-failure report.
-void rt_container_format_p(rt_string*           out,
-                           const void*          handle,
-                           int32_t              is_queue,
-                           const rt_scalar*     elem,
-                           const rt_alloc_site* site);
-
-// Render a tagged union as `%p` assignment-pattern text (LRM 21.2.1.6: "In the
-// case of a tagged union, it shall print "tag:value" along with the currently
-// valid element") into `out`. `v` carries the whole flat {tag, gap, payload}
-// value's planes; `width` is its total width and `tag_bits` its high discriminant
-// bits. `names` / `name_lens` / `widths` / `signs` are the per-member table in tag
-// order, where a width of 0 marks a `void` member, printed as its tag with no
-// `:value`, and `signs` selects a signed decimal payload. A tag that is x/z or
-// names no member has no valid element to print, so the whole flat value renders
-// as one decimal leaf instead (docs/LRM_NOTES.md, note 32).
-void rt_tagged_format_p(rt_string* out, const rt_arg* v, uint32_t width, uint32_t tag_bits,
-                        uint32_t count, const char* const* names, const uint32_t* name_lens,
-                        const uint32_t* widths, const uint32_t* signs, const rt_alloc_site* site);
-
 // The same for a queue, whose positions are those of the ring's logical order.
 void rt_queue_reverse(rt_queue* h, const rt_elem_ops* ops);
 void rt_queue_sort(rt_queue*            h,
@@ -1764,6 +1743,72 @@ uint8_t* rt_key_encode_nested(const rt_key_field* f,
 // Writes the key whose bytes are `bytes` to the storage at `key`, which holds a value of the
 // key type already. `site` locates a failed allocation.
 void rt_key_decode(const rt_key_table* t, const uint8_t* bytes, uint32_t len, void* key, const rt_alloc_site* site);
+
+// -- `%p` (LRM 21.2.1.6) --
+//
+// What rt_format_p (runtime/Pattern.cpp) needs to know of a value's source type and of where
+// its parts are stored. The backend emits these as constants, one per type that is printed.
+typedef struct rt_print_type rt_print_type;
+
+enum {
+    rt_print_integral      = 0, // any packed value that prints as one number
+    rt_print_real          = 1, // a double, or a float where `width` is 32
+    rt_print_string        = 2, // an rt_string
+    rt_print_handle        = 3, // a word that is zero for null
+    rt_print_enum          = 4,
+    rt_print_packed_struct = 5, // and an unpacked union, as a struct of its first member
+    rt_print_tagged        = 6, // a tagged union
+    rt_print_struct        = 7, // an unpacked struct
+    rt_print_array         = 8, // a fixed-size unpacked array
+    rt_print_dynarr        = 9,
+    rt_print_queue         = 10,
+    rt_print_assoc         = 11,
+    rt_print_object        = 12, // a handle to a collected object, a class or event one
+};
+
+typedef struct rt_print_member {
+    const char* name;
+    // rt_print_struct: the member's byte offset. rt_print_packed_struct: its low bit.
+    uint64_t             at;
+    const rt_print_type* type;  // null for a void member of a tagged union
+    const uint8_t*       value; // rt_print_enum: see rt_print_type::width
+} rt_print_member;
+
+struct rt_print_type {
+    uint32_t kind;
+    // Of a packed or real value. An enumerator's value is its 1 bits, its x or z bits and
+    // its z bits, each in the whole bytes of `width` bits.
+    uint32_t width;
+    uint32_t is_signed;
+    // Of a packed value in its own slot, as in rt_scalar.
+    uint32_t               four_state;
+    uint32_t               z_off;
+    uint32_t               tag_bits; // rt_print_tagged
+    uint64_t               count;    // members or enumerators; elements of a fixed array
+    uint64_t               stride;   // from one element of an array or container to the next
+    const rt_print_member* members;
+    const rt_print_type*   elem; // of an array or container
+    // rt_print_assoc. A key that is not a string is decoded with `key_table` into a slot
+    // `key_ops` describes; for a string one both are null.
+    const rt_print_type* key;
+    const rt_key_table*  key_table;
+    const rt_elem_ops*   key_ops;
+    const char*          handle_name; // rt_print_handle
+};
+
+enum {
+    rt_format_text  = 0, // the `%p` text
+    rt_format_exact = 1, // bytes that differ wherever the value does, for $monitor to compare
+    rt_format_name  = 2, // of an rt_print_enum, the enumerator's name, or "" for no member
+};
+
+// Write the value stored at `value` to `out` as `mode` says. `site` locates the format for an
+// allocation-failure report.
+void rt_format_p(rt_string*           out,
+                 const void*          value,
+                 const rt_print_type* type,
+                 uint32_t             mode,
+                 const rt_alloc_site* site);
 
 // -- SystemVerilog associative arrays --
 //
@@ -2049,20 +2094,6 @@ void rt_string_substr(rt_string* dst, const rt_string* src, int32_t i, int32_t j
 void rt_string_toupper(rt_string* dst, const rt_string* src, const rt_alloc_site* site);
 void rt_string_tolower(rt_string* dst, const rt_string* src, const rt_alloc_site* site);
 
-// dst = the source name of the enum member whose value equals `val`, or "" if
-// none matches (LRM §6.19.5.6 e.name()). `val` is the operand's three planes, its
-// 1 bits, x or z bits and z bits, `vbytes` = 3 * ((width+7)/8) bytes in all, and
-// `values` is the `count` member values in that layout packed contiguously
-// (`vbytes` each); `names` / `lens` are the parallel name table. Byte-compared,
-// so x and z bits match only themselves at any width. With `fmt_fallback` set, a
-// value matching no member instead renders as a decimal leaf of `width` bits,
-// signed when `is_signed` — LRM §21.2.1.6's rule for `%p` of an enum ("according
-// to the base type"), against §6.19.2's "" for `.name()`.
-// `site` locates the name() call for an allocation-failure report.
-void rt_enum_name(rt_string* dst, const uint8_t* val, uint32_t vbytes, uint32_t count, const uint8_t* values,
-                  const char* const* names, const uint32_t* lens, uint32_t width, uint32_t fmt_fallback,
-                  uint32_t is_signed, const rt_alloc_site* site);
-
 // s[i] = c ($.putc()): a no-op when i is out of range or (c & 0xff) == 0 — a
 // string never contains a 0 byte (LRM §6.16.2).
 void rt_string_putc(rt_string* s, int32_t i, uint32_t c);
@@ -2097,15 +2128,13 @@ void rt_string_append_byte(rt_string* dst, uint32_t c, const rt_alloc_site* site
 // (LRM §6.16).
 void rt_string_to_packed(const rt_string* s, uint8_t* out, uint32_t width_bits);
 
-// s.atoi() / s.atohex() / s.atooct() / s.atobin() (LRM §6.16.9): scan leading
-// digits and '_' separators from the start of s in the given base, stopping
-// at the first other character or end of string; 0 if no digit matched. No
-// leading whitespace or sign handling — the LRM excludes them explicitly.
-// Overflow truncates silently (wraps in unsigned 32-bit arithmetic).
-int32_t rt_string_atoi(const rt_string* s);
-int32_t rt_string_atohex(const rt_string* s);
-int32_t rt_string_atooct(const rt_string* s);
-int32_t rt_string_atobin(const rt_string* s);
+// s.atoi() / s.atohex() / s.atooct() / s.atobin() (LRM §6.16.9): scan the leading
+// digits and '_' separators of s in `base` (10, 8, 16 or 2), stopping at the first other
+// character or the end of s; no digit gives 0. No leading whitespace or sign: the LRM
+// excludes them. The result is the low 32 bits, as the 4-state planes `must`, `may`
+// and `z`. In bases 2, 8 and 16, x, X, z, Z and ? are digits of unknown bits (LRM 5.7.1);
+// base 10 has none.
+void rt_string_atoi_base(const rt_string* s, int32_t base, uint32_t* must, uint32_t* may, uint32_t* z);
 
 // s.atoreal() (LRM §6.16.10): the value of the real number `s` begins with, 0.0 if
 // there is none. Unlike the atoi family it accepts leading white space and a sign
@@ -2665,6 +2694,14 @@ void rt_dpi_pack_logicvec(const uint32_t* must, const uint32_t* may, const uint3
                           uint32_t nchunks, uint32_t* out);
 void rt_dpi_unpack_logicvec(const uint32_t* in, uint32_t nchunks, uint32_t* must, uint32_t* may,
                             uint32_t* z);
+// Copies n elements of a descending open array (LRM H.7.3) between storage and the C copy: element
+// k of `src` goes to element n-1-k of `dst`. Both ends are strided, `elem_bytes` each.
+void rt_dpi_oa_reverse_copy(void*       dst,
+                            uint32_t    dst_stride,
+                            const void* src,
+                            uint32_t    src_stride,
+                            uint32_t    n,
+                            uint32_t    elem_bytes);
 
 // Copy a NUL-terminated C string into an SV string handle — the copy-out for a
 // DPI import that returns `string` (LRM 35.5.6). The C retains ownership of `p`;
@@ -2699,9 +2736,9 @@ const char* rt_svdpi_scope_name(void);
 // -- DPI open arrays (LRM 35.5.6.2) --
 //
 // Clotho's backing for a 1-D svOpenArrayHandle: the JIT builds one per call and
-// the svdpi accessors (Svdpi.cpp) read it. `data` points at the element buffer —
-// the design array itself for a zero-copy 2-state (named-scalar) element, or a
-// marshaled contiguous svBitVecVal/svLogicVecVal buffer for a packed element.
+// the svdpi accessors (Svdpi.cpp) read it. `data` points at the elements in C order, the
+// element of lowest index first (H.7.3): the design array itself for a zero-copy 2-state
+// (named-scalar) element of an ascending range, or a marshaled contiguous buffer otherwise.
 typedef struct rt_svopen {
     void*    data;
     int32_t  left;

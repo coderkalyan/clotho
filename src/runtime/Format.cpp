@@ -734,14 +734,12 @@ const rt_arg& coerce_dyn_arg(const rt_arg& a, char conv, CoercedArg& scratch, co
 // The `%p` text of a SINGULAR value (LRM §21.2.1.6's closing paragraph: an
 // element of an aggregate expression prints "as [it] would [print] unformatted").
 // Reachable only from a runtime format: with a compile-time one the frontend
-// splices %p away before the renderer sees it, so there is nothing for the
+// makes the text itself before the renderer sees it, so there is nothing for the
 // specifier switch to do.
 //
-// MUST agree with lower/SystemTasks.cpp's expand_p_scalar, which for the same three cases
-// splices exactly `%0d` (minimal decimal at the operand's own signedness), `%g`
-// for a real, and `"%s"` for a string. A constant format and a runtime format
-// that hold the same text have to render the same value identically; these are
-// the only two places that decide it, so they drift or they match.
+// A number, a real and a string print as Pattern.cpp prints them under a format known at
+// compile time. An enum, a packed struct and a tagged union print as numbers here (#772):
+// an rt_arg does not say what its type is.
 void render_p_scalar(std::string& out, const rt_arg& a) {
     clotho::FormatSpec spec{};
     spec.ok = true;
@@ -751,10 +749,8 @@ void render_p_scalar(std::string& out, const rt_arg& a) {
         return;
     }
     if ((a.flags & 2u) != 0) {
-        spec.conv = 's';
-        out += '"';
-        render_arg(out, a, spec);
-        out += '"';
+        const auto* str = reinterpret_cast<const rt_string*>(a.val);
+        append_quoted(out, str_data(str), str_len(str));
         return;
     }
     // `%0d`: has_width with width 0 is the LRM §21.2.1.2 minimal form. Leaving
