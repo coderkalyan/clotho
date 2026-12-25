@@ -6619,6 +6619,16 @@ private:
 
     ir::FunctionId rand_driver(ir::Ref any_ref);
 
+    ir::FunctionId rand_check(ir::Ref any_ref);
+
+    ir::FunctionId rand_scope(ir::Ref any_ref);
+
+    void record_glue_function(ir::FunctionId id, std::string name);
+
+    static uint32_t rand_key(uint32_t ordinal, bool shared);
+
+    ir::Place rand_element(ir::Place lv, const slang::ast::Type& ty, ir::Index index, hir::Builder& b, ir::SourceLoc l);
+
     // A source of one 32-bit draw. The object's own RNG inside a generated
     // `$randomize` (LRM 18.14.2), the calling thread's for `std::randomize`.
     using RandDraw = std::function<ir::Index()>;
@@ -7464,7 +7474,10 @@ private:
     static constexpr uint64_t                                             kRandStepVisit      = 2;
     static constexpr uint64_t                                             kRandStepAssign     = 3;
     static constexpr uint64_t                                             kRandStepPost       = 4;
+    static constexpr uint64_t                                             kRandStepHolds      = 5;
     std::optional<ir::FunctionId>                                         rand_driver_;
+    std::optional<ir::FunctionId>                                         rand_check_;
+    std::optional<ir::FunctionId>                                         rand_scope_;
     ankerl::unordered_dense::map<const slang::ast::ClassType*, ClassRand> class_rand_;
     // A rand property -> its rand ordinal. Design-wide like class_prop_index_ and
     // stable for the same reason: prefix layout gives an inherited property the same

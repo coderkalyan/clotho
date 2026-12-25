@@ -1527,8 +1527,10 @@ llvm::Value* BodyEmitter::load_vtable_callee(const VirtualCallInfo& vci, Index a
     llvm::Value*                 handle = must_of(args[0]);
     emit_null_handle_check(handle, at);
     llvm::Value* body = b_.CreateIntToPtr(handle, raw_ptr_ty());
+    // The vptr is the first word of every object, so a receiver of any class needs no layout.
     llvm::Value* vptr = b_.CreateLoad(
-        raw_ptr_ty(), b_.CreateStructGEP(design_.members_ty(vci.class_ref), body, 0));
+      raw_ptr_ty(),
+      vci.iface_index == kAnyClass ? body : b_.CreateStructGEP(design_.members_ty(vci.class_ref), body, 0));
     if (vci.via_iface()) {
         // LRM 8.26. The interface method table sits at a constant negative offset from the vptr.
         const int64_t off = desc_field_vptr_offset(/*field=*/0) +

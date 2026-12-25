@@ -1262,22 +1262,29 @@ struct ClassResetInfo {
 };
 
 // Which step of a randomize() session a rand_query / rand_ctl performs (LRM 18.5.8,
-// runtime/Randomize.cpp). A session token is the 64-bit result of Begin, and every other op
-// but Name takes it first. u32-wide so RandInfo has no padding.
+// runtime/Randomize.cpp). A session token is the 64-bit result of Begin or BeginScope;
+// every other op but Name and Root takes it first. u32-wide so RandInfo has no padding.
 enum class RandOp : uint32_t {
     // RandQuery.
-    Begin,  // operands (named, called object, its generator's lvalue) -> session
-    Next,   // (session) -> the next object of the walk, null when it is complete
-    Hook,   // (session) -> whether to run the pre_randomize of the current object
-    Rewalk, // (session) -> whether another walk is needed, which this one then starts
-    At,     // (session, k) -> the k-th object of the call, null past the last
-    Active, // (session, object, key, mode) -> the mode, or what the arguments say of `key`
-    Take,   // (session, static variable's lvalue) -> 1 the first time in the session
+    Begin,      // (named, called object, its generator's lvalue) -> session
+    BeginScope, // (seed) -> the session of the objects given by Root
+    Next,       // (session) -> the next object of the walk, null when it is complete
+    Ask,        // (session) -> the next object to ask about a handle, null when done
+    Key,        // (session) -> the variable of the handle asked about
+    Index,      // (session) -> its element
+    Hook,       // (session) -> whether to run the pre_randomize of the current object
+    Rewalk,     // (session) -> whether another walk is needed, which this one then starts
+    At,         // (session, k) -> the k-th object of the call, null past the last
+    Named,      // (session, object) -> whether the call's arguments apply to the object
+    Chosen,     // (session, key) -> whether they name the variable
+    Take,       // (session, static variable's lvalue) -> 1 the first time in the session
+    Taken,      // (session, static variable's lvalue) -> whether it has been taken
     // RandCtl.
-    Name,       // (key): a variable the arguments of the next session name
-    Link,       // (session, object, handle's lvalue, mode's lvalue, bit): a handle of the current object
-    LinkStatic, // the same for a handle in a static variable
-    SwapRng,    // (session, generator's lvalue): exchange with the called object's
+    Name,    // (key): a variable the arguments of the next session name
+    Root,    // (object): an object of the next session of a std::randomize
+    Link,    // (session, object, key, element): a handle of the current object
+    Answer,  // (session, object): what the handle asked about leads to
+    SwapRng, // (session, generator's lvalue): exchange with the call's
 };
 
 // Extra payload for the two randomization session tags.

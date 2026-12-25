@@ -252,7 +252,7 @@ bug "interface_classes/return_extending_interface" #383 legal code rejected
 bug "random_variables_and_randomize/args_unconstrained" #383 legal code rejected
 bug "random_variables_and_randomize/hooks_inactive_object" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/hooks_rand_mode" #564 `rand_mode` acts on the object, not the handle
-bug "random_variables_and_randomize/many_variables_kinds" #564 `rand_mode` acts on the object, not the handle
+bug "random_variables_and_randomize/many_variables_handles" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/object_handle_inactive" #564 `rand_mode` acts on the object, not the handle, and TODO: Constraint blocks, and TODO: Inline constraints
 bug "random_variables_and_randomize/rand_mode_handle_element" #564 `rand_mode` acts on the object, not the handle, and TODO: rand_mode() on a subelement, and TODO: Constraint blocks
 bug "random_variables_and_randomize/rand_mode_handle_shared" #564 `rand_mode` acts on the object, not the handle
@@ -1178,7 +1178,6 @@ refused "random_generation_and_stability/process_srandom_constrained" TODO: Cons
 refused "random_generation_and_stability/scope_array_size" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_call_legal" TODO: Inline constraints
 refused "random_generation_and_stability/scope_class_handle" TODO: Constraint solver and the random-variable model
-refused "random_generation_and_stability/scope_class_handle_rng" TODO: std::randomize of a class handle
 refused "random_generation_and_stability/scope_constrained_values" TODO: Inline constraints
 refused "random_generation_and_stability/scope_constraint_forms" TODO: Inline constraints
 refused "random_generation_and_stability/scope_failure_keeps_values" TODO: Inline constraints
