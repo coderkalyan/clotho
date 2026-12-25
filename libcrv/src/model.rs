@@ -216,6 +216,30 @@ impl Node {
     }
 }
 
+impl Node {
+    /// The operands that the value depends on, where `known` gives those whose value
+    /// is certain: with a known condition, only the selected operand of `?:` counts
+    /// (11.4.11), so the other one is left out.
+    pub(crate) fn relevant_operands(
+        &self,
+        known: impl Fn(Expr) -> Option<u64>,
+    ) -> impl Iterator<Item = Expr> {
+        let ignored = match *self {
+            Node::Select {
+                condition,
+                then,
+                otherwise,
+            } if then != otherwise => known(condition)
+                .map(|value| if value == 1 { otherwise } else { then })
+                // The condition counts even if it is also that operand.
+                .filter(|&ignored| ignored != condition),
+            _ => None,
+        };
+        self.operands()
+            .filter(move |&operand| Some(operand) != ignored)
+    }
+}
+
 /// The first operator that a [`ModelBuilder`] was given a wrong operand for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]

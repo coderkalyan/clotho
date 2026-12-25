@@ -34,7 +34,7 @@
 
 mod evaluate;
 mod model;
-#[expect(dead_code, reason = "used by drawing")]
+#[cfg_attr(not(test), expect(dead_code, reason = "used by drawing"))]
 mod narrow;
 #[cfg(test)]
 mod reference;
