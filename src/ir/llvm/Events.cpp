@@ -69,10 +69,12 @@ void BodyEmitter::lower_wait_edges(std::span<const WaitEdge> events, const Sourc
     uint32_t ev_k = 0;
     for (const WaitEdge& e : events) {
         if (e.inst != kNoWaitHandle) {
-            llvm::Value* ctx = b_.CreateIntToPtr(must_of(e.inst), raw_ptr_ty());
-            CtxOverride  ov(*this, ctx, design_.slot_of(e.signal).anchor);
-            emit_event_link(
-              vif_head_ptr(e.signal, e.edge), event_wait_node(ev_k++), parked_handle(b_, coro().handle), sched_ptr_);
+            llvm::Value* node = event_wait_node(ev_k++);
+            emit_where_bound(e, [&] {
+                llvm::Value* ctx = b_.CreateIntToPtr(must_of(e.inst), raw_ptr_ty());
+                CtxOverride  ov(*this, ctx, design_.slot_of(e.signal).anchor);
+                emit_event_link(vif_head_ptr(e.signal, e.edge), node, parked_handle(b_, coro().handle), sched_ptr_);
+            });
         } else if (e.handle != kNoWaitHandle) {
             emit_event_link(
               event_obj_of(must_of(e.handle)), event_wait_node(ev_k++), parked_handle(b_, coro().handle), sched_ptr_);
@@ -95,8 +97,10 @@ void BodyEmitter::lower_wait_edges(std::span<const WaitEdge> events, const Sourc
     for (const WaitEdge& e : events) {
         if (e.inst != kNoWaitHandle) {
             // The head is read back from the node, like an event's: the handle
-            // may have been retargeted while we were parked.
-            emit_event_unlink(event_wait_node(ev_k++));
+            // may have been retargeted while we were parked. A null handle linked
+            // nothing, and the value tested is the one tested at the link.
+            llvm::Value* node = event_wait_node(ev_k++);
+            emit_where_bound(e, [&] { emit_event_unlink(node); });
         } else if (e.handle != kNoWaitHandle) {
             // The object is read back from the node: the expression may not be evaluable here.
             emit_event_unlink(event_wait_node(ev_k++));
@@ -107,6 +111,21 @@ void BodyEmitter::lower_wait_edges(std::span<const WaitEdge> events, const Sourc
             emit_dynamic_remove(e.signal, e.edge);
         }
     }
+}
+
+void BodyEmitter::emit_where_bound(const WaitEdge& e, llvm::function_ref<void()> body) {
+    if (e.inst == kNoWaitHandle || e.inst_nullable == 0) {
+        body();
+        return;
+    }
+    auto* fn    = b_.GetInsertBlock()->getParent();
+    auto* bound = llvm::BasicBlock::Create(ctx_, "vif.bound", fn);
+    auto* done  = llvm::BasicBlock::Create(ctx_, "vif.done", fn);
+    b_.CreateCondBr(b_.CreateIsNotNull(must_of(e.inst)), bound, done);
+    b_.SetInsertPoint(bound);
+    body();
+    b_.CreateBr(done);
+    b_.SetInsertPoint(done);
 }
 
 // Store 0 to the wake word so a waker of the queue sees "not queued" and pushes this activation.
