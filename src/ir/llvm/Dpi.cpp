@@ -187,9 +187,8 @@ Ref BodyEmitter::open_array_type_ref(Index a) {
         case Inst::Tag::Arg:
             return ir_->payload(root).arg.type;
         default:
-            throw BackendError{ ErrorReason::Internal,
-                                "internal: DPI open-array actual is not a "
-                                "signal / local / arg root" };
+            internal_error("internal: DPI open-array actual is not a "
+                           "signal / local / arg root");
     }
 }
 
@@ -252,7 +251,7 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                       
                             "array or dynamic array (queue deferred)" };
     }
     if (lv.is_agg || lv.slot_ty == nullptr) {
-        throw BackendError{ ErrorReason::Internal, "internal: DPI open-array actual is not a whole memory" };
+        internal_error("internal: DPI open-array actual is not a whole memory");
     }
     const uint32_t n     = array_dim(at);
     const int32_t  left  = static_cast<int32_t>(at.left);
@@ -322,7 +321,7 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                       
             break;
         }
         default:
-            throw BackendError{ ErrorReason::Internal, "internal: bad DPI open-array element ctype" };
+            internal_error("internal: bad DPI open-array element ctype");
     }
 
     return emit_svopen(data, b_.getInt32(static_cast<uint32_t>(left)),
@@ -390,11 +389,10 @@ void BodyEmitter::dpi_restore_caller(const DpiCallerSave& saved) {
 // LRM 35.
 void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f) {
     if (ir_->region(ci.args).size() != f.param_types.size()) {
-        throw BackendError{ ErrorReason::Internal,
-                            std::format("internal: DPI call to '{}' passes {} arguments for {} formals",
-                                        f.name,
-                                        ir_->region(ci.args).size(),
-                                        f.param_types.size()) };
+        internal_error(std::format("internal: DPI call to '{}' passes {} arguments for {} formals",
+                                   f.name,
+                                   ir_->region(ci.args).size(),
+                                   f.param_types.size()));
     }
     llvm::Function*           cf = design_.sym(design_.fn_decls_[static_cast<uint32_t>(ci.func)]);
     std::vector<llvm::Value*> argv;
@@ -536,7 +534,7 @@ uint32_t DesignEmitter::dpi_scope_of(const Function& declaring, const std::strin
     const std::string name = dpi_scope_name(declaring, text);
     const auto        it   = dpi_scope_index_.find((subroutine_anchor(declaring) != SignalSlot::no_anchor ? "i:" : "g:") + name);
     if (it == dpi_scope_index_.end()) {
-        throw BackendError{ ErrorReason::Internal, "internal: DPI scope '" + name + "' is not registered" };
+        internal_error("internal: DPI scope '" + name + "' is not registered");
     }
     return it->second;
 }
@@ -605,8 +603,7 @@ void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) 
         if (t->arg_ctypes != ex.arg_ctypes || t->arg_dirs != ex.arg_dirs || t->ret_ctype != ex.ret_ctype ||
             t->is_task != ex.is_task ||
             svfns.back()->getFunctionType() != svfns.front()->getFunctionType()) {
-            throw BackendError{ ErrorReason::Internal,
-                                "internal: the exports of c_identifier '" + ex.extern_name + "' differ in signature" };
+            internal_error("internal: the exports of c_identifier '" + ex.extern_name + "' differ in signature");
         }
     }
 
@@ -731,9 +728,7 @@ void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) 
         for (size_t k = 0; k < targets.size(); ++k) {
             const uint32_t index = design_.dpi_scope_of(mod_.function(targets[k]->func), targets[k]->scope);
             if (!seen.insert(index).second) {
-                throw BackendError{ ErrorReason::Internal,
-                                    "internal: c_identifier '" + ex.extern_name +
-                                      "' is exported twice from one scope" };
+                internal_error("internal: c_identifier '" + ex.extern_name + "' is exported twice from one scope");
             }
             auto* bb = llvm::BasicBlock::Create(ctx_, "dpi.scope." + std::to_string(k), thunk);
             sw->addCase(b_.getInt32(index), bb);
@@ -819,7 +814,7 @@ llvm::Value* BodyEmitter::dpi_arg_to_c(DpiCType t, Plane p, bool four) {
                                               b_.getInt8(3), b_.getInt8(0))));
         }
         default:
-            throw BackendError{ ErrorReason::Internal, "internal: DPI void argument" };
+            internal_error("internal: DPI void argument");
     }
 }
 
@@ -844,7 +839,7 @@ Plane BodyEmitter::dpi_c_to_plane(DpiCType t, llvm::Value* r) {
             return packed(must, may, z);
         }
         default:
-            throw BackendError{ ErrorReason::Internal, "internal: DPI void return has no value" };
+            internal_error("internal: DPI void return has no value");
     }
 }
 

@@ -82,6 +82,9 @@ struct BackendError {
     SourceSpan span;
 };
 
+// Print `e` to stderr, with its source line and a caret where `resolve` can supply them.
+void report_backend_error(const BackendError& e, const LocResolver& resolve);
+
 struct ModuleEnv {
     llvm::Module& llmod;
     // True for the module that defines every design-wide global.
@@ -161,9 +164,18 @@ protected:
       , config_(s.config)
       , resolve_(s.resolve)
       , b_(s.ctx) {}
+    virtual ~Emitter() = default;
 
     Emitter(const Emitter&)            = delete;
     Emitter& operator=(const Emitter&) = delete;
+
+    // A bug in Clotho: report it at `span`, or else at current_span(), and abort.
+    [[noreturn]] void internal_error(std::string msg, SourceSpan span = {}) const;
+
+    // The source of what is being emitted; invalid where there is none to name.
+    [[nodiscard]] virtual SourceSpan current_span() const {
+        return {};
+    }
 
     const Module&           mod_;
     llvm::LLVMContext&      ctx_;
@@ -627,7 +639,6 @@ protected:
     // The dump registration is a table (rt_vcd_row) that root hands the runtime.
     struct VcdRows;
 
-    const char* vcd_unrepresentable(Ref type) const;
 
     static uint32_t dpi_nchunks(uint32_t w);
 

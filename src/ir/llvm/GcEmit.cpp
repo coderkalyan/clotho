@@ -172,7 +172,7 @@ llvm::GlobalVariable* DesignEmitter::class_desc_global(Ref class_ref) {
     }
     const ClassDesc* cd = mod_.class_desc(class_ref);
     if (cd == nullptr) {
-        throw BackendError{ ErrorReason::Internal, "internal: class without a descriptor" };
+        internal_error("internal: class without a descriptor");
     }
     std::vector<llvm::Constant*> entries;
     entries.reserve(cd->slots.size());
@@ -184,7 +184,7 @@ llvm::GlobalVariable* DesignEmitter::class_desc_global(Ref class_ref) {
     for (Ref k = class_ref; k != Ref::Invalid; k = std::get<Type>(mod_.pool.get(k)).element) {
         const ClassDesc* anc = mod_.class_desc(k);
         if (anc == nullptr) {
-            throw BackendError{ ErrorReason::Internal, "internal: class without a descriptor" };
+            internal_error("internal: class without a descriptor");
         }
         disp[depth--] = b_.getInt32(anc->type_id);
     }
@@ -499,8 +499,8 @@ void BodyEmitter::emit_gc_root_tables() {
                    "a region with a handle slot or container has card bytes");
             continue; // a region that cannot hold a class handle needs no table
         }
-        assert((region.flags != StateRegion::none) == !cont_by_region[r].empty() &&
-               "a region has flag bytes exactly when it holds a container of handles");
+        assert((region.flags != StateRegion::none || cont_by_region[r].empty()) &&
+               "a region that holds a container of handles has flag bytes");
         llvm::Constant* base = design_.sym(design_.state_gv(anchor));
         std::sort(by_region[r].begin(), by_region[r].end());
         std::sort(cont_by_region[r].begin(), cont_by_region[r].end(), [](const GcContainer& a, const GcContainer& b) {

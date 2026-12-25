@@ -68,7 +68,7 @@ const Guarded& BodyEmitter::path_root(Index i) const {
     }
     const std::optional<Guarded>& root = member_.lvals[static_cast<uint32_t>(i)];
     if (!root.has_value()) {
-        throw BackendError{ ErrorReason::Internal, "internal: operand used as a place was lowered as a value" };
+        internal_error("internal: operand used as a place was lowered as a value");
     }
     return *root;
 }
@@ -77,7 +77,7 @@ const Guarded& BodyEmitter::path_root(Index i) const {
 Guarded BodyEmitter::packed_place(Guarded lv, Index at, Index offset, uint32_t width, BoundsWhat what) {
     if (lv.is_string) {
         // String indexing lowers to StrGetc / StrPutc in the frontend.
-        throw BackendError{ ErrorReason::Internal, "internal: string value in a packed select" };
+        internal_error("internal: string value in a packed select");
     }
     llvm::Value* const cbase        = lv.bit_off != nullptr ? lv.bit_off : b_.getInt64(0);
     const uint32_t     cwidth       = lv.width;
