@@ -1893,3 +1893,47 @@ TEST_CASE("a cast of a popped array is not dropped (LRM 6.24.3)") {
         }
     }
 }
+
+// LRM 7.10.1, Table 7-1: reading past a queue's last element in a constant function
+// yields the element default instead of throwing std::out_of_range, and methods on an
+// out-of-range nested queue do nothing (returning the default for pop).
+TEST_CASE("constant function reads past a queue or dynamic array return defaults (LRM 7.10.1)") {
+    constexpr std::string_view src = R"(
+        module m;
+            function automatic int f_pos(); int q[$]; q.push_back(1); return q[1]; endfunction
+            function automatic int f_neg(); int q[$]; q.push_back(1); return q[-1]; endfunction
+            function automatic int f_x();   int q[$]; q.push_back(1); return q[1'bx]; endfunction
+            function automatic int f_p1();  int q[$]; q.push_back(1); return q[$+1]; endfunction
+            function automatic int f_emp(); int q[$]; return q[0]; endfunction
+            function automatic logic f_4s(); logic q[$]; q.push_back(1'b1); return q[1]; endfunction
+            function automatic logic f_4s_p1(); logic q[$]; q.push_back(1'b1); return q[$+1]; endfunction
+            function automatic int f_da();  int d[]; d = new[1]; d[0] = 7; return d[1]; endfunction
+            function automatic int f_slice(); int q[$] = '{10, 20, 30}; int s[$] = q[2:5]; return s.size(); endfunction
+            function automatic int f_nested(); int qq[$][$]; return qq[0][0]; endfunction
+            function automatic int f_nested_p1(); int qq[$][$]; qq.push_back('{1}); return qq[$+1][0]; endfunction
+            function automatic int f_pop_oob(); int qq[$][$]; return qq[5].pop_front(); endfunction
+            function automatic int f_pop_back_oob(); int qq[$][$]; return qq[5].pop_back(); endfunction
+            function automatic int f_push_oob(); int qq[$][$]; qq[5].push_back(1); return qq.size(); endfunction
+            function automatic int f_ins_oob(); int qq[$][$]; qq[5].insert(0, 1); return qq.size(); endfunction
+            function automatic int f_del_oob(); int qq[$][$]; qq[5].delete(0); return qq.size(); endfunction
+            function automatic int f_del_all_oob(); int qq[$][$]; qq[5].delete(); return qq.size(); endfunction
+            function automatic int f_write_p1(); int q[$]; q[$+1] = 42; return q[0]; endfunction
+
+            localparam int C1 = f_pos(), C2 = f_neg(), C3 = f_x(), C4 = f_p1(), C5 = f_emp();
+            localparam logic C6 = f_4s(), C7 = f_4s_p1();
+            localparam int C8 = f_da(), C9 = f_slice(), C10 = f_nested(), C11 = f_nested_p1();
+            localparam int C12 = f_pop_oob(), C13 = f_pop_back_oob(), C14 = f_push_oob();
+            localparam int C15 = f_ins_oob(), C16 = f_del_oob(), C17 = f_del_all_oob();
+            localparam int C18 = f_write_p1();
+
+            initial begin
+                $display("c=%0d,%0d,%0d,%0d,%0d,%b,%b,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d",
+                         C1, C2, C3, C4, C5, C6, C7, C8, C9, C10, C11, C12, C13, C14, C15, C16, C17, C18);
+                $display("r=%0d,%0d,%0d,%0d,%b,%0d,%0d",
+                         f_pos(), f_neg(), f_x(), f_emp(), f_4s(), f_da(), f_nested());
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "c=0,0,0,0,0,x,x,0,1,0,0,0,0,0,0,0,0,42\n"
+                              "r=0,0,0,0,x,0,0\n");
+}
