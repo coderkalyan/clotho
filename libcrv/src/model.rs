@@ -198,7 +198,7 @@ pub(crate) enum Node {
 
 impl Node {
     /// The expressions the node uses, in the order it holds them.
-    fn operands(&self) -> impl Iterator<Item = Expr> {
+    pub(crate) fn operands(&self) -> impl Iterator<Item = Expr> {
         let (fixed, list): ([Option<Expr>; 3], &[Expr]) = match self {
             Node::Variable(_) | Node::Constant(_) => ([None; 3], &[]),
             Node::Unary { operand, .. } => ([Some(*operand), None, None], &[]),
@@ -321,6 +321,12 @@ pub struct Model {
 }
 
 impl Model {
+    /// What `expr` is. Panics if the model has no such expression.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by narrowing"))]
+    pub(crate) fn node(&self, expr: Expr) -> &Node {
+        &self.nodes[expr.index()].0
+    }
+
     /// The width of `expr`. Panics if the model has no such expression.
     pub(crate) fn width(&self, expr: Expr) -> Width {
         self.nodes[expr.index()].1

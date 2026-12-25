@@ -35,6 +35,8 @@
 mod evaluate;
 mod model;
 #[cfg_attr(not(test), expect(dead_code, reason = "used by narrowing"))]
+mod rules;
+#[cfg_attr(not(test), expect(dead_code, reason = "used by narrowing"))]
 mod set;
 mod width;
 
