@@ -2257,6 +2257,117 @@ TEST_CASE("extern function new with default inherits base constructor arguments 
                   no_base.diagnostic_text());
 }
 
+// LRM 8.23: `A::f()` names A's version of the method, as `super.f()` does (LRM 8.15), so it
+// does not dispatch on the object. `f()` and `this.f()` stay virtual, and so does a call through
+// a handle, which `super.obj.f()` is: the handle's object decides.
+TEST_CASE("a call through a class scope runs the named class's method, not the override") {
+    CHECK(run_capture(R"(
+        module m;
+            class A;
+                virtual function string f(); return "A"; endfunction
+                virtual task t(); $display("tA"); endtask
+            endclass
+            class B extends A;
+            endclass
+            class C extends B;
+                virtual function string f(); return "C"; endfunction
+                virtual task t(); $display("tC"); endtask
+                function string by_class(); return A::f(); endfunction
+                function string by_base(); return B::f(); endfunction
+                function string bare(); return f(); endfunction
+                function string via_this(); return this.f(); endfunction
+                task t_by_class(); A::t(); endtask
+                task t_bare(); t(); endtask
+            endclass
+            class P#(type T = int);
+                virtual function string f(); return "P"; endfunction
+            endclass
+            class Q extends P#(int);
+                virtual function string f(); return "Q"; endfunction
+                function string base_f(); return P#(int)::f(); endfunction
+            endclass
+            class I extends A;
+                virtual function string f(); return "I"; endfunction
+            endclass
+            class Holder;
+                A obj;
+            endclass
+            class Sub extends Holder;
+                function string via(); return super.obj.f(); endfunction
+            endclass
+            initial begin
+                C c = new;
+                Q q = new;
+                Sub s = new;
+                I i = new;
+                s.obj = i;
+                $display("%s %s %s %s", c.by_class(), c.by_base(), c.bare(), c.via_this());
+                c.t_by_class();
+                c.t_bare();
+                $display("%s", q.base_f());
+                $display("%s", s.via());
+            end
+        endmodule
+    )") == "A A C C\ntA\ntC\nP\nI\n");
+}
+
+// LRM 8.21: a pure virtual method has no implementation, so a call that names it through `super`
+// or a class scope is an error at the call. A call through a handle or a bare name dispatches to
+// the implementation of the object, and an implementation in between is what `super` reaches.
+TEST_CASE("a pure virtual method cannot be called through super or a class scope") {
+    const std::string direct = fails(R"(
+        virtual class C; pure virtual function int f(); endclass
+        class D extends C; virtual function int f(); return super.f(); endfunction endclass
+        module t; D d = new; initial $display(d.f()); endmodule
+    )");
+    CHECK(direct.find("pure virtual method 'f'") != std::string::npos);
+
+    CHECK(fails(R"(
+        virtual class C; pure virtual function int f(); endclass
+        class D extends C; virtual function int f(); return C::f(); endfunction endclass
+        module t; D d = new; initial $display(d.f()); endmodule
+    )")
+            .find("pure virtual method 'f'") != std::string::npos);
+
+    // Two levels: D is abstract and inherits f pure from C.
+    CHECK(fails(R"(
+        virtual class C; pure virtual function int f(); endclass
+        virtual class D extends C; endclass
+        class E extends D; virtual function int f(); return super.f(); endfunction endclass
+        module t; E e = new; initial $display(e.f()); endmodule
+    )")
+            .find("pure virtual method 'f'") != std::string::npos);
+
+    // The redeclaration in D is pure, though C implements f.
+    CHECK(fails(R"(
+        class C; virtual function int f(); return 1; endfunction endclass
+        virtual class D extends C; pure virtual function int f(); endclass
+        class E extends D; virtual function int f(); return super.f(); endfunction endclass
+        module t; E e = new; initial $display(e.f()); endmodule
+    )")
+            .find("pure virtual method 'f'") != std::string::npos);
+
+    CHECK(run_capture(R"(
+        module t;
+            virtual class C;
+                pure virtual function int f();
+                function int g(); return f() + 100; endfunction
+            endclass
+            virtual class M extends C;
+                virtual function int f(); return 5; endfunction
+            endclass
+            class D extends M;
+                virtual function int f(); return super.f() + 1; endfunction
+            endclass
+            initial begin
+                D d = new;
+                C h = d;
+                $display("%0d %0d", h.f(), h.g());
+            end
+        endmodule
+    )") == "6 106\n");
+}
+
 // Every pair of a table of types: slang's two relations over type arguments are
 // symmetric, and types they equate hash alike, which its hash maps rely on.
 TEST_CASE("type argument relations are symmetric and agree with the type hash") {

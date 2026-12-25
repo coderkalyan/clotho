@@ -245,15 +245,10 @@ bug "class_inheritance/const_instance_in_subclass" #504 illegal code accepted
 bug "class_inheritance/const_instance_twice" #504 illegal code accepted
 bug "class_inheritance/local_name_outer" #383 legal code rejected
 bug "class_inheritance/override_const_ref" #504 illegal code accepted
-bug "class_inheritance/scoped_pure_virtual" #382 a call of a pure virtual method is accepted
-bug "class_inheritance/super_pure_redeclared" #382 a call of a pure virtual method is accepted
-bug "class_inheritance/super_pure_virtual" #382 a call of a pure virtual method is accepted
-bug "class_inheritance/super_virtual_chain" #667 the call is dispatched virtually
 bug "class_scope_and_parameters/extern_type_names" #504 illegal code accepted
 bug "class_scope_and_parameters/extern_type_rebinding" #504 illegal code accepted
 bug "class_scope_and_parameters/match_value_type" #559 two specializations are taken for one
 bug "class_scope_and_parameters/param_scope_nested" #383 legal code rejected
-bug "class_scope_and_parameters/scope_superclass_virtual" #667 the call is dispatched virtually
 bug "interface_classes/conflict_derived_return" #383 legal code rejected
 bug "interface_classes/hooks_called_directly" #696 the empty method of the interface runs
 bug "interface_classes/illegal_conflict_redeclared_in_diamond" #504 illegal code accepted
