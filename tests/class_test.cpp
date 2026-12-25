@@ -2119,6 +2119,7 @@ TEST_CASE("default constructor checks visibility of base constructor and default
           initial begin a = new; Base::inst = a; b = new; $display("%0d", b.v); end
         endmodule
     )") == "5\n");
+}
 
 // LRM 8.17, 8.24: an extern constructor prototype using `default` must be deferred
 // until the class resolves its base class, like an inline constructor.
