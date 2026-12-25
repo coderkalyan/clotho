@@ -908,6 +908,69 @@ Copy as_copy(const ir::Ir& ir) {
     return c;
 }
 
+// A continuous assignment, a port connection or a net's driver: evaluated at time zero and at
+// every change of what it reads, without being a procedure (LRM 10.3).
+bool is_continuous(const ir::Process& p) {
+    return p.activation == ir::Activation::Always && p.self_start && !p.starts_after_procedures;
+}
+
+// Whether `ir` only assigns: at least one blocking assignment, no control flow and no statement
+// without a hardware meaning.
+bool only_assigns(const ir::Ir& ir) {
+    bool any = false;
+    for (const ir::Index i : ir.root()) {
+        if (const std::optional<Assignment> as = as_assignment(ir, i)) {
+            if (as->nonblocking || ir.tag(ir::lvalue_root(ir, as->place).root) != ir::Inst::Tag::Signal) {
+                return false;
+            }
+            any = true;
+            continue;
+        }
+        const ir::Inst::Tag t = ir.tag(i);
+        if (t == ir::Inst::Tag::Cond || t == ir::Inst::Tag::Switch || t == ir::Inst::Tag::Loop ||
+            t == ir::Inst::Tag::TaskCall || (t != ir::Inst::Tag::Call && !ir::tag_info(t).synthesizable)) {
+            return false;
+        }
+    }
+
+    return any;
+}
+
+// What a process other than a variable's initialization is written as.
+enum class Form : uint8_t {
+    // `assign` statements.
+    Assign,
+    // `always_comb` or `always_latch`: they run at time zero after every procedure has started
+    // and infer their own sensitivity (LRM 9.2.2.2).
+    Comb,
+    // `always @(...)` with the process's sensitivity list.
+    Always,
+    // LRM 9.2.1.
+    Initial,
+    // LRM 9.2.3.
+    Final,
+};
+
+Form form_of(const ir::Process& p, Target target) {
+    if (p.activation == ir::Activation::Initial) {
+        return Form::Initial;
+    }
+    if (p.activation == ir::Activation::Final && target == Target::SV2017) {
+        return Form::Final;
+    }
+    if (p.activation != ir::Activation::Always || !p.self_start) {
+        return Form::Always;
+    }
+    if (is_continuous(p) && only_assigns(p.ir)) {
+        return Form::Assign;
+    }
+    if (target == Target::SV2017) {
+        return Form::Comb;
+    }
+    // 2005 has no `always_comb`, and `always @(*)` that reads nothing never runs.
+    return p.wait_events.empty() ? Form::Initial : Form::Always;
+}
+
 // Whether the language has the assignment `i`: IEEE 1364-2005 assigns an array one element at a
 // time.
 bool can_write(Target target, const ir::Ir& ir, ir::Index i) {
@@ -1145,14 +1208,15 @@ void unpacked_dims(const ir::InternPool& pool, ir::Ref type, std::string& os) {
     }
 }
 
-// One `<kind> [W-1:0] <name> <dims>;` declaration, or nothing when the type has no
+// One `<kind> [W-1:0] <name> <dims><init>;` declaration, or nothing when the type has no
 // SystemVerilog form (see unsynthesizable_type). `kind` carries its own trailing
-// space; the caller has already emitted any indentation.
+// space and `init` its own `=`; the caller has already emitted any indentation.
 bool emit_decl(std::string&          os,
                const ir::InternPool& pool,
                ir::Ref               type,
                std::string_view      kind,
-               std::string_view      name) {
+               std::string_view      name,
+               std::string_view      init) {
     if (unsynthesizable_type(pool, type) != nullptr) {
         return false;
     }
@@ -1164,6 +1228,7 @@ bool emit_decl(std::string&          os,
     }
     os += name;
     unpacked_dims(pool, type, os);
+    os += init;
     os += ";\n";
 
     return true;
@@ -1297,6 +1362,207 @@ void write_fn(std::string&      os,
     render.attempt(os, fn.span, left_out, body);
 }
 
+// One assignment of a variable's initialization: to the variable, or through `path`, outermost
+// first, to one element of it.
+struct InitStore {
+    std::vector<ir::Index> path;
+    ir::Index              value{};
+    // False when the place is neither.
+    bool element = true;
+};
+
+// Whether the element index `i` is the constant `want`.
+bool index_is(const ir::Ir& ir, ir::Index i, int32_t want) {
+    while (ir::is_conversion(ir.tag(i))) {
+        i = ir.payload(i).unary;
+    }
+    if (ir.tag(i) != ir::Inst::Tag::Constant) {
+        return false;
+    }
+    const ir::Ref  value = ir.payload(i).ref;
+    const auto     bytes = ir.pool().bytes(value);
+    const uint32_t width = ir.pool().layout(std::get<ir::Value>(ir.pool().get(value)).type).width;
+    for (uint32_t k = 0; k < std::min(width, 32u); ++k) {
+        if (((bytes[k / 8] >> (k % 8)) & 1u) != ((static_cast<uint32_t>(want) >> k) & 1u)) {
+            return false;
+        }
+    }
+
+    return width != 0;
+}
+
+// Append the value of an object of type `type` at `at`: what the next of `stores` assigns it, or
+// an assignment pattern (LRM 10.9.1) of what the following ones assign its elements in declared
+// order. False when the stores are not of that shape.
+bool write_value(std::string&               os,
+                 Renderer&                  render,
+                 const ir::Ir&              ir,
+                 ir::Ref                    type,
+                 std::span<const InitStore> stores,
+                 size_t&                    next,
+                 std::vector<int32_t>&      at) {
+    if (next < stores.size() && stores[next].path.size() == at.size()) {
+        const InitStore& st = stores[next];
+        for (size_t d = 0; d < at.size(); ++d) {
+            if (!index_is(ir, st.path[d], at[d])) {
+                return false;
+            }
+        }
+        ++next;
+        render.emit(os, ir, st.value, kLowest);
+        return true;
+    }
+    const ir::Type& t = std::get<ir::Type>(render.pool().get(type));
+    if (t.kind != ir::Type::Kind::UnpackedArray) {
+        return false;
+    }
+    os += "'{";
+    const int32_t step = t.left <= t.right ? 1 : -1;
+    for (int32_t i = t.left;; i += step) {
+        if (i != t.left) {
+            os += ", ";
+        }
+        at.push_back(i);
+        const bool said = write_value(os, render, ir, t.element, stores, next, at);
+        at.pop_back();
+        if (!said) {
+            return false;
+        }
+        if (i == t.right) {
+            break;
+        }
+    }
+    os += '}';
+
+    return true;
+}
+
+// Whether `ok` holds of every signal the value `i` reads, and of every call in it.
+template<class Ok>
+bool all_reads(const ir::Ir& ir, ir::Index i, const Ok& ok) {
+    const ir::Inst::Tag t = ir.tag(i);
+    if (t == ir::Inst::Tag::Signal) {
+        return ok(ir.payload(i).signal);
+    }
+    if (t == ir::Inst::Tag::Call && !ok(std::nullopt)) {
+        return false;
+    }
+    bool all = true;
+    if (t == ir::Inst::Tag::SelectLazy) {
+        const auto sel = ir.extra_data<ir::SelectLazy>(ir.payload(i).op_extra.extra);
+        for (const ir::ExtraSlice region : { sel.then_, sel.else_ }) {
+            for (const ir::Index in : ir.region(region)) {
+                all = all && all_reads(ir, in, ok);
+            }
+        }
+        all = all && all_reads(ir, sel.then_val, ok) && all_reads(ir, sel.else_val, ok);
+    }
+    ir.for_each_operand(i, [&](ir::Index op) { all = all && all_reads(ir, op, ok); });
+
+    return all;
+}
+
+// The `= value` of each variable's declaration, by signal: a declaration initializer is set before
+// any initial or always procedure starts (LRM 6.8), which no procedure can say. Empty for a
+// variable without one, and for one whose initialization no declaration of the target can write.
+std::vector<std::string> declaration_initializers(const ir::Module&               m,
+                                                  const Result*                   result,
+                                                  const std::vector<std::string>& sig_names,
+                                                  Renderer&                       render) {
+    std::vector<std::string> out(m.signals().size());
+    for (size_t k = 0; k < m.processes().size(); ++k) {
+        const ir::Process& proc = m.processes()[k];
+        if (proc.activation != ir::Activation::PreInit || !only_assigns(proc.ir) ||
+            (result != nullptr && result->processes[k].rejection)) {
+            continue;
+        }
+        const ir::Ir&                                                  ir = proc.ir;
+        ankerl::unordered_dense::map<uint32_t, std::vector<InitStore>> by_signal;
+        for (const ir::Index i : ir.root()) {
+            const std::optional<Assignment> as = as_assignment(ir, i);
+            if (!as) {
+                continue;
+            }
+            InitStore st{ .value = as->value };
+            ir::Index place = as->place;
+            while (ir.tag(place) == ir::Inst::Tag::ElemSelect) {
+                const auto& p = ir.payload(place);
+                st.path.push_back(ir.extra_data<ir::ElemSelect>(p.op_extra.extra).index);
+                place = p.op_extra.op;
+            }
+            std::ranges::reverse(st.path);
+            st.element           = ir.tag(place) == ir::Inst::Tag::Signal;
+            const ir::Index root = ir::lvalue_root(ir, as->place).root;
+            by_signal[static_cast<uint32_t>(ir.payload(root).signal)].push_back(std::move(st));
+        }
+        for (const auto& [signal, stores] : by_signal) {
+            const ir::SignalInfo& s    = m.signal(static_cast<ir::Signal>(signal));
+            const bool            port = s.dir != ir::SignalInfo::Direction::Internal;
+            if (sig_names[signal].empty() || unsynthesizable_type(m.pool, s.type) != nullptr ||
+                s.dir == ir::SignalInfo::Direction::Inout ||
+                !std::ranges::all_of(stores, [](const InitStore& st) { return st.element; })) {
+                continue;
+            }
+            // 2005 initializes a variable with a constant, and neither an array nor an input.
+            const bool v2005 = render.target() == Target::V2005;
+            if (v2005 && (s.dir == ir::SignalInfo::Direction::Input || stores.size() != 1 || !stores[0].path.empty() ||
+                          std::get<ir::Type>(m.pool.get(s.type)).kind == ir::Type::Kind::UnpackedArray)) {
+                continue;
+            }
+            // Declarations are written in signal order, the ports' ahead of the others'.
+            const auto readable = [&](std::optional<ir::Signal> read) {
+                return !v2005 && (!read || (static_cast<uint32_t>(*read) < signal &&
+                                            (!port || m.signal(*read).dir != ir::SignalInfo::Direction::Internal)));
+            };
+            if (!std::ranges::all_of(stores, [&](const InitStore& st) { return all_reads(ir, st.value, readable); })) {
+                continue;
+            }
+            std::string          text = " = ";
+            std::vector<int32_t> at;
+            size_t               next = 0;
+            bool                 said = false;
+            if (render.try_write(text, [&] { said = write_value(text, render, ir, s.type, stores, next, at); }) &&
+                said && next == stores.size()) {
+                out[signal] = std::move(text);
+            }
+        }
+    }
+
+    return out;
+}
+
+// Append each of the assignments of `body` behind `lead`. One that cannot be written is left out
+// alone.
+void emit_assignments(std::string&               os,
+                      Renderer&                  render,
+                      const ir::Process&         proc,
+                      std::span<const ir::Index> body,
+                      std::string_view           lead) {
+    for (const ir::Index i : body) {
+        const std::optional<Assignment> as = as_assignment(proc.ir, i);
+        if (!as) {
+            continue;
+        }
+        const ir::Index root     = ir::lvalue_root(proc.ir, as->place).root;
+        const auto      signal   = proc.ir.payload(root).signal;
+        const auto      left_out = [&] {
+            os += "    // " + render.source_name(signal) + ": unrenderable operand\n";
+            return Omission{ .kind = Omission::Kind::Assignment, .symbol = render.source_name(signal) };
+        };
+        render.attempt(os, proc.span, left_out, [&] {
+            if (!can_write(render.target(), proc.ir, i)) {
+                render.decline(proc.ir, i);
+                return;
+            }
+            os += lead;
+            render.emit(os, proc.ir, as->place, kPrimary);
+            os += " = ";
+            render.emit(os, proc.ir, as->value, kLowest);
+            os += ";\n";
+        });
+    }
+}
+
 } // namespace
 
 void emit_process(std::string&                    os,
@@ -1304,6 +1570,7 @@ void emit_process(std::string&                    os,
                   const Result*                   result,
                   size_t                          k,
                   const std::vector<std::string>& sig_names,
+                  const std::vector<std::string>& inits,
                   Renderer&                       render,
                   std::vector<Atom>&              pool);
 
@@ -1371,6 +1638,7 @@ void emit_module_body(std::string&                    os,
                       const ir::InstanceScope&        sc,
                       const ScopeNames&               names,
                       const std::vector<std::string>& fn_names,
+                      const std::vector<std::string>& inits,
                       const std::vector<bool>&        written,
                       SynthConfig                     cfg,
                       Renderer&                       render,
@@ -1391,7 +1659,7 @@ void emit_module_body(std::string&                    os,
     for (const size_t k : processes) {
         const ir::Process& proc = m.processes()[k];
         // A copy the analysis rejected does more than connect.
-        const Copy c = as_copy(proc.ir);
+        const Copy c = is_continuous(proc) ? as_copy(proc.ir) : Copy{};
         if (c.valid && (result == nullptr || !result->processes[k].rejection)) {
             const auto lhs_child = child_of_signal.find(static_cast<uint32_t>(c.lhs_sig));
             if (lhs_child != child_of_signal.end()) {
@@ -1452,6 +1720,7 @@ void emit_module_body(std::string&                    os,
         }
         os += names.sig[static_cast<uint32_t>(g)];
         unpacked_dims(m.pool, m.signal(g).type, os);
+        os += inits[static_cast<uint32_t>(g)];
     }
     os += any_port ? ");\n" : ";\n";
     os += refused;
@@ -1460,8 +1729,14 @@ void emit_module_body(std::string&                    os,
         if (m.signal(g).dir != ir::SignalInfo::Direction::Internal) {
             continue;
         }
-        const std::string_view kind = cfg.target == Target::V2005 ? "  reg " : "  logic ";
-        if (!emit_decl(os, m.pool, m.signal(g).type, kind, names.sig[static_cast<uint32_t>(g)])) {
+        const std::string_view kind =
+          cfg.target == Target::V2005 ? (written[static_cast<uint32_t>(g)] ? "  reg " : "  wire ") : "  logic ";
+        if (!emit_decl(os,
+                       m.pool,
+                       m.signal(g).type,
+                       kind,
+                       names.sig[static_cast<uint32_t>(g)],
+                       inits[static_cast<uint32_t>(g)])) {
             emit_decl_refusal(os, render, m, g, names.sig[static_cast<uint32_t>(g)]);
         }
     }
@@ -1508,7 +1783,7 @@ void emit_module_body(std::string&                    os,
     }
 
     for (const size_t k : logic) {
-        emit_process(os, m, result, k, names.sig, render, pool);
+        emit_process(os, m, result, k, names.sig, inits, render, pool);
     }
     os += "endmodule\n\n";
 }
@@ -1523,6 +1798,7 @@ void emit_scope_tree(std::string&                    os,
                      const ir::InstanceScope&        sc,
                      const ScopeNames&               names,
                      const std::vector<std::string>& fn_names,
+                     const std::vector<std::string>& inits,
                      const std::vector<bool>&        written,
                      SynthConfig                     cfg,
                      Renderer&                       render,
@@ -1530,17 +1806,17 @@ void emit_scope_tree(std::string&                    os,
                      const ir::CallGraph&            graph,
                      ScopeProcesses&                 by_scope) {
     for (const ir::InstanceScope& ch : sc.children) {
-        emit_scope_tree(os, m, result, ch, names, fn_names, written, cfg, render, pool, graph, by_scope);
+        emit_scope_tree(os, m, result, ch, names, fn_names, inits, written, cfg, render, pool, graph, by_scope);
     }
     std::vector<size_t> processes;
     if (const auto it = by_scope.find(sc.id); it != by_scope.end()) {
         processes = std::move(it->second);
         by_scope.erase(it);
     }
-    emit_module_body(os, m, result, sc, names, fn_names, written, cfg, render, pool, graph, processes);
+    emit_module_body(os, m, result, sc, names, fn_names, inits, written, cfg, render, pool, graph, processes);
 }
 
-// Emit one process: its sensitivity list and body.
+// Emit one process: what it is written as, and its body.
 //
 // Shared by the flat and hierarchical writers, and by both renderers -- the
 // difference is only which statement source is walked, the region tree or the
@@ -1550,6 +1826,7 @@ void emit_process(std::string&                    os,
                   const Result*                   result,
                   size_t                          k,
                   const std::vector<std::string>& sig_names,
+                  const std::vector<std::string>& inits,
                   Renderer&                       render,
                   std::vector<Atom>&              pool) {
     const ProcessResult* pr   = result != nullptr ? &result->processes[k] : nullptr;
@@ -1571,9 +1848,54 @@ void emit_process(std::string&                    os,
         return;
     }
 
-    // The sensitivity list is the process's own; materializing does not
-    // change WHEN a block runs, only what it says while running.
+    // What the declarations say of a variable's initialization is written there. The rest of it
+    // has no written form of its own and stays a procedure.
+    std::vector<ir::Index> rest;
+    const bool             preinit = proc.activation == ir::Activation::PreInit;
+    if (preinit && only_assigns(proc.ir)) {
+        for (const ir::Index i : proc.ir.root()) {
+            const std::optional<Assignment> as = as_assignment(proc.ir, i);
+            if (!as) {
+                continue;
+            }
+            const ir::Signal s = proc.ir.payload(ir::lvalue_root(proc.ir, as->place).root).signal;
+            // A declaration that is itself left out takes its initializer with it.
+            if (inits[static_cast<uint32_t>(s)].empty() &&
+                unsynthesizable_type(module.pool, module.signal(s).type) == nullptr) {
+                rest.push_back(i);
+            }
+        }
+        if (rest.empty()) {
+            return;
+        }
+    }
+
+    const Form form = preinit ? Form::Always : form_of(proc, render.target());
+    if (form == Form::Assign) {
+        emit_assignments(os, render, proc, proc.ir.root(), "  assign ");
+        return;
+    }
+
+    // Materializing does not change WHEN a block runs, only what it says while running.
     const auto header = [&] {
+        switch (form) {
+            case Form::Initial:
+                os += "  initial begin\n";
+                return;
+            case Form::Final:
+                os += "  final begin\n";
+                return;
+            case Form::Comb:
+                os += pr != nullptr &&
+                          std::ranges::any_of(pr->signals,
+                                              [](const SignalStores& e) { return e.kind == StorageKind::Latch; })
+                        ? "  always_latch begin\n"
+                        : "  always_comb begin\n";
+                return;
+            case Form::Assign:
+            case Form::Always:
+                break;
+        }
         os += "  always @(";
         bool sep = false;
         for (const ir::WaitEvent& w : proc.wait_events) {
@@ -1602,6 +1924,14 @@ void emit_process(std::string&                    os,
         }
         os += ") begin\n";
     };
+
+    if (preinit && !rest.empty()) {
+        if (render.attempt(os, proc.span, unwritten, header)) {
+            emit_assignments(os, render, proc, rest, "    ");
+            os += "  end\n";
+        }
+        return;
+    }
 
     // No Result: print the region tree and stop. Nothing is inferred, no arm is
     // filled in, and the output means exactly what the input meant.
@@ -1737,9 +2067,12 @@ std::string materialize(const ir::Module&      module,
     Renderer                        render(module, sig_names, fn_names, cfg.target, omissions);
     std::vector<Atom>               pool; // flat guard paths, reused per signal
 
-    // Which signals any process writes -- the reg/wire question for the 2005 target.
+    // Which signals a procedure writes -- the reg/wire question for the 2005 target.
     std::vector<bool> written(signals.size(), false);
     for (const ir::Process& proc : module.processes()) {
+        if (form_of(proc, cfg.target) == Form::Assign) {
+            continue;
+        }
         for (uint32_t i = 0; i < proc.ir.inst_count(); ++i) {
             const auto ix = static_cast<ir::Index>(i);
             const std::optional<Assignment> as = as_assignment(proc.ir, ix);
@@ -1768,8 +2101,9 @@ std::string materialize(const ir::Module&      module,
         for (size_t k = 0; k < module.processes().size(); ++k) {
             by_scope[module.processes()[k].scope].push_back(k);
         }
+        const std::vector<std::string> inits = declaration_initializers(module, result, names.sig, hr);
         for (const ir::InstanceScope& t : module.tops()) {
-            emit_scope_tree(os, module, result, t, names, fn_names, written, cfg, hr, hpool, graph, by_scope);
+            emit_scope_tree(os, module, result, t, names, fn_names, inits, written, cfg, hr, hpool, graph, by_scope);
         }
         // What no scope took belongs to no instance.
         std::vector<size_t> outside;
@@ -1807,13 +2141,13 @@ std::string materialize(const ir::Module&      module,
     // top-level input would be illegal source. Classification is about process
     // structure, not connectivity, so every signal becomes an internal `logic` and
     // an original input simply has no driver.
+    const std::vector<std::string> inits = declaration_initializers(module, result, sig_names, render);
     os += "module m;\n";
     for (size_t i = 0; i < signals.size(); ++i) {
         // 2005 has no `logic`: a procedurally assigned signal is a reg, anything
-        // else is a wire. Every continuous assign lowered to a process, so "written
-        // by some process" is the whole test.
+        // else is a wire.
         const std::string_view kind = cfg.target == Target::V2005 ? (written[i] ? "  reg " : "  wire ") : "  logic ";
-        if (!emit_decl(os, module.pool, signals[i].type, kind, sig_names[i])) {
+        if (!emit_decl(os, module.pool, signals[i].type, kind, sig_names[i], inits[i])) {
             emit_decl_refusal(os, render, module, static_cast<ir::Signal>(i), sig_names[i]);
         }
     }
@@ -1831,7 +2165,7 @@ std::string materialize(const ir::Module&      module,
     }
 
     for (size_t k = 0; k < module.processes().size(); ++k) {
-        emit_process(os, module, result, k, sig_names, render, pool);
+        emit_process(os, module, result, k, sig_names, inits, render, pool);
     }
     os += "endmodule\n";
 
