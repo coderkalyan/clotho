@@ -226,18 +226,25 @@ llvm::Constant* BodyEmitter::null_site_global(const SourceText& at, NullKind kin
                                     "clotho.null.site");
 }
 
+llvm::GlobalVariable* BodyEmitter::caller_record(CallerKind kind) {
+    const std::string name = "clotho.caller." + std::to_string(static_cast<unsigned>(kind));
+    if (auto* const made = env_->llmod.getGlobalVariable(name, /*AllowInternal=*/true)) {
+        return made;
+    }
+    const CallerDesc& desc = describe(kind);
+    auto* const       text = b_.CreateGlobalString(desc.name, "clotho.caller.name", 0, &env_->llmod);
+    auto* const       init =
+      llvm::ConstantStruct::getAnon({ llvm::cast<llvm::Constant>(text), b_.getInt32(desc.forks_only ? 1 : 0) });
+    return new llvm::GlobalVariable(
+      env_->llmod, init->getType(), /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, name);
+}
+
 llvm::Value* BodyEmitter::emit_schedule_guard(Index i) {
     const Inst::Tag t     = ir_->tag(i);
     const bool      fork  = t == Inst::Tag::Fork;
     llvm::Value*    outer = nullptr;
     if (member_.caller != CallerKind::Allowed && (fork || tag_info(t).calls)) {
-        const CallerDesc& desc = describe(member_.caller);
-        auto* const       name = b_.CreateGlobalString(desc.name, "clotho.caller.name", 0, &env_->llmod);
-        auto* const       init =
-          llvm::ConstantStruct::getAnon({ llvm::cast<llvm::Constant>(name), b_.getInt32(desc.forks_only ? 1 : 0) });
-        auto* const record = new llvm::GlobalVariable(
-          env_->llmod, init->getType(), /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, "clotho.caller");
-        outer = b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, record });
+        outer = b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, caller_record(member_.caller) });
     }
     // A process's other stores are its own, not a function's: only its `fork` is judged.
     if (member_.checks_schedule && (cur_fn_ != nullptr ? schedules_event(mod_, *ir_, i) : fork)) {

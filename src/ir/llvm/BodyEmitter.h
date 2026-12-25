@@ -1392,6 +1392,8 @@ private:
     // `fork` in a body that names one, returning the name to restore after it, else null;
     // and stops the run at a statement that schedules an event if the thread may not.
     llvm::Value* emit_schedule_guard(Index i);
+    // The runtime's record of a thread of this kind (rt_caller), one per LLVM module.
+    llvm::GlobalVariable* caller_record(CallerKind kind);
 
     llvm::Constant* ref_site_global(const SourceText& at, std::string_view formal);
 
