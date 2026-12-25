@@ -321,6 +321,7 @@ impl Problem {
             random: SplitMix64(seed),
             builder: ModelBuilder::new(),
             variables: Vec::new(),
+            made: Vec::new(),
         };
         for _ in 0..3 + generator.random.below(3) {
             let variable = generator.variable();
@@ -335,6 +336,7 @@ impl Problem {
             mut random,
             builder,
             variables,
+            ..
         } = generator;
         let model = builder.finish().expect("the generator respects widths");
         let values: Vec<Value> = variables
@@ -379,6 +381,8 @@ struct Generator {
     random: SplitMix64,
     builder: ModelBuilder,
     variables: Vec<Expr>,
+    /// The operators made so far, to be used again.
+    made: Vec<Expr>,
 }
 
 impl Generator {
@@ -422,14 +426,16 @@ impl Generator {
         let width = self.width();
         let (left, right) = (self.expression(width, depth), self.expression(width, depth));
         let builder = &mut self.builder;
-        match self.random.below(6) {
+        let comparison = match self.random.below(6) {
             0 => builder.equal(left, right),
             1 => builder.not_equal(left, right),
             2 => builder.less(left, right),
             3 => builder.less_equal(left, right),
             4 => builder.less_signed(left, right),
             _ => builder.less_equal_signed(left, right),
-        }
+        };
+        self.made.push(comparison);
+        comparison
     }
 
     /// An operator on Booleans of depth up to `depth`.
@@ -496,8 +502,36 @@ impl Generator {
         }
     }
 
-    /// An expression of width `width` and depth up to `depth`.
+    /// In about one case in eight, an expression of width `width` made before, so
+    /// that problems share subexpressions within and between constraints.
+    fn earlier(&mut self, width: Width) -> Option<Expr> {
+        if self.random.below(8) != 0 {
+            return None;
+        }
+        let builder = &self.builder;
+        let fitting: Vec<Expr> = self
+            .made
+            .iter()
+            .copied()
+            .filter(|&expr| builder.width(expr) == width)
+            .collect();
+        let count = fitting.len() as u64;
+        (count > 0).then(|| fitting[self.random.below(count) as usize])
+    }
+
+    /// An expression of width `width` and depth up to `depth`, which may have been
+    /// made before and then can be deeper.
     fn expression(&mut self, width: Width, depth: u32) -> Expr {
+        if let Some(expr) = self.earlier(width) {
+            return expr;
+        }
+        let expr = self.new_expression(width, depth);
+        self.made.push(expr);
+        expr
+    }
+
+    /// An [`expression`](Self::expression) with a new operator or leaf at the top.
+    fn new_expression(&mut self, width: Width, depth: u32) -> Expr {
         if depth == 0 || self.random.below(3) == 0 {
             return self.leaf(width);
         }
