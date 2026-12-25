@@ -117,7 +117,6 @@ bug "intra_assignment_timing/illegal_class_new" #486 illegal code accepted
 bug "intra_assignment_timing/nba_automatic_count" #383 legal code rejected
 bug "intra_assignment_timing/nba_program_region" #484 the update comes in the NBA region
 bug "intra_assignment_timing/repeat_or_events_block" #492 two events at one time count once
-bug "intra_assignment_timing/repeat_unknown_nba" #485 the assignment waits for events
 bug "event_control/selected_object_replaced" #457 a re-pointed handle is ignored
 bug "named_events/order_nonblocking" #456 an event is missed
 bug "intra_assignment_timing/nba_automatic_delay" #383 legal code rejected
@@ -130,7 +129,6 @@ bug "nonblocking_assignments/blocking_pattern_swap" #489 the new values are read
 bug "nonblocking_assignments/nba_class_new" #486 illegal code accepted
 bug "nonblocking_assignments/nba_dynamic_array_new" #486 illegal code accepted
 bug "nonblocking_assignments/nba_every_update_performed" #344 only the last update of a time step is seen
-bug "nonblocking_assignments/nba_dynamic_subarray_element" #491 internal error
 bug "procedural_continuous_assignments/assign_struct_member" #494 legal code rejected
 bug "procedural_continuous_assignments/force_array_element" #337 legal target rejected
 bug "procedural_continuous_assignments/force_mixed_members" #494 legal code rejected
@@ -147,7 +145,6 @@ bug "nets_and_resolution/strength_highz_value" #488 the z level is ignored
 bug "nets_and_resolution/supply_nets_value" #501 the strength is not ignored
 bug "nets_and_resolution/var_drive_strength" #504 illegal code accepted
 bug "gates_and_switches/array_interconnect" #383 legal code rejected
-bug "gates_and_switches/output_bit_member" #499 z becomes 0
 bug "gate_and_net_delays/unpacked_net_delay" #383 legal code rejected, and TODO: Net delay
 bug "gate_and_net_delays/vector_net_delay_staggered" #498 one pending change for all bits
 bug "gates_and_switches/cmos_values" #506 x instead of the driven value
@@ -327,9 +324,6 @@ bug "concurrent_statements/expect_next_clocking_event" #671 `expect` starts on a
 bug "concurrent_statements/expect_concurrent_calls" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
 bug "concurrent_statements/expect_automatic_argument" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
 bug "concurrent_statements/illegal_cover_sequence_of_property" #504 illegal code accepted
-bug "concurrent_statements/immediate_in_cover_statement" #383 legal code rejected
-bug "concurrent_statements/immediate_in_fail_statement" #383 legal code rejected
-bug "concurrent_statements/immediate_in_pass_statement" #383 legal code rejected
 bug "concurrent_statements/pending_at_end" #665 an assertion still undecided at `$finish` runs its fail action
 bug "concurrent_statements/vacuity_abort" #673 an attempt accepted by `accept_on` counts as a nonvacuous success
 bug "concurrent_statements/expect_wide_automatic" #672 `expect` with an action block crashes when its property is refused, and TODO: expect statement beyond one plain property per process
@@ -953,7 +947,6 @@ refused "procedural_continuous_assignments/force_net_concat" TODO: `force` / `re
 refused "procedural_continuous_assignments/force_second_execution" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/force_string" #315 force of a string or class handle
 refused "procedural_continuous_assignments/illegal_force_mixed_concat" #504 illegal code accepted
-refused "procedural_continuous_assignments/illegal_force_unpacked_struct" #502 reported as unsupported
 refused "procedural_continuous_assignments/override_intra_assignment_delay" TODO: Intra-assignment timing on a write to a `force` target
 refused "procedural_continuous_assignments/pca_in_automatic_task" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/release_gate_variable" #107 a gate on a force target
@@ -1028,7 +1021,6 @@ refused "gates_and_switches/no_delay" TODO: Bidirectional pass switches
 refused "gates_and_switches/output_concatenation" TODO: Concatenation or part-select gate output terminal
 refused "gates_and_switches/output_element" #497 gate output in an unpacked array or structure
 refused "gates_and_switches/output_variable_member" #497 gate output in an unpacked array or structure
-refused "gates_and_switches/output_vector" #502 reported as unsupported
 refused "gates_and_switches/pull_ignored_strength" TODO: `%v` strength format
 refused "gates_and_switches/pull_overridden" TODO: `%v` strength format
 refused "gates_and_switches/pull_strength" TODO: `%v` strength format
@@ -1083,7 +1075,6 @@ refused "gate_and_net_delays/vector_net_delay" TODO: Rise, fall and turn-off del
 refused "gate_and_net_delays/wide_values_rise_fall" TODO: Rise, fall and turn-off delays
 refused "gate_and_net_delays/zero_delay_value" TODO: Rise, fall and turn-off delays
 refused "continuous_assignments/delay_unknown" TODO: Rise, fall and turn-off delays
-refused "nonblocking_assignments/nba_whole_queue_by_instance_name_forked" #490 hierarchical name as the target
 refused "port_declarations/ansi_explicit_ports" TODO: Net merging and aliasing below a whole net
 refused "port_declarations/ansi_explicit_elements" TODO: Net merging and aliasing below a whole net
 refused "port_declarations/ansi_port_name_space" TODO: Net merging and aliasing below a whole net
@@ -1216,7 +1207,6 @@ refused "virtual_interfaces/nonblocking_pulse" TODO: Such a term as the control 
 bug "virtual_interfaces/method_fork_join" #431 the fork acts on the wrong instance
 bug "virtual_interfaces/method_fork_none" #431 the fork acts on the wrong instance
 bug "virtual_interfaces/static_property_method" #432 the static property of the interface is not the one written
-refused "virtual_interfaces/name_write_wakes_handle" #490 a nonblocking write by hierarchical name in a task
 bug "virtual_interfaces/handle_string_wakes_name" #276 a write through a handle does not wake a waiter by name
 bug "virtual_interfaces/handle_delayed_element_wakes_name" #510 a timed write through a handle in shared code
 bug "virtual_interfaces/object_wait_own_class" #430 properties after a waited one are read at the wrong place
@@ -1234,7 +1224,7 @@ refused "programs/anonymous_reads_module" TODO: One signal map across top-level 
 refused "programs/checker_in_program" #138 checkers, and TODO: One signal map across top-level modules
 refused "programs/legal_alias" #542 `alias`
 refused "programs/legal_specify" TODO: Specify blocks, timing checks and back-annotation
-refused "programs/legal_static_deferred_assertion" TODO: Deferred immediate assertion reports, and #441
+refused "programs/legal_static_deferred_assertion" TODO: Deferred immediate assertion reports
 refused "programs/legal_udp_instance" TODO: User-defined primitives
 refused "programs/port_string_in_reactive" TODO: Port copies of strings, containers and aggregates
 refused "programs/top_level_references" TODO: One signal map across top-level modules
@@ -1352,7 +1342,7 @@ refused "concurrent_statements/clock_current_gate" TODO: Assertion clocks and sa
 refused "concurrent_statements/expect_abandoned" TODO: expect statement beyond one plain property per process
 refused "concurrent_statements/expect_disabled" TODO: expect statement beyond one plain property per process
 refused "concurrent_statements/expect_in_task" TODO: expect statement beyond one plain property per process
-refused "concurrent_statements/expect_next_statement_region" #490 hierarchical name as the target
+bug "concurrent_statements/expect_next_statement_region" #950 a module process does not continue in the Active region after `expect`
 refused "concurrent_statements/expect_vacuous_success" TODO: expect statement beyond one plain property per process
 refused "concurrent_statements/in_checker" TODO: Checkers
 refused "concurrent_statements/in_program" TODO: Iteration from the reactive region set back through Observed

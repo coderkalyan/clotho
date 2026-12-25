@@ -1340,7 +1340,7 @@ reading: the same, so the statement waits for no event and is `->> e`, which tri
 in the NBA region of the current time step. The count is evaluated once, when the
 statement executes, with its own signedness.
 
-Decided by the project owner. Not implemented: Clotho waits for one event (#302).
+Decided by the project owner.
 
 ## 81. Element type of a `map` result, and the type of an integer literal (7.12.5, 7.6, 5.7.1)
 

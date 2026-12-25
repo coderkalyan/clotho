@@ -487,6 +487,16 @@ FetchContent_Declare(
   # recorded as an upward reference, as a dotted one is, so that a later instance of the
   # same body is not taken for a copy of this one. Not upstream.
   #
+  # slang-nonblocking-targets: LRM 10.4.2 forbids a nonblocking assignment to an element
+  # of a dynamically sized array. slang tested the type of the variable, so it missed one
+  # held in a fixed array, and did not pass the kind of assignment to the elements of an
+  # assignment pattern, so it missed those and automatic variables there. The `with` range
+  # of a streaming target selects elements (11.4.14.4) and was not checked. Not upstream.
+  #
+  # slang-module-item-assertion: LRM Syntax 16-1 admits no simple immediate assertion as
+  # a module item. slang refused one only without a label, and refused a legal one in the
+  # action of an unlabeled module-item concurrent assertion (16.14.1). Not upstream.
+  #
   PATCH_COMMAND  ${CMAKE_COMMAND} "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches"
                  "-DPATCH_SET_HASH=${clotho_slang_patch_hash}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplySlangPatch.cmake"
