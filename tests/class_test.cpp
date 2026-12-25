@@ -1907,6 +1907,19 @@ TEST_CASE("enum label forward reference in classes and bind directives") {
     )");
     REQUIRE_MESSAGE(cg.ok, cg.diagnostic_text());
 
+    CHECK(run_capture(R"(
+        bind tgt chk #(.P(A)) c(.x(A));
+        module chk #(P = 1)(input int x);
+          initial #1 $display("chk %0d %0d", P, x);
+        endmodule
+        module tgt;
+          enum {Z, A = 5} e;
+        endmodule
+        module t;
+          tgt i();
+        endmodule
+    )") == "chk 5 5\n");
+
     CHECK(fails(R"(
         module t;
           initial $display("%0d", LC);
