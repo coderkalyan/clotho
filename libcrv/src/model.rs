@@ -20,6 +20,13 @@ use crate::width::Width;
 pub struct Expr(u32);
 
 impl Expr {
+    /// The number of the expression, from 0 in the order the expressions were made,
+    /// for a caller that keeps expressions as integers.
+    /// [`ModelBuilder::expression`] is the inverse.
+    pub fn number(self) -> u32 {
+        self.0
+    }
+
     /// The number of the expression, from 0. An operand has a smaller number than
     /// the expressions that use it.
     pub(crate) fn index(self) -> usize {
@@ -480,6 +487,73 @@ impl ModelBuilder {
     /// The width of `expr`.
     pub fn width(&self, expr: Expr) -> Width {
         self.model.width(expr)
+    }
+
+    /// The expression with this [`Expr::number`], or `None` if the builder has none.
+    pub fn expression(&self, number: u32) -> Option<Expr> {
+        let count = self.model.nodes.len();
+        ((number as usize) < count).then_some(Expr(number))
+    }
+
+    /// The model as far as it is made.
+    pub(crate) fn model(&self) -> &Model {
+        &self.model
+    }
+
+    /// Calls the method that makes `node` with `width`. The operands of `node` have
+    /// to be expressions of this builder. The result is the last expression only if
+    /// `node` is new and in the form the builder gives it.
+    pub(crate) fn rebuild(&mut self, node: &Node, width: Width) {
+        match *node {
+            Node::Variable(_) => {
+                self.variable(width);
+            }
+            Node::Constant(value) => {
+                self.constant(width, value);
+            }
+            Node::Unary { operator, operand } => match operator {
+                UnaryOperator::Not => {
+                    self.not(operand);
+                }
+                UnaryOperator::CountOnes => {
+                    self.count_ones(operand, width);
+                }
+                UnaryOperator::ZeroExtend | UnaryOperator::SignExtend | UnaryOperator::Truncate => {
+                    self.resize(operator, operand, width);
+                }
+            },
+            Node::Binary {
+                operator,
+                left,
+                right,
+            } => {
+                use BinaryOperator::*;
+                match operator {
+                    ShiftLeft | ShiftRight | ShiftRightSigned => self.shift(operator, left, right),
+                    Concat => self.concat(left, right),
+                    _ => self.apply(operator, left, right),
+                };
+            }
+            Node::Select {
+                condition,
+                then,
+                otherwise,
+            } => {
+                self.select(condition, then, otherwise);
+            }
+            Node::Inside { value, ref ranges } => {
+                self.inside(value, ranges);
+            }
+            Node::Table { index, ref entries } => {
+                self.table(index, width, entries);
+            }
+            Node::Unique(ref operands) => {
+                self.unique(operands);
+            }
+            Node::Sum(ref operands) => {
+                self.sum(width, operands);
+            }
+        }
     }
 
     /// Requires `expr`, a Boolean, to hold.

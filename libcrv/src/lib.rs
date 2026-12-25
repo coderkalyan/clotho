@@ -4,7 +4,7 @@
 //! clause 18 requires.
 //!
 //! A problem is a [`Model`]: variables and Boolean constraints over them, made with
-//! a [`ModelBuilder`].
+//! a [`ModelBuilder`]. [`Model::to_bytes`] stores one for another program to read.
 //!
 //! ```
 //! use crv::{ModelBuilder, Width};
@@ -76,6 +76,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod bytes;
 mod draw;
 mod evaluate;
 mod model;
@@ -94,6 +95,7 @@ mod settle;
 mod solver;
 mod width;
 
+pub use bytes::InvalidBytes;
 pub use model::{ConstraintId, Expr, Model, ModelBuilder, ModelError, OperandError, Variable};
 pub use random::RandomSource;
 pub use request::{Request, Value};
