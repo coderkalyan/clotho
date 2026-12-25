@@ -975,10 +975,9 @@ int32_t rt_fread(int32_t        fd,
 // after a few reports from one site, like the divide-by-zero report.
 void rt_fread_range_report(const rt_loc* site, int64_t start, int64_t decl_left, int64_t decl_right, uint64_t now);
 
-// $fflush(desc): flush the output buffers of descriptor `desc` (an MCD or FD).
-// The no-argument $fflush passes 0, which flushes every open stream (LRM
-// §21.3.6).
-void rt_fflush(int32_t desc);
+// $fflush: when `has_arg` is nonzero, flush the output buffers of descriptor
+// `desc` (an MCD or FD); otherwise flush every open stream (LRM 21.3.6).
+void rt_fflush(int32_t desc, int32_t has_arg);
 
 // The `flags` of rt_readmem and rt_readmem_assoc, as described at each.
 enum {

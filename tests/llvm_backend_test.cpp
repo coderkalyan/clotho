@@ -3835,6 +3835,34 @@ TEST_CASE("$ungetc fails on a file opened for writing only") {
     std::remove(path);
 }
 
+// LRM 21.3.6: $fflush(0) names no stream and does not flush other streams or clear
+// their error status; no-argument $fflush() flushes every open stream.
+TEST_CASE("$fflush(0) leaves other streams untouched while $fflush() flushes all") {
+    const char* path = "clotho_fflush_zero_test.txt";
+    const std::string src = std::string(R"(
+        module m;
+            integer a, bad, c, n0, n1, n2, n3;
+            string s;
+            initial begin
+                a = $fopen(")") + path + R"(", "w");
+                bad = $fopen("/nonexistent/clotho_missing_file", "r");
+                c = $fgetc(a);
+                n0 = $ferror(a, s);
+                $fflush(0);
+                n1 = $ferror(a, s);
+                $fflush(bad);
+                n2 = $ferror(a, s);
+                $fflush();
+                n3 = $ferror(a, s);
+                $display("%0d %0d %0d %0d", n0 != 0, n1 == n0, n2 == n0, n3 == 0);
+                $fclose(a);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 1 1 1\n");
+    std::remove(path);
+}
+
 // $ferror reports a clear stream as code 0 (the message write-back path).
 TEST_CASE("$ferror on a clear stream returns 0") {
     const char* path = "clotho_ferror_test.txt";

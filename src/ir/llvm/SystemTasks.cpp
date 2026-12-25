@@ -501,8 +501,10 @@ void BodyEmitter::lower_severity(Index i) {
 }
 
 void BodyEmitter::lower_fflush(Index i) {
-    llvm::Value* desc = cast(must_of(ir_->payload(i).unary), 32, true);
-    b_.CreateCall(RUNTIME_FN(rt_fflush), { desc });
+    const auto&  p       = ir_->payload(i).op_imm;
+    llvm::Value* desc    = cast(must_of(p.op), 32, true);
+    llvm::Value* has_arg = b_.getInt32(p.imm != 0 ? 1 : 0);
+    b_.CreateCall(RUNTIME_FN(rt_fflush), { desc, has_arg });
 }
 
 void BodyEmitter::lower_fopen_fd(Index i) {

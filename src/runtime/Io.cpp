@@ -1002,10 +1002,10 @@ rt_timeformat_set(int32_t units, int32_t precision, const char* suffix, uint32_t
     timeformat.suffix.assign(suffix, suffix_len);
 }
 
-extern "C" void rt_fflush(int32_t desc) {
+extern "C" void rt_fflush(int32_t desc, int32_t has_arg) {
     io_ensure_init();
     const auto flush = [](Stream& s, uint32_t) { s.record(s.flush()); };
-    if (desc != 0) {
+    if (has_arg != 0) {
         for_each_stream(desc, flush);
         return;
     }
