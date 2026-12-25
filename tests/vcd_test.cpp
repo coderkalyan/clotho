@@ -1676,3 +1676,52 @@ TEST_CASE("vcd: a crash flush in a forked child leaves the parent's dump alone")
     CHECK(body_of(ss.str()) == "#0\n$dumpvars\nb0 !\n$end\n#5\nb1 !\n");
 }
 #endif
+
+TEST_CASE("vcd: an interface subroutine's formal dumps once, including through a virtual interface") {
+    // LRM 13.4.2, 21.7.1.2: a static formal declared ahead of the body for an
+    // interface instance must not be declared again when the body is built.
+    const std::string fn_src = R"(
+        interface ifc;
+          int d;
+          function int g(int a);
+            return a;
+          endfunction
+        endinterface
+        module top;
+          ifc i0();
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+            #1 i0.d = i0.g(3);
+            #1 $finish;
+          end
+        endmodule
+    )";
+    const std::string fn_vcd = run_vcd(fn_src);
+    CHECK(declarations(fn_vcd) ==
+          "scope top\nscope i0\ninteger 32 d\nscope g\ninteger 32 a\ninteger 32 g\nupscope\nupscope\nupscope\n");
+    CHECK(changes_of(fn_vcd).substr(changes_of(fn_vcd).find("#1\n")) == "#1\nb11 !\nb11 \"\n");
+
+    const std::string vif_src = R"(
+        interface I;
+          logic d = 0;
+          task st(input logic v);
+            d = v;
+          endtask
+        endinterface
+        module tb;
+          I i();
+          virtual I v;
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+            v = i;
+            #1 v.st(1);
+            #1 $finish;
+          end
+        endmodule
+    )";
+    const std::string vif_vcd = run_vcd(vif_src);
+    CHECK(declarations(vif_vcd) == "scope tb\nscope i\nreg 1 d\nscope st\nreg 1 v\nupscope\nupscope\nupscope\n");
+    CHECK(changes_of(vif_vcd).substr(changes_of(vif_vcd).find("#1\n")) == "#1\n1!\n1\"\n");
+}

@@ -1917,7 +1917,7 @@ std::optional<ir::Signal> Lowerer::declare_static_formal(const SubroutineSymbol&
     if (!static_formal_dumped(sub, fa)) {
         return std::nullopt;
     }
-    if (const auto it = sigmap_.find(&fa); it != sigmap_.end()) {
+    if (const auto it = formal_mirror_sigs_.find(&fa); it != formal_mirror_sigs_.end()) {
         return it->second;
     }
     const std::optional<Home> home = home_of(sub.getParentScope());
