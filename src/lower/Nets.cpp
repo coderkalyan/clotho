@@ -1268,10 +1268,10 @@ void Lowerer::emit_wire_resolvers() {
         if (pi != net_pull_.end() && !pull_injected) {
             acc = b.net_pull(acc, static_cast<uint32_t>(pi->second.value), l);
         }
-        // Store the driven value with the forced bits of each segment over it (LRM
+        // Store the driven value with the forced bits of each leaf over it (LRM
         // 10.6.2). Unforced bits keep the driven value, and z is preserved (positioned
         // stores, not a bitwise mask), so a re-run after a release reverts the bits it
-        // freed. Each segment's mask and value join the sensitivity so that force and
+        // freed. Each leaf's mask and value join the sensitivity so that force and
         // release re-run this process.
         //
         // A forced net takes its value in ONE store. A store wakes the net's waiters
@@ -1832,8 +1832,8 @@ void Lowerer::register_net_force_site(const ProceduralAssignStatement& s,
     }
     if (in_program_) {
         // A `force` from program code drives this net as surely as a
-        // continuous assignment does -- the resolver overlays the site on the
-        // fold (LRM 10.6.2) -- and the site's `owned` / `val` are written by
+        // continuous assignment does -- the resolver overlays the forced bits on
+        // the fold (LRM 10.6.2) -- and their mask and value are written by
         // the program's Reactive thread. Without this the resolver would
         // re-fold them in the next Active, a region later than LRM 24.3.2
         // allows, which is the same defect the driver slots would have.
@@ -2065,7 +2065,14 @@ void Lowerer::copy_forced_bits(const NetForceLeaf& leaf,
             const ir::ExtraSlice skip_r = b.close_region();
             b.cond(forced, copy_r, skip_r, l);
         };
+        // With no bit forced, after a release for one, the loop is skipped.
+        const ir::Index none = forced_mask(leaf, 0, leaf.width, /*inside=*/false, b, l);
+        b.open_region();
         for_each_bit(leaf, first, count, one_bit, b, l);
+        const ir::ExtraSlice loop_r = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice skip_r = b.close_region();
+        b.cond(b.binary(hir::Inst::Tag::Ne, mask, none, l), loop_r, skip_r, l);
     }
     const ir::ExtraSlice part_r = b.close_region();
     b.cond(all, whole_r, part_r, l);
@@ -2302,10 +2309,10 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
                         "net (LRM 10.6.2); a concatenation, an aggregate and other types are not yet supported");
         }
         if (is_net || stmt_force_site_.contains(&s)) {
-            // Net force (LRM 10.6.2), whole or a constant select: the site takes
-            // the bits it names and `val` takes the value; the net's resolver
-            // overlays the owned bits, and reverts them on release
-            // (emit_wire_resolvers). Track the RHS into `val` while any is owned.
+            // Net force (LRM 10.6.2), whole or a constant select: the statement writes
+            // the value of its bits, marks them forced and itself their owner; the net's
+            // resolver lays them over the drivers' value, and reverts them on release
+            // (emit_wire_resolvers).
             const auto it = stmt_force_site_.find(&s);
             if (it == stmt_force_site_.end()) {
                 // A select with no site was refused above, so this is a whole net.
@@ -2504,7 +2511,7 @@ void Lowerer::release_net(const Expression& lv, const ValueSymbol& root, hir::Bu
     // SystemVerilog procedural force)"). `$delayed` takes the fold for those bits, so a
     // driver change still in flight lands as a no-op when it matches, and a later one goes
     // through the net delay as usual: the inertial store compares with `$delayed`. Only
-    // the bits a site OWNS move; releasing what is not forced leaves the delay alone. The
+    // the forced bits move; releasing what is not forced leaves the delay alone. The
     // resolver call below folds the drivers once more and stores the net once.
     const ForcedNet& fn       = forced_nets_.at(net_u);
     bool             released = false;
