@@ -323,6 +323,27 @@ impl Set {
         (count <= u128::from(limit)).then(|| (0..count as u64).map(|index| self.nth(index)))
     }
 
+    /// The number of members below `value`, if it is one: the inverse of [`Set::nth`].
+    pub(crate) fn index_of(&self, value: u64) -> Option<u64> {
+        if !self.contains(value) {
+            return None;
+        }
+        let mut below = 0;
+        for &range in &self.ranges {
+            if value <= range.high {
+                let offset = if self.holds_every_value(range) {
+                    value - range.low
+                } else {
+                    self.rank(value) - self.rank(range.low)
+                };
+                return Some(below + offset);
+            }
+            // `value` is a member above this range, so its count does not overflow.
+            below += self.last_offset(range) + 1;
+        }
+        unreachable!("a member is in a range")
+    }
+
     /// The member with `index` smaller members. Panics if there are not that many members.
     pub(crate) fn nth(&self, mut index: u64) -> u64 {
         for &range in &self.ranges {

@@ -20,6 +20,12 @@ use crate::rules::is_invertible;
 /// items.
 pub(super) type Needs = SmallVec<[usize; 3]>;
 
+/// Which variables to compute first: those outside every `unique`, whose value would
+/// have to differ from the others by chance, and among these the ones with the most
+/// values, since that is the factor by which computing one raises the chance that a
+/// try succeeds.
+pub(super) type Rank = (bool, Reverse<u128>);
+
 /// How to get from the value of a node to that of a variable below it.
 pub(super) struct Computation {
     /// The value of the first node of the path.
@@ -41,14 +47,14 @@ struct Link {
 /// `count` the number of values of the variable at a position of `items`.
 ///
 /// Gives the computation of each item, and puts into `needs` what a computed variable
-/// has to wait for. The variables with the most values are chosen first, since that is
-/// the factor by which computing one raises the chance that a try succeeds.
+/// has to wait for. A variable that `rank` gives no rank is drawn by another step.
+/// The others are chosen in order of their ranks.
 pub(super) fn choose(
     model: &Model,
     narrowed: &Narrowed,
     items: &[Expr],
     starts: &[Expr],
-    count: impl Fn(usize) -> u128,
+    rank: impl Fn(usize) -> Option<Rank>,
     needs: &mut [Needs],
 ) -> Vec<Option<Computation>> {
     let item = |expr: Expr| {
@@ -57,7 +63,7 @@ pub(super) fn choose(
     };
     let value_of = |expr: Expr| narrowed.decided(expr).flatten();
     let mut links: Vec<Link> = Vec::new();
-    // The number of values of a variable, the variable, the start and the last link.
+    // The rank of a variable, the variable, the start and the last link.
     let mut candidates = Vec::new();
     let mut seen = vec![usize::MAX; items.len()];
     let mut pending = Vec::new();
@@ -86,7 +92,7 @@ pub(super) fn choose(
                 });
                 let link = links.len() - 1;
                 if let Node::Variable(_) = model.node(followed) {
-                    candidates.push((Reverse(count(at)), at, number, link));
+                    candidates.extend(rank(at).map(|rank| (rank, at, number, link)));
                 } else {
                     pending.push((followed, Some(link)));
                 }

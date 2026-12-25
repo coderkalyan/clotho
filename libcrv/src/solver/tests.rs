@@ -343,6 +343,63 @@ fn an_equation_of_a_sum_never_misses() {
 }
 
 #[test]
+fn more_distinct_values_than_there_are_have_no_solution() {
+    let mut m = ModelBuilder::new();
+    let x: Vec<_> = (0..5).map(|_| m.variable(width(2)).expr()).collect();
+    let unique = m.unique(&x);
+    m.constraint(unique);
+    let mut solver = Solver::new(m.finish().unwrap());
+    let request = Request {
+        values: &[Value::Random; 5],
+        enabled: &[true],
+    };
+    assert_eq!(solve(&mut solver, request, 1), Ok(None));
+}
+
+/// Sixteen terms with a total of 1000 have more than 2^64 combinations, and 40 have
+/// more than 2^128, so that no table is built for them.
+#[test]
+fn sums_with_many_combinations_are_solved() {
+    for terms in [16, 40] {
+        let mut m = ModelBuilder::new();
+        let x: Vec<_> = (0..terms).map(|_| m.variable(width(16)).expr()).collect();
+        let wide: Vec<_> = x.iter().map(|&x| m.zero_extend(x, width(32))).collect();
+        let sum = m.sum(width(32), &wide);
+        let total = m.constant(width(32), 1000);
+        let equal = m.equal(sum, total);
+        m.constraint(equal);
+        let mut solver = Solver::new(m.finish().unwrap());
+        let values = vec![Value::Random; terms];
+        let request = Request {
+            values: &values,
+            enabled: &[true],
+        };
+        for seed in 0..20 {
+            match solve(&mut solver, request, seed) {
+                Ok(Some(values)) => assert!(solver.model().accepts(&values)),
+                // Without a table only one term is computed, and the others rarely
+                // add up to at most the total.
+                other => assert!(terms == 40 && other == Err(SolveError::LimitReached)),
+            }
+        }
+    }
+}
+
+/// A count above 2^64 takes two words, of which the first is the high one, and takes
+/// others if they are not below it.
+#[test]
+fn wide_uniform_values_are_exact() {
+    let count = 3 << 63;
+    let wide = |words: &[u64]| {
+        let mut source = scripted(words);
+        Uniform::new(&mut source).below_wide(count)
+    };
+    assert_eq!(wide(&[0, 7]), 7);
+    assert_eq!(wide(&[1 << 63, 5]), 1 << 64 | 5);
+    assert_eq!(wide(&[1 << 63, u64::MAX, 0, 9]), 9);
+}
+
+#[test]
 fn problem_beyond_plain_draws_reaches_the_limit() {
     let mut m = ModelBuilder::new();
     let x = m.variable(width(64)).expr();
