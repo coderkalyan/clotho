@@ -3788,7 +3788,8 @@ Ruled by the LRM judges (Inferred).
 ## 223. When a nonexistent associative element comes to exist (7.8.6, 7.8.7)
 
 - Calling a method that updates a nonexistent element creates it: `aq[3].push_back(1);` leaves one
-entry, and so do `push_front` and `insert`. `aq[8].size()` creates nothing, and neither does
+entry, and so do `push_front` and `insert` at a valid position. A write with an invalid inner
+index creates nothing (7.4.5). Deviation: it and an invalid `insert` create the entry (#999). `aq[8].size()` creates nothing, and neither does
 `delete`, which has no element to remove. 7.8.7 allocates for "both a read and write operation". Against it,
 7.8.7 names only assignment targets and reference actuals.
 - Passing a member of a nonexistent element by reference creates the element: after `f(b[2].x);`
@@ -3846,9 +3847,30 @@ changes its element is a write; passing by reference is not, and only associativ
 for it. Against it, 7.8.7 could be extended to `q[$+1]`.
 - A write to part of `q[$+1]` (`q[$+1].f = x`, `qq[$+1][0] = x`) appends a default element and writes
 the part: it is a write to `q[$+1]`. Against it, 7.10.1 could mean a whole element only.
+- A mailbox method takes its argument by `ref` (15.4.5), so `mb.get(q[$+1])` appends nothing
+either, and the message is lost. Whether a `ref` at `q[$+1]` should append is open.
+- A write whose index inside the new element is invalid is ignored as a whole and appends nothing
+(`qq[$+1][3] = 1`, `f[$+1][2] = 1` on `int f[$][2]`, `ss[$+1][3] = "a"`): 7.4.5 counts creating
+an element as part of what a write performs. Against it, 7.8.7 allocates an element before any
+reference to it.
+- A method appends only if it writes something inside the new element: `push_back`, `push_front`,
+`insert` at position 0 and `reverse` of a fixed-size element do; `pop_back`, `pop_front`, `sort`,
+`delete` with or without an index, `insert` past position 0 and `putc` do not. A call with no
+effect on the element is not a write to it (7.10.2.2-7.10.2.5, 6.16.2). Against it, 7.10.4 pairs
+`q = {}`, which appends, with `q.delete()`.
 - `assign y = q[0];` is illegal and `assign n = q.size();` is legal: "elements or members of dynamic
 variables" are for procedural code, and "dynamic" means a size that can change, not a lifetime.
 Against it, the term is undefined there.
+
+Ruled by the LRM judges (Inferred).
+
+## 982. `$` in a queue index with wider or unsigned operands (7.10, 7.10.4)
+
+`$` acts as `size() - 1` written in its place: -1 on an empty queue, signed, 32 bits on its own
+and widened with the expression around it, so `e[$+one]` with a `longint unsigned one = 1` is
+`e[0]` and appends. 7.10.4 pairs `q = q[0:$-1]` with `q.delete(q.size-1)`, and 6.20.7 says `$`
+"does not represent a specific numeric value". Against it, `$` could be a single `int` holding -1,
+which an unsigned context would zero-extend. Deviation: a constant function does (#997).
 
 Ruled by the LRM judges (Inferred).
 
