@@ -1,0 +1,8 @@
+real: 1
+int: 3
+string: ab
+enum: 1
+logic: 1x0z
+bit: 1000
+string default: x x
+real default: 1 1

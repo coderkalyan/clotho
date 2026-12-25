@@ -1,0 +1,6 @@
+unsigned 32-bit fc
+unsigned zero-extends 0c
+signed sign-extends -4
+signed in unsigned sum 0c
+signed below zero 1
+unsigned above zero 1

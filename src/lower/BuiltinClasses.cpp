@@ -184,7 +184,8 @@ void Lowerer::emit_sync_ctor(const slang::ast::ClassType&       sync,
         const ir::ExtraSlice else_r = b.close_region();
         b.cond(bad, then_r, else_r, l, /*unlikely=*/true);
     }
-    b.store(b.member_select(b.handle_deref(handle, class_ref, l), is_mbx ? kMbxBound : kSemKeys, class_ref, l), arg, l);
+    b.assign(
+      b.member_select(b.handle_deref(handle, class_ref, l), is_mbx ? kMbxBound : kSemKeys, class_ref, l), arg, l);
 }
 
 // Whether `sub` is one of the built-in synchronization classes' methods (LRM
@@ -341,7 +342,7 @@ void Lowerer::emit_weak_ctor(std::span<const Expression* const> actuals,
         internal_error("internal: weak_reference::new takes the referent and nothing else");
     }
     const ir::Index referent = lower_expr(*actuals[0], b);
-    b.store(b.member_select(b.handle_deref(handle, class_ref, l), kWeakReferent, class_ref, l), referent, l);
+    b.assign(b.member_select(b.handle_deref(handle, class_ref, l), kWeakReferent, class_ref, l), referent, l);
 }
 
 // The object a built-in method of `weak_reference`, `semaphore` or `mailbox` acts
@@ -391,7 +392,7 @@ std::optional<ir::Index> Lowerer::lower_weak_method(const CallExpression&   call
         // LRM 8.30.4. An ordinary store, so a wait on get() sees it.
         const ir::Place dst  = referent();
         const ir::Index null = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l);
-        b.store(dst, null, l);
+        b.assign(dst, null, l);
         return std::nullopt;
     }
     // Every method of LRM 8.30 is handled above; a fifth would come from a slang
@@ -539,7 +540,7 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
         const ir::Index n   = count();
         const ir::Place dst = field(kSemKeys);
         const ir::Index val = b.binary(hir::Inst::Tag::Add, keys(), n, l);
-        b.store(dst, val, l);
+        b.assign(dst, val, l);
         b.sync_ctl(ir::SyncOp::WakeHead, sync_site_seq_++, qwords(), l);
         return std::nullopt;
     }
@@ -554,7 +555,7 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
         const ir::Index taken = b.binary(hir::Inst::Tag::Sub, keys(), n, l);
         const ir::Index kept  = keys();
         const ir::Index val   = b.select(ok, taken, kept, l);
-        b.store(dst, val, l);
+        b.assign(dst, val, l);
         const ir::Index granted = b.constant(module_.pool.put_int(int_ty, 1), l);
         const ir::Index denied  = b.constant(module_.pool.put_int(int_ty, 0), l);
         return b.select(ok, granted, denied, l);
@@ -579,7 +580,7 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
           l);
         const ir::Place dst = field(kSemKeys);
         const ir::Index val = b.binary(hir::Inst::Tag::Sub, keys(), n, l);
-        b.store(dst, val, l);
+        b.assign(dst, val, l);
         return std::nullopt;
     }
     // Every method of LRM 15.3 is handled above; a new one would arrive with a
@@ -684,11 +685,11 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
             const ir::Place peek_head = field(kMbxPeekHead);
             const ir::Place peek_tail = field(kMbxPeekTail);
             emit_mbx_message_arrived(get_head, get_tail, peek_head, peek_tail, b, l);
-            b.store(res, one32(), l);
+            b.assign(res, one32(), l);
         }
         const ir::ExtraSlice then_r = b.close_region();
         b.open_region();
-        b.store(res, zero32(), l);
+        b.assign(res, zero32(), l);
         const ir::ExtraSlice else_r = b.close_region();
         b.cond(room, then_r, else_r, l);
         return b.load(res, l);
@@ -713,7 +714,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
                 const ir::Index at0  = zero64();
                 deliver(dst, read(b.elem_select(fifo, at0, fifo_ty, l), elem_ty, b, l));
             }
-            b.store(res, one32(), l);
+            b.assign(res, one32(), l);
         }
         const ir::ExtraSlice then_r = b.close_region();
         b.open_region();
@@ -722,7 +723,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
             // 7.8.7) whatever the call does with it.
             deliver(dst, read(std::get<ir::Place>(dst.storage), elem_ty, b, l));
         }
-        b.store(res, zero32(), l);
+        b.assign(res, zero32(), l);
         const ir::ExtraSlice else_r = b.close_region();
         b.cond(avail, then_r, else_r, l);
         return b.load(res, l);
@@ -878,7 +879,7 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
         if (is_get) {
             for (uint32_t k = 0; k < 4; ++k) {
                 const ir::Index word = emit_randops_dispatch(*clt, self, op(kRandOpStateGet + k), zero, b, l);
-                b.store(word_lv(k), word, l);
+                b.assign(word_lv(k), word, l);
             }
             return b.proc_query(ir::ProcOp::StateFormat,
                                 std::array<ir::Index, 1>{ ir::place_as_value(state) },

@@ -160,29 +160,12 @@ Index BasicBuilder<I>::unary(Tag tag, Index op, SourceLoc loc) {
 
 template<class I>
 Index BasicBuilder<I>::binary(Tag tag, Index l, Index r, SourceLoc loc) {
-    assert(tag != Tag::Store && tag != Tag::StoreNb && "a store writes a Place");
     return emit({ tag, InstPayload{ .binary = { l, r } } }, loc);
 }
 
 template<class I>
 Index BasicBuilder<I>::load(Place place, SourceLoc loc) {
     return emit({ Tag::Load, builder_detail::pay(&InstPayload::unary, place.i_) }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::store(Place place, Index value, SourceLoc loc) {
-    return store(Tag::Store, place, value, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::store_nb(Place place, Index value, SourceLoc loc) {
-    return store(Tag::StoreNb, place, value, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::store(Tag tag, Place place, Index value, SourceLoc loc) {
-    assert((tag == Tag::Store || tag == Tag::StoreNb) && "not a store tag");
-    return emit({ tag, InstPayload{ .binary = { place.i_, value } } }, loc);
 }
 
 template<class I>

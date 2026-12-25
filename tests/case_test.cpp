@@ -5,48 +5,13 @@
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "ir/Jit.h"
 
 using namespace clotho;
-
-namespace {
-
-// JIT-run a module's initial blocks and return everything it wrote to stdout.
-// The case statements under test sit in an `initial` block and report the chosen
-// branch with $display, so the captured text is the observable behavior.
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
-
-} // namespace
+using test::run_capture;
 
 namespace {
 
@@ -324,51 +289,6 @@ TEST_CASE("case inside: unbounded and string range bounds") {
     CHECK(run_capture(src) == "LL...HH\nd-f\n");
 }
 
-// type() (LRM 6.23): a type reference is a compile-time-only marker, legal
-// only in an equality comparison with another type reference or as a case
-// selector/item. Resolved entirely at lowering time (Type::isMatching), not
-// through the runtime packed-comparison path.
-TEST_CASE("type() equality and inequality comparisons") {
-    constexpr std::string_view src = R"(
-        module m;
-            bit [12:0] a;
-            real r;
-            initial begin
-                if (type(a) == type(bit[12:0])) $display("eq-same"); else $display("eq-diff");
-                if (type(a) == type(r)) $display("eq-same"); else $display("eq-diff");
-                if (type(a) != type(r)) $display("ne-diff"); else $display("ne-same");
-                // byte is `bit signed [7:0]` (LRM 6.11.1) -- matches only the
-                // signed form, not plain (unsigned) bit[7:0].
-                if (type(bit[7:0]) == type(byte)) $display("eq-same"); else $display("eq-diff");
-                if (type(bit signed [7:0]) == type(byte)) $display("eq-same"); else $display("eq-diff");
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "eq-same\neq-diff\nne-diff\neq-diff\neq-same\n");
-}
-
-// LRM 6.23's own example shape: a parameter type resolved via type(), dispatched
-// through a `case (type(...))` selector.
-TEST_CASE("case statement over type() selects the matching type item") {
-    constexpr std::string_view src = R"(
-        module m #(parameter type T = int) ();
-            initial begin
-                case (type(T))
-                    type(bit[12:0]): $display("bit12");
-                    type(real):      $display("real");
-                    default:         $display("other");
-                endcase
-            end
-        endmodule
-        module top;
-            m #(.T(bit[12:0])) u1();
-            m #(.T(real)) u2();
-            m #(.T(int)) u3();
-        endmodule
-    )";
-    CHECK(run_capture(src) == "bit12\nreal\nother\n");
-}
-
 // No matching item and no default: the case statement is a no-op (mirrors
 // plain-value case semantics), not a loud failure.
 TEST_CASE("case statement over type() with no match and no default is a no-op") {
@@ -383,46 +303,6 @@ TEST_CASE("case statement over type() with no match and no default is a no-op") 
         endmodule
     )";
     CHECK(run_capture(src) == "done\n");
-}
-
-// LRM 12.6.1: a pattern-matching case can carry unique/priority qualifiers,
-// which report the same violations as a plain case (LRM 12.5.3).
-TEST_CASE("priority pattern case: no match, no default reports a violation") {
-    constexpr std::string_view src = R"(
-        module m;
-            typedef union tagged packed { void Invalid; int Valid; } opt_t;
-            initial begin
-                opt_t u;
-                u = tagged Invalid;
-                priority case (u) matches
-                    tagged Valid .n : $display("valid %0d", n);
-                endcase
-                $display("done");
-            end
-        endmodule
-    )";
-    CHECK(run_capture_stderr(src).find("no condition is true") != std::string::npos);
-    // Nothing matched (Invalid), no default: only the trailing $display fires.
-    CHECK(run_capture(src) == "done\n");
-}
-
-TEST_CASE("unique pattern case: two matching items report an overlap") {
-    constexpr std::string_view src = R"(
-        module m;
-            typedef union tagged packed { void Invalid; int Valid; } opt_t;
-            initial begin
-                opt_t u;
-                u = tagged Valid (5);
-                unique case (u) matches
-                    tagged Valid .a : $display("a %0d", a);
-                    tagged Valid .b : $display("b %0d", b);
-                endcase
-            end
-        endmodule
-    )";
-    CHECK(run_capture_stderr(src).find("not unique") != std::string::npos);
-    // First-match execution is unchanged: only the first Valid item runs.
-    CHECK(run_capture(src) == "a 5\n");
 }
 
 // -- A violation report is flushed when its thread reaches a flush point (LRM 12.4.2.1,

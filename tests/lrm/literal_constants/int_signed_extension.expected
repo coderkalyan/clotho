@@ -1,0 +1,4 @@
+signed literal, unsigned target 11111111
+unsigned literal, signed target 00001111
+signed z zzzzzzzz
+signed x xxxxx001

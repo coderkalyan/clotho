@@ -1,0 +1,6 @@
+prev(5) 0 index 5
+prev(40) 1 index 30
+prev(30) 1 index 20
+prev(15) 1 index 10
+prev(10) 0 index 10
+prev(5) 0 index 5

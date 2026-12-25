@@ -1,0 +1,5 @@
+find_index: size 2 values 4 6
+find_first_index 4
+find_last_index 7
+index 5: size 1 value 20
+unique_index: size 4, 4 or 6: 1, 3 5 7: 3

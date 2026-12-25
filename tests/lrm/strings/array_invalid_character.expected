@@ -1,0 +1,4 @@
+read 0
+len 0
+index [abc] [def] []
+itoa [abc] [def] []

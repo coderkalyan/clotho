@@ -269,6 +269,55 @@ extern "C" void rt_wide_ins(void*           mmp,
     insert_words(mm, zp, width, span, off, n, must, may, z);
 }
 
+extern "C" uint32_t rt_wide_update(void* live, const void* staged, const void* mask, uint32_t width, uint32_t planes) {
+    assert(width > 0 && planes > 0 && "a value has a bit");
+    const uint64_t bits = static_cast<uint64_t>(width) * planes;
+    // Word `k` of the `n`-bit integer at `p`, with zeros from bit `n`.
+    const auto word = [](const void* p, uint64_t n, uint64_t k) {
+        uint64_t w = 0;
+        if (k * 64 < n) {
+            const uint64_t left = n - k * 64;
+            std::memcpy(&w, static_cast<const uint8_t*>(p) + k * 8, left >= 64 ? 8 : (left + 7) / 8);
+            w &= left >= 64 ? ~uint64_t{ 0 } : (uint64_t{ 1 } << left) - 1;
+        }
+        return w;
+    };
+    // The mask for the 64 bits of the value from bit `at`.
+    const auto selected = [&](uint64_t at) {
+        if (mask == nullptr) {
+            return ~uint64_t{ 0 };
+        }
+        uint64_t m = 0;
+        for (uint32_t p = 0; p < planes; ++p) {
+            const uint64_t first = static_cast<uint64_t>(width) * p;
+            if (at >= first) {
+                const uint64_t from = at - first;
+                m |= word(mask, width, from / 64) >> (from % 64);
+                if (from % 64 != 0) {
+                    m |= word(mask, width, from / 64 + 1) << (64 - from % 64);
+                }
+            } else if (first - at < 64) {
+                m |= word(mask, width, 0) << (first - at);
+            }
+        }
+        return m;
+    };
+    uint64_t changed = 0;
+    for (uint64_t k = 0; k * 64 < bits; ++k) {
+        const uint64_t differs = (word(live, bits, k) ^ word(staged, bits, k)) & selected(k * 64);
+        if (differs != 0) {
+            const uint64_t bytes = std::min<uint64_t>(8, (bits - k * 64 + 7) / 8);
+            uint8_t*       at    = static_cast<uint8_t*>(live) + k * 8;
+            uint64_t       w     = 0;
+            std::memcpy(&w, at, bytes);
+            w ^= differs;
+            std::memcpy(at, &w, bytes);
+            changed = 1;
+        }
+    }
+    return static_cast<uint32_t>(changed);
+}
+
 // -- Multiply, divide and modulo of very wide integers --
 //
 // LLVM expands `mul iW` into every partial product, so its object code and compile time

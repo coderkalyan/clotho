@@ -25,9 +25,8 @@ inline constexpr size_t kSharedOpcodes = 0
   ;
 
 // finish() gives every shared instruction the MIR opcode of the same number, and expresses
-// `assign`, the one opcode only HIR has, in MIR's.
-static_assert(std::size(opcode_table) == kSharedOpcodes + 1 && static_cast<size_t>(Inst::Tag::Assign) == kSharedOpcodes,
-              "an opcode only HIR has needs a conversion");
+// `assign` and `assign_nb`, the opcodes only HIR has, in MIR's.
+static_assert(std::size(opcode_table) == kSharedOpcodes + 2, "an opcode only HIR has needs a conversion");
 
 // One value says that a record names no instruction, whatever the member.
 static_assert(ir::kNoWaitHandle == ir::kNoIndex && ir::kNoFormatValue == ir::kNoIndex);
@@ -195,18 +194,19 @@ ir::Index emit_assign(ir::Builder&          mir,
 
 } // namespace
 
-ir::Index Builder::assign(ir::Place place, ir::Index value, When when, ir::SourceLoc loc) {
-    const ir::ExtraIndex extra = add_extra(AssignInfo{ value, when });
+ir::Index Builder::assign(ir::Place place, ir::Index value, ir::SourceLoc loc, When when) {
+    const Tag tag = when == When::Now ? Tag::Assign : Tag::AssignNb;
 
-    return emit({ Tag::Assign, ir::InstPayload{ .op_extra = { ir::place_as_value(place), extra } } }, loc);
+    return emit({ tag, ir::InstPayload{ .binary = { ir::place_as_value(place), value } } }, loc);
 }
 
-const ir::ForceState* Builder::force_state_at(ir::Index place, ir::Index& handle) const {
+const ir::ForceState* Builder::gate_of(size_t k, ir::Index& handle) const {
     handle = ir::kNoIndex;
-    if (mod_.force_states.empty()) {
+    // A write a `force`, a procedural `assign` or a net resolver marks as its own passes.
+    if (mod_.force_states.empty() || override_marks_.contains(static_cast<uint32_t>(k))) {
         return nullptr;
     }
-    const auto at = static_cast<uint32_t>(root(place_at(place)));
+    const auto at = static_cast<uint32_t>(root(place_at(payloads_[k].binary.l)));
     if (tags_[at] == Tag::Signal) {
         return mod_.force_state(payloads_[at].signal);
     }
@@ -224,13 +224,13 @@ std::vector<ir::Signal> Builder::force_sites() const {
         return sites;
     }
     for (size_t k = 0; k < tags_.size(); ++k) {
-        if (tags_[k] != Tag::Assign) {
+        if (tags_[k] != Tag::Assign && tags_[k] != Tag::AssignNb) {
             continue;
         }
         ir::Index handle;
         // Through a handle the state is that of whichever instance it names: no one signal.
-        if (const ir::ForceState* state = force_state_at(payloads_[k].op_extra.op, handle);
-            state != nullptr && handle == ir::kNoIndex) {
+        if (const ir::ForceState* state = gate_of(k, handle);
+            state != nullptr && handle == ir::kNoIndex && !std::ranges::contains(sites, state->force_site)) {
             sites.push_back(state->force_site);
         }
     }
@@ -254,16 +254,15 @@ ir::Ir Builder::finish() {
         const Tag             tag  = tags_[k];
         const ir::PayloadKind kind = ir::payload_kind(tag);
         ir::InstPayload       p    = payloads_[k];
-        if (tag == Tag::Assign) {
+        if (tag == Tag::Assign || tag == Tag::AssignNb) {
             ir::Index             handle;
-            const ir::ForceState* state = force_state_at(p.op_extra.op, handle);
-            const auto            info  = ir::decode_extra<AssignInfo>(extra_, p.op_extra.extra);
+            const ir::ForceState* state = gate_of(k, handle);
             const size_t          first = mir.scratch_.size();
             const auto            store = emit_assign(mir,
                                                       pool_,
-                                                      place_at(convert(p.op_extra.op)),
-                                                      convert(info.value),
-                                                      info.when,
+                                                      place_at(convert(p.binary.l)),
+                                                      convert(p.binary.r),
+                                                      tag == Tag::AssignNb ? When::Nonblocking : When::Now,
                                                       state,
                                                       convert(handle),
                                                       locs_[k]);

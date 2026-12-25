@@ -1,0 +1,6 @@
+index N 0
+getc N 0
+index -1 0
+getc -1 0
+index empty 0
+getc empty 0

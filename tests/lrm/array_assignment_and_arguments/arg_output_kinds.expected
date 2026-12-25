@@ -1,0 +1,4 @@
+dynamic from fixed 2: 1 2
+queue from dynamic 3: 3 4 5
+queue from queue 3: 10 20 30
+queue from fixed 3: 7 8 9

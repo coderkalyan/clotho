@@ -1,0 +1,1 @@
+t.v reg 4: 0:101($dumpvars) 5:110($dumpall) 10:x($dumpoff) 15:1000($dumpon)

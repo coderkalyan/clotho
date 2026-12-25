@@ -1,0 +1,6 @@
+always_comb y=2
+always_ff q=1
+always n=1
+task t=5
+function f=6
+fork k=7

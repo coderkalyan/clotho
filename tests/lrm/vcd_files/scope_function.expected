@@ -1,0 +1,7 @@
+t.u1.f function
+t.u1.f.a integer 32: 0:0 5:10101
+t.u1.f.f integer 32: 0:0 5:10110
+t.u1.f.ls integer 32: 0:0 5:10110
+t.u2.f.a integer 32: 0:0 10:11101
+t.u2.f.f integer 32: 0:0 10:11110
+t.u2.f.ls integer 32: 0:0 10:11110
