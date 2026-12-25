@@ -1,5 +1,5 @@
 diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
-index 9e46d24..be71c32 100644
+index 9e46d24..63c0d0a 100644
 --- a/source/ast/expressions/OperatorExpressions.cpp
 +++ b/source/ast/expressions/OperatorExpressions.cpp
 @@ -7,6 +7,8 @@
@@ -115,7 +115,7 @@ index 9e46d24..be71c32 100644
  ConstantValue BinaryExpression::evalImpl(EvalContext& context) const {
      if (left().kind == ExpressionKind::TypeReference &&
          right().kind == ExpressionKind::TypeReference) {
-@@ -1332,6 +1431,25 @@ ConstantValue BinaryExpression::evalImpl(EvalContext& context) const {
+@@ -1332,6 +1431,29 @@ ConstantValue BinaryExpression::evalImpl(EvalContext& context) const {
          return SVInt(1, val, false);
      }
  
@@ -127,21 +127,25 @@ index 9e46d24..be71c32 100644
 +            ConstantValue cvr = right().eval(context);
 +            if (!cvl || !cvr)
 +                return nullptr;
-+            return SVInt(evalRealIntCompare(flipRelOp(op), cvr, cvl.integer()));
++            if (cvl.isInteger() && (cvr.isReal() || cvr.isShortReal()))
++                return SVInt(evalRealIntCompare(flipRelOp(op), cvr, cvl.integer()));
++            return OpInfo::eval(op, cvl, cvr);
 +        }
 +        if (ri && !li) {
 +            ConstantValue cvl = left().eval(context);
 +            ConstantValue cvr = ri->eval(context);
 +            if (!cvl || !cvr)
 +                return nullptr;
-+            return SVInt(evalRealIntCompare(op, cvl, cvr.integer()));
++            if ((cvl.isReal() || cvl.isShortReal()) && cvr.isInteger())
++                return SVInt(evalRealIntCompare(op, cvl, cvr.integer()));
++            return OpInfo::eval(op, cvl, cvr);
 +        }
 +    }
 +
      ConstantValue cvl = left().eval(context);
      if (!cvl)
          return nullptr;
-@@ -1774,11 +1892,18 @@ static logic_t checkInsideMatch(const ConstantValue& cvl, const ConstantValue& c
+@@ -1774,11 +1896,18 @@ static logic_t checkInsideMatch(const ConstantValue& cvl, const ConstantValue& c
      if (cvl.isInteger() && cvr.isInteger())
          return condWildcardEqual(cvl.integer(), cvr.integer());
  
@@ -161,7 +165,7 @@ index 9e46d24..be71c32 100644
      if (!cvl)
          return nullptr;
  
-@@ -1793,7 +1918,8 @@ ConstantValue InsideExpression::evalImpl(EvalContext& context) const {
+@@ -1793,7 +1922,8 @@ ConstantValue InsideExpression::evalImpl(EvalContext& context) const {
              result = (logic_t)cvr.integer();
          }
          else {
@@ -171,7 +175,7 @@ index 9e46d24..be71c32 100644
              if (!cvr)
                  return nullptr;
  
-@@ -2608,8 +2734,12 @@ bool ValueRangeExpression::isEquivalentImpl(const ValueRangeExpression& rhs) con
+@@ -2608,8 +2738,12 @@ bool ValueRangeExpression::isEquivalentImpl(const ValueRangeExpression& rhs) con
  
  ConstantValue ValueRangeExpression::checkInside(EvalContext& context,
                                                  const ConstantValue& val) const {
@@ -186,7 +190,7 @@ index 9e46d24..be71c32 100644
      if (!cvl || !cvr)
          return nullptr;
  
-@@ -2665,11 +2795,12 @@ ConstantValue ValueRangeExpression::checkInside(EvalContext& context,
+@@ -2665,11 +2799,12 @@ ConstantValue ValueRangeExpression::checkInside(EvalContext& context,
      }
  
      // A tolerance range keeps A's own type, so it can differ from val's type.
