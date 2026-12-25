@@ -6521,6 +6521,7 @@ private:
         ir::Place               temp;
         AssignTarget            target;
         const slang::ast::Type* formal_ty;
+        bool                    only_if_changed = false; // a container, assigned if it differs
     };
 
     std::vector<ir::Operand> build_call_args(std::span<const FormalArgumentSymbol* const> formals,
@@ -6537,6 +6538,12 @@ private:
     bool place_in_container_payload(const Expression& e);
 
     bool passes_own_storage(const Expression& actual, slang::ast::ArgumentDirection dir, ir::Ref formal_ty);
+
+    static const Expression& argument_source(const Expression& actual);
+
+    bool dpi_writes_in_place(std::span<const FormalArgumentSymbol* const> formals,
+                             std::span<const Expression* const>           actuals,
+                             size_t                                       i);
 
     void emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 

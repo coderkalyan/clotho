@@ -1597,20 +1597,28 @@ private:
 
     Plane dpi_vec_copyout(DpiCType ct, llvm::Value* scratch, uint32_t w);
 
-    // An `output` / `inout` open-array actual of a fixed array, finished when C returns.
-    struct OaWriteBack {
-        Index             arg;    // the operand of the call
-        Guarded           actual;
-        llvm::Value*      image;  // the `[N x slot]` array C's results end in
-        llvm::Value*      buf;    // svVecVal scratch the C wrote, null where it wrote `image`
-        llvm::StructType* slot;   // element slot type
+    // The svVecVal scratch C wrote for a fixed array, to be unpacked into its slots.
+    struct OaMarshal {
+        llvm::Value*      buf;
+        llvm::StructType* slot; // element slot type
         uint32_t          ew;
         uint32_t          n;
         uint32_t          nch;
         bool              has_z;
         bool              is_logic;
-        bool              staged; // `image` is a copy the actual is yet to be assigned
     };
+
+    // An `output` / `inout` open-array actual, finished when C returns.
+    struct OaWriteBack {
+        LValue                      actual; // what C was handed: a variable or a temporary
+        llvm::Value*                data;   // its elements
+        llvm::Value*                bytes;  // their size, i64
+        std::optional<llvm::Value*> old{};  // a copy from before the call, when something waits
+        std::optional<OaMarshal>    marshal{};
+        uint32_t                    leaves = 0; // of a fixed array, for the waveform
+    };
+
+    OaWriteBack dpi_oa_written(const LValue& actual, llvm::Value* data, llvm::Value* bytes);
 
     llvm::Value* dpi_oa_buf_elem(llvm::Value* buf, uint32_t total, bool is_logic, llvm::Value* flat);
 
@@ -1624,7 +1632,8 @@ private:
                              llvm::Value* nelem, llvm::Value* elem_bytes, llvm::Value* ew,
                              llvm::Value* is_logic);
 
-    llvm::Value* build_dpi_dynarray_desc(const Guarded& g, DpiCType elem_ct, ArgDir dir);
+    llvm::Value* build_dpi_dynarray_desc(const LValue& lv, DpiCType elem_ct, ArgDir dir,
+                                         std::vector<OaWriteBack>& backs);
 
     llvm::Value* build_dpi_open_array_desc(Index a, DpiCType elem_ct, ArgDir dir,
                                            std::vector<OaWriteBack>& backs);

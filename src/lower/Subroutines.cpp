@@ -2364,11 +2364,10 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                                                     is_default ? recv : default_arg_this_);
         const auto dir = formals[i]->direction;
         const slang::ast::Type* formal_ty = &formals[i]->getType();
-        // A DPI open-array formal takes the unpacked dimensions of its actual (LRM
-        // 35.6.1.1). Where the actual has storage of its own, its place is passed and the
-        // backend describes that storage to C. lower_type would fail on DPIOpenArrayType,
-        // so intercept before it.
-        if (formal_ty->getCanonicalType().as_if<slang::ast::DPIOpenArrayType>()) {
+        // A DPI open-array formal is an ordinary formal of its actual's type (LRM 35.6.1.1):
+        // the backend describes the storage it is handed to C.
+        const bool open = formal_ty->getCanonicalType().as_if<slang::ast::DPIOpenArrayType>() != nullptr;
+        if (open) {
             const Expression* actual = actuals[i];
             if (actual->kind == ExpressionKind::Assignment) {
                 actual = &actual->as<AssignmentExpression>().left();
@@ -2390,13 +2389,10 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 unsupported("an indexed slice of a dynamic array, or one with a run-time base, is not "
                             "supported as a DPI open-array actual (#583)");
             }
-            if (is_handle_expr(src) || (is_struct_lvalue_shape(src) && !place_in_container_payload(src))) {
-                args.push_back(lower_lvalue(src, b, dir == slang::ast::ArgumentDirection::In ? Access::Read
-                                                                                              : Access::Write));
-                continue;
+            const slang::ast::Type* element = src.type->getArrayElementType();
+            if (element != nullptr && !element->isIntegral()) {
+                unsupported("a cast of an array of aggregates as a DPI open-array actual is not supported");
             }
-            // Anything else (a slice, a part of a container's payload, a value) is passed as
-            // to a formal of the actual's own type, through a temporary.
             formal_ty = src.type;
         }
         // A `ref` actual is decided by DIRECTION, not by type: every storage
@@ -2408,6 +2404,12 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             continue;
         }
         const ir::Ref pty = lower_type(*formal_ty);
+        if (open && dpi_writes_in_place(formals, actuals, i)) {
+            const Expression& src = argument_source(*actuals[i]);
+            args.push_back(lower_lvalue(src, b, dir == slang::ast::ArgumentDirection::In ? Access::Read
+                                                                                          : Access::Write));
+            continue;
+        }
         if (is_agg_abi_ref(pty)) {
             // An unpacked aggregate actual passes by pointer (LRM 13.5.1 copies at
             // the boundary; the callee copies the pointee into its frame Local).
@@ -2523,7 +2525,9 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 continue;
             }
             if (dir == slang::ast::ArgumentDirection::In) {
-                if (is_handle_expr(src) && !passes_own_storage(src, dir, pty)) {
+                // A DPI import copies nothing in itself, so what it is not handed in place
+                // is copied here.
+                if (is_handle_expr(src) && (open || !passes_own_storage(src, dir, pty))) {
                     const ir::Place temp = make_arg_temp(pty, b, l);
                     b.container_copy(temp, lower_lvalue(src, b, Access::Read), l);
                     args.push_back(temp);
@@ -2532,7 +2536,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 args.push_back(lower_lvalue(*actual, b, Access::Read));
                 continue;
             }
-            if (!passes_own_storage(src, dir, pty)) {
+            if (open || !passes_own_storage(src, dir, pty)) {
                 const ir::Ref src_ty = lower_type(*src.type);
                 // Hand the callee a temp of its formal's type and assign the temp to
                 // the actual after the call (LRM 13.5: copy-out is an assignment).
@@ -2542,7 +2546,9 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                     b.container_copy(temp, std::get<ir::Place>(target.storage), l);
                 }
                 args.push_back(temp);
-                outs.push_back(CopyOutArg{ temp, target, &formals[i]->getType() });
+                // LRM 35.6.2: C's array is assigned on return, and waiters see a change.
+                // TODO: #448, an assignment of an equal array wakes them.
+                outs.push_back(CopyOutArg{ temp, target, formal_ty, open });
                 continue;
             }
             args.push_back(lower_lvalue(src, b, Access::Write));
@@ -2619,10 +2625,72 @@ ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, hir::Bui
     return temp;
 }
 
+// The expression an argument's storage is named by: slang wraps an output / inout actual
+// in an assignment, and any actual in conversions.
+const Expression& Lowerer::argument_source(const Expression& actual) {
+    return unwrap_conversion(actual.kind == ExpressionKind::Assignment ? actual.as<AssignmentExpression>().left()
+                                                                       : actual);
+}
+
+// Whether a DPI import is handed the storage of open-array actual `i` itself. C copies
+// nothing in or out (LRM 35.6.1), so it may only where no temporary could be told apart:
+// the import cannot call back into the design (LRM 35.5.3), the actual is a whole variable
+// that is no `ref` formal, and no other argument can be the same storage while one of the
+// two is written.
+bool Lowerer::dpi_writes_in_place(std::span<const FormalArgumentSymbol* const> formals,
+                                  std::span<const Expression* const>           actuals,
+                                  size_t                                       i) {
+    const auto& sub = formals[i]->getParentScope()->asSymbol().as<slang::ast::SubroutineSymbol>();
+    if (sub.flags.has(MethodFlags::DPIContext)) {
+        return false;
+    }
+    const Expression& src = argument_source(*actuals[i]);
+    if (src.kind != ExpressionKind::NamedValue && src.kind != ExpressionKind::HierarchicalValue) {
+        return false;
+    }
+    const auto is_ref = [](const ValueSymbol& v) {
+        return v.kind == SymbolKind::FormalArgument &&
+               v.as<FormalArgumentSymbol>().direction == slang::ast::ArgumentDirection::Ref;
+    };
+    const ValueSymbol& variable = src.as<ValueExpressionBase>().symbol;
+    if (variable.kind == SymbolKind::ClassProperty || is_ref(variable)) {
+        return false;
+    }
+    const bool writes = formals[i]->direction != slang::ast::ArgumentDirection::In;
+    for (size_t j = 0; j < formals.size(); ++j) {
+        const bool other_open =
+          formals[j]->getType().getCanonicalType().as_if<slang::ast::DPIOpenArrayType>() != nullptr;
+        const bool other_writes = formals[j]->direction != slang::ast::ArgumentDirection::In;
+        if (j == i || !((writes && (other_writes || other_open)) || (other_open && other_writes))) {
+            continue;
+        }
+        const Expression&  other = argument_source(*actuals[j]);
+        const ValueSymbol* root  = lvalue_root(other);
+        if (root == nullptr || root == &variable || is_ref(*root) || vif_member_access(other) != nullptr) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Assign each output / inout temp to its actual after the call (LRM 13.5).
 void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, hir::Builder& b, ir::SourceLoc l) {
     for (const CopyOutArg& oc : outs) {
+        if (!oc.only_if_changed) {
+            write_target_from(oc.target, oc.temp, *oc.formal_ty, b, l);
+            continue;
+        }
+        const ir::Index same = b.agg_eq(oc.temp,
+                                        std::get<ir::Place>(oc.target.storage),
+                                        lower_type(*oc.formal_ty),
+                                        ir::AggEqMode::Case,
+                                        l);
+        b.open_region();
+        const ir::ExtraSlice nothing = b.close_region();
+        b.open_region();
         write_target_from(oc.target, oc.temp, *oc.formal_ty, b, l);
+        const ir::ExtraSlice assign = b.close_region();
+        b.cond(same, nothing, assign, l);
     }
 }
 

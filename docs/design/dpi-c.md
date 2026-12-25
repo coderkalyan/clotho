@@ -168,14 +168,15 @@ changes first.
   accessors (all directions) are pure C over the canonical layout — no
   compiler/IR coupling — so DPI C that `#include`s `svdpi.h` and calls the
   real API now links, not just C that pokes the raw layout.
-- Open arrays: the descriptor covers the place the actual names, with that
-  place's own range (35.6.1.1). A slice, a part of a container's payload or a
-  value goes through a temporary of its type, as for a sized formal.
-- After the call each `output` / `inout` actual counts as written (35.6.2). A
-  fixed array with something waiting on it is filled in a copy and then
-  assigned from it, so waiters wake only on a change; otherwise C's results go
-  straight into the actual. A dynamic array is written in place and, when
-  `inout`, its waiters are told before the call as for an element write.
+- Open arrays: a formal takes its actual's type and range (35.6.1.1) and is
+  passed as an ordinary argument, through a temporary and an assignment on
+  return. The backend only describes storage and marshals elements.
+- C is handed the actual itself only where no temporary could be told apart
+  (`dpi_writes_in_place`): the import is not `context`, the actual is a whole
+  variable, and no other argument can be the same storage while one of the two
+  is written. If something waits on such an `output` / `inout` actual, its
+  value from before the call is kept to compare with, and waiters are woken on
+  a change.
 - A named-scalar element is zero-copy; a packed element
   marshals via inline LLVM IR at any width (a constant-trip loop, since the
   array size is compile-time-constant for a fixed unpacked array) rather
