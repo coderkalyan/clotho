@@ -468,6 +468,8 @@ struct CalleeScope {
     // the function names by themselves, and the handle, null when it cannot be evaluated.
     const slang::ast::InstanceBodySymbol* iface  = nullptr;
     const Expression*                     handle = nullptr;
+    // Inside a method a wait calls on the waiter's own object.
+    bool own_object = false;
 
     // The scope of the body of `sub`, which `call` runs.
     CalleeScope enter(const CallExpression& call, const SubroutineSymbol& sub) const;
@@ -513,8 +515,8 @@ struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGo
     CalleeScope scope;
     // Bodies walked, so that one is walked once for each handle its interface's members
     // are read through, and recursion ends.
-    ankerl::unordered_dense::set<std::pair<const SubroutineSymbol*, const Expression*>> entered;
-    ankerl::unordered_dense::set<const slang::ast::Symbol*>                             seen;
+    ankerl::unordered_dense::set<std::tuple<const SubroutineSymbol*, const Expression*, bool>> entered;
+    ankerl::unordered_dense::set<const slang::ast::Symbol*>                                    seen;
 
     void enter(const SubroutineSymbol& sub, const CalleeScope& inner);
     void take(const slang::ast::Symbol& sym);
@@ -752,7 +754,7 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
     // Members read through a handle; see HandleReads.
     HandleReads handles;
     // Members of an interface that a function of it assigns by their own names.
-    ankerl::unordered_dense::set<const slang::ast::Symbol*> written_bare;
+    std::vector<VifRead> written_bare;
 
     // Creates a STATIC class property's module-signal storage and returns it
     // (Lowerer::declare_static_prop). That storage is minted LAZILY -- at the first
@@ -4057,6 +4059,8 @@ private:
     };
     struct ParkReads {
         std::vector<ParkRead> reads;
+        // The body the test is being lowered into.
+        const hir::Builder* body = nullptr;
     };
     // Set while a wait's test is lowered.
     ParkReads* park_reads_ = nullptr;

@@ -1979,8 +1979,12 @@ void Lowerer::clear_park_reads(const ParkReads& park, hir::Builder& b, ir::Sourc
     }
 }
 
-// `e`, a non-integral expression of the test being lowered, has the value `value`.
+// `e`, a non-integral expression of the test being lowered, has the value `value`. A
+// function the test calls can be lowered in the middle of it, into a body of its own.
 void Lowerer::record_park_read(const Expression& e, ir::Index value, hir::Builder& b) {
+    if (&b != park_reads_->body) {
+        return;
+    }
     for (ParkRead& r : park_reads_->reads) {
         if (r.at != &e) {
             continue;
@@ -2350,6 +2354,7 @@ void Lowerer::lower_sampled_event_wait(std::span<const SignalEventControl* const
         clear_park_reads(park, b, l);
         {
             // The samples are the test whose handles the park takes.
+            park.body = &b;
             const Restore<ParkReads*> recording(park_reads_, &park);
             for (const Member& m : ms) {
                 if (m.cell) {
@@ -2438,6 +2443,7 @@ void Lowerer::lower_wait_stmt(const WaitStatement& w, hir::Builder& b) {
     ParkReads  reads = plan_park_reads(deps);
     const auto test  = [&] {
         clear_park_reads(reads, b, l);
+        reads.body = &b;
         const Restore<ParkReads*> recording(park_reads_, &reads);
         return lower_predicate(w.cond, b);
     };

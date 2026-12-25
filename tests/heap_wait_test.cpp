@@ -544,22 +544,22 @@ TEST_CASE("wait and @ on a function that reads through a virtual interface") {
             join_none
             #1 i0.a = 1;
             #1 v = i1; d.v = i1;
-            #1 i0.a = 3;
             #1 i1.a = 3;
+            #1 i0.a = 5;
             #1 vs[1] = i1;
             #1 $display("%p,%s", t, at);
             $finish;
           end
         endmodule
     )";
-    CHECK(run_capture(src) == "'{4, 4, 4, 4, 4, 4, 4, 5, 1}, 1 4\n");
+    CHECK(run_capture(src) == "'{3, 3, 3, 3, 3, 3, 3, 5, 1}, 1 3\n");
 }
 
 // LRM 9.4.2.2: `@*` waits on every variable its statement reads. In a method that is the
 // properties of the object too, named alone, through `this` or through `super`, and what
-// is read through them, the handle an assignment goes through included; a change of a
-// property of another object or of what only a called function reads (9.2.2.2.2) does not
-// wake it.
+// is read through them; a change of a property of another object or of what only a called
+// function reads (9.2.2.2.2) does not wake it. A handle an assignment goes through is
+// waited on, as for a handle in a module variable (docs/LRM_NOTES.md, note 57).
 TEST_CASE("@* in a class method waits on the properties its statement reads") {
     constexpr std::string_view src = R"(
         interface I; int a; endinterface
@@ -618,4 +618,81 @@ TEST_CASE("@* in a class method waits on the properties its statement reads") {
         endmodule
     )";
     CHECK(run_capture(src) == " q1 n3 n4 n5 b6 v7 v8 v10 l13 l14 z15 z16 q17\n");
+}
+
+// A function a wait calls keeps its locals while it picks a handle, a member declared in a
+// generate block of an interface is read like any other, and a `wait` in a `randsequence`
+// code block is a wait like any other.
+TEST_CASE("wait on a call through a handle and in a randsequence block") {
+    constexpr std::string_view src = R"(
+        interface I;
+          int a;
+          if (1) begin : g int z; end
+          function int get(); return a; endfunction
+          function int deep(); return g.z; endfunction
+        endinterface
+        module m;
+          I i0();
+          virtual I v = i0;
+          virtual I vs[1];
+          class N; int p; N n; endclass
+          N c = new;
+          function automatic int f();
+            int x = 1, y = 2, r = vs[0].get();
+            return x * 100 + y * 10 + r;
+          endfunction
+          int t1, t2, t3;
+          initial begin
+            vs[0] = i0;
+            fork
+              begin wait (f() == 123); t1 = int'($time); end
+              begin wait (v.deep() == 3); t2 = int'($time); end
+              randsequence (s)
+                s : { wait (c.n != null && c.n.p == 4); t3 = int'($time); };
+              endsequence
+            join_none
+            #1 c.n = new;
+            #1 i0.a = 3; i0.g.z = 3; c.n.p = 4;
+            #1 $display("%0d %0d %0d %0d", f(), t1, t2, t3);
+          end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "123 2 2 2\n");
+}
+
+// LRM 9.2.2.2.1: a call the block skips is no error, what a called function writes is left
+// out of the sensitivity only for the instance it writes, and the call that picks a handle
+// is made once for each run of the block.
+TEST_CASE("always_comb over calls through handles that it may not make") {
+    constexpr std::string_view src = R"(
+        interface I;
+          int a;
+          function int get(); return a; endfunction
+          function void put(int x); a = x; endfunction
+        endinterface
+        interface J;
+          int a;
+          function int get(); return a; endfunction
+        endinterface
+        module m;
+          I i0(), i1();
+          J j0();
+          virtual I v0 = i0, v1 = i1;
+          virtual J vs[1];
+          class C; virtual I v; endclass
+          C c;
+          int x = 7, y, z, w, n, t;
+          function automatic int nx(); n++; return 0; endfunction
+          always_comb if (c != null) y = c.v.get(); else y = -1;
+          always_comb begin v0.put(x); z = v1.get(); end
+          always_comb w = vs[nx()].get() + t;
+          initial begin
+            vs[0] = j0;
+            #1 i1.a = 5;
+            #1 t = 1;
+            #1 $display("%0d %0d %0d %0d", y, z, w, n);
+          end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "-1 5 1 2\n");
 }
