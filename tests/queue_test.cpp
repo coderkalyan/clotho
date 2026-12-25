@@ -675,7 +675,7 @@ TEST_CASE("queue indexed part-select slice") {
 
 // %p (LRM 21.2.1.6) renders '{e0, e1, ...} over the runtime element count:
 // integral leaves as minimal decimal (the clause's "as [it] would unformatted",
-// with 21.2.1.3's x/z collapse), reals as %g, strings quoted, empty as '{}.
+// with 21.2.1.3's x/z collapse), reals as %g, strings quoted, empty as {}.
 // Nested-in-struct reuses the same runtime path.
 TEST_CASE("%p of a queue") {
     constexpr std::string_view src = R"(
@@ -699,12 +699,11 @@ TEST_CASE("%p of a queue") {
             end
         endmodule
     )";
-    CHECK(run_capture(src) ==
-          "'{10, 20, 30}\n"
-          "'{\"ab\", \"cd\"}\n"
-          "'{10, Z, 255}\n"
-          "'{}\n"
-          "'{a:1, q:'{4, 5}}\n");
+    CHECK(run_capture(src) == "'{10, 20, 30}\n"
+                              "'{\"ab\", \"cd\"}\n"
+                              "'{10, Z, 255}\n"
+                              "{}\n"
+                              "'{a:1, q:'{4, 5}}\n");
 }
 
 // Whole-queue nonblocking assignment `q <= rhs` (LRM 10.4.2): the RHS is
@@ -780,10 +779,7 @@ TEST_CASE("nonblocking whole-queue register and managed elements") {
 
 // `%p` over a container of class handles. Each element renders as `null` or its class
 // name -- the same rule a handle follows at any other depth, which is what keeps it
-// cycle-safe. The element cannot go through the flat runtime descriptor (a handle is
-// a 64-bit word, so it would print the pointer), so a class element routes the
-// container through the loop render instead, like every other element the descriptor
-// cannot describe. Verilator 5.050 prints `'{t::Item}` here, the same shape.
+// cycle-safe. Verilator 5.050 prints `'{t::Item}` here, the same shape.
 TEST_CASE("%p of a container of class handles prints the class name per element") {
     CHECK(run_capture(R"(
         class Item;
@@ -805,7 +801,7 @@ TEST_CASE("%p of a container of class handles prints the class name per element"
                 $display("empty=%p", q);
             end
         endmodule
-    )") == "q='{Item, null} d='{null, Item} a='{Item, null}\nempty='{}\n");
+    )") == "q='{Item, null} d='{null, Item} a='{Item, null}\nempty={}\n");
 }
 
 TEST_CASE("pushing an event copies the reference to it") {
@@ -1147,10 +1143,7 @@ TEST_CASE("a struct element with a queue member deep-copies that member") {
 // -- Operations over a non-scalar element --------------------------------------
 
 TEST_CASE("%p of a container with a non-scalar or wide element") {
-    // LRM 21.2.1.6 over the live element count. The runtime formatter renders from a
-    // flat descriptor (one word, no member names), so an aggregate, a nested
-    // container, a wide element and a tagged union render through the frontend loop
-    // instead -- reusing the ordinary aggregate expansion, hence the member names.
+    // LRM 21.2.1.6 over the live element count, "until reaching a singular data type".
     constexpr std::string_view src = R"(
         typedef struct {
             int         a;
@@ -1186,8 +1179,8 @@ TEST_CASE("%p of a container with a non-scalar or wide element") {
         endmodule
     )";
     CHECK(run_capture(src) == "q='{'{a:1, f:2, s:\"hi\"}, '{a:-3, f:x, s:\"\"}}\n"
-                              "n='{'{5, 6}, '{}}\n"
-                              "empty='{}\n"
+                              "n='{'{5, 6}, {}}\n"
+                              "empty={}\n"
                               "w='{18446744073709551616}\n"
                               "u='{'{i:7}}\n");
 }
@@ -1227,7 +1220,7 @@ TEST_CASE("a signed narrow or very wide index into a queue is compared at its ow
 //
 // The rt_queue_* functions are linked into a design as bitcode when this build has it
 // (ir::runtime_bitcode_available): push and pop are inlined with the element
-// descriptor folded to constants, insert / delete / append_range are copied once per
+// descriptor folded to constants, insert and delete are copied once per
 // descriptor and left out of line, and so are the functions that copy and destroy an
 // element that owns heap. Without the bitcode a design calls the runtime's own
 // functions, which are the same code, so these cases look at the IR both ways; what the queue computes is held

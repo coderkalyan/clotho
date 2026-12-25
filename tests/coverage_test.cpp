@@ -336,6 +336,67 @@ TEST_CASE("a custom sample method is refused by name (LRM 19.8.1)") {
     CHECK(d.find("custom sample method") != std::string::npos);
 }
 
+// LRM 13.5.3: a default is evaluated in the scope containing the subroutine declaration, so
+// a formal of a `with function sample` may name a type, a parameter, a variable, a class
+// property or an enum label declared outside the covergroup. Clotho refuses the custom
+// sample method (LRM 19.8.1), so the test checks that refusal and no name lookup error.
+TEST_CASE("covergroup sample formals: types and defaults resolve in the containing scope") {
+    constexpr std::string_view designs[] = {
+        "module m; covergroup cg with function sample(enum bit {SA,SB} e = SB);\n"
+        "  coverpoint e; endgroup\n"
+        "  cg c = new;\n"
+        "  initial begin c.sample(); $finish; end\n"
+        "endmodule\n",
+        "module m; localparam P = 2;\n"
+        "  covergroup cg with function sample(int e = P); coverpoint e; endgroup\n"
+        "  cg c = new;\n"
+        "  initial begin c.sample(); $finish; end\n"
+        "endmodule\n",
+        "module m; typedef bit [1:0] word_t;\n"
+        "  covergroup cg with function sample(word_t e = 1); coverpoint e; endgroup\n"
+        "  cg c = new;\n"
+        "  initial begin c.sample(); $finish; end\n"
+        "endmodule\n",
+        "module m; localparam W = 4;\n"
+        "  covergroup cg with function sample(logic [W-1:0] e = 0); coverpoint e; endgroup\n"
+        "  cg c = new;\n"
+        "  initial begin c.sample(); $finish; end\n"
+        "endmodule\n",
+        "module m; int mv = 3;\n"
+        "  covergroup cg with function sample(int e = mv); coverpoint e; endgroup\n"
+        "  cg c = new;\n"
+        "  initial begin c.sample(); $finish; end\n"
+        "endmodule\n",
+        "module m;\n"
+        "  class C; int p = 2;\n"
+        "    covergroup cg with function sample(int e = p); coverpoint e; endgroup\n"
+        "    function new(); cg = new; endfunction\n"
+        "  endclass\n"
+        "  C o = new;\n"
+        "  initial begin o.cg.sample(); $finish; end\n"
+        "endmodule\n",
+    };
+    for (const auto design : designs) {
+        const std::string d = reject(design);
+        CHECK_MESSAGE(d.find("custom sample method") != std::string::npos, d);
+        CHECK_MESSAGE(d.find("undeclared") == std::string::npos, d);
+    }
+}
+
+// A default that names nothing declared anywhere is still an error.
+TEST_CASE("covergroup sample formals: an undeclared default is still an error") {
+    const std::string d = reject(R"(
+        module m;
+          covergroup cg with function sample(int e = NOPE);
+             coverpoint e;
+          endgroup
+          cg c = new;
+          initial begin c.sample(); $finish; end
+        endmodule
+    )");
+    CHECK(d.find("undeclared identifier 'NOPE'") != std::string::npos);
+}
+
 // A coverpoint of a real expression (LRM 19.5, 2023) needs a second bin algebra
 // over floats: real bins partition a range into type_option.real_interval-wide
 // intervals with their own inclusive/exclusive naming. Refused by clotho's own
@@ -457,6 +518,33 @@ TEST_CASE("an illegal_bins hit is a located run-time error (LRM 19.5.6)") {
     // own checks -- asserting on a fatal in-process would take the test binary
     // down with it.
     CHECK(r.module != nullptr);
+}
+
+// LRM 8.12: the handle of an embedded covergroup is null in a shallow copy, and reaching the
+// covergroup through it ends the run with a located error. Out of process, as the fatal exits.
+TEST_CASE("coverage: a method on the null covergroup handle of a shallow copy is a located fatal") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+          class C;
+            int x;
+            covergroup cg;
+              coverpoint x;
+            endgroup
+            function new(); cg = new; endfunction
+          endclass
+          initial begin
+            C a = new;
+            C b = new a;
+            $display("before");
+            $display("%f", b.cg.get_inst_coverage());
+            $display("after");
+          end
+        endmodule
+    )");
+
+    CHECK(run.out == "before\n");
+    CHECK(test::design_exit_code(run) != 0);
+    CHECK(run.err.find("fatal: use of a null covergroup handle") != std::string::npos);
 }
 
 // -- The report --------------------------------------------------------------
@@ -1001,4 +1089,574 @@ TEST_CASE("type_option strobe and real_interval cannot be assigned procedurally 
         endmodule
     )")
             .find("type_option.merge_instances' is not supported") != std::string::npos);
+}
+
+// LRM 19.5.3: automatic bins are created only when a coverpoint defines no bins
+// except ignored or illegal bins. A default bin is neither, so it suppresses
+// automatic bins (including with ignore_bins / illegal_bins and negative auto_bin_max).
+TEST_CASE("a coverpoint with only a default bin gets no automatic bins (LRM 19.5.3)") {
+    CHECK(run_capture(R"(
+        module t;
+          bit [3:0] a = 7;
+          int n, tot;
+          covergroup cg_def;
+            cp: coverpoint a { bins rest = default; }
+          endgroup
+          covergroup cg_ign;
+            cp: coverpoint a { ignore_bins ig = {1, 2}; bins rest = default; }
+          endgroup
+          covergroup cg_ill;
+            cp: coverpoint a { illegal_bins bad = {2}; bins rest = default; }
+          endgroup
+          covergroup cg_w0;
+            option.weight = 0;
+            cp: coverpoint a { bins rest = default; }
+          endgroup
+          covergroup cg_only_ign;
+            cp: coverpoint a { ignore_bins ig = {1, 2}; }
+          endgroup
+          cg_def      c1 = new;
+          cg_ign      c2 = new;
+          cg_ill      c3 = new;
+          cg_w0       c4 = new;
+          cg_only_ign c5 = new;
+          initial begin
+            c1.sample(); c2.sample(); c3.sample(); c4.sample(); c5.sample();
+            void'(c1.cp.get_inst_coverage(n, tot)); $display("def %0d/%0d", n, tot);
+            void'(c2.cp.get_inst_coverage(n, tot)); $display("ign %0d/%0d", n, tot);
+            void'(c3.cp.get_inst_coverage(n, tot)); $display("ill %0d/%0d", n, tot);
+            $display("cg1 %0.1f", c1.get_inst_coverage(n, tot));
+            $display("cg1n %0d/%0d", n, tot);
+            $display("cg0 %0.1f", c4.get_inst_coverage(n, tot));
+            $display("cg0n %0d/%0d", n, tot);
+            void'(c5.cp.get_inst_coverage(n, tot)); $display("only_ign %0d/%0d", n, tot);
+          end
+        endmodule
+    )") == "def 0/0\nign 0/0\nill 0/0\ncg1 0.0\ncg1n 0/0\ncg0 100.0\ncg0n 0/0\nonly_ign 1/14\n");
+
+    const LowerResult neg_max = lower_text(R"(
+        module t;
+          bit [2:0] u;
+          covergroup cg;
+            option.auto_bin_max = -1;
+            coverpoint u { bins o = default; }
+          endgroup
+          cg c = new;
+        endmodule
+    )");
+    REQUIRE_MESSAGE(neg_max.ok, neg_max.diagnostic_text());
+
+    CHECK(reject(R"(
+        module t;
+          bit [2:0] u;
+          covergroup cg;
+            coverpoint u { bins s = default sequence; }
+          endgroup
+          cg c = new;
+        endmodule
+    )")
+            .find("transition coverage bin") != std::string::npos);
+
+    CHECK(reject(R"(
+        module t;
+          bit [1:0] a, b;
+          covergroup cg;
+            cp: coverpoint a { bins rest = default; }
+            cr: cross cp, b;
+          endgroup
+          cg c = new;
+        endmodule
+    )")
+            .find("cross coverage") != std::string::npos);
+}
+
+// LRM 19.5, 19.5.3, 19.5.7 a: an explicit coverpoint data type (or signing/dimensions)
+// overrides an enum expression's type, and explicit casts keep their own type instead
+// of inheriting the enum's bins.
+TEST_CASE("a coverpoint declared integral or cast over an enum uses that type's bins (LRM 19.5)") {
+    CHECK(run_capture(R"(
+        module t;
+          typedef enum bit [1:0] {A = 0, B = 1, C = 2} e1_t;
+          typedef enum bit [1:0] {X = 0, Y = 1, Z = 2, W = 3} e2_t;
+          typedef enum bit signed [1:0] {N = -2, P = 1} se_t;
+          typedef enum logic [1:0] {L0 = 0, L1 = 1, L2 = 2} le_t;
+          e1_t e = B;
+          e1_t e3 = e1_t'(3);
+          se_t se = se_t'(-1);
+          le_t le = le_t'(2'b1x);
+          int n, tot;
+          covergroup cg;
+            cp_plain: coverpoint e;
+            cp_paren: coverpoint (e);
+            cp_cast: coverpoint 2'(e3);
+            cp_intcast: coverpoint int'(e);
+            cp_arith: coverpoint (e + 0);
+            signed cp_sign_only: coverpoint e;
+            [1:0] cp_dims_only: coverpoint e;
+            bit [1:0] cp_decl: coverpoint e;
+            bit signed [1:0] cp_dsigned: coverpoint e;
+            bit [2:0] cp_wider: coverpoint e;
+            bit cp_narrow: coverpoint e;
+            e2_t cp_enum2: coverpoint e2_t'(e);
+            bit [1:0] cp_ign: coverpoint e { ignore_bins ig = {0}; }
+            bit [1:0] cp_ill: coverpoint e { illegal_bins bad = {3}; }
+            bit [1:0] cp_max2: coverpoint e { option.auto_bin_max = 2; }
+            bit signed [1:0] cp_se: coverpoint se;
+            logic [1:0] cp_le4: coverpoint le;
+            bit [1:0] cp_le2: coverpoint le;
+          endgroup
+          cg c = new;
+          initial begin
+            c.sample();
+            void'(c.cp_plain.get_inst_coverage(n, tot));     $display("plain %0d/%0d", n, tot);
+            void'(c.cp_paren.get_inst_coverage(n, tot));     $display("paren %0d/%0d", n, tot);
+            void'(c.cp_cast.get_inst_coverage(n, tot));      $display("cast %0d/%0d", n, tot);
+            void'(c.cp_intcast.get_inst_coverage(n, tot));   $display("intcast %0d/%0d", n, tot);
+            void'(c.cp_arith.get_inst_coverage(n, tot));     $display("arith %0d/%0d", n, tot);
+            void'(c.cp_sign_only.get_inst_coverage(n, tot)); $display("sign_only %0d/%0d", n, tot);
+            void'(c.cp_dims_only.get_inst_coverage(n, tot)); $display("dims_only %0d/%0d", n, tot);
+            void'(c.cp_decl.get_inst_coverage(n, tot));      $display("decl %0d/%0d", n, tot);
+            void'(c.cp_dsigned.get_inst_coverage(n, tot));   $display("dsigned %0d/%0d", n, tot);
+            void'(c.cp_wider.get_inst_coverage(n, tot));     $display("wider %0d/%0d", n, tot);
+            void'(c.cp_narrow.get_inst_coverage(n, tot));    $display("narrow %0d/%0d", n, tot);
+            void'(c.cp_enum2.get_inst_coverage(n, tot));     $display("enum2 %0d/%0d", n, tot);
+            void'(c.cp_ign.get_inst_coverage(n, tot));       $display("ign %0d/%0d", n, tot);
+            void'(c.cp_ill.get_inst_coverage(n, tot));       $display("ill %0d/%0d", n, tot);
+            void'(c.cp_max2.get_inst_coverage(n, tot));      $display("max2 %0d/%0d", n, tot);
+            void'(c.cp_se.get_inst_coverage(n, tot));        $display("se %0d/%0d", n, tot);
+            void'(c.cp_le4.get_inst_coverage(n, tot));       $display("le4 %0d/%0d", n, tot);
+            void'(c.cp_le2.get_inst_coverage(n, tot));       $display("le2 %0d/%0d", n, tot);
+          end
+        endmodule
+    )") == "plain 1/3\nparen 1/3\ncast 1/4\nintcast 1/64\narith 1/64\nsign_only 1/4\ndims_only 1/4\n"
+           "decl 1/4\ndsigned 1/4\nwider 1/8\nnarrow 1/2\nenum2 1/4\nign 1/3\nill 1/3\nmax2 1/2\n"
+           "se 1/4\nle4 0/4\nle2 1/4\n");
+
+    // Negative auto_bin_max fails when the declared type is integral over an enum.
+    CHECK(reject(R"(
+        module t;
+          typedef enum bit [1:0] {A, B, C} e_t;
+          e_t e;
+          covergroup cg;
+            option.auto_bin_max = -1;
+            bit [1:0] cp: coverpoint e;
+          endgroup
+          cg c = new;
+        endmodule
+    )")
+            .find("auto_bin_max") != std::string::npos);
+
+    // An untyped enum coverpoint ignores auto_bin_max (LRM 19.5.3).
+    const LowerResult enum_neg = lower_text(R"(
+        module t;
+          typedef enum bit [1:0] {A, B, C} e_t;
+          e_t e;
+          covergroup cg;
+            option.auto_bin_max = -1;
+            cp: coverpoint e;
+          endgroup
+          cg c = new;
+        endmodule
+    )");
+    REQUIRE_MESSAGE(enum_neg.ok, enum_neg.diagnostic_text());
+
+    // Cross, transition and with over a declared-integral enum coverpoint stay refused.
+    CHECK(reject(R"(
+        module t;
+          typedef enum bit [1:0] {A, B, C} e_t;
+          e_t e;
+          bit b;
+          covergroup cg;
+            bit [1:0] cp: coverpoint e;
+            cr: cross cp, b;
+          endgroup
+          cg c = new;
+        endmodule
+    )")
+            .find("cross coverage") != std::string::npos);
+    CHECK(reject(R"(
+        module t;
+          typedef enum bit [1:0] {A, B, C} e_t;
+          e_t e;
+          covergroup cg;
+            bit [1:0] cp: coverpoint e { bins tr = (0 => 1); }
+          endgroup
+          cg c = new;
+        endmodule
+    )")
+            .find("transition coverage bin") != std::string::npos);
+    CHECK(reject(R"(
+        module t;
+          typedef enum bit [1:0] {A, B, C} e_t;
+          e_t e;
+          covergroup cg;
+            bit [1:0] cp: coverpoint e { bins w = {[0:3]} with (item > 0); }
+          endgroup
+          cg c = new;
+        endmodule
+    )")
+            .find("'with' filter") != std::string::npos);
+}
+
+// Covergroup definition errors are reported at the offending option, bin or
+// coverpoint instead of at `new`, including inside classes and parameterized
+// modules, and reported once when constructed more than once or specialized twice.
+TEST_CASE("covergroup definition errors are reported at their own line") {
+    const auto error_count = [](const LowerResult& r) {
+        size_t n = 0;
+        for (const Diagnostic& d : r.diagnostics) {
+            if (d.severity == Severity::Error) {
+                ++n;
+            }
+        }
+        return n;
+    };
+
+    SUBCASE("variable bin bound points at the bin, not new") {
+        const LowerResult r = lower_text("module t;\n"
+                                         "  bit [3:0] a;\n"
+                                         "  int lim = 3;\n"
+                                         "  covergroup cg;\n"
+                                         "    cp: coverpoint a {\n"
+                                         "      bins b = {[0:lim]};\n"
+                                         "    }\n"
+                                         "  endgroup\n"
+                                         "  cg c;\n"
+                                         "  initial c = new;\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        CHECK(error_count(r) == 1);
+        const std::string d = r.diagnostic_text();
+        CHECK(d.find(":6:") != std::string::npos);
+        CHECK(d.find(":10:") == std::string::npos);
+        CHECK(d.find("bin bound names a variable") != std::string::npos);
+    }
+
+    SUBCASE("multiple new calls report one error at the bin") {
+        const LowerResult r = lower_text("module t;\n"
+                                         "  bit [3:0] a;\n"
+                                         "  int lim = 3;\n"
+                                         "  covergroup cg;\n"
+                                         "    cp: coverpoint a {\n"
+                                         "      bins b = {[0:lim]};\n"
+                                         "    }\n"
+                                         "  endgroup\n"
+                                         "  cg c1, c2;\n"
+                                         "  initial c1 = new;\n"
+                                         "  initial c2 = new;\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        CHECK(error_count(r) == 1);
+        CHECK(r.diagnostic_text().find(":6:") != std::string::npos);
+    }
+
+    SUBCASE("parameterized module instantiated twice reports each error at the bin") {
+        const LowerResult r = lower_text("module sub #(parameter int W = 4);\n"
+                                         "  bit [W-1:0] a;\n"
+                                         "  int lim = 3;\n"
+                                         "  covergroup cg;\n"
+                                         "    cp: coverpoint a {\n"
+                                         "      bins b = {[0:lim]};\n"
+                                         "    }\n"
+                                         "  endgroup\n"
+                                         "  cg c;\n"
+                                         "  initial c = new;\n"
+                                         "endmodule\n"
+                                         "module t;\n"
+                                         "  sub #(4) u1();\n"
+                                         "  sub #(4) u2();\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        CHECK(error_count(r) == 2);
+        const std::string d = r.diagnostic_text();
+        CHECK(d.find(":6:") != std::string::npos);
+        CHECK(d.find(":10:") == std::string::npos);
+    }
+
+    SUBCASE("embedded covergroup error points inside the class definition") {
+        const LowerResult r = lower_text("module t;\n"
+                                         "  class C;\n"
+                                         "    bit [3:0] a;\n"
+                                         "    int lim = 3;\n"
+                                         "    covergroup cg;\n"
+                                         "      cp: coverpoint a {\n"
+                                         "        bins b = {[0:lim]};\n"
+                                         "      }\n"
+                                         "    endgroup\n"
+                                         "    function new(); cg = new; endfunction\n"
+                                         "  endclass\n"
+                                         "  initial begin C c1 = new; C c2 = new; end\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        CHECK(error_count(r) == 1);
+        const std::string d = r.diagnostic_text();
+        CHECK(d.find(":7:") != std::string::npos);
+        CHECK(d.find(":10:") == std::string::npos);
+    }
+
+    SUBCASE("negative type_option.weight points at the option") {
+        const LowerResult r = lower_text("module t;\n"
+                                         "  bit [3:0] a;\n"
+                                         "  covergroup cg;\n"
+                                         "    type_option.weight = -1;\n"
+                                         "    cp: coverpoint a;\n"
+                                         "  endgroup\n"
+                                         "  cg c;\n"
+                                         "  initial c = new;\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        CHECK(error_count(r) == 1);
+        const std::string d = r.diagnostic_text();
+        CHECK(d.find(":4:") != std::string::npos);
+        CHECK(d.find(":8:") == std::string::npos);
+    }
+
+    SUBCASE("zero bin count, set expression and with expression point at their lines") {
+        const LowerResult zero = lower_text("module t;\n"
+                                            "  bit [3:0] a;\n"
+                                            "  covergroup cg;\n"
+                                            "    cp: coverpoint a {\n"
+                                            "      bins b[0] = {[0:3]};\n"
+                                            "    }\n"
+                                            "  endgroup\n"
+                                            "  cg c;\n"
+                                            "  initial c = new;\n"
+                                            "endmodule\n");
+        REQUIRE(!zero.ok);
+        CHECK(zero.diagnostic_text().find(":5:") != std::string::npos);
+
+        const LowerResult set_e = lower_text("module t;\n"
+                                             "  bit [3:0] a;\n"
+                                             "  int arr[2] = '{1, 2};\n"
+                                             "  covergroup cg;\n"
+                                             "    cp: coverpoint a {\n"
+                                             "      bins b = arr;\n"
+                                             "    }\n"
+                                             "  endgroup\n"
+                                             "  cg c;\n"
+                                             "  initial c = new;\n"
+                                             "endmodule\n");
+        REQUIRE(!set_e.ok);
+        CHECK(set_e.diagnostic_text().find(":6:") != std::string::npos);
+
+        const LowerResult with_e = lower_text("module t;\n"
+                                              "  bit [3:0] a;\n"
+                                              "  int lim = 3;\n"
+                                              "  covergroup cg;\n"
+                                              "    cp: coverpoint a {\n"
+                                              "      bins b = {[0:7]} with (item < lim);\n"
+                                              "    }\n"
+                                              "  endgroup\n"
+                                              "  cg c;\n"
+                                              "  initial c = new;\n"
+                                              "endmodule\n");
+        REQUIRE(!with_e.ok);
+        CHECK(with_e.diagnostic_text().find(":6:") != std::string::npos);
+    }
+
+    SUBCASE("negative auto_bin_max points at the coverpoint that needs auto bins") {
+        const LowerResult r = lower_text("module t;\n"
+                                         "  bit [2:0] a;\n"
+                                         "  covergroup cg;\n"
+                                         "    option.auto_bin_max = -1;\n"
+                                         "    cp: coverpoint a;\n"
+                                         "  endgroup\n"
+                                         "  cg c;\n"
+                                         "  initial c = new;\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        CHECK(r.diagnostic_text().find(":5:") != std::string::npos);
+    }
+
+    SUBCASE("embedded covergroup constructed outside a class method points at new") {
+        const LowerResult r = lower_text("module t;\n"
+                                         "  class C;\n"
+                                         "    bit [3:0] a;\n"
+                                         "    covergroup cg; cp: coverpoint a; endgroup\n"
+                                         "  endclass\n"
+                                         "  initial begin\n"
+                                         "    C c = new;\n"
+                                         "    c.cg = new;\n"
+                                         "  end\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        CHECK(r.diagnostic_text().find(":8:") != std::string::npos);
+    }
+
+    SUBCASE("stubbed constructor does not silence a later error for the covergroup") {
+        const test::DesignRun run = test::run_design_captured(R"(
+            package p;
+              class Cov;
+                static Cov inst = new;
+                bit [3:0] v;
+                covergroup cg;
+                  coverpoint v { wildcard bins w = {4'b1?0?}; }
+                endgroup
+                function new(); cg = new; endfunction
+                function void put(bit [3:0] x); v = x; cg.sample(); endfunction
+              endclass
+            endpackage
+            module t;
+              initial begin p::Cov::inst.put(4'd8); $display("done"); end
+            endmodule
+        )");
+        CHECK(test::design_exit_code(run) != 0);
+        CHECK(run.err.find("error:") != std::string::npos);
+        CHECK(run.err.find("wildcard coverage bin") != std::string::npos);
+    }
+
+    SUBCASE("two randsequence productions with distinct illegal covergroups report both") {
+        const LowerResult r = lower_text("module t;\n"
+                                         "  bit [3:0] a; int lim = 3;\n"
+                                         "  covergroup c1; coverpoint a { bins b = {[0:lim]}; } endgroup\n"
+                                         "  covergroup c2; coverpoint a { bins b[lim] = {1}; } endgroup\n"
+                                         "  c1 x; c2 y;\n"
+                                         "  initial randsequence(main) main: p q; p: { x = new; }; q: { y = new; }; endsequence\n"
+                                         "  initial y = new;\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        CHECK(error_count(r) == 2);
+        const std::string d = r.diagnostic_text();
+        CHECK(d.find(":3:") != std::string::npos);
+        CHECK(d.find(":4:") != std::string::npos);
+    }
+}
+
+// LRM 19.10: option and type_option are implicitly declared structs on a
+// covergroup, coverpoint and cross. Reading the whole struct returns the same
+// values as reading each member, including after procedural assignments.
+TEST_CASE("reading whole option and type_option structs matches their members (LRM 19.10)") {
+    CHECK(
+      run_capture(R"(
+        module t;
+          bit x;
+          covergroup cg;
+            type_option.weight = 5;
+            cp: coverpoint x {
+              option.auto_bin_max = 2;
+              type_option.goal = 80;
+            }
+          endgroup
+          cg g = new;
+          initial begin
+            var type(cg::type_option) tg;
+            var type(cg::cp::type_option) tp;
+            var type(g.option) og;
+            var type(g.cp.option) op;
+            $display("tg0 %p", cg::type_option);
+            $display("tp0 %p", cg::cp::type_option);
+            $display("og0 %p", g.option);
+            $display("op0 %p", g.cp.option);
+            $display("hg0 %p", g.type_option);
+            $display("hp0 %p", g.cp.type_option);
+
+            cg::type_option.weight = 7;
+            cg::type_option.goal = 60;
+            cg::type_option.comment = "tc";
+            cg::cp::type_option.comment = "ptc";
+            g.option.weight = 3;
+            g.option.goal = 75;
+            g.option.at_least = 2;
+            g.option.comment = "gc";
+            g.option.name = "gn";
+            g.cp.option.weight = 4;
+            g.cp.option.comment = "pc";
+
+            tg = cg::type_option;
+            tp = cg::cp::type_option;
+            og = g.option;
+            op = g.cp.option;
+            $display("tg1 %p", cg::type_option);
+            $display("tp1 %p", cg::cp::type_option);
+            $display("og1 %p", g.option);
+            $display("op1 %p", g.cp.option);
+            $display("eq %0d %0d %0d %0d",
+                     tg.weight == cg::type_option.weight && tg.goal == cg::type_option.goal &&
+                       tg.comment == cg::type_option.comment && tg.strobe == cg::type_option.strobe &&
+                       tg.merge_instances == cg::type_option.merge_instances &&
+                       tg.distribute_first == cg::type_option.distribute_first &&
+                       tg.real_interval == cg::type_option.real_interval,
+                     tp.weight == cg::cp::type_option.weight && tp.goal == cg::cp::type_option.goal &&
+                       tp.comment == cg::cp::type_option.comment &&
+                       tp.real_interval == cg::cp::type_option.real_interval,
+                     og.name == g.option.name && og.weight == g.option.weight &&
+                       og.goal == g.option.goal && og.comment == g.option.comment &&
+                       og.at_least == g.option.at_least && og.auto_bin_max == g.option.auto_bin_max &&
+                       og.cross_num_print_missing == g.option.cross_num_print_missing &&
+                       og.cross_retain_auto_bins == g.option.cross_retain_auto_bins &&
+                       og.detect_overlap == g.option.detect_overlap &&
+                       og.per_instance == g.option.per_instance &&
+                       og.get_inst_coverage == g.option.get_inst_coverage,
+                     op.weight == g.cp.option.weight && op.goal == g.cp.option.goal &&
+                       op.comment == g.cp.option.comment && op.at_least == g.cp.option.at_least &&
+                       op.auto_bin_max == g.cp.option.auto_bin_max &&
+                       op.detect_overlap == g.cp.option.detect_overlap);
+          end
+        endmodule
+    )") ==
+      "tg0 '{weight:5, goal:100, comment:\"\", strobe:0, merge_instances:0, distribute_first:0, real_interval:1}\n"
+      "tp0 '{weight:1, goal:80, comment:\"\", real_interval:1}\n"
+      "og0 '{name:\"t.cg\", weight:1, goal:100, comment:\"\", at_least:1, auto_bin_max:64, cross_num_print_missing:0, "
+      "cross_retain_auto_bins:1, detect_overlap:0, per_instance:0, get_inst_coverage:0}\n"
+      "op0 '{weight:1, goal:100, comment:\"\", at_least:1, auto_bin_max:2, detect_overlap:0}\n"
+      "hg0 '{weight:5, goal:100, comment:\"\", strobe:0, merge_instances:0, distribute_first:0, real_interval:1}\n"
+      "hp0 '{weight:1, goal:80, comment:\"\", real_interval:1}\n"
+      "tg1 '{weight:7, goal:60, comment:\"tc\", strobe:0, merge_instances:0, distribute_first:0, real_interval:1}\n"
+      "tp1 '{weight:1, goal:80, comment:\"ptc\", real_interval:1}\n"
+      "og1 '{name:\"gn\", weight:3, goal:75, comment:\"gc\", at_least:2, auto_bin_max:64, cross_num_print_missing:0, "
+      "cross_retain_auto_bins:1, detect_overlap:0, per_instance:0, get_inst_coverage:0}\n"
+      "op1 '{weight:4, goal:100, comment:\"pc\", at_least:2, auto_bin_max:2, detect_overlap:0}\n"
+      "eq 1 1 1 1\n");
+
+    // Cross options remain refused with cross coverage.
+    CHECK(reject(R"(
+        module t;
+          bit a, b;
+          covergroup cg;
+            cr: cross a, b;
+          endgroup
+          cg g = new;
+          initial $display("%p", g.cr.option);
+        endmodule
+    )")
+            .find("cross coverage") != std::string::npos);
+    CHECK(reject(R"(
+        module t;
+          bit a, b;
+          covergroup cg;
+            cr: cross a, b;
+          endgroup
+          initial $display("%p", cg::cr::type_option);
+        endmodule
+    )")
+            .find("cross coverage") != std::string::npos);
+
+    // Writing an option through a whole struct or non-assignment lvalue is refused cleanly.
+    CHECK(reject(R"(
+        module t;
+          bit x;
+          covergroup cg; coverpoint x; endgroup
+          cg g = new;
+          initial begin
+            var type(g.option) o;
+            g.option = o;
+          end
+        endmodule
+    )")
+            .find("writing a coverage option this way") != std::string::npos);
+    {
+        const LowerResult r = lower_text("module t;\n"
+                                         "  bit x;\n"
+                                         "  covergroup cg; cp: coverpoint x; endgroup\n"
+                                         "  cg g = new;\n"
+                                         "  task automatic o(output int v);\n"
+                                         "    v = 33;\n"
+                                         "  endtask\n"
+                                         "  initial o(g.option.weight);\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        const std::string d = r.diagnostic_text();
+        CHECK(d.find(":8:") != std::string::npos);
+        CHECK(d.find("writing a coverage option this way") != std::string::npos);
+    }
 }

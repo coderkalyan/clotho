@@ -2,8 +2,11 @@
 
 #include <cassert>
 #include <cstdlib>
+#include <map>
 #include <optional>
 #include <sstream>
+#include <string_view>
+#include <tuple>
 #include <utility>
 
 #include <ankerl/unordered_dense.h>
@@ -553,7 +556,8 @@ private:
                                   cd.type_id,
                                   cd.decl_id,
                                   map_functions(mapper, cd.iface_slots),
-                                  cd.iface_ids);
+                                  cd.iface_ids,
+                                  cd.is_abstract);
             }
 
             for (const DpiExport& e : u.dpi_exports) {
@@ -614,7 +618,7 @@ private:
                 .self_start              = p.self_start,
                 .starts_after_procedures = p.starts_after_procedures,
                 .reactive_home           = p.reactive_home,
-                .spawn_root              = p.spawn_root,
+                .caller_kind             = p.caller_kind,
                 .event_net               = p.event_net,
                 .span                    = p.span,
                 .ir                      = p.ir.rebased(mapper),
@@ -668,6 +672,7 @@ private:
                     InstanceScope::Alias a{ .info = m_.signal(target), .target = target, .pos = 0 };
                     a.info.name = fi.prefix + bp.name;
                     a.info.loc  = SourceLoc{ 0 };
+                    a.info.vcd  = bp.vcd;
                     // A port belongs to the child's own scope, wherever the parent's
                     // signal it names is declared.
                     a.info.dump_scope.clear();
@@ -769,10 +774,35 @@ private:
         for (const WeakClass& w : d_.weak_classes) {
             m_.set_weak_class(w.class_ref, w.referent_field);
         }
-        for (const UnitId u : d_.vif_units) {
-            for (const uint32_t ii : instances_of_[static_cast<uint32_t>(u)]) {
-                m_.vif_scopes.push_back(insts_[ii].scope);
+        std::map<MemberName, size_t> members;
+        for (const Design::VifUnit& u : d_.vif_units) {
+            for (const uint32_t ii : instances_of_[static_cast<uint32_t>(u.unit)]) {
+                m_.vif_scopes.push_back({ .scope = insts_[ii].scope, .type = u.type });
+                add_vif_members(insts_[ii], u.type, members);
             }
+        }
+    }
+
+    // A type of handle, a unit-relative signal name, and how many signals of that name
+    // precede it in its instance.
+    using MemberName = std::tuple<uint32_t, std::string_view, uint32_t>;
+
+    // Adds the signals instance `fi` defines, those of InstanceScope::locals, to
+    // Module::vif_members. `members` has the set of each name seen so far.
+    void add_vif_members(const FlatInstance& fi, uint32_t type, std::map<MemberName, size_t>& members) {
+        const Unit&                                              u = d_.unit(fi.unit);
+        ankerl::unordered_dense::map<std::string_view, uint32_t> seen;
+        for (uint32_t h = 0; h < u.signals.size(); ++h) {
+            const UnitSignal& s = u.signals[h];
+            if (s.import != kLocal || s.alias != kLocal || s.dead) {
+                continue;
+            }
+            const auto [it, fresh] =
+              members.try_emplace({ type, s.info.name, seen[s.info.name]++ }, m_.vif_members.size());
+            if (fresh) {
+                m_.vif_members.emplace_back();
+            }
+            m_.vif_members[it->second].push_back(fi.signals[h]);
         }
     }
 
@@ -838,6 +868,7 @@ Function signature_of(const Function& f) {
         .is_dpi              = f.is_dpi,
         .is_pure             = f.is_pure,
         .is_dpi_task         = f.is_dpi_task,
+        .caller_kind         = f.caller_kind,
         .extern_name         = f.extern_name,
         .dpi_arg_ctypes      = f.dpi_arg_ctypes,
         .dpi_ret_ctype       = f.dpi_ret_ctype,

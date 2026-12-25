@@ -1,0 +1,18 @@
+diff --git a/source/ast/types/TypePrinter.cpp b/source/ast/types/TypePrinter.cpp
+index 19780dbdc..50e8f49a1 100644
+--- a/source/ast/types/TypePrinter.cpp
++++ b/source/ast/types/TypePrinter.cpp
+@@ -424,6 +424,13 @@ void TypePrinter::visit(const VirtualInterfaceType& type, std::string_view) {
+ }
+ 
+ void TypePrinter::visit(const TypeAliasType& type, std::string_view overrideName) {
++    // LRM 20.6.1 a: a typedef of a typedef resolves to the type it names, so the
++    // innermost typedef gives an anonymous type its name, not the outer one.
++    if (options.typenameStyle && type.targetType.getType().isAlias()) {
++        type.targetType.getType().visit(*this, ""sv);
++        return;
++    }
++
+     std::string downstreamOverrideName;
+     if (!overrideName.empty()) {
+         downstreamOverrideName = overrideName;

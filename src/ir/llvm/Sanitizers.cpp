@@ -1,5 +1,6 @@
 
 #include "ir/Printer.h"
+#include "ir/Schedules.h"
 #include "ir/llvm/BodyEmitter.h"
 #include "ir/llvm/EncodingCheck.h"
 
@@ -134,8 +135,7 @@ void BodyEmitter::emit_queue_bounds_check(Index             at,
     if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
         return;
     }
-    llvm::Value* len   = b_.CreateLoad(b_.getInt64Ty(),
-                                       b_.CreateStructGEP(queue_slot_ty(), handle, 2));
+    llvm::Value* len   = container_len(handle, named.type);
     llvm::Value* index = bounds_index(idx_expr);
     llvm::Value* hi    = allow_append ? b_.CreateICmpSLE(index, len) : b_.CreateICmpSLT(index, len);
     emit_bounds_report(BoundsCheck{
@@ -154,8 +154,7 @@ void BodyEmitter::emit_empty_pop_bounds_check(Index at, llvm::Value* handle, con
     if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
         return;
     }
-    llvm::Value* len = b_.CreateLoad(b_.getInt64Ty(),
-                                     b_.CreateStructGEP(queue_slot_ty(), handle, 2));
+    llvm::Value* len = container_len(handle, named.type);
     emit_bounds_report(BoundsCheck{
                          .inrange = b_.CreateICmpNE(len, b_.getInt64(0)),
                          .index   = b_.getInt64(0),
@@ -181,6 +180,37 @@ void BodyEmitter::emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueI
         .site    = bounds_site_global(loc_text(key), loc_text(key), bounds_name(map), BoundsWhat::AssocKey, 0, 0),
       },
       is_write);
+}
+
+void BodyEmitter::lower_report_if(Index i) {
+    const auto& p = ir_->payload(i).op_imm;
+    switch (static_cast<ReportKind>(p.imm)) {
+        case ReportKind::QueryDimForbidden:
+            if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
+                return;
+            }
+            emit_report_when(
+              b_.CreateNot(b_.CreateIsNull(must_of(value_of(p.op), type_of(p.op).four_state))),
+              RUNTIME_FN(rt_query_dim_report),
+              i);
+            return;
+    }
+}
+
+// A cold branch that calls `report` with the source position of `at` and the time when
+// `hit` is true, and carries on.
+void BodyEmitter::emit_report_when(llvm::Value* hit, llvm::FunctionCallee report, Index at) {
+    auto* fn   = b_.GetInsertBlock()->getParent();
+    auto* bad  = llvm::BasicBlock::Create(ctx_, "report.bad", fn);
+    auto* cont = llvm::BasicBlock::Create(ctx_, "report.ok", fn);
+    auto* br   = b_.CreateCondBr(hit, bad, cont);
+    br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
+
+    b_.SetInsertPoint(bad);
+    llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
+    b_.CreateCall(report, { loc_global(loc_text(at)), now });
+    b_.CreateBr(cont);
+    b_.SetInsertPoint(cont);
 }
 
 // Emitted before the access so the report fires regardless of whether the access proceeds.
@@ -225,6 +255,36 @@ llvm::Constant* BodyEmitter::null_site_global(const SourceText& at, NullKind kin
                                     "clotho.null.site");
 }
 
+llvm::GlobalVariable* BodyEmitter::caller_record(CallerKind kind) {
+    const std::string name = "clotho.caller." + std::to_string(static_cast<unsigned>(kind));
+    if (auto* const made = env_->llmod.getGlobalVariable(name, /*AllowInternal=*/true)) {
+        return made;
+    }
+    const CallerDesc& desc = describe(kind);
+    auto* const       text = b_.CreateGlobalString(desc.name, "clotho.caller.name", 0, &env_->llmod);
+    auto* const       init =
+      llvm::ConstantStruct::getAnon({ llvm::cast<llvm::Constant>(text), b_.getInt32(desc.forks_only ? 1 : 0) });
+    return new llvm::GlobalVariable(
+      env_->llmod, init->getType(), /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, name);
+}
+
+std::optional<llvm::Value*> BodyEmitter::emit_schedule_guard(Index i) {
+    const Inst::Tag t     = ir_->tag(i);
+    const bool      fork  = t == Inst::Tag::Fork;
+    // A final block's statements are a function's (LRM 9.2.3), so they are checked as one's.
+    const bool                  function_body = cur_fn_ != nullptr || member_.caller == CallerKind::Final;
+    const bool                  checked       = member_.checks_schedule && forbidden_in(mod_, *ir_, i, function_body);
+    std::optional<llvm::Value*> outer;
+    // The check reads the caller the thread set, so a statement that is checked sets it too.
+    if (member_.caller != CallerKind::Allowed && (fork || tag_info(t).calls || checked)) {
+        outer = b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, caller_record(member_.caller) });
+    }
+    if (checked) {
+        b_.CreateCall(RUNTIME_FN(rt_schedule_check), { wheel_, loc_global(loc_text(i)), b_.getInt32(fork ? 1 : 0) });
+    }
+    return outer;
+}
+
 // LRM 8.4.
 void BodyEmitter::emit_null_handle_check(llvm::Value* handle, Index at, NullKind kind) {
     auto* fn   = b_.GetInsertBlock()->getParent();
@@ -246,20 +306,9 @@ void BodyEmitter::emit_null_handle_check(llvm::Value* handle, Index at, NullKind
 }
 
 void BodyEmitter::emit_divzero_check(llvm::Value* divisor_zero) {
-    if (!sanitizer_on(config_.sanitizers, Sanitizer::DivZero)) {
-        return;
+    if (sanitizer_on(config_.sanitizers, Sanitizer::DivZero)) {
+        emit_report_when(divisor_zero, RUNTIME_FN(rt_divzero_report), cur_inst_);
     }
-    auto* fn   = b_.GetInsertBlock()->getParent();
-    auto* bad  = llvm::BasicBlock::Create(ctx_, "divzero.bad", fn);
-    auto* cont = llvm::BasicBlock::Create(ctx_, "divzero.ok", fn);
-    auto* br   = b_.CreateCondBr(divisor_zero, bad, cont);
-    br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
-
-    b_.SetInsertPoint(bad);
-    llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
-    b_.CreateCall(RUNTIME_FN(rt_divzero_report), { loc_global(loc_text(cur_inst_)), now });
-    b_.CreateBr(cont);
-    b_.SetInsertPoint(cont);
 }
 
 // Emitted only under CLOTHO_EXTRA_ASSERTS.

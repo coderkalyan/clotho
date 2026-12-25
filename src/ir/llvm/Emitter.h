@@ -82,6 +82,9 @@ struct BackendError {
     SourceSpan span;
 };
 
+// Print `e` to stderr, with its source line and a caret where `resolve` can supply them.
+void report_backend_error(const BackendError& e, const LocResolver& resolve);
+
 struct ModuleEnv {
     llvm::Module& llmod;
     // True for the module that defines every design-wide global.
@@ -95,6 +98,8 @@ struct ModuleEnv {
     // By key type, the signedness of a bare integral one, and the slot of a flat array's elements.
     std::map<std::tuple<Ref, bool, llvm::StructType*>, llvm::Constant*> key_tables;
     ankerl::unordered_dense::map<llvm::Constant*, llvm::Constant*>      key_tables_by_rows;
+    // By PrintKind byte string, storage type and the length of an array slice, else 0.
+    std::map<std::tuple<std::string, Ref, uint64_t>, llvm::Constant*> print_types;
     llvm::GlobalVariable* str_sink  = nullptr;
     llvm::GlobalVariable* str_empty = nullptr;
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> handle_sinks;
@@ -161,9 +166,18 @@ protected:
       , config_(s.config)
       , resolve_(s.resolve)
       , b_(s.ctx) {}
+    virtual ~Emitter() = default;
 
     Emitter(const Emitter&)            = delete;
     Emitter& operator=(const Emitter&) = delete;
+
+    // A bug in Clotho: report it at `span`, or else at current_span(), and abort.
+    [[noreturn]] void internal_error(std::string msg, SourceSpan span = {}) const;
+
+    // The source of what is being emitted; invalid where there is none to name.
+    [[nodiscard]] virtual SourceSpan current_span() const {
+        return {};
+    }
 
     const Module&           mod_;
     llvm::LLVMContext&      ctx_;
@@ -506,16 +520,18 @@ protected:
 
     void carry_gc_place(LValueInfo& to, const LValueInfo& from);
     // The first members of a deferred store's record after its rt_intra_rec header: the value
-    // and its z plane, or an aggregate's destination and size.
+    // and its z plane, or an aggregate's destination and the shape of its leaf.
     static constexpr unsigned kIntraValue    = 1;
     static constexpr unsigned kIntraZ        = 2;
     static constexpr unsigned kIntraAggDest  = 1;
-    static constexpr unsigned kIntraAggBytes = 2;
+    static constexpr unsigned kIntraAggShape = 2;
 
     uint32_t intra_rec_mask(const SignalSlot& s) const;
     uint32_t intra_rec_mm_ptr(const SignalSlot& s) const;
     uint32_t intra_rec_z_ptr(const SignalSlot& s) const;
     uint32_t intra_rec_ctx(const SignalSlot& s) const;
+    llvm::ArrayType* leaf_bytes_ty(std::span<const RecordShape> shapes);
+
     llvm::StructType* arr_rec_ty(const SignalSlot& s);
     uint32_t arr_rec_z_ptr(const SignalSlot&) const;
     uint32_t arr_rec_z_val(const SignalSlot&) const;
@@ -625,7 +641,6 @@ protected:
     // The dump registration is a table (rt_vcd_row) that root hands the runtime.
     struct VcdRows;
 
-    const char* vcd_unrepresentable(Ref type) const;
 
     static uint32_t dpi_nchunks(uint32_t w);
 

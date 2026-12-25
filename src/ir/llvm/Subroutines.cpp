@@ -179,6 +179,8 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     const auto build_member = [&](uint32_t m) {
         cur_proc_scope_ = all[m].scope;
         begin_member(all[m].ir);
+        member_.caller          = all[m].names_caller ? all[m].caller_kind : CallerKind::Allowed;
+        member_.checks_schedule = all[m].checks_schedule;
         build_str_temps();
         build_dynarr_temps();
         build_agg_elem_temps();
@@ -395,9 +397,8 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     } else if (design_.waits_at_head(proc_index)) {
         // LRM 9.2.2, 9.4.2. Never fused, continuously active, or reactive-home.
         if (members.size() != 1 || proc.self_start || proc.starts_after_procedures || proc.reactive_home) {
-            throw BackendError{ ErrorReason::Internal,
-                                "internal: a fused, continuously active or reactive-home process parks at an "
-                                "intra-body control" };
+            internal_error("internal: a fused, continuously active or reactive-home process parks at an "
+                           "intra-body control");
         }
         std::vector<WaitEdge> head;
         head.reserve(proc.wait_events.size());
@@ -431,6 +432,8 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     b_.CreateBr(coro().final_bb);
     b_.SetInsertPoint(coro().final_bb);
     deinit_body_strings();
+    // Off the thread's activation list: the frame is freed, and the control block outlives it.
+    emit_pcb_acts_unlink();
     emit_fork_record_abandon();
     // LRM 9.7.
     emit_proc_complete();
@@ -624,9 +627,9 @@ llvm::Type* Emitter::dpi_c_llvm_ty(DpiCType t) {
         case DpiCType::BitVec:
         case DpiCType::LogicVec:
         case DpiCType::OpenArray:
-            throw BackendError{ ErrorReason::Internal, "internal: DPI vec / open array has no by-value C type" };
+            internal_error("internal: DPI vec / open array has no by-value C type");
     }
-    throw BackendError{ ErrorReason::Internal, "internal: unknown DPI C type" };
+    internal_error("internal: unknown DPI C type");
 }
 
 bool Emitter::is_dpi_vec(DpiCType ct) {
@@ -949,6 +952,8 @@ void BodyEmitter::begin_subroutine(FunctionId id) {
 
     fn_ = design_.fn_decls_[static_cast<uint32_t>(id)];
     begin_member(f.ir);
+    member_.caller          = f.names_caller ? f.caller_kind : CallerKind::Allowed;
+    member_.checks_schedule = f.checks_schedule;
 
     llvm::Argument* const record = fn_->getArg(sig_->record);
     if (own_anchor_ != SignalSlot::no_anchor) {
@@ -1105,14 +1110,16 @@ void BodyEmitter::lower_task(FunctionId id) {
 
     frame_     = entry_alloca(frame_ty_, "frame");
     sched_ptr_ = entry_alloca(sched_word_ty(), "task_sched");
-    // LRM 16.4.2. Read in the ramp while the caller is running; republish after each park.
+    const DesignQueries::BodyRun run = design_.queries_->body_run(id);
+    // LRM 16.4.2. Read in the ramp while the caller is running; republish after each park. A
+    // runtime-ramped body publishes null, so that it never inherits a stale generation.
     if (decls_.gen_gv != nullptr && design_.fn_needs_gen(id)) {
         gen_slot_ = entry_alloca(raw_ptr_ty(), "gen");
         llvm::Value* init;
         if (f.is_fork_child && design_.facts_.fn_report[static_cast<uint32_t>(id)] != 0) {
             init           = b_.CreateCall(RUNTIME_FN(rt_gen_cell_alloc), {});
             owns_gen_cell_ = true;
-        } else if (f.is_fork_child || design_.gen_root_[static_cast<uint32_t>(id)] != 0) {
+        } else if (run != DesignQueries::BodyRun::Called) {
             init = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
         } else {
             init = load_gen();
@@ -1130,11 +1137,28 @@ void BodyEmitter::lower_task(FunctionId id) {
         b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng_slot_, seed });
     }
     // Process control (LRM 9.7). A fork child takes a pooled control block linked
-    // as a child of the spawning thread. A plain task carries the caller's block (LRM 13.3).
+    // as a child of the spawning thread, and a $strobe or $monitor body one with no
+    // parent: it runs in Postponed, where the thread that scheduled it may have
+    // ended, and $monitor has none. A plain task carries the caller's block (LRM 13.3). So
+    // does an assertion action block, and the block it gets is that of the property's process,
+    // which has finished by the time the action runs (#623).
+    const bool postponed   = run == DesignQueries::BodyRun::Postponed;
+    const bool own_process = f.is_fork_child || postponed;
     if (design_.design_uses_process_) {
         llvm::Value* caller = fn_->getArg(sig_->process);
-        pcb_ = f.is_fork_child ? b_.CreateCall(RUNTIME_FN(rt_proc_alloc), { caller }) : caller;
-        if (f.is_fork_child) {
+        if (postponed) {
+            caller = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
+            // The block names the body's generator, so it cannot be the caller's, which may
+            // not outlive the ramp. A body that draws has its own already.
+            if (!design_.queries_->fn_owns_rng(id)) {
+                auto* const state = llvm::ArrayType::get(b_.getInt64Ty(), 4);
+                llvm::Value* copy = entry_alloca(state, "urng");
+                b_.CreateStore(b_.CreateLoad(state, rng_slot_), copy);
+                rng_slot_ = copy;
+            }
+        }
+        pcb_ = own_process ? b_.CreateCall(RUNTIME_FN(rt_proc_alloc), { caller }) : caller;
+        if (own_process) {
             emit_proc_publish_rng();
         }
     }
@@ -1198,7 +1222,7 @@ void BodyEmitter::lower_task(FunctionId id) {
     }
     emit_pcb_acts_link();
     // A fork child or a runtime-ramped body is its own thread: publish its generation.
-    if (gen_slot_ != nullptr && (f.is_fork_child || design_.gen_root_[static_cast<uint32_t>(id)] != 0)) {
+    if (gen_slot_ != nullptr && run != DesignQueries::BodyRun::Called) {
         store_gen(b_.CreateLoad(raw_ptr_ty(), gen_slot_));
     }
     if (!coro().fork_disable_nodes.empty()) {
@@ -1264,9 +1288,11 @@ void BodyEmitter::lower_task(FunctionId id) {
     emit_pcb_acts_unlink();
     emit_fork_record_abandon();
     if (f.is_fork_child) {
-        // A fork child is a thread (LRM 9.7): publish FINISHED, re-parent children,
-        // wake `await`ers. A `disable`-ended one is KILLED.
+        // A fork child is a thread (LRM 9.7): publish FINISHED, wake `await`ers and a
+        // parent in `wait fork`. A `disable`-ended one is KILLED.
         emit_proc_disable_kill();
+    }
+    if (own_process) {
         emit_proc_complete();
     }
     llvm::Value* rec    = fn_->getArg(sig_->caller);
@@ -1694,7 +1720,7 @@ llvm::Value* BodyEmitter::build_rt_args(std::span<const Index> args, std::span<c
         const Plane   p    = value_of(args[k]);
         const ValueType t    = type_of(args[k]);
         llvm::Value*  elt  = b_.CreateConstInBoundsGEP1_32(sty, arr, k);
-        // FmtArg::is_time (signs bit 1) becomes rt_arg flags bit 3.
+        // FmtArg::unwatched (signs bit 1) becomes rt_arg flags bit 3.
         const uint32_t time_flag = (signs[k] & 2u) << 2;
         if (t.is_string) {
             // A string-object argument (%s): flag bit 1, val = the rt_string

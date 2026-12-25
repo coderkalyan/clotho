@@ -219,7 +219,7 @@ private:
 
 // Recognizes a real number a character at a time: an optional sign, digits with an optional
 // point before, between or after them, and an optional exponent, which has a digit (LRM Table
-// 21-7; docs/LRM_NOTES.md, notes 89 and 265). It keeps no text; text_to_real converts it.
+// 21-7; docs/LRM_NOTES.md, notes 89 and 267). It keeps no text; text_to_real converts it.
 class RealReader {
 public:
     // Whether a `_` may follow a digit, as in a real constant (LRM 5.7.2).

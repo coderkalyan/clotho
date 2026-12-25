@@ -1,5 +1,7 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <format>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -920,4 +922,115 @@ TEST_CASE("a `with` clause that sorts an array of its own") {
         endmodule
     )";
     CHECK(run_capture(src) == "'{1, 2, 3}\n");
+}
+
+// A method that changes its object needs one that may be changed, as an assignment does (6.20,
+// 10.4, 11.4.11), and so does the seed $random writes back (20.14.1).
+TEST_CASE("a method cannot change a constant, a net or the value of an operator") {
+    for (const char* const stmt : {
+           "K.sort()",
+           "cq.reverse()",
+           "cq.push_back(1)",
+           "void'(cq.pop_front())",
+           "cq.insert(0, 1)",
+           "cq.delete()",
+           "cd.delete()",
+           "cd.shuffle()",
+           "ca.delete()",
+           "cs.putc(0, \"z\")",
+           "cs.itoa(1)",
+           "cs.realtoa(1.0)",
+           "w.reverse()",
+           "(c ? x : y).sort()",
+           "void'($random(k))",
+           "void'($random(5))",
+         }) {
+        const LowerResult r = lower_text(std::format(
+          "module m; localparam int K[2] = '{{2, 1}}; const int cq[$] = {{2, 1}}; const int cd[] = new[2]; "
+          "const int ca[int] = '{{1: 2}}; const string cs = \"ab\"; const int k = 3; wire [3:0] w [2]; bit c; "
+          "class C; const int fixed[$] = '{{2, 1}}; endclass C h = new; function C get(); return h; endfunction "
+          "int x[2], y[2]; initial {}; endmodule",
+          stmt));
+        INFO(stmt);
+        CHECK_FALSE(r.ok);
+        CHECK(std::ranges::any_of(r.diagnostics, [](const Diagnostic& d) {
+            return d.severity == Severity::Error && d.reason == ErrorReason::Illegal;
+        }));
+    }
+}
+
+// A function's result is a variable of its own (13.4.1), and a const handle keeps its object
+// changeable (6.20.6). A call of $random without a seed writes nothing (20.14.1).
+TEST_CASE("a method may change a call's result, its parts, and what a const handle refers to") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            typedef int q_t[$];
+            class C;
+                int q[$];
+                const int fixed[$];
+                function new();
+                    fixed.push_back(1);
+                endfunction
+            endclass
+            function q_t f();
+                f = {2, 1};
+            endfunction
+            const C c = new;
+            integer seed = 1;
+            initial begin
+                f().sort();
+                c.q.sort();
+                $display($random(seed));
+                g().q.sort();
+            end
+            typedef struct { int q[$]; } s_t;
+            function s_t g();
+            endfunction
+            wire [31:0] w = $random;
+            int qs[2][$];
+            int i = 1;
+            int y;
+            assign y = qs[i].pop_front();
+        endmodule
+    )");
+    CHECK_MESSAGE(r.ok, r.diagnostic_text());
+}
+
+// A method that writes its object counts as an assignment of it, and $random reads its seed.
+TEST_CASE("a method that writes a queue assigns it") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            int q[$];
+            string s;
+            int seed = 1;
+            initial begin
+                q.push_back(1);
+                s.itoa(2);
+                $display("%p %s %d", q, s, $random(seed));
+            end
+        endmodule
+    )");
+    CHECK_MESSAGE(r.ok, r.diagnostic_text());
+    CHECK_MESSAGE(r.diagnostics.empty(), r.diagnostic_text());
+}
+
+// A variable an array method reads only in its `with` clause (LRM 7.12) is read by the
+// statement: `always_comb`, `@*` and `wait` follow it (9.2.2.2.1, 9.4.2.2, 9.4.3).
+TEST_CASE("array methods: a read in a with clause is waited on") {
+    const std::string out = test::run_capture(R"(
+        module m;
+            int a[2] = '{1, 2};
+            int k = 1, total, total_star;
+            int found[$];
+            always_comb total = a.sum(x) with (x * k);
+            always @* total_star = a.sum(x) with (x * k);
+            always_comb found = a.find(x) with (x > k);
+            initial begin wait (a.sum(x) with (x * k) == 30) $display("woke"); end
+            initial begin
+                #1 k = 10;
+                #1 $display("%0d %0d %0d", total, total_star, found.size());
+            end
+        endmodule
+    )");
+    CHECK(out == "woke\n30 30 0\n");
 }

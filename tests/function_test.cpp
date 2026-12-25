@@ -5,6 +5,7 @@
 
 #include "Capture.h"
 #include "Lower.h"
+#include "Refusal.h"
 
 using namespace clotho;
 using test::reject;
@@ -582,4 +583,56 @@ TEST_CASE("an implicit return variable overwritten before any read, and return e
         endmodule
     )") == "2 2 | 1 2 | 5 6 | 6 6 | 6 6\n"
            "h 5 100 10 r 5 5\n");
+}
+
+// An automatic variable's initializer is evaluated each time its declaration executes (LRM
+// 6.21), so what it reads is in the sensitivity of the process (9.2.2.2.1, 9.4.2.2) and
+// wakes a `wait` that calls the function (9.4.3).
+TEST_CASE("sensitivity: a read in a declaration initializer") {
+    const std::string out = run_capture(R"(
+        module m;
+            class H; int val = 0; endclass
+            H obj = new;
+            int b = 0, g = 0, y1, y2, y3;
+            function automatic int f(); int k = g; return k; endfunction
+            always_comb begin automatic int t = b; y1 = t; end
+            always @* begin automatic int t = b; y2 = t; end
+            always @* begin automatic int t = obj.val; y3 = t; end
+            initial begin wait (f() == 2) $display("woke"); end
+            initial begin
+                #1 b = 4; obj.val = 3; g = 2;
+                #1 $display("%0d %0d %0d", y1, y2, y3);
+            end
+        endmodule
+    )");
+    CHECK(out == "woke\n4 4 3\n");
+}
+
+// LRM 13.5.2: a bit or part select is not among the actuals that may be passed by ref. The
+// refusal names the call, not the last statement of the callee's body.
+TEST_CASE("a select passed by ref is refused at the call") {
+    const LowerResult r = lower_text("module t;\n"
+                                     "  int b[4];\n"
+                                     "  function automatic void poke(ref int a[2]);\n"
+                                     "    a[0] = 7;\n"
+                                     "  endfunction\n"
+                                     "  initial begin\n"
+                                     "    poke(b[1:2]);\n"
+                                     "  end\n"
+                                     "endmodule\n");
+    const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Illegal, "ref argument actual");
+    CHECK(d.rendered.find(":7:5: error: ") != std::string::npos);
+    CHECK(d.rendered.find("\n    poke(b[1:2]);\n    ^") != std::string::npos);
+}
+
+// LRM 13.4.1 and 13.5: a void function call is a statement, not an operand. The refusal
+// points at the argument.
+TEST_CASE("a void call used as a system task argument is refused at the argument") {
+    const LowerResult r = lower_text("module m;\n"
+                                     "  function void f(); endfunction\n"
+                                     "  initial $display(f());\n"
+                                     "endmodule\n");
+    const Diagnostic& d =
+      clotho::test::check_error(r, ErrorReason::Illegal, "void function call used as an expression");
+    CHECK(d.rendered.find(":3:20: error: ") != std::string::npos);
 }

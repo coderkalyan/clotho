@@ -160,7 +160,6 @@ Index BasicBuilder<I>::unary(Tag tag, Index op, SourceLoc loc) {
 
 template<class I>
 Index BasicBuilder<I>::binary(Tag tag, Index l, Index r, SourceLoc loc) {
-    assert(tag != Tag::Store && tag != Tag::StoreNb && "a store writes a Place");
     return emit({ tag, InstPayload{ .binary = { l, r } } }, loc);
 }
 
@@ -170,25 +169,9 @@ Index BasicBuilder<I>::load(Place place, SourceLoc loc) {
 }
 
 template<class I>
-Index BasicBuilder<I>::store(Place place, Index value, SourceLoc loc) {
-    return store(Tag::Store, place, value, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::store_nb(Place place, Index value, SourceLoc loc) {
-    return store(Tag::StoreNb, place, value, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::store(Tag tag, Place place, Index value, SourceLoc loc) {
-    assert((tag == Tag::Store || tag == Tag::StoreNb) && "not a store tag");
-    return emit({ tag, InstPayload{ .binary = { place.i_, value } } }, loc);
-}
-
-template<class I>
 Index BasicBuilder<I>::str_write(Tag tag, Place dst, Index value, SourceLoc loc) {
     assert((tag == Tag::StrItoa || tag == Tag::StrHextoa || tag == Tag::StrOctoa || tag == Tag::StrBintoa ||
-            tag == Tag::StrRealtoa || tag == Tag::StrAppendPacked) &&
+            tag == Tag::StrRealtoa || tag == Tag::StrAppendPacked || tag == Tag::StrAppendByte) &&
            "not a string-writing tag");
     return emit({ tag, InstPayload{ .binary = { dst.i_, value } } }, loc);
 }
@@ -395,6 +378,17 @@ Index BasicBuilder<I>::class_new(Ref class_type, SourceLoc loc) {
 }
 
 template<class I>
+Index BasicBuilder<I>::class_new_bare(Ref class_type, SourceLoc loc) {
+    return emit({ Tag::ClassNewBare, builder_detail::pay(&InstPayload::ref, class_type) }, loc);
+}
+
+template<class I>
+void BasicBuilder<I>::class_reset(Place body, uint32_t first, uint32_t count, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(ClassResetInfo{ first, count });
+    emit({ Tag::ClassReset, InstPayload{ .op_extra = { body.i_, extra } } }, loc);
+}
+
+template<class I>
 Place BasicBuilder<I>::handle_deref(Index handle, Ref class_type, SourceLoc loc) {
     return Place(emit({ Tag::HandleDeref, InstPayload{ .op_type = { handle, class_type } } }, loc));
 }
@@ -430,48 +424,9 @@ Index BasicBuilder<I>::dyn_array_new(Place arr, Index size, std::optional<Place>
 
         return emit({ Tag::DynArrayNewInit, InstPayload{ .op_extra = { arr.i_, extra } } }, loc);
     }
-    const ExtraIndex extra = add_extra(DynArrayArg{ size, array_type });
+    const ExtraIndex extra = add_extra(DynArrayNewInfo{ size, array_type });
 
     return emit({ Tag::DynArrayNew, InstPayload{ .op_extra = { arr.i_, extra } } }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::dyn_array_size(Place arr, Ref array_type, SourceLoc loc) {
-    return emit({ Tag::DynArraySize, InstPayload{ .op_type = { arr.i_, array_type } } }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::dyn_array_delete(Place arr, Ref array_type, SourceLoc loc) {
-    return emit({ Tag::DynArrayDelete, InstPayload{ .op_type = { arr.i_, array_type } } }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::dyn_array_copy(Place dst, Place src, Ref array_type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(DynArrayArg{ src.i_, array_type });
-
-    return emit({ Tag::DynArrayCopy, InstPayload{ .op_extra = { dst.i_, extra } } }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::dyn_array_copy_queue(Place dst, Place src, Ref array_type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(DynArrayArg{ src.i_, array_type });
-
-    return emit({ Tag::DynArrayCopyQueue, InstPayload{ .op_extra = { dst.i_, extra } } }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::dyn_array_reverse(Place arr, Ref array_type, SourceLoc loc) {
-    return emit({ Tag::DynArrayReverse, InstPayload{ .op_type = { arr.i_, array_type } } }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::dyn_array_shuffle(Place arr, Ref array_type, SourceLoc loc) {
-    return emit({ Tag::DynArrayShuffle, InstPayload{ .op_type = { arr.i_, array_type } } }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::queue_size(Place q, Ref queue_type, SourceLoc loc) {
-    return emit({ Tag::QueueSize, InstPayload{ .op_type = { q.i_, queue_type } } }, loc);
 }
 
 template<class I>
@@ -497,34 +452,15 @@ Index BasicBuilder<I>::queue_insert(Place q, Index idx, Operand elem, Ref queue_
 }
 
 template<class I>
-Index BasicBuilder<I>::queue_delete(Place q, std::optional<Index> idx, Ref queue_type, SourceLoc loc) {
-    if (!idx) {
-        return emit({ Tag::QueueDeleteAll, InstPayload{ .op_type = { q.i_, queue_type } } }, loc);
-    }
-    const ExtraIndex extra = add_extra(QueueArg{ *idx, queue_type });
+Index BasicBuilder<I>::queue_delete(Place q, Index idx, Ref queue_type, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(QueueArg{ idx, queue_type });
 
     return emit({ Tag::QueueDeleteIdx, InstPayload{ .op_extra = { q.i_, extra } } }, loc);
 }
 
 template<class I>
-Index BasicBuilder<I>::queue_copy(Place dst, Place src, Ref queue_type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(QueueArg{ src.i_, queue_type });
-
-    return emit({ Tag::QueueCopy, InstPayload{ .op_extra = { dst.i_, extra } } }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::handle_copy_nb(Place dst, Place src, Ref queue_type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(QueueArg{ src.i_, queue_type });
-
-    return emit({ Tag::HandleCopyNb, InstPayload{ .op_extra = { dst.i_, extra } } }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::queue_copy_dynarr(Place dst, Place src, Ref queue_type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(QueueArg{ src.i_, queue_type });
-
-    return emit({ Tag::QueueCopyDyn, InstPayload{ .op_extra = { dst.i_, extra } } }, loc);
+Index BasicBuilder<I>::handle_copy_nb(Place dst, Place src, SourceLoc loc) {
+    return emit({ Tag::HandleCopyNb, InstPayload{ .binary = { dst.i_, src.i_ } } }, loc);
 }
 
 template<class I>
@@ -535,13 +471,28 @@ Index BasicBuilder<I>::queue_append_range(Place dst, Place src, Index lo, Index 
 }
 
 template<class I>
-Index BasicBuilder<I>::queue_reverse(Place q, Ref queue_type, SourceLoc loc) {
-    return emit({ Tag::QueueReverse, InstPayload{ .op_type = { q.i_, queue_type } } }, loc);
+Index BasicBuilder<I>::container_size(Place box, SourceLoc loc) {
+    return emit({ Tag::ContainerSize, builder_detail::pay(&InstPayload::unary, box.i_) }, loc);
 }
 
 template<class I>
-Index BasicBuilder<I>::queue_shuffle(Place q, Ref queue_type, SourceLoc loc) {
-    return emit({ Tag::QueueShuffle, InstPayload{ .op_type = { q.i_, queue_type } } }, loc);
+Index BasicBuilder<I>::container_delete(Place box, SourceLoc loc) {
+    return emit({ Tag::ContainerDelete, builder_detail::pay(&InstPayload::unary, box.i_) }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::container_copy(Place dst, Place src, SourceLoc loc) {
+    return emit({ Tag::ContainerCopy, InstPayload{ .binary = { dst.i_, src.i_ } } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::container_reverse(Place box, SourceLoc loc) {
+    return emit({ Tag::ContainerReverse, builder_detail::pay(&InstPayload::unary, box.i_) }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::container_shuffle(Place box, SourceLoc loc) {
+    return emit({ Tag::ContainerShuffle, builder_detail::pay(&InstPayload::unary, box.i_) }, loc);
 }
 
 template<class I>
@@ -558,11 +509,6 @@ Place BasicBuilder<I>::assoc_select(Place a, Operand key, Ref assoc_type, Source
 }
 
 template<class I>
-Index BasicBuilder<I>::assoc_num(Place a, Ref assoc_type, SourceLoc loc) {
-    return emit({ Tag::AssocNum, InstPayload{ .op_type = { a.i_, assoc_type } } }, loc);
-}
-
-template<class I>
 Index BasicBuilder<I>::assoc_exists(Place a, Operand key, Ref assoc_type, SourceLoc loc) {
     const ExtraIndex extra = add_extra(AssocArg{ place_as_value(key), assoc_type });
 
@@ -570,11 +516,8 @@ Index BasicBuilder<I>::assoc_exists(Place a, Operand key, Ref assoc_type, Source
 }
 
 template<class I>
-Index BasicBuilder<I>::assoc_delete(Place a, std::optional<Operand> key, Ref assoc_type, SourceLoc loc) {
-    if (!key) {
-        return emit({ Tag::AssocDeleteAll, InstPayload{ .op_type = { a.i_, assoc_type } } }, loc);
-    }
-    const ExtraIndex extra = add_extra(AssocArg{ place_as_value(*key), assoc_type });
+Index BasicBuilder<I>::assoc_delete(Place a, Operand key, Ref assoc_type, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(AssocArg{ place_as_value(key), assoc_type });
 
     return emit({ Tag::AssocDeleteKey, InstPayload{ .op_extra = { a.i_, extra } } }, loc);
 }
@@ -585,15 +528,8 @@ Place BasicBuilder<I>::assoc_default(Place a, Ref assoc_type, SourceLoc loc) {
 }
 
 template<class I>
-Index BasicBuilder<I>::container_reset(Place box, Ref type, SourceLoc loc) {
-    return emit({ Tag::ContainerReset, InstPayload{ .op_type = { box.i_, type } } }, loc);
-}
-
-template<class I>
-Index BasicBuilder<I>::assoc_copy(Place dst, Place src, Ref assoc_type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(AssocArg{ src.i_, assoc_type });
-
-    return emit({ Tag::AssocCopy, InstPayload{ .op_extra = { dst.i_, extra } } }, loc);
+Index BasicBuilder<I>::container_reset(Place box, SourceLoc loc) {
+    return emit({ Tag::ContainerReset, builder_detail::pay(&InstPayload::unary, box.i_) }, loc);
 }
 
 template<class I>
@@ -756,48 +692,13 @@ Index BasicBuilder<I>::str_to_packed(Index str, Ref type, SourceLoc loc) {
 }
 
 template<class I>
-Index BasicBuilder<I>::enum_name(Index                        val,
-                                 std::span<const EnumNameRow> members,
-                                 bool                         fmt_fallback,
-                                 bool                         is_signed,
-                                 SourceLoc                    loc) {
-    // Pack each member's value + name bytes first, remembering where they landed,
-    // then pack the entry records contiguously so they form one ExtraSlice. The
-    // byte payloads and the records share the extra buffer but never overlap.
-    struct Packed {
-        ExtraIndex val_at;
-        uint32_t   val_len;
-        ExtraIndex name_at;
-        uint32_t   name_len;
-    };
-    std::vector<Packed> packed;
-    packed.reserve(members.size());
-    for (const EnumNameRow& m : members) {
-        const ExtraIndex vat =
-          add_bytes(std::string_view(reinterpret_cast<const char*>(m.value.data()), m.value.size()));
-        const ExtraIndex nat = add_bytes(m.name);
-        packed.push_back({ vat, static_cast<uint32_t>(m.value.size()), nat, static_cast<uint32_t>(m.name.size()) });
-    }
-
-    const auto start = static_cast<ExtraIndex>(extra_.size());
-    for (const Packed& p : packed) {
-        add_extra(EnumNameEntry{ p.val_at, p.val_len, p.name_at, p.name_len });
-    }
-    const auto end = static_cast<ExtraIndex>(extra_.size());
-
-    const ExtraIndex extra = add_extra(EnumNameInfo{ { { start, end } }, fmt_fallback ? 1u : 0u, is_signed ? 1u : 0u });
-
-    return emit({ Tag::EnumName, InstPayload{ .op_extra = { val, extra } } }, loc);
-}
-
-template<class I>
 Index BasicBuilder<I>::tagged_check(Index                             tag,
                                     uint32_t                          expected,
                                     bool                              is_write,
                                     std::string_view                  member,
                                     std::span<const std::string_view> names,
                                     SourceLoc                         loc) {
-    // Same two-pass shape as enum_name: pack every name's bytes first, then the
+    // Pack every name's bytes first, then the
     // fixed-size records, so the records form one contiguous ExtraSlice.
     const ExtraIndex member_at = add_bytes(member);
 
@@ -820,28 +721,14 @@ Index BasicBuilder<I>::tagged_check(Index                             tag,
 }
 
 template<class I>
-Index BasicBuilder<I>::tagged_fmt_p(Index                         value,
-                                    uint32_t                      width,
-                                    uint32_t                      tag_bits,
-                                    std::span<const TaggedFmtRow> members,
-                                    SourceLoc                     loc) {
-    // Names first, then the fixed-size records, so the records form one slice.
-    std::vector<std::pair<ExtraIndex, uint32_t>> packed;
-    packed.reserve(members.size());
-    for (const TaggedFmtRow& m : members) {
-        packed.emplace_back(add_bytes(m.name), static_cast<uint32_t>(m.name.size()));
-    }
-
-    const auto start = static_cast<ExtraIndex>(extra_.size());
-    for (size_t k = 0; k < members.size(); ++k) {
-        add_extra(
-          TaggedFmtEntry{ packed[k].first, packed[k].second, members[k].width, members[k].is_signed ? 1u : 0u });
-    }
-    const auto end = static_cast<ExtraIndex>(extra_.size());
-
-    const ExtraIndex extra = add_extra(TaggedFmtInfo{ width, tag_bits, { { start, end } } });
-
-    return emit({ Tag::TaggedFmtP, InstPayload{ .op_extra = { value, extra } } }, loc);
+Index BasicBuilder<I>::format_p(const Operand&   value,
+                                Ref              type,
+                                std::string_view desc,
+                                FormatPMode      mode,
+                                SourceLoc        loc) {
+    const ExtraIndex at    = add_bytes(desc);
+    const ExtraIndex extra = add_extra(FormatPInfo{ type, at, static_cast<uint32_t>(desc.size()), mode });
+    return emit({ Tag::FormatP, InstPayload{ .op_extra = { place_as_value(value), extra } } }, loc);
 }
 
 template<class I>
@@ -1080,7 +967,7 @@ ExtraRun<Index> BasicBuilder<I>::add_fmt_args(std::span<const FmtArg> args, Extr
     flags.reserve(args.size());
     for (const FmtArg& a : args) {
         values.push_back(a.value);
-        flags.push_back((a.is_signed ? 1u : 0u) | (a.is_time ? 2u : 0u));
+        flags.push_back((a.is_signed ? 1u : 0u) | (a.unwatched ? 2u : 0u));
     }
     signs = add_u32_slice(flags);
 
@@ -1177,11 +1064,6 @@ Index BasicBuilder<I>::sformatf_dyn(Index fmt_value, std::span<const FmtArg> arg
 }
 
 template<class I>
-Index BasicBuilder<I>::container_fmt_p(Place handle, Ref container_type, SourceLoc loc) {
-    return emit({ Tag::ContainerFmtP, InstPayload{ .op_type = { handle.i_, container_type } } }, loc);
-}
-
-template<class I>
 Index BasicBuilder<I>::ferror(Place dst, Index fd, SourceLoc loc) {
     return emit({ Tag::Ferror, InstPayload{ .binary = { dst.i_, fd } } }, loc);
 }
@@ -1220,9 +1102,9 @@ Index BasicBuilder<I>::scanf(Index                  source,
 }
 
 template<class I>
-Index BasicBuilder<I>::finish(std::string_view banner, uint32_t arg, SourceLoc loc) {
+Index BasicBuilder<I>::finish(std::string_view banner, uint32_t arg, SourceLoc loc, bool stop) {
     const ExtraIndex banner_at = add_bytes(banner);
-    const ExtraIndex extra     = add_extra(FinishInfo{ banner_at, static_cast<uint32_t>(banner.size()), arg });
+    const ExtraIndex extra     = add_extra(FinishInfo{ banner_at, static_cast<uint32_t>(banner.size()), arg, stop });
     return emit({ Tag::Finish, builder_detail::pay(&InstPayload::extra, extra) }, loc);
 }
 
@@ -1266,6 +1148,11 @@ Index BasicBuilder<I>::severity(uint32_t                level,
 }
 
 template<class I>
+Index BasicBuilder<I>::report_if(Index predicate, ReportKind kind, SourceLoc loc) {
+    return emit({ Tag::ReportIf, InstPayload{ .op_imm = { predicate, static_cast<uint32_t>(kind) } } }, loc);
+}
+
+template<class I>
 Index BasicBuilder<I>::fflush(Index handle, SourceLoc loc) {
     return emit({ Tag::Fflush, builder_detail::pay(&InstPayload::unary, handle) }, loc);
 }
@@ -1276,6 +1163,14 @@ Index BasicBuilder<I>::read_mem(Index filename, Place target, ReadMemInfo info, 
     const ExtraIndex extra = add_extra(info);
 
     return emit({ Tag::ReadMem, InstPayload{ .op_extra = { filename, extra } } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::write_mem(Index filename, Place target, ReadMemInfo info, SourceLoc loc) {
+    info.target            = target.i_;
+    const ExtraIndex extra = add_extra(info);
+
+    return emit({ Tag::WriteMem, InstPayload{ .op_extra = { filename, extra } } }, loc);
 }
 
 template<class I>

@@ -36,7 +36,7 @@ void Lowerer::store_gated(ir::Signal    sig,
     const ir::Index stepped = b.select(active, value, zero_mask(width, b, l), l);
     const ir::Index cur     = load_signal(sig, b, l);
     const ir::Index val     = b.select(edge, stepped, cur, l);
-    b.store(dst, val, l);
+    b.assign(dst, val, l);
 }
 
 // This cycle's attempt id: one bit rotating through the ids, so an id is handed
@@ -389,7 +389,7 @@ ir::Signal Lowerer::sva_history_slot(ir::Signal live, const Expression* gate, ui
 void Lowerer::store_when(ir::Signal sig, ir::Index value, ir::Index when, hir::Builder& b, ir::SourceLoc l) {
     const ir::Place dst = b.signal(sig, l);
     const ir::Index val = b.select(when, value, load_signal(sig, b, l), l);
-    b.store(dst, val, l);
+    b.assign(dst, val, l);
 }
 
 // Advance every ring by one clock tick. Emitted at the very END of the monitor
@@ -933,7 +933,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
                                 : b.binary(hir::Inst::Tag::Band, clk_was, bit_not(clk_now, b, l), l);
     // Ungated by the disable condition: clock history has to keep advancing
     // while the assertion is disabled, or re-enabling would see a stale edge.
-    b.store(b.signal(st.clkprev, l), clk_now, l);
+    b.assign(b.signal(st.clkprev, l), clk_now, l);
 
     // $assertkill (LRM 20.12) abandons every attempt in flight, which is
     // precisely what LRM 16.15's reset already does -- so the request joins
@@ -950,7 +950,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         disabled               = b.binary(hir::Inst::Tag::Bor, disabled, killed, l);
         const ir::Place dst    = b.signal(st.ctl->kill, l);
         const ir::Index val    = b.select(edge, zero_mask(1, b, l), killed, l);
-        b.store(dst, val, l);
+        b.assign(dst, val, l);
     }
     const ir::Index active = b.binary(hir::Inst::Tag::Band, bit_not(disabled, b, l), edge, l);
 
@@ -976,7 +976,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         // over (previous edge, this edge], with no gap and no double count.
         const ir::Place dst = b.signal(st.abort_seen[i], l);
         const ir::Index val = b.select(edge, zero_mask(1, b, l), abort_cond[i], l);
-        b.store(dst, val, l);
+        b.assign(dst, val, l);
     }
 
     const uint32_t  obl   = mon.obligation.state_count;
@@ -1578,7 +1578,8 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
     // previous tick's sample rather than this one's.
     emit_history_shift(hist, edge, b, l);
 
-    add_process(ir::Process{ .activation = ir::Activation::Observed,
+    add_process(ir::Process{ .activation  = ir::Activation::Observed,
+                             .caller_kind = ir::CallerKind::Observed,
                              // Not a subscription: an Observed process is resumed once
                              // per time slot, never woken by a net event. Kept as the
                              // record of which event delimits this monitor's cycle --
@@ -2088,6 +2089,7 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
     emit_history_shift(hist, edge, b, l);
 
     add_process(ir::Process{ .activation  = ir::Activation::Observed,
+                             .caller_kind = ir::CallerKind::Observed,
                              .wait_events = { ir::WaitEvent{ .signal = mon.clock, .edge = mon.edge } },
                              .self_start  = false,
                              .span        = mon.span,
@@ -2266,7 +2268,7 @@ void Lowerer::emit_expect_step(const MonitorState& st,
     const ir::Index zeros    = zero_mask(1, b, l);
     const ir::Index req_now  = load_signal(st.expect_req, b, l);
     const ir::Index req_next = b.select(started, zeros, req_now, l);
-    b.store(req_lv, req_next, l);
+    b.assign(req_lv, req_next, l);
 
     // Set by the edge that seeds and cleared by the one that resolves, and the
     // two can be the SAME edge: a one-cycle property is seeded and matched in
@@ -2280,7 +2282,7 @@ void Lowerer::emit_expect_step(const MonitorState& st,
     const ir::Index busy_now   = b.binary(hir::Inst::Tag::Bor, load_signal(st.expect_busy, b, l), started, l);
     const ir::Index unresolved = bit_not(resolved, b, l);
     const ir::Index busy_next  = b.binary(hir::Inst::Tag::Band, busy_now, unresolved, l);
-    b.store(busy_lv, busy_next, l);
+    b.assign(busy_lv, busy_next, l);
 
     // The waiters of a verdict whose user action block runs are woken by that block, at its end.
     b.expect_wake(b.binary(hir::Inst::Tag::Band, active, wake, l), id, l);
@@ -2330,8 +2332,11 @@ void Lowerer::emit_monitor_finish(const ir::AssertionMonitor& mon,
 
     if (mon.tracking == ir::AssertionTracking::Counted) {
         emit_counted_finish(mon, st, act, b, l);
-        add_process(ir::Process{
-          .activation = ir::Activation::Final, .span = mon.span, .ir = b.finish(), .scope = cur_scope_id() });
+        add_process(ir::Process{ .activation  = ir::Activation::Final,
+                                 .caller_kind = ir::CallerKind::Final,
+                                 .span        = mon.span,
+                                 .ir          = b.finish(),
+                                 .scope       = cur_scope_id() });
         return;
     }
 
@@ -2390,8 +2395,11 @@ void Lowerer::emit_monitor_finish(const ir::AssertionMonitor& mon,
         b.cond(held, then_region, else_region, l, /*unlikely=*/true);
     }
 
-    add_process(
-      ir::Process{ .activation = ir::Activation::Final, .span = mon.span, .ir = b.finish(), .scope = cur_scope_id() });
+    add_process(ir::Process{ .activation  = ir::Activation::Final,
+                             .caller_kind = ir::CallerKind::Final,
+                             .span        = mon.span,
+                             .ir          = b.finish(),
+                             .scope       = cur_scope_id() });
 }
 
 } // namespace clotho::lower

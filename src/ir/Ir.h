@@ -521,18 +521,15 @@ struct IfaceMember {
     static constexpr auto fields = std::tuple{ &IfaceMember::signal };
 };
 
-// Extra payload for `dyn_array_new` / `dyn_array_copy`: the tag's single
-// non-handle operand (element count for New, source handle for Copy) plus the
-// interned DynArray type (element stride / slot), independent of the target
-// signal — so the op works for a module signal or a frame local. The handle
-// lvalue is the instruction's op.
-struct DynArrayArg {
-    // Element count (new) or source handle lvalue (copy).
-    Index arg;
+// Extra payload for `dyn_array_new`: arr = new[size] (LRM 7.5.1). The handle lvalue is
+// the op.
+struct DynArrayNewInfo {
+    // Element count operand.
+    Index size;
     // The interned DynArray type of the target.
     Ref array_type;
 
-    static constexpr auto fields = std::tuple{ &DynArrayArg::arg, &DynArrayArg::array_type };
+    static constexpr auto fields = std::tuple{ &DynArrayNewInfo::size, &DynArrayNewInfo::array_type };
 };
 
 // Extra payload for `dyn_array_new_init`: arr = new[size](src) (LRM 7.5.1) —
@@ -551,12 +548,12 @@ struct DynArrayNewInitInfo {
 };
 
 // Extra payload for the one-operand queue tags (QueuePushBack / QueuePushFront
-// / QueueDeleteIdx / QueueCopy): the tag's single non-handle operand plus the
+// / QueueDeleteIdx): the tag's single non-handle operand plus the
 // interned Queue type of the target (element stride / slot / bound),
 // independent of the target signal — so the op works for a module signal or a
 // frame local. The handle lvalue is the instruction's op.
 struct QueueArg {
-    // Element value (push), position (delete-idx), or source handle (copy).
+    // Element value (push) or position (delete-idx).
     Index arg;
     // The interned Queue type of the target.
     Ref queue_type;
@@ -608,11 +605,10 @@ struct QueueSliceInfo {
 };
 
 // Extra payload for the one-operand associative-array tags (AssocSelect,
-// AssocExists, AssocDeleteKey, AssocCopy, AssocFirst/Last/Next/Prev). `arg` is
-// the key value (select/exists/delete-key), the source handle lvalue (copy), or
-// the key cell's lvalue (first/last/next/prev). The handle lvalue is the op.
+// AssocExists, AssocDeleteKey, AssocFirst/Last/Next/Prev). `arg` is the key value
+// (select/exists/delete-key) or the key cell's lvalue (first/last/next/prev). The handle lvalue is the op.
 struct AssocArg {
-    // Key value / source handle / key cell lvalue, per the tag.
+    // Key value / key cell lvalue, per the tag.
     Index arg;
     // The interned Assoc type of the target (element = value, fields_id = key,
     // right = wildcard flag).
@@ -621,8 +617,10 @@ struct AssocArg {
     static constexpr auto fields = std::tuple{ &AssocArg::arg, &AssocArg::assoc_type };
 };
 
-// Extra payload for `read_mem`: a $readmemh / $readmemb load of a file into an
-// unpacked array (LRM 21.4). The filename value is the instruction's `op`: either a
+// Extra payload for `read_mem`, a $readmemh / $readmemb load of a file into an
+// unpacked array (LRM 21.4), and `write_mem`, a $writememh / $writememb of an array to
+// a file (LRM 21.5), which takes the same arguments and only reads the array; "load"
+// below means either. The filename value is the instruction's `op`: either a
 // packed-ASCII vector (the backend spills its must-bits to a byte buffer) or a
 // string value (the backend reads the rt_string handle's bytes at the call site).
 // `target` is the array lvalue the load names -- a whole memory, an element of a
@@ -652,7 +650,7 @@ struct ReadMemInfo {
     Ref type;
     // The UnpackedArray type of `target` for an indexed slice, else unused.
     Ref base_type;
-    // 1 for $readmemh, 0 for $readmemb.
+    // 1 for hex digits ($readmemh / $writememh), 0 for binary ones.
     uint32_t hex;
     // kMemSliceNone, kMemSliceUp (`+:`), kMemSliceDown (`-:`) or kMemSliceQueue.
     uint32_t slice;
@@ -792,7 +790,7 @@ enum class ProcOp : uint32_t {
     DisableFork,  // `disable fork` (LRM 9.6.3): kill every descendant of self
     // ProcWait.
     Await,        // p.await(): park until p completes
-    WaitFork,     // `wait fork`: park until every descendant completes
+    WaitFork,     // `wait fork`: park until every immediate child completes
 };
 
 // Extra payload for the three `process` tags.
@@ -844,6 +842,7 @@ enum class CoverOp : uint32_t {
     OptGet,    // an integer option -> 64-bit signed
     OptGetStr, // a string option (comment, name) -> string
     // CoverCtl.
+    Check,      // a method or option access through a handle: null is a located fatal (LRM 8.4)
     Hit,        // one coverpoint's sampled value: match bins and count
     Start,      // h.start() / h.stop()
     StartPoint, // h.cp.start() / h.cp.stop()
@@ -926,6 +925,7 @@ constexpr bool cover_op_names_type(CoverOp op) {
         case CoverOp::PointCovered:
         case CoverOp::PointTotal:
         case CoverOp::DesignCoverage:
+        case CoverOp::Check:
         case CoverOp::Hit:
         case CoverOp::Start:
         case CoverOp::StartPoint:
@@ -1130,10 +1130,10 @@ struct SwitchInfo {
 struct FmtArg {
     Index value;
     bool  is_signed = false;
-    // The argument is a bare $time / $stime / $realtime call. $monitor does not
-    // print when only such an argument changed (LRM 21.2.2), so a monitor_emit
-    // leaves it out of its change detection. Set only for a monitor body.
-    bool  is_time = false;
+    // A monitor_emit leaves the argument out of its change detection: a bare $time /
+    // $stime / $realtime call (LRM 21.2.2), and the text of a %p, whose value is
+    // compared in another argument. Set only for a monitor body.
+    bool unwatched = false;
 };
 
 // Extra payload for `display` / `fdisplay`: a $display / $write / $fdisplay /
@@ -1153,7 +1153,7 @@ struct DisplayInfo {
     // Value operands consumed by the format specifiers.
     ExtraRun<Index> args;
     // One word per operand of `args`: bit 0 is set when it prints as a signed
-    // number, bit 1 when it is a FmtArg::is_time operand.
+    // number, bit 1 when it is a FmtArg::unwatched operand.
     ExtraRun<uint32_t> signs;
 
     static constexpr auto fields = std::tuple{ &DisplayInfo::fmt,
@@ -1175,8 +1175,12 @@ struct FinishInfo {
     uint32_t banner_len;
     // Diagnostic level (0/1/2), defaulting to 1 when the source omits it.
     uint32_t arg;
+    // Nonzero for $stop, which a final procedure takes without ending the other
+    // final procedures.
+    uint32_t stop;
 
-    static constexpr auto fields = std::tuple{ &FinishInfo::banner, &FinishInfo::banner_len, &FinishInfo::arg };
+    static constexpr auto fields =
+      std::tuple{ &FinishInfo::banner, &FinishInfo::banner_len, &FinishInfo::arg, &FinishInfo::stop };
 };
 
 // Extra payload for `case_viol`: a unique/priority violation report (LRM
@@ -1219,6 +1223,14 @@ struct ExpectInfo {
     MonitorId monitor{};
 
     static constexpr auto fields = std::tuple{ &ExpectInfo::monitor };
+};
+
+// Extra payload for `class_reset`: members [first, first + count) of the class body.
+struct ClassResetInfo {
+    uint32_t first;
+    uint32_t count;
+
+    static constexpr auto fields = std::tuple{ &ClassResetInfo::first, &ClassResetInfo::count };
 };
 
 // Extra payload for `randc_next`: the state of one `randc` property's cycle (LRM
@@ -1554,41 +1566,6 @@ struct StrSubstrInfo {
     static constexpr auto fields = std::tuple{ &StrSubstrInfo::i, &StrSubstrInfo::j };
 };
 
-// One row of an enum's name table: a member value (low 64 bits) and its source
-// name, packed little-endian at `name_at` for `name_len` bytes.
-struct EnumNameEntry {
-    // First extra word of the member value's must-plane bytes ((width+7)/8 bytes,
-    // little-endian). Stored as bytes rather than a word so a base wider than 64
-    // bits round-trips.
-    ExtraIndex val_at;
-    // Member value length in bytes ((width+7)/8), identical across all entries.
-    uint32_t val_len;
-    // First extra word of the packed name bytes.
-    ExtraIndex name_at;
-    // Name length in bytes.
-    uint32_t name_len;
-
-    static constexpr auto fields =
-      std::tuple{ &EnumNameEntry::val_at, &EnumNameEntry::val_len, &EnumNameEntry::name_at, &EnumNameEntry::name_len };
-};
-
-// Extra payload for `enum_name`: the enum's member table, a run of back-to-back
-// EnumNameEntry records the runtime scans for a value match.
-struct EnumNameInfo {
-    // The member rows, as back-to-back EnumNameEntry records.
-    ExtraRun<EnumNameEntry> entries;
-    // 1 when a value matching no member renders as a decimal leaf rather than ""
-    // — LRM 21.2.1.6's rule for `%p` of an enum, against LRM 6.19.2's "" for
-    // `.name()`.
-    uint32_t fmt_fallback;
-    // Nonzero when the enum's base type is signed, so the decimal fallback prints
-    // a negative value with its sign.
-    uint32_t is_signed;
-
-    static constexpr auto fields =
-      std::tuple{ &EnumNameInfo::entries, &EnumNameInfo::fmt_fallback, &EnumNameInfo::is_signed };
-};
-
 // One member of a tagged union's name table, in tag order (its slang
 // `fieldIndex`), so a report can name the tag a union actually holds.
 struct TaggedNameEntry {
@@ -1598,6 +1575,15 @@ struct TaggedNameEntry {
     uint32_t name_len;
 
     static constexpr auto fields = std::tuple{ &TaggedNameEntry::name_at, &TaggedNameEntry::name_len };
+};
+
+// What a `report_if` reports. The kind selects the runtime report and the sanitizer that
+// gates it, so a new report-only check adds a kind here and no instruction.
+enum class ReportKind : uint32_t {
+    // An array query function's run-time dimension number selects a dimension LRM 20.7
+    // forbids (an associative one without an integral index type). The query answers 'x;
+    // `--sanitize=bounds` reports it.
+    QueryDimForbidden,
 };
 
 // Extra payload for `tagged_check`: everything the LRM 11.9 diagnostic needs
@@ -1623,39 +1609,41 @@ struct TaggedCheckInfo {
                                                &TaggedCheckInfo::names };
 };
 
-// One member of a tagged union's `%p` format table, in tag order.
-struct TaggedFmtEntry {
-    // First extra word of the packed member name bytes.
-    ExtraIndex name_at;
-    // Name length in bytes.
-    uint32_t name_len;
-    // The member's own payload width in bits, which is what LRM 21.2.1.6 prints
-    // ("the currently valid element") rather than the union's full payload region.
-    // Zero for a `void` member, whose tag prints with no `:value` at all.
-    uint32_t width;
-    // Nonzero when the member's type is signed, so its decimal payload prints with
-    // a sign (21.2.1.6 prints a singular element as it would print unformatted).
-    uint32_t is_signed;
-
-    static constexpr auto fields = std::tuple{ &TaggedFmtEntry::name_at,
-                                               &TaggedFmtEntry::name_len,
-                                               &TaggedFmtEntry::width,
-                                               &TaggedFmtEntry::is_signed };
+// What `format_p` knows of the source type of its operand, beyond the IR type: a byte
+// string holding one node per type, each a kind and then what the kind needs, its parts
+// last and in order. A name is a u32 length and the characters; every number is a
+// little-endian u32 unless it says otherwise.
+enum class PrintKind : uint8_t {
+    Integral,     // u8 signed
+    Real,         //
+    String,       //
+    Handle,       // name of what a handle that is not null refers to
+    Enum,         // u8 signed, count, then per enumerator its value and name
+    PackedStruct, // count, then per member: name, low bit, width, node
+    Tagged,       // tag bits, count, then per member: name, width (0: void), node
+    Struct,       // count, then per member: name, node
+    List,         // a fixed array, dynamic array or queue: the element's node
+    Assoc,        // the key's node, the value's node
 };
 
-// Extra payload for `tagged_fmt_p`: what the runtime needs to render a tagged
-// union as LRM 21.2.1.6's `tag:value`. The active member is only known at run
-// time, so unlike a struct this cannot be expanded to literal text at lower time.
-struct TaggedFmtInfo {
-    // Total width of the flat {tag, gap, payload} value.
-    uint32_t width;
-    // High discriminant bits; 0 for a single-member tagged union.
-    uint32_t tag_bits;
-    // One entry per member, in tag order, as back-to-back TaggedFmtEntry records.
-    ExtraRun<TaggedFmtEntry> members;
+// What `format_p` yields.
+enum class FormatPMode : uint32_t {
+    Text,  // the `%p` text
+    Exact, // bytes that differ wherever the value does, which $monitor compares
+    Name,  // of an enum, e.name() (LRM 6.19.5.6): the enumerator's name, or "" for no member
+};
+
+// Extra payload for `format_p`.
+struct FormatPInfo {
+    // Of the operand. An array slice has the slice's own type here.
+    Ref type;
+    // The PrintKind byte string, packed at `desc` for `desc_len` bytes.
+    ExtraIndex desc;
+    uint32_t   desc_len;
+    FormatPMode mode;
 
     static constexpr auto fields =
-      std::tuple{ &TaggedFmtInfo::width, &TaggedFmtInfo::tag_bits, &TaggedFmtInfo::members };
+      std::tuple{ &FormatPInfo::type, &FormatPInfo::desc, &FormatPInfo::desc_len, &FormatPInfo::mode };
 };
 
 // Which 4-state bit values a CountBits op tallies (LRM 20.9 $countbits control
@@ -1700,8 +1688,12 @@ struct WaitEdge {
     // this names the instance whose waiter list the park goes onto. Same sentinel
     // and same defaulting rule as `handle`, with which it is mutually exclusive.
     VifValue inst = { static_cast<Index>(~uint32_t{ 0 }) };
+    // Nonzero: when `inst` is null the edge parks on nothing. Zero: the park links through
+    // `inst` without testing it.
+    uint32_t inst_nullable = 0;
 
-    static constexpr auto fields = std::tuple{ &WaitEdge::signal, &WaitEdge::edge, &WaitEdge::handle, &WaitEdge::inst };
+    static constexpr auto fields =
+      std::tuple{ &WaitEdge::signal, &WaitEdge::edge, &WaitEdge::handle, &WaitEdge::inst, &WaitEdge::inst_nullable };
 };
 
 // `WaitEdge::handle` is absent: this wait names its signal directly.
@@ -1709,7 +1701,7 @@ inline constexpr Index kNoWaitHandle = static_cast<Index>(~uint32_t{ 0 });
 
 // Extra payload for `wait`: the list of events the process suspends on. The
 // process wakes when ANY listed (signal, edge) fires. `events` is a run of
-// packed WaitEdge records (each four words wide) in the extra buffer.
+// packed WaitEdge records (each five words wide) in the extra buffer.
 struct WaitInfo {
     // The (signal, edge) events, as back-to-back WaitEdge records.
     ExtraRun<WaitEdge> events;
@@ -1874,7 +1866,7 @@ static_assert(std::is_trivially_copyable_v<InstPayload>);
 // being flattened into a lie here. z-absorption is not here either: the value sweep
 // (Analysis.cpp) already switches on every tag to say how each op propagates z.
 //
-// Five independent questions: none is the inverse of another. Where false is the
+// Independent questions: none is the inverse of another. Where false is the
 // refusing answer (`pure`, `synthesizable`) a new opcode should keep it until shown
 // otherwise.
 struct TagInfo {
@@ -1925,6 +1917,13 @@ struct TagInfo {
     // static, a call that cannot be inlined -- are the legalizer's job, not this
     // table's.
     bool synthesizable = false;
+
+    // Runs other bodies and goes on when they return (a `fork` does not).
+    bool calls = false;
+
+    // Can leave the body, or end the run, so that what follows may not execute. A
+    // `break` or `continue` leaves only a loop.
+    bool leaves_body = false;
 };
 
 // The effect combinations the opcodes have.
@@ -1941,6 +1940,14 @@ inline constexpr TagInfo blocks{ .blocks_thunk = true };
 inline constexpr TagInfo parks{ .blocks_thunk = true, .suspends = true };
 // A park that arms the wake word.
 inline constexpr TagInfo arms{ .blocks_thunk = true, .arms_wake = true, .suspends = true };
+// A function call.
+inline constexpr TagInfo call{ .calls = true };
+// A task enable.
+inline constexpr TagInfo enable{ .blocks_thunk = true, .suspends = true, .calls = true };
+// Leaves the body: a return, a disable, $finish or $exit.
+inline constexpr TagInfo leaves{ .leaves_body = true };
+// A return, which is also hardware.
+inline constexpr TagInfo returns{ .synthesizable = true, .leaves_body = true };
 } // namespace fx
 
 // How the type of the value an opcode produces follows from its operands and payload; compute_type
@@ -2247,9 +2254,10 @@ public:
 // an override from any other store. The frontend marks them, by instruction index in a
 // sparse table of the body (Ir::override_mark), the way a construct's end is recorded.
 //
-// A mark changes nothing about its store and names only instructions the body has anyway
+// In MIR a mark changes nothing about its store and names only instructions the body has anyway
 // (lvalues the lowering emitted for the statement), never a signal handle: no analysis reads
-// it, and a design's generated code is what it was without it. Only a backend that plants the
+// it, and a design's generated code is what it was without it. In HIR it is also what lets the
+// write pass a force (hir::Builder::assign). Only a backend that plants the
 // trace (a build with CLOTHO_EXTRA_ASSERTS, SimulationConfig::trace_check) looks at one, to
 // report an event after the store.
 enum class OverrideKind : uint8_t {

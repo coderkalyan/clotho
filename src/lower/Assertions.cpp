@@ -142,6 +142,32 @@ const TimingControl* Lowerer::local_event_with_syntax(const TimingControl*      
     return nullptr;
 }
 
+namespace {
+
+// Whether `expr` instantiates a sequence or property declared in a clocking block.
+bool instantiates_clocking_item(const slang::ast::AssertionExpr& expr) {
+    bool found  = false;
+    auto finder = slang::ast::makeVisitor([&](auto& visitor, const slang::ast::AssertionInstanceExpression& e) {
+        const slang::ast::Scope* scope = e.symbol.getParentScope();
+        found |= scope != nullptr && scope->asSymbol().kind == slang::ast::SymbolKind::ClockingBlock;
+        visitor.visitDefault(e);
+    });
+    expr.visit(finder);
+    return found;
+}
+
+// Whether a clocking event is written in `expr` or in a sequence or property it is made of.
+// The clock of a sequence that a method such as `triggered` names is not one of them.
+bool writes_clocking_event(const slang::ast::AssertionExpr& expr) {
+    bool found  = false;
+    auto finder = slang::ast::makeVisitor([&](auto&, const slang::ast::ClockingAssertionExpr&) { found = true; },
+                                          [](auto&, const slang::ast::CallExpression&) {});
+    expr.visit(finder);
+    return found;
+}
+
+} // namespace
+
 // The first clocking event written *inside* a property or sequence body
 // (LRM 16.13.1, clock flow). A declaration may carry its own clock --
 //
@@ -349,7 +375,7 @@ void Lowerer::scan_assert_control(const ProceduralBlockSymbol& blk) {
         }
         void handle(const CallExpression& c) {
             if (c.subroutine.index() == 0) {
-                const SubroutineSymbol* sub = std::get<0>(c.subroutine);
+                const SubroutineSymbol* sub = &called_subroutine(c);
                 // `entered` is recursion protection, not memoization: a
                 // subroutine reached twice has nothing new to say.
                 if (sub != nullptr && entered.insert(sub).second) {
@@ -386,7 +412,7 @@ bool Lowerer::design_virtual_forks(slang::ast::Compilation& comp) {
         void handle(const CallExpression& c) {
             visitDefault(c);
             if (!c.isSystemCall() && std::holds_alternative<const SubroutineSymbol*>(c.subroutine)) {
-                const auto* sub = std::get<const SubroutineSymbol*>(c.subroutine);
+                const auto* sub = &called_subroutine(c);
                 if (sub != nullptr && seen.insert(sub).second) {
                     sub->getBody().visit(*this);
                 }
@@ -467,7 +493,7 @@ void Lowerer::scan_disable_targets(const ProceduralBlockSymbol& blk) {
             if (c.isSystemCall() || !std::holds_alternative<const SubroutineSymbol*>(c.subroutine)) {
                 return;
             }
-            const auto* sub = std::get<const SubroutineSymbol*>(c.subroutine);
+            const auto* sub = &called_subroutine(c);
             if (sub == nullptr) {
                 return;
             }
@@ -507,7 +533,7 @@ void Lowerer::scan_disable_targets(const ProceduralBlockSymbol& blk) {
             saved.swap(open);
             ++sub_depth;
             const uint32_t before = forks_seen;
-            Lowerer::visit_randseq(s, *this);
+            visit_randseq(s, *this);
             const bool forks = forks_seen != before;
             --sub_depth;
             open.swap(saved);
@@ -776,7 +802,7 @@ bool Lowerer::hard_park(const Statement& body) {
         // then sees the mark. That is also why the batch never double-wakes.
         void handle(const CallExpression& c) {
             if (!c.isSystemCall() && std::holds_alternative<const SubroutineSymbol*>(c.subroutine)) {
-                const auto* sub = std::get<const SubroutineSymbol*>(c.subroutine);
+                const auto* sub = &called_subroutine(c);
                 // Only a call that can PARK matters. A task that consumes no time
                 // runs to completion inside the call, so the process is never
                 // suspended behind it and there is nothing to double-wake — which
@@ -887,7 +913,7 @@ bool Lowerer::subroutine_parks(const SubroutineSymbol& sub) {
         }
         void handle(const CallExpression& c) {
             if (!c.isSystemCall() && std::holds_alternative<const SubroutineSymbol*>(c.subroutine)) {
-                const auto* callee = std::get<const SubroutineSymbol*>(c.subroutine);
+                const auto* callee = &called_subroutine(c);
                 if (callee != nullptr) {
                     found = found || self->task_parks_unseen(*callee, /*direct=*/false);
                     calls->push_back(callee);
@@ -977,7 +1003,7 @@ struct ReportScan : ASTVisitor<ReportScan, VisitFlags::AllGood> {
     }
     void handle(const CallExpression& c) {
         if (!c.isSystemCall() && std::holds_alternative<const SubroutineSymbol*>(c.subroutine)) {
-            const auto* callee = std::get<const SubroutineSymbol*>(c.subroutine);
+            const auto* callee = &called_subroutine(c);
             if (callee != nullptr) {
                 found = found || (callee->isVirtual() && virtual_reports);
                 if (calls != nullptr) {
@@ -1218,7 +1244,7 @@ int32_t Lowerer::const_control_arg(const Expression& e, const char* what) {
 void Lowerer::store_control_bit(ir::Signal sig, bool set, hir::Builder& b, ir::SourceLoc l) {
     const ir::Place dst = b.signal(sig, l);
     const ir::Index val = set ? true_const(b, l) : zero_mask(1, b, l);
-    b.store(dst, val, l);
+    b.assign(dst, val, l);
 }
 
 // The same, but holding its current value while the assertion is locked
@@ -1234,7 +1260,7 @@ void Lowerer::store_control_locked(const MonitorControl& ctl,
     const ir::Index locked = load_signal(ctl.lock, b, l);
     const ir::Index cur    = load_signal(sig, b, l);
     const ir::Index val    = b.select(locked, cur, want, l);
-    b.store(dst, val, l);
+    b.assign(dst, val, l);
 }
 
 // One control task's effect on one assertion.
@@ -1452,6 +1478,22 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
         }
         __builtin_unreachable();
     }();
+    if (fn_ctx_ != nullptr && a.assertionKind == slang::ast::AssertionKind::Expect) {
+        // An expect resumes its process into Reactive and LRM 24.3.1 keeps the
+        // thread there for every later blocking statement. The home region that
+        // carries that lives in the resumed body's own frame, so a task can
+        // change its OWN and not its caller's: the caller would come back
+        // through the task's completion handshake into Active, and every
+        // statement after the call would be in the wrong region with no
+        // diagnostic. Refused here rather than only in the backend so the
+        // message names the construct instead of the lowering.
+        // TODO: `expect` inside a task or function (LRM 16.17 puts it "anywhere
+        // a wait statement can appear", which includes one). Needs the resume
+        // region to travel with the REASON for the wake up the call chain,
+        // rather than with the frame that parked.
+        unsupported("an `expect` inside a task or function is not supported: the process "
+                    "it blocks would resume in the Active region");
+    }
     // `cover sequence` counts every MATCH of the sequence where `cover
     // property` counts the attempts that succeeded (LRM 16.12.6). Same
     // automaton, same SVA_COVER to libsva, so the distinction is carried
@@ -1540,12 +1582,13 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
             // TODO: `$inferred_clock` (LRM 16.14.7) as an assertion clock.
             unsupported("the clocking event inferred for this assertion is not one the "
                         "enclosing procedure waits on");
+        } else if (instantiates_clocking_item(a.propertySpec)) {
+            // TODO: a sequence or property declared in a clocking block (LRM 14.3, 16.16).
+            unsupported("a sequence or property declared in a clocking block is not supported yet");
+        } else if (!writes_clocking_event(a.propertySpec)) {
+            illegal("a concurrent assertion needs a clocking event (LRM 16.16)");
         } else {
-            // Unreachable for a well-formed design: slang's own analysis rejects
-            // an assertion with neither an explicit nor an inferable clock
-            // (diag::AssertionNoClock), and lowering never runs on a design that
-            // errored. It still fails loudly rather than guessing, because the
-            // table is only as complete as the analysis pass that filled it.
+            // A clock is written somewhere in the property, and nothing above found it.
             internal_error("internal: a concurrent assertion needs a clocking event, and none could be "
                            "inferred from its context");
         }
@@ -1629,10 +1672,11 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
     }
 
     const sva::Request request{
-        .property = body,
-        .disable  = disable,
-        .clock    = clocking,
-        .kind     = kind,
+        .property       = body,
+        .disable        = disable,
+        .clock          = clocking,
+        .kind           = kind,
+        .cover_sequence = cover_matches,
     };
     sva::Result lowered = sva::lower(request);
     if (!lowered.ok) {
@@ -1641,6 +1685,10 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
         slang::SourceRange where = a.sourceRange;
         if (lowered.blame != nullptr && lowered.blame->syntax != nullptr) {
             where = lowered.blame->syntax->sourceRange();
+        }
+        if (lowered.reason == ErrorReason::Internal) {
+            cur_range_ = where;
+            internal_error(std::move(lowered.error));
         }
         throw LowerError{ lowered.reason, std::move(lowered.error), to_source_span(where) };
     }
@@ -1735,22 +1783,6 @@ void Lowerer::emit_expect_wait(uint32_t                                        i
     if (ports.req == ir::Signal{ 0 } || ports.busy == ir::Signal{ 0 }) {
         internal_error("internal: an `expect` monitor without its request state");
     }
-    if (fn_ctx_ != nullptr) {
-        // An expect resumes its process into Reactive and LRM 24.3.1 keeps the
-        // thread there for every later blocking statement. The home region that
-        // carries that lives in the resumed body's own frame, so a task can
-        // change its OWN and not its caller's: the caller would come back
-        // through the task's completion handshake into Active, and every
-        // statement after the call would be in the wrong region with no
-        // diagnostic. Refused here rather than only in the backend so the
-        // message names the construct instead of the lowering.
-        // TODO: `expect` inside a task or function (LRM 16.17 puts it "anywhere
-        // a wait statement can appear", which includes one). Needs the resume
-        // region to travel with the REASON for the wake up the call chain,
-        // rather than with the frame that parked.
-        unsupported("an `expect` inside a task or function is not supported: the process "
-                    "it blocks would resume in the Active region");
-    }
     const ir::SourceLoc l = to_source_loc(a.sourceRange.start());
 
     // TODO: two attempts of one `expect` in flight at once, which is two
@@ -1780,7 +1812,7 @@ void Lowerer::emit_expect_wait(uint32_t                                        i
     // which is exact rather than an approximation -- see the guard above.
     const ir::Place req = b.signal(ports.req, l);
     const ir::Index yes = true_const(b, l);
-    b.store(req, yes, l);
+    b.assign(req, yes, l);
     b.expect_wait(id, l);
 }
 
@@ -1933,7 +1965,7 @@ ir::Signal Lowerer::new_cover_counter(ir::SourceLoc l) {
 void Lowerer::bump_cover_counter(ir::Signal counter, hir::Builder& b, ir::SourceLoc l) {
     const ir::Index cur  = b.load(b.signal(counter, l), l);
     const ir::Index next = b.binary(hir::Inst::Tag::Add, cur, int_const(1, counter_bits, b, l), l);
-    b.store(b.signal(counter, l), next, l);
+    b.assign(b.signal(counter, l), next, l);
 }
 
 // What the runtime is told of a site: `op` ('r' files the counts it is given, 'h' is one
@@ -1974,8 +2006,11 @@ void Lowerer::add_cover_report(const std::string&         banner,
                                ir::SourceSpan             span) {
     hir::Builder b(module_);
     emit_cover_record(banner, fmt, counters, span.start, 0, b);
-    add_process(
-      ir::Process{ .activation = ir::Activation::Final, .span = span, .ir = b.finish(), .scope = cur_scope_id() });
+    add_process(ir::Process{ .activation  = ir::Activation::Final,
+                             .caller_kind = ir::CallerKind::Final,
+                             .span        = span,
+                             .ir          = b.finish(),
+                             .scope       = cur_scope_id() });
 }
 
 void Lowerer::lower_immediate_assertion(const ImmediateAssertionStatement& a, hir::Builder& b) {
@@ -2048,7 +2083,7 @@ void Lowerer::finalize_sva_history() {
         const ir::SourceLoc l   = module_.signal(entry).loc;
         const ir::Place     dst = b.signal(entry, l);
         const ir::Index     val = b.load(b.signal(live, l), l);
-        b.store(dst, val, l);
+        b.assign(dst, val, l);
     }
     sva_history_seeds_.clear();
 }
@@ -2240,7 +2275,7 @@ void Lowerer::finalize_preponed() {
         const ir::SourceLoc l   = module_.signal(shadow).loc;
         const ir::Place     dst = b.signal(shadow, l);
         const ir::Index     val = b.load(b.signal(live, l), l);
-        b.store(dst, val, l);
+        b.assign(dst, val, l);
     }
     // "Did this clocking block's event occur in the current time step" (LRM
     // 14.11's `##0`, and the maturation window of a drive): set in Observed,
@@ -2250,10 +2285,13 @@ void Lowerer::finalize_preponed() {
         const ir::SourceLoc l    = module_.signal(sig).loc;
         const ir::Place     dst  = b.signal(sig, l);
         const ir::Index     zero = zero_mask(1, b, l);
-        b.store(dst, zero, l);
+        b.assign(dst, zero, l);
     }
     for (Body& body : bodies) {
-        add_process(ir::Process{ .activation = ir::Activation::Preponed, .ir = body.b->finish(), .scope = body.scope });
+        add_process(ir::Process{ .activation  = ir::Activation::Preponed,
+                                 .caller_kind = ir::CallerKind::Sampling,
+                                 .ir          = body.b->finish(),
+                                 .scope       = body.scope });
         // finish() copies the body, so this one's HIR goes before the next is converted.
         body.b.reset();
     }

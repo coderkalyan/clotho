@@ -754,12 +754,12 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
             build_ty           = module_.pool.put(ir::Item{ unbounded });
             build              = make_arg_temp(build_ty, b, l);
         }
-        b.queue_delete(build, std::nullopt, build_ty, l);
+        b.container_delete(build, l);
         for (const slang::ConstantValue& e : *cv.queue()) {
             b.queue_push(build, b.constant(lower_constant(e, et), l), /*front=*/false, build_ty, l);
         }
         if (overflows) {
-            b.queue_copy(lhs, build, ty, l);
+            b.container_copy(lhs, build, l);
         }
         return;
     }
@@ -792,12 +792,12 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
         if (!is_scalar_element(t.element)) {
             unsupported("a constant associative array of aggregate or container elements is not supported");
         }
-        b.container_reset(lhs, ty, l);
+        b.container_reset(lhs, l);
         const slang::ConstantValue& dflt = cv.map()->defaultValue;
         if (!dflt.bad()) {
             const ir::Place slot = b.assoc_default(lhs, ty, l);
             const ir::Index val  = b.constant(lower_constant(dflt, at.elementType), l);
-            b.store(slot, val, l);
+            b.assign(slot, val, l);
         }
         for (const auto& [key, val] : *cv.map()) {
             // P4c: `lower_constant` cannot pool a
@@ -815,15 +815,15 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
             const ir::Index k        = b.constant(key_ref(key), l);
             const ir::Place slot     = b.assoc_select(lhs, k, ty, l);
             const ir::Index elem_val = b.constant(lower_constant(val, at.elementType), l);
-            b.store(slot, elem_val, l);
+            b.assign(slot, elem_val, l);
         }
         return;
     }
 
-    // A leaf: a plane value, a real, or a string handle — a Store of the
+    // A leaf: a plane value, a real, or a string handle — an `assign` of the
     // pooled constant, which the backend routes to a deep string assign when
     // the destination is a string.
-    b.store(lhs, b.constant(lower_constant(cv, sv_type), l), l);
+    b.assign(lhs, b.constant(lower_constant(cv, sv_type), l), l);
 }
 
 // Register the Variable members of a package or `$unit` scope as signals
@@ -850,8 +850,8 @@ void Lowerer::register_global_scope_signals(const Scope& scope) {
         info.name     = std::string(vs.name);
         info.loc      = to_source_loc(vs.location);
         info.type     = lower_type(vs.getType());
-        info.is_event = vs.getType().isEvent();
         info.dir      = ir::SignalInfo::Direction::Internal;
+        describe_declaration(info, vs, &scope);
 
         sigmap_[&vs] = register_signal(std::move(info));
     }
@@ -918,47 +918,47 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         if (expr == nullptr) {
             continue; // unconnected inout/ref: the child net stands alone
         }
+        const bool input = p.direction == slang::ast::ArgumentDirection::In;
+        // A coerced input is at fault where it is declared, any other port where it is
+        // connected.
+        const Restore<slang::SourceRange> at(
+          cur_range_, coerced && input ? slang::SourceRange{ p.location, p.location } : expr->sourceRange);
+        // slang may wrap the connection in an AssignmentExpression; the shared
+        // net is the underlying value reference.
+        const Expression& conn =
+          expr->kind == ExpressionKind::Assignment ? expr->as<AssignmentExpression>().left() : *expr;
+        const PortShare share = port_share(p, conn);
+        std::string     why;
         if (coerced) {
-            const bool input       = p.direction == slang::ast::ArgumentDirection::In;
-            cur_range_             = input ? slang::SourceRange{ p.location, p.location } : expr->sourceRange;
-            const std::string port = std::string(input ? "input" : "output") + " port '" +
-                                     std::string(p.name.empty() ? p.internalSymbol->name : p.name) + "'";
-            if (!allow_port_coercion_) {
-                disabled(port +
-                         (input ? " is driven from inside the module"
-                                : " is read inside the module while its net has other drivers") +
-                         "; Clotho does not coerce ports to inout by default (LRM 23.3.3.1); pass "
-                         "--allow-port-coercion to coerce it");
-            }
-            const Expression& c =
-              expr->kind == ExpressionKind::Assignment ? expr->as<AssignmentExpression>().left() : *expr;
+            why = std::string(input ? "input" : "output") + " port '" +
+                  std::string(p.name.empty() ? p.internalSymbol->name : p.name) + "'" +
+                  (input ? " is driven from inside the module"
+                         : " is read inside the module while its net has other drivers");
             // TODO: coercing a port connected to a select, a concatenation or an
             // expression, or of another width than its net (LRM 23.3.3.1): the
             // two nets become one net, which needs sub-signal aliasing.
-            if ((c.kind != ExpressionKind::NamedValue && c.kind != ExpressionKind::HierarchicalValue) ||
-                p.getInternalExpr() != nullptr || !c.type->isIntegral() ||
-                c.type->getBitWidth() != p.getType().getBitWidth()) {
-                unsupported(
-                  port + " needs coercion to inout (LRM 23.3.3.1), which is only supported for a port connected to a "
-                         "whole net of the same width");
+            if (share != PortShare::Ok || !conn.type->isIntegral()) {
+                unsupported(why + ", so it needs coercion to inout (LRM 23.3.3.1), which is only supported for a port "
+                                  "connected to a whole net of the same width");
             }
-            if (canonical_value_symbol(c.as<ValueExpressionBase>().symbol).kind != SymbolKind::Net) {
-                unsupported(port +
-                            " needs coercion to inout (LRM 23.3.3.1), but a variable cannot be connected to an inout "
-                            "port (LRM 23.3.3.2)");
+            if (canonical_value_symbol(conn.as<ValueExpressionBase>().symbol).kind != SymbolKind::Net) {
+                unsupported(why + ", so it needs coercion to inout (LRM 23.3.3.1), but a variable cannot be connected "
+                                  "to an inout port (LRM 23.3.3.2)");
             }
             coerced_ports_.insert(&p);
+            if (!allow_port_coercion_ && !port_needs_flag_) {
+                port_needs_flag_.emplace(ErrorReason::DisabledByDefault,
+                                         why + "; Clotho does not coerce ports to inout by default (LRM 23.3.3.1); "
+                                               "pass --allow-port-coercion to coerce it",
+                                         to_source_span(cur_range_));
+            }
         }
-        if (p.getInternalExpr() != nullptr) {
+        if (share == PortShare::SelectPort) {
             // TODO: an inout/ref port that is a select of its net (`module
             // m(io[1:0])`, LRM 23.2.2.1) connects those bits only; aliasing the
             // whole net would put the connection's storage under all of it.
             unsupported("inout/ref port with a select port expression is not supported");
         }
-        // slang may wrap the connection in an AssignmentExpression; the shared
-        // net is the underlying value reference.
-        const Expression& conn =
-          expr->kind == ExpressionKind::Assignment ? expr->as<AssignmentExpression>().left() : *expr;
         // The port and its connection share one storage (below), so they must be
         // as wide as each other. Connected in the bits they share, the rest of
         // the wider side unconnected, a port and a net of another width have no
@@ -966,13 +966,12 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         // child's writes landed on the variables declared next to it.
         // TODO: an inout/ref port and a net of different widths (LRM 23.3.3);
         // needs sub-signal aliasing.
-        const slang::ast::Type& port_type = p.getType();
-        if (port_type.isIntegral() && conn.type->isIntegral() && port_type.getBitWidth() != conn.type->getBitWidth()) {
+        if (share == PortShare::OtherWidth) {
             unsupported("inout/ref port connected to a net of another width (" +
-                        std::to_string(port_type.getBitWidth()) + " and " + std::to_string(conn.type->getBitWidth()) +
+                        std::to_string(p.getType().getBitWidth()) + " and " + std::to_string(conn.type->getBitWidth()) +
                         " bits) is not supported");
         }
-        if (conn.kind != ExpressionKind::NamedValue && conn.kind != ExpressionKind::HierarchicalValue) {
+        if (share == PortShare::NotWholeSignal) {
             // TODO: inout/ref port with a bit/part-select or concat connection
             // (per-bit collapse or resolved-net partial-driver slots).
             unsupported("inout/ref port with a non-whole-signal connection is not supported");
@@ -987,7 +986,10 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         // nets: the nets they connect become one net.
         if (const auto prior = inout_alias_.find(p.internalSymbol); prior != inout_alias_.end()) {
             if (prior->second != target) {
-                unsupported("two inout/ref ports bound to one net, connected to different nets, are not supported");
+                unsupported(coerced ? why + " and shares its net with another port that is connected to a different "
+                                            "net, which is not supported"
+                                    : "two inout/ref ports bound to one net, connected to different nets, are not "
+                                      "supported");
             }
             continue;
         }
@@ -1000,13 +1002,34 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         // The child holds no storage for the port; partition binds it to the
         // parent's signal (ir::Attribution::port_aliases).
         const uint32_t scope = cur_scope_id();
-        owners_->attribution.port_aliases.push_back(
-          { .scope = scope, .port = std::string(p.internalSymbol->name), .target = target });
+        if (p.internalSymbol->kind == SymbolKind::Net &&
+            p.internalSymbol->as<NetSymbol>().netType.netKind == NetType::Interconnect) {
+            interconnect_ports_.push_back(owners_->attribution.port_aliases.size());
+        }
+        owners_->attribution.port_aliases.push_back({ .scope  = scope,
+                                                      .port   = std::string(p.internalSymbol->name),
+                                                      .target = target,
+                                                      .vcd    = vcd_decl_of(p.internalSymbol->as<ValueSymbol>()) });
         alias_ports_[scope].try_emplace(static_cast<uint32_t>(target), std::string(p.internalSymbol->name));
         if (p.internalSymbol->kind == SymbolKind::Net) {
             alias_syms_.try_emplace(p.internalSymbol, AliasSymbol{ scope, std::string(p.internalSymbol->name) });
         }
     }
+}
+
+// Why port `p` and its connection `conn` cannot be one storage, by their shapes alone.
+Lowerer::PortShare Lowerer::port_share(const PortSymbol& p, const Expression& conn) {
+    if (p.getInternalExpr() != nullptr) {
+        return PortShare::SelectPort;
+    }
+    const slang::ast::Type& t = p.getType();
+    if (t.isIntegral() && conn.type->isIntegral() && t.getBitWidth() != conn.type->getBitWidth()) {
+        return PortShare::OtherWidth;
+    }
+    if (conn.kind != ExpressionKind::NamedValue && conn.kind != ExpressionKind::HierarchicalValue) {
+        return PortShare::NotWholeSignal;
+    }
+    return PortShare::Ok;
 }
 
 // An input or output port is a continuous assignment between two nets or
@@ -1031,8 +1054,10 @@ void Lowerer::bind_value_port(const InstanceSymbol& inst, const PortConnection& 
         bound_value_ports_.insert(&p);
     }
     inout_alias_[p.internalSymbol] = target;
-    owners_->attribution.port_aliases.push_back(
-      { .scope = cur_scope_id(), .port = std::string(p.internalSymbol->name), .target = target });
+    owners_->attribution.port_aliases.push_back({ .scope  = cur_scope_id(),
+                                                  .port   = std::string(p.internalSymbol->name),
+                                                  .target = target,
+                                                  .vcd    = vcd_decl_of(p.internalSymbol->as<ValueSymbol>()) });
 }
 
 // Whether input or output port `p` of `inst`'s definition holds no storage of
@@ -1484,9 +1509,8 @@ void Lowerer::collect_scope_signals(
                 }
                 info.name       = prefix + std::string(vs.name);
                 info.loc        = to_source_loc(vs.location);
-                info.dump_scope = dump_scope_of(&scope);
+                describe_declaration(info, vs, &scope);
                 info.type       = lower_type(vs.getType());
-                info.is_event   = vs.getType().isEvent();
                 info.dir        = ir::SignalInfo::Direction::Internal;
                 if (port_dir != nullptr) {
                     const auto found = port_dir->find(&m);
@@ -1689,16 +1713,12 @@ ir::Signal Lowerer::declare_local(const ValueSymbol& vs) {
     ir::SignalInfo info;
     info.name       = prefix_ + std::string(vs.name);
     info.loc        = to_source_loc(vs.location);
-    info.dump_scope = dump_scope_of(vs.getParentScope());
+    describe_declaration(info, vs, vs.getParentScope());
     info.type       = lower_type(vs.getType());
-    // Every site that registers a *declared variable* must derive is_event from
-    // the type: the backend allocates an event's trigger-timestamp global only
-    // for a signal carrying the flag, so a cleared flag on an event makes
-    // `-> e` / `e.triggered` store through a null global. A block-local
-    // `event e;` reaches exactly here (declare_storage routes fn_ctx_ == null
-    // here), so omitting it crashed the backend rather than failing loudly.
-    info.is_event = vs.getType().isEvent();
-    info.dir      = ir::SignalInfo::Direction::Internal;
+    info.dir        = ir::SignalInfo::Direction::Internal;
+    if (const auto* var = vs.as_if<VariableSymbol>()) {
+        info.automatic = var->lifetime == slang::ast::VariableLifetime::Automatic;
+    }
 
     const ir::Signal sig = register_signal(std::move(info));
     sigmap_[&vs]         = sig;
@@ -1706,13 +1726,159 @@ ir::Signal Lowerer::declare_local(const ValueSymbol& vs) {
     return sig;
 }
 
+namespace {
+
+// Each compilation unit is a `$unit` (LRM 3.12.1). That of the design's own files
+// keeps the name, and library units (-v, -y) are numbered after it, so adding a
+// library renames no variable of the design's.
+std::string unit_scope_name(slang::ast::Compilation& comp, const Symbol& unit) {
+    const auto is_library = [&](const Symbol& u) {
+        return std::ranges::any_of(comp.getSyntaxTrees(), [&](const auto& tree) {
+            return tree->isLibraryUnit && &tree->root() == u.getSyntax();
+        });
+    };
+    const auto   units   = comp.getRoot().compilationUnits;
+    const bool   library = is_library(unit);
+    const auto   at      = std::ranges::find(units, &unit);
+    const size_t n =
+      library ? static_cast<size_t>(std::ranges::count_if(units, [&](const auto* u) { return !is_library(*u); })) +
+                  static_cast<size_t>(std::count_if(units.begin(), at, [&](const auto* u) { return is_library(*u); }))
+              : static_cast<size_t>(std::count_if(units.begin(), at, [&](const auto* u) { return !is_library(*u); }));
+    return n == 0 ? "$unit" : "$unit_" + std::to_string(n);
+}
+
+} // namespace
+
+// The var_type of a net of `kind`, or `of_data` for a user-defined nettype, which
+// VCD has no var_type for.
+static ir::types::VcdVarType net_var_type(NetType::NetKind kind, ir::types::VcdVarType of_data) {
+    using Var = ir::types::VcdVarType;
+    switch (kind) {
+        case NetType::Wire:
+        case NetType::UWire: // 21.7.2.3
+            return Var::Wire;
+        case NetType::Tri:
+            return Var::Tri;
+        case NetType::Tri0:
+            return Var::Tri0;
+        case NetType::Tri1:
+            return Var::Tri1;
+        case NetType::TriAnd:
+            return Var::Triand;
+        case NetType::TriOr:
+            return Var::Trior;
+        case NetType::TriReg:
+            return Var::Trireg;
+        case NetType::WAnd:
+            return Var::Wand;
+        case NetType::WOr:
+            return Var::Wor;
+        case NetType::Supply0:
+            return Var::Supply0;
+        case NetType::Supply1:
+            return Var::Supply1;
+        case NetType::Interconnect:
+        case NetType::UserDefined:
+        case NetType::Unknown:
+            break;
+    }
+    return of_data;
+}
+
+void Lowerer::describe_interconnect_ports() {
+    for (const size_t i : interconnect_ports_) {
+        ir::Attribution::PortAlias& pa  = owners_->attribution.port_aliases[i];
+        const auto                  sim = sim_nets_.find(static_cast<uint32_t>(pa.target));
+        if (sim != sim_nets_.end()) {
+            pa.vcd.var_type = net_var_type(sim->second.type->netKind, pa.vcd.var_type);
+        }
+    }
+}
+
+// Table 21-11 and 21.7.5. An unpacked array is described by its element, as it is
+// dumped element by element. A type that is refused or left out by its IR type
+// (vcd_form) takes the default.
+ir::types::VcdDecl Lowerer::vcd_decl_of(const ValueSymbol& sym) {
+    using Var                 = ir::types::VcdVarType;
+    const slang::ast::Type* t = &sym.getType().getCanonicalType();
+    while (t->isUnpackedArray()) {
+        t = &t->getArrayElementType()->getCanonicalType();
+    }
+    // An enum is dumped as its base type, which is int unless the declaration
+    // names one.
+    if (t->kind == SymbolKind::EnumType) {
+        t = &t->as<slang::ast::EnumType>().baseType.getCanonicalType();
+    }
+
+    ir::types::VcdDecl      out;
+    out.name                         = std::string(sym.name);
+    const slang::ast::Type& declared = sym.getType().getCanonicalType();
+    if (declared.kind == SymbolKind::FixedSizeUnpackedArrayType) {
+        const slang::ConstantRange range = declared.getFixedRange();
+        out.elem_left                    = range.left;
+        out.elem_right                   = range.right;
+    }
+    if (t->isCHandle() || t->isCovergroup() || t->isUnpackedUnion()) {
+        out.var_type = Var::None;
+    } else if (t->isEvent()) {
+        out.var_type = Var::Event;
+    } else if (t->isFloating()) {
+        out.var_type =
+          t->as<slang::ast::FloatingType>().floatKind == slang::ast::FloatingType::RealTime ? Var::Realtime : Var::Real;
+    } else if (t->kind == SymbolKind::PredefinedIntegerType) {
+        const auto kind = t->as<slang::ast::PredefinedIntegerType>().integerKind;
+        if (kind == slang::ast::PredefinedIntegerType::Int || kind == slang::ast::PredefinedIntegerType::Integer) {
+            out.var_type = Var::Integer;
+        } else if (kind == slang::ast::PredefinedIntegerType::Time) {
+            out.var_type = Var::Time;
+        }
+    }
+    if (sym.kind == SymbolKind::Net && out.var_type != Var::None) {
+        out.var_type = net_var_type(sym.as<NetSymbol>().netType.netKind, out.var_type);
+    }
+
+    // The range a vector was declared with; other packed shapes, one with several
+    // dimensions among them, are [width-1:0]. A var_type that says its width
+    // has none.
+    if (!t->isIntegral() || t->kind == SymbolKind::ScalarType || out.var_type == Var::Integer ||
+        out.var_type == Var::Time || out.var_type == Var::None) {
+        return out;
+    }
+    out.is_vector = true;
+    out.msb       = static_cast<int32_t>(t->getBitWidth()) - 1;
+    if (t->kind == SymbolKind::PackedArrayType) {
+        const auto& array = t->as<slang::ast::PackedArrayType>();
+        if (array.elementType.getCanonicalType().kind == SymbolKind::ScalarType) {
+            out.msb = array.range.left;
+            out.lsb = array.range.right;
+        }
+    }
+    return out;
+}
+
+void Lowerer::describe_declaration(ir::SignalInfo& info, const ValueSymbol& sym, const Scope* decl) {
+    // The backend allocates an event's trigger timestamp only for a signal with
+    // this flag, so `-> e` on an event without it stores through null.
+    info.is_event   = sym.getType().isEvent();
+    info.vcd        = vcd_decl_of(sym);
+    info.dump_scope = dump_scope_of(decl, sym.getType(), info.vcd.var_type);
+}
+
 // The dump scopes of a variable declared in `decl` (SignalInfo::dump_scope): each
 // begin-end or fork-join block, function, task and generate block between it and
-// its instance. LRM 21.7.2.1 gives a $scope a scope_identifier, which an unnamed
-// block lacks; it is dumped as `unnamedblk<N>`, N the block's position among the
-// unnamed blocks of its scope. A class method's variables stay in the instance's
-// scope: scope_type has no class.
-std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope* decl) {
+// its instance, package or `$unit`, and that package or `$unit` itself. LRM
+// 21.7.2.1 gives a $scope a scope_identifier, which an unnamed block lacks; it is
+// dumped as `unnamedblk<N>`, N the block's position among the unnamed blocks of
+// its scope. A class method's variables stay in the instance's scope: scope_type
+// has no class.
+//
+// A package's or `$unit`'s variable gets no scopes, which leaves it out of the
+// dump, when no $dumpvars asks for the packages or the dump does not write it
+// (types::vcd_form is not Value). Refusing a type with no VCD form, as for a
+// module's variable, would refuse a design for importing a package that has one.
+std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope*            decl,
+                                                  const slang::ast::Type& type,
+                                                  ir::types::VcdVarType   declared) {
     using Kind = ir::DumpScope::Kind;
     std::vector<ir::DumpScope> path;
     for (const Scope* s = decl; s != nullptr; s = s->asSymbol().getParentScope()) {
@@ -1740,6 +1906,20 @@ std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope* decl) {
             path.push_back({ Kind::Generate,
                              entry ? gen_entry_name(up->asSymbol().as<slang::ast::GenerateBlockArraySymbol>(), block)
                                    : std::string(block.getExternalName()) });
+        } else if (sym.kind == SymbolKind::Package || sym.kind == SymbolKind::CompilationUnit) {
+            if (!design_dumps_packages_) {
+                return {};
+            }
+            // An unpacked struct, or an array of them, keeps its scope so that
+            // warn_package_structs finds it (Lower.cpp).
+            const ir::types::VcdForm form = ir::types::vcd_form(module_.pool, lower_type(type), declared);
+            if (form != ir::types::VcdForm::Value && form != ir::types::VcdForm::UnpackedStruct) {
+                return {};
+            }
+            std::string name =
+              sym.kind == SymbolKind::Package ? std::string(sym.name) : unit_scope_name(s->getCompilation(), sym);
+            path.push_back({ Kind::Package, std::move(name) });
+            break;
         } else if (sym.kind != SymbolKind::GenerateBlockArray) {
             break;
         }
@@ -1899,9 +2079,8 @@ ir::Signal Lowerer::declare_static_local(const ValueSymbol& vs) {
     ir::SignalInfo            info;
     info.name            = subroutine_static_prefix(home, vs.getParentScope()) + std::string(vs.name);
     info.loc             = to_source_loc(vs.location);
-    info.dump_scope      = dump_scope_of(vs.getParentScope());
+    describe_declaration(info, vs, vs.getParentScope());
     info.type            = lower_type(vs.getType());
-    info.is_event        = vs.getType().isEvent(); // see declare_local
     info.dir             = ir::SignalInfo::Direction::Internal;
     const ir::Signal sig = register_declared_signal(home, std::move(info));
     sigmap_[&vs]         = sig;
@@ -1953,12 +2132,17 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
     }
     const std::optional<Home> home = home_of(prop.getParentScope());
     const ir::Ref             pty  = lower_type(prop.getType());
-    ir::SignalInfo            info;
+    // Lowering the type can lay out a class whose method bodies name this very
+    // property, which then has declared it.
+    if (const auto again = sigmap_.find(&prop); again != sigmap_.end()) {
+        return again->second;
+    }
+    ir::SignalInfo info;
     info.name            = (home ? home->instance_prefix : prefix_) + cls + std::string(prop.name);
     info.loc             = to_source_loc(prop.location);
     info.type            = pty;
-    info.is_event        = prop.getType().isEvent(); // see declare_local
     info.dir             = ir::SignalInfo::Direction::Internal;
+    describe_declaration(info, prop, prop.getParentScope());
     const ir::Signal sig = register_declared_signal(home, std::move(info));
     sigmap_[&prop]       = sig;
 
@@ -1980,27 +2164,26 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
         // reference then fails loudly instead of silently reading whichever
         // frame / object happened to be mid-lowering.
         const Restore<FnCtx*>                  no_frame(fn_ctx_, nullptr);
-        const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
-        const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
+        const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
         if (is_aggregate(prop.getType()) || is_unpacked_container(prop.getType())) {
             // The shared slot is ordinary aggregate signal storage (register_signal
             // with the lowered type, exactly like a module-level variable), so an
             // unpacked array / queue / dynamic array / associative array
             // initializer builds into it through the same element-wise,
             // handle-aware path a module-level declaration initializer takes
-            // (lower_var_initializer). A plain scalar Store would bit-blast the
+            // (lower_var_initializer). A plain scalar `assign` would bit-blast the
             // container's handle instead.
-            emit_struct_store(pb.signal(sig, il), pty, *init, hir::Inst::Tag::Store, pb, il);
+            emit_struct_store(pb.signal(sig, il), pty, *init, pb, il);
         } else if (prop.getType().getCanonicalType().isString()) {
             // A string assigns as a whole handle, never through coerce: an integer
             // conversion rejects a string value outright. Mirrors emit_class_property_inits' string case.
             const ir::Place dst = pb.signal(sig, il);
             const ir::Index val = lower_expr(*init, pb);
-            pb.store(dst, val, il);
+            pb.assign(dst, val, il);
         } else {
             const ir::Place dst = pb.signal(sig, il);
             const ir::Index val = coerce(lower_expr(*init, pb), *init->type, pty, pb, il);
-            pb.store(dst, val, il);
+            pb.assign(dst, val, il);
         }
         home_init.commit();
     } else if (aggregate_has_field_defaults(prop.getType())) {
@@ -2012,8 +2195,7 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
         }
         const ir::SourceLoc                    pl = to_source_loc(prop.location);
         const Restore<FnCtx*>                  no_frame(fn_ctx_, nullptr);
-        const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
-        const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
+        const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
         emit_field_defaults(preinit_->signal(sig, pl), prop.getType(), *preinit_, pl);
         home_init.commit();
     }

@@ -102,7 +102,7 @@ struct ScanSpec {
     bool     ok       = false;
     bool     suppress = false; // a '*': the value is not assigned
     uint32_t width    = 0;     // the most characters the field has, or 0 for any number
-    char     conv     = 0;     // in lower case, which means the same (docs/LRM_NOTES.md, note 265)
+    char     conv     = 0;     // in lower case, which means the same (docs/LRM_NOTES.md, note 267)
     size_t   length   = 0;     // characters consumed after the '%'
 
     // Whether the conversion `conv` reads a real number rather than an integral one or text.

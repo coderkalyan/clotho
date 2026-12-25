@@ -494,37 +494,97 @@ TEST_CASE("rt_string_to_packed right-justifies with left truncation and zero fil
     CHECK(out8[1] == 0x00);
 }
 
+// The value of the atoi family in `base`: the must plane. Its unknown planes are checked by the
+// tests that have unknown digits.
+int32_t atoi_value(const Str& s, int32_t base) {
+    uint32_t must = 0;
+    uint32_t may  = 0;
+    uint32_t z    = 0;
+    rt_string_atoi_base(&s.s, base, &must, &may, &z);
+    return static_cast<int32_t>(must);
+}
+
 TEST_CASE("rt_string_atoi family scans leading digits, no sign or whitespace") {
     Str s{ "123" };
-    CHECK(rt_string_atoi(&s.s) == 123);
+    CHECK(atoi_value(s, 10) == 123);
 
     Str neg{ "-123" };
-    CHECK(rt_string_atoi(&neg.s) == 0); // no sign handling (LRM 6.16.9)
+    CHECK(atoi_value(neg, 10) == 0); // no sign handling (LRM 6.16.9)
 
     Str ws{ "  123" };
-    CHECK(rt_string_atoi(&ws.s) == 0); // no leading-whitespace skip
+    CHECK(atoi_value(ws, 10) == 0); // no leading-whitespace skip
 
     Str us{ "1_2_3" };
-    CHECK(rt_string_atoi(&us.s) == 123); // '_' separators skipped
+    CHECK(atoi_value(us, 10) == 123); // '_' separators skipped
 
     Str partial{ "12abc" };
-    CHECK(rt_string_atoi(&partial.s) == 12); // stops at the first non-digit
+    CHECK(atoi_value(partial, 10) == 12); // stops at the first non-digit
 
     Str none{ "abc" };
-    CHECK(rt_string_atoi(&none.s) == 0);
+    CHECK(atoi_value(none, 10) == 0);
 
     Str empty;
-    CHECK(rt_string_atoi(&empty.s) == 0);
+    CHECK(atoi_value(empty, 10) == 0);
 
     Str overflow{ "4294967296123" }; // wraps mod 2^32
-    CHECK(rt_string_atoi(&overflow.s) == 123);
+    CHECK(atoi_value(overflow, 10) == 123);
 
     Str hex{ "ff" };
-    CHECK(rt_string_atohex(&hex.s) == 255);
+    CHECK(atoi_value(hex, 16) == 255);
     Str oct{ "17" };
-    CHECK(rt_string_atooct(&oct.s) == 15);
+    CHECK(atoi_value(oct, 8) == 15);
     Str bin{ "101" };
-    CHECK(rt_string_atobin(&bin.s) == 5);
+    CHECK(atoi_value(bin, 2) == 5);
+}
+
+TEST_CASE("rt_string_atoi family reads x and z digits in bases 2, 8 and 16 as unknown bits") {
+    // LRM 5.7.1: an x digit is 4 unknown bits in base 16, 3 in base 8 and 1 in base 2; a z or ?
+    // digit is the same, with the z plane set. Base 10 has no unknown digit (LRM 6.16.9).
+    uint32_t must = 0;
+    uint32_t may  = 0;
+    uint32_t z    = 0;
+
+    Str hex_x{ "1x" };
+    rt_string_atoi_base(&hex_x.s, 16, &must, &may, &z);
+    CHECK(must == 0x10);
+    CHECK(may == 0x1f);
+    CHECK(z == 0);
+
+    Str hex_z{ "1z" };
+    rt_string_atoi_base(&hex_z.s, 16, &must, &may, &z);
+    CHECK(must == 0x10);
+    CHECK(may == 0x1f);
+    CHECK(z == 0x0f);
+
+    Str hex_q{ "1?" };
+    rt_string_atoi_base(&hex_q.s, 16, &must, &may, &z);
+    CHECK(z == 0x0f);
+
+    Str oct_x{ "7x" };
+    rt_string_atoi_base(&oct_x.s, 8, &must, &may, &z);
+    CHECK(must == 0x38);
+    CHECK(may == 0x3f);
+    CHECK(z == 0);
+
+    Str bin_z{ "1z" };
+    rt_string_atoi_base(&bin_z.s, 2, &must, &may, &z);
+    CHECK(must == 0x2);
+    CHECK(may == 0x3);
+    CHECK(z == 0x1);
+
+    // Base 10 stops at x.
+    Str dec_x{ "12x" };
+    rt_string_atoi_base(&dec_x.s, 10, &must, &may, &z);
+    CHECK(must == 12);
+    CHECK(may == 12);
+    CHECK(z == 0);
+
+    // A leading x is a digit too: the high nibble is unknown.
+    Str lead{ "x1" };
+    rt_string_atoi_base(&lead.s, 16, &must, &may, &z);
+    CHECK(must == 0x01);
+    CHECK(may == 0xf1);
+    CHECK(z == 0);
 }
 
 TEST_CASE("rt_string_atoreal accepts leading whitespace and '+', unlike atoi") {
@@ -806,12 +866,12 @@ TEST_CASE("svdpi open array: 1-D descriptor accessors") {
 }
 
 TEST_CASE("svdpi open array: descending bounds normalize the element index") {
-    int       data[3] = { 100, 200, 300 };
-    rt_svopen a{ data, 2, 0, 3, sizeof(int), 32, 0 }; // int a[2:0]: a[2] is elem 0
+    int       data[3] = { 300, 200, 100 };            // C order: a[0], a[1], a[2] (H.7.3)
+    rt_svopen a{ data, 2, 0, 3, sizeof(int), 32, 0 }; // int a[2:0]
     auto*     h = static_cast<svOpenArrayHandle>(&a);
     CHECK(svIncrement(h, 1) == 1); // left >= right
-    CHECK(*static_cast<int*>(svGetArrElemPtr1(h, 2)) == 100); // a[2] -> pos 0
-    CHECK(*static_cast<int*>(svGetArrElemPtr1(h, 0)) == 300); // a[0] -> pos 2
+    CHECK(*static_cast<int*>(svGetArrElemPtr1(h, 2)) == 100); // a[2] -> C index 2
+    CHECK(*static_cast<int*>(svGetArrElemPtr1(h, 0)) == 300); // a[0] -> C index 0
 }
 
 // The element pack/unpack marshal (any width, 2-state / 4-state, x/z, z-elided

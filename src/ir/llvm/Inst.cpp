@@ -14,8 +14,14 @@ void BodyEmitter::lower_region(std::span<const Index> region) {
         // region's instructions key their own.
         const uint32_t outer_inst = std::exchange(gen_inst_, static_cast<uint32_t>(i));
         const uint32_t outer_seq  = std::exchange(gen_seq_, 0);
+        const BodyEmitter* const outer_body = std::exchange(design_.lowering_body_, this);
         try {
+            const bool guarded                      = member_.caller != CallerKind::Allowed || member_.checks_schedule;
+            const std::optional<llvm::Value*> outer = guarded ? emit_schedule_guard(i) : std::nullopt;
             lower_inst(i);
+            if (outer) {
+                b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, *outer });
+            }
         } catch (BackendError& e) {
             // Only fill an empty span so an inner instruction keeps its location.
             if (!e.span.valid()) {
@@ -23,10 +29,12 @@ void BodyEmitter::lower_region(std::span<const Index> region) {
             }
             gen_inst_ = outer_inst;
             gen_seq_  = outer_seq;
+            design_.lowering_body_ = outer_body;
             throw;
         }
         gen_inst_ = outer_inst;
         gen_seq_  = outer_seq;
+        design_.lowering_body_ = outer_body;
         const bool held = std::exchange(holds_event_nets_, false);
         if (b_.GetInsertBlock()->hasTerminator()) {
             assert(!held && "an operation on a container goes on to the next instruction");
@@ -75,9 +83,8 @@ void BodyEmitter::set_str(Index i, llvm::Value* handle) {
 // A waited-on string write must sit inside a str_chg_snapshot/str_chg_after bracket to avoid a missed notify.
 llvm::Value* BodyEmitter::lv_string_ptr(const Guarded& g, StringUse use) {
     if (use == StringUse::Write && !g.in_entry && (g.chg != nullptr || str_signal_waited(g)) && str_chg_open_ == 0) {
-        throw BackendError{ ErrorReason::Internal,
-                            "internal: write to a waited-on string outside a change-notify "
-                            "bracket (LRM 9.4.2)" };
+        internal_error("internal: write to a waited-on string outside a change-notify "
+                       "bracket (LRM 9.4.2)");
     }
     const auto form = [&](const LValue& lv) { return slot_ptr(lv); };
     // Invalid elements redirect to the sink handle (LRM 7.4.5, 7.5.1, Table 7-1).
@@ -117,9 +124,7 @@ bool BodyEmitter::produces_string_temp(Index i) {
         case Inst::Tag::StrSubstr:
         case Inst::Tag::StrFromPacked:
         case Inst::Tag::Sformatf:
-        case Inst::Tag::EnumName:
-        case Inst::Tag::ContainerFmtP:
-        case Inst::Tag::TaggedFmtP:
+        case Inst::Tag::FormatP:
         case Inst::Tag::StrRepl:
             return true;
         // `p.get_randstate()` renders a fresh string (LRM 9.7); every other
@@ -224,7 +229,7 @@ void BodyEmitter::lower_inst(Index i) {
             const auto info = ir_->extra_data<IfaceInst>(p.extra);
             const uint32_t anchor = design_.tree_.of_scope(info.scope);
             if (anchor == InstanceTree::none) {
-                throw BackendError{ ErrorReason::Internal, "internal: virtual interface names an unanchored scope" };
+                internal_error("internal: virtual interface names an unanchored scope");
             }
             set_value(i, two_val(b_.CreatePtrToInt(design_.ensure_ctx(anchor), b_.getInt64Ty())));
             return;
@@ -240,7 +245,8 @@ void BodyEmitter::lower_inst(Index i) {
             set_lvalue(i, lv);
             return;
         }
-        case Inst::Tag::ClassNew: {
+        case Inst::Tag::ClassNew:
+        case Inst::Tag::ClassNewBare: {
             // The allocator returns the object's first byte already zeroed, so no memset is needed.
             const Ref       class_ref = p.ref;
             llvm::Value*    body      = nullptr;
@@ -257,8 +263,14 @@ void BodyEmitter::lower_inst(Index i) {
             // LRM 8.20, 8.16. Store the descriptor before initializing the body because event
             // initialization can collect, and rt_gc_find_object recognizes objects by this word.
             b_.CreateStore(design_.class_vptr(class_ref), b_.CreateStructGEP(design_.members_ty(class_ref), body, 0));
-            emit_class_body_init(class_ref, body);
+            emit_class_body_init(class_ref, body, ir_->tag(i) == Inst::Tag::ClassNewBare);
             set_value(i, two_val(b_.CreatePtrToInt(body, b_.getInt64Ty())));
+            return;
+        }
+        case Inst::Tag::ClassReset: {
+            const auto  info = ir_->extra_data<ClassResetInfo>(p.op_extra.extra);
+            const auto& body = place(p.op_extra.op, Access::Create).unguarded();
+            emit_class_reset(body.type, body.base, info.first, info.count);
             return;
         }
         case Inst::Tag::HandleDeref: {
@@ -281,7 +293,7 @@ void BodyEmitter::lower_inst(Index i) {
             const Ref        dest = p.op_type.type;
             const ClassDesc* cd   = mod_.class_desc(dest);
             if (cd == nullptr) {
-                throw BackendError{ ErrorReason::Internal, "internal: class without a descriptor" };
+                internal_error("internal: class without a descriptor");
             }
             llvm::Value* handle = must_of(p.op_type.op);
             llvm::Value* isnull = b_.CreateICmpEQ(handle, b_.getInt64(0));
@@ -299,7 +311,7 @@ void BodyEmitter::lower_inst(Index i) {
             const Ref                     iface = p.op_type.type;
             const std::optional<uint32_t> id    = mod_.iface_type_id(iface);
             if (!id.has_value()) {
-                throw BackendError{ ErrorReason::Internal, "internal: interface class without an id" };
+                internal_error("internal: interface class without an id");
             }
             llvm::Value* handle = must_of(p.op_type.op);
             llvm::Value* isnull = b_.CreateICmpEQ(handle, b_.getInt64(0));
@@ -324,7 +336,7 @@ void BodyEmitter::lower_inst(Index i) {
             emit_bounds_reports(lv, /*is_write=*/false);
             if (lv.is_handle) {
                 // A container handle has no plane value; every legal consumer uses the dedicated ops.
-                throw BackendError{ ErrorReason::Internal, "internal: plane load of a container handle" };
+                internal_error("internal: plane load of a container handle");
             }
             if (lv.is_string) {
                 // Returns the storage handle pointer, not a copy. Consumers deep-copy on write.
@@ -346,7 +358,7 @@ void BodyEmitter::lower_inst(Index i) {
             CtxOverride   ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
             emit_bounds_reports(lv, /*is_write=*/true);
             if (lv.is_handle) {
-                throw BackendError{ ErrorReason::Internal, "internal: plane store to a container handle" };
+                internal_error("internal: plane store to a container handle");
             }
             if (lv.is_string) {
                 // A forwarded concat already built its result in the target.
@@ -391,7 +403,7 @@ void BodyEmitter::lower_inst(Index i) {
             ov.emplace(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
             emit_bounds_reports(lv, /*is_write=*/true);
             if (gated && lv.is_string) {
-                throw BackendError{ ErrorReason::Internal, "internal: a force or assign target is a string" };
+                internal_error("internal: a force or assign target is a string");
             }
             if (lv.is_string) {
                 // Must precede value_of because a string operand has no plane form.
@@ -405,7 +417,7 @@ void BodyEmitter::lower_inst(Index i) {
             // Every nonblocking route below stages the value in a shadow or a record
             // the NBA region replays by copy, so this is the one place to check it.
             emit_encoding_check(rhs, type_of(rhs_i).four_state, i);
-            // Emit at staging because commit is a runtime memcpy without owner identity.
+            // Emit at staging because the commit knows a leaf's address and not its owner.
             // Staged handles stay rooted across any collection before commit.
             emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
             assert(lv.is_signal && "a nonblocking assignment targets a signal");
@@ -417,9 +429,8 @@ void BodyEmitter::lower_inst(Index i) {
                                         (!shadow || design_.is_intra_target(lv.sig) ||
                                          ir_->tag(ir_->extra_data<StoreNbGatedInfo>(p.op_extra.extra).force_site) !=
                                            Inst::Tag::Signal)))) {
-                throw BackendError{ ErrorReason::Internal,
-                                    "internal: a gated nonblocking assignment whose commit does not test the "
-                                    "force state" };
+                internal_error("internal: a gated nonblocking assignment whose commit does not test the "
+                               "force state");
             }
             lv.when_valid(b_, [&](const LValue& v) {
                 if (shadow) {
@@ -516,22 +527,7 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::DynArrayNewInit:
             lower_dyn_array_new_init(i);
             return;
-        case Inst::Tag::DynArraySize:
-            lower_dyn_array_size(i);
-            return;
-        case Inst::Tag::DynArrayDelete:
-            lower_container_delete_all(i);
-            return;
-        case Inst::Tag::DynArrayCopy:
-            lower_dyn_array_copy(i);
-            return;
-        case Inst::Tag::DynArrayCopyQueue:
-            lower_dyn_array_copy_queue(i);
-            return;
 
-        case Inst::Tag::QueueSize:
-            lower_queue_size(i);
-            return;
         case Inst::Tag::QueuePushBack:
             lower_queue_push(i, /*front=*/false);
             return;
@@ -550,15 +546,6 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::QueueDeleteIdx:
             lower_queue_delete_idx(i);
             return;
-        case Inst::Tag::QueueDeleteAll:
-            lower_container_delete_all(i);
-            return;
-        case Inst::Tag::QueueCopy:
-            lower_queue_copy(i);
-            return;
-        case Inst::Tag::QueueCopyDyn:
-            lower_queue_copy_dynarr(i);
-            return;
         case Inst::Tag::HandleCopyNb:
             emit_handle_whole_nba(i);
             return;
@@ -566,39 +553,33 @@ void BodyEmitter::lower_inst(Index i) {
             lower_queue_append_range(i);
             return;
 
-        case Inst::Tag::DynArrayReverse:
-            lower_dyn_array_reverse(i);
+        case Inst::Tag::ContainerSize:
+            lower_container_size(i);
             return;
-        case Inst::Tag::DynArrayShuffle:
-            lower_dyn_array_shuffle(i);
+        case Inst::Tag::ContainerDelete:
+            lower_container_delete(i);
             return;
-        case Inst::Tag::QueueReverse:
-            lower_queue_reverse(i);
+        case Inst::Tag::ContainerReset:
+            lower_container_reset(i);
             return;
-        case Inst::Tag::QueueShuffle:
-            lower_queue_shuffle(i);
+        case Inst::Tag::ContainerCopy:
+            lower_container_copy(i);
+            return;
+        case Inst::Tag::ContainerReverse:
+            lower_container_reverse(i);
+            return;
+        case Inst::Tag::ContainerShuffle:
+            lower_container_shuffle(i);
             return;
         case Inst::Tag::ContainerSort:
             lower_container_sort(i);
             return;
 
-        case Inst::Tag::AssocNum:
-            lower_assoc_num(i);
-            return;
         case Inst::Tag::AssocExists:
             lower_assoc_exists(i);
             return;
         case Inst::Tag::AssocDeleteKey:
             lower_assoc_delete_key(i);
-            return;
-        case Inst::Tag::AssocDeleteAll:
-            lower_assoc_delete_all(i);
-            return;
-        case Inst::Tag::ContainerReset:
-            lower_container_reset(i);
-            return;
-        case Inst::Tag::AssocCopy:
-            lower_assoc_copy(i);
             return;
         case Inst::Tag::AssocFirst:
         case Inst::Tag::AssocLast:
@@ -853,7 +834,7 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         case Inst::Tag::Repl:
             if (type_of(p.repl.value).is_string) {
-                throw BackendError{ ErrorReason::Internal, "internal: string value in repl" };
+                internal_error("internal: string value in repl");
             }
             set_value(i, lower_repl(value_of(p.repl.value), type_of(p.repl.value).four_state,
                                     type_of(p.repl.value).width, p.repl.count));
@@ -895,7 +876,7 @@ void BodyEmitter::lower_inst(Index i) {
             const ValueType from = type_of(p.op_type.op);
             const ValueType to   = type_of(i);
             if (from.is_string || from.is_real || to.is_string || to.is_real) {
-                throw BackendError{ ErrorReason::Internal, "internal: conversion of a string or a real value" };
+                internal_error("internal: conversion of a string or a real value");
             }
             set_value(i, lower_conversion(ir_->tag(i), value_of(p.op_type.op), from, to));
             return;
@@ -933,15 +914,18 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::StrAtohex:
         case Inst::Tag::StrAtooct:
         case Inst::Tag::StrAtobin: {
-            using T          = Inst::Tag;
-            const T tag      = ir_->tag(i);
-            auto    fn       = tag == T::StrAtoi    ? RUNTIME_FN(rt_string_atoi)
-                              : tag == T::StrAtohex ? RUNTIME_FN(rt_string_atohex)
-                              : tag == T::StrAtooct ? RUNTIME_FN(rt_string_atooct)
-                                                    : RUNTIME_FN(rt_string_atobin);
-            llvm::Value* v = b_.CreateCall(fn, { str_of(p.unary) });
-            // LRM 6.16.9: the result is an `integer`, 4-state though never x or z.
-            set_value(i, known_plane(v, type_of(i).four_state));
+            using T            = Inst::Tag;
+            const T       tag  = ir_->tag(i);
+            const int32_t base = tag == T::StrAtoi ? 10 : tag == T::StrAtohex ? 16 : tag == T::StrAtooct ? 8 : 2;
+            // LRM 6.16.9: the result is a 4-state `integer`; the runtime writes its planes.
+            llvm::Value* must = entry_alloca(b_.getInt32Ty(), "str.atoi.must");
+            llvm::Value* may  = entry_alloca(b_.getInt32Ty(), "str.atoi.may");
+            llvm::Value* z    = entry_alloca(b_.getInt32Ty(), "str.atoi.z");
+            b_.CreateCall(RUNTIME_FN(rt_string_atoi_base), { str_of(p.unary), b_.getInt32(base), must, may, z });
+            set_value(i,
+                      packed(b_.CreateLoad(b_.getInt32Ty(), must),
+                             b_.CreateLoad(b_.getInt32Ty(), may),
+                             b_.CreateLoad(b_.getInt32Ty(), z)));
             return;
         }
         case Inst::Tag::StrAtoreal: {
@@ -998,119 +982,9 @@ void BodyEmitter::lower_inst(Index i) {
                                              alloc_site_global(loc_text(i), "string") });
             return;
         }
-        case Inst::Tag::EnumName: {
-            const auto         info   = ir_->extra_data<EnumNameInfo>(p.op_extra.extra);
-            const auto         start  = static_cast<uint32_t>(info.entries.start);
-            const auto         end    = static_cast<uint32_t>(info.entries.end);
-            constexpr uint32_t stride = sizeof(EnumNameEntry) / sizeof(uint32_t);
-            llvm::Type* const  i32    = b_.getInt32Ty();
-            std::string                  blob; // count * vbytes value bytes
-            std::vector<llvm::Constant*> names, lens;
-            uint32_t                     vbytes = 0;
-            for (uint32_t w = start; w < end; w += stride) {
-                const auto e = ir_->extra_data<EnumNameEntry>(static_cast<ExtraIndex>(w));
-                vbytes       = e.val_len;
-                blob += ir_->extra_bytes(e.val_at, e.val_len);
-                names.push_back(b_.CreateGlobalString(ir_->extra_bytes(e.name_at, e.name_len)));
-                lens.push_back(llvm::ConstantInt::get(i32, e.name_len));
-            }
-            const auto count   = static_cast<uint32_t>(names.size());
-            auto*      ptr_arr = llvm::ArrayType::get(raw_ptr_ty(), count);
-            auto*      len_arr = llvm::ArrayType::get(i32, count);
-            auto*      blob_c  = llvm::ConstantDataArray::get(
-              ctx_, llvm::ArrayRef<uint8_t>(reinterpret_cast<const uint8_t*>(blob.data()), blob.size()));
-            auto make_gv = [&](llvm::Type* ty, llvm::Constant* init, const char* nm) {
-                return new llvm::GlobalVariable(env_->llmod, ty, true, llvm::GlobalValue::InternalLinkage, init, nm);
-            };
-            llvm::Value* vg = make_gv(blob_c->getType(), blob_c, "clotho.enum.vals");
-            llvm::Value* ng = make_gv(ptr_arr, llvm::ConstantArray::get(ptr_arr, names), "clotho.enum.names");
-            llvm::Value* lg = make_gv(len_arr, llvm::ConstantArray::get(len_arr, lens), "clotho.enum.lens");
-            // The value in the layout of a member row: its 1 bits, its x or z
-            // bits and its z bits, each a whole number of bytes.
-            const Plane    v      = value_of(p.op_extra.op);
-            const bool     four   = type_of(p.op_extra.op).four_state;
-            const uint32_t width  = type_of(p.op_extra.op).width;
-            const uint32_t pbytes = vbytes / 3;
-            llvm::Value*   valbuf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), vbytes), "enum.val");
-            llvm::Value*   must   = must_of(v, four);
-            llvm::Value*   planes[3]{ must,
-                                      four ? b_.CreateXor(must, may_of(v, four)) : zero(width),
-                                      four && v.z != nullptr ? v.z : zero(width) };
-            for (uint32_t k = 0; k < 3; ++k) {
-                b_.CreateAlignedStore(cast(planes[k], 8 * pbytes, false),
-                                      b_.CreateConstInBoundsGEP1_32(b_.getInt8Ty(), valbuf, k * pbytes),
-                                      llvm::Align(1));
-            }
-            b_.CreateCall(RUNTIME_FN(rt_enum_name),
-                          { str_of(i),
-                            valbuf,
-                            b_.getInt32(vbytes),
-                            b_.getInt32(count),
-                            vg,
-                            ng,
-                            lg,
-                            b_.getInt32(width),
-                            b_.getInt32(info.fmt_fallback),
-                            b_.getInt32(info.is_signed),
-                            alloc_site_global(loc_text(i), "string") });
+        case Inst::Tag::FormatP:
+            lower_format_p(i);
             return;
-        }
-        case Inst::Tag::ContainerFmtP: {
-            const Guarded box = place(p.op_type.op, Access::Read);
-            b_.CreateCall(RUNTIME_FN(rt_container_format_p),
-                          { str_of(i),
-                            lv_handle_ptr(box, HandleUse::Read),
-                            b_.getInt32(is_queue_type(box.type) ? 1 : 0),
-                            design_.elem_scalar_global(box.type),
-                            alloc_site_global(loc_text(i), "string") });
-            return;
-        }
-        case Inst::Tag::TaggedFmtP: {
-            const auto  info = ir_->extra_data<TaggedFmtInfo>(p.op_extra.extra);
-            const Index val  = p.op_extra.op;
-            // The runtime picks the member by tag and formats it by that member's own
-            // sign (the table below), so the flat value's own is not consulted.
-            const uint32_t     unsigned_flat = 0;
-            llvm::Value* const arr           = build_rt_args({ &val, 1 }, { &unsigned_flat, 1 });
-
-            constexpr uint32_t stride = sizeof(TaggedFmtEntry) / sizeof(uint32_t);
-            llvm::Type* const  i32    = b_.getInt32Ty();
-            std::vector<llvm::Constant*> names, lens, widths, signs;
-            for (uint32_t w = static_cast<uint32_t>(info.members.start);
-                 w < static_cast<uint32_t>(info.members.end); w += stride) {
-                const auto e = ir_->extra_data<TaggedFmtEntry>(static_cast<ExtraIndex>(w));
-                names.push_back(b_.CreateGlobalString(ir_->extra_bytes(e.name_at, e.name_len)));
-                lens.push_back(llvm::ConstantInt::get(i32, e.name_len));
-                widths.push_back(llvm::ConstantInt::get(i32, e.width));
-                signs.push_back(llvm::ConstantInt::get(i32, e.is_signed));
-            }
-            const auto count = static_cast<uint32_t>(names.size());
-
-            auto* const nty = llvm::ArrayType::get(raw_ptr_ty(), count);
-            auto* const uty = llvm::ArrayType::get(i32, count);
-            auto* const ng  = new llvm::GlobalVariable(env_->llmod, nty, /*isConstant=*/true,
-                                                       llvm::GlobalValue::PrivateLinkage,
-                                                       llvm::ConstantArray::get(nty, names),
-                                                       "clotho.tagfmt.names");
-            auto* const lg  = new llvm::GlobalVariable(env_->llmod, uty, /*isConstant=*/true,
-                                                       llvm::GlobalValue::PrivateLinkage,
-                                                       llvm::ConstantArray::get(uty, lens),
-                                                       "clotho.tagfmt.lens");
-            auto* const wg  = new llvm::GlobalVariable(env_->llmod, uty, /*isConstant=*/true,
-                                                       llvm::GlobalValue::PrivateLinkage,
-                                                       llvm::ConstantArray::get(uty, widths),
-                                                       "clotho.tagfmt.widths");
-            auto* const sg  = new llvm::GlobalVariable(env_->llmod, uty, /*isConstant=*/true,
-                                                       llvm::GlobalValue::PrivateLinkage,
-                                                       llvm::ConstantArray::get(uty, signs),
-                                                       "clotho.tagfmt.signs");
-
-            b_.CreateCall(RUNTIME_FN(rt_tagged_format_p),
-                          { str_of(i), arr, b_.getInt32(info.width), b_.getInt32(info.tag_bits),
-                            b_.getInt32(count), ng, lg, wg, sg,
-                            alloc_site_global(loc_text(i), "string") });
-            return;
-        }
         case Inst::Tag::StrFromPacked: {
             // X bits read as 0 because the runtime reads must-bits only.
             const ValueType t   = type_of(p.unary);
@@ -1128,6 +1002,16 @@ void BodyEmitter::lower_inst(Index i) {
             b_.CreateCall(RUNTIME_FN(rt_string_to_packed), { str_of(p.op_type.op), buf, b_.getInt32(to.width) });
             llvm::Value* v = b_.CreateAlignedLoad(int_ty(to.width), buf, llvm::Align(1));
             set_value(i, known_plane(v, to.four_state));
+            return;
+        }
+        case Inst::Tag::StrAppendByte: {
+            const Guarded alv  = place(p.binary.l, Access::Create);
+            llvm::Value*  snap = str_chg_snapshot(alv);
+            b_.CreateCall(RUNTIME_FN(rt_string_append_byte),
+                          { lv_string_ptr(alv, StringUse::Write),
+                            b_.CreateZExt(must_of(p.binary.r), b_.getInt32Ty()),
+                            alloc_site_global(loc_text(i), "string") });
+            str_chg_after(alv, snap);
             return;
         }
         case Inst::Tag::StrAppendPacked: {
@@ -1324,10 +1208,10 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::MonitorOn:
-            b_.CreateCall(RUNTIME_FN(rt_monitor_enable), { b_.getInt32(1) });
+            lower_monitor_on();
             return;
         case Inst::Tag::MonitorOff:
-            b_.CreateCall(RUNTIME_FN(rt_monitor_enable), { b_.getInt32(0) });
+            b_.CreateCall(RUNTIME_FN(rt_monitor_off), {});
             return;
 
         case Inst::Tag::TimeFormat:
@@ -1350,6 +1234,10 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::TaggedCheck:
             // LRM 11.9.
             lower_tagged_check(i);
+            return;
+
+        case Inst::Tag::ReportIf:
+            lower_report_if(i);
             return;
 
         case Inst::Tag::Severity:
@@ -1437,6 +1325,7 @@ void BodyEmitter::lower_inst(Index i) {
             return;
 
         case Inst::Tag::ReadMem:
+        case Inst::Tag::WriteMem:
             lower_readmem(i);
             return;
 
@@ -1659,7 +1548,7 @@ llvm::GlobalVariable* DesignEmitter::inst_path_global(uint32_t anchor) {
 llvm::Value* BodyEmitter::inst_path_handle(uint32_t scope) {
     const uint32_t anchor = design_.tree_.of_scope(scope);
     if (anchor == InstanceTree::none) {
-        throw BackendError{ ErrorReason::Internal, "internal: inst_path in a body that belongs to no instance" };
+        internal_error("internal: inst_path in a body that belongs to no instance");
     }
     if (own_ctx_ != nullptr && anchor == own_anchor_) {
         return ctx_field(anchor, RecordPart::Name);
@@ -2182,7 +2071,7 @@ size_t BodyEmitter::block_index(uint32_t label) const {
         }
     }
 
-    throw BackendError{ ErrorReason::Internal, "internal: disable of a block that does not enclose it" };
+    internal_error("internal: disable of a block that does not enclose it");
 }
 
 // Unlink open remote-block nodes innermost first on exits that skip the block's end block.

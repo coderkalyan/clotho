@@ -17,7 +17,8 @@
 namespace clotho::test {
 
 // Calls `run` with stdout redirected to a file and returns what was written.
-template <typename Run> std::string capture_stdout(Run&& run) {
+template<typename Run>
+std::string capture_stdout(Run&& run) {
     std::FILE* tmp = std::tmpfile();
     REQUIRE(tmp != nullptr);
 

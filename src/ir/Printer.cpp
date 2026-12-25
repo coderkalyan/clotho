@@ -296,7 +296,7 @@ private:
                 break;
             case Inst::PayloadKind::Ref:
                 // ClassNew's ref is the class *type*, not an interned value.
-                if (tag == Inst::Tag::ClassNew) {
+                if (tag == Inst::Tag::ClassNew || tag == Inst::Tag::ClassNewBare) {
                     render_type(p.ref);
                 } else {
                     render_constant(p.ref);
@@ -322,6 +322,9 @@ private:
                     if (events[k].inst != kNoWaitHandle) {
                         os_ << " iface=";
                         ref(events[k].inst);
+                        if (events[k].inst_nullable != 0) {
+                            os_ << " nullable";
+                        }
                     }
                 }
                 break;
@@ -687,6 +690,12 @@ private:
                 ref(p.op_extra.op);
                 os_ << ", \"" << ir_.extra_bytes(info.prefix, info.prefix_len) << "%"
                     << static_cast<char>(info.conv) << "\")\n";
+                break;
+            }
+            case Inst::Tag::ClassReset: {
+                const auto info = ir_.extra_data<ClassResetInfo>(p.op_extra.extra);
+                ref(p.op_extra.op);
+                os_ << ", " << info.first << ", " << info.count << ")\n";
                 break;
             }
             case Inst::Tag::RandcNext: {

@@ -140,14 +140,8 @@ public:
     // Read the value at `place`. A string is not copied: the value is the variable's own
     // storage, so a later write to the variable changes what it reads.
     Index load(Place place, SourceLoc loc);
-    // `place = value`, blocking.
-    Index store(Place place, Index value, SourceLoc loc);
-    // `place <= value`: the update is applied in the NBA region.
-    Index store_nb(Place place, Index value, SourceLoc loc);
-    // store or store_nb, as `tag` (Store or StoreNb) says.
-    Index store(Tag tag, Place place, Index value, SourceLoc loc);
     // A string method or stream target that writes the string at `dst` from `value`
-    // (StrItoa, StrHextoa, StrOctoa, StrBintoa, StrRealtoa, StrAppendPacked).
+    // (StrItoa, StrHextoa, StrOctoa, StrBintoa, StrRealtoa, StrAppendPacked, StrAppendByte).
     Index str_write(Tag tag, Place dst, Index value, SourceLoc loc);
 
     // Nonblocking intra-assignment delay `lvalue <= #delay value` (LRM 9.4.5):
@@ -164,10 +158,11 @@ public:
     // occurrences of `trig`'s `edge`. `count` is a constant 1 for a plain `@e`.
     Index store_nb_event(Place lvalue, Index value, Index count, ExtraRun<IntraTrigger> trigs, SourceLoc loc);
 
-    // Record that the store `store` (as store() returns it) is one of the stores of
-    // a force or a procedural `assign`, with the places the mark names (OverrideMark). A
-    // fact about the store for the scheduler trace, not an instruction: it adds nothing to
-    // the body, and the places it names are ones the statement emitted anyway.
+    // Record that the write `store` (as store() or hir::Builder::assign() returns it) is one
+    // of the writes of a force, of a procedural `assign` or of a net's resolver, with the
+    // places the mark names (OverrideMark). It adds no instruction, and the places it names
+    // are ones the statement emitted anyway. An `assign` so marked is not tested against
+    // the variable's `force` or `assign` state; the mark also reaches the scheduler trace.
     void mark_override(Index                store,
                        OverrideKind         kind,
                        std::optional<Place> state  = std::nullopt,
@@ -260,6 +255,11 @@ public:
     // (a Kind::Class), yielding the object handle (a 2-state 64-bit value). The
     // constructor call is emitted separately.
     Index class_new(Ref class_type, SourceLoc loc);
+    // As class_new, leaving all but the events zero for the class_reset of each class.
+    Index class_new_bare(Ref class_type, SourceLoc loc);
+    // Gives members [first, first + count) of the object body `body` their
+    // uninitialized values (LRM 8.7).
+    void class_reset(Place body, uint32_t first, uint32_t count, SourceLoc loc);
     // Dereference a class object handle value to the aggregate place rooted at the
     // object body. `handle` is the loaded handle value; `class_type` the Kind::Class
     // giving the body layout. A following member_select addresses a property.
@@ -285,32 +285,11 @@ public:
     // 1-bit equality of two whole unpacked aggregates or containers of `type`, `==` or
     // `===` by `mode`.
     Index agg_eq(Place lhs, Place rhs, Ref type, AggEqMode mode, SourceLoc loc);
-    // Dynamic-array operations on the handle place `arr` (LRM 7.5). new /
-    // delete / copy are statements; size yields a 32-bit int. Each emits its
-    // dedicated DynArray* tag. `array_type` is the interned DynArray type
-    // (element stride / slot).
+    // Operations on the handle place of a container. `array_type`, `queue_type` and
+    // `assoc_type` are its interned type.
     // arr = new[size] [ (init) ]: reallocate, copying from the source handle place
     // `init` when there is one.
     Index dyn_array_new(Place arr, Index size, std::optional<Place> init, Ref array_type, SourceLoc loc);
-    // arr.size(): current element count.
-    Index dyn_array_size(Place arr, Ref array_type, SourceLoc loc);
-    // arr.delete(): free storage, size -> 0.
-    Index dyn_array_delete(Place arr, Ref array_type, SourceLoc loc);
-    // dst = src: deep copy of another dynamic array (value semantics).
-    Index dyn_array_copy(Place dst, Place src, Ref array_type, SourceLoc loc);
-    // dst = src: deep copy of a QUEUE into a dynamic array (LRM 7.5.1's
-    // resizeable assignment; src is a queue handle place).
-    Index dyn_array_copy_queue(Place dst, Place src, Ref array_type, SourceLoc loc);
-    // arr.reverse() (LRM 7.12.2): reverse element order in place.
-    Index dyn_array_reverse(Place arr, Ref array_type, SourceLoc loc);
-    // arr.shuffle() (LRM 7.12.2): randomize element order via the process RNG.
-    Index dyn_array_shuffle(Place arr, Ref array_type, SourceLoc loc);
-    // Queue operations on the handle place `q` (LRM 7.10.2). size yields a value and
-    // pop* the element; push* / insert / delete / copy are statements. Each emits its
-    // dedicated Queue* tag. `queue_type` is the interned Queue type (element
-    // stride / slot / bound).
-    // q.size(): current element count (32-bit int).
-    Index queue_size(Place q, Ref queue_type, SourceLoc loc);
     // q.push_back(e) / q.push_front(e): append the element `elem`.
     Index queue_push(Place q, Operand elem, bool front, Ref queue_type, SourceLoc loc);
     // q.pop_back() / q.pop_front(): remove and return the tail / head element. An
@@ -318,23 +297,29 @@ public:
     Operand queue_pop(Place q, bool front, Ref queue_type, SourceLoc loc);
     // q.insert(idx, e): insert `elem` before position `idx`.
     Index queue_insert(Place q, Index idx, Operand elem, Ref queue_type, SourceLoc loc);
-    // q.delete(idx): remove the element at `idx`. q.delete(), with no `idx`: remove all.
-    Index queue_delete(Place q, std::optional<Index> idx, Ref queue_type, SourceLoc loc);
-    // dst = src: deep copy of another queue (value semantics).
-    Index queue_copy(Place dst, Place src, Ref queue_type, SourceLoc loc);
+    // q.delete(idx): remove the element at `idx`.
+    Index queue_delete(Place q, Index idx, Ref queue_type, SourceLoc loc);
     // dst <= src: nonblocking deep copy (staged in Active, moved into dst in the
     // NBA region).
-    Index handle_copy_nb(Place dst, Place src, Ref queue_type, SourceLoc loc);
-    // dst = src: deep copy of a dynamic array into a queue (src is a dynarray
-    // handle place).
-    Index queue_copy_dynarr(Place dst, Place src, Ref queue_type, SourceLoc loc);
+    Index handle_copy_nb(Place dst, Place src, SourceLoc loc);
     // Append src[lo:hi] (inclusive, i64 values; full-queue append passes lo = 0,
     // hi = INT64_MAX) onto the dst handle — a queue slice / concatenation operand.
     Index queue_append_range(Place dst, Place src, Index lo, Index hi, Ref queue_type, SourceLoc loc);
-    // q.reverse() (LRM 7.12.2): reverse element order in place.
-    Index queue_reverse(Place q, Ref queue_type, SourceLoc loc);
-    // q.shuffle() (LRM 7.12.2): randomize element order via the process RNG.
-    Index queue_shuffle(Place q, Ref queue_type, SourceLoc loc);
+    // The operations that every kind of container has. The type of the place says which it is.
+    // The number of elements (32-bit int).
+    Index container_size(Place box, SourceLoc loc);
+    // The method `delete()`: remove every element.
+    Index container_delete(Place box, SourceLoc loc);
+    // Empty `box` as the target of an assignment, which unlike `delete` allocates it where it
+    // is a missing entry of an associative array, and drops its own pattern default.
+    Index container_reset(Place box, SourceLoc loc);
+    // dst = src: deep copy (value semantics). A queue and a dynamic array can be copied to
+    // each other (LRM 7.5.1, 7.10.2).
+    Index container_copy(Place dst, Place src, SourceLoc loc);
+    // Reverse the elements of a queue or dynamic array (LRM 7.12.2).
+    Index container_reverse(Place box, SourceLoc loc);
+    // Shuffle them with the thread's RNG.
+    Index container_shuffle(Place box, SourceLoc loc);
     // Sort a queue or dynamic array (LRM 7.12.2) by the dynamic array `keys`, or by its
     // elements if there is none.
     Index container_sort(Place handle, std::optional<Place> keys, bool descending, SourceLoc loc);
@@ -344,19 +329,13 @@ public:
     // The place `a[key]`. The operation that uses it decides whether an absent entry is
     // allocated.
     Place assoc_select(Place a, Operand key, Ref assoc_type, SourceLoc loc);
-    // a.num() / a.size(): entry count (32-bit int).
-    Index assoc_num(Place a, Ref assoc_type, SourceLoc loc);
     // a.exists(key): 32-bit int 0/1.
     Index assoc_exists(Place a, Operand key, Ref assoc_type, SourceLoc loc);
-    // a.delete(key): remove one key if present. a.delete(), with no `key`: remove all.
-    Index assoc_delete(Place a, std::optional<Operand> key, Ref assoc_type, SourceLoc loc);
+    // a.delete(key): remove one key if present.
+    Index assoc_delete(Place a, Operand key, Ref assoc_type, SourceLoc loc);
     // The `'{default: v}` slot as a place (LRM 7.9.11): a Store into it sets the
     // value a read of an absent key yields.
     Place assoc_default(Place a, Ref assoc_type, SourceLoc loc);
-    // Whole-array replacement: drop every entry and the pattern default.
-    Index container_reset(Place box, Ref type, SourceLoc loc);
-    // dst = src: deep copy of another associative array (value semantics).
-    Index assoc_copy(Place dst, Place src, Ref assoc_type, SourceLoc loc);
     // a.first(k)/last(k)/next(k)/prev(k) (LRM 7.9.3): ordered traversal. `key`
     // is the key-variable place; returns 32-bit int 1 if a key was written,
     // 0 at the end. `which` selects first/last/next/prev.
@@ -429,20 +408,6 @@ public:
     Index str_putc(Place str, Index index, Index ch, SourceLoc loc);
     // s.substr(i, j): a new string value from the source string `str`.
     Index str_substr(Index str, Index i, Index j, SourceLoc loc);
-    // One row of the enum_name member table: the member's value as its must-plane
-    // bytes ((width+7)/8, little-endian; the same length for every row) and its
-    // source name.
-    struct EnumNameRow {
-        std::span<const uint8_t> value;
-        std::string_view         name;
-    };
-    // e.name(): a new string value naming the enum member whose value equals
-    // `val`. `members` is the value/source-name table in declaration order; the
-    // runtime byte-compares `val`'s must plane against each row. With
-    // `fmt_fallback` set, a value matching no member renders as a decimal leaf
-    // instead of "" — LRM 21.2.1.6's rule for `%p` of an enum, as against LRM
-    // 6.19.2's "" for `.name()`.
-    Index enum_name(Index val, std::span<const EnumNameRow> members, bool fmt_fallback, bool is_signed, SourceLoc loc);
     // Guard a tagged-union member access against the union's current tag (LRM
     // 11.9). `tag` is the extracted tag value, `expected` the accessed member's
     // fieldIndex, `is_write` true for an assignment, `member` the accessed
@@ -455,21 +420,9 @@ public:
                        std::string_view                  member,
                        std::span<const std::string_view> names,
                        SourceLoc                         loc);
-    // One member of the tagged_fmt_p table: its source name, its own payload width
-    // in bits (0 for a `void` member), and whether that payload is signed.
-    struct TaggedFmtRow {
-        std::string_view name;
-        uint32_t         width;
-        bool             is_signed;
-    };
-    // %p of a tagged union (LRM 21.2.1.6): a new string value holding
-    // `tag:value` for whichever member `value`'s tag selects. `width` is the flat
-    // value's total width and `tag_bits` its high discriminant bits.
-    Index tagged_fmt_p(Index                          value,
-                       uint32_t                       width,
-                       uint32_t                       tag_bits,
-                       std::span<const TaggedFmtRow>  members,
-                       SourceLoc                      loc);
+    // `value`, of type `type`, as a new string value: `%p` or, by `mode`, another form.
+    // `desc` is the PrintKind byte string of its source type.
+    Index format_p(const Operand& value, Ref type, std::string_view desc, FormatPMode mode, SourceLoc loc);
     // Packed cast of a string to target packed type `type`.
     Index str_to_packed(Index str, Ref type, SourceLoc loc);
 
@@ -662,10 +615,6 @@ public:
     // will meet a %t.
     Index sformat_dyn(Place dst, Index fmt_value, std::span<const FmtArg> args, uint64_t tick_scale, SourceLoc loc);
     Index sformatf_dyn(Index fmt_value, std::span<const FmtArg> args, uint64_t tick_scale, SourceLoc loc);
-    // %p of a queue / dynamic array: render `'{e0, e1, ...}` over the runtime
-    // element count. `handle` is the container place, `container_type` the
-    // interned Queue / DynArray type. Yields a new string value.
-    Index container_fmt_p(Place handle, Ref container_type, SourceLoc loc);
     // $ferror: write descriptor `fd`'s error message into the string at `dst`.
     // Yields the error code.
     Index ferror(Place dst, Index fd, SourceLoc loc);
@@ -683,7 +632,7 @@ public:
     // $finish / $stop: end the simulation and exit. `banner` is the compile-time
     // prefix "<file>:<line>: <task>"; `arg` is the diagnostic level (0/1/2, LRM
     // Table 20-1). No SSA operands.
-    Index finish(std::string_view banner, uint32_t arg, SourceLoc loc);
+    Index finish(std::string_view banner, uint32_t arg, SourceLoc loc, bool stop = false);
     // $exit (LRM 24.7): terminate every `initial` procedure of the program instance
     // the calling thread originates in, and all of their descendant threads. No SSA
     // operands and no payload -- the owning instance is resolved in the backend, off
@@ -714,9 +663,13 @@ public:
     // $fflush: flush the descriptor `handle`'s output buffers. The no-argument
     // form passes a constant 0 (the runtime flushes every open stream).
     Index fflush(Index handle, SourceLoc loc);
+    // Report an event of `kind` at `loc` when the 1-bit `predicate` is true.
+    Index report_if(Index predicate, ReportKind kind, SourceLoc loc);
     // $readmemh / $readmemb: load the file `filename` names into the array at
     // `target`, which `info` describes (ReadMemInfo; its `target` is set here).
     Index read_mem(Index filename, Place target, ReadMemInfo info, SourceLoc loc);
+    // $writememh / $writememb: write that array to the file.
+    Index write_mem(Index filename, Place target, ReadMemInfo info, SourceLoc loc);
     // $timeformat: set the %t format. `units`, `precision`, and `min_width` are
     // already-lowered value operands; `suffix` is a literal string appended after
     // the formatted number.
@@ -952,6 +905,12 @@ public:
 
     // The value of a formal. Only MIR has it: lowering reads the formal's Local.
     Index arg(uint32_t position, Ref type, SourceLoc loc);
+
+    // `place = value`, or `place <= value` with the update applied in the NBA region, whatever
+    // force or procedural `assign` owns the variable. Only MIR has them: lowering writes with
+    // hir::Builder::assign.
+    Index store(Place place, Index value, SourceLoc loc);
+    Index store_nb(Place place, Index value, SourceLoc loc);
 
     // Nonblocking assignment `lvalue <= value` to a variable a force or procedural
     // `assign` can own: the NBA region drops the update while `force_site`, or

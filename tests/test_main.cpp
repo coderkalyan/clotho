@@ -97,7 +97,10 @@ int run_design(const char* path) {
             rest.remove_prefix(std::min(line.size() + 1, rest.size()));
         }
     }
-    return clotho::ir::run_jit(*r.module, /*timings=*/nullptr, config, plusargs, clotho::loc_resolver(r));
+    // Windows' std::system returns the child's status, where -1 also means that nothing
+    // started, so a setup failure must not pass through as run_jit returns it.
+    return clotho::ir::process_status(
+      clotho::ir::run_jit(*r.module, /*timings=*/nullptr, config, plusargs, clotho::loc_resolver(r)));
 }
 
 // Lower-design child mode: lower the file through the driver, as the LRM suites'
@@ -192,7 +195,8 @@ int run_variant(int argc, char** argv) {
         std::fflush(stdout);
     }
     config.stop_time_fs = cm::stop_time_fs(ticks, r.module->tick_fs);
-    return clotho::ir::run_jit(*r.module, /*timings=*/nullptr, config, /*plusargs=*/{}, clotho::loc_resolver(r));
+    return clotho::ir::process_status(
+      clotho::ir::run_jit(*r.module, /*timings=*/nullptr, config, /*plusargs=*/{}, clotho::loc_resolver(r)));
 }
 
 // Tells the config-matrix suite which test case the designs it is handed belong to.
