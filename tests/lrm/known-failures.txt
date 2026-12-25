@@ -502,19 +502,8 @@ bug "coverpoint_value_bins/bins_function_state" #504 illegal code accepted
 bug "coverpoint_value_bins/bins_module_variable" #663 covergroup definition errors are reported at `new`, not at their line
 bug "coverpoint_value_bins/bins_size_variable" #663 covergroup definition errors are reported at `new`, not at their line
 bug "coverpoint_value_bins/cp_type_enum" #660 a coverpoint declared integral over an enum gets the enum's bins
-bug "coverpoint_value_bins/cp_type_implicit" #292 Coverage `bins` values wrap to the width of the coverpoint
 bug "coverpoint_value_bins/default_only" #661 a coverpoint with only a `default` bin also gets automatic bins
-bug "coverpoint_value_bins/range_dollar_signed" #292 Coverage `bins` values wrap to the width of the coverpoint
 bug "coverpoint_value_bins/open_array_duplicates" #662 `bins b[]` makes one bin for each repeat of a value
-bug "coverpoint_value_bins/resolve_coverpoint_type" #292 Coverage `bins` values wrap to the width of the coverpoint
-bug "coverpoint_value_bins/resolve_distribution" #292 Coverage `bins` values wrap to the width of the coverpoint
-bug "coverpoint_value_bins/resolve_range_clipped" #292 Coverage `bins` values wrap to the width of the coverpoint
-bug "coverpoint_value_bins/resolve_range_outside" #292 Coverage `bins` values wrap to the width of the coverpoint
-bug "coverpoint_value_bins/resolve_range_low_end_signed" #292 Coverage `bins` values wrap to the width of the coverpoint
-bug "coverpoint_value_bins/resolve_range_low_end" #292 Coverage `bins` values wrap to the width of the coverpoint, and #292 Coverage `bins` values wrap to the width of the coverpoint
-bug "coverpoint_value_bins/resolve_same_width" #292 Coverage `bins` values wrap to the width of the coverpoint
-bug "coverpoint_value_bins/resolve_signed" #292 Coverage `bins` values wrap to the width of the coverpoint, and #292 Coverage `bins` values wrap to the width of the coverpoint
-bug "coverpoint_value_bins/resolve_single_value" #292 Coverage `bins` values wrap to the width of the coverpoint
 bug "coverpoint_value_bins/set_name_visibility" #383 legal code rejected, and TODO: Functional coverage beyond constant integral bins sampled by one event
 bug "coverpoint_value_bins/set_module_variable" #663 covergroup definition errors are reported at `new`, not at their line
 bug "coverpoint_value_bins/with_module_variable" #663 covergroup definition errors are reported at `new`, not at their line
@@ -525,11 +514,7 @@ bug "coverage_options/illegal_weight_negative" #663 covergroup definition errors
 bug "coverage_options/illegal_weight_real" #504 illegal code accepted
 bug "coverage_options/option_struct_order" #664 reading a covergroup's whole `option` or `type_option` fails, and #383 legal code rejected, and TODO: Bit-level stream buffer, and TODO: Functional coverage beyond constant integral bins sampled by one event
 bug "coverage_computation/illegal_one_count_argument" #504 illegal code accepted
-bug "coverage_computation/point_auto_bins_ignored" #293 ignored and illegal values stay in other bins
-bug "coverage_computation/point_bin_ignored" #293 ignored and illegal values stay in other bins
-bug "coverage_computation/point_excluded_from_group" #293 ignored and illegal values stay in other bins
-bug "coverage_computation/point_weight_reassigned" #294 a coverpoint's `get_inst_coverage()` ignores the weight assigned to the instance
-bug "coverage_computation/point_zero_denominator" #293 ignored and illegal values stay in other bins
+bug "coverage_computation/point_zero_denominator" #709 a type query of a coverpoint uses the declared weight
 bug "coverage_computation/stop_clocking_event" #659 a covergroup's clocking event samples in Observed, not at the event
 bug "deferred_assertions/legal_ref_static_formal" #383 legal code rejected
 bug "literal_constants/int_illegal_decimal_mixed_x" #504 illegal code accepted

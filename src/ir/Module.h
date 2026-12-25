@@ -917,12 +917,7 @@ struct CoverPoint {
     uint32_t weight   = 1;
     uint32_t goal     = 100;
     uint32_t at_least = 1;
-    // Set when the bins were created automatically (LRM 19.5.3): the coverage
-    // denominator is then `auto_total` = MIN(auto_bin_max, 2^M), per 19.11.1,
-    // which can exceed the number of bins actually laid out.
-    bool     is_auto    = false;
-    uint32_t auto_total = 0;
-    bool     is_signed  = false;
+    bool     is_signed = false;
     // option.comment and type_option.comment (LRM 19.7, 19.7.1), shown in the
     // coverage report: empty when unset.
     std::string inst_comment;

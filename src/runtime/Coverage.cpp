@@ -535,11 +535,12 @@ Ratio point_ratio(const Inst* inst, uint32_t point) {
         const rt_cover_bin& bin = pt.bins[b];
         // The four exclusions, all of them explicit in the clause text: an
         // ignore_bins bin (19.5.5), an illegal_bins bin (19.5.6) and the `default`
-        // bin (19.5) are excluded from the coverage computation, and a bin left
-        // associated with no value or range after 19.5.7's resolution "contributes
-        // to neither the numerator nor the denominator" (19.11.1). The empty bin is
-        // retained rather than dropped because 19.11.3 matches bins across
-        // instances by NAME.
+        // bin (19.5) are excluded from the coverage computation, and a bin with no
+        // value left (19.5.5 to 19.5.7) is "excluded from both the numerator and the
+        // denominator" (19.11.1). That holds for automatic bins too, as 19.11.1's
+        // `auto[]` example says: the MIN(auto_bin_max, 2^M) of its formula counts
+        // the automatic bins before any is emptied. The empty bin is retained rather
+        // than dropped because 19.11.3 matches bins across instances by NAME.
         if (bin.kind != RT_COVER_BIN_NORMAL || bin.nranges == 0) {
             continue;
         }
@@ -549,20 +550,6 @@ Ratio point_ratio(const Inst* inst, uint32_t point) {
             r.covered += 1;
         }
     }
-    // 19.11.1: for automatically created bins the denominator is
-    // MIN(auto_bin_max, 2^M) -- the number of bins the coverpoint WOULD have had --
-    // not the number the tool kept. That is what makes an auto bin removed by
-    // ignore_bins lower the coverage instead of vanishing from it, which is
-    // exactly what 19.11.1's `auto[2,3] auto[4] auto[7]` example measures.
-    if (pt.is_auto != 0) {
-        r.total = pt.auto_total;
-    }
-    // 19.11.1 (d): the two out-counts of an item with nothing to measure are both
-    // zero, whatever the loop above happened to tally.
-    if (r.total == 0) {
-        r.covered = 0;
-    }
-    assert(r.covered <= r.total && "more covered bins than the coverage denominator");
     return r;
 }
 
@@ -1474,7 +1461,7 @@ extern "C" double rt_cover_point_coverage(uint64_t h, uint32_t point) {
     if (point >= ty.npoints) {
         return 0.0;
     }
-    return ratio_percent(point_ratio(inst, point), ty.points[point].weight);
+    return ratio_percent(point_ratio(inst, point), inst->popts[point].weight);
 }
 
 extern "C" int32_t rt_cover_point_covered(uint64_t h, uint32_t point) {
