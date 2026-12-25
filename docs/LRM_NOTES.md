@@ -3466,7 +3466,7 @@ Ruled by the LRM judges (Inferred).
 - `$cast` to an enum checks the value before converting it: with `enum bit [1:0] {A, B} e;`,
 `$cast(e, 5)` and `$cast(e, 1'bx)` return 0 and leave `e` alone. 6.24.2 asks "whether an expression
 lies within the enumeration values". Against it, converting first, as for a static cast, would make
-5 into `B`. Deviation: Clotho converts first (#758).
+5 into `B`.
 - `$cast` between an `int` and a 32-bit unpacked struct returns 0, and as a task is a run-time
 error: "the arguments are singular" is true only when both are, so the pair needs assignment
 compatibility. Against it, the static cast is legal. Deviation: Clotho refuses a struct (#726).

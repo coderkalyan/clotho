@@ -547,7 +547,6 @@ bug "type_compatibility_and_casting/chandle_event" #504 illegal code accepted
 bug "type_compatibility_and_casting/chandle_not" #504 illegal code accepted
 bug "type_compatibility_and_casting/dyncast_discarded" #745 `void'($cast(...))` stops the run when the cast fails
 bug "type_compatibility_and_casting/dyncast_enum_member" #842 `$cast` to a packed structure does not check its enum members
-bug "type_compatibility_and_casting/dyncast_enum_value" #758 `$cast` to an enum converts the value before checking it
 bug "type_compatibility_and_casting/dyncast_tagged_union" #758 `$cast` to an enum converts the value before checking it
 bug "type_compatibility_and_casting/match_packed_shape" #759 `type(logic)` and `type(logic [0:0])` compare equal
 bug "type_compatibility_and_casting/bitstream_wide" #744 a bit-stream cast between two aggregate types is refused or crashes

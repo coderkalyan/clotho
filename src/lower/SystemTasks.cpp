@@ -1318,6 +1318,40 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, hir:
     return b.load(acc.lv(b, l), l);
 }
 
+// 1-bit test that `v`, of the integral type `ty`, equals a member of `et` bit for bit (case
+// equality, so an x or z bit equals no member). A member is extended to the width of `ty` by its
+// own signedness.
+ir::Index Lowerer::enum_member_test(ir::Index v, ir::Ref ty, const slang::ast::EnumType& et, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Ref   bit1  = make_int_type(1, false);
+    const ir::Index one   = b.constant(module_.pool.put_int(bit1, 1), l);
+    ir::Index       valid = b.constant(module_.pool.put_int(bit1, 0), l);
+    for (const EnumMember& m : enum_members(et)) {
+        const ir::Index mc = b.constant(svint_to_ref(m.value, ty), l);
+        valid              = b.select(b.binary(hir::Inst::Tag::CaseEq, v, mc, l), one, valid, l);
+    }
+    return valid;
+}
+
+// 1-bit test that the source `sv` of type `st` lies within the values of the enum type `dt`
+// (LRM 6.24.2). An integral source is compared with each member as the operands of `==` are
+// (LRM 11.8.2): both extended to the wider width, each by its own signedness, then compared bit
+// for bit. A real source lies within the values only when it is a member exactly, so its rounded
+// value must convert back to the source unchanged.
+ir::Index Lowerer::enum_source_valid(ir::Index sv, const slang::ast::Type& st, const slang::ast::Type& dt, hir::Builder& b, ir::SourceLoc l) {
+    using T                        = hir::Inst::Tag;
+    const slang::ast::EnumType& et = dt.as<slang::ast::EnumType>();
+    if (st.isFloating()) {
+        const ir::Index iv   = coerce(sv, st, lower_type(dt), b, l);
+        const ir::Index back = coerce(iv, dt, lower_type(st), b, l);
+        return b.binary(T::Land, b.binary(T::FEq, back, sv, l), enum_member_test(iv, lower_type(dt), et, b, l), l);
+    }
+    const bool four = module_.pool.layout(lower_type(st)).domain == ir::Domain::Four ||
+                      module_.pool.layout(lower_type(dt)).domain == ir::Domain::Four;
+    const uint32_t width = std::max(static_cast<uint32_t>(st.getBitWidth()), static_cast<uint32_t>(et.bitWidth));
+    const ir::Ref  wide  = make_int_type(width, four);
+    return enum_member_test(coerce(sv, st, wide, b, l, st.isSigned()), wide, et, b, l);
+}
+
 // A failed $cast called as a task is a run-time error (LRM 6.24.2), reported
 // and terminated through the same severity + finish pair `$fatal` uses. The
 // function form never reports: it answers 0.
@@ -1444,8 +1478,9 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, hir::Builder& b, bool 
         }
         return int0;
     }
-    const ir::Index conv = lower_converted(src_expr, *dest_expr.type, src_expr.type->isSigned(), b, l);
-    const ir::Ref   bit1 = make_int_type(1, false);
+    // The source is lowered once. Its value decides validity and the converted value is stored.
+    const ir::Index sv   = lower_expr(src_expr, b);
+    const ir::Index conv = convert_lowered(sv, src_expr, *dest_expr.type, src_expr.type->isSigned(), b, l);
     // The task form reports a failure; the function form answers 0.
     const auto assign_if_valid = [&](ir::Index valid) {
         store_if(valid, conv);
@@ -1454,17 +1489,8 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, hir::Builder& b, bool 
         }
         return b.select(valid, int1, int0, l);
     };
-    if (const auto* et = dt.as_if<slang::ast::EnumType>()) {
-        // Enum destination (LRM 6.19.3): succeed only if the value is a legal
-        // member. valid = OR over members of (conv === member).
-        ir::Index       valid = b.constant(module_.pool.put_int(bit1, 0), l);
-        const ir::Index one   = b.constant(module_.pool.put_int(bit1, 1), l);
-        for (const EnumMember& m : enum_members(*et)) {
-            const ir::Index mc = b.constant(svint_to_ref(m.value, dest_ty), l);
-            const ir::Index eq = b.binary(hir::Inst::Tag::CaseEq, conv, mc, l);
-            valid              = b.select(eq, one, valid, l);
-        }
-        return assign_if_valid(valid);
+    if (dt.as_if<slang::ast::EnumType>()) {
+        return assign_if_valid(enum_source_valid(sv, st, dt, b, l));
     }
     if (packed_has_tagged_union(dt)) {
         // NOTE: a bit pattern is a packed tagged union only if its tag names a member

@@ -4686,6 +4686,8 @@ private:
     // A packed value holding a packed tagged union whose tag names no member is not a value
     // of the type ($cast, docs/LRM_NOTES.md note 76).
     bool      packed_has_tagged_union(const slang::ast::Type& ct);
+    ir::Index enum_member_test(ir::Index v, ir::Ref ty, const slang::ast::EnumType& et, hir::Builder& b, ir::SourceLoc l);
+    ir::Index enum_source_valid(ir::Index sv, const slang::ast::Type& st, const slang::ast::Type& dt, hir::Builder& b, ir::SourceLoc l);
     ir::Index packed_tags_valid(ir::Index v, const slang::ast::Type& ct, hir::Builder& b, ir::SourceLoc l);
     // every instance.
     struct ScopeName {
@@ -5387,6 +5389,13 @@ private:
                              WriteWhen                               when = {});
 
     ir::Index lower_converted(const Expression&       operand,
+                              const slang::ast::Type& to,
+                              bool                    sign_extend,
+                              hir::Builder&           b,
+                              ir::SourceLoc           l);
+
+    ir::Index convert_lowered(ir::Index               v,
+                              const Expression&       operand,
                               const slang::ast::Type& to,
                               bool                    sign_extend,
                               hir::Builder&           b,

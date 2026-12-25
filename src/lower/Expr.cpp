@@ -11,10 +11,21 @@ ir::Index Lowerer::lower_converted(const Expression&       operand,
                                    bool                    sign_extend,
                                    hir::Builder&           b,
                                    ir::SourceLoc           l) {
+    return convert_lowered(lower_expr(operand, b), operand, to, sign_extend, b, l);
+}
+
+// Convert `v`, the value of `operand` already lowered, to `to`. The caller lowers the
+// operand once and may test `v` before it converts (lower_cast).
+ir::Index Lowerer::convert_lowered(ir::Index               v,
+                                   const Expression&       operand,
+                                   const slang::ast::Type& to,
+                                   bool                    sign_extend,
+                                   hir::Builder&           b,
+                                   ir::SourceLoc           l) {
     const bool to_str   = to.isString();
     const bool from_str = is_string_expr(operand);
     if (to_str && from_str) {
-        return lower_expr(operand, b); // identity
+        return v; // identity
     }
     if (to_str) {
         // A literal folds at compile time (its \0 bytes dropped);
@@ -26,7 +37,7 @@ ir::Index Lowerer::lower_converted(const Expression&       operand,
         if (!operand.type->isIntegral()) {
             unsupported("unsupported conversion to string");
         }
-        return b.unary(hir::Inst::Tag::StrFromPacked, lower_expr(operand, b), l);
+        return b.unary(hir::Inst::Tag::StrFromPacked, v, l);
     }
     if (from_str) {
         // string -> packed integral: characters pack MSB-first,
@@ -34,7 +45,7 @@ ir::Index Lowerer::lower_converted(const Expression&       operand,
         if (!to.isIntegral()) {
             unsupported("unsupported conversion from string");
         }
-        return b.str_to_packed(lower_expr(operand, b), lower_type(to), l);
+        return b.str_to_packed(v, lower_type(to), l);
     }
     if (is_handle_expr(operand) && !to.getCanonicalType().isUnpackedArray()) {
         // TODO: bit-stream cast from a dynamic array / queue to a
@@ -45,7 +56,7 @@ ir::Index Lowerer::lower_converted(const Expression&       operand,
         // temporary return handle).
         unsupported("bit-stream cast from a dynamic array or queue to a packed type is not supported");
     }
-    return coerce(lower_expr(operand, b), *operand.type, lower_type(to), b, l, sign_extend);
+    return coerce(v, *operand.type, lower_type(to), b, l, sign_extend);
 }
 
 // Lower an expression as an rvalue, returning the SSA value index.
