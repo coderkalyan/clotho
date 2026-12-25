@@ -2097,3 +2097,32 @@ TEST_CASE("an operation that writes nothing in queue element $+1 appends nothing
            "'{'{1}, '{2}, '{3}, '{}} '{'{0, 1}, '{0, 0}} '{\"5\"} 3\n"
            "'{5, 6}\n");
 }
+
+// A mailbox method takes its argument by `ref` (15.4.5), so, as for any `ref`, a queue element
+// [$+1] is detached and the queue does not grow (docs/LRM_NOTES.md, note 226).
+TEST_CASE("a mailbox method does not append to a queue") {
+    CHECK(run_capture(R"(
+        module m;
+            mailbox #(int) mb = new;
+            int q[$], r[$] = {1};
+            initial begin
+                int got;
+                got = mb.try_get(q[$+1]);
+                mb.put(7);
+                mb.peek(q[$+1]);
+                mb.get(q[$+1]);
+                $display("%p %0d %0d", q, got, mb.num());
+                // The element asked for while missing stays unwritten once it exists.
+                fork mb.get(r[1]); join_none
+                #1 r.push_back(2);
+                mb.put(8);
+                #1 $display("%p %0d", r, mb.num());
+                mb.put(9);
+                mb.get(r[0]);
+                $display("%p", r);
+            end
+        endmodule
+    )") == "'{} 0 0\n"
+           "'{1, 2} 0\n"
+           "'{9, 2}\n");
+}

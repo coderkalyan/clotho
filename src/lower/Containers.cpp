@@ -844,7 +844,16 @@ ir::Place Lowerer::var_elem_select(const ElementSelectExpression& es,
     const ir::Ref arr_ty = lower_type(*es.value().type);
     const Restore<std::optional<ir::Place>> dollar_guard(
       queue_dollar_, is_queue(es.value()) ? std::optional(base) : queue_dollar_);
-    const ir::Place sel = b.elem_select(base, lower_index(es.selector(), b), arr_ty, l);
+    ir::Index index = lower_index(es.selector(), b);
+    if (binding_reference_ && is_queue(es.value())) {
+        // An element that is not there now stays unwritten, however the queue grows.
+        const ir::Ref   ity     = make_int_type(64, false);
+        const ir::Index at      = b.convert(index, ity, /*sign_extend=*/true, l);
+        const ir::Index size    = b.convert(b.container_size(base, l), ity, /*sign_extend=*/true, l);
+        const ir::Index missing = b.binary(hir::Inst::Tag::SGe, at, size, l);
+        index = b.select(missing, b.constant(module_.pool.put_int(ity, UINT64_MAX), l), at, l);
+    }
+    const ir::Place sel = b.elem_select(base, index, arr_ty, l);
     // The select carries the extent of what was indexed, so a bounds report
     // can underline `grid[a]` under the `[b]` of `grid[a][b]` rather than
     // guess the width from the array's name.

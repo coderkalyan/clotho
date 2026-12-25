@@ -7060,6 +7060,9 @@ private:
     // The queue whose index or range bounds are being lowered, where `$` is its last index
     // (LRM 7.10.1). Nullopt outside them; scoped by Restore, never assigned bare.
     std::optional<ir::Place> queue_dollar_;
+    // Whether the place being lowered is bound by reference where no `ref` formal does it, as
+    // a mailbox method's destination is. Scoped by Restore.
+    bool binding_reference_ = false;
     // The object under construction while a non-static property's DECLARATION
     // initializer is lowered, plus the allocated class type that selects its vtable
     // layout. LRM 8.7 runs those initializers as part of construction ("each

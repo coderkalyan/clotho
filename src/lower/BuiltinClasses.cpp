@@ -659,6 +659,12 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
     };
     // Assign one retrieved message, a value or the place of one, to the destination, which has
     // its type.
+    // Binds the destination at the call, as passing it by reference does (LRM 13.5.2): a queue
+    // element that is not there then takes no message (docs/LRM_NOTES.md, note 226).
+    const auto bind_ref = [&](const Expression& e) {
+        const Restore<bool> by_reference(binding_reference_, true);
+        return bind_place(e, b);
+    };
     const auto deliver = [&](const AssignTarget& to, const ir::Operand& msg) {
         if (const auto* place = std::get_if<ir::Place>(&msg)) {
             write_target_from(to, *place, *to.expr->type, b, l);
@@ -700,7 +706,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         // mailbox only -- here slang has already type-checked the actual.
         const bool         consume = sub.name == "try_get";
         const Expression&  d       = dest();
-        const AssignTarget dst     = bind_place(d, b);
+        const AssignTarget dst     = bind_ref(d);
         const ir::Place    res     = make_arg_temp(int_ty, b, l);
         const ir::Index    avail   = has_msg();
         b.open_region();
@@ -748,7 +754,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
     if (sub.name == "get") {
         const uint32_t                 site  = sync_site_seq_++;
         // The argument is a `ref` (LRM 13.5.2): the call names it, not the end of the wait.
-        const AssignTarget             dst   = bind_place(dest(), b);
+        const AssignTarget             dst   = bind_ref(dest());
         const std::array<ir::Place, 2> qw    = qwords(kMbxGetHead, kMbxGetTail);
         const ir::Index                empty = qempty(kMbxGetHead);
         emit_sync_park_loop(site, qw, empty, [&] { return has_msg(); }, /*require_head=*/true, b, l);
@@ -765,7 +771,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         // starve nobody. Hence its own queue, woken as a set, and a fast path
         // that only asks whether a message is there.
         const uint32_t     site = sync_site_seq_++;
-        const AssignTarget dst  = bind_place(dest(), b);
+        const AssignTarget dst  = bind_ref(dest());
         const ir::Index    any  = b.constant(module_.pool.put_int(make_int_type(1, false), 1), l);
         emit_sync_park_loop(site, qwords(kMbxPeekHead, kMbxPeekTail), any, [&] { return has_msg(); },
                             /*require_head=*/false, b, l);
