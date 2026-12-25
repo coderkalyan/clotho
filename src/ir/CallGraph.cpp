@@ -20,9 +20,8 @@ namespace {
 // never dispatched through.
 class Dispatch {
 public:
-    Dispatch(const Module& mod, bool complete)
-      : mod_(mod)
-      , complete_(complete) {
+    explicit Dispatch(const Module& mod)
+      : mod_(mod) {
         // A class interned by several tops has several Refs and one type id.
         for (const ClassDesc& desc : mod.class_descs()) {
             type_ids_.emplace(static_cast<uint32_t>(desc.class_ref), desc.type_id);
@@ -49,7 +48,7 @@ public:
         const bool                    iface = vci.iface_index != kNoIface;
         const std::optional<uint32_t> id    = iface ? mod_.iface_type_id(vci.class_ref) : type_id(vci.class_ref);
         if (!id) {
-            assert(!complete_ && "an interface dispatch names an interface class");
+            assert(mod_.incomplete() && "an interface dispatch names an interface class");
             return std::nullopt;
         }
         return uint64_t{ iface } << 63 | uint64_t{ *id } << 32 | (iface ? vci.iface_index : vci.slot);
@@ -82,12 +81,11 @@ public:
 private:
     std::optional<uint32_t> type_id(Ref class_ref) const {
         const auto it = type_ids_.find(static_cast<uint32_t>(class_ref));
-        assert((it != type_ids_.end() || !complete_) && "every class has a descriptor");
+        assert((it != type_ids_.end() || mod_.incomplete()) && "every class has a descriptor");
         return it == type_ids_.end() ? std::nullopt : std::optional{ it->second };
     }
 
     const Module&                                                         mod_;
-    [[maybe_unused]] const bool                                           complete_;
     ankerl::unordered_dense::map<uint32_t, uint32_t>                      type_ids_;
     ankerl::unordered_dense::map<uint32_t, std::vector<const ClassDesc*>> subclasses_;
     ankerl::unordered_dense::map<uint32_t, std::vector<const ClassDesc*>> implementers_;
@@ -95,9 +93,9 @@ private:
 
 } // namespace
 
-CallGraph::CallGraph(const Module& mod, bool complete)
+CallGraph::CallGraph(const Module& mod)
   : mod_(mod) {
-    const Dispatch dispatch{ mod, complete };
+    const Dispatch dispatch{ mod };
     // Per dispatch key, the set of the calls that share it.
     ankerl::unordered_dense::map<uint64_t, uint32_t> dispatched;
 

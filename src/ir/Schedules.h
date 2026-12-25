@@ -10,7 +10,8 @@
 
 #pragma once
 
-#include <optional>
+#include <cstdint>
+#include <vector>
 
 #include "ir/Ir.h"
 #include "ir/Module.h"
@@ -29,5 +30,18 @@ struct CallerDesc {
 };
 
 const CallerDesc& describe(CallerKind kind);
+
+// A call, or a statement, that breaks LRM 13.4.4 however the run goes.
+struct ScheduleViolation {
+    // The thread that makes it. Unset: a subroutine that forks is exported through DPI,
+    // which Clotho does not support (#336).
+    CallerKind kind;
+    SourceLoc  at;   // the call
+    SourceLoc  site; // the statement that schedules, `at` itself when the thread writes it
+};
+
+// The one pass over LRM 13.4.4: returns every certain violation and marks in `m` what the
+// run must check.
+std::vector<ScheduleViolation> check_schedules(Module& m);
 
 } // namespace clotho::ir

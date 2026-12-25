@@ -56,9 +56,9 @@ struct CallSite {
 
 class CallGraph {
 public:
-    // Every class of a module whose lowering succeeded has a descriptor, which is asserted
-    // when `complete`. Without it, a virtual call on a class with none can run nothing.
-    explicit CallGraph(const Module& mod, bool complete = true);
+    // Every class of a module whose lowering succeeded has a descriptor. In one that is
+    // Module::incomplete, a virtual call on a class with none can run nothing.
+    explicit CallGraph(const Module& mod);
 
     // The body's call sites, in instruction order.
     std::span<const CallSite> sites(FunctionId from) const;

@@ -8,9 +8,6 @@
 #include <slang/parsing/Parser.h>
 #include <slang/parsing/Preprocessor.h>
 
-#include <functional>
-
-#include "ir/CallGraph.h"
 #include "ir/Schedules.h"
 #include "ir/Verify.h"
 namespace clotho {
@@ -390,239 +387,18 @@ void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vect
     }
 }
 
-// LRM 13.4.4: a function may schedule an event that cannot become active until after it has
-// returned -- by a nonblocking assignment, `->>`, a clocking drive or `fork … join_none`
-// (ir/Schedules.h) -- and calling one is allowed "provided that the thread calling the
-// function is created by an initial procedure, always procedure, or fork block from one of
-// those procedures and in a context in which a side effect is allowed", with an error at
-// compile time or run time otherwise.
-//
-// The offending pair is (scheduling body, calling context) and neither half can see the
-// other -- a function is lowered once and knows nothing of its callers -- so it is answered
-// here, once, over the whole lowered call graph. A call that reaches a scheduling statement
-// whatever path it takes is a compile-time error at the call. One that only may is accepted,
-// and marked for the backend to stop the run at the statement if it is reached.
-
-// Which functions reach a statement matching a predicate on every path, a call of one being
-// certain to when every body it can run is.
-class Certain {
-public:
-    using Direct = std::function<bool(const ir::Ir&, ir::Index)>;
-
-    Certain(const ir::Module&        m,
-            const ir::CallGraph&     calls,
-            ir::EdgeKind             followed,
-            const Direct&            direct,
-            const std::vector<bool>& may)
-      : followed_(followed)
-      , direct_(direct)
-      , function_(m.function_count(), ir::SourceLoc{ 0 })
-      , set_(calls.set_count(), ir::SourceLoc{ 0 }) {
-        // Per set a body calls, how many of its members are yet to be certain, and the
-        // functions that call it; per function, the sets it is in.
-        const auto                         nfn = static_cast<uint32_t>(m.function_count());
-        std::vector<uint32_t>              waiting(calls.set_count(), 0);
-        std::vector<std::vector<uint32_t>> callers(calls.set_count());
-        std::vector<std::vector<uint32_t>> member_of(nfn);
-        std::vector<bool>                  met(calls.set_count(), false);
-        const auto                         meet = [&](const ir::CallSite& s) {
-            if (!ir::intersects(s.kind, followed) || met[s.set]) {
-                return;
-            }
-            met[s.set]                               = true;
-            const std::span<const ir::FunctionId> to = calls.targets(s);
-            waiting[s.set]                           = static_cast<uint32_t>(to.size());
-            for (const ir::FunctionId t : to) {
-                member_of[static_cast<uint32_t>(t)].push_back(s.set);
-            }
-        };
-        for (uint32_t f = 0; f < nfn; ++f) {
-            for (const ir::CallSite& s : calls.sites(static_cast<ir::FunctionId>(f))) {
-                meet(s);
-                if (ir::intersects(s.kind, followed)) {
-                    callers[s.set].push_back(f);
-                }
-            }
-        }
-        for (const ir::Process& p : m.processes()) {
-            std::ranges::for_each(calls.sites(p), meet);
-        }
-        // Only a function that may reach one is walked, and again when a set it calls
-        // becomes certain. Each becomes certain once, so this ends.
-        std::vector<uint32_t> work;
-        std::vector<bool>     queued(nfn, false);
-        for (uint32_t f = 0; f < nfn; ++f) {
-            if (may[f]) {
-                work.push_back(f);
-                queued[f] = true;
-            }
-        }
-        for (size_t k = 0; k < work.size(); ++k) {
-            const uint32_t f = work[k];
-            queued[f]        = false;
-            if (function_[f] != ir::SourceLoc{ 0 }) {
-                continue;
-            }
-            const ir::Ir& ir = m.function(static_cast<ir::FunctionId>(f)).ir;
-            const Walk    w  = walk(ir, calls.sites(static_cast<ir::FunctionId>(f)), ir.root());
-            if (!w.certain) {
-                continue;
-            }
-            function_[f] = w.site;
-            for (const uint32_t s : member_of[f]) {
-                if (--waiting[s] != 0) {
-                    continue;
-                }
-                set_[s] = w.site;
-                for (const uint32_t c : callers[s]) {
-                    if (!queued[c] && function_[c] == ir::SourceLoc{ 0 }) {
-                        queued[c] = true;
-                        work.push_back(c);
-                    }
-                }
-            }
-        }
-    }
-
-    // The statement a call at `s` is certain to reach, or SourceLoc{0}.
-    ir::SourceLoc call(const ir::CallSite& s) const {
-        return set_[s.set];
-    }
-
-    // The statement `ir`, whose call sites are `sites`, is certain to reach itself, without
-    // a call, or SourceLoc{0}.
-    ir::SourceLoc own(const ir::Ir& ir) const {
-        const Walk w = walk(ir, {}, ir.root());
-        return w.certain ? w.site : ir::SourceLoc{ 0 };
-    }
-
-private:
-    struct Walk {
-        bool          certain     = false; // every path reaches one before it leaves
-        bool          leaves      = false; // some path may leave the body first
-        bool          leaves_loop = false; // some path may `break` or `continue` first
-        ir::SourceLoc site        = ir::SourceLoc{ 0 };
-
-        void take_exits(const Walk& other) {
-            leaves      = leaves || other.leaves;
-            leaves_loop = leaves_loop || other.leaves_loop;
-        }
-    };
-
-    // Two regions of which one runs.
-    static Walk both(Walk a, const Walk& b) {
-        a.certain = a.certain && b.certain;
-        a.take_exits(b);
-        return a;
-    }
-
-    Walk walk(const ir::Ir& ir, std::span<const ir::CallSite> sites, std::span<const ir::Index> region) const {
-        Walk out;
-        for (const ir::Index i : region) {
-            // Reached on every path through the region so far.
-            const bool sure  = !out.leaves && !out.leaves_loop;
-            const auto reach = [&](ir::SourceLoc site) {
-                out.certain = true;
-                out.site    = site;
-                return out;
-            };
-            if (sure && direct_(ir, i)) {
-                return reach(ir.loc(i));
-            }
-            const ir::Inst::Payload& p = ir.payload(i);
-            switch (ir.tag(i)) {
-                case ir::Inst::Tag::Call:
-                case ir::Inst::Tag::TaskCall:
-                case ir::Inst::Tag::CallVirtual:
-                case ir::Inst::Tag::TaskCallVirtual:
-                    for (auto s = std::ranges::lower_bound(sites, i, {}, &ir::CallSite::at);
-                         s != sites.end() && s->at == i;
-                         ++s) {
-                        if (sure && ir::intersects(s->kind, followed_) && call(*s) != ir::SourceLoc{ 0 }) {
-                            return reach(call(*s));
-                        }
-                    }
-                    break;
-                case ir::Inst::Tag::Ret:
-                case ir::Inst::Tag::Finish:
-                case ir::Inst::Tag::Disable:
-                case ir::Inst::Tag::DisableRemote:
-                case ir::Inst::Tag::DisableAbort:
-                    out.leaves = true;
-                    break;
-                case ir::Inst::Tag::Break:
-                case ir::Inst::Tag::Continue:
-                    out.leaves_loop = true;
-                    break;
-                case ir::Inst::Tag::Cond: {
-                    const auto r   = ir.extra_data<ir::Regions>(p.op_extra.extra);
-                    const Walk arm = both(walk(ir, sites, ir.region(r.then_)), walk(ir, sites, ir.region(r.else_)));
-                    if (sure && arm.certain) {
-                        return reach(arm.site);
-                    }
-                    out.take_exits(arm);
-                    break;
-                }
-                case ir::Inst::Tag::SelectLazy: {
-                    const auto r   = ir.extra_data<ir::SelectLazy>(p.op_extra.extra);
-                    const Walk arm = both(walk(ir, sites, ir.region(r.then_)), walk(ir, sites, ir.region(r.else_)));
-                    if (sure && arm.certain) {
-                        return reach(arm.site);
-                    }
-                    out.take_exits(arm);
-                    break;
-                }
-                case ir::Inst::Tag::Switch: {
-                    // The default counts as an arm, and an empty one reaches nothing.
-                    const auto     info      = ir.extra_data<ir::SwitchInfo>(p.op_extra.extra);
-                    Walk           arms      = walk(ir, sites, ir.region(info.default_));
-                    constexpr auto kArmWords = sizeof(ir::SwitchArm) / sizeof(uint32_t);
-                    for (size_t k = 0; k < ir.region(info.arms).size(); k += kArmWords) {
-                        const auto at = static_cast<ir::ExtraIndex>(static_cast<size_t>(info.arms.start) + k);
-                        arms          = both(arms, walk(ir, sites, ir.region(ir.extra_data<ir::SwitchArm>(at).body)));
-                    }
-                    if (sure && arms.certain) {
-                        return reach(arms.site);
-                    }
-                    out.take_exits(arms);
-                    break;
-                }
-                case ir::Inst::Tag::NamedBlock: {
-                    const Walk body = walk(ir, sites, ir.region(ir.extra_data<ir::BlockInfo>(p.extra).body));
-                    if (sure && body.certain) {
-                        return reach(body.site);
-                    }
-                    out.take_exits(body);
-                    break;
-                }
-                case ir::Inst::Tag::Loop: {
-                    const auto info = ir.extra_data<ir::LoopInfo>(p.extra);
-                    // The test runs at least once, or first the body does (`do`); the
-                    // body of any other loop may never run.
-                    const Walk first = walk(ir, sites, ir.region(info.bottom_test != 0 ? info.body : info.cond));
-                    if (sure && first.certain) {
-                        return reach(first.site);
-                    }
-                    out.leaves = out.leaves || first.leaves || walk(ir, sites, ir.region(info.body)).leaves ||
-                                 walk(ir, sites, ir.region(info.step)).leaves;
-                    break;
-                }
-                default:
-                    break;
-            }
-        }
-        return out;
-    }
-
-    ir::EdgeKind               followed_;
-    Direct                     direct_;
-    std::vector<ir::SourceLoc> function_;
-    std::vector<ir::SourceLoc> set_;
-};
-
 // An error at `at`, where `kind` calls a function that schedules an event at `site` (or does
 // so itself, when the two are one).
-void report_bad_spawn(ir::CallerKind kind, ir::SourceLoc at, ir::SourceLoc site, std::vector<Diagnostic>& out) {
+void report_violation(const ir::ScheduleViolation& v, std::vector<Diagnostic>& out) {
+    const auto [kind, at, site] = v;
+    if (kind == ir::CallerKind::Unset) {
+        out.push_back(LowerError{ ErrorReason::Unsupported,
+                                  "exporting through DPI a subroutine that forks a process is not supported: "
+                                  "an export runs with no thread the process could belong to",
+                                  ir::SourceSpan{ site, site } }
+                        .diagnostic());
+        return;
+    }
     Diagnostic d = LowerError{
         ErrorReason::Illegal,
         "a function that schedules an event (nonblocking assignment, `->>`, clocking drive or "
@@ -638,160 +414,6 @@ void report_bad_spawn(ir::CallerKind kind, ir::SourceLoc at, ir::SourceLoc site,
                                       .span     = ir::SourceSpan{ site, site } });
     }
     out.push_back(std::move(d));
-}
-
-// The one pass over LRM 13.4.4: report every certain violation, and mark in `m` every body
-// that the run must check.
-//
-// Exporting through DPI a subroutine that forks is refused whatever calls it: LRM 13.4.4
-// judges the thread that makes a call, and C called from an initial procedure carries that
-// thread into an export, while Clotho enters an export with no thread to fork from (#336).
-//
-// `classes_complete` is false for a module whose lowering failed, where a class may lack its
-// descriptor and no virtual call is judged.
-void check_spawn_roots(ir::Module& m, bool classes_complete, std::vector<Diagnostic>& out) {
-    const ir::EdgeKind followed =
-      classes_complete ? ir::EdgeKind::Direct | ir::EdgeKind::VirtualAll : ir::EdgeKind::Direct;
-    // A call of any kind, and what C code entered from one can call.
-    const ir::EdgeKind reaching  = followed | ir::EdgeKind::ForkChild | ir::EdgeKind::DpiExport;
-    const auto         is_fork   = [](const ir::Ir& ir, ir::Index i) { return ir.tag(i) == ir::Inst::Tag::Fork; };
-    const auto         schedules = [&](const ir::Ir& ir, ir::Index i) { return ir::schedules_event(m, ir, i); };
-    const auto         first_at  = [](const ir::Ir& ir, const auto& pred) -> std::optional<ir::Index> {
-        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-            if (pred(ir, static_cast<ir::Index>(k))) {
-                return static_cast<ir::Index>(k);
-            }
-        }
-        return std::nullopt;
-    };
-
-    // The functions with a scheduling statement (a fork counts). Without one no call can
-    // schedule, and only the `fork` a process writes itself is left.
-    std::vector<ir::FunctionId> events;
-    std::vector<ir::FunctionId> forks;
-    for (uint32_t f = 0; f < m.function_count(); ++f) {
-        const ir::Ir& ir = m.function(static_cast<ir::FunctionId>(f)).ir;
-        if (first_at(ir, schedules)) {
-            events.push_back(static_cast<ir::FunctionId>(f));
-            if (first_at(ir, is_fork)) {
-                forks.push_back(static_cast<ir::FunctionId>(f));
-            }
-        }
-    }
-    const bool forking_process = std::ranges::any_of(m.processes(), [&](const ir::Process& p) {
-        return p.caller_kind != ir::CallerKind::Allowed && first_at(p.ir, is_fork).has_value();
-    });
-    if (events.empty() && !forking_process) {
-        return;
-    }
-
-    const ir::CallGraph     calls{ m, classes_complete };
-    const std::vector<bool> may_event = calls.reached_by(events, reaching);
-    const std::vector<bool> may_fork  = calls.reached_by(forks, reaching);
-    const Certain           certain_event(m, calls, followed, schedules, may_event);
-    const Certain           certain_fork(m, calls, followed, is_fork, may_fork);
-    // Forbidden bodies' callees, from which the statements to check are reached.
-    std::vector<ir::FunctionId> entered;
-
-    // Judges the calls of one forbidden body: reports the first that is certain to
-    // schedule, else says whether one may, and notes what it enters.
-    const auto judge = [&](std::span<const ir::CallSite> sites, ir::CallerKind kind, bool& refused) {
-        const bool               forks_only = ir::describe(kind).forks_only;
-        const Certain&           certain    = forks_only ? certain_fork : certain_event;
-        const std::vector<bool>& may        = forks_only ? may_fork : may_event;
-        bool                     any        = false;
-        for (const ir::CallSite& s : sites) {
-            if (!ir::intersects(s.kind, followed)) {
-                continue;
-            }
-            if (certain.call(s) != ir::SourceLoc{ 0 }) {
-                report_bad_spawn(kind, s.loc, certain.call(s), out);
-                refused = true;
-                return false;
-            }
-            for (const ir::FunctionId t : calls.targets(s)) {
-                if (may[static_cast<uint32_t>(t)]) {
-                    any = true;
-                    entered.push_back(t);
-                }
-            }
-        }
-        return any;
-    };
-
-    for (size_t k = 0; k < m.processes().size(); ++k) {
-        const ir::Process&   p    = m.processes()[k];
-        const ir::CallerKind kind = p.caller_kind;
-        if (kind == ir::CallerKind::Allowed) {
-            continue;
-        }
-        // A `final` block can hold a `fork` of its own. Its other statements are not
-        // calls, and the synthesized processes store nonblocking.
-        const bool writes_fork = first_at(p.ir, is_fork).has_value();
-        if (writes_fork) {
-            if (const ir::SourceLoc site = certain_fork.own(p.ir); site != ir::SourceLoc{ 0 }) {
-                report_bad_spawn(kind, site, site, out);
-                continue;
-            }
-        }
-        bool       refused = false;
-        const bool may     = judge(calls.sites(p), kind, refused);
-        if (!refused && (may || writes_fork)) {
-            m.set_process_names_caller(k);
-            if (writes_fork) {
-                m.set_process_checks_schedule(k);
-            }
-        }
-    }
-    // Bodies that are not processes and have no calling thread at all. A $strobe /
-    // $monitor body runs in Postponed, where LRM 4.4.2.9 forbids a value change. An action
-    // block (ReactivePend) is NOT here: it is reactive code of the assertion's own thread
-    // and may schedule.
-    std::vector<bool> judged(m.function_count(), false);
-    const auto        deferred_bodies = [&](std::span<const ir::CallSite> sites) {
-        for (const ir::CallSite& s : sites) {
-            if (!ir::intersects(s.kind, ir::EdgeKind::Strobe | ir::EdgeKind::Monitor)) {
-                continue;
-            }
-            const ir::FunctionId body = calls.targets(s).front();
-            if (judged[static_cast<uint32_t>(body)]) {
-                continue;
-            }
-            judged[static_cast<uint32_t>(body)] = true;
-            bool refused                        = false;
-            if (judge(calls.sites(body), ir::CallerKind::Postponed, refused)) {
-                m.set_function_names_caller(body);
-            }
-        }
-    };
-    for (const ir::Process& p : m.processes()) {
-        deferred_bodies(calls.sites(p));
-    }
-    for (uint32_t f = 0; f < m.function_count(); ++f) {
-        deferred_bodies(calls.sites(static_cast<ir::FunctionId>(f)));
-    }
-
-    const std::vector<bool> run = calls.reach(std::move(entered), reaching);
-    for (const ir::FunctionId f : events) {
-        if (run[static_cast<uint32_t>(f)]) {
-            m.set_function_checks_schedule(f);
-        }
-    }
-
-    const std::vector<ir::FunctionId> export_forks =
-      calls.reaching(forks, ir::EdgeKind::Direct | ir::EdgeKind::VirtualHead);
-    for (const ir::DpiExport& ex : m.dpi_exports) {
-        const ir::FunctionId seed = export_forks[static_cast<uint32_t>(ex.func)];
-        if (seed != ir::kNoFunction) {
-            const ir::Ir&       ir   = m.function(seed).ir;
-            const ir::SourceLoc site = ir.loc(*first_at(ir, is_fork));
-            out.push_back(LowerError{ ErrorReason::Unsupported,
-                                      "exporting through DPI a subroutine that forks a process is not supported: "
-                                      "an export runs with no thread the process could belong to",
-                                      ir::SourceSpan{ site, site } }
-                            .diagnostic());
-        }
-    }
 }
 
 // The body of lower_compilation. `diag_engine` is null exactly when the
@@ -1344,7 +966,12 @@ LowerResult lower_design(slang::ast::Compilation&                            com
     // an event is a whole-call-graph question (LRM 13.4.4).
     {
         const size_t before = result.diagnostics.size();
-        check_spawn_roots(*module, !poisoned, result.diagnostics);
+        if (poisoned) {
+            module->set_incomplete();
+        }
+        for (const ir::ScheduleViolation& v : ir::check_schedules(*module)) {
+            report_violation(v, result.diagnostics);
+        }
         poisoned = poisoned || result.diagnostics.size() != before;
     }
     if (timings != nullptr) {
