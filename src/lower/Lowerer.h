@@ -4896,9 +4896,10 @@ private:
                       std::string&                       fmt,
                       std::vector<ir::FmtArg>&           args,
                       hir::Builder&                      b,
-                      char                               default_conv = 'd',
-                      std::string_view                   lead_text    = {},
-                      bool                               monitor      = false);
+                      char                               default_conv   = 'd',
+                      std::string_view                   lead_text      = {},
+                      bool                               monitor        = false,
+                      bool                               literal_values = false);
 
     static char display_radix(std::string_view name, std::string_view base);
 

@@ -3005,17 +3005,20 @@ Lowerer::PrintArg Lowerer::lower_print_arg(const Expression& arg, hir::Builder& 
 }
 
 // `lead_text` is format text that is not one of `format_args`: the constant a
-// $sformat / $sformatf format expression folded to (see const_format_text).
-// It is consumed exactly as a string-literal argument would be, so a folded
-// format gets the same specifier validation, %m / %l splicing and %p
-// expansion, and queues its specifiers for the value args that follow.
+// $sformat / $sformatf format expression folded to (see const_format_text), or the
+// literal that is $sformat's format. It is consumed exactly as a string-literal
+// argument would be, so a folded format gets the same specifier validation, %m / %l
+// splicing and %p expansion, and queues its specifiers for the value args that follow.
+// `literal_values` makes every string literal in `format_args` a value, never format
+// text: $sformat's format is its second argument alone (LRM 21.3.3).
 void Lowerer::build_format(std::span<const Expression* const> format_args,
                            std::string&                       fmt,
                            std::vector<ir::FmtArg>&           args,
                            hir::Builder&                      b,
                            char                               default_conv,
                            std::string_view                   lead_text,
-                           bool                               monitor) {
+                           bool                               monitor,
+                           bool                               literal_values) {
     // Conversions (lowercase) of specifiers seen but not yet matched to a value
     // arg, in order (FIFO). Needed so a `%t` argument can be scaled to ticks and a
     // string object checked against %s. A conversion that brings its own argument
@@ -3050,7 +3053,7 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
         while (lit->kind == ExpressionKind::Conversion) {
             lit = &lit->as<ConversionExpression>().operand();
         }
-        if (lit->kind == ExpressionKind::StringLiteral && next >= pending.size()) {
+        if (lit->kind == ExpressionKind::StringLiteral && next >= pending.size() && !literal_values) {
             append_format_literal(fmt, lit->as<StringLiteral>().getValue(), pending, b);
         } else {
             // A monitor ignores a change of the time functions alone (LRM 21.2.2),
@@ -3474,12 +3477,28 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, hir::Bu
         lit = &lit->as<ConversionExpression>().operand();
     }
     if (lit->kind == ExpressionKind::StringLiteral) {
-        build_format(args.subspan(1), fmt, values, b, default_conv);
+        // Only the second argument is the format (LRM 21.3.3), so a string literal after
+        // it is a value, as it is after a constant format.
+        build_format(args.subspan(2),
+                     fmt,
+                     values,
+                     b,
+                     default_conv,
+                     lit->as<StringLiteral>().getValue(),
+                     /*monitor=*/false,
+                     /*literal_values=*/true);
         format();
         return;
     }
     if (const std::optional<std::string> text = const_format_text(*args[1])) {
-        build_format(args.subspan(2), fmt, values, b, default_conv, *text);
+        build_format(args.subspan(2),
+                     fmt,
+                     values,
+                     b,
+                     default_conv,
+                     *text,
+                     /*monitor=*/false,
+                     /*literal_values=*/true);
         format();
         return;
     }
