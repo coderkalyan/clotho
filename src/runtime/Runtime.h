@@ -1119,7 +1119,7 @@ void rt_vcd_close(void);
 // Called by a fatal signal's handler before the process ends: the file gets every
 // record up to the last completed time step, a section at least. Async-signal-safe.
 // Returns once that is written, or immediately when nothing can write it (no dump,
-// the writer itself crashed, a flush is under way), or after the writer makes no
+// the caller is a forked child, the writer itself crashed, a flush is under way), or after the writer makes no
 // progress for a second. A no-op on Windows.
 void rt_vcd_crash_flush(void);
 

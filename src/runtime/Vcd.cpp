@@ -107,6 +107,11 @@ VcdEngine g_vcd;
 
 // The state a crash handler shares with the writer (rt_vcd_crash_flush).
 std::atomic<bool> vcd_writer_live{ false };
+#if !defined(_WIN32)
+// The process whose thread the writer is. A forked child inherits the handler and
+// the writer's pipe, but no writer.
+pid_t vcd_writer_pid = 0;
+#endif
 std::atomic<bool> vcd_crashed{ false }; // a flush was asked for
 std::atomic<bool> vcd_saved{ false };   // ... and the writer finished it
 // Counts the writes of the output buffer, so the handler can tell a writer at work
@@ -921,6 +926,9 @@ static void vcd_start() {
     if (!vcd_wake.open() || !vcd_thread.start(vcd_writer_loop)) {
         format_fatal("$dumpvars: cannot start the VCD writer thread");
     }
+#if !defined(_WIN32)
+    vcd_writer_pid = getpid();
+#endif
     vcd_writer_live.store(true, std::memory_order_release);
     g_vcd.started = true;
 }
@@ -1033,9 +1041,9 @@ static constexpr int kVcdCrashIdleMs = 1000;
 
 extern "C" void rt_vcd_crash_flush(void) {
 #if !defined(_WIN32)
-    // Nothing to do without a writer, when the writer is what crashed, or when a
-    // flush is already under way.
-    if (!vcd_writer_live.load(std::memory_order_acquire) || vcd_thread.is_current() ||
+    // Nothing to do without a writer, in a forked child, when the writer is what
+    // crashed, or when a flush is already under way.
+    if (!vcd_writer_live.load(std::memory_order_acquire) || getpid() != vcd_writer_pid || vcd_thread.is_current() ||
         vcd_crashed.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
