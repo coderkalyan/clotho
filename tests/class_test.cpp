@@ -2545,3 +2545,69 @@ TEST_CASE("separately declared structs with identical fields stay distinct (LRM 
     )");
     CHECK_FALSE(r.ok);
 }
+
+// LRM 8.25: a class type parameter that defaults to an anonymous struct, union, or enum
+// yields one specialization across uses with the same earlier parameters, and stays
+// distinct from a separately declared type override.
+TEST_CASE("class type parameter defaulting to anonymous struct or enum (LRM 8.25)") {
+    CHECK(run_capture(R"(
+        class SP #(type U = struct packed { int a; });
+            static int s;
+            U u;
+            int n;
+        endclass
+        class SU #(type U = struct { int a; });
+            static int n;
+        endclass
+        class UU #(type U = union { int a; byte b; });
+            static int n;
+        endclass
+        class SE #(type U = enum { A, B });
+            static int n;
+            static function int first(); return A; endfunction
+        endclass
+        class SW #(int W = 4, type U = struct packed { logic [W-1:0] a; });
+            int n;
+            static function int bits(); return $bits(U); endfunction
+        endclass
+        module top;
+            SP    pd;
+            SP#() pa, pb;
+            SW#(4) w4a, w4b;
+            SW#(8) w8;
+            initial begin
+                pa = new;
+                pa.n = 3;
+                pb = pa;
+                pd = pa;
+                SP#()::s = 4;
+                SU#()::n = 5;
+                UU#()::n = 6;
+                SE#()::n = 7;
+                w4a = new;
+                w4a.n = 9;
+                w4b = w4a;
+                $display("%0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                         pb.n, pd.n, SP#(type(pa.u))::s, SU#()::n, UU#()::n, SE#()::n,
+                         SE#()::first(), w4b.n, SW#(4)::bits(), SW#(8)::bits());
+            end
+        endmodule
+    )") == "3 3 4 5 6 7 0 9 4 8\n");
+
+    // A separately declared struct with the same fields is a different type (6.22.1 d).
+    const LowerResult r = lower_text(R"(
+        class SP #(type U = struct packed { int a; });
+            int n;
+        endclass
+        typedef struct packed { int a; } other_t;
+        module top;
+            SP#() a;
+            SP#(other_t) b;
+            initial begin
+                a = new;
+                b = a;
+            end
+        endmodule
+    )");
+    CHECK_FALSE(r.ok);
+}

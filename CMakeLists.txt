@@ -508,6 +508,11 @@ FetchContent_Declare(
   # field, which merged `virtual I#(a_t)` with `virtual I#(b_t)` and skipped elaboration
   # checks on a second module instance. Not upstream.
   #
+  # slang-type-param-default-inline: LRM 8.25 makes `S#()` the one specialization using
+  # default parameter values. Resolving an unoverridden inline struct, union, or enum
+  # default inside each trial `ClassType` gave every `S#()` a distinct type and elaborated
+  # enum defaults before `populate()` set the class syntax. Not upstream.
+  #
   # slang-for-type-reference: Annex A footnote 18, a type reference in a variable
   # declaration needs `var`; slang did not ask for it in a `for` initializer. Not
   # upstream.
