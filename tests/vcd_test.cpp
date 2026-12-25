@@ -719,6 +719,71 @@ TEST_CASE("vcd: $dumplimit(0) leaves the dump uncapped") {
     CHECK(contains(body_of(vcd), "#495\n"));
 }
 
+// LRM 21.7.1.2: the execution of all $dumpvars tasks shall be at the same simulation time. The
+// design runs in a child process, so its stderr is the run's own; the dump goes to a unique path.
+std::string run_stderr(std::string source) {
+    const std::string path = unique_path();
+    const auto        tok  = source.find("OUT.vcd");
+    REQUIRE(tok != std::string::npos);
+    source.replace(tok, std::string_view("OUT.vcd").size(), path);
+    const test::DesignRun run = test::run_design_captured(source);
+    std::remove(path.c_str());
+    return run.err;
+}
+
+int occurrences(const std::string& hay, std::string_view needle) {
+    int n = 0;
+    for (auto p = hay.find(needle); p != std::string::npos; p = hay.find(needle, p + needle.size())) {
+        ++n;
+    }
+    return n;
+}
+
+constexpr std::string_view kLateDumpvars = "called at a later simulation time";
+
+TEST_CASE("vcd: $dumpvars calls at a later time than the first are reported once") {
+    const std::string err = run_stderr(R"(
+        module top; reg r = 0;
+          initial begin $dumpfile("OUT.vcd"); #1 r = 1; end
+          initial begin $dumpvars; #1 $dumpvars; #1 $dumpvars; end
+          initial #5 $finish;
+        endmodule
+    )");
+    CHECK(occurrences(err, kLateDumpvars) == 1);
+}
+
+TEST_CASE("vcd: $dumpvars calls at the time of the first are not reported") {
+    const std::string err = run_stderr(R"(
+        module top; reg [7:0] a = 0;
+          always #5 a = a + 1;
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+            $dumpoff;
+            $dumpvars;
+            #12 $finish;
+          end
+        endmodule
+    )");
+    CHECK(occurrences(err, kLateDumpvars) == 0);
+}
+
+TEST_CASE("vcd: two $dumpvars at one time write the dump one call writes") {
+    const std::string one = R"(
+        module top; reg [7:0] a = 0;
+          always #5 a = a + 1;
+          initial begin $dumpfile("OUT.vcd"); $dumpvars; #12 $finish; end
+        endmodule
+    )";
+    const std::string two = R"(
+        module top; reg [7:0] a = 0;
+          always #5 a = a + 1;
+          initial begin $dumpfile("OUT.vcd"); $dumpvars; $dumpvars; #12 $finish; end
+        endmodule
+    )";
+    CHECK(run_vcd(two) == run_vcd(one));
+}
+
 TEST_CASE("vcd: a forced dump does not invent an event trigger") {
     // $dumpall / $dumpon re-state current values, and an event has none. A trigger
     // missed while dumping was off must not surface as a pulse at the $dumpon
