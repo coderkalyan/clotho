@@ -2006,8 +2006,11 @@ void Lowerer::add_cover_report(const std::string&         banner,
                                ir::SourceSpan             span) {
     hir::Builder b(module_);
     emit_cover_record(banner, fmt, counters, span.start, 0, b);
-    add_process(
-      ir::Process{ .activation = ir::Activation::Final, .span = span, .ir = b.finish(), .scope = cur_scope_id() });
+    add_process(ir::Process{ .activation  = ir::Activation::Final,
+                             .caller_kind = ir::CallerKind::Final,
+                             .span        = span,
+                             .ir          = b.finish(),
+                             .scope       = cur_scope_id() });
 }
 
 void Lowerer::lower_immediate_assertion(const ImmediateAssertionStatement& a, hir::Builder& b) {
@@ -2285,7 +2288,10 @@ void Lowerer::finalize_preponed() {
         b.assign(dst, zero, l);
     }
     for (Body& body : bodies) {
-        add_process(ir::Process{ .activation = ir::Activation::Preponed, .ir = body.b->finish(), .scope = body.scope });
+        add_process(ir::Process{ .activation  = ir::Activation::Preponed,
+                                 .caller_kind = ir::CallerKind::Sampling,
+                                 .ir          = body.b->finish(),
+                                 .scope       = body.scope });
         // finish() copies the body, so this one's HIR goes before the next is converted.
         body.b.reset();
     }

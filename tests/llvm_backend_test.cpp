@@ -1700,6 +1700,53 @@ TEST_CASE("$random yields the deterministic signed-32 stream") {
           "-1992863214\n");
 }
 
+// Annex N's C code converts a real draw to a 32-bit integer, and a draw over a range that
+// ends near the largest one can exceed it. This seed's first draw does, in each of the
+// three branches of rtl_dist_uniform.
+TEST_CASE("a seeded draw above the largest integer gives the largest integer") {
+    const std::string out = run_capture(R"(
+        module top;
+            integer s1 = -1271221770, s2 = -1271221770, s3 = -1271221770, s4 = -1271221770;
+            initial
+                $display("%0d %0d %0d %0d", $random(s1), $dist_uniform(s2, -2147483647, 2147483647),
+                         $dist_uniform(s3, 0, 2147483647),
+                         $dist_uniform(s4, -2147483647 - 1, 2147483646));
+        endmodule
+    )");
+    CHECK(out == "2147483647 2147483647 2147483647 2147483646\n");
+}
+
+// The other distribution functions round a real to the nearest integer, and saturate
+// too. $dist_erlang's product of 800 draws underflows to 0, whose logarithm is
+// infinite, and a mean of 0 then gives no number at all.
+TEST_CASE("a $dist_ result outside the integers saturates") {
+    const std::string out = run_capture(R"(
+        module top;
+            integer a = 1, b = 1, c = 1, d = 1, e = 1;
+            initial
+                $display("%0d %0d %0d %0d %0d", $dist_erlang(a, 800, 100), $dist_erlang(b, 800, -100),
+                         $dist_erlang(c, 800, 0), $dist_normal(d, 2147483647, 1000000),
+                         $dist_normal(e, -2147483647, -1000000));
+        endmodule
+    )");
+    CHECK(out == "2147483647 -2147483648 0 2147483647 -2147483648\n");
+}
+
+// The unseeded stream makes the same conversion. Its draw 3378266 is the first that
+// exceeds the largest integer.
+TEST_CASE("an unseeded $random above the largest integer gives the largest integer") {
+    const std::string out = run_capture(R"(
+        module top;
+            integer v;
+            initial begin
+                repeat (3378265) v = $random;
+                $display("%0d", $random);
+            end
+        endmodule
+    )");
+    CHECK(out == "2147483647\n");
+}
+
 // The unseeded global $random stream restarts from power-on for EVERY design, not
 // merely the first one in the process. rt_random mutates the seed in place
 // (runtime/Random.cpp) and nothing else writes it, so before the run-start seam

@@ -76,13 +76,24 @@ static_assert(alignof(rt_timer) == alignof(clotho::Timer));
 static_assert(offsetof(rt_timer, next) == offsetof(clotho::Timer, next));
 static_assert(offsetof(rt_timer, on_expire) == offsetof(clotho::Timer, on_expire));
 
-// rt_wheel is opaque inline storage the caller owns; the wheel is constructed in
+// What one simulation's rt_wheel holds.
+struct WheelState {
+    RuntimeWheel wheel;
+    // The running thread, when it may not schedule an event (rt_caller_swap).
+    const rt_caller* caller = nullptr;
+};
+
+// rt_wheel is opaque inline storage the caller owns; the state is constructed in
 // place by rt_wheel_init. The storage must be big and aligned enough to hold it.
-static_assert(sizeof(RuntimeWheel) <= sizeof(rt_wheel));
-static_assert(alignof(RuntimeWheel) <= alignof(rt_wheel));
+static_assert(sizeof(WheelState) <= sizeof(rt_wheel));
+static_assert(alignof(WheelState) <= alignof(rt_wheel));
+
+inline WheelState* state_of(rt_wheel* w) {
+    return reinterpret_cast<WheelState*>(w->storage);
+}
 
 inline RuntimeWheel* unwrap(rt_wheel* w) {
-    return reinterpret_cast<RuntimeWheel*>(w->storage);
+    return &state_of(w)->wheel;
 }
 
 // -- $timeformat / %t state --
@@ -541,6 +552,9 @@ void event_pend(void* handle);
 
 // Keep `e` alive for the rest of the run. The dump points at its trigger tick.
 void event_keep(rt_event* e);
+
+// Queue.cpp. Grow the ring, if it has to, so that it holds `need` elements.
+void queue_reserve(rt_queue* h, uint64_t need, uint64_t stride, const rt_alloc_site* site);
 
 } // namespace rt_internal
 

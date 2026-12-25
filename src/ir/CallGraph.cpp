@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cassert>
 #include <limits>
+#include <numeric>
 #include <optional>
+#include <ranges>
 
 #include <ankerl/unordered_dense.h>
 
@@ -15,7 +17,8 @@ namespace {
 
 // The bodies a virtual call can dispatch to. Slot numbers are per inheritance hierarchy and
 // interface method indices are per method name, so the receiver's static class selects the
-// descriptors that count.
+// descriptors that count. No object is of an abstract class (LRM 8.21), so its table is
+// never dispatched through.
 class Dispatch {
 public:
     explicit Dispatch(const Module& mod)
@@ -25,9 +28,14 @@ public:
             type_ids_.emplace(static_cast<uint32_t>(desc.class_ref), desc.type_id);
         }
         for (const ClassDesc& desc : mod.class_descs()) {
+            if (desc.is_abstract) {
+                continue;
+            }
             // LRM 8.13. A class is dispatched to through itself and every base.
             for (Ref k = desc.class_ref; k != Ref::Invalid; k = std::get<Type>(mod.pool.get(k)).element) {
-                subclasses_[type_id(k)].push_back(&desc);
+                if (const std::optional<uint32_t> id = type_id(k)) {
+                    subclasses_[*id].push_back(&desc);
+                }
             }
             for (const uint32_t id : desc.iface_ids) {
                 implementers_[id].push_back(&desc);
@@ -35,24 +43,34 @@ public:
         }
     }
 
+    // Names what `vci` dispatches on: two calls with one key can run the same bodies.
+    // Nullopt for a class with no descriptor, which a failed lowering leaves behind.
+    std::optional<uint64_t> key(const VirtualCallInfo& vci) const {
+        const bool                    iface = vci.iface_index != kNoIface;
+        const std::optional<uint32_t> id    = iface ? mod_.iface_type_id(vci.class_ref) : type_id(vci.class_ref);
+        if (!id) {
+            assert(mod_.incomplete() && "an interface dispatch names an interface class");
+            return std::nullopt;
+        }
+        return uint64_t{ iface } << 63 | uint64_t{ *id } << 32 | (iface ? vci.iface_index : vci.slot);
+    }
+
     // Appends each body once.
     void targets(const VirtualCallInfo& vci, std::vector<FunctionId>& out) const {
         const size_t first = out.size();
-        if (vci.iface_index != kNoIface) {
-            // LRM 8.26.
-            const std::optional<uint32_t> id = mod_.iface_type_id(vci.class_ref);
-            assert(id.has_value() && "an interface dispatch names an interface class");
-            if (const auto it = implementers_.find(*id); it != implementers_.end()) {
-                for (const ClassDesc* desc : it->second) {
-                    if (vci.iface_index < desc->iface_slots.size()) {
-                        out.push_back(desc->iface_slots[vci.iface_index]);
-                    }
-                }
-            }
-        } else if (const auto it = subclasses_.find(type_id(vci.class_ref)); it != subclasses_.end()) {
+        const bool   iface = vci.iface_index != kNoIface;
+        // LRM 8.26.
+        const std::optional<uint32_t> id  = iface ? mod_.iface_type_id(vci.class_ref) : type_id(vci.class_ref);
+        const auto&                   map = iface ? implementers_ : subclasses_;
+        if (!id) {
+            return;
+        }
+        if (const auto it = map.find(*id); it != map.end()) {
             for (const ClassDesc* desc : it->second) {
-                if (vci.slot < desc->slots.size()) {
-                    out.push_back(desc->slots[vci.slot]);
+                const std::vector<FunctionId>& table = iface ? desc->iface_slots : desc->slots;
+                const uint32_t                 slot  = iface ? vci.iface_index : vci.slot;
+                if (slot < table.size()) {
+                    out.push_back(table[slot]);
                 }
             }
         }
@@ -62,10 +80,10 @@ public:
     }
 
 private:
-    uint32_t type_id(Ref class_ref) const {
+    std::optional<uint32_t> type_id(Ref class_ref) const {
         const auto it = type_ids_.find(static_cast<uint32_t>(class_ref));
-        assert(it != type_ids_.end() && "every class has a descriptor");
-        return it->second;
+        assert((it != type_ids_.end() || mod_.incomplete()) && "every class has a descriptor");
+        return it == type_ids_.end() ? std::nullopt : std::optional{ it->second };
     }
 
     const Module&                                                         mod_;
@@ -78,49 +96,76 @@ private:
 
 CallGraph::CallGraph(const Module& mod)
   : mod_(mod) {
-    const Dispatch          dispatch{ mod };
-    std::vector<FunctionId> overrides;
+    const Dispatch dispatch{ mod };
+    // Per dispatch key, the set of the calls that share it.
+    ankerl::unordered_dense::map<uint64_t, uint32_t> dispatched;
 
-    const auto add = [this](FunctionId to, EdgeKind kind) {
-        assert(static_cast<size_t>(to) < mod_.function_count() && "a call edge names a function");
-        edges_.push_back({ to, kind });
+    // A set of the targets appended since `first`.
+    const auto close_set = [this](size_t first) {
+        for (size_t k = first; k < targets_.size(); ++k) {
+            assert(static_cast<size_t>(targets_[k]) < mod_.function_count() && "a call edge names a function");
+        }
+        assert(targets_.size() <= std::numeric_limits<uint32_t>::max() && "target offsets are 32 bits");
+        sets_.push_back({ static_cast<uint32_t>(first), static_cast<uint32_t>(targets_.size() - first) });
+        return static_cast<uint32_t>(sets_.size() - 1);
+    };
+    // The set of the one body a call names, shared by every site that names it.
+    constexpr uint32_t    kNoSet = UINT32_MAX;
+    std::vector<uint32_t> single(mod.function_count(), kNoSet);
+    const auto            set_of = [&](FunctionId to) {
+        assert(static_cast<size_t>(to) < single.size() && "a call edge names a function");
+        uint32_t& set = single[static_cast<size_t>(to)];
+        if (set == kNoSet) {
+            targets_.push_back(to);
+            set = close_set(targets_.size() - 1);
+        }
+        return set;
     };
     const auto scan = [&](const Ir& ir) {
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-            const auto           i = static_cast<Index>(k);
-            const Inst::Payload& p = ir.payload(i);
+            const auto           i   = static_cast<Index>(k);
+            const Inst::Payload& p   = ir.payload(i);
+            const auto add = [&](uint32_t set, EdgeKind kind) { sites_.push_back({ i, ir.loc(i), set, kind }); };
             switch (ir.tag(i)) {
                 case Inst::Tag::Call:
-                    add(ir.extra_data<CallInfo>(p.extra).func, EdgeKind::Direct);
+                    add(set_of(ir.extra_data<CallInfo>(p.extra).func), EdgeKind::Direct);
                     break;
                 case Inst::Tag::TaskCall:
-                    add(ir.extra_data<TaskCallInfo>(p.extra).func, EdgeKind::Direct);
+                    add(set_of(ir.extra_data<TaskCallInfo>(p.extra).func), EdgeKind::Direct);
                     break;
                 case Inst::Tag::CallVirtual:
                 case Inst::Tag::TaskCallVirtual: {
                     const auto vci = ir.extra_data<VirtualCallInfo>(p.extra);
-                    add(vci.func, EdgeKind::VirtualHead);
-                    overrides.clear();
-                    dispatch.targets(vci, overrides);
-                    for (const FunctionId to : overrides) {
-                        add(to, EdgeKind::VirtualAll);
+                    add(set_of(vci.func), EdgeKind::VirtualHead);
+                    const std::optional<uint64_t> key   = dispatch.key(vci);
+                    const auto                    known = key ? dispatched.find(*key) : dispatched.end();
+                    if (known != dispatched.end()) {
+                        add(known->second, EdgeKind::VirtualAll);
+                        break;
                     }
+                    const size_t first = targets_.size();
+                    dispatch.targets(vci, targets_);
+                    const uint32_t set = close_set(first);
+                    if (key) {
+                        dispatched.emplace(*key, set);
+                    }
+                    add(set, EdgeKind::VirtualAll);
                     break;
                 }
                 case Inst::Tag::Fork:
                     // ForkInfo::children holds FunctionIds as raw u32s, one per child body.
                     for (const Index kid : ir.region(ir.extra_data<ForkInfo>(p.extra).children)) {
-                        add(static_cast<FunctionId>(kid), EdgeKind::ForkChild);
+                        add(set_of(static_cast<FunctionId>(kid)), EdgeKind::ForkChild);
                     }
                     break;
                 case Inst::Tag::StrobePend:
-                    add(ir.extra_data<StrobePendInfo>(p.extra).func, EdgeKind::Strobe);
+                    add(set_of(ir.extra_data<StrobePendInfo>(p.extra).func), EdgeKind::Strobe);
                     break;
                 case Inst::Tag::ReactivePend:
-                    add(ir.extra_data<StrobePendInfo>(p.extra).func, EdgeKind::Reactive);
+                    add(set_of(ir.extra_data<StrobePendInfo>(p.extra).func), EdgeKind::Reactive);
                     break;
                 case Inst::Tag::MonitorSet:
-                    add(ir.extra_data<StrobePendInfo>(p.extra).func, EdgeKind::Monitor);
+                    add(set_of(ir.extra_data<StrobePendInfo>(p.extra).func), EdgeKind::Monitor);
                     break;
                 default:
                     break;
@@ -128,20 +173,29 @@ CallGraph::CallGraph(const Module& mod)
         }
     };
     const auto end_body = [this] {
-        assert(edges_.size() <= std::numeric_limits<uint32_t>::max() && "edge offsets are 32 bits");
-        first_.push_back(static_cast<uint32_t>(edges_.size()));
+        assert(sites_.size() <= std::numeric_limits<uint32_t>::max() && "site offsets are 32 bits");
+        first_.push_back(static_cast<uint32_t>(sites_.size()));
     };
 
     const size_t nfn = mod.function_count();
     first_.reserve(nfn + mod.processes().size() + 1);
     first_.push_back(0);
+    // Every export, which the C code of any import can call.
+    uint32_t exports = kNoSet;
+    if (!mod.dpi_exports.empty() && std::ranges::any_of(std::views::iota(size_t{ 0 }, nfn), [&](size_t f) {
+            return mod.function(static_cast<FunctionId>(f)).is_dpi;
+        })) {
+        const size_t first = targets_.size();
+        for (const DpiExport& ex : mod.dpi_exports) {
+            targets_.push_back(ex.func);
+        }
+        exports = close_set(first);
+    }
     for (size_t f = 0; f < nfn; ++f) {
         const Function& fn = mod.function(static_cast<FunctionId>(f));
         scan(fn.ir);
-        if (fn.is_dpi) {
-            for (const DpiExport& ex : mod.dpi_exports) {
-                add(ex.func, EdgeKind::DpiExport);
-            }
+        if (fn.is_dpi && exports != kNoSet) {
+            sites_.push_back({ kNoIndex, SourceLoc{ 0 }, exports, EdgeKind::DpiExport });
         }
         end_body();
     }
@@ -149,6 +203,34 @@ CallGraph::CallGraph(const Module& mod)
         scan(p.ir);
         end_body();
     }
+    build_reverse();
+}
+
+void CallGraph::build_reverse() {
+    const size_t nfn = mod_.function_count();
+    // Files what `each` yields, as (key, value) pairs, in two passes over it.
+    const auto group = [](auto& out, size_t keys, const auto& each) {
+        out.first.assign(keys + 1, 0);
+        each([&](size_t key, const auto&) { ++out.first[key + 1]; });
+        std::partial_sum(out.first.begin(), out.first.end(), out.first.begin());
+        out.values.resize(out.first.back());
+        std::vector<uint32_t> at(out.first.begin(), out.first.end() - 1);
+        each([&](size_t key, const auto& value) { out.values[at[key]++] = value; });
+    };
+    group(callers_, sets_.size(), [&](const auto& file) {
+        for (size_t f = 0; f < nfn; ++f) {
+            for (const CallSite& site : body_sites(f)) {
+                file(site.set, Caller{ static_cast<uint32_t>(f), site.kind });
+            }
+        }
+    });
+    group(member_of_, nfn, [&](const auto& file) {
+        for (uint32_t s = 0; s < sets_.size(); ++s) {
+            for (uint32_t k = 0; k < sets_[s].count; ++k) {
+                file(static_cast<size_t>(targets_[sets_[s].first + k]), s);
+            }
+        }
+    });
 }
 
 size_t CallGraph::body_of(const Process& p) const {
@@ -157,15 +239,30 @@ size_t CallGraph::body_of(const Process& p) const {
     return mod_.function_count() + k;
 }
 
-std::span<const CallGraph::Edge> CallGraph::edges(size_t body) const {
+std::span<const CallSite> CallGraph::body_sites(size_t body) const {
     assert(body + 1 < first_.size() && "a body of this module");
-    return std::span{ edges_ }.subspan(first_[body], first_[body + 1] - first_[body]);
+    return std::span{ sites_ }.subspan(first_[body], first_[body + 1] - first_[body]);
+}
+
+std::span<const CallSite> CallGraph::sites(FunctionId from) const {
+    assert(static_cast<size_t>(from) < mod_.function_count() && "a function of this module");
+    return body_sites(static_cast<size_t>(from));
+}
+
+std::span<const CallSite> CallGraph::sites(const Process& from) const {
+    return body_sites(body_of(from));
+}
+
+std::span<const FunctionId> CallGraph::targets(const CallSite& site) const {
+    const Set s = sets_[site.set];
+    return std::span{ targets_ }.subspan(s.first, s.count);
 }
 
 void CallGraph::append(size_t body, EdgeKind mask, std::vector<FunctionId>& out) const {
-    for (const Edge& e : edges(body)) {
-        if (intersects(e.kind, mask)) {
-            out.push_back(e.to);
+    for (const CallSite& site : body_sites(body)) {
+        if (intersects(site.kind, mask)) {
+            const std::span<const FunctionId> to = targets(site);
+            out.insert(out.end(), to.begin(), to.end());
         }
     }
 }
@@ -181,6 +278,7 @@ void CallGraph::callees(const Process& from, EdgeKind mask, std::vector<Function
 
 std::vector<bool> CallGraph::reach(std::vector<FunctionId> seeds, EdgeKind mask) const {
     std::vector<bool> seen(mod_.function_count(), false);
+    std::vector<bool> expanded(sets_.size(), false);
     while (!seeds.empty()) {
         const auto f = static_cast<size_t>(seeds.back());
         seeds.pop_back();
@@ -188,54 +286,55 @@ std::vector<bool> CallGraph::reach(std::vector<FunctionId> seeds, EdgeKind mask)
             continue;
         }
         seen[f] = true;
-        append(f, mask, seeds);
+        for (const CallSite& site : body_sites(f)) {
+            if (intersects(site.kind, mask) && !expanded[site.set]) {
+                expanded[site.set]                   = true;
+                const std::span<const FunctionId> to = targets(site);
+                seeds.insert(seeds.end(), to.begin(), to.end());
+            }
+        }
     }
     return seen;
 }
 
 std::vector<bool> CallGraph::reached_by(std::span<const FunctionId> seeds, EdgeKind mask) const {
-    const size_t nfn = mod_.function_count();
-    // Callers of each function, as offsets into one array.
-    std::vector<uint32_t> first(nfn + 1, 0);
-    for (size_t f = 0; f < nfn; ++f) {
-        for (const Edge& e : edges(f)) {
-            if (intersects(e.kind, mask)) {
-                ++first[static_cast<size_t>(e.to) + 1];
-            }
-        }
+    const std::vector<FunctionId> found = reaching(seeds, mask);
+    std::vector<bool>             seen(found.size());
+    for (size_t f = 0; f < found.size(); ++f) {
+        seen[f] = found[f] != kNoFunction;
     }
-    for (size_t f = 0; f < nfn; ++f) {
-        first[f + 1] += first[f];
-    }
-    std::vector<uint32_t> callers(first[nfn]);
-    std::vector<uint32_t> next(first.begin(), first.end() - 1);
-    for (size_t f = 0; f < nfn; ++f) {
-        for (const Edge& e : edges(f)) {
-            if (intersects(e.kind, mask)) {
-                callers[next[static_cast<size_t>(e.to)]++] = static_cast<uint32_t>(f);
-            }
-        }
-    }
+    return seen;
+}
 
-    std::vector<bool>     seen(nfn, false);
-    std::vector<uint32_t> work;
-    const auto            visit = [&](uint32_t f) {
-        if (!seen[f]) {
-            seen[f] = true;
+std::vector<FunctionId> CallGraph::reaching(std::span<const FunctionId> seeds, EdgeKind mask) const {
+    const size_t            nfn = mod_.function_count();
+    std::vector<bool>       expanded(sets_.size(), false);
+    std::vector<FunctionId> found(nfn, kNoFunction);
+    std::vector<uint32_t>   work;
+    const auto              visit = [&](uint32_t f, FunctionId seed) {
+        if (found[f] == kNoFunction) {
+            found[f] = seed;
             work.push_back(f);
         }
     };
     for (const FunctionId s : seeds) {
-        visit(static_cast<uint32_t>(s));
+        visit(static_cast<uint32_t>(s), s);
     }
     while (!work.empty()) {
         const uint32_t f = work.back();
         work.pop_back();
-        for (uint32_t c = first[f]; c < first[f + 1]; ++c) {
-            visit(callers[c]);
+        for (const uint32_t s : member_of_.at(f)) {
+            if (!expanded[s]) {
+                expanded[s] = true;
+                for (const Caller& caller : callers_.at(s)) {
+                    if (intersects(caller.kind, mask)) {
+                        visit(caller.function, found[f]);
+                    }
+                }
+            }
         }
     }
-    return seen;
+    return found;
 }
 
 } // namespace clotho::ir

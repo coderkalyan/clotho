@@ -1,5 +1,6 @@
 
 #include "ir/Printer.h"
+#include "ir/Schedules.h"
 #include "ir/llvm/BodyEmitter.h"
 #include "ir/llvm/EncodingCheck.h"
 
@@ -134,8 +135,7 @@ void BodyEmitter::emit_queue_bounds_check(Index             at,
     if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
         return;
     }
-    llvm::Value* len   = b_.CreateLoad(b_.getInt64Ty(),
-                                       b_.CreateStructGEP(queue_slot_ty(), handle, 2));
+    llvm::Value* len   = container_len(handle, named.type);
     llvm::Value* index = bounds_index(idx_expr);
     llvm::Value* hi    = allow_append ? b_.CreateICmpSLE(index, len) : b_.CreateICmpSLT(index, len);
     emit_bounds_report(BoundsCheck{
@@ -154,8 +154,7 @@ void BodyEmitter::emit_empty_pop_bounds_check(Index at, llvm::Value* handle, con
     if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
         return;
     }
-    llvm::Value* len = b_.CreateLoad(b_.getInt64Ty(),
-                                     b_.CreateStructGEP(queue_slot_ty(), handle, 2));
+    llvm::Value* len = container_len(handle, named.type);
     emit_bounds_report(BoundsCheck{
                          .inrange = b_.CreateICmpNE(len, b_.getInt64(0)),
                          .index   = b_.getInt64(0),
@@ -254,6 +253,32 @@ llvm::Constant* BodyEmitter::null_site_global(const SourceText& at, NullKind kin
     return new llvm::GlobalVariable(env_->llmod, rec, /*isConstant=*/true,
                                     llvm::GlobalValue::PrivateLinkage, init,
                                     "clotho.null.site");
+}
+
+llvm::GlobalVariable* BodyEmitter::caller_record(CallerKind kind) {
+    const std::string name = "clotho.caller." + std::to_string(static_cast<unsigned>(kind));
+    if (auto* const made = env_->llmod.getGlobalVariable(name, /*AllowInternal=*/true)) {
+        return made;
+    }
+    const CallerDesc& desc = describe(kind);
+    auto* const       text = b_.CreateGlobalString(desc.name, "clotho.caller.name", 0, &env_->llmod);
+    auto* const       init =
+      llvm::ConstantStruct::getAnon({ llvm::cast<llvm::Constant>(text), b_.getInt32(desc.forks_only ? 1 : 0) });
+    return new llvm::GlobalVariable(
+      env_->llmod, init->getType(), /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, name);
+}
+
+std::optional<llvm::Value*> BodyEmitter::emit_schedule_guard(Index i) {
+    const Inst::Tag t     = ir_->tag(i);
+    const bool      fork  = t == Inst::Tag::Fork;
+    std::optional<llvm::Value*> outer;
+    if (member_.caller != CallerKind::Allowed && (fork || tag_info(t).calls)) {
+        outer = b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, caller_record(member_.caller) });
+    }
+    if (member_.checks_schedule && forbidden_in(mod_, *ir_, i, /*in_function=*/cur_fn_ != nullptr)) {
+        b_.CreateCall(RUNTIME_FN(rt_schedule_check), { wheel_, loc_global(loc_text(i)), b_.getInt32(fork ? 1 : 0) });
+    }
+    return outer;
 }
 
 // LRM 8.4.

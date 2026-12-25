@@ -152,6 +152,14 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
                 // argument, a concat operand) would need a by-value struct ABI.
                 unsupported("unpacked struct as a whole-value rvalue is not supported here");
             }
+            // `this` in a default argument value is the handle of the object the
+            // subroutine is called on (LRM 8.11, 13.5.3), which the caller's frame
+            // does not hold. slang binds it to a `this` it declares itself: the
+            // subroutine's, or the class's for a default on an `extern` prototype.
+            if (this_object_ && this_object_->names_this && sym.kind == SymbolKind::Variable && sym.name == "this" &&
+                sym.as<VariableSymbol>().flags.has(slang::ast::VariableFlags::CompilerGenerated)) {
+                return this_object_->handle;
+            }
             return b.load(value_lvalue(sym, b, l), l);
         }
         case ExpressionKind::LValueReference: {
@@ -1678,20 +1686,50 @@ bool Lowerer::is_array_lvalue_shape(const Expression& e) {
     return is_whole_array_lvalue(e) || (e.kind == ExpressionKind::RangeSelect && is_unpacked_array(e));
 }
 
-// Whether a whole-array / slice copy from `src` into `dst` may overlap in
-// storage: both are selects rooted at the same variable, so an element-wise copy
-// could read a position it has already written. LRM 10.4.1 evaluates the
-// right-hand side and then assigns, so `a[1:3] = a[0:2]` must see the source's
-// pre-assignment values; the caller stages it in a temp when this is true.
-// Conservative by design: a same-root pair that cannot actually overlap (say
-// `a[0:1] = a[2:3]`) only pays one extra copy.
-bool Lowerer::array_copy_may_overlap(const Expression& dst, const Expression& src) {
-    const ValueSymbol* dr = lvalue_root(dst);
-    const ValueSymbol* sr = lvalue_root(src);
-    if (dr == nullptr || sr == nullptr) {
-        return false;
+// Whether `e` selects a class property, which two different handles can both reach.
+bool Lowerer::selects_property(const Expression& e) {
+    switch (e.kind) {
+        case ExpressionKind::NamedValue:
+        case ExpressionKind::HierarchicalValue:
+            return e.as<ValueExpressionBase>().symbol.kind == SymbolKind::ClassProperty;
+        case ExpressionKind::ElementSelect:
+            return selects_property(e.as<ElementSelectExpression>().value());
+        case ExpressionKind::RangeSelect:
+            return selects_property(e.as<RangeSelectExpression>().value());
+        case ExpressionKind::MemberAccess: {
+            const auto& ma = e.as<MemberAccessExpression>();
+            return ma.member.kind == SymbolKind::ClassProperty || selects_property(ma.value());
+        }
+        default:
+            return false;
     }
-    return &canonical_value_symbol(*dr) == &canonical_value_symbol(*sr);
+}
+
+// Whether the storage `a` and `b` name may overlap. Where that cannot be told it may:
+//
+//   - either names no variable (a concatenation, a value);
+//   - both are rooted at one variable, modport names seen through (LRM 25.5);
+//   - either is a `ref` formal (13.5.2) or goes through a virtual interface (25.9);
+//   - both select a class property;
+//   - either is a port's variable or net, which can be its connection's storage (23.3.3),
+//     unless the other is declared beside it and is no port.
+bool Lowerer::may_share_storage(const Expression& a, const Expression& b) {
+    const ValueSymbol* ar = lvalue_root(a);
+    const ValueSymbol* br = lvalue_root(b);
+    if (ar == nullptr || br == nullptr || vif_member_access(a) != nullptr || vif_member_access(b) != nullptr) {
+        return true;
+    }
+    const ValueSymbol& x = canonical_value_symbol(*ar);
+    const ValueSymbol& y = canonical_value_symbol(*br);
+    if (&x == &y || SpeculationScan::is_ref_formal(x) || SpeculationScan::is_ref_formal(y)) {
+        return true;
+    }
+    if (selects_property(a) && selects_property(b)) {
+        return true;
+    }
+    const bool x_port = x.getFirstPortBackref() != nullptr;
+    const bool y_port = y.getFirstPortBackref() != nullptr;
+    return (x_port || y_port) && !(x_port != y_port && x.getParentScope() == y.getParentScope());
 }
 
 // The source of a whole-array / slice copy into `dst`, as an array lvalue of
@@ -1704,7 +1742,9 @@ ir::Place Lowerer::array_copy_source(const Expression& dst,
                                      hir::Builder&     b,
                                      ir::SourceLoc     l) {
     const ir::Place lv = array_rvalue_lvalue(src, *dst.type, ty, b, l);
-    if (is_positional_array_slice(src) || !is_array_lvalue_shape(src) || !array_copy_may_overlap(dst, src)) {
+    // An element-wise copy between storage that overlaps could read what it has written,
+    // and LRM 10.4.1 takes the right-hand side first: `a[1:3] = a[0:2]`.
+    if (is_positional_array_slice(src) || !is_array_lvalue_shape(src) || !may_share_storage(dst, src)) {
         return lv;
     }
     const ir::Place temp = make_canonical_agg_temp(ty, b, l);
@@ -2419,27 +2459,12 @@ ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::Sour
             return b.signal(declare_static_prop(*prop), l);
         }
     }
-    if (default_arg_this_) {
+    if (this_object_) {
         if (const auto* prop = vs.as_if<slang::ast::ClassPropertySymbol>()) {
-            // A bare property reference inside a DEFAULT argument expression
-            // (LRM 13.5.3): the default was bound in the callee's declaration
-            // scope, so the property belongs to the CALL's receiver. Ahead of
-            // both the ctor and the frame paths, which name different objects
-            // whenever the receiver was spelled out. Same precedence, and the
-            // same reason, as resolve_method_this.
-            return class_member_lvalue(default_arg_this_->handle, *prop, default_arg_this_->cls, b, l);
-        }
-    }
-    if (ctor_this_) {
-        if (const auto* prop = vs.as_if<slang::ast::ClassPropertySymbol>()) {
-            // A property initializer runs as part of construction (LRM 8.7), so a
-            // bare property reference in it is `this`-relative to the object being
-            // BUILT. Resolved ahead of the frame path below, which would hand back
-            // the enclosing method's `this` when the `new` sits inside another
-            // class's method -- silently reading a different object's property of
-            // the same name (and, outside a method, failing as an unknown signal).
-            // Same precedence, and the same reason, as resolve_method_this.
-            return class_member_lvalue(ctor_this_->handle, *prop, ctor_this_->cls, b, l);
+            // A bare property reference in a default argument value or a property
+            // initializer belongs to that context's object (current_object), ahead of
+            // the frame path below, whose `this` is the enclosing method's.
+            return class_member_lvalue(this_object_->handle, *prop, this_object_->cls, b, l);
         }
     }
     if (fn_ctx_ != nullptr) {
@@ -2454,11 +2479,10 @@ ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::Sour
         if (it != fn_ctx_->localmap.end()) {
             return b.local(it->second, fn_ctx_->local_types[it->second], l);
         }
-        if (fn_ctx_->has_this) {
-            if (const auto* prop = vs.as_if<slang::ast::ClassPropertySymbol>()) {
-                // A bare property reference inside a method (implicit `this`):
-                // load the `this` handle and select the property.
-                return class_member_lvalue(this_handle(b, l), *prop, fn_ctx_->this_class, b, l);
+        if (const auto* prop = vs.as_if<slang::ast::ClassPropertySymbol>()) {
+            // A bare property reference inside a method (implicit `this`).
+            if (const std::optional<ThisObject> object = current_object(b, l)) {
+                return class_member_lvalue(object->handle, *prop, object->cls, b, l);
             }
         }
     }

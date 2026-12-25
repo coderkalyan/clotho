@@ -80,8 +80,7 @@ void DesignEmitter::report_dedup_stat() {
             } else {
                 put(&pl, sizeof(pl));
             }
-            calls = calls || tag == Inst::Tag::Call || tag == Inst::Tag::CallVirtual ||
-                    tag == Inst::Tag::TaskCall || tag == Inst::Tag::TaskCallVirtual;
+            calls     = calls || tag_info(tag).calls;
             extra_sig = extra_sig || tag == Inst::Tag::Wait || tag == Inst::Tag::StoreNbEvent ||
                         tag == Inst::Tag::EventTriggerNbDelayed;
         }
