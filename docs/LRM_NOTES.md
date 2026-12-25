@@ -3890,8 +3890,7 @@ Against it, 7.12.4 numbers the higher dimensions.
 `i` too. Deviation: Clotho rejects it (#383).
 - `a[5:3].find_index` returns indices of `a`, 3 to 5: a slice is a selection of the array's
 elements, and 7.12.4 speaks of "the actual array indices". A queue slice is a new queue and counts
-from 0. Against it, numbering every slice from 0 would give one rule. Deviation: a constant
-function gets positions (#735).
+from 0. Against it, numbering every slice from 0 would give one rule.
 
 Ruled by the LRM judges (Inferred).
 

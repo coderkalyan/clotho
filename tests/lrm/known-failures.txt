@@ -627,7 +627,6 @@ bug "queues/write_invalid_struct" #730 warnings the LRM requires for invalid con
 bug "queues/write_invalid_wide" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "queues/write_invalid_unknown" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "array_locator_methods/continuous_assignment" #383 legal code rejected
-bug "array_locator_methods/constant_function" #735 a constant function's index locators return positions, not indices
 bug "array_locator_methods/index_name_without_with" #383 legal code rejected
 bug "array_locator_methods/index_renamed_only" #383 legal code rejected
 bug "array_locator_methods/index_old_name" #504 illegal code accepted
