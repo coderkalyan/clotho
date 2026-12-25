@@ -260,11 +260,10 @@ configuration does not.
   to an owner, so a finalizer run by an emergency collection parks a buffer a
   stack word lies in and retests it next time (`buffers_park`); every place a
   staged nonblocking handle can sit is a root (block shadow as a scanned range;
-  the `rt_nba_arr_slot` record queues registered once and read per
-  collection; delayed-assignment records from allocation to release). The
-  record queues were first claimed to be roots and were not; `gc_test` now
-  stages through runtime indices and a virtual interface so a stale stack copy
-  cannot hide it.
+  the records of the log of updates, `rt_nba_log`, each as its kind says;
+  delayed-assignment records from allocation to release). `gc_test` stages
+  through runtime indices and a virtual interface so a stale stack copy cannot
+  hide a missing one.
   The scan loop is `no_sanitize("address")`.
 - Buffers owned by objects (`GcBuffers.h`): `rt_alloc_checked` charges each
   string/container buffer, every free credits it (the count is exactly zero

@@ -524,12 +524,6 @@ protected:
     uint32_t intra_rec_ctx(const SignalSlot& s) const;
     llvm::ArrayType* leaf_bytes_ty(std::span<const RecordShape> shapes);
 
-    llvm::StructType* arr_rec_ty(const SignalSlot& s);
-    uint32_t arr_rec_z_ptr(const SignalSlot&) const;
-    uint32_t arr_rec_z_val(const SignalSlot&) const;
-    uint32_t arr_rec_mask(const SignalSlot& s) const;
-    uint32_t arr_rec_ctx(const SignalSlot& s) const;
-
     llvm::FunctionCallee dist_callee(uint32_t fn);
 
     llvm::Constant* const_leaf(llvm::StructType* slot_ty, uint32_t width, bool four_state,
@@ -571,8 +565,6 @@ protected:
     uint32_t agg_key_bytes(Ref type);
 
     llvm::APInt site_const_mask(const LValueInfo& lv, uint32_t width) const;
-
-    llvm::StructType* str_rec_ty();
 
     // -- Dynamic bit/part-select bounds (LRM 11.5.1) --
 
@@ -710,6 +702,38 @@ protected:
         uint32_t              anchor = SignalSlot::no_anchor; // the writer's instance
     };
 
+    // What a record in the log of nonblocking updates writes: a value of one type.
+    struct LogLeaf {
+        enum class Value : uint8_t { Bits, String, Container };
+
+        Value     value = Value::Bits;
+        LeafShape shape;               // of Bits
+        Ref       type = Ref::Invalid; // of a Container
+        // A record says which of the bits it writes.
+        bool                  masked = false;
+        llvm::GlobalVariable* kind   = nullptr; // rt_nba_kind
+
+        bool same_records(const LogLeaf& o) const {
+            return value == o.value && shape.slot_ty == o.shape.slot_ty && type == o.type && masked == o.masked;
+        }
+    };
+    llvm::StructType* log_rec_ty(const LogLeaf& leaf);
+    uint32_t          log_rec_size(const LogLeaf& leaf);
+
+    // The commit of the updates a body makes to one signal through the log. It is one function for
+    // all leaves, so the code that wakes the readers is there once.
+    struct LogCommit {
+        Signal sig{ 0 };
+        // The records' owner is the instance a virtual interface handle named, not the writer's.
+        bool                 by_handle = false;
+        NbaHold              hold;
+        uint32_t             anchor = SignalSlot::no_anchor; // the writer's instance
+        llvm::Function*      fn     = nullptr;               // rt_nba_kind::commit
+        // void(owner): wakes the readers after the pass; null if each update does, or none reads.
+        llvm::Function*      wake = nullptr;
+        std::vector<LogLeaf> leaves;                         // by rt_nba_kind::leaf
+    };
+
     // A group of processes or a subroutine once lowered, with what the design has to do for
     // it. Nothing of it is registered until DesignEmitter::keep.
     struct LoweredBody {
@@ -719,6 +743,8 @@ protected:
         std::vector<BlockCommit> blocks;
         // The field of the instance's record that holds the id of the first.
         uint32_t first_block_field = ~0u;
+        // The signals it writes through the log, in the order of its first write to each.
+        std::vector<LogCommit> logged;
         // Of the instance's imports (Instance::externs, InstanceScope::fn_externs), the ones it goes through.
         std::vector<uint8_t> binds;
         std::vector<uint8_t> fbinds;

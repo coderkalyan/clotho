@@ -271,22 +271,6 @@ llvm::Value* BodyEmitter::id_value(Signal sig, IdFamily family, uint32_t id) {
     return b_.getInt32(id);
 }
 
-llvm::Value* BodyEmitter::arr_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Arr, design_.arr_idx(sig));
-}
-
-llvm::Value* BodyEmitter::agg_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Agg, design_.agg_buf_idx(sig));
-}
-
-llvm::Value* BodyEmitter::handle_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Handle, design_.handle_buf_idx(sig));
-}
-
-llvm::Value* BodyEmitter::str_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Str, design_.str_buf_idx(sig));
-}
-
 llvm::Value* BodyEmitter::intra_id_value(const LValue& lv) {
     // Every write through a handle files its record in the list of the member the statement
     // names, whichever instance the handle names: the same number in all code that writes,
@@ -320,6 +304,7 @@ std::vector<uint64_t> DesignEmitter::code_key(uint32_t anchor) const {
     for (uint32_t k = 0; k < inst.externs.size(); ++k) {
         const SignalSlot& s = slot_of(inst.externs[k]);
         key.push_back(inst.extern_at.at(static_cast<uint32_t>(inst.externs[k])));
+        nba_.add_staging(inst.externs[k], key);
         if (mod_.signal(inst.externs[k]).is_event) {
             continue;
         }
@@ -334,6 +319,17 @@ std::vector<uint64_t> DesignEmitter::code_key(uint32_t anchor) const {
         key.push_back(inst.fn_extern_at.at(static_cast<uint32_t>(e)));
     }
     return key;
+}
+
+std::vector<llvm::Function*> DesignEmitter::log_functions(const LoweredBody& body) {
+    std::vector<llvm::Function*> fns;
+    for (const LogCommit& log : body.logged) {
+        fns.push_back(log.fn);
+        if (log.wake != nullptr) {
+            fns.push_back(log.wake);
+        }
+    }
+    return fns;
 }
 
 DesignEmitter::SharedBody DesignEmitter::keep(LoweredBody body) {
@@ -353,6 +349,7 @@ DesignEmitter::SharedBody DesignEmitter::keep(LoweredBody body) {
         use(used_imports_[body.anchor].signals, body.binds);
         use(used_imports_[body.anchor].functions, body.fbinds);
     }
+    std::vector<llvm::Function*> logged = log_functions(body);
     return SharedBody{ .fn                = body.fn,
                        .anchor            = body.anchor,
                        .taint             = body.taint,
@@ -361,6 +358,7 @@ DesignEmitter::SharedBody DesignEmitter::keep(LoweredBody body) {
                        .first_block_field = body.first_block_field,
                        .binds             = std::move(body.binds),
                        .fbinds            = std::move(body.fbinds),
+                       .logged            = std::move(logged),
                        .text              = {} };
 }
 

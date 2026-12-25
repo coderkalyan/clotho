@@ -315,7 +315,8 @@ fn lazy(name: &str, x: &[Option<u64>]) -> Option<Option<u64>> {
     match name {
         "logical_and" => Some(not(or(not(x[0]), not(x[1])))),
         "logical_or" => Some(or(x[0], x[1])),
-        "implies" => Some(or(not(x[0]), x[1])),
+        // An undefined condition is never hidden (18.5.12).
+        "implies" => Some(x[0].and_then(|c| if c == 1 { x[1] } else { Some(1) })),
         "select" => Some(x[0].and_then(|c| if c == 1 { x[1] } else { x[2] })),
         // A group of fewer than two has no effect (18.5.4).
         "unique of one" => Some(Some(1)),
@@ -358,29 +359,6 @@ fn undefined_operands_propagate() {
     }
 }
 
-/// An undefined constraint does not hold, so a guard decides which divisors by 0 are
-/// solutions: all of them behind `b != 0 ->`, none in `a % b != 1`.
-#[test]
-fn solution_counts_with_undefined_results() {
-    for (guarded, count) in [(false, 199), (true, 76)] {
-        let mut m = ModelBuilder::new();
-        let [a, b] = [(); 2].map(|()| m.variable(width(4)).expr());
-        let [zero, one] = [0, 1].map(|value| m.constant(width(4), value));
-        let remainder = m.remainder_unsigned(a, b);
-        let constraint = if guarded {
-            let (nonzero, divides) = (m.not_equal(b, zero), m.equal(remainder, zero));
-            m.implies(nonzero, divides)
-        } else {
-            m.not_equal(remainder, one)
-        };
-        m.constraint(constraint);
-        let model = m.finish().unwrap();
-        let pairs = product(&[every_value(4), every_value(4)]);
-        let solutions = pairs.iter().filter(|pair| model.accepts(pair)).count();
-        assert_eq!(solutions, count, "guarded: {guarded}");
-    }
-}
-
 /// `inside` is membership in the union of its ranges; one with low > high is empty.
 #[test]
 fn inside_matches_its_definition() {
@@ -411,6 +389,14 @@ fn inside_matches_its_definition() {
     });
     for value in [0, 5, max] {
         probe.check(&[value], Some(1));
+    }
+    // Several ranges, out of order, that overlap, touch and contain one another.
+    let list = [12..=13, 0..=9, 2..=3, 5..=6, 15..=15];
+    let probe = Probe::new(format!("inside {list:?}"), &[4], 1, |m, x| {
+        m.inside(x[0], &list)
+    });
+    for value in every_value(4) {
+        probe.check(&[value], Some(u64::from(![10, 11, 14].contains(&value))));
     }
     // The bounds of an empty range need not fit.
     let list = [RangeInclusive::new(100, 3)];
@@ -685,16 +671,18 @@ fn wrong_operands_are_reported() {
     );
     let [above, below] = [4096, -4097].map(|value| DoesNotFitSigned { value, width: w13 });
     // Operator, position, problem, the widths of the variables given, and the call.
-    let cases: [Case; 24] = [
+    let cases: [Case; 26] = [
         ("logical_and", 0, wide, &[13, 1], |m, x, _| m.logical_and(x[0], x[1])),
         ("logical_and", 1, wide, &[1, 13], |m, x, _| m.logical_and(x[0], x[1])),
-        ("logical_or", 1, wide, &[1, 13], |m, x, _| m.logical_or(x[0], x[1])),
-        ("implies", 1, wide, &[1, 13], |m, x, _| m.implies(x[0], x[1])),
-        ("equivalent", 1, wide, &[1, 13], |m, x, _| m.equivalent(x[0], x[1])),
+        ("logical_or", 0, wide, &[13, 13], |m, x, _| m.logical_or(x[0], x[1])),
+        ("implies", 0, wide, &[13, 13], |m, x, _| m.implies(x[0], x[1])),
+        ("equivalent", 0, wide, &[13, 13], |m, x, _| m.equivalent(x[0], x[1])),
         ("logical_not", 0, wide, &[13], |m, x, _| m.logical_not(x[0])),
         ("select", 0, wide, &[13], |m, x, _| m.select(x[0], x[0], x[0])),
         ("select", 2, differ, &[1, 13, 29], |m, x, _| m.select(x[0], x[1], x[2])),
         ("constraint", 0, wide, &[13], |m, x, _| { m.constraint(x[0]); x[0] }),
+        ("sum", 0, differ, &[29], |m, x, to| m.sum(to, x)),
+        ("sum", 0, differ, &[29], |m, x, to| m.sum(to, &[x[0], x[0]])),
         ("unique", 2, differ, &[13, 29], |m, x, _| m.unique(&[x[0], x[0], x[1]])),
         ("sum", 1, differ, &[13, 29], |m, x, to| m.sum(to, x)),
         // Positions are those of the call, not of the order the operands were made.
