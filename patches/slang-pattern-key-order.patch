@@ -1,0 +1,33 @@
+diff --git a/source/ast/expressions/AssignmentExpressions.cpp b/source/ast/expressions/AssignmentExpressions.cpp
+index 3454d12..73f4861 100644
+--- a/source/ast/expressions/AssignmentExpressions.cpp
++++ b/source/ast/expressions/AssignmentExpressions.cpp
+@@ -967,9 +967,11 @@ ConstantValue AssignmentPatternExpressionBase::evalImpl(EvalContext& context) co
+ 
+         // A keyed pattern lists its elements by ascending index (forFixedArray), so over a descending
+         // packed array or integer type the lowest index would sit at the MSB. LRM 10.9.1 selects each
+-        // index as the bit range of 7.4.1, so the element order is reversed here.
++        // index as the bit range of 7.4.1, so the element order is reversed here. A packed union is
++        // selected from as [n-1:0] too (7.3.1).
+         if (kind == ExpressionKind::StructuredAssignmentPattern &&
+-            (type->isPackedArray() || type->isPredefinedInteger())) {
++            (type->isPackedArray() || type->isPredefinedInteger() || type->isEnum() ||
++             type->isPackedUnion())) {
+             if (type->getFixedRange().isDescending())
+                 std::reverse(values.begin(), values.end());
+         }
+@@ -1027,6 +1029,14 @@ ConstantValue AssignmentPatternExpressionBase::evalImpl(EvalContext& context) co
+             }
+         }
+ 
++        // The value of an array lists its elements from the left bound, and a keyed pattern by
++        // ascending index.
++        if (kind == ExpressionKind::StructuredAssignmentPattern &&
++            type->getCanonicalType().kind == SymbolKind::FixedSizeUnpackedArrayType &&
++            type->getFixedRange().isDescending()) {
++            std::reverse(values.begin(), values.end());
++        }
++
+         return values;
+     }
+ }

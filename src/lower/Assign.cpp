@@ -1204,7 +1204,8 @@ ir::Index Lowerer::lower_packed_pattern(const Expression& expr, hir::Builder& b)
         parts.push_back(lower_expr(*e, b));
     }
     if (expr.kind == ExpressionKind::StructuredAssignmentPattern &&
-        (expr.type->isPackedArray() || expr.type->isPredefinedInteger())) {
+        (expr.type->isPackedArray() || expr.type->isPredefinedInteger() || expr.type->isEnum() ||
+         expr.type->isPackedUnion())) {
         const slang::ConstantRange r = expr.type->getFixedRange();
         if (r.left > r.right) {
             std::reverse(parts.begin(), parts.end());

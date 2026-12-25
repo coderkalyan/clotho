@@ -2689,6 +2689,13 @@ void rt_dpi_pack_logicvec(const uint32_t* must, const uint32_t* may, const uint3
                           uint32_t nchunks, uint32_t* out);
 void rt_dpi_unpack_logicvec(const uint32_t* in, uint32_t nchunks, uint32_t* must, uint32_t* may,
                             uint32_t* z);
+// The copies of an open array that a DPI call makes. They have names of their own because a design
+// can import the C library's malloc, free or memcmp (LRM 35.5.4), whose names it then declares.
+// The memory is zeroed, so what C leaves unwritten in an `output` reads as 0.
+void*    rt_dpi_oa_alloc(uint64_t bytes);
+void     rt_dpi_oa_free(void* p);
+uint32_t rt_dpi_oa_differs(const void* a, const void* b, uint64_t bytes);
+
 // Copies n elements of a descending open array (LRM H.7.3) between storage and the C copy: element
 // k of `src` goes to element n-1-k of `dst`. Both ends are strided, `elem_bytes` each.
 void rt_dpi_oa_reverse_copy(void*       dst,
