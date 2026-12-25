@@ -103,7 +103,8 @@ private:
             const auto        root   = static_cast<uint32_t>(d_.roots.size());
             const std::string prefix = single ? std::string() : top.name + ".";
             const uint32_t    tu = add_unit(UnitKind::Module, top.def_name, UnitPos{ .root = root, .prefix = prefix });
-            d_.roots.push_back(Root{ .unit = UnitId{ tu }, .name = top.name, .prefix = prefix });
+            d_.roots.push_back(
+              Root{ .unit = UnitId{ tu }, .name = top.name, .hier_name = top.hier_name, .prefix = prefix });
             note_scope(top.id, tu);
 
             // (scope, its unit, next child)
@@ -127,7 +128,8 @@ private:
                                           .prefix = pos_[parent].prefix + child.name + "." };
                 pos.path.push_back(slot);
                 const uint32_t cu = add_unit(UnitKind::Module, child.def_name, std::move(pos), parent);
-                d_.units[parent].children.push_back(ChildSlot{ .unit = UnitId{ cu }, .name = child.name });
+                d_.units[parent].children.push_back(
+                  ChildSlot{ .unit = UnitId{ cu }, .name = child.name, .hier_name = child.hier_name });
                 note_scope(child.id, cu);
                 stack.push_back(Frame{ .scope = &child, .unit = cu });
             }
@@ -931,7 +933,8 @@ private:
         for (size_t k = 0; k < a.children.size(); ++k) {
             const ChildSlot& x = a.children[k];
             const ChildSlot& y = b.children[k];
-            if (x.name != y.name || x.bindings != y.bindings || x.process_pos != y.process_pos) {
+            if (x.name != y.name || x.hier_name != y.hier_name || x.bindings != y.bindings ||
+                x.process_pos != y.process_pos) {
                 return false;
             }
         }
