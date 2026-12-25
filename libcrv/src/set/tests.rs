@@ -638,3 +638,54 @@ fn documented_panics() {
         }
     }
 }
+
+/// A set of width 16 with up to 64 short ranges, some with known bits.
+fn many_ranges(random: &mut Random) -> Operand {
+    let ranges: Vec<Range> = (0..64)
+        .map(|index| {
+            let low = index * 1024 + random.below(900);
+            span(low, low + random.below(8))
+        })
+        .collect();
+    let set = make(16, &ranges);
+    let known = random.below(4);
+    Operand::new(set.intersect(&Set::from_bits(make_width(16), known, 0)))
+}
+
+#[test]
+fn coarsened_sets() {
+    let mut random = Random(3);
+    for _ in 0..20 {
+        let operand = many_ranges(&mut random);
+        let set = &operand.set;
+        for limit in [1, 2, 16, 63, 64] {
+            let coarse = set.coarsened(limit);
+            check_invariants(&coarse, &limit);
+            assert!(coarse.ranges().len() <= limit);
+            assert_eq!(missing(&operand.members, &members(&coarse)), None);
+            assert_eq!((coarse.min(), coarse.max()), (set.min(), set.max()));
+            assert_eq!((coarse.zeros(), coarse.ones()), (set.zeros(), set.ones()));
+            if set.ranges().len() <= limit {
+                assert_eq!(&coarse, set);
+            }
+        }
+    }
+}
+
+/// Past the limit of pairs of ranges, sums and differences still keep every value.
+#[test]
+fn add_with_many_pairs_of_ranges() {
+    let mut random = Random(4);
+    for _ in 0..10 {
+        let (left, right) = (many_ranges(&mut random), many_ranges(&mut random));
+        assert!(left.set.ranges().len() * right.set.ranges().len() > 256);
+        for (result, subtract) in [
+            (left.set.add(&right.set), false),
+            (left.set.subtract(&right.set), true),
+        ] {
+            let wanted = sums(&left, &right, subtract);
+            check_invariants(&result, &subtract);
+            assert_eq!(missing(&wanted, &members(&result)), None);
+        }
+    }
+}

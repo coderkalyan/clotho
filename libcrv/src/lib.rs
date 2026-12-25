@@ -38,6 +38,8 @@ mod model;
 mod reference;
 mod request;
 #[cfg_attr(not(test), expect(dead_code, reason = "used by narrowing"))]
+mod rules;
+#[cfg_attr(not(test), expect(dead_code, reason = "used by narrowing"))]
 mod set;
 #[cfg_attr(not(test), expect(dead_code, reason = "used by narrowing"))]
 mod settle;

@@ -263,6 +263,12 @@ struct DesignFacts {
     // mark_never_z gives each set one answer.
     std::vector<std::vector<Signal>> unit_twins;
 
+    // By signal and Edge, whether the edge releases a nonblocking update (`<= @(...)`, LRM 9.4.5)
+    // and whether it triggers an event (`->> @(...)`, LRM 15.5.1). An event object has none. The
+    // instances of a unit agree.
+    std::vector<std::array<bool, 3>> releases_update;
+    std::vector<std::array<bool, 3>> triggers_event;
+
     // Per-bit undriven mask for a PARTIALLY driven 4-state net -- the refinement
     // of `undriven`, which is whole-signal (`w[3:0] = ...` marks all of `w`
     // driven, so its remaining bits would wrongly power on x instead of z). For a

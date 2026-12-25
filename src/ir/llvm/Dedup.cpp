@@ -398,6 +398,19 @@ std::string DesignEmitter::shared_code_differs(std::string_view what, SharedBody
             break;
         }
     }
+    const std::vector<llvm::Function*> own_logged = log_functions(own);
+    if (rep.logged.size() != own_logged.size()) {
+        differs += std::format(
+          "  it has {} functions for its log records, and the shared code {}\n", own_logged.size(), rep.logged.size());
+    }
+    for (size_t k = 0; k < rep.logged.size() && k < own_logged.size(); ++k) {
+        const CodeText theirs(rep.logged[k], module_helpers_);
+        const CodeText mine(own_logged[k], module_helpers_);
+        if (theirs.joined() != mine.joined()) {
+            differs += std::format("  function {} for its log records: ", k) + CodeText::difference(theirs, mine);
+            break;
+        }
+    }
     if (rep.first_block_field != own.first_block_field) {
         differs += "  the record field that holds the first id of its NBA blocks differs from the one the shared "
                    "code reads\n";

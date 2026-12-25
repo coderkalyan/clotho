@@ -307,17 +307,6 @@ struct Range {
     uint64_t       bytes;
 };
 
-// One NBA staging queue that can hold a handle (Gc.h, rt_gc_nba_words_add). `ops` is null
-// for a queue whose records are scanned as words, else the descriptor of the container
-// image at `offset` of every record, of container kind `kind`.
-struct NbaQueue {
-    uint32_t           idx;
-    uint32_t           stride;
-    uint32_t           offset;
-    uint32_t           kind;
-    const rt_elem_ops* ops;
-};
-
 // One pending handle-bearing container. `ops` is the descriptor of the CONTAINER
 // type -- kind rt_elem_dynarr / rt_elem_queue / rt_elem_assoc -- so `ops->inner` is
 // the element descriptor and `ops->keyshape` says where the handles are inside one
@@ -515,10 +504,6 @@ struct GcState {
     // locals. `container_work` is the container half of the mark fixpoint.
     ankerl::unordered_dense::map<void*, ContainerReg> containers;
     std::vector<PendingContainer>                     container_work;
-    // The NBA staging queues whose records can hold a handle. Registered once at start-up
-    // by the emitted code; the records themselves are read from the scheduler at each
-    // collection, since the buffers grow and move.
-    std::vector<NbaQueue> nba_queues;
     // Identity numbers (rt_gc_identity), kept beside the heap so that an object pays for
     // one only once something asks. The two maps are each other's inverse.
     // `identity_fresh` lists the objects numbered since the last collection: the only
@@ -2452,29 +2437,20 @@ void push_range_roots() {
     scan_conservative(g.building.base, g.building.bytes);
 }
 
-// The records staged and not yet committed. Only the first `count` records are live: the
-// rest are what earlier passes left, which a collection must not retain. A record is
-// filled before any allocation that could collect (nothing between rt_nba_arr_slot and
-// the last field store allocates a collected object), so no live record is half-written.
+// The nonblocking updates that wait. A record is filled before any allocation that could collect,
+// so none is half-written.
 void push_nba_roots() {
-    for (const NbaQueue& q : g.nba_queues) {
-        const uint32_t count = rt_nba_arr_count(q.idx);
-        if (count == 0) {
-            continue;
+    rt_internal::nba_log_visit([](rt_nba_rec* rec) {
+        const rt_nba_kind& kind = *rec->kind;
+        if (kind.roots == RT_NBA_CONTAINER) {
+            assert(is_container_kind(kind.container_kind) && "only a dynarr / queue / assoc is staged whole");
+            push_container(reinterpret_cast<uint8_t*>(rec) + kind.offset, kind.container_kind, kind.ops);
+        } else if (kind.roots == RT_NBA_WORDS && g.verifying == 0) {
+            // A conservative hit is marked and pinned; verification only re-checks
+            // what a precise walk reaches, as for a range or a frame.
+            scan_conservative(reinterpret_cast<const uint8_t*>(rec), kind.size);
         }
-        uint8_t* base = static_cast<uint8_t*>(rt_nba_arr_base(q.idx));
-        assert(base != nullptr && "a queue holding records has a buffer");
-        for (uint32_t k = 0; k < count; ++k) {
-            uint8_t* rec = base + static_cast<uint64_t>(k) * q.stride;
-            if (q.ops != nullptr) {
-                push_container(rec + q.offset, q.kind, q.ops);
-            } else if (g.verifying == 0) {
-                // A conservative hit is marked and pinned; verification only re-checks
-                // what a precise walk reaches, as for a range or a frame.
-                scan_conservative(rec, q.stride);
-            }
-        }
-    }
+    });
 }
 
 // The event objects the runtime's own records name (RuntimeInternal.h, event_gc_roots).
@@ -3133,7 +3109,6 @@ void release_heap() {
     g.state_all = true;
     g.ranges.clear();
     g.building = Range{ nullptr, 0 };
-    g.nba_queues.clear();
     g.containers.clear();
     g.container_work.clear();
     g.worklist.clear();
@@ -4168,28 +4143,6 @@ extern "C" void rt_gc_range_remove(const void* base) {
         *pos = g.ranges.back();
         g.ranges.pop_back();
     }
-}
-
-// The queues are the scheduler's (Scheduler.cpp, arr_queues); only their shape is
-// registered here. A duplicate index is a backend bug: two shapes for one buffer.
-extern "C" void rt_gc_nba_words_add(uint32_t idx, uint32_t stride) {
-    assert(stride >= sizeof(void*) && "a record is at least one word");
-    assert(std::none_of(g.nba_queues.begin(), g.nba_queues.end(),
-                        [idx](const NbaQueue& q) { return q.idx == idx; }) &&
-           "this NBA queue is already registered");
-    g.nba_queues.push_back(NbaQueue{ idx, stride, 0, 0, nullptr });
-}
-
-extern "C" void rt_gc_nba_container_add(uint32_t idx, uint32_t stride, uint32_t offset,
-                                        uint32_t kind, const rt_elem_ops* ops) {
-    assert(is_container_kind(kind) && "only a dynarr / queue / assoc is staged whole");
-    assert_elem_ops(ops);
-    assert(ops->kind == kind && "the kind and the container descriptor disagree");
-    assert(offset < stride && "the staged container lies inside its record");
-    assert(std::none_of(g.nba_queues.begin(), g.nba_queues.end(),
-                        [idx](const NbaQueue& q) { return q.idx == idx; }) &&
-           "this NBA queue is already registered");
-    g.nba_queues.push_back(NbaQueue{ idx, stride, offset, kind, ops });
 }
 
 // -- Containers of class handles ----------------------------------------------
