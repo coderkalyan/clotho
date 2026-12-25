@@ -1760,7 +1760,9 @@ std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope* decl, const slang
             // integers, so only the declared type tells them from vectors.
             const bool written = (canonical.isEvent() || leaf.isIntegral() || leaf.isFloating()) &&
                                  ir::types::vcd_form(module_.pool, lower_type(type)) == ir::types::VcdForm::Value;
-            if (!design_dumps_packages_ || !written) {
+            // An unpacked struct keeps its scope, so that warn_package_structs
+            // finds it (Lower.cpp).
+            if (!design_dumps_packages_ || !(written || canonical.isUnpackedStruct())) {
                 return {};
             }
             std::string name(sym.name);

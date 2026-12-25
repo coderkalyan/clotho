@@ -66,13 +66,15 @@ DumpNode dump_tree(const Module& mod, const InstanceScope& sc) {
 }
 
 // The variables of the packages and `$unit`, one child per package. No instance
-// scope lists them; lowering gives the package's scope to those the dump takes.
+// scope lists them; lowering gives the package's scope to those the dump takes,
+// and to unpacked structs, which are not written.
 DumpNode dump_package_tree(const Module& mod) {
     DumpNode root;
     for (uint32_t i = 0; i < mod.signals().size(); ++i) {
         const Signal      sig{ i };
         const SignalInfo& info = mod.signal(sig);
-        if (info.dump_scope.empty() || info.dump_scope.front().kind != DumpScope::Kind::Package) {
+        if (info.dump_scope.empty() || info.dump_scope.front().kind != DumpScope::Kind::Package ||
+            types::vcd_form(mod.pool, info.type) != types::VcdForm::Value) {
             continue;
         }
         dump_node(root, info.dump_scope).items.push_back({ .sig = sig, .alias = nullptr });

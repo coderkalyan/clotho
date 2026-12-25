@@ -351,6 +351,39 @@ void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vect
     }
 }
 
+// LRM 21.7.5 dumps an unpacked struct as a fork-join block of its members, which
+// Clotho does not do yet. A module's is refused (check_vcd_scope); a package's or
+// `$unit`'s is left out, so that importing a package that has one does not stop a
+// dump, and this says so, once for all of them.
+void warn_package_structs(const ir::Module& m, std::vector<Diagnostic>& out) {
+    const ir::SignalInfo* first = nullptr;
+    size_t                count = 0;
+    for (uint32_t i = 0; i < m.signals().size(); ++i) {
+        const ir::SignalInfo& info = m.signal(static_cast<ir::Signal>(i));
+        if (info.dump_scope.empty() || info.dump_scope.front().kind != ir::DumpScope::Kind::Package ||
+            ir::types::vcd_form(m.pool, info.type) != ir::types::VcdForm::UnpackedStruct) {
+            continue;
+        }
+        if (first == nullptr) {
+            first = &info;
+        }
+        ++count;
+    }
+    if (first == nullptr) {
+        return;
+    }
+    std::string name;
+    for (const ir::DumpScope& step : first->dump_scope) {
+        name += step.name + ".";
+    }
+    name += first->name;
+    out.push_back(Diagnostic{ .severity = Severity::Warning,
+                              .code     = "dump-package-struct",
+                              .message  = "$dumpvars leaves out the unpacked structs of packages and $unit, " +
+                                          std::to_string(count) + " in all, the first '" + name + "'",
+                              .span     = ir::SourceSpan{ first->loc, first->loc } });
+}
+
 // LRM 13.4.4: a `fork … join_none` inside a FUNCTION schedules processes that can
 // only become active after that function has returned, and the LRM allows the call
 // "provided that the thread calling the function is created by an initial
@@ -1114,6 +1147,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             check_vcd_scope(*module, top, result.diagnostics);
         }
         poisoned = poisoned || result.diagnostics.size() != before;
+        warn_package_structs(*module, result.diagnostics);
     }
     // Same reason, one level up: which callers may reach a function that spawns a
     // background process is a whole-call-graph question (LRM 13.4.4).

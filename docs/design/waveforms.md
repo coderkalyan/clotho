@@ -211,8 +211,9 @@ VCD can only describe values of a fixed size, so a design with a string or a
 queue among its dumped variables is rejected at compile time. A package or
 `$unit` variable is dumped only if it is an integral, real or event variable, or
 a one-dimensional unpacked array of integral or real elements. Others are left
-out without a message, since otherwise importing a package that has one would
-make a design impossible to dump.
+out, since otherwise importing a package that has one would make a design
+impossible to dump. 21.7.5 gives an unpacked struct a form that Clotho does not
+write yet, so leaving one out is reported in a warning, once per compile.
 
 ## Performance
 
