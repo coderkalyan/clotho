@@ -391,13 +391,12 @@ Code: `src/lower/SystemTasks.cpp` (`append_print_desc`), `src/runtime/Pattern.cp
 A packed `%s` operand drops its leading 0x00 bytes, as the clause's text and the
 21.2.1.1 example require. A 0x00 byte after the first non-zero byte prints as a NUL: "leading
 zeros are never printed", and these are not leading, so each 8 bits print as their character.
-Against it, a NUL is no character of a SystemVerilog string.
-
-Deviation: Clotho prints it as a space.
+Against it, a NUL is no character of a SystemVerilog string; `$sformatf` and assignment to a
+`string` variable drop it per 6.16 (`store_string_value`, `SFormatFunction::eval`).
 
 Ruled by the LRM judges (Inferred).
 
-Code: `src/runtime/Format.cpp` (`render_arg`). Tests: `tests/lrm/display_formatting/string_integral.sv`, `tests/lrm/display_formatting/field_width_string.sv`.
+Code: `src/runtime/Format.cpp` (`render_arg`, `append_s_text`), `patches/slang-sformat-interior-nul.patch`. Tests: `tests/lrm/display_formatting/string_integral.sv`, `tests/lrm/display_formatting/field_width_string.sv`, `tests/display_test.cpp`.
 
 ## 34. `$fread` reaching end of file inside an element (21.3.4)
 

@@ -1,0 +1,66 @@
+diff --git a/source/ast/SFormat.cpp b/source/ast/SFormat.cpp
+index 16956c5..4e966b1 100644
+--- a/source/ast/SFormat.cpp
++++ b/source/ast/SFormat.cpp
+@@ -597,7 +597,7 @@ void formatPattern(std::string& result, const ConstantValue& arg, const Type& ty
+ }
+ 
+ // LRM 21.2.1.7: %s accepts an unpacked array of byte (fixed, dynamic, or queue),
+-// ordered from left bound to right bound, with leading zero bytes dropped.
++// ordered from left bound to right bound, with leading and trailing zero bytes dropped.
+ static std::string byteArrayToStr(const ConstantValue& value) {
+     auto append = [](std::string& out, const auto& elems) {
+         out.reserve(elems.size());
+@@ -609,6 +609,8 @@ static std::string byteArrayToStr(const ConstantValue& value) {
+                 continue;
+             out.push_back(c);
+         }
++        while (!out.empty() && out.back() == '\0')
++            out.pop_back();
+     };
+ 
+     std::string result;
+@@ -619,6 +621,31 @@ static std::string byteArrayToStr(const ConstantValue& value) {
+     return result;
+ }
+ 
++// LRM 21.2.1.7: %s drops only leading zero bytes of a packed value, keeping
++// later zero bytes so field-width padding matches the run-time formatter.
++static std::string packedToStr(const SVInt& val) {
++    int32_t msb = int32_t(val.getBitWidth() - 1);
++    int32_t extraBits = int32_t(val.getBitWidth() % 8);
++    std::string result;
++    result.reserve((val.getBitWidth() + 7) / 8);
++    auto push = [&](std::optional<uint8_t> c) {
++        if (!c)
++            return;
++        if (*c == 0 && result.empty())
++            return;
++        result.push_back(char(*c));
++    };
++    if (extraBits) {
++        push(val.slice(msb, msb - extraBits + 1).as<uint8_t>());
++        msb -= extraBits;
++    }
++    while (msb >= 7) {
++        push(val.slice(msb, msb - 7).as<uint8_t>());
++        msb -= 8;
++    }
++    return result;
++}
++
+ void formatArg(std::string& result, const ConstantValue& arg, const Type& type, char specifier,
+                const FormatOptions& options, bool isStringLiteral) {
+     switch (charToLower(specifier)) {
+@@ -664,7 +691,10 @@ void formatArg(std::string& result, const ConstantValue& arg, const Type& type,
+             return;
+         case 's':
+             formatString(result,
+-                         type.isByteArray() ? byteArrayToStr(arg) : arg.convertToStr().str(),
++                         type.isByteArray()
++                             ? byteArrayToStr(arg)
++                             : (arg.isInteger() ? packedToStr(arg.integer())
++                                                : arg.convertToStr().str()),
+                          options);
+             return;
+         default:
