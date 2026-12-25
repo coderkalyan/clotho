@@ -1,0 +1,139 @@
+--- a/source/ast/symbols/ClassSymbols.cpp
++++ b/source/ast/symbols/ClassSymbols.cpp
+@@ -865,8 +880,15 @@
+                 }
+ 
+                 // Finally, verify the method signatures match.
++                // An inherited implementation (LRM 8.26) is declared in a class that
++                // may not implement the interface, so report at the implements clause.
++                std::optional<SourceRange> reportAt;
++                if (implSub.getParentScope() != this)
++                    reportAt = nameSyntax->sourceRange();
++
+                 SubroutineSymbol::checkVirtualMethodMatch(*this, *methodSub, implSub,
+-                                                          /* allowDerivedReturn */ false);
++                                                          /* allowDerivedReturn */ false,
++                                                          reportAt);
+             }
+ 
+             declaredIfacesBuf.push_back(iface);
+--- a/include/slang/ast/symbols/SubroutineSymbols.h
++++ b/include/slang/ast/symbols/SubroutineSymbols.h
+@@ -172,7 +172,8 @@
+ 
+     static void checkVirtualMethodMatch(const Scope& scope, const SubroutineSymbol& parentMethod,
+                                         const SubroutineSymbol& derivedMethod,
+-                                        bool allowDerivedReturn);
++                                        bool allowDerivedReturn,
++                                        std::optional<SourceRange> reportAt = {});
+ 
+     static bool isKind(SymbolKind kind) { return kind == SymbolKind::Subroutine; }
+ 
+--- a/source/ast/symbols/SubroutineSymbols.cpp
++++ b/source/ast/symbols/SubroutineSymbols.cpp
+@@ -488,9 +488,21 @@
+ void SubroutineSymbol::checkVirtualMethodMatch(const Scope& scope,
+                                                const SubroutineSymbol& parentMethod,
+                                                const SubroutineSymbol& derivedMethod,
+-                                               bool allowDerivedReturn) {
++                                               bool allowDerivedReturn,
++                                               std::optional<SourceRange> reportAt) {
++    // With reportAt set every diagnostic goes there, and names what it was about
++    // with a note.
++    auto report = [&](DiagCode code, auto location) -> Diagnostic& {
++        if (!reportAt)
++            return scope.addDiag(code, location);
++
++        auto& diag = scope.addDiag(code, *reportAt);
++        diag.addNote(diag::NoteInheritedImpl, derivedMethod.location) << derivedMethod.name;
++        return diag;
++    };
++
+     if (parentMethod.subroutineKind != derivedMethod.subroutineKind) {
+-        auto& diag = scope.addDiag(diag::VirtualKindMismatch, derivedMethod.location);
++        auto& diag = report(diag::VirtualKindMismatch, derivedMethod.location);
+         diag.addNote(diag::NoteDeclarationHere, parentMethod.location);
+         return;
+     }
+@@ -508,9 +520,9 @@
+         Diagnostic* diag;
+         auto typeSyntax = derivedMethod.declaredReturnType.getTypeSyntax();
+         if (typeSyntax)
+-            diag = &scope.addDiag(diag::VirtualReturnMismatch, typeSyntax->sourceRange());
++            diag = &report(diag::VirtualReturnMismatch, typeSyntax->sourceRange());
+         else
+-            diag = &scope.addDiag(diag::VirtualReturnMismatch, derivedMethod.location);
++            diag = &report(diag::VirtualReturnMismatch, derivedMethod.location);
+ 
+         (*diag) << retType;
+         (*diag) << derivedMethod.name;
+@@ -521,7 +533,7 @@
+ 
+     auto parentArgs = parentMethod.arguments;
+     if (derivedMethod.arguments.size() != parentArgs.size()) {
+-        auto& diag = scope.addDiag(diag::VirtualArgCountMismatch, derivedMethod.location);
++        auto& diag = report(diag::VirtualArgCountMismatch, derivedMethod.location);
+         diag << derivedMethod.name;
+         diag.addNote(diag::NoteDeclarationHere, parentMethod.location);
+         return;
+@@ -533,7 +545,7 @@
+         const FormalArgumentSymbol* da = *di;
+         const FormalArgumentSymbol* pa = *pi;
+         if (da->name != pa->name && !da->name.empty() && !pa->name.empty()) {
+-            auto& diag = scope.addDiag(diag::VirtualArgNameMismatch, da->location);
++            auto& diag = report(diag::VirtualArgNameMismatch, da->location);
+             diag << da->name << pa->name;
+             diag.addNote(diag::NoteDeclarationHere, pa->location);
+             return;
+@@ -543,7 +555,7 @@
+         const Type& dt = da->getType();
+         const Type& pt = pa->getType();
+         if (!dt.isMatching(pt) && !dt.isError() && !pt.isError()) {
+-            auto& diag = scope.addDiag(diag::VirtualArgTypeMismatch, da->location);
++            auto& diag = report(diag::VirtualArgTypeMismatch, da->location);
+             diag << da->name << dt << pt;
+             diag.addNote(diag::NoteDeclarationHere, pa->location);
+             return;
+@@ -551,7 +563,7 @@
+ 
+         // Direction must match.
+         if (da->direction != pa->direction) {
+-            auto& diag = scope.addDiag(diag::VirtualArgDirectionMismatch, da->location);
++            auto& diag = report(diag::VirtualArgDirectionMismatch, da->location);
+             diag << da->name;
+             diag.addNote(diag::NoteDeclarationHere, pa->location);
+             return;
+@@ -562,12 +574,12 @@
+         const Expression* pe = pa->getDefaultValue();
+         if (bool(de) != bool(pe)) {
+             if (de) {
+-                auto& diag = scope.addDiag(diag::VirtualArgNoParentDefault, de->sourceRange);
++                auto& diag = report(diag::VirtualArgNoParentDefault, de->sourceRange);
+                 diag << da->name;
+                 diag.addNote(diag::NoteDeclarationHere, pa->location);
+             }
+             else {
+-                auto& diag = scope.addDiag(diag::VirtualArgNoDerivedDefault, da->location);
++                auto& diag = report(diag::VirtualArgNoDerivedDefault, da->location);
+                 diag << da->name;
+                 diag.addNote(diag::NoteDeclarationHere, pa->location);
+             }
+@@ -588,7 +600,7 @@
+             return ""sv;
+         };
+ 
+-        auto& diag = scope.addDiag(diag::VirtualVisibilityMismatch, derivedMethod.location);
++        auto& diag = report(diag::VirtualVisibilityMismatch, derivedMethod.location);
+         diag << derivedMethod.name << visStr(derivedMethod.visibility)
+              << visStr(parentMethod.visibility);
+         diag.addNote(diag::NoteDeclarationHere, parentMethod.location);
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -426,6 +426,7 @@
+ error IfaceMethodHidden "'{}' hides method inherited from '{}'"
+ error IfaceMethodNoImpl "class '{}' must provide an implementation for method '{}' specified in interface class '{}'"
+ error IfaceMethodNotVirtual "class '{}' must provide an implementation for method '{}' specified in interface class '{}' (existing method is not virtual)"
++note NoteInheritedImpl "implementation '{}' is inherited from here"
+ error NotAllowedInModport "'{}' cannot be listed in a modport"
+ error ModportConnMismatch "cannot connect modport '{}.{}' to port requiring modport '{}.{}'"
+ error ExpectedImportExport "expected 'import' or 'export' for subroutine '{}' in modport"

@@ -435,6 +435,16 @@ FetchContent_Declare(
   # the lowerer reads the literal itself (is_unbounded_bound), and a string has no lowest
   # or highest value, so that side bounds nothing. Not upstream.
   #
+  # slang-class-super-new-block: slang found a `super.new` only as the constructor's
+  # first statement itself, so one inside `begin ... end` or after a label (LRM 8.15's
+  # first statement executed) was not taken for the base constructor call, and a base
+  # class with required arguments reported that nothing called it. Not upstream.
+  #
+  # slang-class-inherited-iface-impl: an inherited method that does not match the
+  # interface class a subclass implements (LRM 8.26) was reported on the base class's
+  # declaration, which is legal by itself. It is now reported at the `implements`
+  # clause, with a note at the inherited method. Not upstream.
+  #
   # slang-bits-class-handle: `$bits` of an expression that is, or holds, a class handle
   # (IEEE 1800-2023 20.6.2) folded to the size of the handle's declared class in every
   # constant context: a parameter, a packed dimension, a generate condition, and Clotho's

@@ -2805,6 +2805,23 @@ TEST_CASE("nexttime[n] shifts its operand by exactly n cycles") {
     CHECK(two == one + 1);
 }
 
+// Past 64 states a monitor's bit sets no longer fit one machine word.
+TEST_CASE("a sequence of more than 64 states matches at its last tick") {
+    const std::string out = sva_run_capture(R"(
+        module m;
+            bit clk, a = 1;
+            cover property (@(posedge clk) a ##70 1'b1) $display("match at %0d", $time);
+            initial
+                repeat (75) begin
+                    #5 clk = 1;
+                    #5 clk = 0;
+                    a = 0;
+                end
+        endmodule
+    )");
+    CHECK(out == "match at 705\n");
+}
+
 TEST_CASE("a bare nexttime is nexttime[1] and not nexttime[0]") {
     // LRM 16.12.10: the unranged form advances one cycle. Reading the absent range
     // as zero would make it the operand itself, which is the one wrong answer that
