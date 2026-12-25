@@ -2,25 +2,6 @@ diff --git a/source/ast/Lookup.cpp b/source/ast/Lookup.cpp
 index f2090c85b..aecaa4110 100644
 --- a/source/ast/Lookup.cpp
 +++ b/source/ast/Lookup.cpp
-@@ -1955,13 +1955,13 @@ void Lookup::unqualifiedImpl(const Scope& scope, std::string_view name, LookupLo
-             // actual source locations involved.
-             auto& wrapped = symbol->as<TransparentMemberSymbol>().wrapped;
-             if (wrapped.kind == SymbolKind::EnumValue) {
--                // If the enum was inherited from a base class then we shouldn't
--                // worry about the source location; the base class may be declared
--                // later in the file.
--                bool skipLocationCheck = false;
-+                // If the lookup has no positional bound (class methods, constraints and
-+                // covergroups per LRM 8.6, 18.5, 19.4, or bind directives per LRM 23.11)
-+                // or the enum was inherited from a base class, skip the source-position check.
-+                bool skipLocationCheck = location.getIndex() == LookupLocation::max.getIndex();
-                 auto enumScope = wrapped.getParentScope()->asSymbol().getParentScope();
-                 SLANG_ASSERT(enumScope);
--                if (enumScope->asSymbol().kind == SymbolKind::ClassType) {
-+                if (!skipLocationCheck && enumScope->asSymbol().kind == SymbolKind::ClassType) {
-                     auto containingClass = getContainingClass(scope).first;
-                     if (containingClass &&
-                         containingClass->isDerivedFrom(enumScope->asSymbol().as<ClassType>())) {
 @@ -2120,8 +2120,30 @@ void Lookup::unqualifiedImpl(const Scope& scope, std::string_view name, LookupLo
          }
      }
