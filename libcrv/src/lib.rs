@@ -34,9 +34,15 @@
 
 mod evaluate;
 mod model;
+#[cfg(test)]
+mod reference;
+mod request;
 #[cfg_attr(not(test), expect(dead_code, reason = "used by narrowing"))]
 mod set;
+#[cfg_attr(not(test), expect(dead_code, reason = "used by narrowing"))]
+mod settle;
 mod width;
 
 pub use model::{ConstraintId, Expr, Model, ModelBuilder, ModelError, OperandError};
+pub use request::{Request, Value};
 pub use width::Width;

@@ -180,7 +180,7 @@ pub(crate) enum Node {
 
 impl Node {
     /// The expressions the node uses, in the order it holds them.
-    fn operands(&self) -> impl Iterator<Item = Expr> {
+    pub(crate) fn operands(&self) -> impl Iterator<Item = Expr> {
         let (fixed, list): ([Option<Expr>; 3], &[Expr]) = match self {
             Node::Variable(_) | Node::Constant(_) => ([None; 3], &[]),
             Node::Unary { operand, .. } => ([Some(*operand), None, None], &[]),
@@ -295,6 +295,23 @@ impl Model {
     /// The width of `expr`. Panics if the model has no such expression.
     pub(crate) fn width(&self, expr: Expr) -> Width {
         self.nodes[expr.index()].1
+    }
+
+    /// Every expression's node and width, at its [`Expr::index`], so operands come
+    /// before the expressions that use them.
+    pub(crate) fn nodes(&self) -> &[(Node, Width)] {
+        &self.nodes
+    }
+
+    /// The variables, in the order they were made.
+    pub(crate) fn variables(&self) -> &[Expr] {
+        &self.variables
+    }
+
+    /// The constraints, in the order they were made.
+    pub(crate) fn constraints(&self) -> impl Iterator<Item = (ConstraintId, Expr)> {
+        let constraints = self.constraints.iter().enumerate();
+        constraints.map(|(number, &expr)| (ConstraintId(number), expr))
     }
 
     /// Whether every constraint holds, that is, is defined and 1, for these values of
