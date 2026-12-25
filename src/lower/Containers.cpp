@@ -1742,10 +1742,15 @@ ir::Index Lowerer::stream_granule_count(std::span<const StreamChunk> chunks,
     using T           = hir::Inst::Tag;
     const ir::Ref i32 = make_int_type(32, false);
     ir::Index     total{};
+    // A character is 8 bits (LRM 11.4.14), so n characters are 8n bits: 8n / g granules of g bits.
+    const auto granules_of_chars = [&](ir::Index chars) {
+        const ir::Index bits = b.binary(T::Mul, chars, b.constant(module_.pool.put_int(i32, 8), l), l);
+        return b.binary(T::UDiv, bits, b.constant(module_.pool.put_int(i32, g), l), l);
+    };
     for (const StreamChunk& c : chunks) {
         ir::Index add{};
         if (c.kind == StreamChunk::Kind::Str) {
-            add = b.convert(b.unary(T::StrLen, c.value, l), i32, true, l);
+            add = granules_of_chars(b.convert(b.unary(T::StrLen, c.value, l), i32, true, l));
         } else if (c.kind == StreamChunk::Kind::Fixed) {
             add = b.constant(module_.pool.put_int(i32, c.width / g), l);
         } else if (c.elem_is_str) {
@@ -1755,7 +1760,8 @@ ir::Index Lowerer::stream_granule_count(std::span<const StreamChunk> chunks,
             const ir::Index acc_init = b.constant(module_.pool.put_int(i32, 0), l);
             b.assign(acc_lv, acc_init, l);
             emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
-                const ir::Index len  = b.convert(b.unary(T::StrLen, b.load(elem, l), l), i32, true, l);
+                const ir::Index len =
+                  granules_of_chars(b.convert(b.unary(T::StrLen, b.load(elem, l), l), i32, true, l));
                 const ir::Place slot = acc.lv(b, l);
                 const ir::Index cur  = b.load(acc.lv(b, l), l);
                 const ir::Index next = b.binary(T::Add, cur, len, l);
