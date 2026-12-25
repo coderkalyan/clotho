@@ -465,10 +465,11 @@ std::optional<ir::Index> Lowerer::lower_iterator_index(const CallExpression& cal
         return std::nullopt;
     }
     if (args.size() > 1 &&
-        const_uint(*args[1], "the dimension argument of an iterator index method (LRM 7.12.1)") != 1) {
-        // TODO: `item.index(d)` for d > 1 needs multidimensional array
-        // manipulation methods, which need multidimensional dynamic arrays.
-        unsupported("the iterator index method is only supported for dimension 1");
+        const_uint(*args[1], "the dimension argument of an iterator index method (LRM 7.12.4)") != 1) {
+        // LRM 7.12.4: an array method iterator visits dimension 1 only, so it
+        // has no index for any other dimension.
+        cur_range_ = call.sourceRange;
+        illegal("the iterator index method is only valid for dimension 1 (LRM 7.12.4)");
     }
     for (size_t k = iter_stack_.size(); k-- > 0;) {
         if (iter_stack_[k].var == &sym) {
