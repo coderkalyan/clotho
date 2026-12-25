@@ -195,7 +195,9 @@ void BodyEmitter::lower_monitor_on() {
     const Caller caller{
         .rng = design_.sym(design_.rng_global_), .wheel = wheel_, .process = null, .home = b_.getInt8(0)
     };
-    llvm::Value* record = record_slot();
+    // The body never suspends, so the call needs no coroutine slot: an always body that is not a
+    // coroutine has none.
+    llvm::Value* record = entry_alloca(ptr_ty, "monitor.record");
     b_.CreateStore(null, record);
     // CallArgs refers to its signature, so the signature is a named local.
     const Signature sig    = plain_task_convention(mod_);

@@ -211,3 +211,20 @@ TEST_CASE("$monitoron displays a list whose argument calls a function") {
         endmodule
     )") == "twice 0\ntwice 6\ntwice 6\nafter\n");
 }
+
+// LRM 21.2.3. $monitoron displays at once from any process, including an always block that is lowered
+// without a coroutine of its own.
+TEST_CASE("$monitoron in an always block displays at once") {
+    CHECK(run_capture(R"(
+        module m;
+          logic go = 0;
+          int a = 1;
+          initial $monitor("a=%0d", a);
+          always @(go) $monitoron;
+          initial begin
+            #1 go = 1;
+            #1 $finish(0);
+          end
+        endmodule
+    )") == "a=1\na=1\n");
+}
