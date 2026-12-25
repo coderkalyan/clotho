@@ -148,6 +148,10 @@ To build Clotho yourself, you need:
   or the one releases are built with, from a `toolchain-llvm-*` release or
   `toolchain/build-llvm.sh`, passed as `-DLLVM_DIR=<prefix>/lib/cmake/llvm`)
 - Python 3
+- Rust, for the constraint solver in `libcrv/`: install
+  [rustup](https://rustup.rs), which installs the version
+  `libcrv/rust-toolchain.toml` pins. The first configuration downloads the crates.
+- LLVM's libunwind on Linux and Windows (Debian/Ubuntu: `libunwind-23-dev`)
 - Zig 0.16+ and a [libsva](https://github.com/coderkalyan/libsva) checkout, for
   concurrent assertions
 - optionally ccache 4.8+, which the build uses when it finds it

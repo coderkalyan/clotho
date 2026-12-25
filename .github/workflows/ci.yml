@@ -7,10 +7,11 @@ on:
   push:
     # A documentation-only push should not spend five platforms' worth of
     # minutes. GitHub skips the run only when every changed path matches.
-    # v2/ (the Rust rewrite) has its own workflow, v2.yml.
-    paths-ignore: ["docs/**", "**/*.md", "v2/**", ".github/workflows/v2.yml"]
+    # v2/ (the Rust rewrite) has its own workflow, v2.yml. libcrv.yml checks libcrv/ by
+    # itself; the simulator links it, so a change there runs this one too.
+    paths-ignore: ["docs/**", "**/*.md", "v2/**", ".github/workflows/v2.yml", ".github/workflows/libcrv.yml"]
   pull_request:
-    paths-ignore: ["v2/**", ".github/workflows/v2.yml"]
+    paths-ignore: ["v2/**", ".github/workflows/v2.yml", ".github/workflows/libcrv.yml"]
   schedule:
     - cron: "0 7 * * *"
   workflow_dispatch:
@@ -214,7 +215,8 @@ jobs:
       # family.
       #
       # slang is pinned to a SHA, so FetchContent does a full (non-shallow)
-      # clone of it every run. Cache the populated sources, keyed on the pins.
+      # clone of it every run. Cache the populated sources, and the crates cargo
+      # downloads for libcrv, keyed on the pins.
       - name: Restore fetched dependencies
         id: deps
         uses: actions/cache/restore@v4
@@ -222,7 +224,8 @@ jobs:
           path: |
             build-ci/_deps/*-src
             build-ci/_deps/*-subbuild
-          key: deps-${{ matrix.name }}/${{ hashFiles('CMakeLists.txt') }}
+            ~/.cargo/registry
+          key: deps-${{ matrix.name }}/${{ hashFiles('CMakeLists.txt', 'libcrv/Cargo.lock') }}
 
       # The libsva build, which the zig (setup-toolchain.sh) and libsva pins fix.
       - name: Restore the Zig cache
@@ -335,6 +338,7 @@ jobs:
           path: |
             build-ci/_deps/*-src
             build-ci/_deps/*-subbuild
+            ~/.cargo/registry
           key: ${{ steps.deps.outputs.cache-primary-key }}
 
       - name: Save the Zig cache
