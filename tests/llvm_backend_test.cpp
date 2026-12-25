@@ -4282,8 +4282,7 @@ TEST_CASE("$fread accepts omitted start and count arguments") {
             initial begin
                 up = '{default: "."};
                 off = '{default: "."};
-                dyn = new[3];
-                dyn = '{default: "."};
+                dyn = '{".", ".", "."};
                 fd = $fopen(")") + path + R"(", "rb");
                 a = $fread(up, fd, , 1);
                 b = $fread(off, fd, , 2);
