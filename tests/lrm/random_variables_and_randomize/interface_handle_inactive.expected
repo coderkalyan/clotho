@@ -1,0 +1,3 @@
+modes: h=0 v=1
+off: ok=20 v=7 x changed=1
+on: ok=20 v changed=1

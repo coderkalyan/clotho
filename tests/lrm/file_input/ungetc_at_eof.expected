@@ -1,0 +1,5 @@
+read 97
+read -1
+ungetc 0
+read 90
+read -1

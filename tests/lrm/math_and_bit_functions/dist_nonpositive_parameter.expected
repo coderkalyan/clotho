@@ -1,0 +1,6 @@
+exponential 0 seed 1
+poisson 0 seed 1
+chi_square 0 seed 772999773
+t 0 seed 1
+erlang k_stage 0 seed 1
+erlang mean -6619 seed 475628535

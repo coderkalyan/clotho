@@ -1,0 +1,4 @@
+assign [ABC] 3
+index [XBC] 3
+putc [XYC] 3
+itoa [42] 2

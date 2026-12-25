@@ -1,0 +1,6 @@
+based: bit[9:1]
+computed: bit[9:1]
+ascending: bit[0:3]
+negative: bit[-1:4]
+like byte: bit signed[7:0]
+like integer: logic signed[31:0]

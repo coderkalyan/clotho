@@ -1,0 +1,4 @@
+HIGH
+bit 150 1 low 5
+LOW
+bit 150 0 low 5

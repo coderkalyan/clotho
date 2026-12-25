@@ -1,0 +1,4 @@
+== ambiguous x x
+=== different 0 1
+=== same 1 0
+== different 0 1

@@ -405,7 +405,7 @@ void BodyEmitter::lower_inst(Index i) {
             // Every nonblocking route below stages the value in a shadow or a record
             // the NBA region replays by copy, so this is the one place to check it.
             emit_encoding_check(rhs, type_of(rhs_i).four_state, i);
-            // Emit at staging because commit is a runtime memcpy without owner identity.
+            // Emit at staging because the commit knows a leaf's address and not its owner.
             // Staged handles stay rooted across any collection before commit.
             emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
             assert(lv.is_signal && "a nonblocking assignment targets a signal");

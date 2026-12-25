@@ -1,0 +1,4 @@
+initial runtime_scope.a 1
+function runtime_scope.a.where 1
+initial runtime_scope.b 2
+function runtime_scope.b.where 2

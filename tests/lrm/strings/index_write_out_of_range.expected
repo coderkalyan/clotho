@@ -1,0 +1,6 @@
+index N [abc] 3
+putc N [abc] 3
+index -1 [abc] 3
+putc -1 [abc] 3
+index empty [] 0
+putc empty [] 0

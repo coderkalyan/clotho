@@ -1,0 +1,6 @@
+continuous assignment: 22
+always_comb: 22
+wait: 1
+event control: 1
+event control on a row loaded alone: 1
+same values again: 1 1

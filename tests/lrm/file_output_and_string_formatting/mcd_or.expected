@@ -1,0 +1,13 @@
+to b, c and stdout
+call 1
+calls: 1
+a [to a and b
+call 1
+]
+b [to a and b
+to b, c and stdout
+call 1
+]
+c [to b, c and stdout
+to c
+]
