@@ -14,10 +14,13 @@
 //!   with the first. In `weak` and `accept_on`, w^{0,i}⊤^ω is w itself after
 //!   ⊤^ω. After ⊥^ω, `weak` finds no match that reaches a ⊥, and no ⊥
 //!   satisfies the b of `accept_on`.
-//! - A match is looked for in a prefix of the word, and only as far as the
-//!   answer takes. A ⊥ is no part of a match (see [`tight`]), so only a tail
-//!   of ⊤ adds any, and `horizon` and `longest` bound how much of it can
-//!   matter.
+//! - A match is looked for in a prefix of the word. A ⊥ is no part of a match
+//!   (see [`tight`]), so only a tail of ⊤ after letters without one adds any,
+//!   and `horizon` and `longest` bound how much of it can matter. A search
+//!   stops once it has the match the rule asks for. One with no such match
+//!   goes to the bound, in time cubic in it: that stays expensive where
+//!   `horizon` is large and no operand limits the length of a match, as with
+//!   `[*1:$]` on both sides of `intersect`.
 
 use std::ops::Range;
 
@@ -256,9 +259,10 @@ pub fn passes<Z: Valuation + Clone>(w: &Word<Z>, t: &TopLevel) -> bool {
 }
 
 /// `t` is disabled on `w` (F.5.3.1). It fails on `w` if it neither passes nor
-/// is disabled.
+/// is disabled. Panics on the empty word, as [`neutral`] does.
 #[must_use]
 pub fn disabled<Z: Valuation + Clone>(w: &Word<Z>, t: &TopLevel) -> bool {
+    assert!(!w.is_empty(), "{t:?} on the empty word");
     match t {
         TopLevel::Plain(_) => false,
         // Some letter of w satisfies b, and both w^{0,i-1}⊤^ω ⊨ P and

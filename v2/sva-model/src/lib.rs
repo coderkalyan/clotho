@@ -237,9 +237,9 @@ pub fn tight<Z: Valuation + Clone>(w: &[Letter<Z>], r: &Seq) -> Spans {
 /// Splicing the match with itself at those two removes the letters from the
 /// first to just before the second, and leaves a match u⊤^j with 1 ≤ j < k.
 ///
-/// A count too large for `usize` is given as `usize::MAX`. A search that finds
-/// no match before then does not end in an answer: [`tight`] runs out of
-/// memory for its table first.
+/// A count too large for `usize` is given as `usize::MAX`. A search takes time
+/// cubic in its length, so one that has no match and no smaller bound than
+/// that does not finish.
 fn horizon(r: &Seq) -> usize {
     match r {
         Seq::Bool(_) => 1,
@@ -275,12 +275,14 @@ fn tight_before_top<Z: Valuation + Clone>(u: &[Letter<Z>], r: &Seq, from: usize)
     // `horizon` does not promise to keep.
     assert!(from <= u.len() + 1);
     // A match that ends in the tail can be had with at most `horizon(r)` letters
-    // of it, and no match has more than `longest(r)` letters in all.
-    let most = u
-        .len()
-        .saturating_add(horizon(r))
-        .min(longest(r))
-        .max(u.len());
+    // of it, and no match has more than `longest(r)` letters in all. None gets
+    // past a ⊥.
+    let reach = if u.iter().any(|l| matches!(l, Letter::Bottom)) {
+        0
+    } else {
+        horizon(r)
+    };
+    let most = u.len().saturating_add(reach).min(longest(r)).max(u.len());
     let mut w = u.to_vec();
     let mut tail: usize = 1;
     loop {
@@ -409,8 +411,6 @@ mod tests {
         });
         for (r, letters) in [(both, 32), (never, 32), (and, 2), (within, 41), (ors, 1)] {
             assert_eq!(searched(&[], &r), letters, "{r:?}");
-            // No match starts with ⊥, which takes a search to its limit.
-            assert_eq!(searched(&[Letter::Bottom], &r), letters, "{r:?}");
         }
     }
 
@@ -422,6 +422,8 @@ mod tests {
         let r = (1..64).fold(operand(), |x, _| intersect(x, operand()));
         assert_eq!(horizon(&r), usize::MAX);
         assert_eq!(searched(&[], &r), 1);
+        // No match gets past a ⊥, so the tail after one is not searched.
+        assert_eq!(searched(&[Letter::Bottom], &r), 1);
 
         // (a[*8])[*1:$] intersect (b[*8])[*1:$]
         let eights = intersect(repeat(times(&prop(0), 8)), repeat(times(&prop(1), 8)));

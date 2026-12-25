@@ -315,6 +315,16 @@ fn disable_iff_cuts_the_word_at_the_first_letter_that_satisfies_it() {
 }
 
 #[test]
+#[should_panic(expected = "on the empty word")]
+fn disabled_has_no_answer_on_the_empty_word() {
+    let w = W {
+        letters: vec![],
+        tail: None,
+    };
+    let _ = disabled(&w, &TopLevel::Plain(strong(prop(A))));
+}
+
+#[test]
 fn a_top_level_property_never_both_passes_and_is_disabled() {
     // F.5.3.1: "It can be proved that T cannot both pass and be disabled on
     // w."
