@@ -36,24 +36,6 @@ namespace {
 
 using namespace backend;
 
-void report_backend_error(const BackendError& e, const LocResolver& resolve) {
-    SourceText at;
-    if (e.span.valid() && resolve) {
-        at = resolve(e.span);
-        llvm::errs() << at.where << ": ";
-    }
-    llvm::errs() << "error: " << e.message << " [" << error_tag(e.reason) << "]\n";
-    // Preserve leading tabs so the caret aligns regardless of tab width.
-    if (!at.line.empty() && at.column >= 1 && at.column <= at.line.size() + 1) {
-        std::string pad;
-        for (uint32_t i = 0; i + 1 < at.column; ++i) {
-            pad += at.line[i] == '\t' ? '\t' : ' ';
-        }
-        const uint32_t width = at.end_column > at.column ? at.end_column - at.column : 1;
-        llvm::errs() << at.line << '\n' << pad << '^' << std::string(width - 1, '~') << '\n';
-    }
-}
-
 // Clamp unprovable pointer alignments to 8 bytes (minimum guaranteed floor) to avoid aligned-move #GP.
 void clamp_unproven_align(llvm::Module& m) {
     const llvm::DataLayout& dl = m.getDataLayout();
@@ -264,6 +246,11 @@ BuiltDesign build_modules_unoptimized(Module&                    m,
         built.stability    = be.take_stability();
     } catch (const BackendError& e) {
         report_backend_error(e, resolve);
+        // The one bug reported this way is the shared-code mismatch, which check_shared_code
+        // reads as a result; a build must not go on past it.
+        if (e.reason == ErrorReason::Internal) {
+            std::abort();
+        }
         return {};
     }
     built.modules.insert(built.modules.begin(), std::move(root));

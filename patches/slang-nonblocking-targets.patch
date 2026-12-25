@@ -1,0 +1,66 @@
+diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
+index f11ca68d9..140c44106 100644
+--- a/source/ast/Expression.cpp
++++ b/source/ast/Expression.cpp
+@@ -567,12 +567,30 @@ bool Expression::requireLValue(const ASTContext& context, SourceLocation locatio
+             }
+             return true;
+         }
+-        case ExpressionKind::SimpleAssignmentPattern:
+-            return as<SimpleAssignmentPatternExpression>().isLValue;
++        case ExpressionKind::SimpleAssignmentPattern: {
++            auto& pattern = as<SimpleAssignmentPatternExpression>();
++            if (!pattern.isLValue)
++                return false;
++
++            // The elements were checked as targets when they were bound, before the kind of
++            // assignment was known.
++            if (flags.has(AssignFlags::NonBlocking)) {
++                for (auto element : pattern.elements()) {
++                    auto& target = element->kind == ExpressionKind::Assignment
++                                       ? element->as<AssignmentExpression>().left()
++                                       : *element;
++                    if (!target.requireLValue(context, location, flags))
++                        return false;
++                }
++            }
++            return true;
++        }
+         case ExpressionKind::Streaming: {
+             auto& stream = as<StreamingConcatenationExpression>();
+             for (auto& op : stream.streams()) {
+-                if (!op.operand->requireLValue(context, location, flags | AssignFlags::InConcat))
++                // A `with` range selects from the operand what is written ([11.4.14.4]).
++                auto& target = op.withExpr ? *op.withExpr : *op.operand;
++                if (!target.requireLValue(context, location, flags | AssignFlags::InConcat))
+                     return false;
+             }
+             return true;
+diff --git a/source/ast/expressions/SelectExpressions.cpp b/source/ast/expressions/SelectExpressions.cpp
+index 412ab537a..0f95ae25f 100644
+--- a/source/ast/expressions/SelectExpressions.cpp
++++ b/source/ast/expressions/SelectExpressions.cpp
+@@ -100,15 +100,16 @@ bool requireLValueHelper(const T& expr, const ASTContext& context, SourceLocatio
+             context.addDiag(diag::UserDefPartialDriver, expr.sourceRange) << sym->name;
+             return false;
+         }
++    }
+ 
+-        if (flags.has(AssignFlags::NonBlocking) &&
+-            sym->template as<ValueSymbol>().getType().isDynamicallySizedArray()) {
+-            if (!location)
+-                location = expr.sourceRange.start();
++    // [10.4.2] forbids the write to an element of a dynamically sized array, which the
++    // selected value is, whatever holds it.
++    if (flags.has(AssignFlags::NonBlocking) && val.type->isDynamicallySizedArray()) {
++        if (!location)
++            location = expr.sourceRange.start();
+ 
+-            context.addDiag(diag::NonblockingDynamicAssign, location) << expr.sourceRange;
+-            return false;
+-        }
++        context.addDiag(diag::NonblockingDynamicAssign, location) << expr.sourceRange;
++        return false;
+     }
+ 
+     if (context.flags.has(ASTFlags::NonProcedural)) {

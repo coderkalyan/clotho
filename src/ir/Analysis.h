@@ -244,16 +244,16 @@ struct DesignFacts {
     std::vector<bool> ref_arg;
 
     // Reachable through a virtual interface handle: a signal of an instance of
-    // an interface definition some `virtual` handle may name (Module::vif_scopes).
+    // an instance some `virtual` handle can name (Module::vif_members).
     // An access through a handle is emitted once against a base chosen at run
-    // time, so every instance of the definition presents the same layout, and a
+    // time, so every instance the handle can name presents the same layout, and a
     // write through one may land in any of them: the value sweep folds such a
-    // write into every reachable signal.
+    // write into every instance's signal of the member.
     std::vector<bool> vif_reachable;
 
     // LRM 25.9, 10.4.2. Some handle nonblocking-writes the signal, and LRM 25.9:
-    // some handle waits on it, per Edge. Both are spread to every instance of
-    // the signal's definition, which share one state layout.
+    // some handle waits on it, per Edge. Both are spread to the member's signal
+    // in every instance the same handles can name, which share one state layout.
     std::vector<bool>                vif_nba;
     std::vector<std::array<bool, 3>> vif_wait;
 
@@ -312,37 +312,18 @@ struct DesignFacts {
 // touched, so the result depends only on `m`.
 [[nodiscard]] DesignFacts analyze(const Module& m, AnalyzeOptions options = {});
 
-// Joins the marks (by signal) of every instance of each definition into all of them: a virtual
-// interface handle picks its instance at run time, and instances of a definition share one state
-// layout.
+// Joins the marks (by signal) of each member of an interface into that member of every instance
+// the same handles can name (Module::vif_members): a handle picks its instance at run time.
 template<class Mark, class Join>
-void spread_by_definition(const Module& m, std::vector<Mark>& marks, Join join) {
-    ankerl::unordered_dense::map<std::string, std::vector<Mark>> want;
-    const auto note = [&](auto&& self, const InstanceScope& sc) -> void {
-        auto& w = want[sc.def_name];
-        w.resize(std::max(w.size(), sc.signals.size()), Mark{});
-        for (uint32_t k = 0; k < sc.signals.size(); ++k) {
-            w[k] = join(w[k], marks[static_cast<uint32_t>(sc.signals[k])]);
+void spread_over_vif_members(const Module& m, std::vector<Mark>& marks, Join join) {
+    for (const std::vector<Signal>& member : m.vif_members) {
+        Mark all{};
+        for (const Signal s : member) {
+            all = join(std::move(all), marks[static_cast<uint32_t>(s)]);
         }
-        for (const InstanceScope& c : sc.children) {
-            self(self, c);
+        for (const Signal s : member) {
+            marks[static_cast<uint32_t>(s)] = all;
         }
-    };
-    const auto apply = [&](auto&& self, const InstanceScope& sc) -> void {
-        const auto& w = want[sc.def_name];
-        for (uint32_t k = 0; k < sc.signals.size() && k < w.size(); ++k) {
-            const auto si = static_cast<uint32_t>(sc.signals[k]);
-            marks[si]     = join(marks[si], w[k]);
-        }
-        for (const InstanceScope& c : sc.children) {
-            self(self, c);
-        }
-    };
-    for (const InstanceScope& top : m.tops()) {
-        note(note, top);
-    }
-    for (const InstanceScope& top : m.tops()) {
-        apply(apply, top);
     }
 }
 

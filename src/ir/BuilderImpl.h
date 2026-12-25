@@ -1191,6 +1191,11 @@ Index BasicBuilder<I>::severity(uint32_t                level,
 }
 
 template<class I>
+Index BasicBuilder<I>::report_if(Index predicate, ReportKind kind, SourceLoc loc) {
+    return emit({ Tag::ReportIf, InstPayload{ .op_imm = { predicate, static_cast<uint32_t>(kind) } } }, loc);
+}
+
+template<class I>
 Index BasicBuilder<I>::fflush(Index handle, SourceLoc loc) {
     return emit({ Tag::Fflush, builder_detail::pay(&InstPayload::unary, handle) }, loc);
 }
@@ -1201,6 +1206,14 @@ Index BasicBuilder<I>::read_mem(Index filename, Place target, ReadMemInfo info, 
     const ExtraIndex extra = add_extra(info);
 
     return emit({ Tag::ReadMem, InstPayload{ .op_extra = { filename, extra } } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::write_mem(Index filename, Place target, ReadMemInfo info, SourceLoc loc) {
+    info.target            = target.i_;
+    const ExtraIndex extra = add_extra(info);
+
+    return emit({ Tag::WriteMem, InstPayload{ .op_extra = { filename, extra } } }, loc);
 }
 
 template<class I>

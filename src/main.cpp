@@ -106,11 +106,11 @@ constexpr std::string_view kInternalError =
   "This is a bug in Clotho, not in your design. Please report it, with the\n"
   "design that triggered it, at https://github.com/coderkalyan/clotho/issues\n";
 
-// Runs in signal context, so it only writes a fixed string. The handler is
-// installed one-shot, so re-raising ends the process with the original signal and
-// the exit status still names it. A fault re-executes its instruction on return
-// and terminates the same way.
+// Runs in signal context, so it only finishes an open VCD dump and writes a fixed
+// string. The handler is installed one-shot, so re-raising ends the process with
+// the original signal and the exit status still names it.
 void print_internal_error(int sig) {
+    rt_vcd_crash_flush();
 #ifdef _WIN32
     _write(2, kInternalError.data(), static_cast<unsigned>(kInternalError.size()));
     std::signal(sig, SIG_DFL);
@@ -118,30 +118,6 @@ void print_internal_error(int sig) {
     (void)!write(STDERR_FILENO, kInternalError.data(), kInternalError.size());
 #endif
     std::raise(sig);
-}
-
-void install_internal_error_banner() {
-#ifdef _WIN32
-    constexpr int kSignals[] = { SIGABRT, SIGSEGV, SIGILL, SIGFPE };
-    for (int sig : kSignals) {
-        std::signal(sig, print_internal_error);
-    }
-#else
-    constexpr int kSignals[] = { SIGABRT, SIGSEGV, SIGILL, SIGFPE, SIGBUS, SIGTRAP };
-    // A separate stack, so a stack overflow still reaches the handler.
-    static char alt_stack[64 * 1024];
-    stack_t     ss = {};
-    ss.ss_sp       = alt_stack;
-    ss.ss_size     = sizeof(alt_stack);
-    sigaltstack(&ss, nullptr);
-    struct sigaction act = {};
-    act.sa_handler       = print_internal_error;
-    act.sa_flags         = SA_RESETHAND | SA_ONSTACK;
-    sigemptyset(&act.sa_mask);
-    for (int sig : kSignals) {
-        sigaction(sig, &act, nullptr);
-    }
-#endif
 }
 
 enum class Command : uint8_t { Build, Run, Lint, Synth, Lsp, Dap };
@@ -1230,7 +1206,7 @@ bool write_artifact(const clotho::LowerResult&                result,
 } // namespace
 
 int main(int argc, char** argv) {
-    install_internal_error_banner();
+    rt_catch_fatal_signals(print_internal_error);
 
     // Build the option set first: Clotho's, then slang's, on one CommandLine.
     auto                driver = std::make_unique<slang::driver::Driver>();
