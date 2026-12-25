@@ -1162,9 +1162,10 @@ void rt_vcd_all(void);
 void rt_vcd_dumpflush(void);
 
 // $dumplimit (LRM §21.7.1.5): stop dumping once the file reaches `bytes` bytes.
-// 0 means unlimited. May be called before or after $dumpvars. The writer checks
-// the count at instant boundaries, so the file never ends mid-instant: it holds
-// the last whole instant that fit plus a `$comment` recording the cutoff, and
+// 0 means unlimited. May be called before or after $dumpvars. The writer admits
+// each unit of text (a header line, a time marker, a section, a value change)
+// against the count, so the file never exceeds it: the dump stops before the first
+// unit that would not fit with the cutoff comment, which records the cutoff, and
 // dumping stays off for the rest of the run ($dumpon / $dumpall do not resume).
 void rt_vcd_limit(uint64_t bytes);
 

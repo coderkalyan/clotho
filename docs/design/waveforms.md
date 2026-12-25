@@ -133,8 +133,11 @@ the design's variables, and the only lock is the one around handing over buffers
 
 `$dumpflush` waits for the writer to catch up. `$finish`, a normal end, Ctrl-C and
 `--stop-time` all close the dump after the final blocks have run, so what they
-write is dumped at the end time. `$dumplimit` is checked by the writer, which knows the
-length of the text, and it also stops between two steps or two sections.
+write is dumped at the end time. `$dumplimit` is checked by the writer before each
+unit of text (a header line, a time marker, a section keyword or a value change),
+since the writer knows the length of the text. The dump stops at the first unit that
+would not fit with the cutoff comment, and an open section is closed before the
+comment, so the file never exceeds the limit.
 
 ## After a crash
 
