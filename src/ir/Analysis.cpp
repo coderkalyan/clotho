@@ -680,13 +680,6 @@ struct ValueSweep {
     std::vector<uint8_t> leaf_z = std::vector<uint8_t>(leaves.size(), 0);
     std::vector<uint8_t> sig_x;
     std::vector<FnState> fns;
-    // For each member of an interface a virtual interface handle can reach, the
-    // signal every reachable instance holds for it (vif_member_sets). A write
-    // through a handle names one representative instance's signal, and so does a
-    // subroutine reached through a handle (Function::takes_iface_ctx), whose body
-    // addresses whichever instance the handle names: the bits of a set are joined
-    // every round, so a write to one is a write to all.
-    std::vector<std::vector<Signal>> vif_sets;
     bool                             changed = false;
 
     // The body being swept: its instructions' value types (Typing.h), and the
@@ -2010,61 +2003,6 @@ std::vector<bool> vif_reachable(const Module& m) {
     return reach;
 }
 
-// The sets ValueSweep::vif_sets joins: for each interface definition a handle can
-// name, the n-th declared signal of every instance of it. Instances of one
-// definition declare the same signals in the same order; if they do not (two
-// parameterizations under one name), all their signals form one set, which is
-// coarser and still sound.
-std::vector<std::vector<Signal>> vif_member_sets(const Module& m) {
-    std::vector<std::vector<Signal>> sets;
-    if (m.vif_scopes.empty()) {
-        return sets;
-    }
-    std::vector<const InstanceScope*> work;
-    std::vector<const InstanceScope*> all;
-    std::vector<std::string_view>     defs;
-    for (const InstanceScope& top : m.tops()) {
-        work.push_back(&top);
-    }
-    while (!work.empty()) {
-        const InstanceScope* s = work.back();
-        work.pop_back();
-        all.push_back(s);
-        if (std::ranges::contains(m.vif_scopes, s->id, &VifScope::scope) &&
-            !std::ranges::contains(defs, std::string_view{ s->def_name })) {
-            defs.push_back(s->def_name);
-        }
-        for (const InstanceScope& c : s->children) {
-            work.push_back(&c);
-        }
-    }
-    for (const std::string_view def : defs) {
-        std::vector<const InstanceScope*> inst;
-        for (const InstanceScope* s : all) {
-            if (s->def_name == def) {
-                inst.push_back(s);
-            }
-        }
-        const size_t n       = inst.front()->signals.size();
-        const bool   aligned = std::ranges::all_of(inst, [n](const InstanceScope* s) { return s->signals.size() == n; });
-        if (!aligned) {
-            std::vector<Signal>& set = sets.emplace_back();
-            for (const InstanceScope* s : inst) {
-                set.insert(set.end(), s->signals.begin(), s->signals.end());
-            }
-            continue;
-        }
-        for (size_t k = 0; k < n; ++k) {
-            std::vector<Signal>& set = sets.emplace_back();
-            for (const InstanceScope* s : inst) {
-                set.push_back(s->signals[k]);
-            }
-        }
-    }
-
-    return sets;
-}
-
 // DesignFacts::unit_twins: group the instances of every unit with more than
 // one, and list for each of the unit's signals the signal every instance holds
 // for it.
@@ -2262,7 +2200,7 @@ std::vector<bool> collect_vif_nba(const Module& m) {
         scan(fn.ir, fn.takes_iface_ctx);
     }
     if (any) {
-        spread_by_definition(m, vif_nba, std::logical_or<bool>{});
+        spread_over_vif_members(m, vif_nba, std::logical_or<bool>{});
     }
     return vif_nba;
 }
@@ -2297,7 +2235,7 @@ std::vector<std::array<bool, 3>> collect_vif_waits(const Module& m) {
         }
     }
     if (any[0] || any[1] || any[2]) {
-        spread_by_definition(m, vif_wait, [](std::array<bool, 3> a, const std::array<bool, 3>& b) {
+        spread_over_vif_members(m, vif_wait, [](std::array<bool, 3> a, const std::array<bool, 3>& b) {
             return std::array<bool, 3>{ a[0] || b[0], a[1] || b[1], a[2] || b[2] };
         });
     }
@@ -2449,7 +2387,6 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     // ---- Value lattices, iterated to fixpoint. ----
     ValueSweep vs{ .m = m, .leaves = ZLeaves(m) };
     vs.sig_x.assign(nsig, 0);
-    vs.vif_sets = vif_member_sets(m);
     std::vector<std::vector<ValueType>> proc_types(nproc);
     for (size_t k = 0; k < nproc; ++k) {
         proc_types[k] = value_types(m, m.processes()[k].ir);
@@ -2648,7 +2585,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         }
         // A write through a handle, or by a body reached through one, names the
         // representative instance: what one instance of a member may hold, all may.
-        for (const std::vector<Signal>& set : vs.vif_sets) {
+        for (const std::vector<Signal>& set : m.vif_members) {
             uint8_t x = 0;
             for (const Signal s : set) {
                 x |= vs.sig_x[static_cast<uint32_t>(s)];

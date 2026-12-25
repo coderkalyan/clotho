@@ -121,7 +121,7 @@ void NbaPlan::join_instances(const Module& m, const DesignFacts& facts) {
         }
     };
     each_member([](std::vector<NbaLeaf>& mark, std::span<NbaLeaf> own) { mark.assign(own.begin(), own.end()); });
-    spread_by_definition(m, marks, [](std::vector<NbaLeaf> a, const std::vector<NbaLeaf>& b) {
+    spread_over_vif_members(m, marks, [](std::vector<NbaLeaf> a, const std::vector<NbaLeaf>& b) {
         a.resize(std::max(a.size(), b.size()));
         for (size_t k = 0; k < b.size(); ++k) {
             a[k] = join(a[k], b[k]);

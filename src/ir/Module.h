@@ -1085,6 +1085,11 @@ public:
     // must then present one runtime context record and one canonical signal shape, because an access through a handle
     // is emitted once for the definition. Empty when the design declares no virtual interface.
     std::vector<VifScope> vif_scopes;
+    // The signals of those instances, by member: each set is one member of one type of handle, with
+    // the signal of every instance that has one. What a design connects to an instance can leave a
+    // signal out of it (a bound port) or add one (a driver's storage), so the instances' signals
+    // correspond by name and not by position.
+    std::vector<std::vector<Signal>> vif_members;
     // Per flat signal, 1 when it is the storage a child's port is bound to
     // (Import::Kind::Port: a bound value port, an inout): code of the child's unit
     // reaches it through a binding in every instance, so it takes one shape and
