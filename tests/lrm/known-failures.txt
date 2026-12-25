@@ -184,6 +184,7 @@ bug "parameters/class_scope_type_param_illegal" #504 illegal code accepted
 bug "parameters/const_from_variable_illegal" #504 illegal code accepted
 bug "parameters/defparam_array_port_width_illegal" #504 illegal code accepted
 bug "parameters/defparam_rhs_package_illegal" #504 illegal code accepted
+bug "parameters/defparam_sibling_array_instance_illegal" #114 the first defparam wins
 bug "parameters/no_default_defparam_illegal" #504 illegal code accepted
 bug "parameters/program_defparam" #383 legal code rejected
 bug "parameters/type_param_hierarchical_illegal" #504 illegal code accepted
