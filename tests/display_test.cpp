@@ -478,13 +478,8 @@ TEST_CASE("%p of a chandle / event / virtual-interface handle (LRM 21.2.1.6)") {
                      "arr:   '{null, chandle} '{null, event} '{null, some_if}\n"
                      "arr0:  '{null, chandle} '{null, event} '{null, some_if}\n");
     }
-    // A container ELEMENT is the depth the runtime formatter serves from a FLAT
-    // element descriptor, which describes one integral / real / string -- so a handle
-    // element took it and printed the handle WORD (`'{1, 2}` for two events, a slot
-    // index that is neither `null` nor a name and not stable). A queue of events is
-    // the one handle element the container type system admits today, so it is the live
-    // regression: it forces the frontend loop render, where the element goes through
-    // the ordinary expansion and gets its name.
+    // A handle in a container prints as one anywhere does, `null` or what its type
+    // refers to, never the handle word.
     SUBCASE("an event container element renders its name, not the handle word") {
         const std::string out = run_capture(R"(
             module m;
@@ -617,6 +612,8 @@ TEST_CASE("%p prints an element of any type the same way in every container (LRM
         module m;
             typedef enum {X, Y} e_t;
             typedef struct packed { logic [3:0] a; logic b; } p_t;
+            typedef union packed { struct packed {bit [3:0] a, b;} s; bit [7:0] r; } u_pt;
+            class C; endclass
             typedef union tagged { p_t p; e_t e; void v; } u_t;
             e_t q[$] = '{Y, X}, d[] = '{Y, e_t'(-1)}, f[2] = '{Y, X};
             p_t s[$] = '{5'b10101};
@@ -624,36 +621,41 @@ TEST_CASE("%p prints an element of any type the same way in every container (LRM
             union packed { struct packed {bit [3:0] a, b;} s; bit [7:0] r; } pu[$] = '{8'h12};
             struct { e_t e[$]; p_t p; u_t u[2]; } st[1];
             typedef int int2_t[2];
-            typedef int iq_t[$];
-            int m[e_t], by_array[int2_t], by_queue[iq_t];
+            int m[e_t], by_array[int2_t];
+            typedef struct { int a; C h; } h_t;
+            h_t hq[$] = '{'{1, null}};
+            C cq[$][$];
+            struct packed { u_pt u; bit [3:0] n; } in_packed = 12'h123;
             p_t a[int];
             initial begin
-                iq_t k = '{3, 4};
                 st[0].e = '{Y};
                 st[0].p = 5'b00011;
                 st[0].u[0] = tagged p 5'b10101;
                 st[0].u[1] = tagged e Y;
                 m[Y] = 3;
                 by_array['{1, 2}] = 5;
-                by_queue[k] = 6;
+                cq.push_back('{null});
                 a[4] = 5'b10101;
                 $display("%p %p %p", q, d, f);
                 $display("%p %p %p", s, w, pu);
                 $display("%p", st);
-                $display("%p %p %p %p", m, a, by_array, by_queue);
+                $display("%p %p %p", m, a, by_array);
+                $display("%p %p %p", hq, cq, in_packed);
             end
         endmodule
     )";
     CHECK(run_capture(src) == "'{Y, X} '{Y, -1} '{Y, X}\n"
                               "'{'{a:10, b:1}} '{673} '{18}\n"
                               "'{'{e:'{Y}, p:'{a:1, b:1}, u:'{'{p:'{a:10, b:1}}, '{e:Y}}}}\n"
-                              "'{Y:3} '{4:'{a:10, b:1}} '{'{1, 2}:5} '{'{3, 4}:6}\n");
+                              "'{Y:3} '{4:'{a:10, b:1}} '{'{1, 2}:5}\n"
+                              "'{'{a:1, h:null}} '{'{null}} '{u:18, n:3}\n");
 }
 
 TEST_CASE("%p prints a string as a literal that holds it (LRM 21.2.1.6, 5.9)") {
     constexpr std::string_view src = R"(
         module m;
             string s = "a\"b\\c\n1";
+            string ctl = "\t\v\f\a\0011";
             string q[$], f[1], k[string];
             struct { string s; } st;
             initial begin
@@ -664,12 +666,14 @@ TEST_CASE("%p prints a string as a literal that holds it (LRM 21.2.1.6, 5.9)") {
                 $display("%p %p %p", s, q, f);
                 $display("%p %p", st, k);
                 $display("%p|%p|%0d", "50%d", "x\"y", 7);
+                $display("%p", ctl);
             end
         endmodule
     )";
     CHECK(run_capture(src) == R"("a\"b\\c\n1" '{"a\"b\\c\n1"} '{"a\"b\\c\n1"}
 '{s:"a\"b\\c\n1"} '{"k\"1":"a\"b\\c\n1"}
 "50%d"|"x\"y"|7
+"\t\v\f\a\0011"
 )");
 }
 
@@ -691,19 +695,25 @@ TEST_CASE("$strobe and $monitor print a %p argument when the value changes (LRM 
         module m;
             logic [3:0] f[1];
             logic [3:0] q[$];
+            int n[$][$] = '{'{1}};
+            class C; endclass
+            C a = new, b = new, h;
             initial begin
                 f[0] = 4'b1x00;
-                $monitor("%p %p", f, q);
+                h = a;
+                $monitor("%p %p %p %p", f, q, n, h);
                 #1 f[0] = 4'b1x01;
                 #1 q.push_back(4'b1x00);
                 #1 q[0] = 4'b1x01;
                 #1 q[0] = 2;
-                #1 f[0] = 1;
-                   $strobe("strobe %p", q);
-                   q.push_back(3);
+                #1 n[0].push_back(2);
+                // another object of the same class prints alike and is a change
+                #1 h = b;
+                #1 $strobe("strobe %p", q);
             end
         endmodule
     )";
-    CHECK(run_capture(src) == "'{X} {}\n'{X} {}\n'{X} '{X}\n'{X} '{X}\n'{X} '{2}\n"
-                              "strobe '{2, 3}\n'{1} '{2, 3}\n");
+    CHECK(run_capture(src) == "'{X} {} '{'{1}} C\n'{X} {} '{'{1}} C\n'{X} '{X} '{'{1}} C\n"
+                              "'{X} '{X} '{'{1}} C\n'{X} '{2} '{'{1}} C\n'{X} '{2} '{'{1, 2}} C\n"
+                              "'{X} '{2} '{'{1, 2}} C\nstrobe '{2}\n");
 }

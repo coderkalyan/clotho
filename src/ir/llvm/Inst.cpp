@@ -124,7 +124,6 @@ bool BodyEmitter::produces_string_temp(Index i) {
         case Inst::Tag::StrSubstr:
         case Inst::Tag::StrFromPacked:
         case Inst::Tag::Sformatf:
-        case Inst::Tag::EnumName:
         case Inst::Tag::FormatP:
         case Inst::Tag::StrRepl:
             return true;
@@ -978,60 +977,6 @@ void BodyEmitter::lower_inst(Index i) {
             llvm::Value* sj = cast(must_of(ss.j), 32, true);
             b_.CreateCall(RUNTIME_FN(rt_string_substr), { str_of(i), str_of(p.op_extra.op), si, sj,
                                              alloc_site_global(loc_text(i), "string") });
-            return;
-        }
-        case Inst::Tag::EnumName: {
-            const auto         info   = ir_->extra_data<EnumNameInfo>(p.op_extra.extra);
-            const auto         start  = static_cast<uint32_t>(info.entries.start);
-            const auto         end    = static_cast<uint32_t>(info.entries.end);
-            constexpr uint32_t stride = sizeof(EnumNameEntry) / sizeof(uint32_t);
-            llvm::Type* const  i32    = b_.getInt32Ty();
-            std::string                  blob; // count * vbytes value bytes
-            std::vector<llvm::Constant*> names, lens;
-            uint32_t                     vbytes = 0;
-            for (uint32_t w = start; w < end; w += stride) {
-                const auto e = ir_->extra_data<EnumNameEntry>(static_cast<ExtraIndex>(w));
-                vbytes       = e.val_len;
-                blob += ir_->extra_bytes(e.val_at, e.val_len);
-                names.push_back(b_.CreateGlobalString(ir_->extra_bytes(e.name_at, e.name_len)));
-                lens.push_back(llvm::ConstantInt::get(i32, e.name_len));
-            }
-            const auto count   = static_cast<uint32_t>(names.size());
-            auto*      ptr_arr = llvm::ArrayType::get(raw_ptr_ty(), count);
-            auto*      len_arr = llvm::ArrayType::get(i32, count);
-            auto*      blob_c  = llvm::ConstantDataArray::get(
-              ctx_, llvm::ArrayRef<uint8_t>(reinterpret_cast<const uint8_t*>(blob.data()), blob.size()));
-            auto make_gv = [&](llvm::Type* ty, llvm::Constant* init, const char* nm) {
-                return new llvm::GlobalVariable(env_->llmod, ty, true, llvm::GlobalValue::InternalLinkage, init, nm);
-            };
-            llvm::Value* vg = make_gv(blob_c->getType(), blob_c, "clotho.enum.vals");
-            llvm::Value* ng = make_gv(ptr_arr, llvm::ConstantArray::get(ptr_arr, names), "clotho.enum.names");
-            llvm::Value* lg = make_gv(len_arr, llvm::ConstantArray::get(len_arr, lens), "clotho.enum.lens");
-            // The value in the layout of a member row: its 1 bits, its x or z
-            // bits and its z bits, each a whole number of bytes.
-            const Plane    v      = value_of(p.op_extra.op);
-            const bool     four   = type_of(p.op_extra.op).four_state;
-            const uint32_t width  = type_of(p.op_extra.op).width;
-            const uint32_t pbytes = vbytes / 3;
-            llvm::Value*   valbuf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), vbytes), "enum.val");
-            llvm::Value*   must   = must_of(v, four);
-            llvm::Value*   planes[3]{ must,
-                                      four ? b_.CreateXor(must, may_of(v, four)) : zero(width),
-                                      four && v.z != nullptr ? v.z : zero(width) };
-            for (uint32_t k = 0; k < 3; ++k) {
-                b_.CreateAlignedStore(cast(planes[k], 8 * pbytes, false),
-                                      b_.CreateConstInBoundsGEP1_32(b_.getInt8Ty(), valbuf, k * pbytes),
-                                      llvm::Align(1));
-            }
-            b_.CreateCall(RUNTIME_FN(rt_enum_name),
-                          { str_of(i),
-                            valbuf,
-                            b_.getInt32(vbytes),
-                            b_.getInt32(count),
-                            vg,
-                            ng,
-                            lg,
-                            alloc_site_global(loc_text(i), "string") });
             return;
         }
         case Inst::Tag::FormatP:

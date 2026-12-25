@@ -338,10 +338,8 @@ OPCODE(StrLower,              "str_lower",                Unary,       fx::none,
 OPCODE(StrRepl,               "str_repl",                 Binary,      fx::none,    ty::str)
 // "" when the range is invalid.
 OPCODE(StrSubstr,             "str_substr",               OpExtra,     fx::none,    ty::str,       StrSubstrInfo)
-// "" when no member matches (LRM 6.19.2).
-OPCODE(EnumName,              "enum_name",                OpExtra,     fx::none,    ty::str,       EnumNameInfo)
-// The `%p` text of a value (LRM 21.2.1.6). The op is the value itself, or the place of an
-// unpacked struct, an array or a container.
+// A value as text (FormatPMode). The op is the value itself, or the place of an unpacked
+// struct, an array or a container.
 OPCODE(FormatP,               "format_p",                 OpExtra,     fx::none,    ty::str,       FormatPInfo)
 // LRM 11.9 tag check: falls through or ends the run; an x/z tag matches nothing. Like CaseViol it
 // is synthesizable: the language's own simulation-time assertion with no hardware, and refusing it
@@ -389,7 +387,7 @@ OPCODE(StrobePend,            "strobe_pend",              Extra,       fx::block
 OPCODE(ReactivePend,          "reactive_pend",            Extra,       fx::blocks,  ty::none,      StrobePendInfo)
 // A new monitor replaces the prior one (LRM 21.2.2).
 OPCODE(MonitorSet,            "monitor_set",              Extra,       fx::none,    ty::none,      StrobePendInfo)
-// Emits only when an argument other than a FmtArg::is_time one changed.
+// Emits only when an argument other than a FmtArg::unwatched one changed.
 OPCODE(MonitorEmit,           "monitor_emit",             FDisplay,    fx::none,    ty::none,      DisplayInfo)
 OPCODE(MonitorOn,             "monitor_on",               None,        fx::none,    ty::none)
 OPCODE(MonitorOff,            "monitor_off",              None,        fx::none,    ty::none)

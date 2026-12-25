@@ -685,8 +685,9 @@ const rt_arg& coerce_dyn_arg(const rt_arg& a, char conv, CoercedArg& scratch, co
 // makes the text itself before the renderer sees it, so there is nothing for the
 // specifier switch to do.
 //
-// Pattern.cpp's print_packed and Printer print the same value the same way under a format
-// known at compile time.
+// A number, a real and a string print as Pattern.cpp prints them under a format known at
+// compile time. An enum, a packed struct and a tagged union print as numbers here (#772):
+// an rt_arg does not say what its type is.
 void render_p_scalar(std::string& out, const rt_arg& a) {
     clotho::FormatSpec spec{};
     spec.ok = true;

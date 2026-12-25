@@ -692,37 +692,6 @@ Index BasicBuilder<I>::str_to_packed(Index str, Ref type, SourceLoc loc) {
 }
 
 template<class I>
-Index BasicBuilder<I>::enum_name(Index val, std::span<const EnumNameRow> members, SourceLoc loc) {
-    // Pack each member's value + name bytes first, remembering where they landed,
-    // then pack the entry records contiguously so they form one ExtraSlice. The
-    // byte payloads and the records share the extra buffer but never overlap.
-    struct Packed {
-        ExtraIndex val_at;
-        uint32_t   val_len;
-        ExtraIndex name_at;
-        uint32_t   name_len;
-    };
-    std::vector<Packed> packed;
-    packed.reserve(members.size());
-    for (const EnumNameRow& m : members) {
-        const ExtraIndex vat =
-          add_bytes(std::string_view(reinterpret_cast<const char*>(m.value.data()), m.value.size()));
-        const ExtraIndex nat = add_bytes(m.name);
-        packed.push_back({ vat, static_cast<uint32_t>(m.value.size()), nat, static_cast<uint32_t>(m.name.size()) });
-    }
-
-    const auto start = static_cast<ExtraIndex>(extra_.size());
-    for (const Packed& p : packed) {
-        add_extra(EnumNameEntry{ p.val_at, p.val_len, p.name_at, p.name_len });
-    }
-    const auto end = static_cast<ExtraIndex>(extra_.size());
-
-    const ExtraIndex extra = add_extra(EnumNameInfo{ { { start, end } } });
-
-    return emit({ Tag::EnumName, InstPayload{ .op_extra = { val, extra } } }, loc);
-}
-
-template<class I>
 Index BasicBuilder<I>::tagged_check(Index                             tag,
                                     uint32_t                          expected,
                                     bool                              is_write,
@@ -752,9 +721,13 @@ Index BasicBuilder<I>::tagged_check(Index                             tag,
 }
 
 template<class I>
-Index BasicBuilder<I>::format_p(const Operand& value, Ref type, std::string_view desc, bool exact, SourceLoc loc) {
+Index BasicBuilder<I>::format_p(const Operand&   value,
+                                Ref              type,
+                                std::string_view desc,
+                                FormatPMode      mode,
+                                SourceLoc        loc) {
     const ExtraIndex at    = add_bytes(desc);
-    const ExtraIndex extra = add_extra(FormatPInfo{ type, at, static_cast<uint32_t>(desc.size()), exact ? 1u : 0u });
+    const ExtraIndex extra = add_extra(FormatPInfo{ type, at, static_cast<uint32_t>(desc.size()), mode });
     return emit({ Tag::FormatP, InstPayload{ .op_extra = { place_as_value(value), extra } } }, loc);
 }
 
@@ -994,7 +967,7 @@ ExtraRun<Index> BasicBuilder<I>::add_fmt_args(std::span<const FmtArg> args, Extr
     flags.reserve(args.size());
     for (const FmtArg& a : args) {
         values.push_back(a.value);
-        flags.push_back((a.is_signed ? 1u : 0u) | (a.is_time ? 2u : 0u));
+        flags.push_back((a.is_signed ? 1u : 0u) | (a.unwatched ? 2u : 0u));
     }
     signs = add_u32_slice(flags);
 

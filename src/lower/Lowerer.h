@@ -4623,16 +4623,14 @@ private:
 
     std::vector<EnumMember> enum_members(const slang::ast::EnumType& et);
 
-    // An enum's name table for `enum_name`: each member's value as its three
-    // planes (enum_name_table) plus its source name. The value buffers must outlive the builder call,
-    // so they travel with the rows; `valbufs` is reserved up front so the spans in
-    // `rows` never dangle behind a reallocation.
-    struct EnumNameTable {
-        std::vector<std::vector<uint8_t>>     valbufs;
-        std::vector<hir::Builder::EnumNameRow> rows;
+    // An enum's enumerators for a PrintKind::Enum node: each value as its three planes
+    // (enum_name_table) plus its source name.
+    struct EnumNameRow {
+        std::vector<uint8_t> value;
+        std::string_view     name;
     };
 
-    EnumNameTable enum_name_table(const slang::ast::EnumType& et);
+    std::vector<EnumNameRow> enum_name_table(const slang::ast::EnumType& et);
 
     ir::Index lower_enum_method(std::string_view            name,
                                 const slang::ast::EnumType& et,

@@ -1774,22 +1774,26 @@ struct rt_print_type {
     uint64_t               stride;   // from one element of an array or container to the next
     const rt_print_member* members;
     const rt_print_type*   elem; // of an array or container
-    // rt_print_assoc. A struct, array or container key is decoded with `key_table` into a
-    // slot `key_ops` describes; otherwise both are null.
+    // rt_print_assoc. A key that is not a string is decoded with `key_table` into a slot
+    // `key_ops` describes; for a string one both are null.
     const rt_print_type* key;
     const rt_key_table*  key_table;
     const rt_elem_ops*   key_ops;
-    uint32_t             key_signed;
     const char*          handle_name; // rt_print_handle
 };
 
-// Write the value stored at `value` to `out` as `%p` text or, if `exact`, as bytes that
-// differ wherever the value does, for $monitor to compare. `site` locates the format for an
+enum {
+    rt_format_text  = 0, // the `%p` text
+    rt_format_exact = 1, // bytes that differ wherever the value does, for $monitor to compare
+    rt_format_name  = 2, // of an rt_print_enum, the enumerator's name, or "" for no member
+};
+
+// Write the value stored at `value` to `out` as `mode` says. `site` locates the format for an
 // allocation-failure report.
 void rt_format_p(rt_string*           out,
                  const void*          value,
                  const rt_print_type* type,
-                 uint32_t             exact,
+                 uint32_t             mode,
                  const rt_alloc_site* site);
 
 // -- SystemVerilog associative arrays --
@@ -2075,22 +2079,6 @@ void rt_string_substr(rt_string* dst, const rt_string* src, int32_t i, int32_t j
 // locates the call for an allocation-failure report.
 void rt_string_toupper(rt_string* dst, const rt_string* src, const rt_alloc_site* site);
 void rt_string_tolower(rt_string* dst, const rt_string* src, const rt_alloc_site* site);
-
-// dst = the source name of the enum member whose value equals `val`, or "" if
-// none matches (LRM §6.19.5.6 e.name()). `val` is the operand's three planes, its
-// 1 bits, x or z bits and z bits, `vbytes` = 3 * ((width+7)/8) bytes in all, and
-// `values` is the `count` member values in that layout packed contiguously
-// (`vbytes` each); `names` / `lens` are the parallel name table. Byte-compared,
-// so x and z bits match only themselves at any width.
-// `site` locates the name() call for an allocation-failure report.
-void rt_enum_name(rt_string*           dst,
-                  const uint8_t*       val,
-                  uint32_t             vbytes,
-                  uint32_t             count,
-                  const uint8_t*       values,
-                  const char* const*   names,
-                  const uint32_t*      lens,
-                  const rt_alloc_site* site);
 
 // s[i] = c ($.putc()): a no-op when i is out of range or (c & 0xff) == 0 — a
 // string never contains a 0 byte (LRM §6.16.2).

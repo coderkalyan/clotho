@@ -1130,10 +1130,10 @@ struct SwitchInfo {
 struct FmtArg {
     Index value;
     bool  is_signed = false;
-    // The argument is a bare $time / $stime / $realtime call. $monitor does not
-    // print when only such an argument changed (LRM 21.2.2), so a monitor_emit
-    // leaves it out of its change detection. Set only for a monitor body.
-    bool  is_time = false;
+    // A monitor_emit leaves the argument out of its change detection: a bare $time /
+    // $stime / $realtime call (LRM 21.2.2), and the text of a %p, whose value is
+    // compared in another argument. Set only for a monitor body.
+    bool unwatched = false;
 };
 
 // Extra payload for `display` / `fdisplay`: a $display / $write / $fdisplay /
@@ -1153,7 +1153,7 @@ struct DisplayInfo {
     // Value operands consumed by the format specifiers.
     ExtraRun<Index> args;
     // One word per operand of `args`: bit 0 is set when it prints as a signed
-    // number, bit 1 when it is a FmtArg::is_time operand.
+    // number, bit 1 when it is a FmtArg::unwatched operand.
     ExtraRun<uint32_t> signs;
 
     static constexpr auto fields = std::tuple{ &DisplayInfo::fmt,
@@ -1569,33 +1569,6 @@ struct StrSubstrInfo {
     static constexpr auto fields = std::tuple{ &StrSubstrInfo::i, &StrSubstrInfo::j };
 };
 
-// One row of an enum's name table: a member value (low 64 bits) and its source
-// name, packed little-endian at `name_at` for `name_len` bytes.
-struct EnumNameEntry {
-    // First extra word of the member value's must-plane bytes ((width+7)/8 bytes,
-    // little-endian). Stored as bytes rather than a word so a base wider than 64
-    // bits round-trips.
-    ExtraIndex val_at;
-    // Member value length in bytes ((width+7)/8), identical across all entries.
-    uint32_t val_len;
-    // First extra word of the packed name bytes.
-    ExtraIndex name_at;
-    // Name length in bytes.
-    uint32_t name_len;
-
-    static constexpr auto fields =
-      std::tuple{ &EnumNameEntry::val_at, &EnumNameEntry::val_len, &EnumNameEntry::name_at, &EnumNameEntry::name_len };
-};
-
-// Extra payload for `enum_name`: the enum's member table, a run of back-to-back
-// EnumNameEntry records the runtime scans for a value match.
-struct EnumNameInfo {
-    // The member rows, as back-to-back EnumNameEntry records.
-    ExtraRun<EnumNameEntry> entries;
-
-    static constexpr auto fields = std::tuple{ &EnumNameInfo::entries };
-};
-
 // One member of a tagged union's name table, in tag order (its slang
 // `fieldIndex`), so a report can name the tag a union actually holds.
 struct TaggedNameEntry {
@@ -1656,6 +1629,13 @@ enum class PrintKind : uint8_t {
     Assoc,        // the key's node, the value's node
 };
 
+// What `format_p` yields.
+enum class FormatPMode : uint32_t {
+    Text,  // the `%p` text
+    Exact, // bytes that differ wherever the value does, which $monitor compares
+    Name,  // of an enum, e.name() (LRM 6.19.5.6): the enumerator's name, or "" for no member
+};
+
 // Extra payload for `format_p`.
 struct FormatPInfo {
     // Of the operand. An array slice has the slice's own type here.
@@ -1663,12 +1643,10 @@ struct FormatPInfo {
     // The PrintKind byte string, packed at `desc` for `desc_len` bytes.
     ExtraIndex desc;
     uint32_t   desc_len;
-    // 1 for bytes that differ wherever the value does, which $monitor compares, in
-    // place of the text.
-    uint32_t exact;
+    FormatPMode mode;
 
     static constexpr auto fields =
-      std::tuple{ &FormatPInfo::type, &FormatPInfo::desc, &FormatPInfo::desc_len, &FormatPInfo::exact };
+      std::tuple{ &FormatPInfo::type, &FormatPInfo::desc, &FormatPInfo::desc_len, &FormatPInfo::mode };
 };
 
 // Which 4-state bit values a CountBits op tallies (LRM 20.9 $countbits control

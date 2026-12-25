@@ -487,7 +487,6 @@ private:
     // `count` is the length of an array slice, whose `type` is that of the whole array.
     llvm::Constant* print_type(const std::string& desc, Ref type, std::optional<uint64_t> count);
     llvm::Constant* print_node(PrintDescReader& desc, Ref type, uint32_t width, std::optional<uint64_t> count);
-    llvm::Constant* print_constant(llvm::Constant* value, const char* name);
 
     uint32_t agg_buf_idx(Signal sig) const;
 

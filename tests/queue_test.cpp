@@ -779,10 +779,7 @@ TEST_CASE("nonblocking whole-queue register and managed elements") {
 
 // `%p` over a container of class handles. Each element renders as `null` or its class
 // name -- the same rule a handle follows at any other depth, which is what keeps it
-// cycle-safe. The element cannot go through the flat runtime descriptor (a handle is
-// a 64-bit word, so it would print the pointer), so a class element routes the
-// container through the loop render instead, like every other element the descriptor
-// cannot describe. Verilator 5.050 prints `'{t::Item}` here, the same shape.
+// cycle-safe. Verilator 5.050 prints `'{t::Item}` here, the same shape.
 TEST_CASE("%p of a container of class handles prints the class name per element") {
     CHECK(run_capture(R"(
         class Item;
@@ -1146,10 +1143,7 @@ TEST_CASE("a struct element with a queue member deep-copies that member") {
 // -- Operations over a non-scalar element --------------------------------------
 
 TEST_CASE("%p of a container with a non-scalar or wide element") {
-    // LRM 21.2.1.6 over the live element count. The runtime formatter renders from a
-    // flat descriptor (one word, no member names), so an aggregate, a nested
-    // container, a wide element and a tagged union render through the frontend loop
-    // instead -- reusing the ordinary aggregate expansion, hence the member names.
+    // LRM 21.2.1.6 over the live element count, "until reaching a singular data type".
     constexpr std::string_view src = R"(
         typedef struct {
             int         a;

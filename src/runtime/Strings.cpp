@@ -240,23 +240,6 @@ extern "C" void rt_string_substr(rt_string* dst, const rt_string* src, int32_t i
     str_assign(dst, str_data(src) + i, static_cast<uint64_t>(j) - static_cast<uint64_t>(i) + 1, site);
 }
 
-extern "C" void rt_enum_name(rt_string*           dst,
-                             const uint8_t*       val,
-                             uint32_t             vbytes,
-                             uint32_t             count,
-                             const uint8_t*       values,
-                             const char* const*   names,
-                             const uint32_t*      lens,
-                             const rt_alloc_site* site) {
-    for (uint32_t k = 0; k < count; ++k) {
-        if (std::memcmp(val, values + static_cast<size_t>(k) * vbytes, vbytes) == 0) {
-            str_assign(dst, names[k], lens[k], site);
-            return;
-        }
-    }
-    str_assign(dst, nullptr, 0, site); // No member matched: empty string (LRM 6.19.2).
-}
-
 extern "C" void rt_string_toupper(rt_string* dst, const rt_string* src, const rt_alloc_site* site) {
     rt_string_assign(dst, src, site); // No-op when dst == src, then transform in place.
     char*          p = str_data(dst);

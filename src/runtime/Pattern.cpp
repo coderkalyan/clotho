@@ -23,11 +23,12 @@ using namespace rt_internal;
 namespace rt_internal {
 
 // A string literal (LRM 5.9) that holds these characters: a quotation mark, a backslash and
-// the two line terminators, which a literal cannot hold as they are, are written as escapes.
+// the control characters, "nonprinting" ones, are written as the escapes of Table 5-1.
 void append_quoted(std::string& out, const char* p, uint64_t n) {
     out += '"';
     for (uint64_t i = 0; i < n; ++i) {
-        switch (p[i]) {
+        const auto c = static_cast<unsigned char>(p[i]);
+        switch (c) {
             case '"':
                 out += "\\\"";
                 break;
@@ -37,11 +38,28 @@ void append_quoted(std::string& out, const char* p, uint64_t n) {
             case '\n':
                 out += "\\n";
                 break;
-            case '\r':
-                out += "\\015";
+            case '\t':
+                out += "\\t";
+                break;
+            case '\v':
+                out += "\\v";
+                break;
+            case '\f':
+                out += "\\f";
+                break;
+            case '\a':
+                out += "\\a";
                 break;
             default:
-                out += p[i];
+                if (c < 0x20 || c == 0x7f) {
+                    // Three octal digits, so that a digit that follows is not read as one.
+                    out += '\\';
+                    out += static_cast<char>('0' + (c >> 6));
+                    out += static_cast<char>('0' + ((c >> 3) & 7));
+                    out += static_cast<char>('0' + (c & 7));
+                } else {
+                    out += static_cast<char>(c);
+                }
         }
     }
     out += '"';
@@ -121,16 +139,18 @@ void print_decimal(std::string& out, const Packed& v, uint32_t width, bool is_si
     render_arg(out, a, spec);
 }
 
-// Whether `v` is the enumerator whose three planes are at `bytes`, each in the whole bytes
-// of `width` bits. A value matches only with the same x and z bits (LRM 6.19.5.6).
-bool equals_enumerator(const Packed& v, const uint8_t* bytes, uint32_t width) {
-    const uint32_t n = (width + 7) / 8;
-    for (uint32_t p = 0; p < 3; ++p) {
-        if (std::memcmp(v.plane(p), bytes + size_t{ p } * n, n) != 0) {
-            return false;
+// The enumerator of `t` that `v` is, or null. Each holds its value's three planes, in the
+// whole bytes of the enum's width, and matches only with the same x and z bits (LRM 6.19.5.6).
+const rt_print_member* find_enumerator(const Packed& v, const rt_print_type& t) {
+    const uint32_t n = (t.width + 7) / 8;
+    for (uint64_t i = 0; i < t.count; ++i) {
+        const uint8_t* bytes = t.members[i].value;
+        if (std::memcmp(v.plane(0), bytes, n) == 0 && std::memcmp(v.plane(1), bytes + n, n) == 0 &&
+            std::memcmp(v.plane(2), bytes + size_t{ 2 } * n, n) == 0) {
+            return &t.members[i];
         }
     }
-    return true;
+    return nullptr;
 }
 
 // A value within a packed one, or one that is a whole packed value.
@@ -140,11 +160,9 @@ void print_packed(std::string& out, const Packed& v, const rt_print_type& t) {
             print_decimal(out, v, t.width, t.is_signed != 0);
             return;
         case rt_print_enum:
-            for (uint64_t i = 0; i < t.count; ++i) {
-                if (equals_enumerator(v, t.members[i].value, t.width)) {
-                    out += t.members[i].name;
-                    return;
-                }
+            if (const rt_print_member* m = find_enumerator(v, t)) {
+                out += m->name;
+                return;
             }
             // "Otherwise the value shall print according to the base type" (LRM 21.2.1.6).
             print_decimal(out, v, t.width, t.is_signed != 0);
@@ -245,6 +263,10 @@ public:
             case rt_print_handle: {
                 uint64_t word = 0;
                 std::memcpy(&word, slot, sizeof word);
+                if (exact_) {
+                    raw(&word, sizeof word);
+                    return;
+                }
                 handle(word != 0, t);
                 return;
             }
@@ -308,10 +330,6 @@ private:
     // "except that a null handle value shall print the word null" (LRM 21.2.1.6). Any other
     // prints the name of what its type refers to.
     void handle(bool set, const rt_print_type& t) {
-        if (exact_) {
-            raw(&set, sizeof set);
-            return;
-        }
         out_ += set ? t.handle_name : "null";
     }
 
@@ -348,43 +366,20 @@ private:
             raw(bytes.data(), n);
             return;
         }
-        if (t.key_table != nullptr) {
-            // A struct, array or container key: written back to storage, then printed.
-            std::vector<uint8_t> slot(t.key_ops->stride);
-            std::memcpy(slot.data(), t.key_ops->proto, slot.size());
-            rt_key_decode(t.key_table,
-                          reinterpret_cast<const uint8_t*>(bytes.data()),
-                          static_cast<uint32_t>(bytes.size()),
-                          slot.data(),
-                          site_);
-            value(slot.data(), k);
-            destroy_element(t.key_ops, slot.data());
-            return;
-        }
         if (k.kind == rt_print_string) {
             string(bytes.data(), bytes.size());
             return;
         }
-        // An integral key: big-endian whole bytes, a signed one with its sign bit flipped.
-        // A handle key is its object's identity number, zero for null.
-        const uint32_t width = k.kind == rt_print_handle ? 64 : k.width;
-        Packed         v(width);
-        uint64_t*      val = v.plane(0);
-        for (size_t i = 0; i < bytes.size(); ++i) {
-            const auto byte = static_cast<uint8_t>(bytes[bytes.size() - 1 - i]);
-            val[i / 8] |= uint64_t{ byte } << (i % 8 * 8);
-        }
-        if (t.key_signed != 0) {
-            val[(width - 1) / 64] ^= uint64_t{ 1 } << ((width - 1) % 64);
-        }
-        if (width % 64 != 0) {
-            val[width / 64] &= (uint64_t{ 1 } << (width % 64)) - 1;
-        }
-        if (k.kind == rt_print_handle) {
-            handle(val[0] != 0, k);
-            return;
-        }
-        print_packed(out_, v, k);
+        // Written back to storage, then printed. A slot's alignment is at most that of new.
+        std::vector<uint8_t> slot(t.key_ops->stride);
+        std::memcpy(slot.data(), t.key_ops->proto, slot.size());
+        rt_key_decode(t.key_table,
+                      reinterpret_cast<const uint8_t*>(bytes.data()),
+                      static_cast<uint32_t>(bytes.size()),
+                      slot.data(),
+                      site_);
+        value(slot.data(), k);
+        destroy_element(t.key_ops, slot.data());
     }
 
     std::string&               out_;
@@ -401,9 +396,16 @@ std::string g_text;
 extern "C" void rt_format_p(rt_string*           out,
                             const void*          value,
                             const rt_print_type* type,
-                            uint32_t             exact,
+                            uint32_t             mode,
                             const rt_alloc_site* site) {
     g_text.clear();
-    Printer(g_text, exact != 0, site).value(static_cast<const uint8_t*>(value), *type);
+    const auto* slot = static_cast<const uint8_t*>(value);
+    if (mode == rt_format_name) {
+        const rt_print_member* m    = find_enumerator(load(slot, *type), *type);
+        const char*            name = m != nullptr ? m->name : "";
+        rt_string_assign_bytes(out, name, std::strlen(name), site);
+        return;
+    }
+    Printer(g_text, mode == rt_format_exact, site).value(slot, *type);
     rt_string_assign_bytes(out, g_text.data(), static_cast<uint64_t>(g_text.size()), site);
 }

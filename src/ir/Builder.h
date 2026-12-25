@@ -408,17 +408,6 @@ public:
     Index str_putc(Place str, Index index, Index ch, SourceLoc loc);
     // s.substr(i, j): a new string value from the source string `str`.
     Index str_substr(Index str, Index i, Index j, SourceLoc loc);
-    // One row of the enum_name member table: the member's value as its must-plane
-    // bytes ((width+7)/8, little-endian; the same length for every row) and its
-    // source name.
-    struct EnumNameRow {
-        std::span<const uint8_t> value;
-        std::string_view         name;
-    };
-    // e.name(): a new string value naming the enum member whose value equals
-    // `val`. `members` is the value/source-name table in declaration order; the
-    // runtime byte-compares `val`'s planes against each row.
-    Index enum_name(Index val, std::span<const EnumNameRow> members, SourceLoc loc);
     // Guard a tagged-union member access against the union's current tag (LRM
     // 11.9). `tag` is the extracted tag value, `expected` the accessed member's
     // fieldIndex, `is_write` true for an assignment, `member` the accessed
@@ -431,9 +420,9 @@ public:
                        std::string_view                  member,
                        std::span<const std::string_view> names,
                        SourceLoc                         loc);
-    // The `%p` text of `value`, of type `type`, as a new string value; `desc` is the
-    // PrintKind byte string of its source type, and `exact` is FormatPInfo's.
-    Index format_p(const Operand& value, Ref type, std::string_view desc, bool exact, SourceLoc loc);
+    // `value`, of type `type`, as a new string value: `%p` or, by `mode`, another form.
+    // `desc` is the PrintKind byte string of its source type.
+    Index format_p(const Operand& value, Ref type, std::string_view desc, FormatPMode mode, SourceLoc loc);
     // Packed cast of a string to target packed type `type`.
     Index str_to_packed(Index str, Ref type, SourceLoc loc);
 

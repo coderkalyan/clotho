@@ -58,21 +58,10 @@ struct PrintType {
     llvm::Constant* key         = nullptr;
     llvm::Constant* key_table   = nullptr;
     llvm::Constant* key_ops     = nullptr;
-    bool            key_signed  = false;
     llvm::Constant* handle_name = nullptr;
 };
 
 } // namespace
-
-llvm::Constant* DesignEmitter::print_constant(llvm::Constant* value, const char* name) {
-    auto* gv = new llvm::GlobalVariable(env_->llmod,
-                                        value->getType(),
-                                        /*isConstant=*/true,
-                                        llvm::GlobalValue::PrivateLinkage,
-                                        value,
-                                        name);
-    return gv;
-}
 
 // The node at the front of `desc`. `type` is where the value is stored, Ref::Invalid for one
 // that is a part of a packed value, whose width its parent gives as `width`. `count` is the
@@ -85,7 +74,7 @@ llvm::Constant* DesignEmitter::print_node(PrintDescReader&        desc,
         return c != nullptr ? c : llvm::ConstantPointerNull::get(raw_ptr_ty());
     };
     const auto name_of = [&](std::string_view name) -> llvm::Constant* {
-        return print_constant(llvm::ConstantDataArray::getString(ctx_, name), "clotho.print.name");
+        return elem_constant(llvm::ConstantDataArray::getString(ctx_, name), "clotho.print.name");
     };
     const auto member = [&](llvm::Constant* name, uint64_t at, llvm::Constant* node, llvm::Constant* value) {
         return llvm::ConstantStruct::getAnon(ctx_, { name, b_.getInt64(at), null_or(node), null_or(value) });
@@ -95,7 +84,7 @@ llvm::Constant* DesignEmitter::print_node(PrintDescReader&        desc,
         out.count = rows.size();
         if (!rows.empty()) {
             auto* ty    = llvm::ArrayType::get(rows.front()->getType(), rows.size());
-            out.members = print_constant(llvm::ConstantArray::get(ty, rows), "clotho.print.members");
+            out.members = elem_constant(llvm::ConstantArray::get(ty, rows), "clotho.print.members");
         }
     };
     // Of a packed or real value: its width, and the layout of its own slot.
@@ -135,7 +124,7 @@ llvm::Constant* DesignEmitter::print_node(PrintDescReader&        desc,
             std::vector<llvm::Constant*> rows;
             for (uint32_t n = desc.u32(); n != 0; --n) {
                 const std::string_view value = desc.bytes(3 * ((out.width + 7) / 8));
-                llvm::Constant* const  image = print_constant(
+                llvm::Constant* const  image = elem_constant(
                   llvm::ConstantDataArray::getString(ctx_, value, /*AddNull=*/false), "clotho.print.value");
                 rows.push_back(member(name_of(desc.name()), 0, nullptr, image));
             }
@@ -197,36 +186,36 @@ llvm::Constant* DesignEmitter::print_node(PrintDescReader&        desc,
             break;
         }
         case PrintKind::Assoc: {
+            const Type&        t   = std::get<Type>(mod_.pool.get(type));
             const AssocKeyInfo key = assoc_key_info(type);
-            out.kind               = rt_print_assoc;
-            // A wildcard index has no key type: its keys are 64-bit unsigned.
-            out.key        = print_node(desc, key.wildcard ? Ref::Invalid : key.key_ty, 64, std::nullopt);
-            out.key_signed = key.is_signed;
-            if (key.is_agg) {
-                out.key_table = key_table(key.key_ty);
-                out.key_ops   = elem_ops_for(key.key_ty);
+            // For a wildcard index, the placeholder its keys have, a 64-bit unsigned one.
+            const Ref key_ty = static_cast<Ref>(t.fields_id);
+            out.kind         = rt_print_assoc;
+            out.key          = print_node(desc, key_ty, 0, std::nullopt);
+            if (!key.is_string) {
+                out.key_table = key_table(key_ty, key.is_signed);
+                out.key_ops   = elem_ops_for(key_ty);
             }
-            out.elem = print_node(desc, std::get<Type>(mod_.pool.get(type)).element, 0, std::nullopt);
+            out.elem = print_node(desc, t.element, 0, std::nullopt);
             break;
         }
     }
-    return print_constant(llvm::ConstantStruct::getAnon(ctx_,
-                                                        { b_.getInt32(out.kind),
-                                                          b_.getInt32(out.width),
-                                                          b_.getInt32(out.is_signed ? 1 : 0),
-                                                          b_.getInt32(out.four_state ? 1 : 0),
-                                                          b_.getInt32(out.z_off),
-                                                          b_.getInt32(out.tag_bits),
-                                                          b_.getInt64(out.count),
-                                                          b_.getInt64(out.stride),
-                                                          null_or(out.members),
-                                                          null_or(out.elem),
-                                                          null_or(out.key),
-                                                          null_or(out.key_table),
-                                                          null_or(out.key_ops),
-                                                          b_.getInt32(out.key_signed ? 1 : 0),
-                                                          null_or(out.handle_name) }),
-                          "clotho.print.type");
+    return elem_constant(llvm::ConstantStruct::getAnon(ctx_,
+                                                       { b_.getInt32(out.kind),
+                                                         b_.getInt32(out.width),
+                                                         b_.getInt32(out.is_signed ? 1 : 0),
+                                                         b_.getInt32(out.four_state ? 1 : 0),
+                                                         b_.getInt32(out.z_off),
+                                                         b_.getInt32(out.tag_bits),
+                                                         b_.getInt64(out.count),
+                                                         b_.getInt64(out.stride),
+                                                         null_or(out.members),
+                                                         null_or(out.elem),
+                                                         null_or(out.key),
+                                                         null_or(out.key_table),
+                                                         null_or(out.key_ops),
+                                                         null_or(out.handle_name) }),
+                         "clotho.print.type");
 }
 
 llvm::Constant* DesignEmitter::print_type(const std::string& desc, Ref type, std::optional<uint64_t> count) {
@@ -268,7 +257,11 @@ void BodyEmitter::lower_format_p(Index i) {
         type = design_.print_type(desc, info.type, std::nullopt);
     }
     b_.CreateCall(RUNTIME_FN(rt_format_p),
-                  { str_of(i), value, type, b_.getInt32(info.exact), alloc_site_global(loc_text(i), "string") });
+                  { str_of(i),
+                    value,
+                    type,
+                    b_.getInt32(static_cast<uint32_t>(info.mode)),
+                    alloc_site_global(loc_text(i), "string") });
 }
 
 } // namespace clotho::ir::backend

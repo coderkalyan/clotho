@@ -723,7 +723,7 @@ std::vector<Lowerer::EnumMember> Lowerer::enum_members(const slang::ast::EnumTyp
     return members;
 }
 
-Lowerer::EnumNameTable Lowerer::enum_name_table(const slang::ast::EnumType& et) {
+std::vector<Lowerer::EnumNameRow> Lowerer::enum_name_table(const slang::ast::EnumType& et) {
     // Each member value becomes three planes of (width+7)/8 bytes each, little
     // endian: its 1 bits, its x or z bits and its z bits. The runtime
     // byte-compares, so a value matches a member only when every x and z bit
@@ -731,9 +731,8 @@ Lowerer::EnumNameTable Lowerer::enum_name_table(const slang::ast::EnumType& et) 
     const std::vector<EnumMember> members = enum_members(et);
     const uint32_t                width   = et.bitWidth;
     const uint32_t                pbytes  = (width + 7) / 8;
-    EnumNameTable                 tbl;
-    tbl.valbufs.reserve(members.size());
-    tbl.rows.reserve(members.size());
+    std::vector<EnumNameRow>      rows;
+    rows.reserve(members.size());
     const ir::Ref        four = make_int_type(width, true);
     const uint32_t       pb   = ir::plane_bytes(width);
     std::vector<uint8_t> image;
@@ -750,10 +749,9 @@ Lowerer::EnumNameTable Lowerer::enum_name_table(const slang::ast::EnumType& et) 
             vb[pbytes + i]     = x;
             vb[2 * pbytes + i] = x & ~a;
         }
-        tbl.valbufs.push_back(std::move(vb));
-        tbl.rows.push_back({ std::span<const uint8_t>(tbl.valbufs.back()), m.name });
+        rows.push_back({ std::move(vb), m.name });
     }
-    return tbl;
+    return rows;
 }
 
 // Lower an enum method (LRM 6.19.2-6.19.5). The receiver is arguments()[0].
@@ -778,12 +776,12 @@ ir::Index Lowerer::lower_enum_method(std::string_view            name,
     }
 
     // name() (LRM 6.19.2): the source name of the matching member, or "" if
-    // the value is not a member. Delegated to a runtime scan of a per-type
-    // member table (a string result rules out a frontend select).
+    // the value is not a member, by the lookup `%p` uses.
     if (name == "name") {
-        // `.name()` yields "" for a non-member value (LRM 6.19.2).
-        const EnumNameTable tbl = enum_name_table(et);
-        return b.enum_name(lower_expr(*call.arguments()[0], b), tbl.rows, l);
+        const Expression& receiver = *call.arguments()[0];
+        std::string       desc;
+        append_print_desc(desc, *receiver.type);
+        return b.format_p(lower_expr(receiver, b), lower_type(*receiver.type), desc, ir::FormatPMode::Name, l);
     }
 
     // next(N)/prev(N) (LRM 6.19.5.3, 6.19.5.4): the Nth member after/before the
@@ -2684,9 +2682,9 @@ void Lowerer::append_print_desc(std::string& desc, const slang::ast::Type& sty) 
     } else if (ct.isEnum()) {
         kind(PrintKind::Enum);
         u8(ct.isSigned());
-        const EnumNameTable tbl = enum_name_table(ct.as<slang::ast::EnumType>());
-        u32(static_cast<uint32_t>(tbl.rows.size()));
-        for (const auto& row : tbl.rows) {
+        const std::vector<EnumNameRow> rows = enum_name_table(ct.as<slang::ast::EnumType>());
+        u32(static_cast<uint32_t>(rows.size()));
+        for (const EnumNameRow& row : rows) {
             desc.append(reinterpret_cast<const char*>(row.value.data()), row.value.size());
             name(row.name);
         }
@@ -2740,9 +2738,7 @@ Lowerer::PrintArg Lowerer::lower_print_arg(const Expression& arg, hir::Builder& 
     const ir::Ref ty = lower_type(*arg.type);
     std::string   desc;
     append_print_desc(desc, *arg.type);
-    const ir::Type::Kind k = std::get<ir::Type>(module_.pool.get(ty)).kind;
-    if (is_agg_abi_ref(ty) || k == ir::Type::Kind::Queue || k == ir::Type::Kind::DynArray ||
-        k == ir::Type::Kind::Assoc) {
+    if (is_agg_abi_ref(ty) || is_handle_ref(ty)) {
         // An indexed slice of an unpacked array has no storage of its own (its first
         // position is a run-time value), so lower_array_operand copies it into a temp.
         return { lower_array_operand(unwrap_conversion(arg), b), ty, std::move(desc) };
@@ -2827,9 +2823,10 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
                 const ir::SourceLoc pl = loc(*arg);
                 // A monitor reacts to a change of the value, which two texts may not
                 // show, so it leaves the text out and compares the exact bytes.
-                args.push_back({ b.format_p(p.value, p.type, p.desc, /*exact=*/false, pl), false, is_time || monitor });
+                args.push_back(
+                  { b.format_p(p.value, p.type, p.desc, ir::FormatPMode::Text, pl), false, is_time || monitor });
                 if (monitor && !is_time) {
-                    compared.push_back({ b.format_p(p.value, p.type, p.desc, /*exact=*/true, pl), false });
+                    compared.push_back({ b.format_p(p.value, p.type, p.desc, ir::FormatPMode::Exact, pl), false });
                 }
                 continue;
             }
