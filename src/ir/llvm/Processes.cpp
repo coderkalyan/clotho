@@ -1335,7 +1335,7 @@ void BodyEmitter::lower_proc_wait(Index i) {
     b_.CreateCondBr(over, done, link);
 
     b_.SetInsertPoint(link);
-    emit_wait_link(node, pcb_field<&rt_proc::waiters>(pcb));
+    emit_wait_link(node, pcb_field<&rt_proc::waiters>(pcb), parked_handle(b_, coro().handle));
     b_.CreateBr(park);
 
     b_.SetInsertPoint(park);
@@ -1348,15 +1348,16 @@ void BodyEmitter::lower_proc_wait(Index i) {
     b_.SetInsertPoint(done);
 }
 
-// Link `node` for this thread at the head of the waiter list whose head word is at `headp`.
-void BodyEmitter::emit_wait_link(llvm::Value* node, llvm::Value* headp) {
+// Link `node` at the head of the waiter list whose head word is at `headp`; the waker pushes
+// `handle`.
+void BodyEmitter::emit_wait_link(llvm::Value* node, llvm::Value* headp, llvm::Value* handle) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* nty  = event_node_ty();
     auto* null = llvm::ConstantPointerNull::get(ptr);
     auto* fn   = b_.GetInsertBlock()->getParent();
 
     llvm::Value* old = b_.CreateLoad(ptr, headp);
-    b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(nty, node, kNodeHandle));
+    b_.CreateStore(handle, b_.CreateStructGEP(nty, node, kNodeHandle));
     b_.CreateStore(sched_ptr_, b_.CreateStructGEP(nty, node, kNodeFlag));
     b_.CreateStore(null, b_.CreateStructGEP(nty, node, kNodePrev));
     b_.CreateStore(old, b_.CreateStructGEP(nty, node, kNodeNext));

@@ -228,7 +228,8 @@ void BodyEmitter::lower_expect_wait(Index i) {
     llvm::Value* node = proc_wait_node();
     auto*        park = llvm::BasicBlock::Create(ctx_, "expect.park", fn_);
     auto*        done = llvm::BasicBlock::Create(ctx_, "expect.over", fn_);
-    emit_wait_link(node, q);
+    // Untagged: the wake pushes onto the reactive ring whatever region the thread runs in.
+    emit_wait_link(node, q, coro().handle);
     b_.CreateBr(park);
 
     b_.SetInsertPoint(park);

@@ -240,6 +240,7 @@ bug "packages/unit_prefix_forward" #504 illegal code accepted
 bug "packages/unit_prefix_imported" #504 illegal code accepted
 bug "packages/wildcard_binding_stays" #383 legal code rejected
 bug "packages/variable_hides_package" #504 illegal code accepted
+bug "programs/exit_in_module_task" TODO: Abort of a call chain suspended in, or owned by, another frame
 bug "programs/illegal_anonymous_reads_program" #504 illegal code accepted
 bug "programs/port_design_change" #584 a shared net resolves in Reactive
 bug "programs/program_defparam" #383 legal code rejected

@@ -2034,7 +2034,7 @@ private:
     // returns the block to close it into, or null in a design that cannot finish.
     llvm::BasicBlock* emit_unless_finishing();
 
-    void emit_wait_link(llvm::Value* node, llvm::Value* headp);
+    void emit_wait_link(llvm::Value* node, llvm::Value* headp, llvm::Value* handle);
 
     void emit_proc_complete();
 
