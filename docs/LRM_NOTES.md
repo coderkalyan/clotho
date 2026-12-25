@@ -4319,7 +4319,7 @@ The base is part of the type. Against it, the rule names only signing. Deviation
 declared: `int$[$]`, `int$[]`, `int$[string]`. Against it, no rule mentions the latter.
 - The prefix is the hierarchical instance name, `top.s1.t_5`: each instance "creates a unique
 type". Against it, a module's name would fit the examples too. Deviation: the module is printed
-(#819), and a class loses its package (#817).
+(#819).
 - `reg` prints as `logic` and `realtime` as `real`, the two "denote the same type" rule. Against it,
 only typedefs are said to be resolved.
 - A class prints its scoped name, a net its data type, a handle its declared class, and a

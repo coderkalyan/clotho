@@ -751,7 +751,6 @@ bug "query_functions/query_dynamic_member" #164 `$+1` as an index
 bug "query_functions/size_constant_element_illegal" #504 illegal code accepted
 bug "query_functions/size_inner_dynamic_type_illegal" #504 illegal code accepted
 bug "query_functions/typename_anonymous" #782 `$typename` differs for variables of one anonymous struct declaration
-bug "query_functions/typename_class" #817 `$typename` omits the package of a class
 bug "query_functions/typename_constant_element_illegal" #504 illegal code accepted
 bug "query_functions/typename_enum_base" #818 `$typename` omits the base type of an enum
 bug "query_functions/typename_instance" #819 `$typename` prefixes a module's type with the module, not the instance

@@ -158,10 +158,9 @@ TEST_CASE("$typename names the aggregate and container kinds") {
       "$write(\"%s|%s|\", $typename(k), $typename(pk));"
       "$display(\"%s|%s|%s|%s|%s\", $typename(q), $typename(d), $typename(aa),"
       " $typename(ch), $typename(ev));"));
-    CHECK(out ==
-          "enum{A=32'sd0,B=32'sd1}m.e|struct packed{logic a;}m.sp|union{int i;byte b;}m.un|"
-          "C|P#(byte)|"
-          "int$[$]|int$[]|int$[string]|chandle|event\n");
+    CHECK(out == "enum{A=32'sd0,B=32'sd1}m.e|struct packed{logic a;}m.sp|union{int i;byte b;}m.un|"
+                 "m.C|m.P#(byte)|"
+                 "int$[$]|int$[]|int$[string]|chandle|event\n");
 }
 
 // 20.6.1 gives an anonymous type an implementation-generated name, and the clause is
@@ -186,6 +185,18 @@ TEST_CASE("$typename spells reg and realtime as logic and real") {
                        "$display(\"%s|%s|%s|%s|%s|%s|%0d\", $typename(r), $typename(x), $typename(t),"
                        " $typename(a), $typename(v), K, $typename(r) == $typename(l));"));
     CHECK(out == "logic|logic|real|real$[0:1]|logic[3:0]|logic|1\n");
+}
+
+// LRM 20.6.1 f: a class name carries the package or class that defines it, or the module
+// it is declared in. A class of $unit has no prefix.
+TEST_CASE("$typename prefixes a class with the scope that defines it") {
+    const std::string out = run_capture("package p; class C; endclass class G #(type T = int); endclass"
+                                        " class O; class I; endclass endclass endpackage\n"
+                                        "class U; endclass\n" +
+                                        prog("class M; endclass p::C c; p::G #(byte) g; p::O::I i; U u; M mm;",
+                                             "$display(\"%s|%s|%s|%s|%s\", $typename(c), $typename(g), $typename(i),"
+                                             " $typename(u), $typename(mm));"));
+    CHECK(out == "p::C|p::G#(byte)|p::O::I|U|m.M\n");
 }
 
 // -- $random(seed) / $dist_* / $urandom (LRM 20.15, 18.13) ------------------
