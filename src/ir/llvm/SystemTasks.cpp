@@ -528,6 +528,68 @@ llvm::Value* BodyEmitter::cover_type_value(uint32_t t) {
     return b_.getInt32(t);
 }
 
+// A step of a randomize() session: a call into runtime/Randomize.cpp.
+void BodyEmitter::lower_rand(Index i) {
+    const auto                   info = ir_->extra_data<RandInfo>(ir_->payload(i).extra);
+    const std::span<const Index> args = ir_->region(info.args);
+    const auto                   word = [&](size_t k) { return cast(must_of(args[k]), 64, false); };
+    const auto                   u32  = [&](size_t k) { return cast(must_of(args[k]), 32, false); };
+    const auto                   addr = [&](size_t k) { return slot_ptr(place(args[k], Access::Create).unguarded()); };
+    const auto                   call = [&](llvm::FunctionCallee f, llvm::ArrayRef<llvm::Value*> a) {
+        llvm::Value* const result = b_.CreateCall(f, a);
+        if (ir_->tag(i) == Inst::Tag::RandQuery) {
+            set_value(i, two_val(result));
+        }
+        return result;
+    };
+    switch (info.op) {
+        case RandOp::Begin: {
+            if (!fn_exit_) {
+                internal_error("internal: a randomize() session begins in a function");
+            }
+            // The function's epilogue ends it, so one activation begins at most one.
+            if (fn_exit_->rand_session == nullptr) {
+                fn_exit_->rand_session = entry_alloca(b_.getInt64Ty(), "rand.session");
+                LlvmBuilder ab(fn_exit_->rand_session->getParent(), std::next(fn_exit_->rand_session->getIterator()));
+                ab.CreateStore(ab.getInt64(0), fn_exit_->rand_session);
+            }
+            llvm::Value* const token = call(RUNTIME_FN(rt_rand_begin), { u32(0), word(1), addr(2) });
+            b_.CreateStore(token, fn_exit_->rand_session);
+            return;
+        }
+        case RandOp::Next:
+            call(RUNTIME_FN(rt_rand_next), { word(0) });
+            return;
+        case RandOp::Hook:
+            call(RUNTIME_FN(rt_rand_hook), { word(0) });
+            return;
+        case RandOp::Rewalk:
+            call(RUNTIME_FN(rt_rand_rewalk), { word(0) });
+            return;
+        case RandOp::At:
+            call(RUNTIME_FN(rt_rand_at), { word(0), word(1) });
+            return;
+        case RandOp::Active:
+            call(RUNTIME_FN(rt_rand_active), { word(0), word(1), u32(2), word(3) });
+            return;
+        case RandOp::Take:
+            call(RUNTIME_FN(rt_rand_take), { word(0), addr(1) });
+            return;
+        case RandOp::Name:
+            call(RUNTIME_FN(rt_rand_name), { u32(0) });
+            return;
+        case RandOp::Link:
+            call(RUNTIME_FN(rt_rand_link), { word(0), word(1), addr(2), addr(3), u32(4) });
+            return;
+        case RandOp::LinkStatic:
+            call(RUNTIME_FN(rt_rand_link_static), { word(0), word(1), addr(2), addr(3), u32(4) });
+            return;
+        case RandOp::SwapRng:
+            call(RUNTIME_FN(rt_rand_swap), { word(0), addr(1) });
+            return;
+    }
+}
+
 void BodyEmitter::lower_cover_query(Index i) {
     const auto info = ir_->extra_data<CoverInfo>(ir_->payload(i).extra);
     const auto args = ir_->region(info.args);

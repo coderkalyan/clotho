@@ -1658,6 +1658,7 @@ extern "C" void rt_run_init(void* event_pend_head) {
     // the runs that take a fatal exit or never enter a drain at all.
     rt_nba_reset();
     rt_intra_reset();
+    rt_internal::rand_reset();
 
     // 6. File I/O. An unclosed $fopen holds its channel forever and the MCD space
     // is 30 wide, so ~30 leaky designs in one process make $fopen return 0 for

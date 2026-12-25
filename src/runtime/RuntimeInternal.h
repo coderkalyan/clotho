@@ -665,6 +665,11 @@ void nba_log_visit(void (*visit)(rt_nba_rec* rec));
 // signal and the events a dump watches. The collector marks each as a root.
 void event_gc_roots(void (*visit)(void* handle));
 
+// -- randomize() sessions (Randomize.cpp) --
+void rand_reset();
+// The objects of the calls in progress.
+void rand_gc_roots(void (*visit)(void* handle));
+
 // What waits on an event object is reachable only while that event is: the event a
 // `->> @(e) f` would trigger, and the value a `x <= @(e) v` staged. For every
 // control event `reached` accepts, calls `visit` on the first and `scan` on the

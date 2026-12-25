@@ -39,12 +39,12 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 - A `static rand` property is one variable for all instances (18.6.3), and so
   are its `rand_mode` (18.8) and `randc` cycle (18.4.2): the value, a mode flag
   and the bitmap are static storage beside each other, not fields. A static
-  property that cannot be randomized (a class handle, #568; a type or `randc`
-  width no rule handles; a 65th static one) is left an ordinary variable.
+  property that cannot be randomized (a type or `randc` width no rule handles)
+  is left an ordinary variable.
 - Ordinals number the object variables and the static ones separately, each in
   declaration order deepest-base-first, so a derived class extends the base's
-  ordinals and an `i64` mask of each kind covers the chain. Only `get_mode` and
-  `set_mode` know how a mode bit is stored.
+  ordinals. An object variable's mode is one bit of as many 64-bit words as the
+  class needs. Only `get_mode` and `set_mode` know how a mode bit is stored.
 - **The block's offset differs between a base and a derived class**, so it must
   never be addressed from a statically unknown type: every access happens
   inside a function synthesized for that exact class and selected by the
@@ -59,8 +59,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 
 - Two reserved vtable slots, filled for every class (rand-less ones get trivial
   bodies: `$randomize` returns 1, `$randops` returns 0), exactly like the
-  existing copy slot, so slot numbers are design-wide constants: `"$randomize"`
-  `(this, mask, static_mask, named)` and `"$randops"` `(this, op, arg)`. One opcode-dispatched
+  existing copy slot: `"$randomize"` `(this, session, step)`, slot 0 of every
+  class, and `"$randops"` `(this, op, arg)`. One opcode-dispatched
   `$randops` serves `srandom`, `rand_mode` set/query and the randstate codec:
   these are rare operations, not worth four slots. Every class currently pays 16
   descriptor bytes plus two small functions; measured +1 KB `--emit llvm` on a
@@ -68,25 +68,31 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 - `randomize` stays a genuine virtual (LRM requires it). The per-property form
   `obj.x.rand_mode(0)` resolves the ordinal statically; only the block's
   address is dynamic.
-- The generated body: `pre_randomize` (18.6.2) → the active set, taken once →
-  solve region → `post_randomize` → return 1. **With `named` 0 the masks are
-  filters, not the active set**: the body reads each variable's own `rand_mode`
-  (18.8), so a caller that does not know the callee's dynamic type (recursion
-  into a `rand` handle, plain `obj.randomize()`) passes all-ones and still
-  honours modes only the callee can address. `randomize(x, y)` passes the subset
-  and `randomize(null)` zero, with `named` 1: the arguments are the whole active
-  set, whatever `rand_mode` says (18.11). One body serves all three forms.
+- A call works on the set of objects its active `rand` handles reach (18.5.8),
+  each once, in three phases: every `pre_randomize`, then every variable, then
+  every `post_randomize`. All draws come from the called object's generator
+  (18.14.3, 18.15), and a static variable is assigned once. For a class without
+  `rand` handles the set is the object itself and the body does all of it
+  inline. Otherwise the runtime keeps a **session** (`runtime/Randomize.cpp`)
+  with the objects and their order, and one generated driver, `$rand.drive`,
+  runs the steps over them in loops, so that no chain of handles recurses. The
+  driver dispatches on objects of any class, which is why `$randomize` has one
+  slot everywhere.
+- A hook can change handles and modes, and the state the last `pre_randomize`
+  left decides the set. Before an object's hook, the handles on the path to it
+  are read again, and the walk is repeated until one runs no hook. The check
+  costs the depth of the object, so hooks on a long chain cost its square;
+  without hooks one walk is enough.
+- `randomize(x, y)` and `randomize(null)` give the session the names, which
+  replace `rand_mode` for the called object (18.11).
 - Step 1's solve region is straight-line `if active[k]: <field rule k>` in
-  ordinal order, never folded away (the argument form varies the mask per call
-  site).
+  ordinal order.
 - Hooks are not chained by the caller: `find_rand_hook` walks the class chain
   most-derived-first and calls the first *user* declaration (slang's synthesized
   empty built-in is filtered out). Reaching a base's hook is the override's job
   via `super.pre_randomize()`, which is what the LRM's default chaining does.
-- Recursion into a non-null `rand` class handle (18.4) is a virtual call through
-  `"$randomize"` (so a base-typed handle randomizes the derived object); a null
-  handle is skipped and `randomize()` still returns 1 (not an LRM failure case;
-  verilator agrees).
+- A null handle is skipped and `randomize()` still returns 1 (not an LRM failure
+  case; verilator agrees).
 
 ## Field draw rules
 
@@ -141,6 +147,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   `OpExtra` arm of `Ir::operands` handles it (fails silently). None is
   synthesizable; none embeds a `Signal`/`FunctionId`; none suspends
   (`pre_`/`post_randomize` are functions and lower as atomic calls).
+- `RandQuery` and `RandCtl` are the steps of a session (`RandOp`). The function
+  that begins a session ends it in its epilogue, whichever way it is left.
 
 ## `std::randomize`
 

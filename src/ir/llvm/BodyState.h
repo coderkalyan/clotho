@@ -76,6 +76,8 @@ struct FunctionExit {
     llvm::BasicBlock* copyout_bb  = nullptr;
     llvm::BasicBlock* teardown_bb = nullptr;
     llvm::AllocaInst* result      = nullptr; // null for a void function
+    // The randomize() session this activation began, 0 for none; null when it begins none.
+    llvm::AllocaInst* rand_session = nullptr;
 };
 
 // What the instructions of one member have lowered to. A fused group lowers several processes

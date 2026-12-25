@@ -698,6 +698,10 @@ struct TaskCallInfo {
 // virtual call, which resolves through the receiver's vtable slot instead.
 inline constexpr uint32_t kNoIface = UINT32_MAX;
 
+// VirtualCallInfo::iface_index of a call whose receiver can be an object of any class: the
+// vtable slot is one that every class numbers alike, as `$randomize` is.
+inline constexpr uint32_t kAnyClass = UINT32_MAX - 2;
+
 // VirtualCallInfo::iface_index of a call of an interface's subroutine through a virtual
 // interface handle (LRM 25.9).
 inline constexpr uint32_t kViaHandle = UINT32_MAX - 1;
@@ -735,6 +739,11 @@ struct VirtualCallInfo {
 
     bool via_handle() const {
         return iface_index == kViaHandle;
+    }
+
+    // Whether `iface_index` is the index of an interface-class method.
+    bool via_iface() const {
+        return iface_index < kAnyClass;
     }
 
     // The operands of the formals of `func`, in formal order.
@@ -1250,6 +1259,35 @@ struct ClassResetInfo {
     uint32_t count;
 
     static constexpr auto fields = std::tuple{ &ClassResetInfo::first, &ClassResetInfo::count };
+};
+
+// Which step of a randomize() session a rand_query / rand_ctl performs (LRM 18.5.8,
+// runtime/Randomize.cpp). A session token is the 64-bit result of Begin, and every other op
+// but Name takes it first. u32-wide so RandInfo has no padding.
+enum class RandOp : uint32_t {
+    // RandQuery.
+    Begin,  // operands (named, called object, its generator's lvalue) -> session
+    Next,   // (session) -> the next object of the walk, null when it is complete
+    Hook,   // (session) -> whether to run the pre_randomize of the current object
+    Rewalk, // (session) -> whether another walk is needed, which this one then starts
+    At,     // (session, k) -> the k-th object of the call, null past the last
+    Active, // (session, object, key, mode) -> the mode, or what the arguments say of `key`
+    Take,   // (session, static variable's lvalue) -> 1 the first time in the session
+    // RandCtl.
+    Name,       // (key): a variable the arguments of the next session name
+    Link,       // (session, object, handle's lvalue, mode's lvalue, bit): a handle of the current object
+    LinkStatic, // the same for a handle in a static variable
+    SwapRng,    // (session, generator's lvalue): exchange with the called object's
+};
+
+// Extra payload for the two randomization session tags.
+struct RandInfo {
+    ExtraRun<Index> args;
+    // Result type, for RandQuery only.
+    Ref    type = Ref::Invalid;
+    RandOp op   = RandOp::Begin;
+
+    static constexpr auto fields = std::tuple{ &RandInfo::args, &RandInfo::type, &RandInfo::op };
 };
 
 // Extra payload for `randc_next`: the state of one `randc` property's cycle (LRM

@@ -1468,6 +1468,9 @@ private:
 
     void lower_system(Index i);
 
+    // The two randomize() session instructions (RandOp).
+    void lower_rand(Index i);
+
     void lower_cover_query(Index i);
 
     void lower_cover_ctl(Index i);

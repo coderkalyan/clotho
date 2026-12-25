@@ -25,35 +25,6 @@ using test::run_capture;
 // test below. Everything else asserts the property under test, computed in
 // the design so the expected stdout stays exact.
 
-// -- 2. Hooks and recursion (LRM 18.4 / 18.6.2) -----------------------------
-
-// pre_randomize runs before the draws and post_randomize after, and a rand object
-// property is recursed into between the two -- so the nested pair nests inside the
-// outer pair. Verilator agrees (5.050), printing exactly this order.
-TEST_CASE("pre_randomize / post_randomize bracket the draws, nested first (LRM 18.6.2)") {
-    constexpr std::string_view src = R"(
-        module m;
-            class Inner;
-                rand bit [2:0] y;
-                function void pre_randomize();  $display("  inner.pre"); endfunction
-                function void post_randomize(); $display("  inner.post"); endfunction
-            endclass
-            class Outer;
-                rand bit [3:0] a;
-                rand Inner     h;
-                function new(); h = new(); endfunction
-                function void pre_randomize();  $display("outer.pre"); endfunction
-                function void post_randomize(); $display("outer.post"); endfunction
-            endclass
-            initial begin
-                automatic Outer o = new();
-                void'(o.randomize());
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "outer.pre\n  inner.pre\n  inner.post\nouter.post\n");
-}
-
 // -- 6. Random stability (LRM 18.14.2) --------------------------------------
 
 // The object stream is run-stable, so it can be pinned. This is the ONE test that

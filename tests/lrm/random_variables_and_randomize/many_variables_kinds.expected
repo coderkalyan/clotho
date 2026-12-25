@@ -1,0 +1,8 @@
+modes item 0 1 cyclic 0 1 static 0 1
+ok=16 others changed=66
+item off: v=7 pre=0
+item on: changed=1 pre=16
+cyclic off: 5
+cyclic on: seen=ffff
+static off: 9
+static on: changed=1

@@ -2748,19 +2748,28 @@ Ruled by the LRM judges (Inferred).
   constraint on it must hold already. 18.8 treats an inactive variable "the same as if it had not
   been declared rand". Switching elements off one by one leaves the size random. Against it, the
   call without an index affects "all the elements", and the array has no mode of its own.
-- `pre_randomize` and `post_randomize` run once per object, however many handles or rings reach it:
-  18.5.8 collects "the set of objects". Against it, 18.6.2 speaks of "all of its random object
-  members", which could count handles.
-- A `rand_mode` or `constraint_mode` changed in `pre_randomize()` applies to the call in progress:
-  the hook exists to "set preconditions before the object is randomized". Against it, Tables 18-3
-  and 18-4 say "on subsequent calls".
+- `pre_randomize` and `post_randomize` run at most once per object, however many handles or rings
+  reach it: 18.5.8 collects "the set of objects". Against it, 18.6.2 speaks of "all of its random
+  object members", which could count handles.
+- What any `pre_randomize()` changes, a `rand_mode`, `constraint_mode` or handle, of its own object,
+  a container or any other, applies to the call in progress: the hook exists to "set preconditions
+  before the object is randomized". An object a hook attaches takes part, with both hooks; one
+  detached or switched off after its `pre_randomize()` is not randomized and gets no
+  `post_randomize()`. Against it, Tables 18-3 and 18-4 say "on subsequent calls".
+- A container's `pre_randomize()` runs before those of the objects reached through it, and an object
+  no longer reachable when its turn comes gets none: the hook goes to members "that are enabled".
+  Against it, 18.6.2 names "obj and also all of its random object members" without an order.
+- A static random variable is one variable: a call assigns it, and advances a `randc` cycle, once
+  (18.4.2 returns the values "in order on successive calls"), and `randomize(args)` that leaves it
+  out makes it inactive for the whole call, as its `rand_mode` is one for all objects (18.8).
+  Against the last, 18.11 speaks of the variables "within that object".
 - After a failed call a variable keeps the value `pre_randomize()` gave it: 18.6.3 has "random
   variables retain their previous values" against the solver, and nothing undoes the hook. Against
   it, to the caller the "previous values" are those before the call.
 - An object removed when `randomize` shrinks a queue gets `pre_randomize()` only, unless another
-  active handle reaches it; new null elements get neither. 18.6.2 calls each hook on the members at
-  its own time, the second "After the new random values are computed and assigned", and only
-  retained objects are randomized (18.4). Against it, the hooks look like a pair.
+  active handle reaches it; new null elements get neither. `post_randomize()` runs on the objects
+  the call randomized, and only retained objects are (18.4). Against it, the hooks look like a
+  pair.
 
 Ruled by the LRM judges (Inferred).
 
@@ -2795,7 +2804,8 @@ Ruled by the LRM judges (Inferred).
   under 8.12 the RNG state is instead "copied to the new object". Against it, 18.14.1 speaks of an
   object "created using new", and `new p` uses `new`.
 - A contained `rand` object is randomized with the outer object's generator: an object's RNG is
-  "used exclusively by its randomize() method" (18.15), and the inner method is not called. Against
+  "used exclusively by its randomize() method" (18.15), and the inner method is not called; calls on
+  one instance are also "independent of calls to randomize() in other instances" (18.14.3). Against
   it, 18.14.1 gives each object an RNG "for all randomization methods in the class".
 - A child thread's sequence may not be a shifted copy of its parent's or sibling's: 18.14.1 gives
   each thread "an independent RNG", seeded "with a unique value". Against it, the algorithm is open,

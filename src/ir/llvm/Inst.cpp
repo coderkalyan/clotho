@@ -1440,6 +1440,11 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         }
 
+        case Inst::Tag::RandQuery:
+        case Inst::Tag::RandCtl:
+            lower_rand(i);
+            return;
+
         case Inst::Tag::Arg: {
             const uint32_t k      = p.arg.position;
             const Formal&  formal = sig_->formals[k];

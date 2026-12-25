@@ -1265,6 +1265,24 @@ void rt_urandom_seed(uint64_t* state, uint64_t seed);
 // randc site.
 uint32_t rt_randc_next(uint64_t* seen, uint32_t nvals, uint64_t* rng);
 
+// -- randomize() sessions (LRM 18.5.8, Randomize.cpp) --
+//
+// One per call of randomize() that reaches objects through handles or has arguments; the
+// token is its depth among the calls in progress. `key` names a random variable of the
+// called object: twice its ordinal, plus 1 for a static one.
+void     rt_rand_name(uint32_t key);
+uint64_t rt_rand_begin(uint32_t named, uint64_t object, uint64_t* rng);
+uint64_t rt_rand_next(uint64_t session);
+uint64_t rt_rand_hook(uint64_t session);
+uint64_t rt_rand_rewalk(uint64_t session);
+uint64_t rt_rand_at(uint64_t session, uint64_t index);
+void     rt_rand_link(uint64_t session, uint64_t object, const uint64_t* slot, const uint8_t* mode, uint32_t bit);
+void rt_rand_link_static(uint64_t session, uint64_t object, const uint64_t* slot, const uint8_t* mode, uint32_t bit);
+uint64_t rt_rand_active(uint64_t session, uint64_t object, uint32_t key, uint64_t mode);
+uint64_t rt_rand_take(uint64_t session, const void* variable);
+void     rt_rand_swap(uint64_t session, uint64_t* rng);
+void     rt_rand_end(uint64_t session);
+
 // -- Plusargs (LRM §21.6) --
 //
 // Command-line arguments prefixed with `+` (everything after the leading `+`

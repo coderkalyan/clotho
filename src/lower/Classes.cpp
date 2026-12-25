@@ -285,11 +285,11 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
             // time zero (init_static_class_props) and on first access. A `rand`
             // one is still a random variable of every instance (LRM 18.6.3).
             const bool shared = prop.lifetime == slang::ast::VariableLifetime::Static;
-            // Object and static variables are numbered apart, so a static one never
-            // takes one of the 64 bits an object's own variables need. A static one
-            // that cannot be randomized is left an ordinary variable.
+            // Object and static variables are numbered apart: a static one keeps its
+            // rand_mode in a flag of its own. A static one that cannot be randomized
+            // is left an ordinary variable.
             if (prop.randMode != slang::ast::RandMode::None && shared) {
-                if (static_rand_unsupported(prop) == nullptr && static_rands < 64) {
+                if (static_rand_unsupported(prop) == nullptr) {
                     rand.props.push_back(admit_rand_prop(prop, std::nullopt, static_rands++));
                 }
             } else if (prop.randMode != slang::ast::RandMode::None) {
@@ -322,7 +322,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         }
     }
     // The rand block (docs/design/constrained-randomization.md): the object's
-    // own RNG (LRM 18.14.2), its rand_mode mask (LRM 18.8) and one cyclic-history
+    // own RNG (LRM 18.14.2), its rand_mode words (LRM 18.8) and one cyclic-history
     // bitmap per `randc` property, appended AFTER every declared property so no
     // property index moves and the base's layout stays a prefix of this one.
     // Carrying them as ordinary fields is what keeps the backend out of this: a
@@ -352,6 +352,8 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         rand.present    = true;
         rand.rng_field  = block++;
         rand.mode_field = block++;
+        // One bit per object variable, and one word when there is none.
+        rand.mode_words = object_rands / 64 + 1;
         for (RandProp& p : rand.props) {
             if (p.cyclic && p.fields) {
                 p.fields->history = block++;
@@ -378,7 +380,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     if (rand.present) {
         const ir::Ref state_ty = rng_state_type();
         fields.push_back({ "$rand.rng", state_ty, rand.rng_field });
-        fields.push_back({ "$rand.mode", make_int_type(64, false), rand.mode_field });
+        fields.push_back({ "$rand.mode", word_array_type(rand.mode_words), rand.mode_field });
         for (const RandProp& p : rand.props) {
             if (p.cyclic && p.fields) {
                 fields.push_back({ "$rand.randc", state_ty, p.fields->history });
@@ -635,6 +637,12 @@ void Lowerer::compute_vtable(const slang::ast::ClassType& clt, ir::Ref class_ref
     // virtuals from 0, silently aliasing every inherited slot.
     VtableSlots slots = base != nullptr ? ensure_vtable(*base) : VtableSlots{};
     uint32_t    size  = static_cast<uint32_t>(slots.size());
+    // `$randomize` is slot 0 of every class, so that the driver of a randomize() call
+    // can dispatch on an object of whatever class it reaches (ir::kAnyClass). The
+    // other reserved slots follow the class's own virtual methods.
+    if (base == nullptr) {
+        slots.emplace(kRandomizeSlot, size++);
+    }
     for (const auto& m : clt.membersOfType<slang::ast::SubroutineSymbol>()) {
         if (is_user_virtual(m) && !slots.contains(m.name)) {
             slots.emplace(m.name, size++);
@@ -660,9 +668,6 @@ void Lowerer::compute_vtable(const slang::ast::ClassType& clt, ir::Ref class_ref
     // the same way and for the same reason: `randomize()` is virtual, and both
     // bodies address a rand block whose offset only their own class knows, so a
     // base-typed handle has to arrive at the most-derived body.
-    if (!slots.contains(kRandomizeSlot)) {
-        slots.emplace(kRandomizeSlot, size++);
-    }
     if (!slots.contains(kRandOpsSlot)) {
         slots.emplace(kRandOpsSlot, size++);
     }
@@ -1109,11 +1114,17 @@ void Lowerer::emit_object_rng_seed(const slang::ast::ClassType& clt,
     const ir::Place rng  = b.member_select(body, rd.rng_field, class_ref, l);
     const ir::Index seed = b.convert(b.urandom(l), u64, false, l);
     b.obj_rand_seed(rng, seed, l);
-    // The mask of the variables rand_mode has turned off; every one starts active
+    // The bits of the variables rand_mode has turned off; every one starts active
     // (LRM 18.8).
-    const ir::Place mode = b.member_select(body, rd.mode_field, class_ref, l);
     const ir::Index none = b.constant(module_.pool.put_int(u64, 0), l);
-    b.assign(mode, none, l);
+    for (uint32_t k = 0; k < rd.mode_words; ++k) {
+        b.assign(b.elem_select(b.member_select(body, rd.mode_field, class_ref, l),
+                               b.constant(module_.pool.put_int(make_int_type(32, false), k), l),
+                               word_array_type(rd.mode_words),
+                               l),
+                 none,
+                 l);
+    }
 }
 
 // Lower a class shallow copy (LRM 8.12): `dst = new src`. Allocates a second

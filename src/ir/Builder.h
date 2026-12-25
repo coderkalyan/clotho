@@ -730,6 +730,9 @@ public:
     // exhausted bitmap is cleared first, starting the next cycle, so every cycle is a
     // permutation. `nvals` is `1 << width` with width <= 8.
     Index randc_next(Place seen_lv, Place rng_lv, uint32_t nvals, SourceLoc loc);
+    // A step of a randomize() session (RandOp); `type` is a query's result type.
+    Index rand_query(RandOp op, std::span<const Operand> args, Ref type, SourceLoc loc);
+    Index rand_ctl(RandOp op, std::span<const Operand> args, SourceLoc loc);
     // $test$plusargs(str): nonzero iff a command-line plusarg's prefix matches
     // `str`. No SSA operands.
     Index test_plusargs(std::string_view str, SourceLoc loc);
