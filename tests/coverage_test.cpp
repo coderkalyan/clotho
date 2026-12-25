@@ -1570,7 +1570,7 @@ TEST_CASE("reading whole option and type_option structs matches their members (L
     )")
             .find("cross coverage") != std::string::npos);
 
-    // Writing a whole option struct is refused cleanly rather than aborting.
+    // Writing an option through a whole struct or non-assignment lvalue is refused cleanly.
     CHECK(reject(R"(
         module t;
           bit x;
@@ -1582,5 +1582,20 @@ TEST_CASE("reading whole option and type_option structs matches their members (L
           end
         endmodule
     )")
-            .find("whole coverage option structure") != std::string::npos);
+            .find("writing a coverage option this way") != std::string::npos);
+    {
+        const LowerResult r = lower_text("module t;\n"
+                                         "  bit x;\n"
+                                         "  covergroup cg; cp: coverpoint x; endgroup\n"
+                                         "  cg g = new;\n"
+                                         "  task automatic o(output int v);\n"
+                                         "    v = 33;\n"
+                                         "  endtask\n"
+                                         "  initial o(g.option.weight);\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        const std::string d = r.diagnostic_text();
+        CHECK(d.find(":8:") != std::string::npos);
+        CHECK(d.find("writing a coverage option this way") != std::string::npos);
+    }
 }

@@ -1593,7 +1593,8 @@ std::optional<ir::Place> Lowerer::try_lower_cover_option_lvalue(const Expression
         return std::nullopt;
     }
     if (access != Access::Read) {
-        unsupported("assigning a whole coverage option structure is not supported");
+        const Restore<slang::SourceRange> at(cur_range_, valid_range(e.sourceRange, cur_range_));
+        unsupported("writing a coverage option this way is not supported");
     }
     return materialize_cover_option(*opt, *e.type, b, l);
 }
