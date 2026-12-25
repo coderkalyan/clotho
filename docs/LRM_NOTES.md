@@ -3516,8 +3516,7 @@ Ruled by the LRM judges (Inferred; the hierarchical name is Text).
 
 - `atohex`, `atooct` and `atobin` take x, z and `?` as digits, and `atoi` does not: 6.16.9 scans
 "digits", and those of 5.7.1 include them. `"0x1F".atohex()` is `32'h00000x1f`. Against it,
-`$sscanf` and `$readmemh` list x and z explicitly and 6.16.9 does not. Deviation: Clotho stops at
-them (#755).
+`$sscanf` and `$readmemh` list x and z explicitly and 6.16.9 does not.
 - A value that does not fit keeps its low 32 bits: `atoi("4294967297")` is 1. "Truncation is
 possible without warning" (6.16.9), and truncation drops high bits. Against it, the clause does not
 say which bits.

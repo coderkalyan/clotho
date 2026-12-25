@@ -2085,15 +2085,13 @@ void rt_string_append_byte(rt_string* dst, uint32_t c, const rt_alloc_site* site
 // (LRM §6.16).
 void rt_string_to_packed(const rt_string* s, uint8_t* out, uint32_t width_bits);
 
-// s.atoi() / s.atohex() / s.atooct() / s.atobin() (LRM §6.16.9): scan leading
-// digits and '_' separators from the start of s in the given base, stopping
-// at the first other character or end of string; 0 if no digit matched. No
-// leading whitespace or sign handling — the LRM excludes them explicitly.
-// Overflow truncates silently (wraps in unsigned 32-bit arithmetic).
-int32_t rt_string_atoi(const rt_string* s);
-int32_t rt_string_atohex(const rt_string* s);
-int32_t rt_string_atooct(const rt_string* s);
-int32_t rt_string_atobin(const rt_string* s);
+// s.atoi() / s.atohex() / s.atooct() / s.atobin() (LRM §6.16.9): scan the leading
+// digits and '_' separators of s in `base` (10, 8, 16 or 2), stopping at the first other
+// character or the end of s; no digit gives 0. No leading whitespace or sign: the LRM
+// excludes them. The result is the low 32 bits, as the 4-state planes `must`, `may`
+// and `z`. In bases 2, 8 and 16, x, X, z, Z and ? are digits of unknown bits (LRM 5.7.1);
+// base 10 has none.
+void rt_string_atoi_base(const rt_string* s, int32_t base, uint32_t* must, uint32_t* may, uint32_t* z);
 
 // s.atoreal() (LRM §6.16.10): the value of the real number `s` begins with, 0.0 if
 // there is none. Unlike the atoi family it accepts leading white space and a sign
