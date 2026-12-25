@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <map>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -10,6 +11,11 @@
 #include "PosixIo.h"
 #include "Refusal.h"
 #include "Subprocess.h"
+#include "slang/ast/Compilation.h"
+#include "slang/ast/symbols/CompilationUnitSymbols.h"
+#include "slang/ast/symbols/InstanceSymbols.h"
+#include "slang/ast/types/AllTypes.h"
+#include "slang/syntax/SyntaxTree.h"
 
 using namespace clotho;
 using test::run_capture;
@@ -341,6 +347,36 @@ TEST_CASE("a class may embed a covergroup (LRM 19.4)") {
             end
         endmodule
     )") == "25.000000\n");
+}
+
+// A parameter read through the handle a function returns still makes the call, once for each
+// read (LRM 11.3.5): the value is a constant, but the call is not optional. The select form
+// runs the call too.
+TEST_CASE("a class parameter read through a function result still calls the function (LRM 11.3.5)") {
+    const std::string out = run_capture(R"(
+        module top;
+            class C;
+                localparam int P = 6;
+                localparam logic [3:0] B = 4'b0110;
+            endclass
+            int calls;
+            function automatic C pick();
+                C c = new;
+                calls++;
+                return c;
+            endfunction
+            int x, y;
+            initial begin
+                x = pick().P;
+                $display("%0d, calls %0d", x, calls);
+                y = pick().B[1];
+                $display("%0d, calls %0d", y, calls);
+                x = pick().P + pick().B[2];
+                $display("%0d, calls %0d", x, calls);
+            end
+        endmodule
+    )");
+    CHECK(out == "6, calls 1\n1, calls 2\n7, calls 4\n");
 }
 
 // LRM 8.4: "Accessing non-static members ... via a null object handle is
@@ -1931,6 +1967,45 @@ TEST_CASE("super.new inside begin-end or after a label calls the base constructo
     )") == "5 6 7\n");
 }
 
+// LRM 8.17: super.new shall be the first executable statement of the constructor. A call
+// after another statement is refused at the call alone: the base arguments it names are
+// not also reported as missing. A derived constructor with no super.new still reports them.
+TEST_CASE("class: a super.new after another statement is refused at the call alone") {
+    constexpr std::string_view bodies[] = {
+        "d = 1; super.new(2);",
+        "begin d = 1; super.new(2); end",
+        "if (d == 0) super.new(2);",
+    };
+    for (const auto body : bodies) {
+        const LowerResult r      = lower_text("module m;\n"
+                                              "  class Base; function new(int n); endfunction endclass\n"
+                                              "  class Derived extends Base;\n"
+                                              "    int d;\n"
+                                              "    function new(); " +
+                                              std::string(body) +
+                                              " endfunction\n"
+                                              "  endclass\n"
+                                              "endmodule\n");
+        int               errors = 0;
+        for (const auto& d : r.diagnostics) {
+            if (d.severity == Severity::Error) {
+                errors++;
+                CHECK(d.message.find("must provide arguments") == std::string::npos);
+            }
+        }
+        CHECK_MESSAGE(errors == 1, body);
+        clotho::test::check_error(r, ErrorReason::Illegal, "can only be called from the first statement");
+    }
+
+    const LowerResult none = lower_text("module m;\n"
+                                        "  class Base; function new(int n); endfunction endclass\n"
+                                        "  class Derived extends Base;\n"
+                                        "    function new(); endfunction\n"
+                                        "  endclass\n"
+                                        "endmodule\n");
+    clotho::test::check_error(none, ErrorReason::Illegal, "must provide arguments");
+}
+
 // LRM 8.9, 10.4.2: a static property is one variable of the class, so it takes a
 // nonblocking assignment however it is named, updated in the NBA region.
 TEST_CASE("class static property: a nonblocking assignment through every spelling") {
@@ -2012,4 +2087,138 @@ TEST_CASE("extern function new with default inherits base constructor arguments 
     CHECK_FALSE(no_base.ok);
     CHECK_MESSAGE(no_base.diagnostic_text().find("does not have a super class") != std::string::npos,
                   no_base.diagnostic_text());
+}
+
+// Every pair of a table of types: slang's two relations over type arguments are
+// symmetric, and types they equate hash alike, which its hash maps rely on.
+TEST_CASE("type argument relations are symmetric and agree with the type hash") {
+    slang::ast::Compilation compilation;
+    compilation.addSyntaxTree(slang::syntax::SyntaxTree::fromText(R"(
+        interface I #(type T = int);
+            T v;
+        endinterface
+        module top;
+            class C #(type T = int);
+            endclass
+            typedef bit t_bit; typedef bit [0:0] t_bit1; typedef logic t_logic;
+            typedef logic [0:0] t_logic1; typedef reg t_reg;
+            typedef int t_int; typedef bit signed [31:0] t_vec32; typedef integer t_integer;
+            typedef logic signed [31:0] t_lvec32; typedef byte t_byte; typedef bit signed [7:0] t_vec8;
+            typedef bit [1:0][3:0] t_matrix; typedef t_bit1 [7:0] t_of_bit1; typedef bit [7:0] t_of_bit;
+            typedef real t_real; typedef realtime t_realtime; typedef shortreal t_shortreal;
+            typedef string t_string; typedef chandle t_chandle; typedef event t_event;
+            typedef enum {A} t_enum; typedef enum {B} t_enum2;
+            typedef struct {logic [0:0] a;} t_struct_vector;
+            typedef struct {logic a;} t_struct_scalar;
+            typedef struct {logic a;} t_struct_scalar2;
+            typedef struct packed {logic [0:0] a;} t_packed_vector;
+            typedef struct packed {logic a;} t_packed_scalar;
+            typedef union {int i; byte b;} t_union;
+            typedef union tagged {int i; byte b;} t_tagged;
+            typedef int t_ints[2]; typedef t_vec32 t_vecs[2];
+            typedef logic t_logics[2]; typedef logic [0:0] t_logic1s[2];
+            typedef int t_queue[$]; typedef int t_bounded[$:1]; typedef t_vec32 t_vec_queue[$];
+            typedef int t_queues[$:1][$]; typedef int t_dynamic[];
+            typedef int t_assoc[int]; typedef int t_vec_assoc[bit signed [31:0]];
+            typedef int t_string_assoc[string]; typedef int t_wildcard[*];
+            typedef virtual I t_vif; typedef virtual I t_vif_again;
+            typedef virtual I#(logic) t_vif_scalar; typedef virtual I#(logic [0:0]) t_vif_vector;
+            typedef C#(int) t_class_int; typedef C#(t_vec32) t_class_vec;
+            typedef C#(logic) t_class_scalar; typedef C#(logic [0:0]) t_class_vector;
+        endmodule
+    )"));
+    for (const slang::Diagnostic& d : compilation.getAllDiagnostics()) {
+        REQUIRE_FALSE(d.isError());
+    }
+
+    std::map<std::string_view, const slang::ast::Type*> types;
+    const slang::ast::InstanceBodySymbol& top = compilation.getRoot().topInstances[0]->body;
+    for (const slang::ast::TypeAliasType& alias : top.membersOfType<slang::ast::TypeAliasType>()) {
+        types.emplace(alias.name, &alias.getCanonicalType());
+    }
+    REQUIRE(types.size() >= 40);
+
+    for (const auto& [left_name, left] : types) {
+        for (const auto& [right_name, right] : types) {
+            INFO(left_name, " and ", right_name);
+            const bool specialization = left->isSameSpecialization(*right);
+            const bool elaboration    = left->isSameElaboration(*right);
+            CHECK(specialization == right->isSameSpecialization(*left));
+            CHECK(elaboration == right->isSameElaboration(*left));
+            if (specialization || elaboration) {
+                CHECK(left->hash() == right->hash());
+            }
+        }
+    }
+
+    const auto specialization = [&](std::string_view l, std::string_view r) {
+        return types.at(l)->isSameSpecialization(*types.at(r));
+    };
+    const auto elaboration = [&](std::string_view l, std::string_view r) {
+        return types.at(l)->isSameElaboration(*types.at(r));
+    };
+    CHECK(specialization("t_int", "t_vec32"));
+    CHECK_FALSE(elaboration("t_int", "t_vec32"));
+    CHECK(specialization("t_logic", "t_reg"));
+    CHECK_FALSE(specialization("t_logic", "t_logic1"));
+    CHECK_FALSE(specialization("t_logics", "t_logic1s"));
+    CHECK_FALSE(specialization("t_of_bit", "t_of_bit1"));
+    CHECK_FALSE(specialization("t_vif_scalar", "t_vif_vector"));
+    CHECK_FALSE(specialization("t_class_scalar", "t_class_vector"));
+    CHECK(specialization("t_vif", "t_vif_again"));
+    CHECK(specialization("t_assoc", "t_vec_assoc"));
+    CHECK_FALSE(specialization("t_struct_scalar", "t_struct_scalar2"));
+    CHECK(elaboration("t_struct_scalar", "t_struct_scalar2"));
+    CHECK_FALSE(elaboration("t_struct_scalar", "t_struct_vector"));
+    CHECK_FALSE(elaboration("t_packed_scalar", "t_packed_vector"));
+    {
+        // Today's behavior: 6.22.1 f) would make these two queue types match.
+        CHECK_FALSE(specialization("t_queue", "t_bounded"));
+    }
+}
+
+// LRM 8.25: matching type arguments (6.22.1) give one specialization, and others
+// their own.
+TEST_CASE("matching type arguments give one class specialization") {
+    CHECK(run_capture(R"(
+        interface I; endinterface
+        class S #(type T = int);
+            static int hits;
+        endclass
+        typedef int int_alias;
+        typedef virtual I vi_t;
+        module top;
+            virtual I va;
+            initial begin
+                S#(int)::hits = 1;
+                S#(virtual I)::hits = 2;
+                S#(logic)::hits = 3;
+                S#(logic [0:0])::hits = 4;
+                $display("%0d %0d %0d", S#(bit signed [31:0])::hits, S#(int_alias)::hits, S#(vi_t)::hits);
+                $display("%0d %0d", S#(reg)::hits, S#(logic [0:0])::hits);
+            end
+        endmodule
+    )") == "1 1 2\n3 4\n");
+}
+
+// Types that match but that `$typename` or a field tells apart give module
+// instances bodies of their own, so an error in one of them is reported.
+TEST_CASE("an instance whose type argument can be told apart is checked") {
+    for (const std::string_view types : { "int a_t; typedef bit signed [31:0] b_t;",
+                                          "struct {logic [0:0] f;} a_t; typedef struct {logic f;} b_t;" }) {
+        const LowerResult r = lower_text(R"(
+            module m #(parameter type T = int);
+                T v;
+                if ($typename(T) != "int") begin : g
+                    initial v.f[0] = 1'b1;
+                end
+            endmodule
+            module top;
+                typedef )" + std::string(types) + R"(
+                m #(.T(a_t)) a();
+                m #(.T(b_t)) b();
+            endmodule
+        )");
+        CHECK_FALSE(r.ok);
+    }
 }
