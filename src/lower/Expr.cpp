@@ -1686,20 +1686,50 @@ bool Lowerer::is_array_lvalue_shape(const Expression& e) {
     return is_whole_array_lvalue(e) || (e.kind == ExpressionKind::RangeSelect && is_unpacked_array(e));
 }
 
-// Whether a whole-array / slice copy from `src` into `dst` may overlap in
-// storage: both are selects rooted at the same variable, so an element-wise copy
-// could read a position it has already written. LRM 10.4.1 evaluates the
-// right-hand side and then assigns, so `a[1:3] = a[0:2]` must see the source's
-// pre-assignment values; the caller stages it in a temp when this is true.
-// Conservative by design: a same-root pair that cannot actually overlap (say
-// `a[0:1] = a[2:3]`) only pays one extra copy.
-bool Lowerer::array_copy_may_overlap(const Expression& dst, const Expression& src) {
-    const ValueSymbol* dr = lvalue_root(dst);
-    const ValueSymbol* sr = lvalue_root(src);
-    if (dr == nullptr || sr == nullptr) {
-        return false;
+// Whether `e` selects a class property, which two different handles can both reach.
+bool Lowerer::selects_property(const Expression& e) {
+    switch (e.kind) {
+        case ExpressionKind::NamedValue:
+        case ExpressionKind::HierarchicalValue:
+            return e.as<ValueExpressionBase>().symbol.kind == SymbolKind::ClassProperty;
+        case ExpressionKind::ElementSelect:
+            return selects_property(e.as<ElementSelectExpression>().value());
+        case ExpressionKind::RangeSelect:
+            return selects_property(e.as<RangeSelectExpression>().value());
+        case ExpressionKind::MemberAccess: {
+            const auto& ma = e.as<MemberAccessExpression>();
+            return ma.member.kind == SymbolKind::ClassProperty || selects_property(ma.value());
+        }
+        default:
+            return false;
     }
-    return &canonical_value_symbol(*dr) == &canonical_value_symbol(*sr);
+}
+
+// Whether the storage `a` and `b` name may overlap. Where that cannot be told it may:
+//
+//   - either names no variable (a concatenation, a value);
+//   - both are rooted at one variable, modport names seen through (LRM 25.5);
+//   - either is a `ref` formal (13.5.2) or goes through a virtual interface (25.9);
+//   - both select a class property;
+//   - either is a port's variable or net, which can be its connection's storage (23.3.3),
+//     unless the other is declared beside it and is no port.
+bool Lowerer::may_share_storage(const Expression& a, const Expression& b) {
+    const ValueSymbol* ar = lvalue_root(a);
+    const ValueSymbol* br = lvalue_root(b);
+    if (ar == nullptr || br == nullptr || vif_member_access(a) != nullptr || vif_member_access(b) != nullptr) {
+        return true;
+    }
+    const ValueSymbol& x = canonical_value_symbol(*ar);
+    const ValueSymbol& y = canonical_value_symbol(*br);
+    if (&x == &y || SpeculationScan::is_ref_formal(x) || SpeculationScan::is_ref_formal(y)) {
+        return true;
+    }
+    if (selects_property(a) && selects_property(b)) {
+        return true;
+    }
+    const bool x_port = x.getFirstPortBackref() != nullptr;
+    const bool y_port = y.getFirstPortBackref() != nullptr;
+    return (x_port || y_port) && !(x_port != y_port && x.getParentScope() == y.getParentScope());
 }
 
 // The source of a whole-array / slice copy into `dst`, as an array lvalue of
@@ -1712,7 +1742,9 @@ ir::Place Lowerer::array_copy_source(const Expression& dst,
                                      hir::Builder&     b,
                                      ir::SourceLoc     l) {
     const ir::Place lv = array_rvalue_lvalue(src, *dst.type, ty, b, l);
-    if (is_positional_array_slice(src) || !is_array_lvalue_shape(src) || !array_copy_may_overlap(dst, src)) {
+    // An element-wise copy between storage that overlaps could read what it has written,
+    // and LRM 10.4.1 takes the right-hand side first: `a[1:3] = a[0:2]`.
+    if (is_positional_array_slice(src) || !is_array_lvalue_shape(src) || !may_share_storage(dst, src)) {
         return lv;
     }
     const ir::Place temp = make_canonical_agg_temp(ty, b, l);

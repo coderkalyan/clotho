@@ -244,8 +244,8 @@ std::string unpack_ascii(const char* buf, uint32_t len);
 //
 // The length is explicit (O(1) str_len) and authoritative; a NUL terminator is
 // ALSO maintained at byte[len] so str_data() is a valid C string (C interop /
-// DPI). A string variable holds no NUL (LRM 6.16, store_string_value), but the
-// temporary that carries text to an array of byte may — only a C-string *view*
+// DPI). A string variable holds no NUL (LRM 6.16, store_string_value), but a
+// temporary that carries text to or from an array of byte may — only a C-string *view*
 // truncates at the first; every clotho op uses the length. A heap buffer never
 // shrinks back to inline —
 // the capacity is kept for reuse so reassignment in a loop stops allocating.
@@ -552,6 +552,9 @@ void event_pend(void* handle);
 
 // Keep `e` alive for the rest of the run. The dump points at its trigger tick.
 void event_keep(rt_event* e);
+
+// Queue.cpp. Grow the ring, if it has to, so that it holds `need` elements.
+void queue_reserve(rt_queue* h, uint64_t need, uint64_t stride, const rt_alloc_site* site);
 
 } // namespace rt_internal
 

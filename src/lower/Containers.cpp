@@ -37,25 +37,8 @@ void Lowerer::emit_dyn_array_new_expr(ir::Place                             dst,
     }
 }
 
-// Copy a FIXED-size unpacked array's `n` elements, in order, position-wise
-// into an already-ALLOCATED (size >= n) dynamic-array handle `dst` (LRM
-// 7.5.1's resizeable assignment `d = f`, both the statement-assignment
-// and the declaration-initializer / handle-member-store form). The
-// caller allocates first (dyn_array_new for a whole assign, an
-// already-sized `new[N]` frame for a decl-init) -- this only fills.
-// `src` may be ANY supported fixed-array rvalue shape (a variable, a
-// constant-bounds or indexed slice); lower_array_operand resolves all
-// three to an array lvalue.
-void Lowerer::emit_fixed_array_into_dynarr(ir::Place         dst,
-                                           const Expression& src,
-                                           ir::Ref           dst_ty,
-                                           uint32_t          n,
-                                           hir::Builder&     b,
-                                           ir::SourceLoc     l) {
-    emit_fixed_place_into_dynarr(dst, lower_array_operand(src, b), lower_type(*src.type), dst_ty, n, b, l);
-}
-
-// The fill of emit_fixed_array_into_dynarr from an array place already lowered.
+// Store the `n` elements of the fixed-size array place `src_lv`, in order, into the dynamic
+// array place `dst`, which has that many.
 void Lowerer::emit_fixed_place_into_dynarr(ir::Place     dst,
                                            ir::Place     src_lv,
                                            ir::Ref       src_ty,
@@ -75,8 +58,7 @@ void Lowerer::emit_fixed_place_into_dynarr(ir::Place     dst,
 
 // `dst = src` for a dynamic array or queue `dst` of type `dst_ty` and a fixed-size array
 // place `src` of type `src_ty`: the whole assignment of LRM 7.5.1 and 7.10.2, which gives
-// `dst` the array's size. Place to place, for a formal's copy-out; the expression form
-// is lower_dyn_array_assign / emit_handle_member_copy.
+// `dst` the array's size.
 void Lowerer::emit_fixed_place_into_container(ir::Place     dst,
                                               ir::Ref       dst_ty,
                                               ir::Place     src_lv,
@@ -99,36 +81,14 @@ void Lowerer::emit_fixed_place_into_container(ir::Place     dst,
     emit_fixed_place_into_dynarr(dst, src_lv, src_ty, dst_ty, n, b, l);
 }
 
-// The same for the expression `src`, a fixed-size array variable or slice, as the actual
-// of an input formal.
+// The same for the expression `src`, a fixed-size array variable or slice. Its indices are
+// evaluated before `dst` changes, which they can read.
 void Lowerer::emit_fixed_array_into_container(ir::Place         dst,
                                               ir::Ref           dst_ty,
                                               const Expression& src,
                                               hir::Builder&     b,
                                               ir::SourceLoc     l) {
     emit_fixed_place_into_container(dst, dst_ty, lower_array_operand(src, b), lower_type(*src.type), b, l);
-}
-
-// Copy a FIXED-size unpacked array's elements, in order, into a queue
-// handle `dst` (LRM 7.10.2's whole assignment from a fixed array). No
-// direct runtime path exists (rt_queue_append_range only walks an
-// rt_queue source); stage through a temp dynamic array of the same
-// element type/size -- emit_fixed_array_into_dynarr, the exact fill the
-// dynamic-array-target case uses -- and copy that.
-void Lowerer::emit_fixed_array_into_queue(ir::Place         dst,
-                                          const Expression& src,
-                                          ir::Ref           queue_ty,
-                                          hir::Builder&     b,
-                                          ir::SourceLoc     l) {
-    const auto&   fty = src.type->getCanonicalType().as<slang::ast::FixedSizeUnpackedArrayType>();
-    const auto      n    = static_cast<uint32_t>(fty.range.width());
-    const ir::Type  qt   = std::get<ir::Type>(module_.pool.get(queue_ty));
-    const ir::Ref   daty = dyn_array_type(qt.element, qt.elem_signed);
-    const ir::Place tmp  = make_arg_temp(daty, b, l);
-    const ir::Ref   i32  = make_int_type(32, false);
-    b.dyn_array_new(tmp, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, daty, l);
-    emit_fixed_array_into_dynarr(tmp, src, daty, n, b, l);
-    b.container_copy(dst, tmp, l);
 }
 
 // Whole dynamic-array assignment (LRM 7.5): `arr = new[n]` / `arr = new[n](src)`
@@ -246,16 +206,8 @@ void Lowerer::emit_dyn_array_store(ir::Place         dst,
         return;
     }
     if (is_unpacked_array(rhs)) {
-        // `d = f` (LRM 7.5.1's resizeable assignment): a FIXED-size
-        // unpacked array's element count is a COMPILE-TIME constant,
-        // unlike a queue's runtime size() -- allocate to that count bare
-        // (default-filled, like `new[n]` with no init source), then copy
-        // position-wise.
-        const auto&   fty = rhs.type->getCanonicalType().as<slang::ast::FixedSizeUnpackedArrayType>();
-        const auto    n   = static_cast<uint32_t>(fty.range.width());
-        const ir::Ref i32 = make_int_type(32, false);
-        b.dyn_array_new(dst, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, aty, l);
-        emit_fixed_array_into_dynarr(dst, rhs, aty, n, b, l);
+        // `d = f` (LRM 7.5.1's resizeable assignment).
+        emit_fixed_array_into_container(dst, aty, rhs, b, l);
         return;
     }
     // arr = other: deep copy the source handle (value semantics).
@@ -513,10 +465,11 @@ std::optional<ir::Index> Lowerer::lower_iterator_index(const CallExpression& cal
         return std::nullopt;
     }
     if (args.size() > 1 &&
-        const_uint(*args[1], "the dimension argument of an iterator index method (LRM 7.12.1)") != 1) {
-        // TODO: `item.index(d)` for d > 1 needs multidimensional array
-        // manipulation methods, which need multidimensional dynamic arrays.
-        unsupported("the iterator index method is only supported for dimension 1");
+        const_uint(*args[1], "the dimension argument of an iterator index method (LRM 7.12.4)") != 1) {
+        // LRM 7.12.4: an array method iterator visits dimension 1 only, so it
+        // has no index for any other dimension.
+        cur_range_ = call.sourceRange;
+        illegal("the iterator index method is only valid for dimension 1 (LRM 7.12.4)");
     }
     for (size_t k = iter_stack_.size(); k-- > 0;) {
         if (iter_stack_[k].var == &sym) {
@@ -662,6 +615,15 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
         illegal("array method '" + std::string(name) +
                 "' needs a `with` clause whose value can be compared: the relational operators are not "
                 "defined for an unpacked struct or array (LRM 7.12.1, 7.12.3)");
+    }
+    if ((name == "min" || name == "max" || name == "unique" || name == "unique_index") && !kty.isNumeric() &&
+        !kty.getCanonicalType().isString()) {
+        // LRM 7.12.1: min, max, unique and unique_index require relational operators
+        // (<, >, ==), which are not defined for class handles (8.4), chandles, events
+        // or virtual interfaces.
+        cur_range_ = iter_expr != nullptr ? iter_expr->sourceRange : call.sourceRange;
+        illegal("array method '" + std::string(name) +
+                "' needs a `with` clause whose value has relational operators defined (LRM 7.12.1)");
     }
     const ir::Ref   i32   = make_int_type(32, false);
     const ir::Ref   bit1  = make_int_type(1, false);
@@ -1183,10 +1145,8 @@ void Lowerer::emit_queue_store(ir::Place         dst,
         return;
     }
     if (is_unpacked_array(rhs)) {
-        // q = f: whole fixed-array-into-queue copy (LRM 7.10.2). `f`'s
-        // element count is a compile-time constant, unlike a dynamic
-        // array or another queue's runtime size().
-        emit_fixed_array_into_queue(dst, rhs, qty, b, l);
+        // q = f: whole fixed-array-into-queue copy (LRM 7.10.2).
+        emit_fixed_array_into_container(dst, qty, rhs, b, l);
         return;
     }
     b.container_copy(dst, materialize_queue_rvalue(rhs_expr, b), l);
@@ -1759,7 +1719,7 @@ ir::Index Lowerer::stream_to_string(std::span<const StreamChunk> chunks, hir::Bu
                 if (!c.elem_is_str) {
                     check_stream_byte_multiple(c.width);
                 }
-                emit_stream_elem_loop(c, b, l, [&](ir::Place elem) {
+                emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
                     const ir::Index v = b.load(elem, l);
                     if (c.elem_is_str) {
                         append_str(v);
@@ -1794,7 +1754,7 @@ ir::Index Lowerer::stream_granule_count(std::span<const StreamChunk> chunks,
             const ir::Place acc_lv   = acc.lv(b, l);
             const ir::Index acc_init = b.constant(module_.pool.put_int(i32, 0), l);
             b.assign(acc_lv, acc_init, l);
-            emit_stream_elem_loop(c, b, l, [&](ir::Place elem) {
+            emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
                 const ir::Index len  = b.convert(b.unary(T::StrLen, b.load(elem, l), l), i32, true, l);
                 const ir::Place slot = acc.lv(b, l);
                 const ir::Index cur  = b.load(acc.lv(b, l), l);

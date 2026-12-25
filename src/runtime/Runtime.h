@@ -1559,8 +1559,8 @@ void rt_queue_grow(rt_queue* h, const rt_elem_ops* ops, uint64_t at, const void*
 
 // Destroy the elements of a bounded queue past its limit and keep the first
 // `bound + 1` (LRM 7.10.5: elements beyond the bound are discarded), then report the overflow at `site`
-// (rt_queue_overflow_report). Called only when `bound != 0 && h->len > bound + 1`, for
-// the same reason as rt_queue_grow: the engine tests that itself, and an overflow
+// (rt_queue_overflow_report). Called only when the queue exceeds its bound, for the same
+// reason as rt_queue_grow: apply_bound (Sequence.h) tests that itself, and an overflow
 // does not belong in the code a design inlines.
 void rt_queue_drop_tail(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, const rt_alloc_site* site);
 
@@ -2073,6 +2073,10 @@ void rt_string_from_packed(rt_string* dst, const uint8_t* val, uint32_t width_bi
 // constant-folded `localparam string P = {>>{...}}` agree. X/Z bits read as 0
 // (the caller passes the val plane only).
 void rt_string_append_packed(rt_string* dst, const uint8_t* val, uint32_t width_bits, const rt_alloc_site* site);
+
+// Append one byte to `dst`, a zero byte included: an element of an unpacked array of byte
+// being read as text. Such a string is only a format argument (LRM 21.2.1.7).
+void rt_string_append_byte(rt_string* dst, uint32_t c, const rt_alloc_site* site);
 
 // Packed-integral cast of a string: writes the little-endian val plane of the
 // result into `out`, which is plane_bytes(width_bits) long. Characters pack

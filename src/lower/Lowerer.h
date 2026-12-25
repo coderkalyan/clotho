@@ -1983,6 +1983,10 @@ private:
 
     static bool is_unpacked_array_type(const slang::ast::Type& t);
 
+    // The elements of an array of byte from its left bound, zeros included, as a string value
+    // for %s.
+    ir::Index byte_array_string(const Expression& e, hir::Builder& b);
+
     static bool is_unpacked_struct(const slang::ast::Type& t);
 
     static bool is_agg_abi_type(const slang::ast::Type& t);
@@ -4842,13 +4846,6 @@ private:
                                  hir::Builder&                         b,
                                  ir::SourceLoc                         l);
 
-    void emit_fixed_array_into_dynarr(ir::Place         dst,
-                                      const Expression& src,
-                                      ir::Ref           dst_ty,
-                                      uint32_t          n,
-                                      hir::Builder&     b,
-                                      ir::SourceLoc     l);
-
     void emit_fixed_place_into_dynarr(ir::Place     dst,
                                       ir::Place     src_lv,
                                       ir::Ref       src_ty,
@@ -4869,12 +4866,6 @@ private:
                                          const Expression& src,
                                          hir::Builder&     b,
                                          ir::SourceLoc     l);
-
-    void emit_fixed_array_into_queue(ir::Place         dst,
-                                     const Expression& src,
-                                     ir::Ref           queue_ty,
-                                     hir::Builder&     b,
-                                     ir::SourceLoc     l);
 
     ir::Place lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b);
 
@@ -5179,19 +5170,21 @@ private:
                                    hir::Builder&             b,
                                    ir::SourceLoc             l);
 
-    // Loop over the live elements of an Elems chunk, calling `body(elem_lvalue)`
-    // inside the loop's body region. The bound is snapshotted once, like every
-    // other runtime-length walk here (LRM 12.7.3 leaves a mid-loop resize
+    // Loop over the elements of a fixed array, queue or dynamic array from the left,
+    // calling `body(elem_lvalue)` inside the loop's body region. The bound is
+    // snapshotted once, like every other runtime-length walk here (LRM 12.7.3 leaves a mid-loop resize
     // undefined), and each region re-emits its own leaves (see TempCell).
     template<typename Body>
-    void emit_stream_elem_loop(const StreamChunk& c, hir::Builder& b, ir::SourceLoc l, Body body) {
+    void emit_elem_loop(ir::Place elems, ir::Ref ty, hir::Builder& b, ir::SourceLoc l, Body body) {
         using T                   = hir::Inst::Tag;
+        const ir::Type  t         = std::get<ir::Type>(module_.pool.get(ty));
+        const bool      fixed     = t.kind == ir::Type::Kind::UnpackedArray;
         const ir::Ref   i32       = make_int_type(32, false);
         const TempCell  idx       = make_temp_cell(i32, "stream_i");
         const TempCell  bound     = make_temp_cell(i32, "stream_n");
-        const ir::Index size      = b.container_size(*c.elems, l);
-        const ir::Place bound_lv  = bound.lv(b, l);
-        const ir::Index bound_val = b.convert(size, i32, true, l);
+        const ir::Index bound_val =
+          fixed ? int_const(ir::types::array_dim(t), 32, b, l) : b.convert(b.container_size(elems, l), i32, true, l);
+        const ir::Place bound_lv = bound.lv(b, l);
         b.assign(bound_lv, bound_val, l);
         const ir::Place idx_lv   = idx.lv(b, l);
         const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
@@ -5204,7 +5197,9 @@ private:
         const ir::ExtraSlice cond = b.close_region();
 
         b.open_region();
-        body(b.elem_select(*c.elems, b.load(idx.lv(b, l), l), c.ty, l));
+        const DeclIndexMap map =
+          fixed ? DeclIndexMap{ .first = t.left, .step = t.left <= t.right ? 1 : -1 } : DeclIndexMap{};
+        body(b.elem_select(elems, decl_index_at(map, b.load(idx.lv(b, l), l), i32, b, l), ty, l));
         const ir::ExtraSlice body_r = b.close_region();
 
         b.open_region();
@@ -5305,11 +5300,11 @@ private:
                     break;
                 case StreamChunk::Kind::Elems:
                     if (c.elem_is_str) {
-                        emit_stream_elem_loop(c, b, l, [&](ir::Place elem) {
+                        emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
                             emit_stream_byte_loop(b.load(elem, l), b, l, [&](ir::Index byte) { split(byte, 8); });
                         });
                     } else {
-                        emit_stream_elem_loop(c, b, l, [&](ir::Place elem) { split(b.load(elem, l), c.width); });
+                        emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) { split(b.load(elem, l), c.width); });
                     }
                     break;
             }
@@ -5496,7 +5491,9 @@ private:
 
     static bool is_array_lvalue_shape(const Expression& e);
 
-    bool array_copy_may_overlap(const Expression& dst, const Expression& src);
+    static bool selects_property(const Expression& e);
+
+    bool may_share_storage(const Expression& a, const Expression& b);
 
     ir::Place array_copy_source(const Expression& dst,
                                 const Expression& src,
@@ -6615,6 +6612,7 @@ private:
         // this_object_ where the actual was built: a default one is evaluated in the
         // scope of the subroutine's declaration then and now (LRM 13.5.3).
         std::optional<ThisObject> this_object;
+        bool                      only_if_changed = false; // a container, assigned if it differs
     };
 
     std::vector<ir::Operand> build_call_args(std::span<const FormalArgumentSymbol* const> formals,
@@ -6630,7 +6628,20 @@ private:
 
     bool place_in_container_payload(const Expression& e);
 
-    bool container_actual_needs_temp(const Expression& actual, ir::Ref actual_ty, ir::Ref formal_ty);
+    bool passes_own_storage(std::span<const FormalArgumentSymbol* const> formals,
+                            std::span<const Expression* const>           actuals,
+                            size_t                                       i,
+                            ir::Ref                                      formal_ty);
+
+    static const Expression& argument_source(const Expression& actual);
+
+    static bool selects_entry(const Expression& e);
+
+    static bool is_dpi_import(const FormalArgumentSymbol& formal);
+
+    bool import_may_take_storage(std::span<const FormalArgumentSymbol* const> formals,
+                                 std::span<const Expression* const>           actuals,
+                                 size_t                                       i);
 
     void emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
