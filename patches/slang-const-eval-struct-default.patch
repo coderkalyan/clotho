@@ -1,0 +1,112 @@
+diff --git a/include/slang/ast/EvalContext.h b/include/slang/ast/EvalContext.h
+index ee13c73..1898371 100644
+--- a/include/slang/ast/EvalContext.h
++++ b/include/slang/ast/EvalContext.h
+@@ -19,6 +19,7 @@ namespace slang::ast {
+ class Compilation;
+ class LValue;
+ class SubroutineSymbol;
++class Type;
+ class ValueSymbol;
+ 
+ /// @brief A container for all context required to evaluate a statement or expression.
+@@ -66,6 +67,11 @@ public:
+     /// Creates storage for a local variable in the current frame.
+     ConstantValue* createLocal(const ValueSymbol* symbol, ConstantValue value = nullptr);
+ 
++    /// Evaluates a type's initial value for a variable declaration, applying
++    /// unpacked struct member defaults (IEEE 1800-2023 7.2.2) instead of
++    /// Table 7-1 defaults used for out-of-range reads.
++    ConstantValue evalInitialValue(const Type& type);
++
+     /// Gets the current value for the given local variable symbol.
+     /// Returns nullptr if the symbol cannot be found.
+     ConstantValue* findLocal(const ValueSymbol* symbol);
+diff --git a/source/ast/EvalContext.cpp b/source/ast/EvalContext.cpp
+index 3a6b66b..6fe3082 100644
+--- a/source/ast/EvalContext.cpp
++++ b/source/ast/EvalContext.cpp
+@@ -9,8 +9,10 @@
+ 
+ #include "slang/ast/ASTContext.h"
+ #include "slang/ast/Compilation.h"
++#include "slang/ast/Expression.h"
+ #include "slang/ast/symbols/SubroutineSymbols.h"
+ #include "slang/ast/symbols/VariableSymbols.h"
++#include "slang/ast/types/AllTypes.h"
+ #include "slang/ast/types/Type.h"
+ #include "slang/diagnostics/ConstEvalDiags.h"
+ #include "slang/text/FormatBuffer.h"
+@@ -29,6 +31,36 @@ void EvalContext::reset() {
+     backtraceReported = false;
+ }
+ 
++ConstantValue EvalContext::evalInitialValue(const Type& type) {
++    auto& ct = type.getCanonicalType();
++    if (ct.isUnpackedStruct()) {
++        auto& us = ct.as<UnpackedStructType>();
++        std::vector<ConstantValue> elements;
++        elements.reserve(us.fields.size());
++        for (auto field : us.fields) {
++            ConstantValue val;
++            if (auto init = field->getInitializer())
++                val = init->eval(*this);
++            else
++                val = evalInitialValue(field->getType());
++            if (!val)
++                return nullptr;
++            elements.emplace_back(std::move(val));
++        }
++        return elements;
++    }
++
++    if (ct.kind == SymbolKind::FixedSizeUnpackedArrayType) {
++        auto& arr = ct.as<FixedSizeUnpackedArrayType>();
++        ConstantValue elem = evalInitialValue(arr.elementType);
++        if (!elem)
++            return nullptr;
++        return std::vector<ConstantValue>(arr.range.width(), std::move(elem));
++    }
++
++    return type.getDefaultValue();
++}
++
+ ConstantValue* EvalContext::createLocal(const ValueSymbol* symbol, ConstantValue value) {
+     if (stack.empty()) {
+         // This can happen outside of a function call due to things like pattern variables.
+diff --git a/source/ast/expressions/CallExpression.cpp b/source/ast/expressions/CallExpression.cpp
+index c527da5..8e24a7f 100644
+--- a/source/ast/expressions/CallExpression.cpp
++++ b/source/ast/expressions/CallExpression.cpp
+@@ -711,7 +711,12 @@ ConstantValue CallExpression::evalImpl(EvalContext& context) const {
+         context.createLocal(formals[i], args[i]);
+ 
+     SLANG_ASSERT(symbol.returnValVar);
+-    context.createLocal(symbol.returnValVar);
++    ConstantValue retInit = context.evalInitialValue(symbol.returnValVar->getType());
++    if (!retInit) {
++        context.popFrame();
++        return nullptr;
++    }
++    context.createLocal(symbol.returnValVar, std::move(retInit));
+ 
+     using ER = Statement::EvalResult;
+     ER er = symbol.getBody().eval(context);
+diff --git a/source/ast/statements/MiscStatements.cpp b/source/ast/statements/MiscStatements.cpp
+index 250cf2b..cd136ee 100644
+--- a/source/ast/statements/MiscStatements.cpp
++++ b/source/ast/statements/MiscStatements.cpp
+@@ -79,8 +79,11 @@ ER VariableDeclStatement::evalImpl(EvalContext& context) const {
+             return ER::Fail;
+     }
+ 
+-    if (!initial)
+-        initial = symbol.getType().getDefaultValue();
++    if (!initial) {
++        initial = context.evalInitialValue(symbol.getType());
++        if (!initial)
++            return ER::Fail;
++    }
+ 
+     // Create storage for the variable.
+     context.createLocal(&symbol, initial);

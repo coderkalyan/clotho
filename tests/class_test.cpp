@@ -2447,7 +2447,7 @@ TEST_CASE("type argument relations are symmetric and agree with the type hash") 
     CHECK(specialization("t_vif", "t_vif_again"));
     CHECK(specialization("t_assoc", "t_vec_assoc"));
     CHECK_FALSE(specialization("t_struct_scalar", "t_struct_scalar2"));
-    CHECK(elaboration("t_struct_scalar", "t_struct_scalar2"));
+    CHECK_FALSE(elaboration("t_struct_scalar", "t_struct_scalar2"));
     CHECK_FALSE(elaboration("t_struct_scalar", "t_struct_vector"));
     CHECK_FALSE(elaboration("t_packed_scalar", "t_packed_vector"));
     {
@@ -2500,4 +2500,114 @@ TEST_CASE("an instance whose type argument can be told apart is checked") {
         )");
         CHECK_FALSE(r.ok);
     }
+}
+
+// LRM 6.22.1 d), 25.9, 20.10.1: two structs declared apart with the same fields do not
+// match, so virtual interfaces and module instances parameterized on them stay distinct.
+TEST_CASE("separately declared structs with identical fields stay distinct (LRM 6.22.1 d)") {
+    CHECK(run_capture(R"(
+        package p;
+            typedef struct { int a; } a_t;
+            typedef struct { int a; } b_t;
+        endpackage
+        interface I #(type T = int);
+            T v;
+        endinterface
+        module top;
+            I #(p::a_t) ia();
+            I #(p::b_t) ib();
+            virtual I #(p::a_t) va;
+            virtual I #(p::b_t) vb;
+            p::b_t w;
+            initial begin
+                ib.v.a = 42;
+                vb = ib;
+                w = vb.v;
+                $display("%0d %s", w.a, $typename(vb.v));
+            end
+        endmodule
+    )") == "42 struct{int a;}p::b_t\n");
+
+    const LowerResult r = lower_text(R"(
+        package p;
+            typedef struct { int a; } a_t;
+            typedef struct { int a; } b_t;
+        endpackage
+        module m #(parameter type T = int);
+            if (type(T) == type(p::b_t)) begin : g
+                $error("b_t is not allowed");
+            end
+        endmodule
+        module top;
+            m #(p::a_t) a();
+            m #(p::b_t) b();
+        endmodule
+    )");
+    CHECK_FALSE(r.ok);
+}
+
+// LRM 8.25: a class type parameter that defaults to an anonymous struct, union, or enum
+// yields one specialization across uses with the same earlier parameters, and stays
+// distinct from a separately declared type override.
+TEST_CASE("class type parameter defaulting to anonymous struct or enum (LRM 8.25)") {
+    CHECK(run_capture(R"(
+        class SP #(type U = struct packed { int a; });
+            static int s;
+            U u;
+            int n;
+        endclass
+        class SU #(type U = struct { int a; });
+            static int n;
+        endclass
+        class UU #(type U = union { int a; byte b; });
+            static int n;
+        endclass
+        class SE #(type U = enum { A, B });
+            static int n;
+            static function int first(); return A; endfunction
+        endclass
+        class SW #(int W = 4, type U = struct packed { logic [W-1:0] a; });
+            int n;
+            static function int bits(); return $bits(U); endfunction
+        endclass
+        module top;
+            SP    pd;
+            SP#() pa, pb;
+            SW#(4) w4a, w4b;
+            SW#(8) w8;
+            initial begin
+                pa = new;
+                pa.n = 3;
+                pb = pa;
+                pd = pa;
+                SP#()::s = 4;
+                SU#()::n = 5;
+                UU#()::n = 6;
+                SE#()::n = 7;
+                w4a = new;
+                w4a.n = 9;
+                w4b = w4a;
+                $display("%0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                         pb.n, pd.n, SP#(type(pa.u))::s, SU#()::n, UU#()::n, SE#()::n,
+                         SE#()::first(), w4b.n, SW#(4)::bits(), SW#(8)::bits());
+            end
+        endmodule
+    )") == "3 3 4 5 6 7 0 9 4 8\n");
+
+    // A separately declared struct with the same fields is a different type (6.22.1 d).
+    const LowerResult r = lower_text(R"(
+        class SP #(type U = struct packed { int a; });
+            int n;
+        endclass
+        typedef struct packed { int a; } other_t;
+        module top;
+            SP#() a;
+            SP#(other_t) b;
+            initial begin
+                a = new;
+                b = a;
+            end
+        endmodule
+    )");
+    CHECK_FALSE(r.ok);
 }
