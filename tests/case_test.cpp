@@ -824,3 +824,33 @@ TEST_CASE("priority case on a real reports a no-match") {
     CHECK(run_capture_stderr(src).find("no condition is true") != std::string::npos);
     CHECK(run_capture(src).empty());
 }
+
+// LRM 12.6: a constant pattern keeps its x and z bits when matched against a 2-state subject,
+// matching constant evaluation.
+TEST_CASE("matches constant keeps x and z bits against a 2-state subject (LRM 12.6)") {
+    constexpr std::string_view src = R"(
+        module m;
+            function automatic int f_if_x();    bit [1:0] b = 2'b10; if (b matches 2'b1x) return 1; return 0; endfunction
+            function automatic int f_if_z();    bit [1:0] b = 2'b10; if (b matches 2'b1z) return 1; return 0; endfunction
+            function automatic int f_case_x();  bit [1:0] b = 2'b10; case (b) matches 2'b1x: return 1; default: return 0; endcase endfunction
+            function automatic int f_case_z();  bit [1:0] b = 2'b10; case (b) matches 2'b1z: return 1; default: return 0; endcase endfunction
+            function automatic int f_casez_z(); bit [1:0] b = 2'b11; casez (b) matches 2'b1z: return 1; default: return 0; endcase endfunction
+            function automatic int f_casez_x(); bit [1:0] b = 2'b11; casez (b) matches 2'b1x: return 1; default: return 0; endcase endfunction
+            function automatic int f_casex_x(); bit [1:0] b = 2'b11; casex (b) matches 2'b1x: return 1; default: return 0; endcase endfunction
+            function automatic int f_casex_z(); bit [1:0] b = 2'b11; casex (b) matches 2'b1z: return 1; default: return 0; endcase endfunction
+            function automatic int f_tern();    bit [1:0] b = 2'b10; return b matches 2'b1x ? 1 : 0; endfunction
+            function automatic int f_exact();   bit [1:0] b = 2'b10; if (b matches 2'b10) return 1; return 0; endfunction
+
+            localparam int C1 = f_if_x(), C2 = f_if_z(), C3 = f_case_x(), C4 = f_case_z(), C5 = f_casez_z();
+            localparam int C6 = f_casez_x(), C7 = f_casex_x(), C8 = f_casex_z(), C9 = f_tern(), C10 = f_exact();
+            initial begin
+                $display("c=%0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                         C1, C2, C3, C4, C5, C6, C7, C8, C9, C10);
+                $display("r=%0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                         f_if_x(), f_if_z(), f_case_x(), f_case_z(), f_casez_z(),
+                         f_casez_x(), f_casex_x(), f_casex_z(), f_tern(), f_exact());
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "c=0 0 0 0 1 0 1 1 0 1\nr=0 0 0 0 1 0 1 1 0 1\n");
+}

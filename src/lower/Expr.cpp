@@ -1933,10 +1933,14 @@ ir::Index Lowerer::lower_pattern(const slang::ast::Pattern& pat,
             // A constant expression: the subject matches when equal under the
             // case keyword's comparison (exact `===` for `case`; z/x wildcarded
             // for casez/casex). An x subject under `case` then fails to match.
-            const auto&     cp = pat.as<slang::ast::ConstantPattern>();
-            const ir::Ref   ty = lower_type(sty);
-            const ir::Index cv = b.convert(lower_expr(cp.expr, b), ty, sty.isSigned(), l);
-            return b.binary(cmp, subject, cv, l);
+            // Keep the pattern's 4-state type so x and z bits in the constant
+            // survive against a 2-state subject (LRM 12.6).
+            const auto&     cp   = pat.as<slang::ast::ConstantPattern>();
+            const bool      four = sty.isIntegral() && (sty.isFourState() || cp.expr.type->isFourState());
+            const ir::Ref   ty   = sty.isIntegral() ? make_int_type(sty.getBitWidth(), four) : lower_type(sty);
+            const ir::Index lhs  = b.convert(subject, ty, sty.isSigned(), l);
+            const ir::Index cv   = b.convert(lower_expr(cp.expr, b), ty, sty.isSigned(), l);
+            return b.binary(cmp, lhs, cv, l);
         }
         case PK::Tagged: {
             // `tagged Member [pat]` — the tag must equal the member's index,
