@@ -887,6 +887,7 @@ std::string Lowerer::format_typename(const slang::ast::Type& type) {
     printer.options.anonymousTypeStyle = slang::ast::TypePrintingOptions::SystemName;
     printer.options.elideScopeNames = false;
     printer.options.skipScopedTypeNames = false;
+    printer.options.typenameStyle       = true;
     printer.append(type);
     return printer.toString();
 }

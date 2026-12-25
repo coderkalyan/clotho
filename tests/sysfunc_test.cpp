@@ -176,6 +176,18 @@ TEST_CASE("$typename gives distinct anonymous types distinct names") {
     CHECK(out == "struct{int a;}m.s$1|struct{int a;}m.s$2\n");
 }
 
+// LRM 6.11.2 and 6.12: reg denotes logic and realtime denotes real, so $typename spells
+// them so, through a typedef, in an array, and in an elaboration-time constant, which
+// must match the run-time string.
+TEST_CASE("$typename spells reg and realtime as logic and real") {
+    const std::string out =
+      run_capture(prog("typedef reg rr; rr x; reg r; logic l; realtime t; realtime a[2]; reg [3:0] v;"
+                       " localparam string K = $typename(r);",
+                       "$display(\"%s|%s|%s|%s|%s|%s|%0d\", $typename(r), $typename(x), $typename(t),"
+                       " $typename(a), $typename(v), K, $typename(r) == $typename(l));"));
+    CHECK(out == "logic|logic|real|real$[0:1]|logic[3:0]|logic|1\n");
+}
+
 // -- $random(seed) / $dist_* / $urandom (LRM 20.15, 18.13) ------------------
 //
 // The $dist_* routines and seeded $random are the IEEE reference algorithm

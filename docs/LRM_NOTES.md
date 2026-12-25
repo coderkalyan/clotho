@@ -4321,7 +4321,7 @@ declared: `int$[$]`, `int$[]`, `int$[string]`. Against it, no rule mentions the 
 type". Against it, a module's name would fit the examples too. Deviation: the module is printed
 (#819), and a class loses its package (#817).
 - `reg` prints as `logic` and `realtime` as `real`, the two "denote the same type" rule. Against it,
-only typedefs are said to be resolved. Deviation: the source keyword is printed (#821).
+only typedefs are said to be resolved.
 - A class prints its scoped name, a net its data type, a handle its declared class, and a
 specialization adds its parameter values. The result of an operator is a plain vector, `bit
 signed[31:0]` for two `int`s, as computed values are `[n-1:0]`. Against it, `int` is as natural.
