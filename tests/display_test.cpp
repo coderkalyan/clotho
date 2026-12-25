@@ -742,3 +742,15 @@ TEST_CASE("$strobe and $monitor print a %p argument when the value changes (LRM 
                               "'{X} '{X} '{'{1}} C\n'{X} '{2} '{'{1}} C\n'{X} '{2} '{'{1, 2}} C\n"
                               "'{X} '{2} '{'{1, 2}} C\nstrobe '{2}\n");
 }
+
+// LRM 21.2.1.6: "a null handle value shall print the word null".
+TEST_CASE("%p of null prints null") {
+    const std::string out = run_capture(R"(
+        module m;
+            bit c = 1;
+            chandle ch = null;
+            initial $display("%p %0p %p %p", null, null, c ? null : null, ch);
+        endmodule
+    )");
+    CHECK(out == "null null null null\n");
+}

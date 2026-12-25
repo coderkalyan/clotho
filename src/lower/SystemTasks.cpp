@@ -2838,6 +2838,10 @@ std::optional<std::string_view> Lowerer::handle_p_name(const slang::ast::Type& c
     if (ct.isEvent()) {
         return "event";
     }
+    if (ct.isNull()) {
+        // A bare `null` literal is always null (LRM 21.2.1.6).
+        return "null";
+    }
     return std::nullopt;
 }
 
@@ -2949,6 +2953,14 @@ Lowerer::PrintArg Lowerer::lower_print_arg(const Expression& arg, hir::Builder& 
         return { b.constant(string_value_ref(src.as<StringLiteral>().getValue()), loc(arg)),
                  module_.pool.string_type,
                  std::string(1, static_cast<char>(ir::PrintKind::String)) };
+    }
+    if (arg.type->isNull()) {
+        // slang types the bare `null` literal as NullType, which lower_type rejects.
+        // Print it as a null handle word (LRM 21.2.1.6).
+        std::string desc;
+        append_print_desc(desc, *arg.type);
+        const ir::Ref i64 = make_int_type(64, false);
+        return { b.constant(module_.pool.put_int(i64, 0), loc(arg)), i64, std::move(desc) };
     }
     const ir::Ref ty = lower_type(*arg.type);
     std::string   desc;
