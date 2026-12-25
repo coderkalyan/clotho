@@ -5981,6 +5981,9 @@ private:
     // Whether a whole-design dump shows `fa`, a formal of `sub` (LRM 13.3.2,
     // 13.4.2: the formals of a static subroutine are static variables).
     bool static_formal_dumped(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa);
+    // Whether a static function's implicit return variable gets static storage
+    // only so the design's dump lists it (LRM 13.4.1, 13.4.2, 21.7.1.2).
+    bool static_return_dumped(const SubroutineSymbol& sub);
 
     // Copy each dumped formal's value into its signal, so a dump sampled while the
     // body is parked, or after it returned, sees what the body last wrote.
