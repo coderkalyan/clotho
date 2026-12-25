@@ -936,3 +936,17 @@ TEST_CASE("virtual interface: a final block cannot call a function that schedule
     CHECK(run_capture(design("=")) == "1\n");
     CHECK(reject(design("<=")).find("is called from a `final` block") != std::string::npos);
 }
+
+// The handle refers to the outer instance, whose storage is not the nested one's.
+TEST_CASE("virtual interface: a subroutine of a nested interface instance is refused") {
+    CHECK(reject(R"(
+        interface bus; int y; function void set(); y = 1; endfunction endinterface
+        interface box; bus in0(); endinterface
+        module top;
+          box a();
+          virtual box v = a;
+          initial v.in0.set();
+        endmodule
+    )")
+            .find("a separate instance the handle does not name") != std::string::npos);
+}
