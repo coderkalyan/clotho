@@ -2235,8 +2235,19 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             return value_lvalue(sym, b, l);
         }
         case ExpressionKind::ElementSelect: {
-            const ElementSelectExpression& es   = expr.as<ElementSelectExpression>();
-            const ir::Place                base = lower_lvalue(es.value(), b, access);
+            const ElementSelectExpression& es = expr.as<ElementSelectExpression>();
+            if (is_string_expr(es.value())) {
+                // A character has no storage (LRM 6.16.2). A read copies it into a temp, with the
+                // StrGetc an rvalue read uses; a write is bound by bind_target.
+                if (access != Access::Read) {
+                    unsupported("a string character as this kind of assignment target is not supported");
+                }
+                const ir::Place chr = make_arg_temp(lower_type(*expr.type), b, l);
+                const ir::Index str = b.load(lower_lvalue(es.value(), b, Access::Read), l);
+                b.assign(chr, b.binary(hir::Inst::Tag::StrGetc, str, lower_index(es.selector(), b), l), l);
+                return chr;
+            }
+            const ir::Place base = lower_lvalue(es.value(), b, access);
             if (is_assoc(es.value())) {
                 return var_assoc_select(es, base, b, l);
             }
