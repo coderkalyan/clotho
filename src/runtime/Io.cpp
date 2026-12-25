@@ -1620,6 +1620,10 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
     // comments, numbers and `@` addresses, and white space or comments separate the
     // numbers. Anything else is an error that ends the load, as an address outside the
     // range is.
+    // Format an address in diagnostics using the signedness of the sink's address space.
+    const auto fmt_addr = [&](int64_t at) {
+        return flip == 0 ? fmt::to_string(static_cast<uint64_t>(at)) : fmt::to_string(at);
+    };
     const auto space   = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f'; };
     const auto comment = [&](size_t k) {
         return buf[k] == '/' && k + 1 < n && (buf[k + 1] == '/' || buf[k + 1] == '*');
@@ -1694,10 +1698,10 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
                                 true,
                                 fmt::format("{}: address {} in '{}' is outside the address range [{}:{}] of the load",
                                             task,
-                                            at,
+                                            fmt_addr(at),
                                             path,
-                                            range.first,
-                                            end),
+                                            fmt_addr(range.first),
+                                            fmt_addr(end)),
                                 "the load stopped there, and the words before it are loaded");
                 cut = true;
                 break;
@@ -1722,7 +1726,8 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
             mem_load_report(
               a.site,
               false,
-              fmt::format("{}: '{}' holds more words than the range [{}:{}]", task, path, range.first, end),
+              fmt::format(
+                "{}: '{}' holds more words than the range [{}:{}]", task, path, fmt_addr(range.first), fmt_addr(end)),
               "the extra words are ignored");
             cut = true;
             break;
@@ -1731,8 +1736,12 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
             row_ok = sink.open(addr);
             in_row = true;
             if (!row_ok) {
-                mem_load_report(a.site, false,
-                                fmt::format("{}: address {} in '{}' names no element of the array", task, addr, path),
+                mem_load_report(a.site,
+                                false,
+                                fmt::format("{}: address {} in '{}' names no element of the array",
+                                            task,
+                                            fmt_addr(addr),
+                                            path),
                                 "the words at it are dropped");
             }
         }
@@ -1749,10 +1758,12 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
         }
     }
     if (!cut && !saw_at && counted && static_cast<unsigned __int128>(numbers) < expected) {
-        mem_load_report(a.site,
-                        false,
-                        fmt::format("{}: '{}' holds fewer words than the range [{}:{}]", task, path, range.first, end),
-                        "the other words keep their value");
+        mem_load_report(
+          a.site,
+          false,
+          fmt::format(
+            "{}: '{}' holds fewer words than the range [{}:{}]", task, path, fmt_addr(range.first), fmt_addr(end)),
+          "the other words keep their value");
     }
 }
 

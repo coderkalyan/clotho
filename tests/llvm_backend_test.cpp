@@ -3403,6 +3403,37 @@ TEST_CASE("memory loads handle unsigned 64-bit associative addresses above 2^63-
     std::remove("clotho_fread_u64.bin");
 }
 
+// LRM 21.4.1: diagnostics for an unsigned associative index format addresses and ranges as unsigned.
+TEST_CASE("$readmemh reports unsigned associative addresses with unsigned formatting") {
+    write_file("clotho_readmem_u64_diag1.hex", "@ffffffffffffffff 1 @5 6\n");
+    write_file("clotho_readmem_u64_diag2.hex", "11 22 33\n");
+    std::string design = R"(
+        module m;
+            logic [7:0] lu [longint unsigned];
+            logic [7:0] ls [longint];
+            initial begin
+                $readmemh("@D1@", lu);
+                $display("%0d", lu.num());
+                $readmemh("@D1@", lu, 5, 10);
+                $readmemh("@D2@", lu, 64'hffff_ffff_ffff_fffe);
+                $readmemh("@D1@", ls, 5, 10);
+            end
+        endmodule
+    )";
+    design = with_path(design, "@D1@", "clotho_readmem_u64_diag1.hex");
+    design = with_path(design, "@D2@", "clotho_readmem_u64_diag2.hex");
+    CHECK(run_capture(design) == "2\n");
+    const std::string err = run_capture_stderr(design);
+    CHECK(err.find("error: $readmemh: address 18446744073709551615 in 'clotho_readmem_u64_diag1.hex' is outside the "
+                   "address range [5:10] of the load") != std::string::npos);
+    CHECK(err.find("warning: $readmemh: 'clotho_readmem_u64_diag2.hex' holds more words than the range "
+                   "[18446744073709551614:18446744073709551615]") != std::string::npos);
+    CHECK(err.find("error: $readmemh: address -1 in 'clotho_readmem_u64_diag1.hex' is outside the address range "
+                   "[5:10] of the load") != std::string::npos);
+    std::remove("clotho_readmem_u64_diag1.hex");
+    std::remove("clotho_readmem_u64_diag2.hex");
+}
+
 // An entry of an associative array that is itself an array or an associative array is loaded as
 // the array it is, and created by the load as a store to it would be (7.8.7); its slice
 // is a slice of that array. An x or z key names no array: nothing is created, and the file is
