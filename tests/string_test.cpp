@@ -1664,6 +1664,29 @@ TEST_CASE("$sformat with a concatenated-literal format (the UVM shape)") {
            "undefined so the simulation must terminate]\n");
 }
 
+// LRM 21.3.3: "$sformat always interprets its second argument, and only its second argument, as a
+// format string." A string literal after the format is a value, so it is bound to a specifier and
+// not read as format text: "100%" would be an incomplete specifier. The same holds for a format
+// that is a constant expression rather than a literal.
+TEST_CASE("$sformat reads only its second argument as a format (LRM 21.3.3)") {
+    CHECK(run_capture(R"(
+        module m;
+            string s;
+            localparam string F = "x%s";
+            initial begin
+                $sformat(s, "%s", "100%");
+                $display("[%s]", s);
+                $sformat(s, "x%s", "100%");
+                $display("[%s]", s);
+                $sformat(s, F, "100%");
+                $display("[%s]", s);
+                $sformat(s, "%s-%s", "a", "b%");
+                $display("[%s]", s);
+            end
+        endmodule
+    )") == "[100%]\n[x100%]\n[x100%]\n[a-b%]\n");
+}
+
 // A conversion whose argument type does not match it is reconciled by the runtime
 // exactly as build_format reconciles it in the IR: an integral under %e/%f/%g
 // converts to real and a real under %d/%h/%b/%o rounds half away from zero into a

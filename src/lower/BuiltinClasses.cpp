@@ -522,19 +522,33 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
     const auto qwords = [&] { return std::array<ir::Place, 2>{ field(kSemQHead), field(kSemQTail) }; };
     // `keyCount` defaults to 1 (`put`/`get`/`try_get`); slang materialises the
     // default actual, so an absent one is an internal error rather than a case.
-    const auto count = [&]() -> ir::Index {
+    // A negative one "shall result in an error" (LRM 15.3.2-15.3.4). The run reports it
+    // at the call and the call changes nothing: the count is read as 0 and `negative`
+    // is the test for it.
+    const auto count = [&](std::string_view lrm) -> std::pair<ir::Index, ir::Index> {
         if (call.arguments().size() != 1) {
             internal_error("internal: semaphore::" + std::string(sub.name) + " without exactly one argument");
         }
-        const Expression& a = *call.arguments()[0];
-        return coerce(lower_expr(a, b), *a.type, i64, b, l);
+        const Expression& a    = *call.arguments()[0];
+        const ir::Index   raw  = coerce(lower_expr(a, b), *a.type, i64, b, l);
+        const ir::Index   zero = b.constant(module_.pool.put_int(i64, 0), l);
+        const ir::Index   neg  = b.binary(hir::Inst::Tag::SLt, raw, zero, l);
+        const std::string msg  = "semaphore::" + std::string(sub.name) + "(): keyCount is negative (" +
+                                 std::string(lrm) + "); the call has no effect";
+        b.open_region();
+        emit_report(b, static_cast<uint32_t>(ir::Severity::Error), banner_at(call.sourceRange.start()), msg, {}, l);
+        const ir::ExtraSlice on_neg = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice on_pos = b.close_region();
+        b.cond(neg, on_neg, on_pos, l);
+        return { b.select(neg, zero, raw, l), neg };
     };
 
     if (sub.name == "put") {
         // LRM 15.3.2: return the keys, then "if a process has been suspended
         // waiting for a key, that process shall execute if enough keys have been
         // returned" -- the woken head re-tests and takes them.
-        const ir::Index n   = count();
+        const ir::Index n   = count("LRM 15.3.2").first;
         const ir::Place dst = field(kSemKeys);
         const ir::Index val = b.binary(hir::Inst::Tag::Add, keys(), n, l);
         b.assign(dst, val, l);
@@ -546,7 +560,7 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
         // waiting queue, so 15.3.3's FIFO rule -- which is about that queue --
         // does not constrain it, and a queued waiter does not block it. Recorded
         // in docs/design/events.md; Verilator agrees.
-        const ir::Index n     = count();
+        const auto [n, negative] = count("LRM 15.3.4");
         const ir::Index ok    = b.binary(hir::Inst::Tag::SGe, keys(), n, l);
         const ir::Place dst   = field(kSemKeys);
         const ir::Index taken = b.binary(hir::Inst::Tag::Sub, keys(), n, l);
@@ -555,17 +569,18 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
         b.assign(dst, val, l);
         const ir::Index granted = b.constant(module_.pool.put_int(int_ty, 1), l);
         const ir::Index denied  = b.constant(module_.pool.put_int(int_ty, 0), l);
-        return b.select(ok, granted, denied, l);
+        return b.select(negative, denied, b.select(ok, granted, denied, l), l);
     }
     if (sub.name == "get") {
         const uint32_t  site = sync_site_seq_++;
-        const ir::Index n    = count();
+        const auto [n, negative] = count("LRM 15.3.3");
         // The fast path is taken only when NOBODY is queued: LRM 15.3.3's FIFO
         // rule (and Accellera's Interpretation #1 of it) makes a blocked head
         // block later arrivals even when the keys would satisfy them.
         const ir::Index                head              = b.load(field(kSemQHead), l);
         const ir::Index                none = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l);
-        const ir::Index                empty             = b.binary(hir::Inst::Tag::Eq, head, none, l);
+        // A negative count takes the fast path at once: it changes no key and does not wait.
+        const ir::Index empty = b.binary(hir::Inst::Tag::Lor, b.binary(hir::Inst::Tag::Eq, head, none, l), negative, l);
         const std::array<ir::Place, 2> qw                = qwords();
         emit_sync_park_loop(
           site,

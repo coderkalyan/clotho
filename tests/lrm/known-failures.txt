@@ -634,7 +634,6 @@ bug "vcd_files/event_merge" #832 VCD: a dumped event keeps the object it named a
 bug "vcd_files/scope_function" #1032 VCD: the return variable of a static function is missing when the body only writes it
 bug "vcd_files/undone_change" #839 VCD: a variable that changes and returns in a step is not written
 bug "time_and_simulation_control/finish_out_of_range" #826 `$finish(3)` is accepted with a warning, not refused
-bug "time_and_simulation_control/printtimescale_root_unit" #827 the global precision ignores a `timescale no element follows
 bug "time_and_simulation_control/timeformat_out_of_range" #576 `$timeformat` accepts units and precision numbers outside the legal range
 bug "time_and_simulation_control/timeunit_function_constant" #383 legal code rejected
 bug "query_functions/bits_class_nested" #383 legal code rejected, and TODO: Non-integral leaf or element in a streamed aggregate or container
@@ -1957,12 +1956,6 @@ refused "vcd_files/net_trireg" #62 `$dumpvars` dumps only the whole design, and 
 refused "vcd_files/no_unmapped" TODO: Waveform dump of signals that are not packed vectors
 refused "vcd_files/several_calls" #62 `$dumpvars` dumps only the whole design
 refused "time_and_simulation_control/delay_step" #454 `#1step` as a delay
-refused "time_and_simulation_control/global_precision_unused_directive" #793 `$timeunit` and `$timeprecision` are not supported, and #827 the global precision ignores a `timescale no element follows
-refused "time_and_simulation_control/timeunit_function_argument" #793 `$timeunit` and `$timeprecision` are not supported
-refused "time_and_simulation_control/timeunit_function_package" #793 `$timeunit` and `$timeprecision` are not supported
-refused "time_and_simulation_control/timeunit_function_root" #793 `$timeunit` and `$timeprecision` are not supported
-refused "time_and_simulation_control/timeunit_function_unit_scope" #793 `$timeunit` and `$timeprecision` are not supported
-refused "time_and_simulation_control/timeunit_function_values" #793 `$timeunit` and `$timeprecision` are not supported
 refused "query_functions/bits_class_declared" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "query_functions/bits_class" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "query_functions/bits_implementing_class" TODO: Non-integral leaf or element in a streamed aggregate or container

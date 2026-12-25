@@ -25,19 +25,19 @@ static std::string decimal_digits(unsigned __int128 v) {
     return s;
 }
 
-// Render a tick-valued time `ticks` per the current $timeformat, appending the
-// unpadded number + suffix to `out` (LRM §20.4.3). The tick value scales to
-// femtoseconds, then to the display unit (10^units s); since fs = 10^-15 s, a
-// display unit of 10^units s is 10^(units+15) fs. The number is printed with
-// `precision` fractional digits, rounded half away from zero as a real converted to
-// an integer is (LRM 6.12.1). Field justification (to $timeformat's min_width or an
-// explicit %t width) is the caller's job. `negative` makes the time minus `ticks`, written
-// with a leading `-` that counts toward the field width, as a negative %d does.
+// Render the time `fs` femtoseconds per the current $timeformat, appending the
+// unpadded number + suffix to `out` (LRM §20.4.3). fs = 10^-15 s, so the display
+// unit of 10^units s is 10^(units+15) fs: the decimal point moves that many places.
+// The number is printed with `precision` fractional digits, rounded half away from
+// zero as a real converted to an integer is (LRM 6.12.1). Field justification (to
+// $timeformat's min_width or an explicit %t width) is the caller's job. `negative`
+// makes the time minus `fs`, written with a leading `-` that counts toward the field
+// width, as a negative %d does.
 //
-// The digits are exact: the femtosecond count is a 128-bit integer and the
-// display unit only moves the decimal point, so no tick count loses low bits.
-void render_time(std::string& out, uint64_t ticks, bool negative) {
-    const std::string digits = decimal_digits(static_cast<unsigned __int128>(ticks) * timeformat.tick_fs);
+// The digits are exact: the femtosecond count is a 128-bit integer and the display
+// unit only moves the decimal point, so no count loses low bits.
+void render_fs(std::string& out, unsigned __int128 fs, bool negative) {
+    const std::string digits = decimal_digits(fs);
     const auto        size   = static_cast<int64_t>(digits.size());
     // Digits before the decimal point: the count shifted left by units + 15 places.
     const int64_t point = size - (static_cast<int64_t>(timeformat.units) + 15);
@@ -80,6 +80,35 @@ void render_time(std::string& out, uint64_t ticks, bool negative) {
         out.append(all, split, std::string::npos);
     }
     out += timeformat.suffix;
+}
+
+// render_fs of a count of design ticks, the integral operand's form.
+void render_time(std::string& out, uint64_t ticks, bool negative) {
+    render_fs(out, static_cast<unsigned __int128>(ticks) * timeformat.tick_fs, negative);
+}
+
+// A real %t operand: `ticks` is its value in design ticks, fraction included, since
+// the frontend scales a real without rounding it. The magnitude splits into whole
+// ticks and a fraction, and the fraction rounds to whole femtoseconds, ties away
+// from zero; render_fs then rounds that count to the digits shown (LRM 20.4.3;
+// docs/LRM_NOTES.md, note 40). A magnitude of 2**63 ticks or more is INT64_MAX ticks,
+// as an integral operand's is. A count that rounds to zero prints unsigned.
+void render_time_real(std::string& out, double ticks) {
+    if (std::isnan(ticks)) {
+        ticks = 0.0;
+    }
+    const bool   negative  = ticks < 0.0;
+    const double magnitude = std::fabs(ticks);
+    uint64_t     whole     = INT64_MAX;
+    double       fraction  = 0.0;
+    if (magnitude < 9223372036854775808.0) {
+        whole    = static_cast<uint64_t>(magnitude);
+        fraction = magnitude - static_cast<double>(whole);
+    }
+    const auto tick_fs = timeformat.tick_fs;
+    const auto part    = static_cast<uint64_t>(std::llround(fraction * static_cast<double>(tick_fs)));
+    const auto fs      = static_cast<unsigned __int128>(whole) * tick_fs + part;
+    render_fs(out, fs, negative && fs != 0);
 }
 
 // A runtime formatting invariant broke: with a COMPILE-TIME format the frontend
@@ -361,7 +390,10 @@ void render_arg(std::string& out, const rt_arg& a, const clotho::FormatSpec& spe
             // other %t (docs/LRM_NOTES.md, note 41). The frontend passes such an
             // operand's classification as the 64-bit word's own planes, and a
             // runtime format passes the operand itself (coerce_dyn_arg).
-            if (const char u = unknown_decimal_char(a, words, topm); u != 0) {
+            if ((a.flags & 4u) != 0) {
+                // A real operand is a tick count with its fraction (scale_to_ticks).
+                render_time_real(field, std::bit_cast<double>(a.val[0]));
+            } else if (const char u = unknown_decimal_char(a, words, topm); u != 0) {
                 field += u;
                 field += timeformat.suffix;
             } else {
@@ -561,23 +593,6 @@ int64_t integral_time_ticks(const rt_arg& a, uint64_t mul) {
     return negative ? -ticks : ticks;
 }
 
-// The same for a real %t operand: rounded half away from zero after the multiply
-// (scale_to_ticks scales in the real domain first, so a fraction of a unit
-// survives), saturating at +-INT64_MAX. Infinity saturates and NaN is 0, as in the
-// frontend. The bound is INT64_MAX as a double, 2**63, the constant
-// saturating_ticks tests against.
-int64_t real_time_ticks(double v, uint64_t mul) {
-    const double     scaled = v * static_cast<double>(mul);
-    constexpr double bound  = 9223372036854775808.0;
-    if (scaled >= bound) {
-        return INT64_MAX;
-    }
-    if (scaled <= -bound) {
-        return -INT64_MAX;
-    }
-    return sat_round_i64(scaled);
-}
-
 // The value of the `width`-bit little-endian word array `val` as a T, rounded
 // once to nearest even (LRM §6.12.1; the same result as the codegen's integral to
 // real conversion), negative if `is_signed` and the top bit is set. A value past
@@ -684,12 +699,13 @@ const rt_arg& coerce_dyn_arg(const rt_arg& a, char conv, CoercedArg& scratch, co
             return a; // the real specifiers, and %p which renders a real as %g
         }
         if (lc == 't') {
-            // One step, not two: scale_to_ticks multiplies in the real domain and
-            // rounds afterwards, so rounding first would quantize to whole time
-            // units before the multiply and report the wrong tick. Signed, as a
-            // real is: a negative one is a negative time.
-            scratch.val = static_cast<uint64_t>(real_time_ticks(std::bit_cast<double>(a.val[0]), dyn->time_mul));
-            return synth(/*is_signed=*/true);
+            // The operand in design ticks, fraction kept: render_time_real rounds it
+            // to femtoseconds once. Multiplying by the time multiplier here is the
+            // same product scale_to_ticks makes for a constant format.
+            const double ticks = std::bit_cast<double>(a.val[0]) * static_cast<double>(dyn->time_mul);
+            scratch.val        = std::bit_cast<uint64_t>(ticks);
+            scratch.arg        = rt_arg{ 64, 0b101u, &scratch.val, &scratch.zero, &scratch.zero };
+            return scratch.arg;
         }
         if (int_conv) {
             // Table 21-1 gives these a common integral operand, reached from a

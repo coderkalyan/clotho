@@ -713,6 +713,8 @@ uint64_t design_tick_fs(const InstanceSymbol& inst, bool& any_explicit);
 
 uint64_t design_min_precision_fs(const InstanceSymbol& inst);
 
+uint64_t source_min_precision_fs(const Compilation& comp);
+
 bool scope_declares_subroutine(const Scope& scope);
 
 uint64_t global_scope_tick_fs(const Scope& scope, const slang::TimeScale& ts);
@@ -4845,16 +4847,20 @@ private:
     void lower_readmem(const CallExpression& call, bool hex, bool write, hir::Builder& b);
 
     void lower_timeformat(const CallExpression& call, hir::Builder& b);
+    void lower_timeformat_set(const Expression& suffix_arg,
+                              const Expression& min_width_arg,
+                              ir::Index         units,
+                              ir::Index         precision,
+                              hir::Builder&     b,
+                              ir::SourceLoc     l);
 
     void lower_printtimescale(const CallExpression& call, hir::Builder& b);
+    std::optional<slang::TimeScale> argument_time_scale(const CallExpression& call, std::string& text);
+    ir::Index lower_timescale_exponent(const CallExpression& call, bool precision, hir::Builder& b);
 
     ir::Index scaled_delay(const Expression& amount, hir::Builder& b);
 
-    ir::Index saturating_ticks(ir::Index     scaled,
-                               uint64_t      tick_mul,
-                               hir::Builder& b,
-                               ir::SourceLoc l,
-                               bool          is_signed = false);
+    ir::Index saturating_ticks(ir::Index scaled, uint64_t tick_mul, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_string_arg(const Expression& expr, hir::Builder& b);
 
@@ -5048,9 +5054,10 @@ private:
                       std::string&                       fmt,
                       std::vector<ir::FmtArg>&           args,
                       hir::Builder&                      b,
-                      char                               default_conv = 'd',
-                      std::string_view                   lead_text    = {},
-                      bool                               monitor      = false);
+                      char                               default_conv   = 'd',
+                      std::string_view                   lead_text      = {},
+                      bool                               monitor        = false,
+                      bool                               literal_values = false);
 
     static char display_radix(std::string_view name, std::string_view base);
 

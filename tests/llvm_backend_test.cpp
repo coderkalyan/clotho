@@ -31,6 +31,7 @@
 #include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Subprocess.h"
 #include "ir/Builder.h"
 #include "ir/Codegen.h"
 #include "ir/Jit.h"
@@ -1455,6 +1456,35 @@ TEST_CASE("%t rounds a tie in the last digit away from zero") {
     )") == "1.3 ns\n3 ns\n");
 }
 
+// A real %t operand keeps the digits below the tick: 1.0625 ns under a 1ns tick and 3 digits shows
+// 1.063 ns, a tie rounded away from zero (LRM 20.4.3, docs/LRM_NOTES.md, note 40). The exact binary
+// values here make the tie exact. A 1ns module under a 1ps tick scales the real by its ticks per unit
+// and reaches the same text.
+TEST_CASE("%t of a real keeps the digits below the tick") {
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module t;
+          string f;
+          initial begin
+            f = "%t";
+            $timeformat(-9, 3, " ns", 0);
+            $display("%t %t", 1.0625, -1.0625);
+            $display("[%s]", $sformatf(f, 1.0625));
+          end
+        endmodule
+    )") == "1.063 ns -1.063 ns\n[1.063 ns]\n");
+    CHECK(run_capture(R"(`timescale 1ps / 1ps
+        module u;
+        endmodule
+        `timescale 1ns / 1ps
+        module t;
+          initial begin
+            $timeformat(-9, 3, " ns", 0);
+            $display("%t", 1.0625);
+          end
+        endmodule
+    )") == "1.063 ns\n");
+}
+
 // LRM Syntax 20-5: $timeformat takes four arguments or none.
 TEST_CASE("$timeformat rejects wrong argument counts (LRM 20.4.3)") {
     for (const char* call : { "$timeformat(-9);", "$timeformat(-9, 2);", "$timeformat(-9, 2, \" ns\");" }) {
@@ -1480,6 +1510,97 @@ TEST_CASE("$timeformat rejects wrong argument counts (LRM 20.4.3)") {
             end
         endmodule
     )") == "5.0 ns\n[5]\n");
+}
+
+// LRM 20.4.3: the units number "shall be integers in the range from 2 to -15", and a precision number
+// below 0 is an error too (docs/LRM_NOTES.md, note 246). Out of range, the call reports an error at run
+// time and changes nothing: the format set before it stays, and the run goes on. The units bounds
+// themselves are legal.
+TEST_CASE("$timeformat with a units or precision number out of range reports an error and changes nothing") {
+    const test::DesignRun run = test::run_design_captured(R"(`timescale 1ns/1ps
+        module m;
+          initial begin
+            $timeformat(-9, 3, " ns", 0);
+            $timeformat(-400, 2, "x", 5);
+            $display("%t", 2);
+            $timeformat(5, 2, "x", 5);
+            $timeformat(-9, -1, "x", 5);
+            $display("%t", 2);
+          end
+        endmodule
+    )");
+    CHECK(run.out == "2.000 ns\n2.000 ns\n");
+    CHECK(run.err.find("$timeformat: units or precision number out of range") != std::string::npos);
+    CHECK(test::run_design_captured(R"(`timescale 1ns/1ps
+        module m;
+          initial begin
+            $timeformat(2, 0, "x", 0);
+            $display("%t", 2);
+            $timeformat(-15, 0, "x", 0);
+            $display("%t", 2);
+          end
+        endmodule
+    )")
+            .out == "0x\n2000000x\n");
+}
+
+// LRM 3.14.3: the global time precision is the smallest of all the timescale directives in the design,
+// whether or not an element follows each one, and of the timeprecision and timeunit declarations. The
+// default %t unit is that precision (Table 20-3). Each design below has a 1ps precision that only a
+// directive or a package declaration gives, and no element uses it.
+TEST_CASE("the global precision counts a timescale that no element follows (LRM 3.14.3)") {
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+`timescale 1ns / 1ns
+module t;
+  initial #1 $display("%0t", $time);
+endmodule
+)") == "1000\n");
+    CHECK(run_capture(R"(package p;
+  timeunit 1ns;
+  timeprecision 1ps;
+endpackage
+`timescale 1ns / 1ns
+module t;
+  initial #1 $display("%0t", $time);
+endmodule
+)") == "1000\n");
+    CHECK(run_capture(R"(`timescale 1ns / 1ns
+module t;
+  initial #1 $display("%0t", $time);
+endmodule
+)") == "1\n");
+}
+
+// LRM 20.4.1: $timeunit and $timeprecision return the exponent of the time unit and of the precision of
+// the scope they name, the current scope without an argument, $unit, or, for $root, the global precision
+// (LRM 3.14.3). The example is the one in LRM 20.4.1; its results are the ones the LRM gives.
+TEST_CASE("$timeunit and $timeprecision follow LRM 20.4.1 for every argument form") {
+    CHECK(run_capture(R"(timeunit 100ps / 10fs;
+        module a_dat;
+           timeunit 1ms / 1us;
+           initial begin
+              $display("Simulation time unit: %0d, precision: %0d", $timeunit($root), $timeprecision($root));
+              $display("Compilation time unit: %0d, precision: %0d", $timeunit($unit), $timeprecision($unit));
+              $display("a_dat time unit: %0d, precision: %0d", $timeunit, $timeprecision);
+              $display("b_dat.c1 time unit: %0d, precision: %0d", $timeunit(b_dat.c1), $timeprecision(b_dat.c1));
+           end
+        endmodule
+        `timescale 10 fs / 1 fs
+        module b_dat;
+           c_dat c1 ();
+        endmodule
+        `timescale 1 ns / 1 ns
+        module c_dat;
+        endmodule
+    )") == "Simulation time unit: -15, precision: -15\n"
+           "Compilation time unit: -10, precision: -14\n"
+           "a_dat time unit: -3, precision: -6\n"
+           "b_dat.c1 time unit: -9, precision: -9\n");
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module t;
+          initial $display("%0d %0d", $timeunit, $timeprecision);
+        endmodule
+    )") == "-9 -12\n");
 }
 
 // A %t time whose tick count does not fit 64 bits cannot be shown exactly, and the

@@ -333,19 +333,55 @@ void Lowerer::lower_timeformat(const CallExpression& call, hir::Builder& b) {
 
     const ir::Index units     = lower_expr(*args[0], b);
     const ir::Index precision = lower_expr(*args[1], b);
-    const Expression* suffix = args[2];
+    // LRM 20.4.3: the units number "shall be integers in the range from 2 to -15", and
+    // the precision number is an error below 0 (docs/LRM_NOTES.md, note 246). A call
+    // with either out of range reports an error at run time and changes nothing.
+    const ir::Ref   i64     = make_int_type(64, true);
+    const ir::Index units64 = coerce(units, *args[0]->type, i64, b, l);
+    const ir::Index prec64  = coerce(precision, *args[1]->type, i64, b, l);
+    const ir::Index bad =
+      b.binary(hir::Inst::Tag::Lor,
+               b.binary(hir::Inst::Tag::SLt, units64, iconst(i64, static_cast<uint64_t>(-15), b, l), l),
+               b.binary(hir::Inst::Tag::Lor,
+                        b.binary(hir::Inst::Tag::SGt, units64, iconst(i64, 2, b, l), l),
+                        b.binary(hir::Inst::Tag::SLt, prec64, iconst(i64, 0, b, l), l),
+                        l),
+               l);
+    b.open_region();
+    emit_report(b,
+                static_cast<uint32_t>(ir::Severity::Error),
+                banner_at(call.sourceRange.start()),
+                "$timeformat: units or precision number out of range (LRM 20.4.3); the call has no effect",
+                {},
+                l);
+    const ir::ExtraSlice on_bad = b.close_region();
+    b.open_region();
+    lower_timeformat_set(*args[2], *args[3], units, precision, b, l);
+    const ir::ExtraSlice on_ok = b.close_region();
+    b.cond(bad, on_bad, on_ok, l);
+}
+
+// The format set of a $timeformat call with in-range units and precision: its suffix
+// and minimum field width are lowered here, after the range check.
+void Lowerer::lower_timeformat_set(const Expression& suffix_arg,
+                                   const Expression& min_width_arg,
+                                   ir::Index         units,
+                                   ir::Index         precision,
+                                   hir::Builder&     b,
+                                   ir::SourceLoc     l) {
+    const Expression* suffix = &suffix_arg;
     while (suffix->kind == ExpressionKind::Conversion) {
         suffix = &suffix->as<ConversionExpression>().operand();
     }
     if (suffix->kind == ExpressionKind::StringLiteral) {
-        const ir::Index min_width = lower_expr(*args[3], b);
+        const ir::Index min_width = lower_expr(min_width_arg, b);
         b.timeformat(units, precision, suffix->as<StringLiteral>().getValue(), min_width, l);
         return;
     }
     // The suffix is a string object (slang converts an integral one), whose bytes
     // the runtime copies.
-    const ir::Index suffix_value = lower_expr(*args[2], b);
-    const ir::Index min_width    = lower_expr(*args[3], b);
+    const ir::Index suffix_value = lower_expr(suffix_arg, b);
+    const ir::Index min_width    = lower_expr(min_width_arg, b);
     b.timeformat(units, precision, suffix_value, min_width, l);
 }
 
@@ -383,41 +419,9 @@ void Lowerer::lower_printtimescale(const CallExpression& call, hir::Builder& b) 
         path.text = "$unit";
     }
     if (!call.arguments().empty()) {
-        // The argument names another scope. That scope's timescale is one
-        // Scope::getTimeScale() call away and no signal is involved, so the
-        // cross-hierarchy reference never reaches the IR. slang's
-        // PrintTimeScaleTask binds the argument as a symbol reference and
-        // rejects any kind other than Instance / CompilationUnit / Root, so
-        // those three are all that can arrive here.
-        const auto* as = call.arguments()[0]->as_if<slang::ast::ArbitrarySymbolExpression>();
-        if (as == nullptr) {
-            internal_error("internal: $printtimescale argument must name a module instance, $unit or $root");
-        }
-        const slang::ast::Symbol& sym = *as->symbol;
-        switch (sym.kind) {
-            case SymbolKind::Instance:
-                ts   = sym.as<InstanceSymbol>().body.getTimeScale();
-                path = ScopeName{ .text = sym.getHierarchicalPath() };
-                break;
-            case SymbolKind::CompilationUnit:
-                // getHierarchicalPath() spells this scope "$unit"; the symbol
-                // itself is unnamed.
-                ts   = effective_time_scale(sym.as<CompilationUnitSymbol>(), tick_fs_ != 0);
-                path = ScopeName{ .text = sym.getHierarchicalPath() };
-                break;
-            case SymbolKind::Root: {
-                // $root shows the simulation time unit, which is the global time
-                // precision, as both unit and precision (LRM 20.4.2, 3.14.3). Its
-                // path text is spelled out because slang's path formatter escapes
-                // the leading '$' of the root symbol's name into "\$root ".
-                const slang::TimeScaleValue precision = precision_time_scale(module_.timeformat_units);
-                ts                                    = slang::TimeScale(precision, precision);
-                path                                  = ScopeName{ .text = "$root" };
-                break;
-            }
-            default:
-                internal_error("internal: $printtimescale argument must name a module instance, $unit or $root");
-        }
+        std::string text;
+        ts   = argument_time_scale(call, text);
+        path = ScopeName{ .text = std::move(text) };
     }
 
     // A scope with no timescale reports the simulator default, which for
@@ -434,6 +438,56 @@ void Lowerer::lower_printtimescale(const CallExpression& call, hir::Builder& b) 
     fmt += ") is ";
     append_escaped(fmt, scale);
     b.display(fmt, /*newline=*/true, args, loc(call));
+}
+
+// The time scale of the scope that the argument of $printtimescale, $timeunit or
+// $timeprecision names (LRM 20.4.1, 20.4.2). The argument names another scope. That
+// scope's timescale is one Scope::getTimeScale() call away and no signal is involved, so
+// the cross-hierarchy reference never reaches the IR. slang's PrintTimeScaleTask and
+// TimeScaleFunc bind the argument as a symbol reference and reject any kind other than
+// Instance / CompilationUnit / Root, so those three are all that can arrive here. `text`
+// gets the path the scope prints as.
+std::optional<slang::TimeScale> Lowerer::argument_time_scale(const CallExpression& call, std::string& text) {
+    const auto* as = call.arguments()[0]->as_if<slang::ast::ArbitrarySymbolExpression>();
+    if (as == nullptr) {
+        internal_error("internal: a timescale argument must name a module instance, $unit or $root");
+    }
+    const slang::ast::Symbol& sym = *as->symbol;
+    switch (sym.kind) {
+        case SymbolKind::Instance:
+            text = sym.getHierarchicalPath();
+            return sym.as<InstanceSymbol>().body.getTimeScale();
+        case SymbolKind::CompilationUnit:
+            // getHierarchicalPath() spells this scope "$unit"; the symbol
+            // itself is unnamed.
+            text = sym.getHierarchicalPath();
+            return effective_time_scale(sym.as<CompilationUnitSymbol>(), tick_fs_ != 0);
+        case SymbolKind::Root: {
+            // $root shows the simulation time unit, which is the global time
+            // precision, as both unit and precision (LRM 20.4.2, 3.14.3). Its
+            // path text is spelled out because slang's path formatter escapes
+            // the leading '$' of the root symbol's name into "\$root ".
+            text                                  = "$root";
+            const slang::TimeScaleValue precision = precision_time_scale(module_.timeformat_units);
+            return slang::TimeScale(precision, precision);
+        }
+        default:
+            internal_error("internal: a timescale argument must name a module instance, $unit or $root");
+    }
+}
+
+// $timeunit and $timeprecision (LRM 20.4.1): the exponent of the time unit, or of the
+// precision, of the scope the call names, or of the current scope without an argument.
+// A scope with no time scale reports the unitless base, one second, as $printtimescale
+// does.
+ir::Index Lowerer::lower_timescale_exponent(const CallExpression& call, bool precision, hir::Builder& b) {
+    std::optional<slang::TimeScale> ts = effective_time_scale(*scope_, tick_fs_ != 0);
+    if (!call.arguments().empty()) {
+        std::string text;
+        ts = argument_time_scale(call, text);
+    }
+    const int32_t exp = ts ? fs_to_unit_exponent(tsv_to_fs(precision ? ts->precision : ts->base)) : 0;
+    return iconst(make_int_type(32, true), static_cast<uint64_t>(static_cast<int64_t>(exp)), b, loc(call));
 }
 
 // A real count of ticks as the unsigned 64-bit one the wheel takes, times
@@ -456,16 +510,7 @@ void Lowerer::lower_printtimescale(const CallExpression& call, hir::Builder& b) 
 // conversion's own answer, zero. A negative count inside the ceiling is left
 // alone: LRM 9.4.1 reads a negative delay as a two's-complement unsigned
 // integer, which is what the conversion's cast already gives.
-//
-// `is_signed` gives the count as a signed 64-bit one instead, for a %t operand
-// (scale_to_ticks). There a negative real is a negative time, not a delay read
-// as an unsigned integer, so it converts as signed and each sign saturates at
-// the ceiling of its own sign, -INT64_MAX and INT64_MAX.
-ir::Index Lowerer::saturating_ticks(ir::Index     scaled,
-                                    uint64_t      tick_mul,
-                                    hir::Builder& b,
-                                    ir::SourceLoc l,
-                                    bool          is_signed) {
+ir::Index Lowerer::saturating_ticks(ir::Index scaled, uint64_t tick_mul, hir::Builder& b, ir::SourceLoc l) {
     using T                    = hir::Inst::Tag;
     const ir::Ref      ty      = make_int_type(64, false);
     constexpr uint64_t ceiling = INT64_MAX;
@@ -480,12 +525,7 @@ ir::Index Lowerer::saturating_ticks(ir::Index     scaled,
     const ir::Index above = b.binary(T::FGe, scaled, b.constant(module_.pool.put_real(real_ty, bound), l), l);
     const ir::Index below = b.binary(T::FLe, scaled, b.constant(module_.pool.put_real(real_ty, -bound), l), l);
     const ir::Index top   = b.constant(module_.pool.put_int(ty, ceiling), l);
-    if (!is_signed) {
-        return b.select(b.binary(T::Lor, above, below, l), top, ticks, l);
-    }
-    const ir::Index bottom =
-      b.constant(module_.pool.put_int(ty, static_cast<uint64_t>(-static_cast<int64_t>(ceiling))), l);
-    return b.select(above, top, b.select(below, bottom, ticks, l), l);
+    return b.select(b.binary(T::Lor, above, below, l), top, ticks, l);
 }
 
 // Lower a #delay amount, scaled from the module's time unit to wheel ticks.
@@ -1864,6 +1904,9 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
     if (name == "$stime") {
         return b.convert(b.sim_time(time_mul_, l), lower_type(*call.type), call.type->isSigned(), l);
     }
+    if (name == "$timeunit" || name == "$timeprecision") {
+        return lower_timescale_exponent(call, name == "$timeprecision", b);
+    }
 
     // The seed operand of a $dist_* (an output arg, slang §hasOutputArgs) is
     // wrapped as Assignment{left = seed, right = EmptyArgument} — the same
@@ -3011,17 +3054,20 @@ Lowerer::PrintArg Lowerer::lower_print_arg(const Expression& arg, hir::Builder& 
 }
 
 // `lead_text` is format text that is not one of `format_args`: the constant a
-// $sformat / $sformatf format expression folded to (see const_format_text).
-// It is consumed exactly as a string-literal argument would be, so a folded
-// format gets the same specifier validation, %m / %l splicing and %p
-// expansion, and queues its specifiers for the value args that follow.
+// $sformat / $sformatf format expression folded to (see const_format_text), or the
+// literal that is $sformat's format. It is consumed exactly as a string-literal
+// argument would be, so a folded format gets the same specifier validation, %m / %l
+// splicing and %p expansion, and queues its specifiers for the value args that follow.
+// `literal_values` makes every string literal in `format_args` a value, never format
+// text: $sformat's format is its second argument alone (LRM 21.3.3).
 void Lowerer::build_format(std::span<const Expression* const> format_args,
                            std::string&                       fmt,
                            std::vector<ir::FmtArg>&           args,
                            hir::Builder&                      b,
                            char                               default_conv,
                            std::string_view                   lead_text,
-                           bool                               monitor) {
+                           bool                               monitor,
+                           bool                               literal_values) {
     // Conversions (lowercase) of specifiers seen but not yet matched to a value
     // arg, in order (FIFO). Needed so a `%t` argument can be scaled to ticks and a
     // string object checked against %s. A conversion that brings its own argument
@@ -3056,7 +3102,7 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
         while (lit->kind == ExpressionKind::Conversion) {
             lit = &lit->as<ConversionExpression>().operand();
         }
-        if (lit->kind == ExpressionKind::StringLiteral && next >= pending.size()) {
+        if (lit->kind == ExpressionKind::StringLiteral && next >= pending.size() && !literal_values) {
             append_format_literal(fmt, lit->as<StringLiteral>().getValue(), pending, b);
         } else {
             // A monitor ignores a change of the time functions alone (LRM 21.2.2),
@@ -3480,12 +3526,28 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, hir::Bu
         lit = &lit->as<ConversionExpression>().operand();
     }
     if (lit->kind == ExpressionKind::StringLiteral) {
-        build_format(args.subspan(1), fmt, values, b, default_conv);
+        // Only the second argument is the format (LRM 21.3.3), so a string literal after
+        // it is a value, as it is after a constant format.
+        build_format(args.subspan(2),
+                     fmt,
+                     values,
+                     b,
+                     default_conv,
+                     lit->as<StringLiteral>().getValue(),
+                     /*monitor=*/false,
+                     /*literal_values=*/true);
         format();
         return;
     }
     if (const std::optional<std::string> text = const_format_text(*args[1])) {
-        build_format(args.subspan(2), fmt, values, b, default_conv, *text);
+        build_format(args.subspan(2),
+                     fmt,
+                     values,
+                     b,
+                     default_conv,
+                     *text,
+                     /*monitor=*/false,
+                     /*literal_values=*/true);
         format();
         return;
     }
