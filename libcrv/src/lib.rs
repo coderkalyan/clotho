@@ -91,6 +91,7 @@ mod request;
 mod rules;
 mod set;
 mod settle;
+mod soft;
 mod solver;
 mod steps;
 mod width;

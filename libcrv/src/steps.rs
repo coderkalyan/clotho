@@ -34,7 +34,7 @@ use crate::model::{BlockId, Expr, Model, Node};
 use crate::narrow::{Group, Narrowed, Work};
 use crate::random::Choose;
 use crate::request::{Request, Value};
-use crate::rules::Domain;
+use crate::rules::{Domain, Possibility};
 use crate::set::Set;
 
 /// The most [`Work`] one search for a completion spends.
@@ -340,14 +340,22 @@ impl<C: Choose> Drawing<'_, C> {
             let Some(fixed) = self.restricted(narrowed, group, choice.expr, &only) else {
                 return Drawn::NoSolution;
             };
+            // Under a condition that the value drawn has as false, there is nothing
+            // to weigh.
             let holds = choice
                 .guard
-                .is_none_or(|guard| fixed.decided(guard) == Some(Some(1)));
-            let settled: Option<Vec<_>> = parts.iter().map(|&p| fixed.decided(p)).collect();
-            match settled.filter(|_| holds) {
-                Some(values) => values,
-                None => return self.remaining(&fixed, &group.variables),
+                .is_none_or(|guard| value_of(model, guard, self.solution) == Some(1));
+            let settled = holds
+                && parts.iter().zip(&drawn).all(|(&part, &value)| {
+                    let found = self.is_fixed(&fixed, group, part, value);
+                    // The weights would act if the part were fixed.
+                    self.approximate |= found.is_none();
+                    found == Some(true)
+                });
+            if !settled {
+                return self.remaining(&fixed, &group.variables);
             }
+            drawn
         };
         let mut next = narrowed.clone();
         for (part, value) in parts.into_iter().zip(values) {
@@ -358,6 +366,34 @@ impl<C: Choose> Drawing<'_, C> {
             }
         }
         self.remaining(&next, &group.variables)
+    }
+
+    /// Whether no completion of `narrowed` has another value of `part` than `value`,
+    /// so that it is fixed; `None` if that is not decided.
+    fn is_fixed(
+        &mut self,
+        narrowed: &Narrowed,
+        group: &Group,
+        part: Expr,
+        value: Possibility,
+    ) -> Option<bool> {
+        if narrowed.decided(part).is_some() {
+            return Some(true);
+        }
+        let domain = narrowed.domain(part);
+        let other = Domain::defined(match value {
+            Some(value) => domain.values.without(value),
+            None => domain.values.clone(),
+        });
+        let mut next = narrowed.clone();
+        if next
+            .require(self.model, part, &other, &mut self.work)
+            .is_none()
+        {
+            return Some(true);
+        }
+        let stop = self.work.used().saturating_add(SEARCH_LIMIT);
+        completable(self.model, &next, &group.variables, stop, &mut self.work).map(|found| !found)
     }
 
     /// `narrowed` with `expr` restricted to `allowed`, unless that is proved to leave

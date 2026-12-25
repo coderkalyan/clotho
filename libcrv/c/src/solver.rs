@@ -217,6 +217,8 @@ impl CrvSolver {
                 ..CrvResult::of(CrvStatus::CircularOrder)
             },
             Err(SolveError::LimitReached) => CrvResult::of(CrvStatus::LimitReached),
+            // C callers cannot make a `disable soft` yet.
+            Err(SolveError::InvalidDisable(_)) => CrvResult::of(CrvStatus::InternalError),
         }
     }
 }

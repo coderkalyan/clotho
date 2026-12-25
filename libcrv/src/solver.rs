@@ -11,7 +11,8 @@ use crate::model::{BlockId, ConstraintId, Model};
 use crate::narrow::{Narrowed, Work};
 use crate::random::{Choose, RandomSource, Uniform};
 use crate::request::{Request, Value};
-use crate::settle::{InvalidConstraint, Settled, settle};
+use crate::settle::{InvalidConstraint, Settled, Unsettled, settle};
+use crate::soft;
 use crate::steps::{self, Drawing, Drawn};
 
 /// The [`Work`] after which a call stops: narrowing's rule applications, the tables
@@ -28,6 +29,8 @@ pub enum SolveError {
     /// The variable orderings in force are circular (18.5.9); this is the block of one
     /// that is on the cycle.
     CircularOrder(BlockId),
+    /// The condition of a `disable soft` in this block is an error.
+    InvalidDisable(BlockId),
     /// No solution was found within the limit of work, and none was ruled out.
     LimitReached,
 }
@@ -43,6 +46,11 @@ impl fmt::Display for SolveError {
             SolveError::CircularOrder(block) => write!(
                 f,
                 "the variable ordering of block {} is circular",
+                block.index()
+            ),
+            SolveError::InvalidDisable(block) => write!(
+                f,
+                "the condition of a disable soft in block {} is an error",
                 block.index()
             ),
             SolveError::LimitReached => {
@@ -112,19 +120,43 @@ impl Solver {
         request: Request<'_>,
         random: &mut impl RandomSource,
     ) -> Result<Option<Solution<'_>>, SolveError> {
-        let model = &self.model;
-        let settled = settle(model, request)
-            .map_err(|InvalidConstraint(id)| SolveError::InvalidConstraint(id))?;
+        // A `disable soft` under a random condition changes the constraints.
+        let relaxed;
+        let mut model = &self.model;
+        let relaxations = soft::relaxations(model, request);
+        if !relaxations.is_empty() {
+            relaxed = model.relaxed(&relaxations);
+            model = &relaxed;
+            self.buffer.resize(model.nodes().len(), None);
+        }
+        let settled = settle(model, request).map_err(|error| match error {
+            Unsettled::Constraint(id) => SolveError::InvalidConstraint(id),
+            Unsettled::Disable(block) => SolveError::InvalidDisable(block),
+        })?;
         // A circular order is an error of the call, whatever else is wrong with it.
         let heights = steps::heights(model, request).map_err(SolveError::CircularOrder)?;
         let Settled::Open {
             values,
-            constraints,
+            mut constraints,
+            soft,
+            mut dropped,
         } = settled
         else {
             return Ok(None);
         };
-        let (choices, rounded) = dist::choices(model, request, &values)
+        let mut approximate = false;
+        if !soft.is_empty() {
+            let (kept, unproved) = soft::kept(model, &values, &constraints, &soft);
+            approximate = unproved;
+            for &(id, _) in &soft {
+                dropped[id.index()] = true;
+            }
+            for (id, expr) in kept {
+                dropped[id.index()] = false;
+                constraints.push(expr);
+            }
+        }
+        let (choices, rounded) = dist::choices(model, request, &values, &dropped)
             .map_err(|InvalidConstraint(id)| SolveError::InvalidConstraint(id))?;
         let weighted: Vec<_> = choices
             .iter()
@@ -154,7 +186,7 @@ impl Solver {
             model,
             heights: &heights,
             choices: &choices,
-            approximate: rounded,
+            approximate: approximate || rounded,
             choose: Uniform::new(random),
             work,
             buffer: &mut self.buffer,

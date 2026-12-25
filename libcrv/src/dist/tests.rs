@@ -542,6 +542,42 @@ fn weight_errors_and_fixed_expressions() {
     }
 }
 
+/// `x` is solved before `g`, which is 1 exactly if `a * a + x != 2`. For `x == 0` that
+/// always holds, as no square is 2 modulo 4, so the weights should act; neither
+/// narrowing nor the search can show it, and the call says so.
+#[test]
+fn an_undecided_condition_after_the_expression_is_approximate() {
+    let mut p = problem();
+    let x = p.m.variable(Width::BOOLEAN);
+    let g = p.m.variable(Width::BOOLEAN);
+    let a = p.variable(32);
+    let square = p.m.multiply(a, a);
+    let wide = p.m.zero_extend(x.expr(), width(32));
+    let sum = p.m.add(square, wide);
+    let two = p.number(sum, 2);
+    let differs = p.m.not_equal(sum, two);
+    let same = p.m.equal(g.expr(), differs);
+    p.constraint(same);
+    let items = [
+        p.item(x.expr(), 0, 0, 1, Per::Value),
+        p.item(x.expr(), 1, 1, 9, Per::Value),
+    ];
+    p.dist(Some(g.expr()), x.expr(), &items);
+    p.m.solve_before(p.block, &[x], &[g]);
+    let mut solver = Solver::new(p.m.finish().unwrap());
+    let mut generator = SplitMix64(8);
+    let mut random = move || generator.next();
+    let request = Request {
+        values: &[Value::Random; 3],
+        enabled: &[true],
+    };
+    for _ in 0..20 {
+        let solution = solver.solve(request, &mut random).unwrap().unwrap();
+        // With `x == 1` the condition is free, and nothing is approximate.
+        assert_eq!(solution.approximate, solution[0] == 0);
+    }
+}
+
 #[test]
 fn weights_of_0_alone_leave_no_value() {
     let mut p = problem();

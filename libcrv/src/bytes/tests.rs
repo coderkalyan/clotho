@@ -26,6 +26,8 @@ fn assert_round_trip(model: &Model, description: &str) {
     assert!(read.constraints().eq(model.constraints()), "{description}");
     assert_eq!(read.orderings(), model.orderings(), "{description}");
     assert_eq!(read.dists(), model.dists(), "{description}");
+    assert_eq!(read.softs(), model.softs(), "{description}");
+    assert_eq!(read.disables(), model.disables(), "{description}");
     assert_eq!(read.to_bytes(), bytes, "{description}");
 }
 
@@ -71,6 +73,11 @@ fn every_kind() -> Model {
     ];
     m.dist_signed(block, Some(condition), b, &items);
     m.dist(block, None, a, &items[..1]);
+    let third = m.variable(width(4));
+    m.disable_soft(block, Some(condition), &[third]);
+    m.soft(block, Some(condition), below);
+    m.soft_dist(block, None, b, &items[..1]);
+    m.disable_soft(block, None, &[]);
     m.finish().unwrap()
 }
 
@@ -128,6 +135,9 @@ fn every_one_byte_change_is_an_error_or_a_model() {
         per: crate::model::Per::Value,
     };
     m.dist(block, None, b, &[item]);
+    let small = m.less(a, b);
+    m.soft(block, None, small);
+    m.disable_soft(block, None, &[first]);
     let sum = m.add(a, b);
     let four = m.constant(width(3), 4);
     let below = m.less(sum, four);

@@ -58,11 +58,14 @@ pub(crate) fn choices(
     model: &Model,
     request: Request,
     values: &[Value],
+    dropped: &[bool],
 ) -> Result<(Vec<Choice>, bool), InvalidConstraint> {
     let mut choices = Vec::new();
     let mut rounded = false;
     for dist in model.dists() {
-        if !request.enabled[model.block(dist.constraint).index()] {
+        if !request.enabled[model.block(dist.constraint).index()]
+            || dropped[dist.constraint.index()]
+        {
             continue;
         }
         let guard = match dist.guard.map(|guard| (guard, values[guard.index()])) {
@@ -198,7 +201,7 @@ pub(crate) fn round(items: &mut [Item]) -> bool {
     rounded
 }
 
-fn variables_below(model: &Model, exprs: &[Expr]) -> Vec<usize> {
+pub(crate) fn variables_below(model: &Model, exprs: &[Expr]) -> Vec<usize> {
     let mut seen = vec![false; exprs.iter().map(|e| e.index() + 1).max().unwrap_or(0)];
     let mut pending = exprs.to_vec();
     let mut variables = Vec::new();
