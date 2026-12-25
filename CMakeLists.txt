@@ -456,9 +456,8 @@ FetchContent_Declare(
   #
   # slang-default-argument-scope: 13.5.3, a default argument "is evaluated in the scope
   # containing the subroutine declaration", so a formal or local never hides a name in
-  # it and it cannot name one. slang looked in the subroutine first. An enum label is
-  # visible from its source position, so the labels of an enum type that a formal
-  # declares inline stay visible. Not upstream.
+  # it and it cannot name one. slang looked in the subroutine first. The labels of an
+  # enum type that a formal declares inline stay visible. Not upstream.
   #
   # slang-for-type-reference: Annex A footnote 18, a type reference in a variable
   # declaration needs `var`; slang did not ask for it in a `for` initializer. Not

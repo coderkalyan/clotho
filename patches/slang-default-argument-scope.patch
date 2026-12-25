@@ -1,62 +1,57 @@
-A default is looked up from index 0 of its subroutine's scope. Lookup.cpp lets an enum
-label's source position, not only its index, say that it is visible, which keeps the
-labels of a formal's inline enum type.
+A default is looked up from index 0 of its subroutine's scope. Lookup.cpp keeps the value
+labels of a formal's inline enum type visible there, deciding by source position for that
+lookup only: positions tie inside macro arguments, and a bind's names are looked up at the
+end of its target, whatever the position of their text.
 
 slang's own test "Method arg with default that refers to other arg" expected such a
 default to be legal; this patch changes it to expect the error.
 
 diff --git a/source/ast/Lookup.cpp b/source/ast/Lookup.cpp
-index aecaa4110..961403e21 100644
+index aecaa4110..bddc954ec 100644
 --- a/source/ast/Lookup.cpp
 +++ b/source/ast/Lookup.cpp
-@@ -1928,11 +1928,14 @@ void Lookup::unqualifiedImpl(const Scope& scope, std::string_view name, LookupLo
-                 result.flags |= LookupResultFlags::FromForwardTypedef;
-             }
-         }
--        else if (symbol->kind == SymbolKind::TransparentMember && originalSyntax) {
-+
-+        if (symbol->kind == SymbolKind::TransparentMember) {
-             // Enum values are special in that we can't always get a precise ordering
-             // of where they are declared in a scope, since they can be declared inside
--            // a nested subexpression. Check for correct location by looking at the
--            // actual source locations involved.
-+            // a nested subexpression. The actual source locations, where they compare,
-+            // decide in place of the index. That also keeps the labels of an enum type
-+            // that a formal declares inline visible to a default argument, which is
-+            // looked up from index 0 of the subroutine's scope (IEEE 1800-2023 13.5.3).
-             auto& wrapped = symbol->as<TransparentMemberSymbol>().wrapped;
-             if (wrapped.kind == SymbolKind::EnumValue) {
-                 // If the enum was inherited from a base class then we shouldn't
-@@ -1949,10 +1952,11 @@ void Lookup::unqualifiedImpl(const Scope& scope, std::string_view name, LookupLo
-                     }
+@@ -1882,6 +1882,26 @@ void Lookup::unqualifiedImpl(const Scope& scope, std::string_view name, LookupLo
+                                    sub.flags.has(MethodFlags::BuiltIn);
+                     break;
                  }
- 
--                if (auto sm = scope.getCompilation().getSourceManager(); sm && !skipLocationCheck) {
--                    auto loc = originalSyntax->getFirstToken().location();
--                    locationGood =
--                        sm->isBeforeInCompilationUnit(wrapped.location, loc).value_or(true);
-+                auto sm = scope.getCompilation().getSourceManager();
-+                if (sm && sourceRange && !skipLocationCheck) {
-+                    locationGood = sm->isBeforeInCompilationUnit(wrapped.location,
-+                                                                 sourceRange->start())
-+                                       .value_or(locationGood);
-                 }
-             }
-         }
++                case SymbolKind::TransparentMember: {
++                    // Index 0 is a default argument's lookup in its subroutine's scope,
++                    // which sees no formal or local (IEEE 1800-2023 13.5.3). The value
++                    // labels of an enum type that a formal declares inline stay
++                    // visible to it: no clause says they are not.
++                    //
++                    // Only that lookup is decided here by source position. It cannot
++                    // decide every label: positions tie inside macro arguments, and a
++                    // bind's names are looked up at the end of its target, whatever
++                    // the position of their text.
++                    auto& wrapped = symbol->as<TransparentMemberSymbol>().wrapped;
++                    auto sm = scope.getCompilation().getSourceManager();
++                    if (location.getIndex() == SymbolIndex(0) &&
++                        wrapped.kind == SymbolKind::EnumValue && sm && sourceRange) {
++                        locationGood = sm->isBeforeInCompilationUnit(wrapped.location,
++                                                                     sourceRange->start())
++                                           .value_or(false);
++                    }
++                    break;
++                }
+                 case SymbolKind::Sequence:
+                 case SymbolKind::Property:
+                     // Sequences and properties can always be referenced before declaration.
 diff --git a/source/ast/symbols/VariableSymbols.cpp b/source/ast/symbols/VariableSymbols.cpp
-index beb6f6dbf..b9250e122 100644
+index beb6f6dbf..5816b1634 100644
 --- a/source/ast/symbols/VariableSymbols.cpp
 +++ b/source/ast/symbols/VariableSymbols.cpp
-@@ -383,7 +383,12 @@ const Expression* FormalArgumentSymbol::getDefaultValue() const {
+@@ -383,7 +383,13 @@ const Expression* FormalArgumentSymbol::getDefaultValue() const {
          return defaultVal;
      }
  
 -    ASTContext context(*scope, LookupLocation::after(*this));
 +    // IEEE 1800-2023 13.5.3: a default "is evaluated in the scope containing the
-+    // subroutine declaration", so it sees no formal and no local: nothing of the
-+    // subroutine's own scope is visible at index 0, and the lookup goes on in the
-+    // containing one. The context's scope stays the subroutine, for the checks on
-+    // what a static method may name.
++    // subroutine declaration", so it sees no formal and no local: none is visible at
++    // index 0, and the lookup goes on in the containing scope. The value labels of an
++    // enum type that a formal declares inline are visible (Lookup.cpp). The
++    // context's scope stays the subroutine, for the checks on what a static method
++    // may name.
 +    ASTContext context(*scope, LookupLocation(scope, 0));
      defaultVal = EvaluatingPlaceholder;
      defaultVal = &Expression::bindArgument(getType(), direction, flags, *defaultValSyntax, context);
