@@ -53,7 +53,7 @@ TEST_CASE("an unpacked array of byte prints as a string") {
                 #1 $display($sformatf("<%s>", queue));
             end
         endmodule
-    )") == "[a  b][   q][d][][][   ]\nq|dy\nstrobe s\nmonitor s\nmonitor sr\nmonitor zr\n<zr>\n");
+    )") == std::string("[a\0 b][   q][d][][][   ]\nq|dy\nstrobe s\nmonitor s\nmonitor sr\nmonitor zr\n<zr>\n", 76));
 }
 
 // A named fork is a named block (LRM 9.3.4; 9.3.5 for a label before `fork`), so it
