@@ -2,6 +2,9 @@
 
 Where IEEE 1800-2023 is ambiguous, contradicts itself, or Clotho deliberately departs from it, the decision is listed here and recorded in full at the code that implements it. Each entry names the clause, states Clotho's reading, and points to where the reasoning lives.
 
+A new note takes the number of its pull request and goes next to the notes on the same clause, not
+at the end, so that two pull requests do not pick the same number or edit the same lines.
+
 ## 1. Integer-to-string conversion of a negative value (6.16.11-6.16.14)
 
 - `itoa(-5)` gives `-5`, while `hextoa`, `octtoa` and `bintoa` write the two's-complement bits:
