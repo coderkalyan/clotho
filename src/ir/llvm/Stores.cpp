@@ -169,6 +169,17 @@ void DesignEmitter::nba_classify() {
     for (uint32_t i = 0; i < mod_.function_count(); ++i) {
         classify_ordered_plain(mod_.function(static_cast<FunctionId>(i)).ir);
     }
+    // The instances of a member a handle writes share one list (intra_list), whose records
+    // all have one layout.
+    for (const std::vector<Signal>& member : mod_.vif_members) {
+        uint32_t it = 0;
+        for (const Signal sig : member) {
+            it = std::max(it, slots_[static_cast<uint32_t>(sig)].intra_trigs);
+        }
+        for (const Signal sig : member) {
+            slots_[static_cast<uint32_t>(sig)].intra_trigs = it;
+        }
+    }
     // Record fields are at def-local ordinals, so every instance must have the same ones.
     for (const std::vector<Signal>& set : facts_.unit_twins) {
         bool     ip = false;

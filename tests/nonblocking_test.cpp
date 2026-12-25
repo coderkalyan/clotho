@@ -547,3 +547,25 @@ TEST_CASE("a delayed continuous assignment beside delayed writes through a handl
         endmodule
     )") == "9 3 4\n");
 }
+
+// LRM 9.4.5, 10.4.2. Delayed updates that wait on different numbers of events, in different
+// instances of an interface a handle writes, all take effect.
+TEST_CASE("delayed writes with event lists in instances that a handle also writes") {
+    CHECK(run_capture(R"(
+        interface ifc;
+          int p = 0, m [2] = '{0, 0};
+          event e, g;
+        endinterface
+        module top;
+          ifc a(); ifc b();
+          virtual ifc v = a;
+          initial begin
+            b.p <= @(b.e or b.g) 11; b.m[1] <= @(b.g or b.e) 13;
+            v.p <= #3 12; v.m[1] <= @(a.e) 14;
+            #1 -> b.g;
+            #4 -> a.e;
+            #1 $display("%0d %0d %0d %0d", a.p, b.p, a.m[1], b.m[1]);
+          end
+        endmodule
+    )") == "12 11 14 13\n");
+}
