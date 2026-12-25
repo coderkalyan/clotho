@@ -89,7 +89,6 @@ bug "always_procedures/ff_wait" #504 illegal code accepted
 bug "always_procedures/sens_assertion_action" #452 reads in an action block are in the sensitivity
 bug "always_procedures/sens_constant_index" #451 whole variables in the sensitivity
 bug "always_procedures/sens_part_select" #451 whole variables in the sensitivity
-bug "always_procedures/sens_read_contexts" #453 reads in a declaration initializer are missing
 bug "always_procedures/sens_struct_member" #451 whole variables in the sensitivity
 bug "always_procedures/sens_two_instances" #451 whole variables in the sensitivity
 bug "always_procedures/sens_variable_index" #451 whole variables in the sensitivity

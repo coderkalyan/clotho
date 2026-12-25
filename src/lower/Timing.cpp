@@ -84,6 +84,8 @@ void Lowerer::collect_wait_events_impl(const TimingControl&        tc,
                     wait_dead_ = true;
                     break;
                 }
+                // The wait uses the interface, so a null handle is the fatal here (LRM 25.9).
+                (void)wait_builder_->iface_signal(inst, *rep, loc(ev.expr));
                 if (ev.edge == slang::ast::EdgeKind::BothEdges) {
                     out.push_back(
                       ir::WaitEvent{ .signal = *rep, .edge = ir::Edge::Positive, .inst = inst });
@@ -167,6 +169,7 @@ void Lowerer::collect_inferred_sensitivity(const Statement&            body,
     SensitivityCollector c(sigmap_, mode, declare_static);
     body.visit(c);
     if (handles != nullptr) {
+        c.mark_stable_handles();
         *handles = std::move(c.handles);
     }
     for (const ir::Signal s : c.reads) {
@@ -743,12 +746,16 @@ void Lowerer::emit_inferred_park(const Statement& body, SensitivityMode mode, hi
     for (const ir::WaitEvent& e : events) {
         edges.push_back(ir::WaitEdge{ e.signal, static_cast<uint32_t>(e.edge) });
     }
-    for (const MemberAccessExpression* ma : handles.vif) {
+    // A null handle names no member to wait on: the handle's own change wakes the process.
+    // The park evaluates the handle after the body, so where the body wrote what the
+    // handle reads, the null need not be what the body saw and is not passed over.
+    for (const auto& [ma, stable] : handles.vif) {
         const std::optional<ir::Signal> rep =
           vif_member_signal(ma->member, vif_named_body(ma->value()), "'" + std::string(ma->member.name) + "'");
         const ir::Index inst = lower_expr(ma->value(), b);
         if (rep) {
-            edges.push_back(ir::WaitEdge{ *rep, static_cast<uint32_t>(ir::Edge::Any), ir::kNoWaitHandle, { inst } });
+            edges.push_back(
+              ir::WaitEdge{ *rep, static_cast<uint32_t>(ir::Edge::Any), ir::kNoWaitHandle, { inst }, stable });
         }
     }
     for (const Expression* pe : handles.props) {
@@ -1923,7 +1930,10 @@ void Lowerer::push_wait_edges(const ExprWaitDeps&        deps,
           vif_member_signal(ma->member, vif_named_body(ma->value()), "'" + std::string(ma->member.name) + "'");
         const ir::Index inst = lower_expr(ma->value(), b);
         if (rep) {
-            edges.push_back(ir::WaitEdge{ *rep, static_cast<uint32_t>(ir::Edge::Any), ir::kNoWaitHandle, { inst } });
+            // The expression was evaluated before the park, which is where a read through a
+            // null handle is the fatal; one it did not evaluate is not waited on.
+            edges.push_back(ir::WaitEdge{
+              *rep, static_cast<uint32_t>(ir::Edge::Any), ir::kNoWaitHandle, { inst }, /*inst_nullable=*/1 });
         }
     }
     for (const Expression* pe : deps.props.notifiable) {
