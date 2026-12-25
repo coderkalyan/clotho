@@ -1719,7 +1719,7 @@ ir::Index Lowerer::stream_to_string(std::span<const StreamChunk> chunks, hir::Bu
                 if (!c.elem_is_str) {
                     check_stream_byte_multiple(c.width);
                 }
-                emit_stream_elem_loop(c, b, l, [&](ir::Place elem) {
+                emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
                     const ir::Index v = b.load(elem, l);
                     if (c.elem_is_str) {
                         append_str(v);
@@ -1759,7 +1759,7 @@ ir::Index Lowerer::stream_granule_count(std::span<const StreamChunk> chunks,
             const ir::Place acc_lv   = acc.lv(b, l);
             const ir::Index acc_init = b.constant(module_.pool.put_int(i32, 0), l);
             b.assign(acc_lv, acc_init, l);
-            emit_stream_elem_loop(c, b, l, [&](ir::Place elem) {
+            emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
                 const ir::Index len =
                   granules_of_chars(b.convert(b.unary(T::StrLen, b.load(elem, l), l), i32, true, l));
                 const ir::Place slot = acc.lv(b, l);
