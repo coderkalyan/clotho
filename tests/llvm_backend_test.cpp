@@ -4006,6 +4006,50 @@ TEST_CASE("$sscanf does not skip a vertical tab as white space") {
     )") == "0 7\n1 5\n1 5\n0 7\n1 0b6162\n");
 }
 
+// LRM 21.3.4.3: "If the format is exhausted while arguments remain, the excess arguments are ignored."
+// A suppressed conversion is no argument, so its position does not count.
+TEST_CASE("$sscanf ignores output arguments beyond the conversions") {
+    CHECK(run_capture(R"(
+        module m;
+            integer n, a, b;
+            initial begin
+                b = 99; n = $sscanf("5 6", "%d", a, b);    $display("%0d %0d %0d", n, a, b);
+                b = 99; n = $sscanf("5 6", "%*d%d", a, b); $display("%0d %0d %0d", n, a, b);
+                b = 99; n = $sscanf("5 6", "%d%*d", a, b); $display("%0d %0d %0d", n, a, b);
+                a = 7; b = 99; n = $sscanf("5", "", a, b); $display("%0d %0d %0d", n, a, b);
+            end
+        endmodule
+    )") == "1 5 99\n1 6 99\n1 5 99\n0 7 99\n");
+}
+
+TEST_CASE("$fscanf ignores output arguments beyond the conversions") {
+    const char* path = "clotho_fscanf_excess_test.txt";
+    write_file(path, "5 6\n");
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, n, a, b;
+            initial begin
+                fd = $fopen(")") +
+                            path + R"(", "r");
+                b = 99;
+                n = $fscanf(fd, "%d", a, b); $display("%0d %0d %0d", n, a, b);
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 5 99\n");
+    std::remove(path);
+}
+
+// LRM 21.3.4.3: "If there are insufficient arguments for the format, the behavior is undefined",
+// so the lowering still refuses fewer output arguments than conversions.
+TEST_CASE("$sscanf with fewer output arguments than conversions is refused") {
+    const LowerResult r = lower_text(R"(module m; int a, n; initial n = $sscanf("5 6", "%d %d", a); endmodule)");
+    CHECK(!r.ok);
+    CHECK(r.diagnostic_text().find("$fscanf / $sscanf has 2 conversion(s) but 1 output argument(s)") !=
+          std::string::npos);
+}
+
 // The offending character is left unread (LRM 21.3.4.3), and a null in a file is no white space.
 TEST_CASE("$fscanf leaves the character after a number and reads a null into a token") {
     const char* path = "clotho_fscanf_rest_test.txt";

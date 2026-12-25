@@ -634,11 +634,13 @@ ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, hir::
     }
     const std::string_view  fmt      = fmt_e->as<StringLiteral>().getValue();
     const std::vector<char> convs    = scan_conversion_chars(fmt);
-    const auto              out_args = args.subspan(2);
-    if (out_args.size() != convs.size()) {
+    const auto              outputs  = args.subspan(2);
+    if (outputs.size() < convs.size()) {
         unsupported("$fscanf / $sscanf has " + std::to_string(convs.size()) + " conversion(s) but " +
-                    std::to_string(out_args.size()) + " output argument(s)");
+                    std::to_string(outputs.size()) + " output argument(s)");
     }
+    // LRM 21.3.4.3: excess arguments are ignored; only those with a conversion are lowered.
+    const auto out_args = outputs.first(convs.size());
     // The source lowers as a value (FD) or a packed string ($sscanf).
     const ir::Index         source = is_sscanf ? lower_string_arg(*args[0], b) : lower_expr(*args[0], b);
     std::vector<AssignTarget> targets;
