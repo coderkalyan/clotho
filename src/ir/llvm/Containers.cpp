@@ -313,7 +313,7 @@ llvm::Value* BodyEmitter::lv_handle_ptr(const Guarded& g, HandleUse use) {
         return s;
     };
     if (g.valid() != nullptr && !g.is_handle) {
-        throw BackendError{ ErrorReason::Internal, "internal: bounds-checked place is not a container" };
+        internal_error("internal: bounds-checked place is not a container");
     }
     return g.pointer_or(b_, form, sink);
 }
@@ -346,7 +346,7 @@ void BodyEmitter::notify_container_mutation(const LValueInfo& lv) {
         return;
     }
     if (!lv.chg->wants(Edge::Any)) {
-        throw BackendError{ ErrorReason::Internal, "internal: container change notifier with no any-change field" };
+        internal_error("internal: container change notifier with no any-change field");
     }
     fire_prop_notifier(lv, Edge::Any);
 }
@@ -368,7 +368,7 @@ void BodyEmitter::fire_prop_notifier(const LValueInfo& lv, Edge edge) {
 
 llvm::Constant* DesignEmitter::chg_shared_slot(uint32_t k) {
     if (sched_state_.chg_shared_gv == nullptr || k >= sched_state_.chg_shared_ty->getNumElements()) {
-        throw BackendError{ ErrorReason::Internal, "internal: a design-wide change notifier with no event signal" };
+        internal_error("internal: a design-wide change notifier with no event signal");
     }
     return llvm::ConstantExpr::getInBoundsGetElementPtr(
       sched_state_.chg_shared_ty, sym(sched_state_.chg_shared_gv), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(k) });
@@ -386,7 +386,7 @@ llvm::Value* BodyEmitter::str_chg_snapshot(const Guarded& lv) {
     }
     if (lv.chg != nullptr && !lv.chg->wants(Edge::Any)) {
         // Table 9-2. Strings have no edges, only the any-change notifier.
-        throw BackendError{ ErrorReason::Internal, "internal: string change notifier with no any-change field" };
+        internal_error("internal: string change notifier with no any-change field");
     }
     auto* snap = entry_alloca(str_slot_ty(), "chg.str");
     snap->setAlignment(llvm::Align(alignof(rt_string)));
