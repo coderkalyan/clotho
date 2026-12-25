@@ -651,11 +651,7 @@ bug "strobe_and_monitor/fmonitor_instances" #289 only one of `$monitor` and all 
 bug "strobe_and_monitor/monitor_beside_fmonitor" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
 bug "strobe_and_monitor/monitor_class_property" #383 legal code rejected
 bug "strobe_and_monitor/monitor_change_and_return" #810 `$monitor` misses a value that changes and returns within a step
-bug "strobe_and_monitor/monitor_called_while_off" #625 `$monitoroff` before the first `$monitor` is ignored
 bug "strobe_and_monitor/monitor_function_side_effect" #504 illegal code accepted
-bug "strobe_and_monitor/monitor_no_list" #811 `$monitor` without arguments replaces the active monitor
-bug "strobe_and_monitor/monitoron_at_once" #812 `$monitoron` displays at the end of the step, not immediately
-bug "strobe_and_monitor/monitoron_display_due" #812 `$monitoron` displays at the end of the step, not immediately
 bug "strobe_and_monitor/monitor_ref_static" #383 legal code rejected
 bug "strobe_and_monitor/monitor_sum_unchanged" #810 `$monitor` misses a value that changes and returns within a step
 bug "strobe_and_monitor/monitor_time_exempt" #813 `$time` inside a `$monitor` expression causes displays
@@ -701,8 +697,7 @@ bug "vcd_files/undone_change" #839 VCD: a variable that changes and returns in a
 bug "vcd_files/version_literal" #768 VCD: $version does not show the $dumpfile call
 bug "time_and_simulation_control/finish_out_of_range" #826 `$finish` ignores a non-constant argument and accepts values above 2
 bug "time_and_simulation_control/finish_statistics" #826 `$finish` ignores a non-constant argument and accepts values above 2
-bug "time_and_simulation_control/printtimescale_root_unit" #792 `$printtimescale($root)` prints 1s / 1s
-bug "time_and_simulation_control/t_digits" #828 `%t` rounds a tie to even, not away from zero
+bug "time_and_simulation_control/printtimescale_root_unit" #827 the global precision ignores a `timescale no element follows
 bug "time_and_simulation_control/timeformat_out_of_range" #576 `$timeformat` accepts units and precision numbers outside the legal range
 bug "time_and_simulation_control/timeunit_function_constant" #383 legal code rejected
 bug "query_functions/bits_class_nested" #383 legal code rejected, and TODO: Non-integral leaf or element in a streamed aggregate or container
