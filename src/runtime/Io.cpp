@@ -320,20 +320,22 @@ extern "C" void rt_fwrite(int32_t desc, const char* fmt, uint32_t fmt_len, uint3
 }
 
 extern "C" void rt_monitor_set(void* ramp, void* record) {
-    g_monitor.ramp    = ramp;
-    g_monitor.record  = record;
-    g_monitor.enabled = true;
-    g_monitor.has     = true;
-    g_monitor.primed  = false; // print at the first settled instant
+    g_monitor.ramp   = ramp;
+    g_monitor.record = record;
+    g_monitor.has    = true;
+    g_monitor.primed = false; // print at the first settled instant
     g_monitor.last.clear();
 }
 
-extern "C" void rt_monitor_enable(int32_t on) {
-    if (!g_monitor.has) {
-        return;
-    }
-    g_monitor.enabled = (on != 0);
-    if (on != 0) {
+// The monitor flag is one for the whole simulation (LRM 21.2.3): a new $monitor
+// does not change it, and $monitoroff before the first $monitor still turns it off.
+extern "C" void rt_monitor_off() {
+    g_monitor.enabled = false;
+}
+
+extern "C" void rt_monitor_on() {
+    g_monitor.enabled = true;
+    if (g_monitor.has) {
         g_monitor.primed = false; // $monitoron reprints the current values
         g_monitor.last.clear();
     }

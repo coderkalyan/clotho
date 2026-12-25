@@ -366,7 +366,7 @@ inline uint64_t xoshiro_next(uint64_t* s) {
 struct MonitorState {
     void*       ramp    = nullptr;
     void*       record  = nullptr;
-    bool        enabled = false;
+    bool        enabled = true;
     bool        has     = false;
     bool        primed  = false;
     std::string last;

@@ -4068,8 +4068,9 @@ without waiting for a change. Deviation: it displays at the end of the step (#81
 "can be active at any one time". Against it, the display was already due.
 - `$monitor` without arguments does nothing and leaves the active list running, and an early
 `$monitoron` only sets the flag: a list is set up by a call "with one or more arguments". Against
-it, `$display` without arguments prints a newline. Deviation: `$monitoroff` before the first
-`$monitor` is ignored (#625).
+it, `$display` without arguments prints a newline.
+- The flag is one for the simulation: a new `$monitor` leaves it as it is, and `$monitoroff` works
+before any list. 21.2.3 gives its value only at the beginning of simulation.
 - `$monitoron()`, `$monitoroff()` and `$dumpon()` mean the same as without parentheses: a system
 task call may have an empty list. Against it, the syntax of `$monitoron` shows none.
 

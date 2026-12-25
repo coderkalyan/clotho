@@ -672,7 +672,6 @@ bug "strobe_and_monitor/fmonitor_instances" #289 only one of `$monitor` and all 
 bug "strobe_and_monitor/monitor_beside_fmonitor" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
 bug "strobe_and_monitor/monitor_class_property" #383 legal code rejected
 bug "strobe_and_monitor/monitor_change_and_return" #810 `$monitor` misses a value that changes and returns within a step
-bug "strobe_and_monitor/monitor_called_while_off" #625 `$monitoroff` before the first `$monitor` is ignored
 bug "strobe_and_monitor/monitor_function_side_effect" #504 illegal code accepted
 bug "strobe_and_monitor/monitoron_at_once" #812 `$monitoron` displays at the end of the step, not immediately
 bug "strobe_and_monitor/monitoron_display_due" #812 `$monitoron` displays at the end of the step, not immediately

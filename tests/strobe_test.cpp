@@ -110,3 +110,35 @@ TEST_CASE("a $monitor without arguments leaves the active list running") {
         endmodule
     )") == "a=0\na=1\n");
 }
+
+// LRM 21.2.3. The monitor flag is on at the beginning of simulation, and only $monitoron and
+// $monitoroff change it. So $monitoroff before any list keeps the list silent until $monitoron.
+TEST_CASE("$monitoroff before the first $monitor silences the list until $monitoron") {
+    CHECK(run_capture(R"(
+        module m;
+          int a;
+          initial begin
+            $monitoroff;
+            $monitor("%0t early %0d", $time, a);
+            #1 a = 1;
+            #1 $monitoron;
+            #1 $finish(0);
+          end
+        endmodule
+    )") == "2 early 1\n");
+}
+
+// LRM 21.2.3. A $monitor set up while the flag is off displays nothing until $monitoron.
+TEST_CASE("a $monitor set up while the flag is off displays at $monitoron") {
+    CHECK(run_capture(R"(
+        module m;
+          int a;
+          initial begin
+            $monitoroff;
+            $monitor("%0d: a=%0d", $time, a);
+            #10 $monitoron;
+            #10 $finish(0);
+          end
+        endmodule
+    )") == "10: a=0\n");
+}
