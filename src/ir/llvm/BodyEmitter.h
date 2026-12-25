@@ -10,6 +10,15 @@ namespace clotho::ir::backend {
 
 class BodyEmitter : private Emitter {
 public:
+    // The source of the instruction being lowered; invalid outside one.
+    [[nodiscard]] SourceSpan current_span() const override {
+        if (gen_inst_ == kNoGenInst) {
+            return {};
+        }
+        const auto i = static_cast<Index>(gen_inst_);
+        return SourceSpan{ ir_->loc(i), ir_->end(i) };
+    }
+
     explicit BodyEmitter(DesignEmitter& design, BodyKind kind = BodyKind::None)
       : Emitter(static_cast<EmitShared&>(design))
       , design_(design)
@@ -407,6 +416,10 @@ private:
     void lower_wait(ExtraIndex info);
 
     void lower_wait_edges(std::span<const WaitEdge> events, const SourceText* where = nullptr);
+
+    // Emit `body` for a wait edge, behind a test of the virtual-interface handle of an
+    // edge that may carry a null one.
+    void emit_where_bound(const WaitEdge& e, llvm::function_ref<void()> body);
 
     void emit_arm_wake_word();
 
@@ -1400,6 +1413,8 @@ private:
     void emit_divzero_check(llvm::Value* divisor_zero);
 
     void lower_tagged_check(Index i);
+    void lower_report_if(Index i);
+    void emit_report_when(llvm::Value* hit, llvm::FunctionCallee report, Index at);
 
     llvm::Constant* tagged_site_global(const SourceText& at, const TaggedCheckInfo& info);
 
@@ -1514,7 +1529,8 @@ private:
                                  uint32_t    slice,
                                  Index       slice_base,
                                  Index       slice_end,
-                                 const char* task);
+                                 const char* task,
+                                 Access      access);
 
     void finish_mem_load(const MemTarget& t, llvm::Value* changed, const char* prefix);
 

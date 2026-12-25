@@ -181,6 +181,37 @@ void BodyEmitter::emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueI
       is_write);
 }
 
+void BodyEmitter::lower_report_if(Index i) {
+    const auto& p = ir_->payload(i).op_imm;
+    switch (static_cast<ReportKind>(p.imm)) {
+        case ReportKind::QueryDimForbidden:
+            if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
+                return;
+            }
+            emit_report_when(
+              b_.CreateNot(b_.CreateIsNull(must_of(value_of(p.op), type_of(p.op).four_state))),
+              RUNTIME_FN(rt_query_dim_report),
+              i);
+            return;
+    }
+}
+
+// A cold branch that calls `report` with the source position of `at` and the time when
+// `hit` is true, and carries on.
+void BodyEmitter::emit_report_when(llvm::Value* hit, llvm::FunctionCallee report, Index at) {
+    auto* fn   = b_.GetInsertBlock()->getParent();
+    auto* bad  = llvm::BasicBlock::Create(ctx_, "report.bad", fn);
+    auto* cont = llvm::BasicBlock::Create(ctx_, "report.ok", fn);
+    auto* br   = b_.CreateCondBr(hit, bad, cont);
+    br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
+
+    b_.SetInsertPoint(bad);
+    llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
+    b_.CreateCall(report, { loc_global(loc_text(at)), now });
+    b_.CreateBr(cont);
+    b_.SetInsertPoint(cont);
+}
+
 // Emitted before the access so the report fires regardless of whether the access proceeds.
 void BodyEmitter::emit_bounds_report(const BoundsCheck& bc, bool is_write) {
     auto* fn   = b_.GetInsertBlock()->getParent();
@@ -244,20 +275,9 @@ void BodyEmitter::emit_null_handle_check(llvm::Value* handle, Index at, NullKind
 }
 
 void BodyEmitter::emit_divzero_check(llvm::Value* divisor_zero) {
-    if (!sanitizer_on(config_.sanitizers, Sanitizer::DivZero)) {
-        return;
+    if (sanitizer_on(config_.sanitizers, Sanitizer::DivZero)) {
+        emit_report_when(divisor_zero, RUNTIME_FN(rt_divzero_report), cur_inst_);
     }
-    auto* fn   = b_.GetInsertBlock()->getParent();
-    auto* bad  = llvm::BasicBlock::Create(ctx_, "divzero.bad", fn);
-    auto* cont = llvm::BasicBlock::Create(ctx_, "divzero.ok", fn);
-    auto* br   = b_.CreateCondBr(divisor_zero, bad, cont);
-    br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
-
-    b_.SetInsertPoint(bad);
-    llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
-    b_.CreateCall(RUNTIME_FN(rt_divzero_report), { loc_global(loc_text(cur_inst_)), now });
-    b_.CreateBr(cont);
-    b_.SetInsertPoint(cont);
 }
 
 // Emitted only under CLOTHO_EXTRA_ASSERTS.

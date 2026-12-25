@@ -251,3 +251,28 @@ TEST_CASE("associative array literal: unsupported shapes are rejected") {
         endmodule
     )").find("aggregate value element") != std::string::npos);
 }
+
+// LRM 6.21, 10.4.2: a nonblocking assignment to an automatic variable or to an
+// element of a dynamically sized array is illegal as an element of a pattern too.
+TEST_CASE("nonblocking pattern assignment rejects a queue element and an automatic variable") {
+    CHECK(reject(R"(
+        module m;
+            typedef struct { int x, y; } s_t;
+            s_t v;
+            int q[$] = '{1};
+            int b;
+            initial '{q[0], b} <= v;
+        endmodule)")
+            .find("dynamically sized") != std::string::npos);
+    CHECK(reject(R"(
+        module m;
+            typedef struct { int x, y; } s_t;
+            s_t v;
+            initial begin
+                automatic int a;
+                int b;
+                '{a, b} <= v;
+            end
+        endmodule)")
+            .find("automatic variable") != std::string::npos);
+}

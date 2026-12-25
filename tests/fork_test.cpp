@@ -916,3 +916,24 @@ TEST_CASE("fork: children of two calls of a static function share its return var
     )");
     CHECK(out == "child f=2\nchild f=2\n");
 }
+
+// The process that forks initializes a `fork` block's variables before it spawns a child
+// (LRM 9.3.2), so an `@*` reads what their initializers read (9.4.2.2).
+TEST_CASE("fork: a block item initializer is in the sensitivity of @*") {
+    const std::string out = test::run_capture(R"(
+        module m;
+            int b = 0, y;
+            always @* begin
+                fork
+                    automatic int t = b;
+                    y = t;
+                join
+            end
+            initial begin
+                #1 b = 3;
+                #1 $display("%0d", y);
+            end
+        endmodule
+    )");
+    CHECK(out == "3\n");
+}

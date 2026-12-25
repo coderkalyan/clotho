@@ -1263,7 +1263,7 @@ ir::Operand Lowerer::lower_container_element_value(const Expression& val,
 }
 
 // What a container built-in method does to its receiver (LRM 7.9 / 7.10 / 7.12).
-Access Lowerer::method_access(std::string_view name) {
+Access method_access(std::string_view name) {
     const bool writes = name == "push_back" || name == "push_front" || name == "pop_back" || name == "pop_front" ||
                         name == "insert" || name == "delete" || name == "reverse" || name == "sort" ||
                         name == "rsort" || name == "shuffle" || name == "new";
@@ -1991,15 +1991,15 @@ void Lowerer::unpack_stream_dest(const AssignTarget& target,
                                  WriteWhen           when) {
     const Expression& d = *target.expr;
     if (is_string_expr(d) || is_queue(d) || is_dyn_array(d)) {
-        if (when.timing != nullptr) {
-            // TODO: a string / queue / dynamic-array operand of an intra-timed
-            // streaming target. The greedy destination is rebuilt in place from
-            // the trimmed stream (it resizes a container, writes it, then fills
-            // it), which is not one deferrable leaf store; it needs the deferred
-            // record's owned-handle tail class
+        if (when.at == hir::When::Nonblocking) {
+            // TODO: a string / queue / dynamic-array operand of a nonblocking streaming
+            // target. The greedy destination is rebuilt in place from the trimmed stream
+            // (unpack_stream_dynamic_dest: it resizes a container, writes it, then fills
+            // it), which is not one deferrable leaf store; a timed update needs the
+            // deferred record's owned-handle tail class
             // (docs/design/intra-assignment-timing.md, R3).
-            unsupported("intra-assignment timing on a streaming target with a string, "
-                        "queue or dynamic-array operand is not supported");
+            unsupported("a nonblocking assignment to a streaming target with a string, queue or "
+                        "dynamic-array operand is not supported");
         }
         const uint32_t bits = u.dyn_taken ? 0 : u.dyn_bits;
         u.dyn_taken         = true;
