@@ -1236,3 +1236,187 @@ TEST_CASE("a coverpoint declared integral or cast over an enum uses that type's 
     )")
             .find("'with' filter") != std::string::npos);
 }
+
+// Covergroup definition errors are reported at the offending option, bin or
+// coverpoint instead of at `new`, including inside classes and parameterized
+// modules, and reported once when constructed more than once or specialized twice.
+TEST_CASE("covergroup definition errors are reported at their own line") {
+    const auto error_count = [](const LowerResult& r) {
+        size_t n = 0;
+        for (const Diagnostic& d : r.diagnostics) {
+            if (d.severity == Severity::Error) {
+                ++n;
+            }
+        }
+        return n;
+    };
+
+    SUBCASE("variable bin bound points at the bin, not new") {
+        const LowerResult r = lower_text("module t;\n"
+                                         "  bit [3:0] a;\n"
+                                         "  int lim = 3;\n"
+                                         "  covergroup cg;\n"
+                                         "    cp: coverpoint a {\n"
+                                         "      bins b = {[0:lim]};\n"
+                                         "    }\n"
+                                         "  endgroup\n"
+                                         "  cg c;\n"
+                                         "  initial c = new;\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        CHECK(error_count(r) == 1);
+        const std::string d = r.diagnostic_text();
+        CHECK(d.find(":6:") != std::string::npos);
+        CHECK(d.find(":10:") == std::string::npos);
+        CHECK(d.find("bin bound names a variable") != std::string::npos);
+    }
+
+    SUBCASE("multiple new calls report one error at the bin") {
+        const LowerResult r = lower_text("module t;\n"
+                                         "  bit [3:0] a;\n"
+                                         "  int lim = 3;\n"
+                                         "  covergroup cg;\n"
+                                         "    cp: coverpoint a {\n"
+                                         "      bins b = {[0:lim]};\n"
+                                         "    }\n"
+                                         "  endgroup\n"
+                                         "  cg c1, c2;\n"
+                                         "  initial c1 = new;\n"
+                                         "  initial c2 = new;\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        CHECK(error_count(r) == 1);
+        CHECK(r.diagnostic_text().find(":6:") != std::string::npos);
+    }
+
+    SUBCASE("parameterized module instantiated twice reports one error at the bin") {
+        const LowerResult r = lower_text("module sub #(parameter int W = 4);\n"
+                                         "  bit [W-1:0] a;\n"
+                                         "  int lim = 3;\n"
+                                         "  covergroup cg;\n"
+                                         "    cp: coverpoint a {\n"
+                                         "      bins b = {[0:lim]};\n"
+                                         "    }\n"
+                                         "  endgroup\n"
+                                         "  cg c;\n"
+                                         "  initial c = new;\n"
+                                         "endmodule\n"
+                                         "module t;\n"
+                                         "  sub #(4) u1();\n"
+                                         "  sub #(4) u2();\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        CHECK(error_count(r) == 1);
+        CHECK(r.diagnostic_text().find(":6:") != std::string::npos);
+    }
+
+    SUBCASE("embedded covergroup error points inside the class definition") {
+        const LowerResult r = lower_text("module t;\n"
+                                         "  class C;\n"
+                                         "    bit [3:0] a;\n"
+                                         "    int lim = 3;\n"
+                                         "    covergroup cg;\n"
+                                         "      cp: coverpoint a {\n"
+                                         "        bins b = {[0:lim]};\n"
+                                         "      }\n"
+                                         "    endgroup\n"
+                                         "    function new(); cg = new; endfunction\n"
+                                         "  endclass\n"
+                                         "  initial begin C c1 = new; C c2 = new; end\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        CHECK(error_count(r) == 1);
+        const std::string d = r.diagnostic_text();
+        CHECK(d.find(":7:") != std::string::npos);
+        CHECK(d.find(":10:") == std::string::npos);
+    }
+
+    SUBCASE("negative type_option.weight points at the option") {
+        const LowerResult r = lower_text("module t;\n"
+                                         "  bit [3:0] a;\n"
+                                         "  covergroup cg;\n"
+                                         "    type_option.weight = -1;\n"
+                                         "    cp: coverpoint a;\n"
+                                         "  endgroup\n"
+                                         "  cg c;\n"
+                                         "  initial c = new;\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        CHECK(error_count(r) == 1);
+        const std::string d = r.diagnostic_text();
+        CHECK(d.find(":4:") != std::string::npos);
+        CHECK(d.find(":8:") == std::string::npos);
+    }
+
+    SUBCASE("zero bin count, set expression and with expression point at their lines") {
+        const LowerResult zero = lower_text("module t;\n"
+                                            "  bit [3:0] a;\n"
+                                            "  covergroup cg;\n"
+                                            "    cp: coverpoint a {\n"
+                                            "      bins b[0] = {[0:3]};\n"
+                                            "    }\n"
+                                            "  endgroup\n"
+                                            "  cg c;\n"
+                                            "  initial c = new;\n"
+                                            "endmodule\n");
+        REQUIRE(!zero.ok);
+        CHECK(zero.diagnostic_text().find(":5:") != std::string::npos);
+
+        const LowerResult set_e = lower_text("module t;\n"
+                                             "  bit [3:0] a;\n"
+                                             "  int arr[2] = '{1, 2};\n"
+                                             "  covergroup cg;\n"
+                                             "    cp: coverpoint a {\n"
+                                             "      bins b = arr;\n"
+                                             "    }\n"
+                                             "  endgroup\n"
+                                             "  cg c;\n"
+                                             "  initial c = new;\n"
+                                             "endmodule\n");
+        REQUIRE(!set_e.ok);
+        CHECK(set_e.diagnostic_text().find(":6:") != std::string::npos);
+
+        const LowerResult with_e = lower_text("module t;\n"
+                                              "  bit [3:0] a;\n"
+                                              "  int lim = 3;\n"
+                                              "  covergroup cg;\n"
+                                              "    cp: coverpoint a {\n"
+                                              "      bins b = {[0:7]} with (item < lim);\n"
+                                              "    }\n"
+                                              "  endgroup\n"
+                                              "  cg c;\n"
+                                              "  initial c = new;\n"
+                                              "endmodule\n");
+        REQUIRE(!with_e.ok);
+        CHECK(with_e.diagnostic_text().find(":6:") != std::string::npos);
+    }
+
+    SUBCASE("negative auto_bin_max points at the coverpoint that needs auto bins") {
+        const LowerResult r = lower_text("module t;\n"
+                                         "  bit [2:0] a;\n"
+                                         "  covergroup cg;\n"
+                                         "    option.auto_bin_max = -1;\n"
+                                         "    cp: coverpoint a;\n"
+                                         "  endgroup\n"
+                                         "  cg c;\n"
+                                         "  initial c = new;\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        CHECK(r.diagnostic_text().find(":5:") != std::string::npos);
+    }
+
+    SUBCASE("embedded covergroup constructed outside a class method points at new") {
+        const LowerResult r = lower_text("module t;\n"
+                                         "  class C;\n"
+                                         "    bit [3:0] a;\n"
+                                         "    covergroup cg; cp: coverpoint a; endgroup\n"
+                                         "  endclass\n"
+                                         "  initial begin\n"
+                                         "    C c = new;\n"
+                                         "    c.cg = new;\n"
+                                         "  end\n"
+                                         "endmodule\n");
+        REQUIRE(!r.ok);
+        CHECK(r.diagnostic_text().find(":8:") != std::string::npos);
+    }
+}

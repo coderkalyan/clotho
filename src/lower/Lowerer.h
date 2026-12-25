@@ -1752,7 +1752,14 @@ private:
             // %m and, worse, make a later `disable` believe it is inside a block
             // it is not (lower_disable searches this stack).
             named_blocks_.clear();
-            diags_.push_back(e.diagnostic());
+            const Diagnostic d   = e.diagnostic();
+            const bool       dup = std::ranges::any_of(diags_, [&](const Diagnostic& prev) {
+                return prev.severity == d.severity && prev.span.start == d.span.start && prev.code == d.code &&
+                       prev.message == d.message;
+            });
+            if (!dup) {
+                diags_.push_back(d);
+            }
             poisoned_ = true;
         }
     }
@@ -6910,7 +6917,8 @@ private:
     // Keyed on the CovergroupType symbol, so one declaration lowered once per
     // enclosing instance gets one entry per instance -- which is what makes the
     // model's coverpoint expressions belong to the right instance's signals.
-    ankerl::unordered_dense::map<const slang::ast::CovergroupType*, CoverDecl> cover_decls_;
+    ankerl::unordered_dense::map<const slang::ast::CovergroupType*, CoverDecl>  cover_decls_;
+    ankerl::unordered_dense::map<const slang::ast::CovergroupType*, LowerError> cover_failed_;
     // Bodies reserved by compute_vtable but not yet lowered, and the flag that says
     // to reserve rather than build. Set only while a vtable is being filled, which
     // is the one place a body build hangs off lowering a TYPE; every other

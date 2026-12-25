@@ -68,6 +68,16 @@ const Expression& peel_implicit(const Expression& e, bool integral_or_real_only)
     return *cur;
 }
 
+// Return `r` when valid, otherwise keep `fallback` so a synthetic AST node
+// never blanks out the enclosing definition item's diagnostic location.
+slang::SourceRange valid_range(slang::SourceRange r, slang::SourceRange fallback) {
+    return r.start() ? r : fallback;
+}
+
+slang::SourceRange loc_range(slang::SourceLocation loc, slang::SourceRange fallback) {
+    return loc ? slang::SourceRange{ loc, loc } : fallback;
+}
+
 } // namespace
 
 // Fold one covergroup expression to an integer, in the covergroup's own scope.
@@ -78,6 +88,7 @@ const Expression& peel_implicit(const Expression& e, bool integral_or_real_only)
 // covergroup_expression, which may not name a variable; the value of a coverage option
 // is a plain expression, so a variable there is legal and merely unsupported.
 int64_t Lowerer::cover_const(const Expression& e, const char* what, CoverExpr kind) {
+    const Restore<slang::SourceRange> at(cur_range_, valid_range(e.sourceRange, cur_range_));
     const slang::ConstantValue cv = fold_const(e, Fold::Required);
     if (!cv.isInteger()) {
         if (kind == CoverExpr::Covergroup) {
@@ -97,6 +108,7 @@ int64_t Lowerer::cover_const(const Expression& e, const char* what, CoverExpr ki
 }
 
 void Lowerer::require_covergroup_expression(const Expression& e, const char* what) {
+    const Restore<slang::SourceRange> at(cur_range_, valid_range(e.sourceRange, cur_range_));
     CoverVariableScan scan;
     e.visit(scan);
     if (scan.names_variable) {
@@ -116,6 +128,7 @@ void Lowerer::require_covergroup_expression(const Expression& e, const char* wha
 // evaluated by the covergroup's constructor, which is the mechanism covergroup formals
 // would use too (refused below). Everything that reaches here must fold.
 std::string Lowerer::cover_const_string(const Expression& e, const char* what) {
+    const Restore<slang::SourceRange> at(cur_range_, valid_range(e.sourceRange, cur_range_));
     const slang::ConstantValue cv = fold_const(e, Fold::Required);
     if (!cv.isString()) {
         unsupported(std::string("a non-constant ") + what + " is not supported");
@@ -169,6 +182,7 @@ uint64_t Lowerer::cover_cast(uint64_t v, const CoverSpace& s) {
 }
 
 Lowerer::CoverBound Lowerer::cover_bound(const Expression& e, const char* what, const CoverSpace& s) {
+    const Restore<slang::SourceRange> at(cur_range_, valid_range(e.sourceRange, cur_range_));
     // Beyond every coverpoint type on either side.
     constexpr CoverWide kFar = CoverWide{ 1 } << 66;
     // slang binds a range-list value as one assigned to the coverpoint's type, and 19.5.7
@@ -293,6 +307,7 @@ std::vector<ir::CoverRange> Lowerer::cover_ranges_of(const slang::ast::CoverageB
         if (e == nullptr) {
             continue;
         }
+        const Restore<slang::SourceRange> elem_at(cur_range_, valid_range(e->sourceRange, cur_range_));
         if (e->kind == ExpressionKind::ValueRange) {
             const auto& vr = e->as<slang::ast::ValueRangeExpression>();
             if (vr.rangeKind != slang::ast::ValueRangeKind::Simple) {
@@ -426,6 +441,7 @@ void Lowerer::cover_expand_bin(const slang::ast::CoverageBinSymbol& bin,
                                const CoverSpace&                    space,
                                const CoverOpts&                     opts,
                                ir::CoverPoint&                      cp) {
+    const Restore<slang::SourceRange> bin_at(cur_range_, loc_range(bin.location, cur_range_));
     const std::string name = std::string(bin.name);
     if (bin.isWildcard) {
         // TODO: `wildcard bins` (LRM 19.5.4). The bin becomes a (mask, pattern)
@@ -439,11 +455,13 @@ void Lowerer::cover_expand_bin(const slang::ast::CoverageBinSymbol& bin,
         unsupported("a transition coverage bin is not supported");
     }
     if (const Expression* set = bin.getSetCoverageExpr()) {
+        const Restore<slang::SourceRange> at(cur_range_, valid_range(set->sourceRange, cur_range_));
         require_covergroup_expression(*set, "bin set expression");
         // TODO: set-expression bins (LRM 19.5.1.2): `bins b = <array expr>`.
         unsupported("a set-expression coverage bin is not supported");
     }
     if (const Expression* with = bin.getWithExpr()) {
+        const Restore<slang::SourceRange> at(cur_range_, valid_range(with->sourceRange, cur_range_));
         require_covergroup_expression(*with, "bin 'with' expression");
         // TODO: `bins b[] = cp with (item ...)` (LRM 19.5.1.1). Filtering needs
         // the candidate value enumerated against a predicate at construction.
@@ -452,7 +470,8 @@ void Lowerer::cover_expand_bin(const slang::ast::CoverageBinSymbol& bin,
     if (bin.getCrossSelectExpr() != nullptr) {
         unsupported("a cross coverage bin is not supported");
     }
-    if (bin.getIffExpr() != nullptr) {
+    if (const Expression* iff = bin.getIffExpr()) {
+        const Restore<slang::SourceRange> at(cur_range_, valid_range(iff->sourceRange, cur_range_));
         // TODO: a per-bin `iff` guard (LRM 19.5.1). It is a run-time predicate
         // per bin, so it belongs in the generated sample body once the bin
         // identity crosses back from the runtime.
@@ -501,6 +520,7 @@ void Lowerer::cover_expand_bin(const slang::ast::CoverageBinSymbol& bin,
     // `bins b[N]`: N bins named b[0]..b[N-1], with the values distributed
     // B = max(1, floor(nvals / N)) at a time and the remainder in the last
     // occupied bin (LRM 19.5.1's worked example).
+    const Restore<slang::SourceRange> n_at(cur_range_, valid_range(nexpr->sourceRange, cur_range_));
     const int64_t n = cover_const(*nexpr, "coverage bin count", CoverExpr::Covergroup);
     if (n <= 0) {
         unsupported("a coverage bin array count must be positive");
@@ -592,8 +612,9 @@ void Lowerer::cover_auto_bins(const slang::ast::Type& type,
 // option assignment when the covergroup is instantiated and a per-instance
 // value would have to live in the instance record.
 void Lowerer::cover_apply_option(const slang::ast::CoverageOptionSetter& set, CoverOpts& opts) {
-    const std::string_view name  = set.getName();
-    const Expression&      whole = set.getExpression();
+    const std::string_view            name  = set.getName();
+    const Expression&                 whole = set.getExpression();
+    const Restore<slang::SourceRange> at(cur_range_, valid_range(whole.sourceRange, cur_range_));
     if (whole.bad()) {
         unresolved_reference();
     }
@@ -700,97 +721,108 @@ uint32_t Lowerer::cover_type_of(const slang::ast::CovergroupType& cgt) {
     if (const auto it = cover_decls_.find(&cgt); it != cover_decls_.end()) {
         return it->second.type_idx;
     }
-    if (cgt.getBaseGroup() != nullptr) {
-        // TODO: `covergroup extends` (LRM 19.4.1). Inherited members arrive as
-        // TransparentMemberSymbol wrappers, coverpoints override by name, and a
-        // derived group is a separate type for get_coverage().
-        unsupported("a derived covergroup (LRM 19.4.1) is not supported");
+    if (const auto it = cover_failed_.find(&cgt); it != cover_failed_.end()) {
+        throw it->second;
     }
-    if (!cgt.getArguments().empty()) {
-        // TODO: covergroup formals (LRM 19.3). An `input` formal is a value
-        // captured at construction; a `ref` formal tracks the actual, which
-        // needs the instance record to carry the storage a coverpoint re-reads.
-        unsupported("covergroup arguments are not supported");
-    }
-    const slang::ast::CovergroupBodySymbol& body = cgt.getBody();
-    const slang::ast::SubroutineSymbol*     samp = nullptr;
-    if (const Symbol* s = body.find("sample"); s != nullptr && s->kind == SymbolKind::Subroutine) {
-        samp = &s->as<slang::ast::SubroutineSymbol>();
-    }
-    if (samp != nullptr && !samp->getArguments().empty()) {
-        // TODO: `with function sample(args)` (LRM 19.8.1). The formals become
-        // the sample body's own, and a coverpoint may name one -- which is the
-        // shape a UVM monitor uses to sample values it holds locally.
-        unsupported("a covergroup with a custom sample method (LRM 19.8.1) is not supported");
-    }
-
-    ir::CoverType ct;
-    ct.name   = cover_group_name(cgt);
-    ct.banner = banner_at(cgt.location);
-    CoverOpts gopts;
-    for (const slang::ast::CoverageOptionSetter& set : body.options) {
-        cover_apply_option(set, gopts);
-    }
-    ct.weight       = gopts.weight;
-    ct.type_weight  = gopts.type_weight;
-    ct.type_goal    = gopts.type_goal;
-    ct.goal         = gopts.goal;
-    ct.per_instance = gopts.per_instance;
-    ct.inst_name    = gopts.name;
-    ct.inst_comment = gopts.comment;
-    ct.type_comment = gopts.type_comment;
-    ct.at_least     = gopts.at_least;
-
-    std::vector<const slang::ast::CoverpointSymbol*> points;
-    for (const Symbol& m : body.members()) {
-        switch (m.kind) {
-            case SymbolKind::Coverpoint:
-                points.push_back(&m.as<slang::ast::CoverpointSymbol>());
-                break;
-            case SymbolKind::CoverCross:
-                // TODO: `cross` (LRM 19.6). The cartesian product of target bins
-                // plus the binsof / intersect / with select algebra; see
-                // docs/design/functional-coverage.md.
-                unsupported("cross coverage (LRM 19.6) is not supported");
-            case SymbolKind::TransparentMember:
-                // Only a derived covergroup has these, and that is refused above.
-                unsupported("an inherited covergroup member is not supported");
-            default:
-                // slang pre-populates the body with `option` / `type_option`
-                // properties and the six built-in methods; nothing else is
-                // behavioral.
-                break;
+    const Restore<slang::SourceRange> cg_at(cur_range_, loc_range(cgt.location, cur_range_));
+    try {
+        if (cgt.getBaseGroup() != nullptr) {
+            // TODO: `covergroup extends` (LRM 19.4.1). Inherited members arrive as
+            // TransparentMemberSymbol wrappers, coverpoints override by name, and a
+            // derived group is a separate type for get_coverage().
+            unsupported("a derived covergroup (LRM 19.4.1) is not supported");
         }
-    }
-    if (points.empty()) {
-        // LRM 19.11: a covergroup with no coverpoints or crosses has a zero
-        // denominator, which is legal and scores 0.0 (or 100.0 at weight 0).
-        // Nothing to refuse -- the runtime implements that table.
-    }
-    std::vector<CoverOpts> point_opts;
-    for (const slang::ast::CoverpointSymbol* cp : points) {
-        CoverOpts resolved;
-        ct.points.push_back(cover_point_model(*cp, gopts, resolved));
-        point_opts.push_back(std::move(resolved));
-    }
+        if (!cgt.getArguments().empty()) {
+            // TODO: covergroup formals (LRM 19.3). An `input` formal is a value
+            // captured at construction; a `ref` formal tracks the actual, which
+            // needs the instance record to carry the storage a coverpoint re-reads.
+            unsupported("covergroup arguments are not supported");
+        }
+        const slang::ast::CovergroupBodySymbol& body = cgt.getBody();
+        const slang::ast::SubroutineSymbol*     samp = nullptr;
+        if (const Symbol* s = body.find("sample"); s != nullptr && s->kind == SymbolKind::Subroutine) {
+            samp = &s->as<slang::ast::SubroutineSymbol>();
+        }
+        if (samp != nullptr && !samp->getArguments().empty()) {
+            // TODO: `with function sample(args)` (LRM 19.8.1). The formals become
+            // the sample body's own, and a coverpoint may name one -- which is the
+            // shape a UVM monitor uses to sample values it holds locally.
+            unsupported("a covergroup with a custom sample method (LRM 19.8.1) is not supported");
+        }
 
-    const uint32_t idx = static_cast<uint32_t>(module_.cover_types.size());
-    module_.cover_types.push_back(std::move(ct));
-    own_cover_type(idx, cgt);
-    // Insert BEFORE building the sample body: a coverpoint expression cannot
-    // reach this covergroup, but the body build reads cover_decls_ for the
-    // index, and an exception from it must not leave a half-built entry that a
-    // later `new` of the same type would reuse.
-    cover_decls_.emplace(&cgt,
-                         CoverDecl{ .type_idx   = idx,
-                                    .sample     = ir::FunctionId{},
-                                    .points     = points,
-                                    .group      = gopts,
-                                    .point_opts = std::move(point_opts) });
-    const ir::FunctionId sid  = build_cover_sample(cgt, idx, points);
-    cover_decls_[&cgt].sample = sid;
-    cover_event_process(cgt, idx, sid);
-    return idx;
+        ir::CoverType ct;
+        ct.name   = cover_group_name(cgt);
+        ct.banner = banner_at(cgt.location);
+        CoverOpts gopts;
+        for (const slang::ast::CoverageOptionSetter& set : body.options) {
+            cover_apply_option(set, gopts);
+        }
+        ct.weight       = gopts.weight;
+        ct.type_weight  = gopts.type_weight;
+        ct.type_goal    = gopts.type_goal;
+        ct.goal         = gopts.goal;
+        ct.per_instance = gopts.per_instance;
+        ct.inst_name    = gopts.name;
+        ct.inst_comment = gopts.comment;
+        ct.type_comment = gopts.type_comment;
+        ct.at_least     = gopts.at_least;
+
+        std::vector<const slang::ast::CoverpointSymbol*> points;
+        for (const Symbol& m : body.members()) {
+            const Restore<slang::SourceRange> mem_at(cur_range_, loc_range(m.location, cur_range_));
+            switch (m.kind) {
+                case SymbolKind::Coverpoint:
+                    points.push_back(&m.as<slang::ast::CoverpointSymbol>());
+                    break;
+                case SymbolKind::CoverCross:
+                    // TODO: `cross` (LRM 19.6). The cartesian product of target bins
+                    // plus the binsof / intersect / with select algebra; see
+                    // docs/design/functional-coverage.md.
+                    unsupported("cross coverage (LRM 19.6) is not supported");
+                case SymbolKind::TransparentMember:
+                    // Only a derived covergroup has these, and that is refused above.
+                    unsupported("an inherited covergroup member is not supported");
+                default:
+                    // slang pre-populates the body with `option` / `type_option`
+                    // properties and the six built-in methods; nothing else is
+                    // behavioral.
+                    break;
+            }
+        }
+        if (points.empty()) {
+            // LRM 19.11: a covergroup with no coverpoints or crosses has a zero
+            // denominator, which is legal and scores 0.0 (or 100.0 at weight 0).
+            // Nothing to refuse -- the runtime implements that table.
+        }
+        std::vector<CoverOpts> point_opts;
+        for (const slang::ast::CoverpointSymbol* cp : points) {
+            CoverOpts resolved;
+            ct.points.push_back(cover_point_model(*cp, gopts, resolved));
+            point_opts.push_back(std::move(resolved));
+        }
+
+        const uint32_t idx = static_cast<uint32_t>(module_.cover_types.size());
+        module_.cover_types.push_back(std::move(ct));
+        own_cover_type(idx, cgt);
+        // Insert BEFORE building the sample body: a coverpoint expression cannot
+        // reach this covergroup, but the body build reads cover_decls_ for the
+        // index, and an exception from it must not leave a half-built entry that a
+        // later `new` of the same type would reuse.
+        cover_decls_.emplace(&cgt,
+                             CoverDecl{ .type_idx   = idx,
+                                        .sample     = ir::FunctionId{},
+                                        .points     = points,
+                                        .group      = gopts,
+                                        .point_opts = std::move(point_opts) });
+        const ir::FunctionId sid  = build_cover_sample(cgt, idx, points);
+        cover_decls_[&cgt].sample = sid;
+        cover_event_process(cgt, idx, sid);
+        return idx;
+    } catch (const LowerError& e) {
+        cover_decls_.erase(&cgt);
+        cover_failed_.emplace(&cgt, e);
+        throw;
+    }
 }
 
 // One coverpoint's model. The coverage expression's own type decides the value
@@ -798,10 +830,12 @@ uint32_t Lowerer::cover_type_of(const slang::ast::CovergroupType& cgt) {
 // expression, or the declared coverpoint type when one is given).
 ir::CoverPoint Lowerer::cover_point_model(const slang::ast::CoverpointSymbol& cp, const CoverOpts& gopts,
                                           CoverOpts& resolved) {
+    const Restore<slang::SourceRange> cp_at(cur_range_, loc_range(cp.location, cur_range_));
     ir::CoverPoint out;
     out.name   = cp.name.empty() ? "cp" : std::string(cp.name);
     out.banner = banner_at(cp.location);
-    if (cp.getIffExpr() != nullptr) {
+    if (const Expression* iff = cp.getIffExpr()) {
+        const Restore<slang::SourceRange> iff_at(cur_range_, valid_range(iff->sourceRange, cur_range_));
         // TODO: a coverpoint `iff` guard (LRM 19.5). It is one predicate around
         // the sample of this coverpoint, evaluated live at the sample point --
         // the design document records that decision; what is missing is only
@@ -1040,6 +1074,7 @@ ir::FunctionId Lowerer::build_cover_sample(const slang::ast::CovergroupType&    
         for (uint32_t k = 0; k < points.size(); ++k) {
             const slang::ast::CoverpointSymbol& cp = *points[k];
             const Expression&                   ce = cp.getCoverageExpr();
+            const Restore<slang::SourceRange>   cp_at(cur_range_, valid_range(ce.sourceRange, cur_range_));
             const CoverSpace                    sp = cover_space_of(cp.getType());
             const ir::Index                     v  = lower_expr(ce, b);
             // The value crosses the ABI as one unsigned word; a signed
@@ -1086,6 +1121,7 @@ void Lowerer::cover_event_process(const slang::ast::CovergroupType& cgt, uint32_
         // No coverage event: sampling is procedural, through sample().
         return;
     }
+    const Restore<slang::SourceRange> ev_at(cur_range_, valid_range(ev->sourceRange, cur_range_));
     if (is_embedded(cgt)) {
         // TODO: a coverage event on a class-embedded covergroup (LRM 19.4's
         // `covergroup cov1 @m_z;`). The event is a property of an object that
@@ -1630,6 +1666,16 @@ const Expression& peel_implicit(const Expression& e, bool integral_or_real_only)
         cur = &conv->operand();
     }
     return *cur;
+}
+
+// Return `r` when valid, otherwise keep `fallback` so a synthetic AST node
+// never blanks out the enclosing definition item's diagnostic location.
+slang::SourceRange valid_range(slang::SourceRange r, slang::SourceRange fallback) {
+    return r.start() ? r : fallback;
+}
+
+slang::SourceRange loc_range(slang::SourceLocation loc, slang::SourceRange fallback) {
+    return loc ? slang::SourceRange{ loc, loc } : fallback;
 }
 
 } // namespace clotho::lower
