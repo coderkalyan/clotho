@@ -165,7 +165,7 @@ Emitter::LoweredBody DesignEmitter::lower_subroutine(FunctionId id) {
     } else {
         BodyEmitter(*this, BodyKind::Function).lower_function(id);
     }
-    emit_block_commits(body);
+    emit_nba_commits(body);
     return body;
 }
 

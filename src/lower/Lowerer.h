@@ -2985,6 +2985,27 @@ private:
                         std::optional<ir::OverrideKind> apply,
                         const std::optional<ir::Place>& state_lv,
                         PredFn                          pred_fn) {
+        // The re-eval runs as its own continuous process with no frame locals,
+        // so clear fn_ctx_ and expose any mirrored static formals as signals.
+        FnCtx* const                    saved_fn = fn_ctx_;
+        const Restore<FnCtx*>           no_fn(fn_ctx_, nullptr);
+        std::vector<const ValueSymbol*> added_mirrors;
+        struct RestoreMirrors {
+            ankerl::unordered_dense::map<const ValueSymbol*, ir::Signal>& map;
+            std::vector<const ValueSymbol*>&                              added;
+            ~RestoreMirrors() {
+                for (const ValueSymbol* vs : added) {
+                    map.erase(vs);
+                }
+            }
+        } restore_mirrors{ sigmap_, added_mirrors };
+        if (saved_fn != nullptr) {
+            for (const auto& [fa, sig] : saved_fn->formal_mirrors) {
+                if (sigmap_.try_emplace(fa, sig).second) {
+                    added_mirrors.push_back(fa);
+                }
+            }
+        }
         hir::Builder    rb(module_);
         const ir::Index pred = pred_fn(rb);
         rb.open_region();
@@ -6303,9 +6324,15 @@ private:
 
     ir::Signal declare_static_local(const ValueSymbol& vs);
 
-    // The signal a dump shows for formal `fa` of the static subroutine `sub`, or
-    // nullopt when it has none (static_formal_dumped).
-    std::optional<ir::Signal> declare_static_formal(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa);
+    // The signal mirroring formal `fa` of the static subroutine `sub`, or nullopt
+    // when neither a dump (static_formal_dumped) nor `force_mirror` (for a `force`
+    // or procedural `assign` re-eval process, LRM 10.6.2, 13.3.1) requires one.
+    std::optional<ir::Signal> declare_static_formal(const SubroutineSymbol&     sub,
+                                                    const FormalArgumentSymbol& fa,
+                                                    bool                        force_mirror = false);
+
+    // Whether `fa`, a formal of `sub`, can be mirrored into a static signal.
+    bool static_formal_mirrorable(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa);
 
     // Whether a whole-design dump shows `fa`, a formal of `sub` (LRM 13.3.2,
     // 13.4.2: the formals of a static subroutine are static variables).

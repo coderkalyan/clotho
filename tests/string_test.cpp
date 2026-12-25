@@ -1895,6 +1895,125 @@ TEST_CASE("unique case over strings reports an overlap") {
     CHECK(run.err.find("unique") != std::string::npos);
 }
 
+// LRM 12.5: the case expression is evaluated once, before any item expression.
+// An item that mutates the selector variable must not affect later comparisons.
+TEST_CASE("case evaluates its selector once before any item expression") {
+    const std::string out = run_capture(R"(
+        module m;
+            string s;
+            int n;
+            int calls = 0;
+
+            function automatic string f(string x);
+                s = "changed";
+                return x;
+            endfunction
+
+            function automatic string sel_s();
+                calls++;
+                return "b";
+            endfunction
+
+            function automatic int fi(int x);
+                n = 99;
+                return x;
+            endfunction
+
+            function automatic int sel_i();
+                calls++;
+                return 2;
+            endfunction
+
+            initial begin
+                s = "b";
+                case (s)
+                    f("a"), "b": $display("1:match");
+                    default:     $display("1:default");
+                endcase
+
+                s = "b";
+                unique case (s)
+                    f("a"):  $display("2:bad");
+                    "b":     $display("2:match");
+                    default: $display("2:default");
+                endcase
+
+                s = "b";
+                priority case (s)
+                    f("a"):  $display("3:bad");
+                    "b":     $display("3:match");
+                    default: $display("3:default");
+                endcase
+
+                s = "b";
+                case (s) inside
+                    f("a"):  $display("4:bad");
+                    "b":     $display("4:match");
+                    default: $display("4:default");
+                endcase
+
+                calls = 0;
+                case (sel_s())
+                    "a":     $display("5:bad");
+                    "b":     $display("5:match %0d", calls);
+                    default: $display("5:default");
+                endcase
+
+                s = "b";
+                case (1 ? s : "z")
+                    f("a"), "b": $display("6:match");
+                    default:     $display("6:default");
+                endcase
+
+                n = 2;
+                case (n)
+                    fi(1), 2: $display("7:match");
+                    default:  $display("7:default");
+                endcase
+
+                n = 2;
+                unique case (n)
+                    fi(1):   $display("8:bad");
+                    2:       $display("8:match");
+                    default: $display("8:default");
+                endcase
+
+                n = 2;
+                priority case (n)
+                    fi(1):   $display("9:bad");
+                    2:       $display("9:match");
+                    default: $display("9:default");
+                endcase
+
+                n = 2;
+                case (n) inside
+                    fi(1):   $display("10:bad");
+                    2:       $display("10:match");
+                    default: $display("10:default");
+                endcase
+
+                calls = 0;
+                case (sel_i())
+                    1:       $display("11:bad");
+                    2:       $display("11:match %0d", calls);
+                    default: $display("11:default");
+                endcase
+
+                // A selector read in a loop reflects each iteration's value.
+                for (int i = 0; i < 2; i++) begin
+                    s = (i == 0) ? "a" : "b";
+                    case (s)
+                        "a": $display("12:a");
+                        "b": $display("12:b");
+                    endcase
+                end
+            end
+        endmodule
+    )");
+    CHECK(out == "1:match\n2:match\n3:match\n4:match\n5:match 1\n6:match\n"
+                 "7:match\n8:match\n9:match\n10:match\n11:match 1\n12:a\n12:b\n");
+}
+
 // -- A string in a wait, an event control and a sensitivity list (LRM 9.4.2, 9.4.3) --
 //
 // A string's value is its characters (LRM 6.16), so a store that leaves them as they

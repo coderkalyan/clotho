@@ -36,6 +36,32 @@ public:
 
     void emit_block_commit_fn(BlockCommit& block, const std::string& name);
 
+    LogLeaf      log_leaf(const LValueInfo& lv, LogLeaf leaf, const NbaHold& hold);
+    llvm::Value* log_append(const LogLeaf& leaf, const LValueInfo& lv, llvm::Value* dest);
+    bool         written_by_handle(const LValueInfo& lv);
+    void         log_bits(const LValue& lv, Plane rhs, const NbaHold& hold);
+    void         log_string(const LValue& lv, Index rhs);
+    void         log_container(Index i);
+    // How the readers of the signal a record writes learn of its update.
+    enum class LogWake : uint8_t {
+        Edges,  // now, by the edges of its one packed value
+        Change, // now, as one change
+        Pass,   // after the pass, once for all its changes
+        None,   // it has no readers
+    };
+    LogWake      log_wake(const LogCommit& log);
+    void         emit_log_commit_fn(const LogCommit& log);
+    void         emit_log_wake_fn(const LogCommit& log);
+    void         begin_log_fn(llvm::Function* fn);
+    // Makes the code that follows work in the instance `owner` of the records.
+    void enter_log_owner(const LogCommit& log, llvm::Value* owner);
+
+    template<auto M>
+    llvm::Value* nba_log_field() {
+        return b_.CreateStructGEP(
+          rt_mirror_literal<rt_nba_log_state>(), RUNTIME_VAR(rt_nba_log), rt_types::field_index<M>);
+    }
+
     // One C-callable thunk for a c_identifier, over the exports of it (one per scope that
     // exports it, in the order the design declares them).
     void emit_dpi_export(const std::vector<const DpiExport*>& targets);
@@ -75,14 +101,6 @@ private:
     // The id as an IR value: from the record of the owning instance, or an immediate when
     // no record describes the signal (code outside a group, signal of no instance).
     llvm::Value* id_value(Signal sig, IdFamily family, uint32_t id);
-
-    llvm::Value* arr_id_value(Signal sig);
-
-    llvm::Value* agg_id_value(Signal sig);
-
-    llvm::Value* handle_id_value(Signal sig);
-
-    llvm::Value* str_id_value(Signal sig);
 
     llvm::Value* intra_id_value(const LValue& lv);
 
@@ -138,8 +156,6 @@ private:
     void str_chg_after(const Guarded& lv, llvm::Value* snap);
 
     // -- Container roots --
-
-    void emit_gc_nba_queues();
 
     enum class GcRootOp : uint8_t { Add, Remove };
     void emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base);
@@ -829,7 +845,7 @@ private:
     llvm::Value* emit_nba_any_staged();
 
     // `region` is RT_TRACE_REG_NBA or RT_TRACE_REG_RE_NBA, the pass the commit is.
-    void emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t region);
+    void emit_nba_commit(llvm::Value* wheel, uint32_t region);
 
     void emit_active_run(llvm::Value* state, llvm::Value* wheel, const std::vector<llvm::Function*>& procs);
 
@@ -1141,14 +1157,6 @@ private:
 
     void emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type);
 
-    void emit_handle_whole_nba(Index i);
-
-    void emit_handle_whole_commit(Signal sig);
-
-    void emit_string_whole_nba(const LValue& lv, Index rhs);
-
-    void emit_string_whole_commit(Signal sig);
-
     static Access arg_access(ArgDir dir) {
         return dir == ArgDir::In ? Access::Read : Access::Create;
     }
@@ -1168,12 +1176,6 @@ private:
                                     llvm::Value*                 shape_no,
                                     llvm::Value*                 value,
                                     llvm::Value*                 mask);
-
-    void emit_agg_nba(const LValue& lv, Plane rhs);
-
-    void emit_agg_array_commit(Signal sig, llvm::Value* /*state*/);
-
-    void emit_array_nba(const LValue& lv, Plane rhs);
 
     llvm::Value* intra_pack_mm(const SignalSlot& s, Plane& rhs);
 
@@ -1200,8 +1202,6 @@ private:
     void emit_intra_commit(Signal sig);
 
     void emit_intra_agg_commit(Signal sig);
-
-    void emit_array_commit(Signal sig, llvm::Value* state);
 
     llvm::Value* merge_bits(llvm::Value* old, llvm::Value* ins, llvm::Value* off, llvm::Value* mask,
                             llvm::Value* nmask);
@@ -1614,6 +1614,9 @@ private:
     bool vcd_touch_bound(Signal sig);
 
     void vcd_touch_array(Signal sig);
+
+    // `element` is the address of the element of the array `sig` that was written.
+    void vcd_touch_element(Signal sig, llvm::Value* element);
 
     void vcd_touch_event_obj(llvm::Value* obj);
 
