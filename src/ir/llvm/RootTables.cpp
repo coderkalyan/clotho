@@ -383,7 +383,8 @@ void BodyEmitter::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function
             uint32_t org = RT_TRACE_ORG_PROCESS;
             if (any_member([](const Process& q) { return q.starts_after_procedures; })) {
                 org |= RT_TRACE_ORG_LATE;
-            } else if (p.activation != Activation::Reactive && any_member([](const Process& q) { return q.spawn_root; })) {
+            } else if (p.activation != Activation::Reactive &&
+                       any_member([](const Process& q) { return q.caller_kind == CallerKind::Allowed; })) {
                 org |= RT_TRACE_ORG_PROCEDURE;
             }
             if (p.self_start) {

@@ -1207,7 +1207,8 @@ void Lowerer::cover_event_process(const slang::ast::CovergroupType& cgt, uint32_
     const ir::ExtraSlice no_else = b.close_region();
     b.cond(fired, then_region, no_else, l);
 
-    add_process(ir::Process{ .activation = ir::Activation::Observed,
+    add_process(ir::Process{ .activation  = ir::Activation::Observed,
+                             .caller_kind = ir::CallerKind::Observed,
                              // Not a subscription -- an Observed process is resumed once per settled
                              // point, never woken by a net event. Kept as the record of which event
                              // delimits this covergroup's sampling.
