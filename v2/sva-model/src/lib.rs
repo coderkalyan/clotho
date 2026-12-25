@@ -11,7 +11,9 @@
 
 mod property;
 
-pub use property::{Property, Tail, TopLevel, Word, disabled, neutral, passes};
+pub use property::{
+    Antecedent, Property, SeqProperty, Tail, TopLevel, Word, disabled, neutral, passes,
+};
 
 /// An atomic proposition: an element of the set **P** of F.5.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

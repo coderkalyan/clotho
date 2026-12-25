@@ -13,8 +13,8 @@ use std::ops::Range;
 use common::{A, B, Bits, concat, constant, first_match, fusion, has, intersect, or, prop, repeat};
 use common::{sat, words};
 use sva_model::Letter::{Bottom, Top};
-use sva_model::{Bool, Letter, Prop, Property, Seq, Tail, TopLevel, Word};
-use sva_model::{disabled, neutral, passes, tight};
+use sva_model::{Antecedent, Bool, Letter, Prop, Property, Seq, SeqProperty, Tail};
+use sva_model::{TopLevel, Word, disabled, neutral, passes, tight};
 
 type W = Word<Bits>;
 
@@ -69,11 +69,11 @@ fn indices(w: &W) -> Range<usize> {
 }
 
 fn strong(r: Seq) -> Property {
-    Property::Strong(r)
+    Property::Strong(SeqProperty::new(r).expect("F.3.2 allows the sequence"))
 }
 
 fn weak(r: Seq) -> Property {
-    Property::Weak(r)
+    Property::Weak(SeqProperty::new(r).expect("F.3.2 allows the sequence"))
 }
 
 fn not(p: Property) -> Property {
@@ -81,6 +81,7 @@ fn not(p: Property) -> Property {
 }
 
 fn implies(r: Seq, p: Property) -> Property {
+    let r = Antecedent::new(r).expect("F.3.2 allows the sequence");
     Property::Implication(r, Box::new(p))
 }
 
@@ -365,16 +366,11 @@ fn a_property_takes_only_sequences_that_match_a_nonempty_word() {
     // (1'b1) intersect (1'b1 ##1 1'b1), which can never be matched (16.12.22).
     let never = || intersect(constant(true), concat(constant(true), constant(true)));
 
-    assert!(strong(a()).well_formed());
-    assert!(!strong(up_to_two()).well_formed());
-    assert!(!weak(up_to_two()).well_formed());
-    assert!(!weak(never()).well_formed());
+    assert!(SeqProperty::new(a()).is_some());
+    assert!(SeqProperty::new(up_to_two()).is_none());
+    assert!(SeqProperty::new(never()).is_none());
 
-    assert!(implies(up_to_two(), strong(a())).well_formed());
-    assert!(!implies(never(), strong(a())).well_formed());
-    assert!(!implies(Seq::Empty, strong(a())).well_formed());
-
-    assert!(!not(nexttime(strong(never()))).well_formed());
-    assert!(!until(strong(a()), accept_on(B, weak(never()))).well_formed());
-    assert!(!implies(a(), strong(never())).well_formed());
+    assert!(Antecedent::new(up_to_two()).is_some());
+    assert!(Antecedent::new(never()).is_none());
+    assert!(Antecedent::new(Seq::Empty).is_none());
 }
