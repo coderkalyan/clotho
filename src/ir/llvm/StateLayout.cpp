@@ -886,7 +886,8 @@ void DesignEmitter::assign_id_fields() {
             const bool one_list = f == static_cast<uint32_t>(IdFamily::Intra);
             for (const Signal sig : member) {
                 const auto si = static_cast<uint32_t>(sig);
-                if (slots_[si].vif_rec && id_val_[si][f] == no_id) {
+                if (slots_[si].vif_rec &&
+                    (id_val_[si][f] == no_id || (one_list && slots_[si].intra_ptr && !slots_[si].is_array))) {
                     id_val_[si][f] = rep;
                 }
             }

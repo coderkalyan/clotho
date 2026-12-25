@@ -437,6 +437,12 @@ private:
     uint64_t gc_store_bytes(const LValueInfo& lv) const;
 
     uint32_t intra_idx(Signal sig) const;
+
+    // The list that a write of `sig` by name files its record in. It is the list of
+    // intra_idx(sig), except that a scalar member which a handle also writes shares one
+    // list among all instances, so that its updates keep their order (LRM 4.6 b)).
+    // TODO: arrays and structs too (#923); their wakes by name need the instance's own list.
+    uint32_t          intra_list(Signal sig) const;
     bool              is_intra_target(Signal sig) const;
     llvm::StructType* intra_rec_ty(const SignalSlot& s);
     uint32_t intra_rec_trigs(const SignalSlot& s);

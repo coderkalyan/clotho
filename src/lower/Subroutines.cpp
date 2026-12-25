@@ -1152,8 +1152,8 @@ uint32_t Lowerer::vif_method(const SubroutineSymbol& sub) {
                          sub.getReturnType(),
                          sub.subroutineKind == SubroutineKind::Task && !sub.flags.has(MethodFlags::DPIImport));
     const auto m = static_cast<uint32_t>(vif_defs_->methods.size());
-    vif_defs_->methods.push_back(VifMethod{
-      .body = &body, .path = std::move(path), .signature = id, .required = vif_defs_->stub_frames == 0 });
+    vif_defs_->methods.push_back(
+      VifMethod{ .body = &body, .path = std::move(path), .signature = id, .required = vif_defs_->stub_frames == 0 });
     module_.vif_methods.emplace_back();
     return m;
 }
