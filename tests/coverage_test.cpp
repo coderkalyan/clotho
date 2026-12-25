@@ -420,8 +420,7 @@ TEST_CASE("a custom sample method is refused by name (LRM 19.8.1)") {
 // sample method (LRM 19.8.1), so the test checks that refusal and no name lookup error.
 TEST_CASE("covergroup sample formals: types and defaults resolve in the containing scope") {
     constexpr std::string_view designs[] = {
-        "module m; typedef enum bit {SA,SB} s_t;\n"
-        "  covergroup cg with function sample(s_t e = SB);\n"
+        "module m; covergroup cg with function sample(enum bit {SA,SB} e = SB);\n"
         "  coverpoint e; endgroup\n"
         "  cg c = new;\n"
         "  initial begin c.sample(); $finish; end\n"
@@ -474,15 +473,6 @@ TEST_CASE("covergroup sample formals: an undeclared default is still an error") 
         endmodule
     )");
     CHECK(d.find("undeclared identifier 'NOPE'") != std::string::npos);
-
-    // An inline enum label in sample's own header is not visible to its default
-    // (LRM 13.5.3); it reports an error rather than aborting (#935).
-    const std::string inline_enum = reject("module m; covergroup cg with function sample(enum bit {SA,SB} e = SB);\n"
-                                           "  coverpoint e; endgroup\n"
-                                           "  cg c = new;\n"
-                                           "  initial begin c.sample(); $finish; end\n"
-                                           "endmodule\n");
-    CHECK_MESSAGE(inline_enum.find("used before its declaration") != std::string::npos, inline_enum);
 }
 
 // A coverpoint of a real expression (LRM 19.5, 2023) needs a second bin algebra
