@@ -184,16 +184,30 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
     }
     if (name == "$dumpfile") {
         // $dumpfile(name) (LRM §21.7.1.1): set the output path. Without one, the
-        // path is "dump.vcd", the default the clause gives.
+        // path is "dump.vcd", the default the clause gives. Record the call text
+        // as written for the $version section (LRM §21.7.2.3).
         if (call.arguments().size() > 1) {
             illegal("$dumpfile takes at most one filename argument (LRM 21.7.1.1, Syntax 21-14)");
         }
-        const ir::SourceLoc l = loc(call);
+        std::string call_text = "$dumpfile";
+        if (call.syntax != nullptr) {
+            call_text        = call.syntax->toString();
+            const auto first = call_text.find_first_not_of(" \t\r\n");
+            if (first != std::string::npos) {
+                call_text.erase(0, first);
+            }
+            const auto last = call_text.find_last_not_of(" \t\r\n");
+            if (last != std::string::npos) {
+                call_text.erase(last + 1);
+            }
+        }
+        const ir::SourceLoc l    = loc(call);
+        const ir::Index     text = b.constant(string_value_ref(call_text), l);
         if (call.arguments().empty()) {
-            b.dump_file(b.constant(string_value_ref("dump.vcd"), l), l);
+            b.dump_file(b.constant(string_value_ref("dump.vcd"), l), text, l);
             return;
         }
-        b.dump_file(lower_expr(*call.arguments()[0], b), l);
+        b.dump_file(lower_expr(*call.arguments()[0], b), text, l);
         return;
     }
     if (name == "$dumpvars") {

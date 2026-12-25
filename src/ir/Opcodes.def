@@ -433,7 +433,7 @@ OPCODE(ReadMem,               "read_mem",                 OpExtra,     fx::none,
 OPCODE(WriteMem,              "write_mem",                OpExtra,     fx::none,    ty::none,      ReadMemInfo)
 
 // -- Value change dump (LRM 21.7) --
-OPCODE(DumpFile,              "dump_file",                Unary,       fx::none,    ty::none)
+OPCODE(DumpFile,              "dump_file",                Binary,      fx::none,    ty::none)
 // Always the whole design: the frontend rejects a scope selection.
 OPCODE(DumpVars,              "dump_vars",                None,        fx::none,    ty::none)
 OPCODE(DumpLimit,             "dump_limit",               Unary,       fx::none,    ty::none)

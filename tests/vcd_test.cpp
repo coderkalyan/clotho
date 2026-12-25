@@ -697,7 +697,13 @@ TEST_CASE("vcd: $dumplimit cuts the dump at the first write that would pass the 
     REQUIRE(capped.ends_with(note));
     REQUIRE(capped.size() <= 300);
     const std::string kept = capped.substr(0, capped.size() - note.size());
-    CHECK(uncapped.starts_with(kept));    // identical content up to the cut
+    // Strip $version before comparing: the two runs write to different temp paths.
+    const auto after_version = [](const std::string& vcd) {
+        const auto pos = vcd.find("$timescale\n");
+        REQUIRE(pos != std::string::npos);
+        return vcd.substr(pos);
+    };
+    CHECK(after_version(uncapped).starts_with(after_version(kept))); // identical content up to the cut
     CHECK(kept.ends_with("\n"));          // no value cut short
     CHECK(kept.size() < uncapped.size()); // and the run really was truncated
     // The cut is as late as the limit allows: the reserved $end and comment, and at most
@@ -931,7 +937,12 @@ TEST_CASE("vcd: two $dumpvars at one time write the dump one call writes") {
           initial begin $dumpfile("OUT.vcd"); $dumpvars; $dumpvars; #12 $finish; end
         endmodule
     )";
-    CHECK(run_vcd(two) == run_vcd(one));
+    const auto        after_version = [](const std::string& vcd) {
+        const auto pos = vcd.find("$timescale\n");
+        REQUIRE(pos != std::string::npos);
+        return vcd.substr(pos);
+    };
+    CHECK(after_version(run_vcd(two)) == after_version(run_vcd(one)));
 }
 
 TEST_CASE("vcd: a forced dump does not invent an event trigger") {
@@ -1655,7 +1666,7 @@ TEST_CASE("vcd: a crash flush in a forked child leaves the parent's dump alone")
           .range    = "" },
         { .kind = RT_VCD_ROW_UPSCOPE },
     };
-    rt_vcd_open(path.c_str(), static_cast<uint32_t>(path.size()), 1);
+    rt_vcd_open(path.c_str(), static_cast<uint32_t>(path.size()), 1, nullptr, 0);
     rt_vcd_dumpvars(nullptr, 1000000, rows, 3);
     rt_vcd_flush(0);
     const pid_t child = fork();
@@ -1875,4 +1886,48 @@ TEST_CASE("vcd: a port connected to a package variable dumps under $dumpvars(0, 
     CHECK(scope_vars(bare_vcd) ==
           Vars{ { "module p", { "reg 4 bus [3:0]" } }, { "module top/module u", { "reg 4 r [3:0]" } } });
     CHECK(changes_of(bare_vcd).substr(changes_of(bare_vcd).find("#1\n")) == "#1\nb11 !\n");
+}
+
+TEST_CASE("vcd: $version records the $dumpfile call text as written") {
+    // LRM 21.7.2.3: $version names the $dumpfile call with its unevaluated
+    // filename expression.
+    const auto version_of = [](const std::string& vcd) {
+        const auto start = vcd.find("$version\n");
+        REQUIRE(start != std::string::npos);
+        const auto end = vcd.find("$end\n", start);
+        REQUIRE(end != std::string::npos);
+        return vcd.substr(start, end - start + 5);
+    };
+
+    const std::string path   = unique_path();
+    const auto        slash  = path.rfind('/');
+    const std::string dir    = slash == std::string::npos ? "" : path.substr(0, slash + 1);
+    const std::string file   = slash == std::string::npos ? path : path.substr(slash + 1);
+    const std::string expr   = "{\"" + dir + "\", \"" + file + "\"}";
+    const std::string concat = "module t; logic a = 0; initial begin $dumpfile(" + expr + "); $dumpvars; end endmodule";
+    const LowerResult r1     = lower_text(concat);
+    REQUIRE_MESSAGE(r1.ok, r1.diagnostic_text());
+    ir::run_jit(*r1.module, nullptr, {});
+    std::stringstream s1;
+    s1 << std::ifstream(path).rdbuf();
+    std::remove(path.c_str());
+    CHECK(contains(version_of(s1.str()), "\t$dumpfile(" + expr + ")\n"));
+
+    const std::string var_src = "module t; logic a = 0; initial begin automatic string fname = \"" + path +
+                                "\"; $dumpfile(fname); $dumpvars; end endmodule";
+    const LowerResult r2      = lower_text(var_src);
+    REQUIRE_MESSAGE(r2.ok, r2.diagnostic_text());
+    ir::run_jit(*r2.module, nullptr, {});
+    std::stringstream s2;
+    s2 << std::ifstream(path).rdbuf();
+    std::remove(path.c_str());
+    CHECK(contains(version_of(s2.str()), "\t$dumpfile(fname)\n"));
+
+    // Omitted filename forms still record the call as written.
+    const std::string empty =
+      version_of(run_default_name("module t; logic a = 1; initial begin $dumpfile; $dumpvars; end endmodule"));
+    CHECK(contains(empty, "\t$dumpfile\n"));
+    const std::string parens =
+      version_of(run_default_name("module t; logic a = 1; initial begin $dumpfile(); $dumpvars; end endmodule"));
+    CHECK(contains(parens, "\t$dumpfile()\n"));
 }

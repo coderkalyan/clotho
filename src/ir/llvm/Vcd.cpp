@@ -444,11 +444,12 @@ void BodyEmitter::vcd_touch_event_unused(Signal sig) {
 
 // forward=1 for string objects; forward=0 for packed-ASCII vectors.
 void BodyEmitter::lower_dump_file(Index i) {
-    const Index   fname = ir_->payload(i).unary;
+    const auto      bin   = ir_->payload(i).binary;
+    const Index     fname = bin.l;
     const ValueType fty   = type_of(fname);
-    llvm::Value*  path  = nullptr;
-    llvm::Value*  len   = nullptr;
-    uint32_t      fwd   = 0;
+    llvm::Value*    path  = nullptr;
+    llvm::Value*    len   = nullptr;
+    uint32_t        fwd   = 0;
     if (fty.is_string) {
         llvm::Value* handle = str_of(fname);
         path                = b_.CreateCall(RUNTIME_FN(rt_string_data), { handle });
@@ -460,7 +461,10 @@ void BodyEmitter::lower_dump_file(Index i) {
         len                   = b_.getInt32(fbytes);
         b_.CreateAlignedStore(must_of(fname), path, llvm::Align(1));
     }
-    b_.CreateCall(RUNTIME_FN(rt_vcd_open), { path, len, b_.getInt32(fwd) });
+    llvm::Value* call_handle = str_of(bin.r);
+    llvm::Value* call_ptr    = b_.CreateCall(RUNTIME_FN(rt_string_data), { call_handle });
+    llvm::Value* call_len = b_.CreateTrunc(b_.CreateCall(RUNTIME_FN(rt_string_len), { call_handle }), b_.getInt32Ty());
+    b_.CreateCall(RUNTIME_FN(rt_vcd_open), { path, len, b_.getInt32(fwd), call_ptr, call_len });
 }
 
 void BodyEmitter::lower_dump_limit(Index i) {

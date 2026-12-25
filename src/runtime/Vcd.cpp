@@ -89,6 +89,7 @@ struct VcdEngine {
     size_t                out_len = 0;         // bytes pending in iobuf
     rt_wheel*             wheel   = nullptr;    // cached for the close-time flush
     std::string           path;
+    std::string           dumpfile_call;
     std::vector<VcdVar>   vars;
     std::vector<uint8_t>  recbuf;    // producer -> sink record byte stream for pending instants
     std::vector<uint64_t> scratch;   // scan buffer: 3*max_nwords words (must | may | z)
@@ -792,8 +793,13 @@ bool vcd_capped() {
 
 } // namespace
 
-extern "C" void rt_vcd_open(const char* path_buf, uint32_t path_len, uint32_t forward) {
-    g_vcd.path = forward != 0 ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
+extern "C" void rt_vcd_open(const char* path_buf,
+                            uint32_t    path_len,
+                            uint32_t    forward,
+                            const char* call_buf,
+                            uint32_t    call_len) {
+    g_vcd.path          = forward != 0 ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
+    g_vcd.dumpfile_call = call_len != 0 ? std::string(call_buf, call_len) : std::string();
 }
 
 // Open the dump and write its header up to the timescale. False if the file cannot be opened.
@@ -814,7 +820,11 @@ static bool vcd_begin(void* wheel, uint64_t tick_fs) {
     g_vcd.wheel = static_cast<rt_wheel*>(wheel);
 
     vcd_header({ "$date\n\tClotho simulation\n$end\n" });
-    vcd_header({ "$version\n\tClotho VCD dump\n$end\n" });
+    if (g_vcd.dumpfile_call.empty()) {
+        vcd_header({ "$version\n\tClotho VCD dump\n$end\n" });
+    } else {
+        vcd_header({ "$version\n\tClotho VCD dump\n\t", g_vcd.dumpfile_call, "\n$end\n" });
+    }
     vcd_write_timescale(tick_fs);
     return true;
 }

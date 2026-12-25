@@ -1122,11 +1122,12 @@ typedef struct rt_vcd_row {
     const char* range;
 } rt_vcd_row;
 
-// $dumpfile: record the output path. When `forward` is 0 the path is a right-
-// justified packed-ASCII vector (byte 0 = last character), as the backend spills a
-// packed value; when 1 it is the natural-order bytes of a string object. The file
-// is opened at rt_vcd_dumpvars.
-void rt_vcd_open(const char* path_buf, uint32_t path_len, uint32_t forward);
+// $dumpfile: record the output path and the unevaluated call text for $version
+// (LRM 21.7.2.3). When `forward` is 0 the path is a right-justified packed-ASCII
+// vector (byte 0 = last character), as the backend spills a packed value; when 1
+// it is the natural-order bytes of a string object. The file is opened at
+// rt_vcd_dumpvars.
+void rt_vcd_open(const char* path_buf, uint32_t path_len, uint32_t forward, const char* call_buf, uint32_t call_len);
 
 // $dumpvars (LRM 21.7.1.2): the first call opens the file, writes the header from the
 // `n` rows and arms the initial full dump; a later one does nothing. `wheel` is

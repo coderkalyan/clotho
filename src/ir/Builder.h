@@ -678,8 +678,9 @@ public:
     Index timeformat(Index units, Index precision, Index suffix_value, Index min_width, SourceLoc loc);
 
     // -- Value-change dump (VCD; see docs/design/waveforms.md) --
-    // $dumpfile: set the output path to the `filename` value.
-    Index dump_file(Index filename, SourceLoc loc);
+    // $dumpfile: set the output path to `filename` and record the call text for
+    // the $version section (LRM 21.7.2.3).
+    Index dump_file(Index filename, Index call_text, SourceLoc loc);
     // $dumpvars (whole-design form): begin dumping every dumpable signal. The
     // backend supplies the signal set; this node carries no operands.
     Index dump_vars(SourceLoc loc);
