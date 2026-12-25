@@ -584,6 +584,11 @@ extern "C" int32_t rt_fseek(int32_t fd, int32_t offset, int32_t operation) {
     }
     const bool failed = !s->seek(offset, whence);
     s->record(failed ? errno : 0);
+    // mcd_channels[0] and fd_streams[1] share stdout, so repositioning stdout
+    // resets mcd_channels[0]'s cached access state.
+    if (!failed && s == &fd_streams[1]) {
+        mcd_channels[0].last = Stream::Access::Positioned;
+    }
     return failed ? -1 : 0;
 }
 

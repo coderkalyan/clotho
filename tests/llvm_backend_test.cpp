@@ -4269,6 +4269,89 @@ TEST_CASE("$fread with an x or z start or count loads nothing") {
     std::remove(path);
 }
 
+// LRM 21.3.1 and 21.3.5: STDOUT, STDERR, and append-mode files cannot have earlier
+// output overwritten after $rewind or $fseek.
+TEST_CASE("$rewind on STDOUT, STDERR, and append files preserves earlier output") {
+    constexpr std::string_view stdout_src = R"(
+        module m;
+            integer c;
+            initial begin
+                $fwrite(32'h8000_0001, "first\n");
+                c = $rewind(32'h8000_0001);
+                $fwrite(32'h8000_0001, "second\n");
+                c = $rewind(32'h8000_0001);
+                $display("disp1");
+                c = $rewind(32'h8000_0001);
+                $display("disp2");
+                c = $fseek(32'h8000_0001, 0, 0);
+                $fwrite(1, "mcd\n");
+                $fwrite(32'h8000_0002, "err1\n");
+                c = $rewind(32'h8000_0002);
+                $fwrite(32'h8000_0002, "err2\n");
+            end
+        endmodule
+    )";
+    const LowerResult r = lower_text(stdout_src);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    REQUIRE(r.module != nullptr);
+
+    std::FILE* out_tmp = std::tmpfile();
+    std::FILE* err_tmp = std::tmpfile();
+    REQUIRE(out_tmp != nullptr);
+    REQUIRE(err_tmp != nullptr);
+    std::fflush(stdout);
+    std::fflush(stderr);
+    const int saved_out = dup(fileno(stdout));
+    const int saved_err = dup(fileno(stderr));
+    dup2(fileno(out_tmp), fileno(stdout));
+    dup2(fileno(err_tmp), fileno(stderr));
+
+    ir::run_jit(*r.module);
+
+    std::fflush(stdout);
+    std::fflush(stderr);
+    dup2(saved_out, fileno(stdout));
+    dup2(saved_err, fileno(stderr));
+    close(saved_out);
+    close(saved_err);
+
+    auto slurp = [](std::FILE* f) {
+        std::rewind(f);
+        std::string s;
+        char        buf[256];
+        size_t      n;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) {
+            s.append(buf, n);
+        }
+        std::fclose(f);
+        return s;
+    };
+    CHECK(slurp(out_tmp) == "first\nsecond\ndisp1\ndisp2\nmcd\n");
+    CHECK(slurp(err_tmp) == "err1\nerr2\n");
+
+    const char* path = "clotho_rewind_append_test.txt";
+    for (const char* mode : { "a", "ab", "a+", "a+b", "ab+" }) {
+        CAPTURE(mode);
+        std::remove(path);
+        const std::string src = std::string(R"(
+            module m;
+                integer fd, c;
+                initial begin
+                    fd = $fopen(")") +
+                                path + R"(", ")" + mode + R"(");
+                    $fwrite(fd, "first\n");
+                    c = $rewind(fd);
+                    $fwrite(fd, "XX\n");
+                    $fclose(fd);
+                end
+            endmodule
+        )";
+        CHECK(run_capture(src).empty());
+        CHECK(read_file(path) == "first\nXX\n");
+    }
+    std::remove(path);
+}
+
 // -- Z elision --
 //
 // Signals the may-z analysis proves z-free store no z word (%logic.nz.W slots);

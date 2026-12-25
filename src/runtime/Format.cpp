@@ -844,10 +844,11 @@ void io_ensure_init() {
     if (mcd_channels[0].file != nullptr) {
         return;
     }
-    mcd_channels[0] = { stdout };
+    // LRM 21.3.1: STDOUT and STDERR are pre-opened for append.
+    mcd_channels[0] = { .file = stdout, .append = true };
     fd_streams      = { { .file = stdin, .writable = false },
-                        { .file = stdout, .readable = false },
-                        { .file = stderr, .readable = false } };
+                        { .file = stdout, .readable = false, .append = true },
+                        { .file = stderr, .readable = false, .append = true } };
 }
 
 // Reconstruct a string from a right-justified packed-ASCII vector: byte 0 is the
