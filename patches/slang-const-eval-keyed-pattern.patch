@@ -1,0 +1,29 @@
+diff --git a/source/ast/expressions/AssignmentExpressions.cpp b/source/ast/expressions/AssignmentExpressions.cpp
+index a890099..c12ad0b 100644
+--- a/source/ast/expressions/AssignmentExpressions.cpp
++++ b/source/ast/expressions/AssignmentExpressions.cpp
+@@ -7,6 +7,8 @@
+ //------------------------------------------------------------------------------
+ #include "slang/ast/expressions/AssignmentExpressions.h"
+ 
++#include <algorithm>
++
+ #include "slang/ast/ASTSerializer.h"
+ #include "slang/ast/Bitstream.h"
+ #include "slang/ast/Compilation.h"
+@@ -949,6 +951,15 @@ ConstantValue AssignmentPatternExpressionBase::evalImpl(EvalContext& context) co
+             }
+         }
+ 
++        // A keyed pattern lists its elements by ascending index (forFixedArray), so over a descending
++        // packed array or integer type the lowest index would sit at the MSB. LRM 10.9.1 selects each
++        // index as the bit range of 7.4.1, so the element order is reversed here.
++        if (kind == ExpressionKind::StructuredAssignmentPattern &&
++            (type->isPackedArray() || type->isPredefinedInteger())) {
++            if (type->getFixedRange().isDescending())
++                std::reverse(values.begin(), values.end());
++        }
++
+         return SVInt::concat(values);
+     }
+     else if (type->isAssociativeArray()) {

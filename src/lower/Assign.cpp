@@ -1190,8 +1190,8 @@ const slang::ast::AssignmentPatternExpressionBase* Lowerer::as_assignment_patter
 // index ascending regardless of the declared range direction, then places the
 // lowest index at the MSB — wrong for a descending array (`[3:0]`), where
 // index 0 is the LSB. `'{0:x,3:y}` of `logic[3:0][7:0]` is y..x (index 3 at
-// MSB), matching Verilator; slang mis-folds it to x..y. Clotho reverses the
-// element order for a descending packed array so the concat is LRM-correct.
+// MSB), matching Verilator. Clotho reverses the element order for a descending
+// packed array or predefined integer type (LRM 7.4.1) so the concat is LRM-correct.
 // Positional/replicated are source-ordered (first = leftmost = MSB) and
 // already correct (docs/LRM_NOTES.md, note 11).
 ir::Index Lowerer::lower_packed_pattern(const Expression& expr, hir::Builder& b) {
@@ -1203,7 +1203,8 @@ ir::Index Lowerer::lower_packed_pattern(const Expression& expr, hir::Builder& b)
     for (const Expression* e : es) {
         parts.push_back(lower_expr(*e, b));
     }
-    if (expr.kind == ExpressionKind::StructuredAssignmentPattern && expr.type->isPackedArray()) {
+    if (expr.kind == ExpressionKind::StructuredAssignmentPattern &&
+        (expr.type->isPackedArray() || expr.type->isPredefinedInteger())) {
         const slang::ConstantRange r = expr.type->getFixedRange();
         if (r.left > r.right) {
             std::reverse(parts.begin(), parts.end());
