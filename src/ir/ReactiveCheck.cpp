@@ -33,42 +33,8 @@ std::optional<std::string> reactive_body_refusal(const std::string& where, const
     return std::nullopt;
 }
 
-// Whether `p` forks, or calls something that does (LRM 13.4.4 allows a fork in a function).
-// check_spawn_roots in the frontend reports the same shapes as errors. This is a second check.
-bool reaches_fork(const Module& m, const CallGraph& calls, const Process& p) {
-    const auto holds_fork = [](const Ir& body) {
-        for (uint32_t k = 0; k < body.inst_count(); ++k) {
-            if (body.tag(static_cast<Index>(k)) == Inst::Tag::Fork) {
-                return true;
-            }
-        }
-        return false;
-    };
-    if (holds_fork(p.ir)) {
-        return true;
-    }
-    std::vector<FunctionId> seeds;
-    calls.callees(p, EdgeKind::Calls, seeds);
-    const std::vector<bool> reached = calls.reach(std::move(seeds), EdgeKind::Calls);
-    for (size_t f = 0; f < reached.size(); ++f) {
-        if (reached[f] && holds_fork(m.function(static_cast<FunctionId>(f)).ir)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // LRM 4.4.2.8. Resume-once processes may not suspend or stage NBAs.
-std::optional<std::string> resume_once_refusal(const Module&    m,
-                                               const CallGraph& calls,
-                                               const Process&   p,
-                                               std::string_view region,
-                                               std::string_view what) {
-    const Ir& ir = p.ir;
-    if (reaches_fork(m, calls, p)) {
-        // LRM 13.4.4.
-        return "a fork in a " + std::string(region) + "-region process (" + std::string(what) + ") is not supported";
-    }
+std::optional<std::string> resume_once_refusal(const Ir& ir, std::string_view region, std::string_view what) {
     for (uint32_t k = 0; k < ir.inst_count(); ++k) {
         switch (ir.tag(static_cast<Index>(k))) {
             case Inst::Tag::Delay:
@@ -109,9 +75,9 @@ std::optional<std::string> check_reactive_code(const Module& m) {
     for (const Process& p : m.processes()) {
         std::optional<std::string> refusal;
         if (p.activation == Activation::Observed) {
-            refusal = resume_once_refusal(m, calls, p, "Observed", "property evaluation, LRM 4.4.2.5");
+            refusal = resume_once_refusal(p.ir, "Observed", "property evaluation, LRM 4.4.2.5");
         } else if (p.activation == Activation::ReNba) {
-            refusal = resume_once_refusal(m, calls, p, "Re-NBA", "clocking block drives, LRM 4.4.2.8");
+            refusal = resume_once_refusal(p.ir, "Re-NBA", "clocking block drives, LRM 4.4.2.8");
         }
         if (refusal) {
             return refusal;

@@ -82,6 +82,9 @@ struct SignalInfo {
     // Set on a compiler temp that materializes a by-value array actual so its
     // storage is layout-compatible with the callee's canonical aggregate formal.
     bool force_agg = false;
+    // The pending flag of a clocking block's synchronous drive (LRM 14.16). A drive
+    // lowers to plain stores, so a store of this flag is what says a body schedules one.
+    bool clocking_pend = false;
     // Elaboration-constant contents, as the pool value whose canonical bytes are
     // this signal's whole image (element-major planes for an array). Set only on
     // a compiler-materialized constant table: a parameter with an aggregate value
@@ -312,6 +315,21 @@ struct WaitEvent {
     bool operator==(const WaitEvent&) const = default;
 };
 
+// What thread runs a body. LRM 13.4.4 lets only a thread of an initial or always procedure
+// call a function that schedules an event (ir/Schedules.h).
+enum class CallerKind : uint8_t {
+    Unset, // no process: lowering states one for each
+    Allowed,
+    StaticInit,
+    Sampling,
+    Observed,
+    ClockDrive,
+    Final,
+    Continuous,
+    EventControl,
+    Postponed,
+};
+
 // One lowered process plus the metadata the IR body itself does not carry: how
 // it is activated and the wait events that wake it.
 struct Process {
@@ -379,17 +397,15 @@ struct Process {
     // Activation::Reactive and deliberately treat a reactive-home process as
     // NON-originating -- correct on the clause, not conservative.
     bool reactive_home = false;
-    // Whether code this process runs may spawn a background process — a
-    // `fork … join_none` inside a FUNCTION it calls (LRM 13.4.4). The LRM allows
-    // that only when "the thread calling the function is created by an initial
-    // procedure, always procedure, or fork block from one of those procedures",
-    // and requires an error otherwise, so this separates the two populations
-    // `Activation` conflates: a user `always` and a continuous assignment are both
-    // Activation::Always, and only the first is a procedure. False for every
-    // compiler-synthesized process, and for a `final` block, which is neither an
-    // initial nor an always procedure and runs after the drain has ended (a child
-    // pushed there could never be resumed). Read by check_spawn_roots.
-    bool spawn_root = false;
+    // What thread this body is (LRM 13.4.4). A user `always` and a continuous assignment
+    // are both Activation::Always, and only the first may schedule an event through a call.
+    // `final` may not: it runs after the drain has ended.
+    CallerKind caller_kind = CallerKind::Unset;
+    // The backend names the thread around each call of this body, for the statements it may
+    // reach to test (rt_schedule_check).
+    bool names_caller = false;
+    // This body writes a `fork` that stops the run if its thread may not.
+    bool checks_schedule = false;
     // Drives the net that an event control over an expression waits on (Lowerer::synth_event_net).
     // The backend evaluates it at each change of an operand rather than queueing it, so that the
     // net changes while the write that changed it is still running (LRM 9.4.2).
@@ -735,6 +751,13 @@ struct Function {
     // layout the instance record must describe for the substitution to be sound.
     bool   takes_iface_ctx = false;
     Signal ctx_member{ 0 };
+    // As Process's, for a body the runtime runs with no thread of its own ($strobe and
+    // $monitor arguments). Any other function runs on its caller's: Allowed.
+    CallerKind caller_kind  = CallerKind::Allowed;
+    bool       names_caller = false;
+    // A thread that may not schedule an event may run this body, so each statement in it
+    // that does tests for one.
+    bool checks_schedule = false;
     // True for a task: lowered as a coroutine that may suspend on timing controls.
     bool is_task = false;
     // True for a synthetic fork-child body (LRM 9.3.2): a coroutine spawned at a
@@ -881,6 +904,9 @@ struct ClassDesc {
     // its base chain (LRM 8.26.2: a subclass implicitly implements everything its
     // superclass implements). One bit each in the descriptor's bitmap.
     std::vector<uint32_t> iface_ids;
+    // An abstract (virtual or interface) class, of which there is no object (LRM 8.21): its
+    // tables are never dispatched through.
+    bool is_abstract = false;
 };
 
 // -- Functional coverage (LRM 19, docs/design/functional-coverage.md) ----------
@@ -1219,6 +1245,43 @@ public:
         signals_[static_cast<uint32_t>(s)].type = type;
     }
 
+    void set_process_names_caller(size_t process) {
+        processes_[process].names_caller = true;
+        names_callers_                   = true;
+    }
+
+    void set_process_checks_schedule(size_t process) {
+        processes_[process].checks_schedule = true;
+    }
+
+    void set_function_names_caller(FunctionId id) {
+        functions_[static_cast<uint32_t>(id)].names_caller = true;
+        names_callers_                                     = true;
+    }
+
+    // Whether any body names a thread around its calls (rt_caller_swap).
+    bool names_callers() const {
+        return names_callers_;
+    }
+
+    void set_function_checks_schedule(FunctionId id) {
+        functions_[static_cast<uint32_t>(id)].checks_schedule = true;
+    }
+
+    // Lowering failed somewhere, so what the module says of the design has holes: a class
+    // may lack its descriptor. Nothing simulates such a module.
+    void set_incomplete() {
+        incomplete_ = true;
+    }
+
+    bool incomplete() const {
+        return incomplete_;
+    }
+
+    void mark_clocking_pend(Signal s) {
+        signals_[static_cast<uint32_t>(s)].clocking_pend = true;
+    }
+
     std::span<const SignalInfo> signals() const {
         return signals_;
     }
@@ -1249,9 +1312,10 @@ public:
                         uint32_t                type_id,
                         uint32_t                decl_id,
                         std::vector<FunctionId> iface_slots = {},
-                        std::vector<uint32_t>   iface_ids   = {}) {
+                        std::vector<uint32_t>   iface_ids   = {},
+                        bool                    is_abstract = false) {
         class_descs_.push_back(
-          { class_ref, std::move(slots), type_id, decl_id, std::move(iface_slots), std::move(iface_ids) });
+          { class_ref, std::move(slots), type_id, decl_id, std::move(iface_slots), std::move(iface_ids), is_abstract });
     }
 
     // Record an interface class's bitmap bit (LRM 8.26). Keyed on the interned Ref
@@ -1409,6 +1473,8 @@ public:
 
 private:
     // Signal table; index == Signal handle.
+    bool                    incomplete_    = false;
+    bool                    names_callers_ = false;
     std::vector<SignalInfo> signals_;
     // Lowered processes, in creation order.
     std::vector<Process> processes_;
