@@ -1985,7 +1985,6 @@ refused "array_assignment_and_arguments/concat_empty_dynamic" #724 a concatenati
 refused "array_assignment_and_arguments/concat_enum_items" TODO: Whole-array or slice assignment from a concatenation or streaming result
 refused "array_assignment_and_arguments/concat_fixed_target" TODO: Whole-array or slice assignment from a concatenation or streaming result
 refused "array_assignment_and_arguments/concat_item_order" TODO: Dynamic or unpacked array spliced into a queue concatenation
-refused "array_assignment_and_arguments/concat_item_width" TODO: Whole-array or slice assignment from a concatenation or streaming result
 refused "array_assignment_and_arguments/concat_null" TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/concat_pattern_expression" TODO: Whole-array or slice assignment from a concatenation or streaming result
 refused "array_assignment_and_arguments/concat_self_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation

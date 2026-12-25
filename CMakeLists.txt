@@ -487,6 +487,11 @@ FetchContent_Declare(
   # recorded as an upward reference, as a dotted one is, so that a later instance of the
   # same body is not taken for a copy of this one. Not upstream.
   #
+  # slang-concat-item-type: 10.10 takes each item of an unpacked array concatenation
+  # by its self-determined type and assigns it to an element. slang sized the item's
+  # operands by the element type, as for an assignment, so `{a + b}` of bytes into an
+  # `int` queue kept the carry and `{'1}` was -1. Not upstream.
+  #
   PATCH_COMMAND  ${CMAKE_COMMAND} "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches"
                  "-DPATCH_SET_HASH=${clotho_slang_patch_hash}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplySlangPatch.cmake"
