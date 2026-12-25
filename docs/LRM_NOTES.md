@@ -1247,6 +1247,28 @@ on from the clipped address and loaded the words that fell inside.
 
 Code: `src/runtime/Io.cpp` (`rt_readmem`). Tests: `tests/llvm_backend_test.cpp` ("$readmem with a start or finish outside a whole memory loads nothing").
 
+## 971. The words and files of `$writememh` / `$writememb` (21.5)
+
+21.5 gives the syntax, has an existing file overwritten, and has the files "readable by $readmemb
+and $readmemh". The words and their order are therefore those a load with the same arguments
+takes (note 73 and 21.4): `start` through `finish`, descending when `finish` is below, upward
+from a `start` alone, else the whole array from its lowest address.
+
+- A `start` or `finish` outside the array is the located error of a load, and the file is left as
+  it was.
+- A slice that hangs off its array has a word for each of its addresses, x (0 if 2-state) where
+  there is no element, as a read gives it (7.4.5), so that a load of the same slice puts the
+  other words back.
+- A target that names no array (an invalid index, an x slice base, an absent associative entry)
+  writes nothing. An array of no words empties the file.
+- An associative index that no 64-bit `@` address holds is left out, with a warning. A negative
+  one is written in the width of the index (note 70).
+
+Code: `src/runtime/Io.cpp` (`write_words`, `write_assoc_words`, `MemFile`). Tests:
+`tests/lrm/memory_files/write_*.sv`, `tests/llvm_backend_test.cpp` ("$writemem empties the file
+for an empty array and keeps the places of a slice off its array", "$writemem warns of an
+associative index that no address holds").
+
 ## 74. `next` and `prev` with an x or z index argument (7.9.6, 7.9.7, 7.8.4, 7.8.6)
 
 7.9.6 / 7.9.7 define `next` / `prev` by "the given index argument" and are silent on one with an
