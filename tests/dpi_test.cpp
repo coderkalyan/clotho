@@ -135,10 +135,6 @@ void dpi_oa_increment(const svOpenArrayHandle h) {
 // inout: change nothing.
 void dpi_oa_keep(const svOpenArrayHandle) {}
 
-int dpi_sub(int x, int y) {
-    return x - y;
-}
-
 // Bit 0: the first index is in range, bit 1: one below it is NULL, bit 2: one above the
 // last is NULL (H.12.4). The 1 bit stands for the NULL test returning false.
 int dpi_oa_null_outside(const svOpenArrayHandle h) {
@@ -191,6 +187,15 @@ void dpi_oa_raw_bump(const svOpenArrayHandle h) {
 // The first chunk of element 0 in C order, through the raw pointer.
 unsigned dpi_oa_raw_first_bitvec(const svOpenArrayHandle h) {
     return static_cast<const svBitVecVal*>(svGetArrayPtr(h))[0];
+}
+
+// The size of the array the formal is bound to.
+int dpi_oa_count(const svOpenArrayHandle h) {
+    return svSize(h, 1);
+}
+
+int dpi_sub(int x, int y) {
+    return x - y;
 }
 
 } // extern "C"
@@ -463,8 +468,8 @@ TEST_CASE("DPI import: queries of an empty dynamic array") {
     CHECK(run_capture(src) == "15\n");
 }
 
-// A descending open array is laid out from its lowest index (H.7.3): the raw pointer's p[0] is
-// f[2] and p[2] is f[4] for `int f[4:2]`, and every element pointer agrees with it.
+// A descending unpacked range is laid out from its lowest index up (H.7.3): the raw pointer's
+// p[0] is f[2] and p[2] is f[4] for `int f[4:2]`, and every element pointer agrees with it.
 TEST_CASE("DPI import: a descending open array is laid out from its lowest index") {
     constexpr std::string_view src = R"(
         module m;
@@ -508,6 +513,30 @@ TEST_CASE("DPI import: a descending packed open array is laid out from its lowes
           end
         endmodule)";
     CHECK(run_capture(src) == "1\n");
+}
+
+// A 1M-element packed open array passed from a function, from a function nested in another, from a
+// task and from a continuous assignment: the marshal buffer is on the heap, not the native stack
+// (LRM 35.5.6.1).
+TEST_CASE("DPI import: a large packed open array is passed from a function, a task and an assignment") {
+    constexpr std::string_view src = R"(
+        module t;
+          import "DPI-C" function int dpi_oa_count(input logic [7:0] a[]);
+          logic [7:0] m[0:1048575];
+          int s, c, k;
+          function automatic int h(); return dpi_oa_count(m); endfunction
+          function automatic int g(); return h(); endfunction
+          task automatic t_load(); k += dpi_oa_count(m); endtask
+          function automatic void load(); s += g(); endfunction
+          assign c = g();
+          initial begin
+            m[1] = 1;
+            load();
+            t_load();
+            #1 $display("s=%0d c=%0d k=%0d", s, c, k);
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "s=1048576 c=1048576 k=1048576\n");
 }
 
 // Every formal is named, so arguments can be bound by name (LRM 35.6).

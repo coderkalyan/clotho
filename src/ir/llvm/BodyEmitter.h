@@ -1661,6 +1661,8 @@ private:
 
     OaWriteBack dpi_oa_written(const LValue& actual, llvm::Value* data, llvm::Value* bytes);
 
+    llvm::Value* dpi_oa_heap_buf(uint64_t bytes, std::vector<llvm::Value*>& heap);
+
     llvm::Value* dpi_oa_buf_elem(llvm::Value* buf, uint32_t total, bool is_logic, llvm::Value* flat);
 
     void emit_dpi_oa_pack_ir(llvm::Value*      storage,
@@ -1690,8 +1692,11 @@ private:
     llvm::Value* build_dpi_dynarray_desc(const LValue& lv, DpiCType elem_ct, ArgDir dir,
                                          std::vector<OaWriteBack>& backs);
 
-    llvm::Value* build_dpi_open_array_desc(Index a, DpiCType elem_ct, ArgDir dir,
-                                           std::vector<OaWriteBack>& backs);
+    llvm::Value* build_dpi_open_array_desc(Index                      a,
+                                           DpiCType                   elem_ct,
+                                           ArgDir                     dir,
+                                           std::vector<OaWriteBack>&  backs,
+                                           std::vector<llvm::Value*>& heap);
 
     // Save/restore (not set/clear) because import tasks can nest.
     struct DpiCallerSave {

@@ -182,10 +182,12 @@ changes first.
   (`rt_dpi_oa_reverse_copy` for named scalars, a reversed index in the IR for
   packed elements). A packed element marshals via inline LLVM IR at any width
   (a constant-trip loop, since the array size is compile-time-constant for a
-  fixed unpacked array) rather than a width-specialized C fast path. An earlier
-  C-marshal implementation was dropped: its only edge (autovectorization at
-  `-O0`) was thin for a strided-gather FFI boundary, and keeping two bit-exact
-  implementations was a standing correctness hazard.
+  fixed unpacked array) rather than a width-specialized C fast path. The C copy
+  is heap-allocated and freed when the call returns, since it is as large as
+  the array. An earlier C-marshal implementation
+  was dropped: its only edge (autovectorization at `-O0`) was thin for a
+  strided-gather FFI boundary, and keeping two bit-exact implementations was
+  a standing correctness hazard.
 - A dynamic-array actual is zero-copy for named-scalar elements.
 
 ## Verification
