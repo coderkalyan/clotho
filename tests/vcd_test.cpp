@@ -701,6 +701,48 @@ TEST_CASE("vcd: $dumplimit stops the dump at an instant boundary and says so") {
     CHECK(kept.size() < uncapped.size());   // and the run really was truncated
 }
 
+// Runs `source` in a fresh directory, and returns the file it wrote there as dump.vcd, the
+// name a $dumpfile without one gives (LRM 21.7.1.1).
+std::string run_default_name(const std::string& source) {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / test::detail::unique_stem();
+    std::filesystem::create_directories(dir);
+    const std::filesystem::path before = std::filesystem::current_path();
+    std::filesystem::current_path(dir);
+    const LowerResult r = lower_text(source);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    REQUIRE(r.module != nullptr);
+
+    std::fflush(stdout);
+    const int  saved = dup(fileno(stdout));
+    std::FILE* null  = std::fopen("/dev/null", "w");
+    if (null != nullptr) {
+        dup2(fileno(null), fileno(stdout));
+    }
+    ir::run_jit(*r.module, nullptr, {});
+    std::fflush(stdout);
+    dup2(saved, fileno(stdout));
+    close(saved);
+    if (null != nullptr) {
+        std::fclose(null);
+    }
+
+    std::ifstream     in(dir / "dump.vcd");
+    std::stringstream ss;
+    ss << in.rdbuf();
+    std::filesystem::current_path(before);
+    std::filesystem::remove_all(dir);
+    return ss.str();
+}
+
+TEST_CASE("vcd: $dumpfile without a file name dumps to dump.vcd") {
+    // LRM 21.7.1.1: the file name is optional and defaults to "dump.vcd", with or without
+    // parentheses.
+    for (const std::string form : { "", "()" }) {
+        const std::string src = "module t; logic a = 1; initial begin $dumpfile" + form + "; $dumpvars; end endmodule";
+        CHECK(changes_of(run_default_name(src)) == "#0\n1!\n");
+    }
+}
+
 TEST_CASE("vcd: $dumplimit(0) leaves the dump uncapped") {
     const std::string src = R"(
         module top;
