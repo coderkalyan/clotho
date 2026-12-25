@@ -797,7 +797,9 @@ void io_ensure_init() {
         return;
     }
     mcd_channels[0] = { stdout };
-    fd_streams      = { { stdin }, { .file = stdout, .readable = false }, { .file = stderr, .readable = false } };
+    fd_streams      = { { .file = stdin, .writable = false },
+                        { .file = stdout, .readable = false },
+                        { .file = stderr, .readable = false } };
 }
 
 // Reconstruct a string from a right-justified packed-ASCII vector: byte 0 is the

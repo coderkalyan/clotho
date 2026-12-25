@@ -448,10 +448,16 @@ extern "C" int32_t rt_fopen_fd(const char* name_buf, uint32_t name_len, int32_t 
         return 0;
     }
     zero_fd_error = 0;
+    const bool   update = mode.find('+') != std::string::npos;
     const bool   append = mode.find('a') != std::string::npos;
     const Stream stream{ .file     = f,
-                         .readable = mode.find_first_of("r+") != std::string::npos,
+                         .readable = update || mode.find('r') != std::string::npos,
+                         .writable = update || mode.find('r') == std::string::npos,
                          .append   = append };
+    // LRM Table 21-6 opens for append "at EOF"; C libraries differ in where they start.
+    if (append) {
+        std::fseek(f, 0, SEEK_END);
+    }
     // Reuse a slot emptied by $fclose before growing the table; indices 0..2 are
     // the reserved standard streams.
     uint32_t idx = 3;
@@ -976,7 +982,7 @@ rt_timeformat_set(int32_t units, int32_t precision, const char* suffix, uint32_t
 
 extern "C" void rt_fflush(int32_t desc) {
     io_ensure_init();
-    const auto flush = [](Stream& s, uint32_t) { s.record(std::fflush(s.file) != 0 ? errno : 0); };
+    const auto flush = [](Stream& s, uint32_t) { s.record(s.flush()); };
     if (desc != 0) {
         for_each_stream(desc, flush);
         return;

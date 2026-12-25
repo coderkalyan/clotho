@@ -3523,9 +3523,10 @@ TEST_CASE("reads, writes and $ungetc share one file position") {
                 $fwrite(fd, "-");              // over the space, where $ftell is
                 code = $fgetc(fd);
                 $display("%c %0d", code, $ftell(fd));
-                code = $ungetc("y", fd);
                 code = $ungetc("x", fd);
-                code = $fseek(fd, 1, 1);       // 1 past offset 2, where $ftell is now
+                $display("%0d", $ftell(fd));
+                $fflush;                       // keeps the pushed back character
+                code = $fseek(fd, 1, 1);       // 1 past where $ftell is now
                 code = $fgetc(fd);
                 $display("%c", code);
                 code = $fseek(fd, 0, 2);
@@ -3546,7 +3547,43 @@ TEST_CASE("reads, writes and $ungetc share one file position") {
             end
         endmodule
     )";
-    CHECK(run_capture(src) == "12 2\na 4\na\n0\n1 10\n12-abcdefg\n");
+    CHECK(run_capture(src) == "12 2\na 4\n3\nb\n0\n1 10\n12-abcdefg\n");
+    std::remove(path);
+}
+
+// Only output moves the position (LRM 21.3.5): a write of nothing, and one that
+// fails, leave it and the pushed back character. A file opened for append starts at
+// its end (Table 21-6).
+TEST_CASE("only a successful output moves a file's position") {
+    const char* path = "clotho_no_output_test.txt";
+    write_file(path, "abc");
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, code;
+            string s, empty;
+            initial begin
+                fd = $fopen(")") + path + R"(", "r");
+                code = $ungetc("Z", fd);
+                $fwrite(fd, "q");
+                code = $fgetc(fd);
+                $display("%c", code);
+                $fclose(fd);
+                fd = $fopen(")" + path + R"(", "a+");
+                $display("%0d", $ftell(fd));
+                code = $rewind(fd);
+                code = $ungetc("Z", fd);
+                $fwrite(fd, "%s", empty);
+                code = $fgetc(fd);
+                $display("%c %0d", code, $ftell(fd));
+                $fwrite(fd, "d");
+                code = $rewind(fd);
+                code = $fgets(s, fd);
+                $display("%s", s);
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "Z\n3\nZ 0\nabcd\n");
     std::remove(path);
 }
 

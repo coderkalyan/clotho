@@ -199,6 +199,7 @@ struct Stream {
     // error indicator set.
     bool stale    = false;
     bool readable = true;
+    bool writable = true;
     bool append   = false; // all output goes to the end of the file (LRM 21.3.5)
     enum class Access : uint8_t { Positioned, Read, Wrote } last = Access::Positioned;
     std::string pushed; // by $ungetc, the last one to be read first
@@ -253,13 +254,25 @@ struct Stream {
     }
 
     // Writes at tell(), or at the end of a file opened for append; -> 0, or the errno.
+    // No output, or a file that cannot be written, leaves the position as it is.
     int write(std::string_view out) {
-        if (append ? last != Access::Wrote : last == Access::Read || !pushed.empty()) {
-            // Fails on a pipe, which has no position to set.
-            seek(0, append ? SEEK_END : SEEK_CUR);
+        if (out.empty()) {
+            return 0;
         }
-        last = Access::Wrote;
+        if (writable) {
+            if (append ? last != Access::Wrote : last == Access::Read || !pushed.empty()) {
+                // Fails on a pipe, which has no position to set.
+                seek(0, append ? SEEK_END : SEEK_CUR);
+            }
+            last = Access::Wrote;
+        }
         return std::fwrite(out.data(), 1, out.size(), file) != out.size() ? errno : 0;
+    }
+
+    // -> 0, or the errno. A stream that was last read has nothing to write out, and C
+    // leaves flushing it undefined.
+    int flush() {
+        return last != Access::Read && std::fflush(file) != 0 ? errno : 0;
     }
 };
 
