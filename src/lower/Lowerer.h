@@ -5194,13 +5194,9 @@ private:
         const ir::ExtraSlice cond = b.close_region();
 
         b.open_region();
-        ir::Index at = b.load(idx.lv(b, l), l);
-        if (fixed) {
-            const ir::Index left =
-              b.constant(module_.pool.put_int(i32, static_cast<uint64_t>(static_cast<int64_t>(t.left))), l);
-            at = b.binary(t.left <= t.right ? T::Add : T::Sub, left, at, l);
-        }
-        body(b.elem_select(elems, at, ty, l));
+        const DeclIndexMap map =
+          fixed ? DeclIndexMap{ .first = t.left, .step = t.left <= t.right ? 1 : -1 } : DeclIndexMap{};
+        body(b.elem_select(elems, decl_index_at(map, b.load(idx.lv(b, l), l), i32, b, l), ty, l));
         const ir::ExtraSlice body_r = b.close_region();
 
         b.open_region();
