@@ -1,3 +1,15 @@
+diff --git a/include/slang/parsing/Parser.h b/include/slang/parsing/Parser.h
+index 683e8e76d..a8d536551 100644
+--- a/include/slang/parsing/Parser.h
++++ b/include/slang/parsing/Parser.h
+@@ -410,6 +410,7 @@ private:
+ 
+     void checkClassQualifiers(std::span<const Token> qualifiers, bool isConstraint);
+     Token parseDPISpecString();
++    void skipDPIProperties();
+     Token parseEdgeKeyword();
+ 
+     // ---- Lookahead routines, for determining which kind of syntax to parse ----
 diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
 index 91608823d..5bbb966e7 100644
 --- a/scripts/diagnostics.txt
@@ -11,24 +23,32 @@ index 91608823d..5bbb966e7 100644
  error MissingModportPortDirection "modport port declaration is missing direction specifier"
  error CaseStatementEmpty "{} statement has no items"
 diff --git a/source/parsing/Parser_members.cpp b/source/parsing/Parser_members.cpp
-index 3edb85a9b..c4be3348a 100644
+index 3edb85a9b..3148bcfbe 100644
 --- a/source/parsing/Parser_members.cpp
 +++ b/source/parsing/Parser_members.cpp
-@@ -2469,12 +2469,26 @@ DPIImportSyntax& Parser::parseDPIImport(AttrList attributes) {
+@@ -2461,6 +2465,17 @@ Token Parser::parseDPISpecString() {
+     return token;
+ }
+ 
++void Parser::skipDPIProperties() {
++    // IEEE 1800-2023 35.5.4 and 35.7 allow at most one import property and no export
++    // property; skip extras so the following `function` or `task` is not reparsed as a
++    // member definition.
++    while (peek(TokenKind::ContextKeyword) || peek(TokenKind::PureKeyword)) {
++        auto tok = peek();
++        addDiag(diag::UnexpectedDPIProperty, tok.range()) << LexerFacts::getTokenKindText(tok.kind);
++        skipToken(std::nullopt);
++    }
++}
++
+ DPIImportSyntax& Parser::parseDPIImport(AttrList attributes) {
+     Token keyword = consume();
+     Token specString = parseDPISpecString();
+@@ -2469,12 +2484,16 @@ DPIImportSyntax& Parser::parseDPIImport(AttrList attributes) {
      if (peek(TokenKind::ContextKeyword) || peek(TokenKind::PureKeyword))
          property = consume();
  
-+    // IEEE 1800-2023 35.5.4 allows at most one import property; skip any extra so
-+    // the following prototype is not reparsed as a member definition.
-+    auto skipExtraProperties = [this]() {
-+        while (peek(TokenKind::ContextKeyword) || peek(TokenKind::PureKeyword)) {
-+            auto tok = peek();
-+            addDiag(diag::UnexpectedDPIProperty, tok.range())
-+                << LexerFacts::getTokenKindText(tok.kind);
-+            skipToken(std::nullopt);
-+        }
-+    };
-+    skipExtraProperties();
++    skipDPIProperties();
 +
      Token c_identifier, equals;
      if (peek(TokenKind::Identifier)) {
@@ -36,26 +56,16 @@ index 3edb85a9b..c4be3348a 100644
          equals = expect(TokenKind::Equals);
      }
  
-+    skipExtraProperties();
++    skipDPIProperties();
 +
      auto& method = parseFunctionPrototype(
          SyntaxKind::Unknown, FunctionOptions::AllowImplicitReturn | FunctionOptions::IsPrototype);
  
-@@ -2490,12 +2504,26 @@ DPIExportSyntax& Parser::parseDPIExport(AttrList attributes) {
+@@ -2490,12 +2509,16 @@ DPIExportSyntax& Parser::parseDPIExport(AttrList attributes) {
      Token keyword = consume();
      Token specString = parseDPISpecString();
  
-+    // IEEE 1800-2023 35.5.4 and 35.7 allow no property on an export; skip any so
-+    // the following `function` or `task` is not reparsed as a member definition.
-+    auto skipProperties = [this]() {
-+        while (peek(TokenKind::ContextKeyword) || peek(TokenKind::PureKeyword)) {
-+            auto tok = peek();
-+            addDiag(diag::UnexpectedDPIProperty, tok.range())
-+                << LexerFacts::getTokenKindText(tok.kind);
-+            skipToken(std::nullopt);
-+        }
-+    };
-+    skipProperties();
++    skipDPIProperties();
 +
      Token c_identifier, equals;
      if (peek(TokenKind::Identifier)) {
@@ -63,7 +73,7 @@ index 3edb85a9b..c4be3348a 100644
          equals = expect(TokenKind::Equals);
      }
  
-+    skipProperties();
++    skipDPIProperties();
 +
      Token functionOrTask;
      if (peek(TokenKind::TaskKeyword))
