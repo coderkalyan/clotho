@@ -1,0 +1,2 @@
+scalar: logic
+vector: logic[3:0]

@@ -829,8 +829,8 @@ private:
         d_.process_classes.assign(m_.process_classes().begin(), m_.process_classes().end());
         d_.change_notifies.assign(m_.change_notifies().begin(), m_.change_notifies().end());
         d_.weak_classes.assign(m_.weak_classes().begin(), m_.weak_classes().end());
-        for (const uint32_t scope : m_.vif_scopes) {
-            d_.vif_units.push_back(UnitId{ unit_of_scope(scope) });
+        for (const VifScope& v : m_.vif_scopes) {
+            d_.vif_units.push_back({ .unit = UnitId{ unit_of_scope(v.scope) }, .type = v.type });
         }
     }
 
@@ -952,11 +952,13 @@ private:
         if (d_.iface_unreachable) {
             d_.iface_unreachable->unit = to(d_.iface_unreachable->unit);
         }
-        std::vector<UnitId> vif;
-        for (const UnitId u : d_.vif_units) {
-            const UnitId c = to(u);
-            if (std::ranges::find(vif, c) == vif.end()) {
-                vif.push_back(c);
+        std::vector<Design::VifUnit> vif;
+        for (const Design::VifUnit& u : d_.vif_units) {
+            const UnitId c  = to(u.unit);
+            const auto   at = std::ranges::find(vif, c, &Design::VifUnit::unit);
+            assert((at == vif.end() || at->type == u.type) && "only instances of one specialization share a unit");
+            if (at == vif.end()) {
+                vif.push_back({ .unit = c, .type = u.type });
             }
         }
         d_.vif_units = std::move(vif);

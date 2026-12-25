@@ -1,0 +1,4 @@
+descending: left 7 right 4 low 4 high 7 increment 1 size 4
+ascending: left 0 right 7 low 0 high 7 increment -1 size 8
+negative: left -1 right 4 low -1 high 4 increment -1 size 6
+one bit: left 3 right 3 low 3 high 3 increment 1 size 1

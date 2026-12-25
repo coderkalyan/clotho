@@ -86,7 +86,7 @@ ir::Place Lowerer::lower_array_sort(std::string_view      name,
       w,
       [&](ir::Index k) {
           const ir::Index key = walk_key(w, k, b, l);
-          b.store(b.elem_select(keys, k, type, l), key, l);
+          b.assign(b.elem_select(keys, k, type, l), key, l);
       },
       b,
       l);

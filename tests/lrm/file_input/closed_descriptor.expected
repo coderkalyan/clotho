@@ -1,0 +1,5 @@
+ungetc -1
+fscanf -1 99
+ftell -1
+fseek -1
+rewind -1

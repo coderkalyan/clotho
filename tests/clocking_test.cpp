@@ -1,15 +1,15 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
 #include "Refusal.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
+using test::check_rejected;
+using test::run_capture;
 
 // Clocking blocks per LRM 14. A clocking block is one Observed-region process
 // (LRM 4.4.2.5) that, at each clocking event, updates the sampled value of every
@@ -29,48 +29,6 @@ using namespace clotho;
 // Only input clockvars are lowered so far; a synchronous drive (LRM 14.16) is
 // refused loudly, as is every skew other than `#1step` / `#0` -- see the refusal
 // tests at the bottom.
-
-namespace {
-
-// JIT-run a design and capture stdout (mirrors program_test.cpp).
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
-
-// Assert that `source` is rejected by the frontend with a diagnostic containing
-// `needle`.
-void check_rejected(std::string_view source, std::string_view needle) {
-    const LowerResult r = lower_text(source);
-    CHECK_FALSE(r.ok);
-    CHECK_MESSAGE(r.diagnostic_text().find(needle) != std::string::npos, r.diagnostic_text());
-}
-
-} // namespace
 
 // -- Input sampling ---------------------------------------------------------
 

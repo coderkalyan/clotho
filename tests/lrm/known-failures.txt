@@ -44,10 +44,6 @@ bug "tasks_and_arguments/ref_queue_element_kept" #118 the run stops when the con
 bug "tasks_and_arguments/static_output_retained" #175 the formals or result of a static subroutine are not static
 bug "tasks_and_arguments/static_task_in_automatic_module" #175 the formals or result of a static subroutine are not static
 bug "tasks_and_arguments/static_task_shares_arguments" #175 the formals or result of a static subroutine are not static
-bug "tasks_and_arguments/const_ref_delete" #447 illegal code accepted
-bug "tasks_and_arguments/const_ref_push_back" #447 illegal code accepted
-bug "tasks_and_arguments/const_ref_putc" #447 illegal code accepted
-bug "tasks_and_arguments/const_ref_sort" #447 illegal code accepted
 bug "final_procedures/finish_in_final" #413 the other final procedures still run
 
 bug "arithmetic_operators/element_and_member_keep_sign" #480 treated as signed
@@ -233,7 +229,6 @@ bug "modports/illegal_default_not_in_prototype" #504 illegal code accepted
 bug "modports/illegal_default_without_prototype" #504 illegal code accepted
 bug "modports/illegal_named_without_prototype" #504 illegal code accepted
 bug "modports/illegal_modport_of_array" #504 illegal code accepted
-bug "modports/illegal_push_to_input_queue" #504 illegal code accepted
 bug "modports/import_default_scope" #383 legal code rejected
 bug "modports/import_default_from_prototype" #546 the prototype's default argument
 bug "modports/inout_net_resolves" #545 drivers through a modport
@@ -309,7 +304,6 @@ bug "interface_classes/return_extending_interface" #383 legal code rejected
 bug "random_variables_and_randomize/args_unconstrained" #383 legal code rejected
 bug "random_variables_and_randomize/hooks_inactive_object" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/hooks_rand_mode" #564 `rand_mode` acts on the object, not the handle
-bug "random_variables_and_randomize/hooks_super" #563 the `super` hook is skipped
 bug "random_variables_and_randomize/hooks_shared_object" #568 hooks run in the wrong order or recurse
 bug "random_variables_and_randomize/illegal_rand_mode_query_array" #566 a query of a whole array is accepted
 bug "random_variables_and_randomize/object_handle_inactive" #564 `rand_mode` acts on the object, not the handle, and TODO: Constraint blocks, and TODO: Inline constraints
@@ -323,7 +317,6 @@ bug "random_generation_and_stability/static_process_per_instance" #571 no initia
 bug "random_generation_and_stability/static_object" #571 no initialization RNG per instance
 bug "randcase_and_randsequence/rc_no_items" #504 illegal code accepted
 bug "randcase_and_randsequence/rc_sum_wraps_to_zero" #684 a sum of zero takes no branch
-bug "randcase_and_randsequence/rs_break_nested" #569 a nested `randsequence` crashes the compiler
 bug "randcase_and_randsequence/rs_case_evaluation" #686 items after the match are not evaluated
 bug "randcase_and_randsequence/rs_rand_join_out_of_range" #504 illegal code accepted
 bug "randcase_and_randsequence/rs_value_in_expressions" #383 legal code rejected
@@ -473,8 +466,6 @@ bug "temporal_properties/accept_on_sampled_function" #526 the pass action does n
 bug "temporal_properties/accept_on_overlap" #526 the pass action does not run when an assertion succeeds vacuously
 bug "temporal_properties/accept_on" #526 the pass action does not run when an assertion succeeds vacuously, and #654 an asynchronous abort takes effect only at the next clock tick
 bug "temporal_properties/illegal_abort_rose_unclocked" #504 illegal code accepted
-bug "temporal_properties/illegal_nonoverlapped_antecedent" #655 a sequence that can never match is an internal error, not an illegal design
-bug "temporal_properties/illegal_no_match_intersect" #655 a sequence that can never match is an internal error, not an illegal design
 bug "temporal_properties/initial_always" #515 a procedural concurrent assertion is checked even when the procedure does not reach it
 bug "temporal_properties/nested_abort_sync_outside" #526 the pass action does not run when an assertion succeeds vacuously
 bug "temporal_properties/nested_abort_accept_outside" #526 the pass action does not run when an assertion succeeds vacuously
@@ -543,6 +534,323 @@ bug "coverage_computation/point_weight_reassigned" #294 a coverpoint's `get_inst
 bug "coverage_computation/point_zero_denominator" #293 ignored and illegal values stay in other bins
 bug "coverage_computation/stop_clocking_event" #659 a covergroup's clocking event samples in Observed, not at the event
 bug "deferred_assertions/legal_ref_static_formal" #383 legal code rejected
+bug "literal_constants/int_illegal_decimal_mixed_x" #504 illegal code accepted
+bug "literal_constants/int_unsized_signed_hex" #752 an unsized signed literal with bit 31 set is negative
+bug "literal_constants/string_cast_to_byte_array" #383 legal code rejected
+bug "literal_constants/string_illegal_hex_z_digit" #504 illegal code accepted
+bug "literal_constants/string_illegal_octal_x_digit" #504 illegal code accepted
+bug "literal_constants/string_to_byte_array" #383 legal code rejected
+bug "integer_and_real_types/real_without_integer_value" #754 infinity and NaN convert to numbers, not x
+bug "strings/atohex_unknown_digits" #755 `atohex`, `atooct` and `atobin` stop at x, z and `?` digits
+bug "strings/conditional_literal" #756 `?:` of two string literals merges their bits on an x condition
+bug "strings/hextoa" #741 `hextoa`, `octtoa` and `bintoa` write a sign and magnitude, not the bits
+bug "strings/itoa_unknown" #741 `hextoa`, `octtoa` and `bintoa` write a sign and magnitude, not the bits
+bug "strings/repl_zero" #383 legal code rejected
+bug "enumerations/illegal_increment_operator" #504 illegal code accepted
+bug "enumerations/next_named_argument" #383 legal code rejected
+bug "enumerations/scope_struct" #383 legal code rejected
+bug "structures/default_associative_element" #225 member initializers ignored in array elements, and #272 the default value of a type is computed in eight places that disagree
+bug "structures/default_function_result" #272 the default value of a type is computed in eight places that disagree
+bug "structures/default_new_elements" #225 member initializers ignored in array elements, and #272 the default value of a type is computed in eight places that disagree
+bug "structures/force_member" #494 legal code rejected
+bug "structures/illegal_case_equality_real" #504 illegal code accepted
+bug "structures/illegal_default_not_constant" #504 illegal code accepted
+bug "structures/net_ignores_defaults" #331 an undriven member of an unpacked-struct net reads x instead of z
+bug "structures/default_array_member" #272 the default value of a type is computed in eight places that disagree
+bug "structures/packed_dimension_signed" #480 treated as signed
+bug "structures/default_of_structure_member" #272 the default value of a type is computed in eight places that disagree
+bug "structures/parameter_from_function" #272 the default value of a type is computed in eight places that disagree
+bug "unions_and_pattern_matching/binding_is_writable" #383 legal code rejected
+bug "unions_and_pattern_matching/bits_of_unpacked_union" #504 illegal code accepted
+bug "unions_and_pattern_matching/compare_unpacked_unions" #504 illegal code accepted
+bug "unions_and_pattern_matching/default_in_union" #504 illegal code accepted
+bug "unions_and_pattern_matching/if_z_is_no_wildcard" #383 legal code rejected
+bug "unions_and_pattern_matching/nonvoid_pattern_omitted" #504 illegal code accepted
+bug "unions_and_pattern_matching/soft_array" #383 legal code rejected
+bug "unions_and_pattern_matching/tagged_constant_function" #774 a tagged pattern in a constant function stops with an internal error
+bug "unions_and_pattern_matching/tagged_parameter" #504 illegal code accepted
+bug "unions_and_pattern_matching/tagged_value_not_primary" #504 illegal code accepted
+bug "unions_and_pattern_matching/void_member_nested_pattern" #504 illegal code accepted
+bug "unions_and_pattern_matching/x_z_match_themselves" #775 a `matches` constant loses its x and z bits against a 2-state value
+bug "unions_and_pattern_matching/pattern_real_constant" #746 a real or string constant pattern in `matches` crashes or is accepted
+bug "packed_and_unpacked_arrays/illegal_packed_named_int" #504 illegal code accepted
+bug "packed_and_unpacked_arrays/invalid_read_struct_member_default" #272 the default value of a type is computed in eight places that disagree
+bug "packed_and_unpacked_arrays/packed_named_signed_element" #480 treated as signed
+bug "assignment_patterns/ctx_net_declaration" #487 whole-array declaration assignment
+bug "assignment_patterns/dynamic_default_only" #383 legal code rejected
+bug "assignment_patterns/dynamic_index_keys" #383 legal code rejected
+bug "assignment_patterns/illegal_empty_pattern" #504 illegal code accepted
+bug "assignment_patterns/illegal_lhs_typed_width" #504 illegal code accepted
+bug "assignment_patterns/lhs_array" #776 a pattern target that is also the source reads elements already written
+bug "assignment_patterns/packed_vector_keyed" #748 index keys on an `int` or `integer` pattern fill the bits in reverse
+bug "assignment_patterns/queue_replication_zero" #383 legal code rejected, and #749 assigning a replication pattern to a queue ignores the count
+bug "assignment_patterns/queue_replication" #749 assigning a replication pattern to a queue ignores the count
+bug "assignment_patterns/queue_self_reference" #749 assigning a replication pattern to a queue ignores the count
+bug "assignment_patterns/self_reference" #489 the new values are read
+bug "type_compatibility_and_casting/bitstream_from_class" #757 a bit-stream cast of a class handle does not read the object
+bug "type_compatibility_and_casting/bitstream_from_this" #757 a bit-stream cast of a class handle does not read the object
+bug "type_compatibility_and_casting/bitstream_dynamic_elements" #744 a bit-stream cast between two aggregate types is refused or crashes
+bug "type_compatibility_and_casting/bitstream_nested" #744 a bit-stream cast between two aggregate types is refused or crashes
+bug "type_compatibility_and_casting/bitstream_greedy" #744 a bit-stream cast between two aggregate types is refused or crashes
+bug "type_compatibility_and_casting/bitstream_from_null" #757 a bit-stream cast of a class handle does not read the object
+bug "type_compatibility_and_casting/chandle_event" #504 illegal code accepted
+bug "type_compatibility_and_casting/chandle_not" #504 illegal code accepted
+bug "type_compatibility_and_casting/dyncast_chandle" #556 `$cast` of a handle into an integer succeeds
+bug "type_compatibility_and_casting/dyncast_discarded" #745 `void'($cast(...))` stops the run when the cast fails
+bug "type_compatibility_and_casting/dyncast_enum_member" #842 `$cast` to a packed structure does not check its enum members
+bug "type_compatibility_and_casting/dyncast_enum_value" #758 `$cast` to an enum converts the value before checking it
+bug "type_compatibility_and_casting/dyncast_tagged_union" #758 `$cast` to an enum converts the value before checking it
+bug "type_compatibility_and_casting/match_packed_shape" #759 `type(logic)` and `type(logic [0:0])` compare equal
+bug "type_compatibility_and_casting/bitstream_wide" #744 a bit-stream cast between two aggregate types is refused or crashes
+bug "type_compatibility_and_casting/type_dynamic_element" #504 illegal code accepted
+bug "type_compatibility_and_casting/dyncast_string" #760 `$cast` between a string and an integral type stops with an internal error
+bug "tasks_and_arguments/ref_nonexistent_fixed" #225 member initializers ignored in array elements
+bug "dynamic_arrays/illegal_new_continuous" #486 illegal code accepted
+bug "dynamic_arrays/illegal_new_nonblocking" #486 illegal code accepted
+bug "dynamic_arrays/new_size_real" #383 legal code rejected
+bug "dynamic_arrays/new_size_unsigned" #731 `new[]` drops the carry of its size expression
+bug "dynamic_arrays/read_invalid_struct_init" #225 member initializers ignored in array elements
+bug "array_assignment_and_arguments/assign_cast_size" #726 $cast to a fixed-size array reports success and stores wrong values
+bug "array_assignment_and_arguments/assign_overlap_queue" #720 an assignment to a queue slice is silently dropped
+bug "array_assignment_and_arguments/illegal_ref_slice" #729 a slice passed by ref is reported at a line inside the subroutine
+bug "array_assignment_and_arguments/assign_nonblocking_converts" #733 `d <= f` from a fixed array crashes, and from a queue empties `d`, and TODO: Whole queue or dynamic array from a literal, a fixed array or another container kind
+bug "array_assignment_and_arguments/return_to_fixed" #725 a return between a fixed-size array and a queue or dynamic array fails
+bug "associative_arrays/alloc_inout_missing" #841 a missing associative element passed as `inout` is created only at the return
+bug "associative_arrays/alloc_ref" #225 member initializers ignored in array elements
+bug "associative_arrays/alloc_struct_nested" #225 member initializers ignored in array elements
+bug "associative_arrays/enum_int_index" #383 legal code rejected
+bug "associative_arrays/event_member" #734 an event read from a nonexistent associative-array entry is not null, and #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/int_index_real" #504 illegal code accepted
+bug "associative_arrays/literal_drops_default" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/method_allocates" #225 member initializers ignored in array elements, and #164 `$+1` as an index
+bug "associative_arrays/nested_ref_args" #225 member initializers ignored in array elements
+bug "associative_arrays/nested_write_forms" #225 member initializers ignored in array elements
+bug "associative_arrays/read_missing_array" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing_enum" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing_chandle" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing_methods" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing_nested" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing_queue_member" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing_selects" #225 member initializers ignored in array elements, and #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing_struct_compare" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/read_missing_struct" #730 warnings the LRM requires for invalid container indices are off or missing, and #225 member initializers ignored in array elements
+bug "associative_arrays/read_missing_types" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/ref_outdated" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "associative_arrays/ref_survives" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "associative_arrays/ref_held" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "associative_arrays/syscall_alloc" #225 member initializers ignored in array elements
+bug "associative_arrays/traverse_narrow_arg" #383 legal code rejected
+bug "associative_arrays/traverse_narrow_fits" #383 legal code rejected
+bug "associative_arrays/traverse_wide_arg" #383 legal code rejected
+bug "associative_arrays/wildcard_xz_write" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/xz_array_key" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/xz_member_write" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/xz_read" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/xz_read_default" #722 an x index ignores an associative array's default
+bug "associative_arrays/xz_ref" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/xz_two_state_index" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/xz_write" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "associative_arrays/xz_write_forms" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "queues/method_delete_invalid" #401 `insert` and `delete` at an x or z index act on the first position of a queue
+bug "queues/method_insert_index_real" #383 legal code rejected
+bug "queues/method_insert_index_type" #383 legal code rejected, and #274 arguments of built-in calls do not follow the rules for subroutine arguments
+bug "queues/method_insert_invalid" #401 `insert` and `delete` at an x or z index act on the first position of a queue
+bug "queues/method_on_missing" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "queues/read_invalid_struct" #225 member initializers ignored in array elements
+bug "queues/ref_across_time" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_assigned_itself" #721 assigning a queue to itself does not outdate references, and #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_assigned" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_bounded_overflow" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_growth" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_element_kinds" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_moves_down" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_moves_up" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_nested" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_removed_across_time" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_removed" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/ref_slice_assigned" #720 an assignment to a queue slice is silently dropped
+bug "queues/ref_struct_member" #118 a `ref` to a queue or array element stops the run when the container changes
+bug "queues/slice_write_outside" #720 an assignment to a queue slice is silently dropped
+bug "queues/slice_write_variable" #720 an assignment to a queue slice is silently dropped
+bug "queues/write_invalid_compound" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "queues/write_invalid_part" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "queues/write_invalid_negative" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "queues/write_invalid_high" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "queues/write_invalid_struct" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "queues/write_invalid_wide" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "queues/write_invalid_unknown" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "array_locator_methods/continuous_assignment" #383 legal code rejected, and #719 variables read only in an array method's `with` clause are not waited on
+bug "array_locator_methods/constant_function" #735 a constant function's index locators return positions, not indices
+bug "array_locator_methods/handle_unique_without_with" #736 `unique`, `min` and `max` without `with` are accepted on class handles
+bug "array_locator_methods/index_name_without_with" #383 legal code rejected
+bug "array_locator_methods/index_renamed_only" #383 legal code rejected
+bug "array_locator_methods/index_old_name" #504 illegal code accepted
+bug "array_ordering_and_reduction/and_real_with" #383 legal code rejected
+bug "array_ordering_and_reduction/reduce_empty" #737 `product` and `and` of an empty array give 0
+bug "array_ordering_and_reduction/reduce_one_element" #740 a reduction of a one-element array does not return the element
+bug "array_ordering_and_reduction/sort_key_index" #718 `item.index` on a string element stops with an internal error
+bug "array_ordering_and_reduction/sort_slice" #720 an assignment to a queue slice is silently dropped
+bug "array_ordering_and_reduction/sum_in_always_comb" #719 variables read only in an array method's `with` clause are not waited on
+bug "array_ordering_and_reduction/sum_real_with" #383 legal code rejected
+bug "display_formatting/pattern_empty" #804 `%p` prints an empty array as `'{}` instead of `{}`
+bug "display_formatting/pattern_literal" #769 `%P` misprints or crashes on literals, enums and structs
+bug "display_formatting/pattern_packed_union" #805 `%p` prints an untagged packed union by its first member
+bug "display_formatting/pattern_string_escape" #806 `%p` does not escape quotes, backslashes or newlines in strings
+bug "display_formatting/real_c_flags" #383 legal code rejected
+bug "display_formatting/real_default_format" #807 a real with no format specification prints as `%#g`, not `%g`
+bug "display_formatting/scope_class_nested" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
+bug "display_formatting/scope_class_fork" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
+bug "display_formatting/scope_class" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
+bug "display_formatting/scope_class_parameterized" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
+bug "display_formatting/scope_compilation_unit" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
+bug "display_formatting/scope_escaped_name" #809 `%m` drops the backslash and space of escaped names
+bug "display_formatting/scope_percent_in_name" #809 `%m` drops the backslash and space of escaped names
+bug "display_formatting/scope_package" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
+bug "strobe_and_monitor/descriptor_read_at_call" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
+bug "strobe_and_monitor/fclose_keeps_other_files" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
+bug "strobe_and_monitor/fclose_cancels_fmonitor" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
+bug "strobe_and_monitor/fclose_cancels_fstrobe" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
+bug "strobe_and_monitor/fmonitor_ignores_flag" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
+bug "strobe_and_monitor/fclose_one_channel" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
+bug "strobe_and_monitor/fmonitor_instances" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
+bug "strobe_and_monitor/monitor_beside_fmonitor" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
+bug "strobe_and_monitor/monitor_class_property" #383 legal code rejected
+bug "strobe_and_monitor/monitor_change_and_return" #810 `$monitor` misses a value that changes and returns within a step
+bug "strobe_and_monitor/monitor_called_while_off" #625 `$monitoroff` before the first `$monitor` is ignored
+bug "strobe_and_monitor/monitor_function_side_effect" #504 illegal code accepted
+bug "strobe_and_monitor/monitor_no_list" #811 `$monitor` without arguments replaces the active monitor
+bug "strobe_and_monitor/monitoron_at_once" #812 `$monitoron` displays at the end of the step, not immediately
+bug "strobe_and_monitor/monitoron_display_due" #812 `$monitoron` displays at the end of the step, not immediately
+bug "strobe_and_monitor/monitor_ref_static" #383 legal code rejected
+bug "strobe_and_monitor/monitor_sum_unchanged" #810 `$monitor` misses a value that changes and returns within a step
+bug "strobe_and_monitor/monitor_time_exempt" #813 `$time` inside a `$monitor` expression causes displays
+bug "strobe_and_monitor/strobe_class_objects" #383 legal code rejected
+bug "strobe_and_monitor/strobe_in_final" #504 illegal code accepted
+bug "file_output_and_string_formatting/fopen_vector_arguments" #383 legal code rejected
+bug "file_output_and_string_formatting/output_byte_types" #383 legal code rejected
+bug "file_output_and_string_formatting/runtime_pattern_enum" #772 `%p` in a run-time format prints an enum or packed struct as a number
+bug "file_output_and_string_formatting/runtime_pattern_singular" #772 `%p` in a run-time format prints an enum or packed struct as a number
+bug "file_output_and_string_formatting/sformatf_too_few" #773 a wrong argument count for a run-time format is fatal or silent
+bug "file_output_and_string_formatting/sformat_to_enum" #504 illegal code accepted
+bug "file_output_and_string_formatting/sformat_too_many" #773 a wrong argument count for a run-time format is fatal or silent
+bug "file_output_and_string_formatting/sformat_too_few" #773 a wrong argument count for a run-time format is fatal or silent
+bug "file_input/byte_values" #624 `$ungetc` returns the character instead of 0
+bug "file_input/fread_range" #799 `$fread` with an x or z `start` loads from address 0
+bug "file_input/fread_struct_memory" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets, and #383 legal code rejected
+bug "file_input/fread_struct" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets, and #383 legal code rejected
+bug "file_input/fread_union" #383 legal code rejected
+bug "file_input/ftell_ungetc" #800 `$ftell` returns -1 after `$ungetc` at the start of a file
+bug "file_input/scan_invalid_queue_element" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "file_input/scan_percent_space" #763 `$sscanf` and `$fscanf` do not skip white space before `%%`
+bug "file_input/scan_vertical_tab" #801 `$sscanf` and `$fscanf` skip a vertical tab as white space
+bug "file_input/scan_xz_padding" #802 `$sscanf` and `$fscanf` pad a leading x or z digit with zeros
+bug "file_input/ungetc_at_eof" #624 `$ungetc` returns the character instead of 0
+bug "file_input/two_descriptors" #624 `$ungetc` returns the character instead of 0
+bug "file_input/ungetc_next" #624 `$ungetc` returns the character instead of 0
+bug "memory_files/assoc_entry_unknown_key" #730 warnings the LRM requires for invalid container indices are off or missing
+bug "memory_files/assoc_enum_index_gap" #797 `$readmem` misreads negative and unnamed indices of an associative array
+bug "memory_files/assoc_enum_index_unnamed" #797 `$readmem` misreads negative and unnamed indices of an associative array
+bug "memory_files/assoc_negative_index" #797 `$readmem` misreads negative and unnamed indices of an associative array
+bug "memory_files/file_address_after_last" #798 `$readmem` ignores a later `@` once a run has reached the end of the memory
+bug "memory_files/question_mark_digit" #803 `$readmem` takes `?` in a data file as a z digit
+bug "memory_files/read_enum_out_of_range" #634 `$readmem` loads a value that is no member of an enum
+bug "memory_files/read_enum_unnamed" #634 `$readmem` loads a value that is no member of an enum
+bug "memory_files/read_enum_unknown" #634 `$readmem` loads a value that is no member of an enum
+bug "memory_files/short_numbers_x_z" #389 `$readmem` loads text that is no number, and addresses wider than 64 bits, without a message
+bug "memory_files/start_unknown" #799 `$fread` with an x or z `start` loads from address 0
+bug "memory_files/wide_words" #389 `$readmem` loads text that is no number, and addresses wider than 64 bits, without a message
+bug "vcd_files/dumpfile_integral" #383 legal code rejected, and #62 `$dumpvars` dumps only the whole design
+bug "vcd_files/escaped_name" #833 VCD: an escaped identifier loses its backslash
+bug "vcd_files/event_merge" #832 VCD: a dumped event keeps the object it named at `$dumpvars`
+bug "vcd_files/map_enum" #766 VCD: every variable is typed reg or wire, whatever its declared type
+bug "vcd_files/map_integral" #766 VCD: every variable is typed reg or wire, whatever its declared type
+bug "vcd_files/map_shortreal" #834 VCD: real values are not written with `%.16g`
+bug "vcd_files/net_types" #766 VCD: every variable is typed reg or wire, whatever its declared type
+bug "vcd_files/no_automatic" #767 VCD: an automatic variable of a named block is dumped, and #766 VCD: every variable is typed reg or wire, whatever its declared type
+bug "vcd_files/one_bit_vector" #836 VCD: a vector has no index range, and `[0:0]` is a scalar
+bug "vcd_files/package_scope" #837 VCD: package and `$unit` variables are not dumped
+bug "vcd_files/real_values" #834 VCD: real values are not written with `%.16g`
+bug "vcd_files/ref_argument" #766 VCD: every variable is typed reg or wire, whatever its declared type
+bug "vcd_files/scope_function" #766 VCD: every variable is typed reg or wire, whatever its declared type
+bug "vcd_files/scope_task" #766 VCD: every variable is typed reg or wire, whatever its declared type
+bug "vcd_files/undone_change" #839 VCD: a variable that changes and returns in a step is not written
+bug "vcd_files/version_literal" #768 VCD: $version does not show the $dumpfile call
+bug "vcd_files/verilog_types" #766 VCD: every variable is typed reg or wire, whatever its declared type
+bug "time_and_simulation_control/finish_out_of_range" #826 `$finish` ignores a non-constant argument and accepts values above 2
+bug "time_and_simulation_control/finish_statistics" #826 `$finish` ignores a non-constant argument and accepts values above 2
+bug "time_and_simulation_control/printtimescale_root_unit" #792 `$printtimescale($root)` prints 1s / 1s
+bug "time_and_simulation_control/t_digits" #828 `%t` rounds a tie to even, not away from zero
+bug "time_and_simulation_control/timeformat_out_of_range" #576 `$timeformat` accepts units and precision numbers outside the legal range
+bug "time_and_simulation_control/timeunit_function_constant" #383 legal code rejected
+bug "query_functions/bits_class_nested" #383 legal code rejected, and TODO: Non-integral leaf or element in a streamed aggregate or container
+bug "query_functions/bits_class_name_illegal" #814 `$bits` of a class name is accepted
+bug "query_functions/bits_constant_string_illegal" #504 illegal code accepted
+bug "query_functions/bits_containers" #164 `$+1` as an index
+bug "query_functions/bits_function_string_illegal" #333 `$bits` of a call returning a queue or string is accepted
+bug "query_functions/bits_function_queue_illegal" #333 `$bits` of a call returning a queue or string is accepted
+bug "query_functions/bits_real_illegal" #504 illegal code accepted
+bug "query_functions/bits_unpacked_union_illegal" #504 illegal code accepted
+bug "query_functions/bounds_associative_empty" #777 array queries on an associative array return the index type, and #778 `$right` of an associative array with a signed index is -1
+bug "query_functions/bounds_associative" #777 array queries on an associative array return the index type, and #778 `$right` of an associative array with a signed index is -1
+bug "query_functions/bounds_associative_wide" #777 array queries on an associative array return the index type
+bug "query_functions/bounds_part_select" #815 a part-select or slice keeps the selected indices as its range
+bug "query_functions/bounds_scalar" #781 `$dimensions` of a 1-bit scalar is 0
+bug "query_functions/bounds_slice" #815 a part-select or slice keeps the selected indices as its range
+bug "query_functions/dimensions_constant_queue_illegal" #504 illegal code accepted
+bug "query_functions/dimensions_element_nonarray" #816 array queries count a dimension for enum, packed struct or string elements
+bug "query_functions/dimensions_enum" #816 array queries count a dimension for enum, packed struct or string elements
+bug "query_functions/dimensions_zero" #359 array query functions reject a `real` operand
+bug "query_functions/isunbounded_dollar_illegal" #504 illegal code accepted
+bug "query_functions/isunbounded_variable_illegal" #504 illegal code accepted
+bug "query_functions/query_dynamic_member" #164 `$+1` as an index
+bug "query_functions/size_constant_element_illegal" #504 illegal code accepted
+bug "query_functions/size_inner_dynamic_type_illegal" #504 illegal code accepted
+bug "query_functions/typename_anonymous" #782 `$typename` differs for variables of one anonymous struct declaration
+bug "query_functions/typename_class" #817 `$typename` omits the package of a class
+bug "query_functions/typename_constant_element_illegal" #504 illegal code accepted
+bug "query_functions/typename_enum_base" #818 `$typename` omits the base type of an enum
+bug "query_functions/typename_instance" #819 `$typename` prefixes a module's type with the module, not the instance
+bug "query_functions/typename_operator" #820 an operator on two operands of one type keeps that type, not `[n-1:0]`
+bug "query_functions/typename_synonym" #821 `$typename` prints `reg` and `realtime` instead of `logic` and `real`
+bug "query_functions/typename_typedef_struct" #783 `$typename` prints a typedef alias of a struct or enum by the alias name
+bug "math_and_bit_functions/bit_vector_associative" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
+bug "math_and_bit_functions/bit_vector_class" #784 `$countones` and `$countbits` do not count the bits of aggregate operands, and #475 the handle is streamed
+bug "math_and_bit_functions/bit_vector_dynamic" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
+bug "math_and_bit_functions/discarded_without_cast" #843 no warning for a discarded system function result
+bug "math_and_bit_functions/random_upper_limit" #822 `$random` gives -2147483648 where the draw exceeds the largest integer
+bug "math_and_bit_functions/rtoi_out_of_range" #754 infinity and NaN convert to numbers, not x
+bug "math_and_bit_functions/bit_vector_string" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
+bug "compiler_directives/argument_expanded_late" #786 macro arguments are expanded before substitution
+bug "compiler_directives/comment_is_space" #824 a comment inside `" `" text leaves no space
+bug "compiler_directives/current_line_in_usage" #825 `__LINE__` in macro text gives the first line of the usage
+bug "compiler_directives/default_nettype_none_port" #504 illegal code accepted
+bug "compiler_directives/default_nettype_supply" #790 a rejected directive argument is also reported as a syntax error
+bug "compiler_directives/define_keyword_name" #504 illegal code accepted
+bug "compiler_directives/directive_in_directive" #504 illegal code accepted
+bug "compiler_directives/directive_over_lines" #504 illegal code accepted
+bug "compiler_directives/directive_names_not_defined" #788 `ifdef` treats `__LINE__` and `__FILE__` as defined
+bug "compiler_directives/formal_escaped" #504 illegal code accepted
+bug "compiler_directives/formal_keyword" #504 illegal code accepted
+bug "compiler_directives/hidden_else_in_define" #787 an `else inside a `define ends an ignored block
+bug "compiler_directives/keywords_in_macro_text" #383 legal code rejected
+bug "compiler_directives/keywords_missing_interface" #791 an identifier like `endinterface` is recovered as the keyword
+bug "compiler_directives/line_after_text" #504 illegal code accepted
+bug "compiler_directives/line_with_comment" #504 illegal code accepted
+bug "compiler_directives/line_number_zero" #504 illegal code accepted
+bug "compiler_directives/line_number_and_file" #789 `__FILE__` prints garbage after a later `line directive
+bug "compiler_directives/unconnected_drive_supply" #790 a rejected directive argument is also reported as a syntax error
+bug "dpi/call_named_unnamed" #794 binding an unnamed formal by name crashes the compiler
+bug "dpi/export_of_import" #383 legal code rejected
+bug "dpi/export_property" #795 a property on a DPI declaration causes errors on later lines
+bug "dpi/import_no_result_type" #504 illegal code accepted
+bug "dpi/import_two_properties" #795 a property on a DPI declaration causes errors on later lines
+bug "dpi/result_enum" #383 legal code rejected
+bug "dpi/signature_agree" #383 legal code rejected
+bug "dpi/signature_packed_bounds" #504 illegal code accepted
+bug "dpi/signature_predefined" #504 illegal code accepted
+bug "dpi/signature_spec_string" #504 illegal code accepted
+bug "dpi/signature_unpacked_bounds" #504 illegal code accepted
 refused "selection_statements/case_inside_array" #425 array as an item
 refused "selection_statements/report_flush_deferred_same_process" TODO: Deferred immediate assertion reports: `$display` as the action
 refused "selection_statements/violation_reports_off" TODO: Assertion control state for every assertion kind: `$assertcontrol` of violation reports
@@ -943,6 +1251,9 @@ refused "virtual_interfaces/name_write_wakes_handle" #490 a nonblocking write by
 bug "virtual_interfaces/handle_string_wakes_name" #276 a write through a handle does not wake a waiter by name
 bug "virtual_interfaces/handle_delayed_element_wakes_name" #510 a timed write through a handle in shared code
 bug "virtual_interfaces/object_wait_own_class" #430 properties after a waited one are read at the wrong place
+bug "vcd_files/version_variable" #768 VCD: $version does not show the $dumpfile call
+bug "file_output_and_string_formatting/runtime_scope" #89 Non-literal `$sformat` / `$sformatf` format: the runtime renderer is incomplete
+bug "file_output_and_string_formatting/runtime_strength" TODO: %v strength format
 refused "packages/package_checker" TODO: Checkers
 refused "packages/package_covergroup" TODO: Functional coverage beyond constant integral bins sampled by one event
 refused "packages/package_net" #544 a net outside a module
@@ -965,8 +1276,8 @@ refused "interface_classes/randomize_classes_and_instances" TODO: Constraint blo
 refused "interface_classes/randomize_inline_scope" TODO: Constraint blocks, and TODO: Inline constraints
 refused "interface_classes/randomize_inline_state" TODO: Constraint blocks, and TODO: Inline constraints
 refused "interface_classes/randomize_object_modes" TODO: Constraint blocks, and TODO: constraint_mode()
-refused "random_variables_and_randomize/args_array" #567 an inactive variable is not randomized, and TODO: Inline constraints, and TODO: randomize(x) naming a non-rand property, and TODO: rand_mode() on a subelement
-refused "random_variables_and_randomize/args_override_rand_mode" #567 an inactive variable is not randomized, and TODO: Inline constraints
+refused "random_variables_and_randomize/args_array" TODO: Inline constraints, and TODO: randomize(x) naming a non-rand property, and TODO: rand_mode() on a subelement
+refused "random_variables_and_randomize/args_override_rand_mode" TODO: Inline constraints
 refused "random_variables_and_randomize/args_enum" TODO: randomize(x) naming a non-rand property, and TODO: Inline constraints
 refused "random_variables_and_randomize/args_object" TODO: Constraint blocks, and TODO: randomize(x) naming a non-rand property
 refused "random_variables_and_randomize/args_set" TODO: Constraint blocks, and TODO: randomize(x) naming a non-rand property
@@ -1053,7 +1364,7 @@ refused "random_generation_and_stability/scope_fixed_array" TODO: Inline constra
 refused "random_generation_and_stability/scope_four_state" TODO: Inline constraints
 refused "random_generation_and_stability/scope_in_class_method" TODO: Constraint blocks, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_in_expression" TODO: Inline constraints
-refused "random_generation_and_stability/scope_no_arguments" #570 `std::randomize()` without arguments, and TODO: Inline constraints
+refused "random_generation_and_stability/scope_no_arguments" TODO: Inline constraints
 refused "random_generation_and_stability/scope_omitted_parentheses" TODO: Constraint solver and the random-variable model
 refused "random_generation_and_stability/scope_real" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_related_variables" TODO: Inline constraints
@@ -1628,3 +1939,309 @@ refused "deferred_assertions/static_like_always_comb" TODO: Deferred immediate a
 refused "deferred_assertions/system_task_args_captured" TODO: Deferred immediate assertion reports
 refused "deferred_assertions/value_args_by_type" TODO: Deferred immediate assertion reports
 refused "deferred_assertions/task_action_with_delay" TODO: Deferred immediate assertion reports
+refused "literal_constants/string_to_resizable_byte_array" #753 a string literal cannot be assigned to a byte queue or dynamic array
+refused "strings/illegal_character_nonblocking" TODO: Nonblocking assignment to a string character
+refused "structures/array_slice" TODO: Struct-element array slice
+refused "structures/default_type_beside_union" TODO: Unpacked union with a non-integral member
+refused "structures/illegal_default_with_nested_union" #504 illegal code accepted, and TODO: Unpacked union with a non-integral member
+refused "structures/illegal_default_with_union" #504 illegal code accepted, and TODO: Unpacked union with a non-integral member
+refused "structures/member_union" TODO: Unpacked union with a non-integral member
+refused "structures/nettype_applies_defaults" TODO: User-defined nettypes
+refused "unions_and_pattern_matching/bind_string_member" TODO: Non-integral member of an unpacked tagged union
+refused "unions_and_pattern_matching/bind_unpacked_member" TODO: Non-integral member of an unpacked tagged union
+refused "unions_and_pattern_matching/casez_unpacked" TODO: Non-integral member of an unpacked tagged union
+refused "unions_and_pattern_matching/class_handle_in_untagged" #504 illegal code accepted
+refused "unions_and_pattern_matching/common_initial_sequence" TODO: Unpacked union with a non-integral member
+refused "unions_and_pattern_matching/event_in_untagged" #504 illegal code accepted
+refused "unions_and_pattern_matching/shortreal_in_nested_union" TODO: Unpacked union with a non-integral member
+refused "unions_and_pattern_matching/string_in_untagged" #504 illegal code accepted
+refused "unions_and_pattern_matching/struct_pattern_unpacked" TODO: Pattern matching over an unpacked aggregate subject
+refused "unions_and_pattern_matching/tagged_chandle" TODO: Non-integral member of an unpacked tagged union
+refused "unions_and_pattern_matching/tagged_class_handle" TODO: Non-integral member of an unpacked tagged union
+refused "unions_and_pattern_matching/tagged_dynamic_arrays" TODO: Non-integral member of an unpacked tagged union
+refused "unions_and_pattern_matching/tagged_nested_dynamic" TODO: Non-integral member of an unpacked tagged union
+refused "unions_and_pattern_matching/tagged_real_member" TODO: Non-integral member of an unpacked tagged union
+refused "unions_and_pattern_matching/tagged_string" TODO: Non-integral member of an unpacked tagged union
+refused "unions_and_pattern_matching/unpacked_default_struct" TODO: Unpacked union with a non-integral member
+refused "unions_and_pattern_matching/unpacked_members" TODO: Unpacked union with a non-integral member
+refused "unions_and_pattern_matching/unpacked_tagged_nested" TODO: Non-integral member of an unpacked tagged union
+refused "assignment_patterns/ctx_dynamic_argument" TODO: Assignment pattern as a queue or dynamic-array actual or return value
+refused "assignment_patterns/ctx_inout_argument" #747 an assignment pattern target is refused outside an assignment
+refused "assignment_patterns/ctx_mintypmax" #743 a mintypmax expression of an unpacked array or struct is refused
+refused "assignment_patterns/ctx_output_port" #747 an assignment pattern target is refused outside an assignment
+refused "assignment_patterns/ctx_return" TODO: Assignment pattern as a queue or dynamic-array actual or return value
+refused "assignment_patterns/illegal_inout_port" #504 illegal code accepted
+refused "assignment_patterns/lhs_queue_source" #349 an assignment pattern cannot be assigned from a queue or dynamic array, and TODO: Assignment-pattern lvalue over a container, handle or non-variable source
+refused "assignment_patterns/lhs_typed" TODO: Assignment-pattern lvalue over a container, handle or non-variable source
+refused "type_compatibility_and_casting/bitstream_dynamic" #744 a bit-stream cast between two aggregate types is refused or crashes, and TODO: Bit-stream casting
+refused "type_compatibility_and_casting/bitstream_descending" #727 a cast between a packed value and an unpacked array is refused
+refused "type_compatibility_and_casting/bitstream_assoc" TODO: Bit-stream casting
+refused "type_compatibility_and_casting/bitstream_string_source" TODO: Bit-stream casting
+refused "type_compatibility_and_casting/bitstream_string" #744 a bit-stream cast between two aggregate types is refused or crashes
+refused "type_compatibility_and_casting/bitstream_struct" #744 a bit-stream cast between two aggregate types is refused or crashes, and TODO: By-value read of a whole unpacked struct or array
+refused "type_compatibility_and_casting/bitstream_xz" #744 a bit-stream cast between two aggregate types is refused or crashes, and TODO: By-value read of a whole unpacked struct or array
+refused "type_compatibility_and_casting/dyncast_aggregate" #726 $cast to a fixed-size array reports success and stores wrong values
+refused "type_compatibility_and_casting/dyncast_struct" #726 $cast to a fixed-size array reports success and stores wrong values, and #744 a bit-stream cast between two aggregate types is refused or crashes
+refused "type_compatibility_and_casting/dyncast_task_unchecked" #726 $cast to a fixed-size array reports success and stores wrong values
+refused "type_compatibility_and_casting/equiv_conditional" TODO: ?: over a queue, dynamic array or associative array, or a fixed array of them
+refused "dynamic_arrays/elem_union" #728 an unpacked union cannot be a dynamic array, queue or associative element, and TODO: Table 7-1 default of an unpacked union
+refused "dynamic_arrays/new_declaration_block" #525 `new[n](q)` with a queue as the source is refused
+refused "dynamic_arrays/new_init_concatenation" #525 `new[n](q)` with a queue as the source is refused
+refused "dynamic_arrays/new_init_descending" #525 `new[n](q)` with a queue as the source is refused
+refused "dynamic_arrays/new_init_pad_x" #525 `new[n](q)` with a queue as the source is refused
+refused "dynamic_arrays/new_init_queue" #525 `new[n](q)` with a queue as the source is refused
+refused "dynamic_arrays/new_init_size" #525 `new[n](q)` with a queue as the source is refused
+refused "dynamic_arrays/new_init_slice" #525 `new[n](q)` with a queue as the source is refused
+refused "dynamic_arrays/new_self_alias" #525 `new[n](q)` with a queue as the source is refused
+refused "dynamic_arrays/read_invalid_union" #728 an unpacked union cannot be a dynamic array, queue or associative element, and TODO: Table 7-1 default of an unpacked union
+refused "array_assignment_and_arguments/arg_fixed_formal" TODO: Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to an output or inout container formal
+refused "array_assignment_and_arguments/arg_concat_queue" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/arg_input_mismatch" TODO: Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to an output or inout container formal
+refused "array_assignment_and_arguments/arg_output_fixed_actual" TODO: Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to an output or inout container formal
+refused "array_assignment_and_arguments/arg_output_mismatch" TODO: Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to an output or inout container formal
+refused "array_assignment_and_arguments/arg_ref_resize" #724 a concatenation is refused as a dynamic array value, argument or return value
+refused "array_assignment_and_arguments/assign_size_mismatch" TODO: Dynamic array or queue assigned to a fixed-size array
+refused "array_assignment_and_arguments/assign_to_fixed" TODO: Dynamic array or queue assigned to a fixed-size array
+refused "array_assignment_and_arguments/assign_wakes_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value
+refused "array_assignment_and_arguments/cast_packed_unpacked" #727 a cast between a packed value and an unpacked array is refused
+refused "array_assignment_and_arguments/concat_assoc_item" TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/concat_bounded_queue" TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/concat_cast" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_conditional" TODO: ?: over a queue, dynamic array or associative array, or a fixed array of them
+refused "array_assignment_and_arguments/concat_context" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_continuous" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_element_convert" TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/concat_empty_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value
+refused "array_assignment_and_arguments/concat_enum_items" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_fixed_target" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_item_order" TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/concat_item_width" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_null" TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/concat_pattern_expression" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_self_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/concat_self_fixed" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_size_mismatch" TODO: Whole-array or slice assignment from a concatenation or streaming result
+refused "array_assignment_and_arguments/concat_string_slices" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/concat_struct_items" TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "array_assignment_and_arguments/init_kinds" #732 a queue or dynamic array cannot be initialized by a function call
+refused "array_assignment_and_arguments/return_concat" #724 a concatenation is refused as a dynamic array value, argument or return value
+refused "array_assignment_and_arguments/return_converts" #725 a return between a fixed-size array and a queue or dynamic array fails
+refused "array_assignment_and_arguments/return_method" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
+refused "associative_arrays/default_queue" TODO: Associative-array literal with an aggregate value element
+refused "associative_arrays/eq_ambiguous" #109 `==` on associative arrays of 4-state elements
+refused "associative_arrays/literal_nested" TODO: Associative-array literal with an aggregate value element
+refused "associative_arrays/literal_typed" #723 a typed associative-array literal is refused as an operand
+refused "associative_arrays/wildcard_order" TODO: Associative-array operand or member
+refused "associative_arrays/wildcard_wide" #57 Associative-array wildcard `[*]` index wider than 64 bits is refused
+refused "associative_arrays/wildcard_wide_zeros" #57 Associative-array wildcard `[*]` index wider than 64 bits is refused
+refused "queues/append_compound" #164 `$+1` as an index
+refused "queues/append_inner" #164 `$+1` as an index
+refused "queues/append_empty" #164 `$+1` as an index
+refused "queues/append_index" #164 `$+1` as an index
+refused "queues/append_new" #164 `$+1` as an index
+refused "queues/bounded_append_overflow" #164 `$+1` as an index
+refused "queues/bounded_assign_sources" #724 a concatenation is refused as a dynamic array value, argument or return value
+refused "queues/dollar_arithmetic_member" #164 `$+1` as an index
+refused "queues/dollar_arithmetic_nested" #164 `$+1` as an index
+refused "queues/dollar_arithmetic" #164 `$+1` as an index
+refused "queues/method_on_next" #164 `$+1` as an index
+refused "queues/read_dollar_plus_one" #164 `$+1` as an index
+refused "queues/ref_nonexistent" #164 `$+1` as an index
+refused "array_locator_methods/concurrent_calls" #694 a queue pattern as a default argument value is refused
+refused "array_locator_methods/empty_assoc_source" #65 locator methods on an associative array are refused
+refused "array_locator_methods/find_index_narrow_key" #65 locator methods on an associative array are refused
+refused "array_locator_methods/find_index_string_key" #65 locator methods on an associative array are refused
+refused "array_locator_methods/first_last_assoc" #65 locator methods on an associative array are refused
+refused "array_locator_methods/function_operand" #694 a queue pattern as a default argument value is refused
+refused "array_locator_methods/index_narrow_key" #65 locator methods on an associative array are refused
+refused "array_locator_methods/index_string_key" #65 locator methods on an associative array are refused
+refused "array_locator_methods/min_max_assoc" #65 locator methods on an associative array are refused
+refused "array_locator_methods/slice_operand" TODO: By-value aggregate and container values
+refused "array_locator_methods/unique_index_assoc" #65 locator methods on an associative array are refused
+refused "array_locator_methods/wide_key" #65 locator methods on an associative array are refused
+refused "array_locator_methods/wildcard_elements" #65 locator methods on an associative array are refused
+refused "array_locator_methods/wildcard_find_index_legal" #65 locator methods on an associative array are refused
+refused "array_locator_methods/wildcard_index_method_legal" #717 reduction methods on an associative array are refused
+refused "array_locator_methods/wildcard_unique_index_legal" #65 locator methods on an associative array are refused
+refused "array_ordering_and_reduction/map_basic" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_assoc" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_compare" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_concatenated" #63 array `map` method is not lowered, and #724 a concatenation is refused as a dynamic array value, argument or return value
+refused "array_ordering_and_reduction/map_default" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_empty" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_four_state" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_element_type" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_index_other_array" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_multidim" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_range_kept" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_self_determined" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_self_assign" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_string" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_slice" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/map_wildcard" #63 array `map` method is not lowered
+refused "array_ordering_and_reduction/result_struct_member" #424 select of a call
+refused "array_ordering_and_reduction/select_after_with" #424 select of a call
+refused "array_ordering_and_reduction/sort_slice_outside" TODO: By-value aggregate and container values
+refused "array_ordering_and_reduction/sum_assoc" #717 reduction methods on an associative array are refused
+refused "display_formatting/byte_array_unformatted" TODO: By-value read of a whole unpacked struct or array
+refused "display_formatting/pattern_tagged_in_aggregate" #728 an unpacked union cannot be a dynamic array, queue or associative element
+refused "display_formatting/raw_aggregate" TODO: By-value read of a whole unpacked struct or array
+refused "display_formatting/scope_checker" #138 checkers
+refused "display_formatting/scope_virtual_interface" #771 a virtual interface call is refused if the interface has no signals, and #443 %m in a subroutine called through a virtual interface leaves out the instance
+refused "display_formatting/strength_charge" TODO: trireg nets, and TODO: %v strength format
+refused "display_formatting/strength_high_low" TODO: %v strength format
+refused "display_formatting/strength_known_range" TODO: Strength through MOS switches, and TODO: %v strength format
+refused "display_formatting/strength_mnemonics" TODO: %v strength format
+refused "display_formatting/strength_unknown_levels" TODO: %v strength format
+refused "display_formatting/strength_variable" TODO: %v strength format
+refused "display_formatting/strength_vector_bit" TODO: %v strength format
+refused "display_formatting/strength_vector" TODO: %v strength format
+refused "display_formatting/strength_vector_legal" TODO: %v strength format
+refused "display_formatting/string_byte_array" #770 a dynamic array or queue of `byte` does not print as a string, and TODO: By-value read of a whole unpacked struct or array
+refused "display_formatting/string_zero_bytes" TODO: By-value read of a whole unpacked struct or array
+refused "display_formatting/unformatted_array_legal" TODO: By-value read of a whole unpacked struct or array
+refused "strobe_and_monitor/monitor_byte_array" TODO: By-value read of a whole unpacked struct or array
+refused "strobe_and_monitor/monitor_sampled" TODO: Sampled value function outside an assertion expression
+refused "strobe_and_monitor/monitor_strength" TODO: %v strength format
+refused "strobe_and_monitor/monitor_static_task_argument" #175 static formals do not persist
+refused "strobe_and_monitor/strobe_non_integral" TODO: By-value read of a whole unpacked struct or array
+refused "strobe_and_monitor/strobe_static_task_argument" #175 static formals do not persist
+refused "strobe_and_monitor/strobe_sampled" TODO: Sampled value function outside an assertion expression
+refused "file_output_and_string_formatting/format_byte_array" #89 Non-literal `$sformat` / `$sformatf` format: the runtime renderer is incomplete
+refused "file_output_and_string_formatting/format_dynamic_array" #89 Non-literal `$sformat` / `$sformatf` format: the runtime renderer is incomplete
+refused "file_output_and_string_formatting/format_padding" #89 Non-literal `$sformat` / `$sformatf` format: the runtime renderer is incomplete
+refused "file_output_and_string_formatting/output_dynamic_array" #365 text into a dynamic array or queue of `byte` is refused
+refused "file_output_and_string_formatting/output_empty_result" #365 text into a dynamic array or queue of `byte` is refused
+refused "file_output_and_string_formatting/runtime_pattern_struct" #89 Non-literal `$sformat` / `$sformatf` format: the runtime renderer is incomplete
+refused "file_input/fgets_partial_byte" #85 system task output arguments refuse a part-select or non-byte-multiple target
+refused "file_input/fread_count_only" #761 `$fread` refuses an omitted `start` before `count`
+refused "file_input/fread_integral_start" #762 `$fread` into an integral variable refuses `start` and `count`
+refused "file_input/illegal_scan_logic_array" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
+refused "file_input/scan_excess_arguments" #764 `$fscanf` and `$sscanf` refuse excess output arguments
+refused "file_input/scan_mixed_types" #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused
+refused "file_input/scan_native_endian" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
+refused "file_input/scan_path" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
+refused "file_input/scan_real_chars" #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused
+refused "file_input/scan_real_overflow" #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused
+refused "file_input/scan_real_point" #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused
+refused "file_input/scan_real" #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused
+refused "file_input/scan_shortreal" #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused
+refused "file_input/scan_string_bytes" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
+refused "file_input/scan_strength" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
+refused "file_input/scan_suppress_real" #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused
+refused "file_input/scan_time_default" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
+refused "file_input/scan_time" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
+refused "file_input/scan_unknown_format" #87 scan and plusargs tasks require a literal format or search string
+refused "file_input/scan_uppercase_other" #765 `$fscanf` and `$sscanf` refuse uppercase conversion codes, and #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused, and #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
+refused "file_input/scan_u_struct" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
+refused "file_input/scan_uppercase" #765 `$fscanf` and `$sscanf` refuse uppercase conversion codes
+refused "file_input/scan_u_union" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
+refused "file_input/scan_u_units" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
+refused "file_input/scan_u_whitespace" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
+refused "file_input/scan_u_words" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
+refused "file_input/scan_variable_format" #87 scan and plusargs tasks require a literal format or search string
+refused "file_input/scan_width_real" #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused
+refused "file_input/scan_z_words" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
+refused "file_input/sscanf_from_bytes" #145 `$sscanf` from an unpacked array of `byte` is refused
+refused "file_input/sscanf_into_source" #87 scan and plusargs tasks require a literal format or search string
+refused "memory_files/assoc_wildcard" #58 `$writememh` / `$writememb` are not implemented
+bug "memory_files/uneven_subarrays" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets
+bug "random_variables_and_randomize/args_inactive_unconstrained" #567 an inactive variable is not randomized
+bug "random_variables_and_randomize/hooks_direct_inherited" #563 the `super` hook is skipped
+bug "random_variables_and_randomize/hooks_direct_super" #563 the `super` hook is skipped
+bug "random_variables_and_randomize/hooks_extern" #563 the `super` hook is skipped
+bug "random_variables_and_randomize/interface_handle" #615 a `rand` handle of interface class type crashes the compiler
+bug "random_variables_and_randomize/interface_handle_hooks" #615 a `rand` handle of interface class type crashes the compiler
+bug "random_variables_and_randomize/interface_handle_null" #615 a `rand` handle of interface class type crashes the compiler
+bug "random_variables_and_randomize/interface_handle_inactive" #564 `rand_mode` acts on the object, not the handle
+bug "randcase_and_randsequence/rs_nested_block_variable" #569 a nested `randsequence` crashes the compiler
+bug "randcase_and_randsequence/rs_nested_production_argument" #569 a nested `randsequence` crashes the compiler
+bug "random_generation_and_stability/scope_no_arguments_in_method" #570 `std::randomize()` without arguments
+bug "query_functions/dimensions_constant_enum" #816 array queries count a dimension for enum, packed struct or string elements
+bug "query_functions/dimensions_constant_real" #359 array query functions reject a `real` operand
+bug "query_functions/dimensions_constant_scalar" #781 `$dimensions` of a 1-bit scalar is 0
+bug "query_functions/dimensions_constant_string_illegal" #504 illegal code accepted
+bug "tasks_and_arguments/default_label_from_outside" #911 a default argument sees the labels of an enum declared in its own subroutine's header
+bug "tasks_and_arguments/default_own_label_illegal" #911 a default argument sees the labels of an enum declared in its own subroutine's header
+refused "memory_files/write_2state" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_assoc_index_kinds" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_assoc_enum_index" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_assoc_of_arrays" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_assoc_range" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_assoc" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_enum" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_binary" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_hex" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_multi" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_no_addresses" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_multi_range" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_overwrites" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_packed_dimensions" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_start_above_finish" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_slice" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_partial_top_digit" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_start_only" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_subarray" #58 `$writememh` / `$writememb` are not implemented
+refused "memory_files/write_wide" #58 `$writememh` / `$writememb` are not implemented
+refused "vcd_files/array_argument" #62 `$dumpvars` dumps only the whole design
+refused "vcd_files/dumpfile_no_name" #831 `$dumpfile` without a file name is refused
+refused "vcd_files/levels_mixed" #62 `$dumpvars` dumps only the whole design
+refused "vcd_files/levels_only" #62 `$dumpvars` dumps only the whole design
+refused "vcd_files/levels_one" #62 `$dumpvars` dumps only the whole design
+refused "vcd_files/levels_two" #62 `$dumpvars` dumps only the whole design
+refused "vcd_files/nested_struct" TODO: Waveform dump of signals that are not packed vectors
+refused "vcd_files/net_trireg" #62 `$dumpvars` dumps only the whole design, and #766 VCD: every variable is typed reg or wire, whatever its declared type, and TODO: trireg nets
+refused "vcd_files/no_unmapped" #835 VCD: a `chandle` and an unpacked union are dumped as `reg`, and TODO: Waveform dump of signals that are not packed vectors
+refused "vcd_files/reference_index" #767 VCD: an automatic variable of a named block is dumped, and #836 VCD: a vector has no index range, and `[0:0]` is a scalar
+refused "vcd_files/several_calls" #62 `$dumpvars` dumps only the whole design
+refused "time_and_simulation_control/delay_step" #454 `#1step` as a delay
+refused "time_and_simulation_control/global_precision_unused_directive" #793 `$timeunit` and `$timeprecision` are not supported, and #827 the global precision ignores a `timescale no element follows
+refused "time_and_simulation_control/timeformat_two_arguments" #829 `$timeformat` with two arguments is reported as unsupported
+refused "time_and_simulation_control/timeunit_function_argument" #793 `$timeunit` and `$timeprecision` are not supported
+refused "time_and_simulation_control/timeunit_function_package" #793 `$timeunit` and `$timeprecision` are not supported
+refused "time_and_simulation_control/timeunit_function_root" #793 `$timeunit` and `$timeprecision` are not supported
+refused "time_and_simulation_control/timeunit_function_unit_scope" #793 `$timeunit` and `$timeprecision` are not supported
+refused "time_and_simulation_control/timeunit_function_values" #793 `$timeunit` and `$timeprecision` are not supported
+refused "query_functions/bits_class_declared" TODO: Non-integral leaf or element in a streamed aggregate or container
+refused "query_functions/bits_class" TODO: Non-integral leaf or element in a streamed aggregate or container
+refused "query_functions/bits_implementing_class" TODO: Non-integral leaf or element in a streamed aggregate or container
+refused "query_functions/bits_local_property_illegal" TODO: Non-integral leaf or element in a streamed aggregate or container
+refused "query_functions/bits_null_handle" TODO: Non-integral leaf or element in a streamed aggregate or container
+refused "query_functions/bits_this" TODO: Non-integral leaf or element in a streamed aggregate or container
+refused "query_functions/bounds_string" #119 `$size`, `$left` and `$right` of a `string` are refused
+refused "query_functions/dimension_out_of_range_constant" #167 a constant out-of-range dimension in an array query function is an error, not `x`
+refused "query_functions/dimension_out_of_range" #167 a constant out-of-range dimension in an array query function is an error, not `x`
+refused "query_functions/dimension_past_element" #167 a constant out-of-range dimension in an array query function is an error, not `x`
+refused "query_functions/dimension_variable_inner_dynamic" #779 an array query with a run-time dimension argument is refused
+refused "query_functions/dimension_unknown" #167 a constant out-of-range dimension in an array query function is an error, not `x`, and #779 an array query with a run-time dimension argument is refused
+refused "query_functions/dimension_variable_queue" #779 an array query with a run-time dimension argument is refused
+refused "query_functions/dimension_variable" #779 an array query with a run-time dimension argument is refused
+refused "query_functions/dimension_wide" #779 an array query with a run-time dimension argument is refused
+refused "query_functions/isunbounded_hierarchical" #116 `$isunbounded` of a path
+refused "query_functions/query_instance" #779 an array query with a run-time dimension argument is refused
+refused "query_functions/size_hierarchical" #780 array queries of a hierarchical reference are refused
+refused "math_and_bit_functions/bit_vector_nested" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
+refused "math_and_bit_functions/bit_vector_sensitivity" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
+refused "math_and_bit_functions/bit_vector_unpacked" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
+refused "compiler_directives/default_nettype_trireg" TODO: trireg nets
+refused "compiler_directives/keywords_current" TODO: Constraint blocks
+refused "compiler_directives/unconnected_drive_port_types" #75 an undriven input of another kind
+refused "compiler_directives/unconnected_drive_real" #75 an undriven input of another kind
+refused "compiler_directives/unconnected_drive" #75 an undriven input of another kind
+refused "dpi/arg_array" TODO: Unpacked struct or fixed-size unpacked array argument
+refused "dpi/arg_struct_array" TODO: Unpacked struct or fixed-size unpacked array argument
+refused "dpi/arg_string_output" TODO: Export output / inout string argument and string return
+refused "dpi/arg_struct_string" TODO: Unpacked struct or fixed-size unpacked array argument
+refused "dpi/arg_struct" TODO: Unpacked struct or fixed-size unpacked array argument
+refused "dpi/import_call_array" TODO: Unpacked struct or fixed-size unpacked array argument
+refused "dpi/import_call_select" #424 select of a call
+refused "dpi/import_call_string_output" TODO: Import output / inout string argument
+refused "dpi/result_string" TODO: Export output / inout string argument and string return
+refused "dpi/signature_exports" #504 illegal code accepted, and TODO: Unpacked struct or fixed-size unpacked array argument
+refused "display_formatting/string_integer_format" #90 `%d`, `%h` and other non-`%s` conversions of a `string` argument are refused
+refused "dynamic_arrays/illegal_new_in_expression" #504 illegal code accepted
+refused "associative_arrays/alloc_struct_member" TODO: Associative-array literal with an aggregate value element
+refused "array_locator_methods/index_second_dimension" #738 `item.index` of dimension 2 is reported as unsupported, not illegal
+refused "array_ordering_and_reduction/index_dimension_two" #738 `item.index` of dimension 2 is reported as unsupported, not illegal
+refused "randcase_and_randsequence/rs_nested_task_variables" #569 a nested `randsequence` crashes the compiler
+refused "random_generation_and_stability/scope_no_arguments_plain" #570 `std::randomize()` without arguments

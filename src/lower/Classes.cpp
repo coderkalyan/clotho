@@ -1129,7 +1129,7 @@ void Lowerer::emit_object_rng_seed(const slang::ast::ClassType& clt,
     // (LRM 18.8).
     const ir::Place mode = b.member_select(body, rd.mode_field, class_ref, l);
     const ir::Index none = b.constant(module_.pool.put_int(u64, 0), l);
-    b.store(mode, none, l);
+    b.assign(mode, none, l);
 }
 
 // Lower a class shallow copy (LRM 8.12): `dst = new src`. Allocates a second
@@ -1196,7 +1196,7 @@ void Lowerer::emit_class_body_copy(ir::Index dst, ir::Index src, ir::Ref class_r
         const ir::Ref   field_ty  = module_.pool.struct_fields(t.fields_id)[i].type;
         const ir::Place dst_field = b.member_select(dst_body, i, class_ref, l);
         const ir::Place src_field = b.member_select(src_body, i, class_ref, l);
-        emit_agg_copy(dst_field, src_field, field_ty, hir::Inst::Tag::Store, b, l);
+        emit_agg_copy(dst_field, src_field, field_ty, b, l);
     }
 }
 
@@ -1394,14 +1394,14 @@ void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt,
             // takes (declare_static_prop) -- LRM 8.7 runs a property
             // initializer as part of construction, the same declaration-
             // initializer semantics as those two, just per-object rather
-            // than per-frame or once. A plain Store (the two arms below)
+            // than per-frame or once. A plain `assign` (the two arms below)
             // would bit-blast the aggregate's storage, or the container's
             // {ptr,len}-shaped handle, instead of building it.
-            emit_struct_store(lv, lower_type(prop.getType()), *init, hir::Inst::Tag::Store, b, il);
+            emit_struct_store(lv, lower_type(prop.getType()), *init, b, il);
         } else if (prop.getType().getCanonicalType().isString()) {
-            b.store(lv, lower_expr(*init, b), il);
+            b.assign(lv, lower_expr(*init, b), il);
         } else {
-            b.store(lv, coerce(lower_expr(*init, b), *init->type, lower_type(prop.getType()), b, il), il);
+            b.assign(lv, coerce(lower_expr(*init, b), *init->type, lower_type(prop.getType()), b, il), il);
         }
     }
 }

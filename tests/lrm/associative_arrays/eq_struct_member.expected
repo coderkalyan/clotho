@@ -1,0 +1,4 @@
+same == 1 != 0 === 1
+value == 0 != 1 === 0
+extra entry == 0 != 1 === 0
+other member == 0 != 1 === 0

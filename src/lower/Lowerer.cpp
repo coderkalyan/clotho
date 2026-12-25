@@ -200,7 +200,7 @@ bool Lowerer::is_aggregate(const slang::ast::Type& t) {
 // associative array: the remaining unpacked container shapes (scalar-element,
 // so not is_aggregate) whose declaration initializer must route through the
 // same element-wise / handle-aware emit_agg_store path as a struct-bearing
-// aggregate, rather than the plain scalar Store fallback (which mis-lowers a
+// aggregate, rather than the plain scalar `assign` fallback (which mis-lowers a
 // `'{...}` or bare `{...}` literal, or a copy from another handle variable,
 // into a raw bit-blast over the container's handle/flat storage).
 bool Lowerer::is_unpacked_container(const slang::ast::Type& t) {

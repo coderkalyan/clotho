@@ -1,0 +1,4 @@
+byte -3.0
+byte unsigned 253.0
+int -2147483648.0
+longint unsigned 9223372036854775808.0

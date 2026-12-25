@@ -1,0 +1,5 @@
+exists 1 0
+num 3
+one: num 2 exists 0
+absent: num 2
+all: num 0

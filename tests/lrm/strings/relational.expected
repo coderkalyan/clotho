@@ -1,0 +1,5 @@
+shorter but later: 0 1
+prefix: 1 0
+equal: 0 1 0 1
+different: 1 0 1
+literal: 1 0

@@ -1,0 +1,5 @@
+signed -3
+unsigned 253
+signed truncated -4
+unsigned truncated 12
+mixed 506

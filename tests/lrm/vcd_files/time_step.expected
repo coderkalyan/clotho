@@ -1,0 +1,3 @@
+t.a reg 1: 5:1($dumpvars)
+t.odd wire 1: 5:1($dumpvars) 10:0
+t.v reg 4: 5:101($dumpvars) 10:110

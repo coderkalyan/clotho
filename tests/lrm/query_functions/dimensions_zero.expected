@@ -1,0 +1,5 @@
+real 0 0
+struct 0 0
+real: left x right x low x
+real: high x increment x size x
+struct: size x

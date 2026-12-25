@@ -1462,7 +1462,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 const ir::Index  child_val = lower_port_output(a, port_rvalue(), b);
                 const ir::Index  val  = build_driver_slot_value(*net, a.left(), child_val, b, l);
                 const ir::Signal slot = driver_slot(*net, a.left(), l, /*strength=*/0x0303, child_is_program);
-                b.store(b.signal(slot, l), val, l);
+                b.assign(b.signal(slot, l), val, l);
                 sens.push_back(ir::WaitEvent{ .signal = child_sig, .edge = ir::Edge::Any });
                 add_continuous_process(std::move(sens), l, b, child_is_program);
                 continue;
@@ -1473,13 +1473,13 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 // equivalent (LRM 23.3.3).
                 const ir::Place dst = lower_lvalue(a.left(), b, Access::Write);
                 const ir::Place src = port_lvalue(Access::Read);
-                emit_agg_copy(dst, src, lower_type(*a.left().type), hir::Inst::Tag::Store, b, l);
+                emit_agg_copy(dst, src, lower_type(*a.left().type), b, l);
             } else {
                 if (a.left().kind == ExpressionKind::Concatenation) {
                     reject_concat_resolved_driver(a.left());
                 } else if (as_assignment_pattern(a.left()) != nullptr) {
-                    // TODO: an output onto an assignment pattern (#873). with_force_wake and the
-                    // records of a net's drivers look for parts in a concatenation only.
+                    // TODO: an output onto an assignment pattern (#873). The records of a net's
+                    // drivers look for parts in a concatenation only.
                     unsupported("an output port connected to an assignment pattern is not supported");
                 }
                 // The copy is an implicit continuous assignment (LRM 4.9.6), so a `force`
@@ -1489,7 +1489,6 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 write_target(bind_target(a.left(), b), val, b, l);
             }
             sens.push_back(ir::WaitEvent{ .signal = child_sig, .edge = ir::Edge::Any });
-            sens = with_force_wake(std::move(sens), a.left());
         } else {
             // Input: drive the child net from the source rvalue, resized to the
             // port width; wakes on the source's reads. The copy is a continuous
@@ -1531,7 +1530,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 // resolution identity, in the rest.
                 const ir::Index  val = sel != nullptr ? build_driver_slot_value(child_sig, *sel, driven, b, l) : driven;
                 const ir::Signal slot = alloc_driver_slot(child_sig, l, /*strength=*/0x0303, child_is_program);
-                b.store(b.signal(slot, l), val, l);
+                b.assign(b.signal(slot, l), val, l);
                 collect_expr_reads(*expr, sens);
                 add_continuous_process(std::move(sens), l, b, child_is_program);
                 continue;
@@ -1553,11 +1552,11 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 const Expression& src = unwrap_conversion(*expr);
                 const ir::Place   av =
                   is_struct_lvalue_shape(src) ? lower_lvalue(src, b, Access::Read) : agg_input_actual(src, ty, b, l);
-                emit_agg_copy(port_lvalue(Access::Write), av, ty, hir::Inst::Tag::Store, b, l);
+                emit_agg_copy(port_lvalue(Access::Write), av, ty, b, l);
             } else {
                 const ir::Place dst = port_lvalue(Access::Write);
                 const ir::Index val = coerce(lower_expr(*expr, b), *expr->type, ty, b, l);
-                b.store(dst, val, l);
+                b.assign(dst, val, l);
             }
             collect_expr_reads(*expr, sens);
         }

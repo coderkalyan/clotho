@@ -1,0 +1,6 @@
+rtoi width 8
+itor 3.500
+realtobits 3ff8000000000000
+bitstoreal 2.500
+signed -4
+unsigned 0c

@@ -1,0 +1,6 @@
+struct ones 4
+struct zeros 1
+struct unknown 2
+array onehot 1
+array isunknown 1
+array onehot0 0

@@ -156,6 +156,53 @@ private:
     }
 };
 
+// Walk everything a randsequence block can read. slang's generic ASTVisitor
+// stops dead at RandSequenceStatement (it has neither visitExprs nor
+// visitStmts) and RandSeqProductionSymbol::visitExprs deliberately skips code
+// blocks, so the walk has to be spelled out.
+template<typename V>
+void visit_randseq(const slang::ast::RandSequenceStatement& rs, V& v) {
+    using Prod = slang::ast::RandSeqProductionSymbol;
+    for (const Prod* p : rs.productions) {
+        if (p == nullptr) {
+            continue;
+        }
+        for (const slang::ast::FormalArgumentSymbol* fa : p->arguments) {
+            if (const slang::ast::Expression* dv = fa->getDefaultValue()) {
+                dv->visit(v);
+            }
+        }
+        p->visitExprs(v);
+        for (const Prod::Rule& rule : p->getRules()) {
+            for (const Prod::ProdBase* prod : rule.prods) {
+                if (prod->kind != Prod::ProdKind::CodeBlock) {
+                    continue;
+                }
+                if (const slang::ast::Statement* s = prod->as<Prod::CodeBlockProd>().block->tryGetStatement()) {
+                    s->visit(v);
+                }
+            }
+            if (rule.codeBlock) {
+                if (const slang::ast::Statement* s = rule.codeBlock->block->tryGetStatement()) {
+                    s->visit(v);
+                }
+            }
+        }
+    }
+}
+
+// The base of a scan of procedural code that decides where an automatic lives or
+// how it is waited on. A fork or a wait in a randsequence code block counts as
+// one anywhere else in the body, so every such scan derives from this and sees
+// the same statements. A derived scan with a `handle` of its own says
+// `using BodyVisitor<Derived>::handle;`.
+template<class Derived>
+struct BodyVisitor : slang::ast::ASTVisitor<Derived, VisitFlags::AllGood> {
+    void handle(const slang::ast::RandSequenceStatement& rs) {
+        visit_randseq(rs, static_cast<Derived&>(*this));
+    }
+};
+
 // Walks a procedural block body for any real (`#1.5`-style) delay: a `#delay`
 // statement or an intra-assignment delay whose amount is floating. Existence-only
 // (stops mattering once `found` is set), so it never needs to descend further,
@@ -184,6 +231,20 @@ bool subroutine_has_real_delay(const SubroutineSymbol& sub);
 // transition, exactly as a blocking store to a signal already does. These two
 // resolvers decide which properties get them; the design-wide pre-pass and the
 // wait lowering MUST agree, so both call these and nothing else.
+
+// Whether a call to `randomize` is `std::randomize` (LRM 18.12), which acts on
+// the variables named as its arguments, if any, and on no object.
+bool is_scope_randomize(const slang::ast::CallExpression& call);
+
+// The `pre_randomize` / `post_randomize` that `clt` runs: the nearest one a class
+// of its chain declares, or null (LRM 18.6.2).
+const slang::ast::SubroutineSymbol* find_rand_hook(const slang::ast::ClassType& clt, std::string_view name);
+
+// The subroutine a call to a user subroutine names (subroutine index 0). slang
+// resolves a hook call on a class declaring none to its own empty built-in; this
+// is the inherited hook instead, where there is one. Every pass that follows a
+// callee goes through here.
+const slang::ast::SubroutineSymbol& called_subroutine(const slang::ast::CallExpression& call);
 
 const slang::ast::ClassPropertySymbol* instance_class_prop(const Expression& e);
 
@@ -463,7 +524,9 @@ struct WaitedProps {
 
 // The pre-pass itself: every `@`/`wait` in the design, contributing the edges its
 // operand's property needs. Runs once over the whole AST before any top is lowered.
-struct WaitPropScan : slang::ast::ASTVisitor<WaitPropScan, VisitFlags::AllGood> {
+struct WaitPropScan : BodyVisitor<WaitPropScan> {
+    using BodyVisitor<WaitPropScan>::handle;
+
     WaitedProps* out = nullptr;
 
     void handle(const slang::ast::SignalEventControl& ev);
@@ -798,7 +861,9 @@ struct LocalRefDetector : ASTVisitor<LocalRefDetector, VisitFlags::AllGood> {
 // Every value symbol an expression references. Used by BoxCandidateScan below, which
 // needs the references of a fork child before any storage exists to filter them
 // against.
-struct ValueRefScan : ASTVisitor<ValueRefScan, VisitFlags::AllGood> {
+struct ValueRefScan : BodyVisitor<ValueRefScan> {
+    using BodyVisitor<ValueRefScan>::handle;
+
     ankerl::unordered_dense::set<const slang::ast::ValueSymbol*>* out;
     // Set when a bare non-static class property is referenced, i.e. a read through the
     // enclosing method's implicit `this`. Optional: only BoxCandidateScan cares.
@@ -856,7 +921,9 @@ inline void for_each_fork_stmt(const BlockStatement& blk, F&& fn) {
 // (docs/design/processes.md), which left a child holding a pointer into a freed
 // coroutine frame. One storage rule for all three kinds retires both problems, and
 // costs nothing in a body whose forks capture nothing.
-struct BoxCandidateScan : ASTVisitor<BoxCandidateScan, VisitFlags::AllGood> {
+struct BoxCandidateScan : BodyVisitor<BoxCandidateScan> {
+    using BodyVisitor<BoxCandidateScan>::handle;
+
     ankerl::unordered_dense::set<const slang::ast::ValueSymbol*> candidates;
     // A child reads a class property of the enclosing method through the implicit
     // `this`. The handle it needs is the method's own `this` automatic, which is not a
@@ -879,7 +946,9 @@ struct BoxCandidateScan : ASTVisitor<BoxCandidateScan, VisitFlags::AllGood> {
 // slang ValueSymbol (SubroutineSymbol::thisVar) living in localmap like any other
 // automatic, so it is captured by exactly the same machinery -- an explicit `this.p`
 // already arrived that way.
-struct ForkCaptureDetector : ASTVisitor<ForkCaptureDetector, VisitFlags::AllGood> {
+struct ForkCaptureDetector : BodyVisitor<ForkCaptureDetector> {
+    using BodyVisitor<ForkCaptureDetector>::handle;
+
     const ankerl::unordered_dense::map<const slang::ast::ValueSymbol*, uint32_t>* locals;
     // Boxed captures are NOT in `locals`: a boxed declared local has no frame slot of
     // its own, precisely so nothing initializes the variable through a slot typed as
@@ -896,6 +965,7 @@ struct ForkCaptureDetector : ASTVisitor<ForkCaptureDetector, VisitFlags::AllGood
     void handle(const VariableDeclStatement& d);
 
     void handle(const CallExpression& call);
+
 };
 
 // Detects everything an assertion action block may not contain, for
@@ -1282,33 +1352,28 @@ struct VifDefs {
     std::vector<const slang::ast::InstanceBodySymbol*> wanted;
 };
 
-// The state of one variable a `force` or procedural `assign` can own (LRM 10.6).
-// `site` is a hidden 2-state i32 (0 = not forced, else the id of the active
-// textual force site) and `assign_site` the same for the `assign` layer. Ordinary
-// writes are gated on both; a `force` sets its site and writes unconditionally,
-// plus arms a re-eval process that re-applies its RHS while its site stays active
-// (last-force-wins); `release` clears the site and the value holds.
-//
-// The state lives beside the variable, in its own instance, and every instance of
-// the variable's type under every top carries it (join_pca_targets): code shared
-// between the instances then gates alike, and a virtual interface handle reaches
-// the state of whichever instance it names at the same def-local position as the
-// member.
-struct ForceInfo {
-    ir::Signal site{ 0 };     // force_site, always allocated
-    uint32_t   next_site = 0; // ids handed to textual force sites, 1-based
-    // Second override layer: the procedural continuous `assign` statement (LRM
-    // 10.6.1), priority below force and above ordinary procedural writes.
-    // Present only when the member is an `assign` target in some instance.
-    bool       has_assign = false;
-    ir::Signal assign_site{ 0 };
-    uint32_t   next_assign = 0;
+// The ids handed to the textual `force` and procedural `assign` statements of one
+// variable, 1-based: what its state signals hold while a statement owns it.
+struct PcaSiteIds {
+    uint32_t force  = 0;
+    uint32_t assign = 0;
 };
 
-// Design-wide force / assign targets and state, shared by every Lowerer. The
-// targets are found before anything lowers (scan_pca_targets), so every instance
-// has its state before any write of it lowers, whichever top or Lowerer that
-// write belongs to: a write through a handle may lower on the globals Lowerer.
+// Design-wide force / assign targets, shared by every Lowerer. The targets are found
+// before anything lowers (scan_pca_targets), so every instance has its state
+// (ir::Module::force_states) before any body that writes it is finished, whichever top
+// or Lowerer that body belongs to: a write through a handle may lower on the globals
+// Lowerer.
+//
+// A variable's state lives beside it, in its own instance, and every instance of the
+// variable's type under every top carries it (join_pca_targets): code shared between
+// the instances then gates alike, and a virtual interface handle reaches the state of
+// whichever instance it names at the same def-local position as the member.
+//
+// A `force` sets its site and writes unconditionally, plus arms a re-eval process that
+// re-applies its RHS while its site stays active (last-force-wins); `release` clears the
+// site and the value holds. A procedural `assign` (LRM 10.6.1) does the same one layer
+// below: its writes are dropped while a `force` holds.
 struct PcaTargets {
     // A member of an instance body some procedural block forces or assigns: every
     // instance of the body's type (hasSameType) gets state for the member at
@@ -1323,8 +1388,8 @@ struct PcaTargets {
     // A package, `$unit` or class-static variable some procedural block forces
     // or assigns: one instance, state allocated by the globals Lowerer.
     std::vector<std::pair<const slang::ast::ValueSymbol*, bool>> unscoped;
-    // Flat signal -> its state.
-    ankerl::unordered_dense::map<uint32_t, ForceInfo> vars;
+    // Flat signal -> the site ids handed out so far.
+    ankerl::unordered_dense::map<uint32_t, PcaSiteIds> ids;
 };
 
 // Walks the elaborated AST of one top module into an ir::Module.
@@ -1881,7 +1946,7 @@ private:
     static bool is_unpacked_container(const slang::ast::Type& t);
 
     // Already-lowered nonblocking intra-assignment timing (LRM 9.4.5), threaded
-    // beside the store tag through every decomposition walker. A target that
+    // in a WriteWhen through every decomposition walker. A target that
     // decomposes into N leaves -- `{a,b} <= #5 x`, a streaming or
     // assignment-pattern lvalue, a whole unpacked struct or array -- then arms N
     // deferred records against ONE sampled RHS and ONE evaluation of the delay /
@@ -1915,22 +1980,30 @@ private:
         bool                           is_event = false;
     };
 
+    // When the update of a write happens: at once or in the NBA region (LRM 10.4), or in
+    // the NBA region of a later time that an intra-assignment delay or event gives
+    // (`timing`, LRM 9.4.5; nonblocking only, else null). `{}` is now.
+    struct WriteWhen {
+        hir::When            at;
+        const IntraNbTiming* timing;
+    };
+
     ir::Index bit_like(ir::Index like, uint64_t value, hir::Builder& b, ir::SourceLoc l);
     ir::Index in_lvalue_domain(ir::Place lv, ir::Index v, hir::Builder& b, ir::SourceLoc l);
-    void      store_leaf(hir::Inst::Tag       tag,
-                         const IntraNbTiming* t,
-                         ir::Place            lv,
-                         ir::Index            v,
-                         hir::Builder&        b,
-                         ir::SourceLoc        l);
+    // Writes `value` to the single place `lv`, converted to the domain of its storage
+    // (in_lvalue_domain). A timed write is not dropped under a `force`: lower_assign and
+    // write_target refuse one where the target's expression names a force target
+    // (reject_timed_force_write).
+    void assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::SourceLoc l, WriteWhen when = {});
+    // Stops the compilation when `lhs` is rooted at a force / procedural `assign` target.
+    void reject_timed_force_write(const Expression& lhs);
 
-    void emit_struct_store(ir::Place            lhs_base,
-                           ir::Ref              sty,
-                           const Expression&    rhs,
-                           hir::Inst::Tag       tag,
-                           hir::Builder&        b,
-                           ir::SourceLoc        l,
-                           const IntraNbTiming* nbt = nullptr);
+    void emit_struct_store(ir::Place         lhs_base,
+                           ir::Ref           sty,
+                           const Expression& rhs,
+                           hir::Builder&     b,
+                           ir::SourceLoc     l,
+                           WriteWhen         when = {});
 
     static bool struct_has_field_defaults(const slang::ast::Type& t);
 
@@ -1944,24 +2017,22 @@ private:
 
     void emit_field_defaults(ir::Place lv, const slang::ast::Type& sv_type, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_string_literal_array_store(ir::Place            lhs,
-                                         ir::Ref              type,
-                                         const ir::Type&      t,
-                                         std::string_view     text,
-                                         hir::Inst::Tag       tag,
-                                         hir::Builder&        b,
-                                         ir::SourceLoc        l,
-                                         const IntraNbTiming* nbt = nullptr);
+    void emit_string_literal_array_store(ir::Place        lhs,
+                                         ir::Ref          type,
+                                         const ir::Type&  t,
+                                         std::string_view text,
+                                         hir::Builder&    b,
+                                         ir::SourceLoc    l,
+                                         WriteWhen        when = {});
 
     void emit_string_array_store(ir::Place lhs, ir::Ref type, ir::Index str, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_agg_store(ir::Place            lhs,
-                        ir::Ref              type,
-                        const Expression&    rhs,
-                        hir::Inst::Tag       tag,
-                        hir::Builder&        b,
-                        ir::SourceLoc        l,
-                        const IntraNbTiming* nbt = nullptr);
+    void emit_agg_store(ir::Place         lhs,
+                        ir::Ref           type,
+                        const Expression& rhs,
+                        hir::Builder&     b,
+                        ir::SourceLoc     l,
+                        WriteWhen         when = {});
 
     const ConditionalExpression* as_agg_conditional(const Expression& rhs, ir::Ref type) const;
 
@@ -1970,70 +2041,69 @@ private:
     void emit_agg_conditional(ir::Place                    lhs,
                               ir::Ref                      type,
                               const ConditionalExpression& c,
-                              hir::Inst::Tag               tag,
                               hir::Builder&                b,
-                              ir::SourceLoc                l);
+                              ir::SourceLoc                l,
+                              WriteWhen                    when);
 
     void emit_agg_cond_ambiguous(ir::Place                    lhs,
                                  ir::Ref                      type,
                                  const slang::ast::Type&      sv_type,
                                  const ConditionalExpression& c,
-                                 hir::Inst::Tag               tag,
                                  hir::Builder&                b,
-                                 ir::SourceLoc                l);
+                                 ir::SourceLoc                l,
+                                 WriteWhen                    when);
 
     void emit_agg_cond_elementwise(ir::Place               lhs,
                                    ir::Ref                 type,
                                    const slang::ast::Type& sv_type,
                                    ir::Place               ta,
                                    ir::Place               tb,
-                                   hir::Inst::Tag          tag,
                                    hir::Builder&           b,
-                                   ir::SourceLoc           l);
+                                   ir::SourceLoc           l,
+                                   WriteWhen               when);
 
     ir::Index agg_cond_elem_match(ir::Place a, ir::Place other, ir::Ref ety, hir::Builder& b, ir::SourceLoc l);
 
     void emit_table7_1_default(ir::Place               lv,
                                ir::Ref                 ty,
                                const slang::ast::Type& sv_type,
-                               hir::Inst::Tag          tag,
                                hir::Builder&           b,
-                               ir::SourceLoc           l);
+                               ir::SourceLoc           l,
+                               WriteWhen               when);
 
     void emit_handle_literal_init(ir::Place                          lhs,
                                   ir::Ref                            type,
                                   const ir::Type&                    t,
                                   std::span<const Expression* const> elems,
                                   uint32_t                           reps,
-                                  hir::Inst::Tag                     tag,
                                   hir::Builder&                      b,
-                                  ir::SourceLoc                      l);
+                                  ir::SourceLoc                      l,
+                                  WriteWhen                          when);
 
     void emit_assoc_literal_init(ir::Place         lhs,
                                  ir::Ref           type,
                                  const Expression& rhs,
-                                 hir::Inst::Tag    tag,
                                  hir::Builder&     b,
-                                 ir::SourceLoc     l);
+                                 ir::SourceLoc     l,
+                                 WriteWhen         when = {});
 
     ir::Index lower_assoc_value(const Expression& e, const slang::ast::Type& elem, hir::Builder& b, ir::SourceLoc l);
 
     // Copies the value at place `rhs` to place `lhs`, both of `type`. A blocking copy of an
     // aggregate is one instruction. A nonblocking one is a deferred store of each leaf.
-    void emit_agg_copy(ir::Place            lhs,
-                       ir::Place            rhs,
-                       ir::Ref              type,
-                       hir::Inst::Tag       tag,
-                       hir::Builder&        b,
-                       ir::SourceLoc        l,
-                       const IntraNbTiming* nbt = nullptr);
+    void emit_agg_copy(ir::Place     lhs,
+                       ir::Place     rhs,
+                       ir::Ref       type,
+                       hir::Builder& b,
+                       ir::SourceLoc l,
+                       WriteWhen     when = {});
 
     void emit_handle_member_copy(ir::Place         lhs,
                                  const Expression& rhs,
                                  ir::Ref           type,
-                                 hir::Inst::Tag    tag,
                                  hir::Builder&     b,
-                                 ir::SourceLoc     l);
+                                 ir::SourceLoc     l,
+                                 WriteWhen         when);
 
     static bool is_whole_array_lvalue(const Expression& e);
 
@@ -2504,7 +2574,7 @@ private:
     // -- Procedural continuous assignment: force / release (LRM 10.6.2) --
     //
     // Whole-scalar variables (integral or real) and nets. Variables carry their
-    // state in a design-wide table (PcaTargets, ForceInfo); nets carry theirs below.
+    // state in the module (ir::Module::force_states); nets carry theirs below.
     // Nets, bit/part/element-selects and aggregates are guarded loud below.
     PcaTargets  own_pca_;
     PcaTargets* pca_ = &own_pca_;
@@ -2553,7 +2623,9 @@ private:
 
     const ValueSymbol* force_target_var(const Expression& lhs);
 
-    ForceInfo* force_info_of(const ValueSymbol& sym);
+    // The force / procedural `assign` state of `sym`'s signal, or null when no statement
+    // targets it.
+    const ir::ForceState* force_state_of(const ValueSymbol& sym);
 
     void scan_force_targets(const Statement& body);
 
@@ -2569,12 +2641,6 @@ private:
 
     static const MemberAccessExpression* vif_member_access(const Expression& lhs);
 
-    ir::Index vif_handle_of(ir::Place lv, const hir::Builder& b);
-
-    ir::Place pca_state_lv(ir::Signal state, ir::Index handle, hir::Builder& b, ir::SourceLoc l);
-
-    std::vector<ir::WaitEvent> with_force_wake(std::vector<ir::WaitEvent> ev, const Expression& lhs);
-
     ir::Index site_const(uint32_t id, hir::Builder& b, ir::SourceLoc l);
 
     // `state_lv`, when given, receives the lvalue of the state signal the predicate reads, for
@@ -2583,26 +2649,11 @@ private:
                       uint32_t                  id,
                       hir::Builder&             b,
                       ir::SourceLoc             l,
-                      ir::Index                 handle   = ir::kNoIndex,
                       std::optional<ir::Place>* state_lv = nullptr);
 
-    ir::Index not_forced(const ForceInfo& fi,
-                         bool             also_assign,
-                         hir::Builder&    b,
-                         ir::SourceLoc    l,
-                         ir::Index        handle = ir::kNoIndex);
-
-    ir::Index gated_store(const AssignmentExpression& a, const ForceInfo& fi, hir::Builder& b);
-
-    ForceInfo* pca_info_of_lvalue(const Expression& lhs);
-
-    void store_or_gate(const ForceInfo*     fi,
-                       hir::Inst::Tag       tag,
-                       ir::Place            lv,
-                       ir::Index            v,
-                       hir::Builder&        b,
-                       ir::SourceLoc        l,
-                       const IntraNbTiming* nbt = nullptr);
+    // The force / procedural `assign` state of the variable the lvalue `lhs` is rooted at,
+    // directly or through a virtual interface handle, or null.
+    const ir::ForceState* force_state_of_lvalue(const Expression& lhs);
 
     bool is_externally_driven_port(const ValueSymbol& sym);
 
@@ -2626,7 +2677,7 @@ private:
         rb.open_region();
         const ir::Place dst   = rb.signal(v, l);
         const ir::Index rhs   = lower_expr(a.right(), rb);
-        const ir::Index store = rb.store(dst, rhs, l);
+        const ir::Index store = rb.assign(dst, rhs, l);
         if (apply) {
             rb.mark_override(store, *apply, state_lv);
         }
@@ -3432,7 +3483,7 @@ private:
     void repeat_verdict(ir::Index count, const Body& body, hir::Builder& b, ir::SourceLoc l) {
         const ir::Ref  ty  = mask_type(counter_bits);
         const TempCell rem = make_temp_cell(ty, "sva_verdicts");
-        b.store(rem.lv(b, l), count, l);
+        b.assign(rem.lv(b, l), count, l);
 
         b.open_region();
         const ir::Index      cur  = b.load(rem.lv(b, l), l);
@@ -3447,7 +3498,7 @@ private:
         const ir::Index step_cur = b.load(rem.lv(b, l), l);
         const ir::Place dst      = rem.lv(b, l);
         const ir::Index next     = b.binary(hir::Inst::Tag::Sub, step_cur, int_const(1, counter_bits, b, l), l);
-        b.store(dst, next, l);
+        b.assign(dst, next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body_region, step, /*bottom_test=*/false, l);
@@ -4166,40 +4217,6 @@ private:
         ankerl::unordered_dense::map<const RsProd*, uint32_t> total;
     };
 
-    // Walk everything a randsequence block can read. slang's generic ASTVisitor
-    // stops dead at RandSequenceStatement (it has neither visitExprs nor
-    // visitStmts) and RandSeqProductionSymbol::visitExprs deliberately skips code
-    // blocks, so the walk has to be spelled out.
-    template<typename V>
-    static void visit_randseq(const RandSequenceStatement& rs, V& v) {
-        for (const RsProd* p : rs.productions) {
-            if (p == nullptr) {
-                continue;
-            }
-            for (const FormalArgumentSymbol* fa : p->arguments) {
-                if (const Expression* dv = fa->getDefaultValue()) {
-                    dv->visit(v);
-                }
-            }
-            p->visitExprs(v);
-            for (const RsProd::Rule& rule : p->getRules()) {
-                for (const RsProdBase* prod : rule.prods) {
-                    if (prod->kind != RsProdKind::CodeBlock) {
-                        continue;
-                    }
-                    if (const Statement* s = prod->as<RsProd::CodeBlockProd>().block->tryGetStatement()) {
-                        s->visit(v);
-                    }
-                }
-                if (rule.codeBlock) {
-                    if (const Statement* s = rule.codeBlock->block->tryGetStatement()) {
-                        s->visit(v);
-                    }
-                }
-            }
-        }
-    }
-
     void lower_randsequence(const RandSequenceStatement& rs, hir::Builder& b);
 
     void declare_capture_formals(const RandSeqCtx&        rs,
@@ -4418,21 +4435,21 @@ private:
         const ir::Index cur    = b.load(op.pos.lv(b, l), l);
         const ir::Index one    = kconst(1);
         const ir::Index next   = b.binary(hir::Inst::Tag::Add, cur, one, l);
-        b.store(pos_lv, next, l);
+        b.assign(pos_lv, next, l);
         const ir::Index left     = b.load(op.nleft.lv(b, l), l);
         const ir::Index dec      = b.binary(hir::Inst::Tag::Sub, left, kconst(1), l);
         const ir::Place nleft_lv = op.nleft.lv(b, l);
         const ir::Index stopped  = b.unary(hir::Inst::Tag::RedOr, b.load(op.stop.lv(b, l), l), l);
         const ir::Index zero     = kconst(0);
         const ir::Index nleft    = b.select(stopped, zero, dec, l);
-        b.store(nleft_lv, nleft, l);
+        b.assign(nleft_lv, nleft, l);
         if (op.result) {
             // Only a production that actually returned a value wrote the slot, so
             // the rule variable is written exactly then; otherwise it keeps the type
             // default lower_var_decl gave it (LRM 18.17.7's "undefined value").
             b.open_region();
             const ir::Place place = result_slot(*op.item, *op.prod, vars, b, l);
-            b.store(place, b.load(op.result->lv(b, l), l), l);
+            b.assign(place, b.load(op.result->lv(b, l), l), l);
             const ir::ExtraSlice then_region = b.close_region();
             b.open_region();
             const ir::ExtraSlice else_region = b.close_region();
@@ -4984,28 +5001,25 @@ private:
 
     ir::Index read_target(const AssignTarget& target, hir::Builder& b, ir::SourceLoc l);
 
-    void write_target(const AssignTarget&  target,
-                      ir::Index            value,
-                      hir::Builder&        b,
-                      ir::SourceLoc        l,
-                      hir::Inst::Tag       tag = hir::Inst::Tag::Store,
-                      const IntraNbTiming* nbt = nullptr);
+    void write_target(const AssignTarget& target,
+                      ir::Index           value,
+                      hir::Builder&       b,
+                      ir::SourceLoc       l,
+                      WriteWhen           when = {});
 
     void write_target_from(const AssignTarget&     target,
                            ir::Place               from,
                            const slang::ast::Type& type,
                            hir::Builder&           b,
                            ir::SourceLoc           l,
-                           hir::Inst::Tag          tag = hir::Inst::Tag::Store,
-                           const IntraNbTiming*    nbt = nullptr);
+                           WriteWhen               when = {});
 
     void write_pattern_from(const AssignTarget::Concat& pattern,
                             ir::Place                   from,
                             const slang::ast::Type&     type,
                             hir::Builder&               b,
                             ir::SourceLoc               l,
-                            hir::Inst::Tag              tag,
-                            const IntraNbTiming*        nbt);
+                            WriteWhen                   when);
 
     void write_task_result(const AssignTarget& target, ir::Index value, hir::Builder& b, ir::SourceLoc l);
 
@@ -5026,12 +5040,11 @@ private:
 
     ir::Index lower_compound_rhs(const AssignmentExpression& a, const AssignTarget& target, hir::Builder& b);
 
-    ir::Index lower_pattern_assign(const Expression&    target,
-                                   const Expression&    rhs_expr,
-                                   hir::Inst::Tag       tag,
-                                   hir::Builder&        b,
-                                   ir::SourceLoc        l,
-                                   const IntraNbTiming* nbt = nullptr);
+    ir::Index lower_pattern_assign(const Expression& target,
+                                   const Expression& rhs_expr,
+                                   hir::Builder&     b,
+                                   ir::SourceLoc     l,
+                                   WriteWhen         when = {});
 
     // -- Expressions --
 
@@ -5098,10 +5111,10 @@ private:
         const ir::Index size      = c.is_queue ? b.queue_size(*c.elems, c.ty, l) : b.dyn_array_size(*c.elems, c.ty, l);
         const ir::Place bound_lv  = bound.lv(b, l);
         const ir::Index bound_val = b.convert(size, i32, true, l);
-        b.store(bound_lv, bound_val, l);
+        b.assign(bound_lv, bound_val, l);
         const ir::Place idx_lv   = idx.lv(b, l);
         const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-        b.store(idx_lv, idx_init, l);
+        b.assign(idx_lv, idx_init, l);
 
         b.open_region();
         const ir::Index      cur  = b.load(idx.lv(b, l), l);
@@ -5118,7 +5131,7 @@ private:
         const ir::Index sc   = b.load(idx.lv(b, l), l);
         const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
         const ir::Index next = b.binary(T::Add, sc, one, l);
-        b.store(slot, next, l);
+        b.assign(slot, next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
@@ -5136,10 +5149,10 @@ private:
         const TempCell  bound     = make_temp_cell(i32, "stream_bn");
         const ir::Place bound_lv  = bound.lv(b, l);
         const ir::Index bound_val = b.convert(b.unary(T::StrLen, str, l), i32, true, l);
-        b.store(bound_lv, bound_val, l);
+        b.assign(bound_lv, bound_val, l);
         const ir::Place idx_lv   = idx.lv(b, l);
         const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-        b.store(idx_lv, idx_init, l);
+        b.assign(idx_lv, idx_init, l);
 
         b.open_region();
         const ir::Index      cur  = b.load(idx.lv(b, l), l);
@@ -5156,7 +5169,7 @@ private:
         const ir::Index sc   = b.load(idx.lv(b, l), l);
         const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
         const ir::Index next = b.binary(T::Add, sc, one, l);
-        b.store(slot, next, l);
+        b.assign(slot, next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
@@ -5284,20 +5297,18 @@ private:
                              std::vector<AssignTarget>&              targets,
                              hir::Builder&                           b);
 
-    void unpack_stream_dest(const AssignTarget&  target,
-                            StreamUnpack&        u,
-                            hir::Inst::Tag       tag,
-                            hir::Builder&        b,
-                            ir::SourceLoc        l,
-                            const IntraNbTiming* nbt = nullptr);
+    void unpack_stream_dest(const AssignTarget& target,
+                            StreamUnpack&       u,
+                            hir::Builder&       b,
+                            ir::SourceLoc       l,
+                            WriteWhen           when = {});
 
-    void unpack_stream_agg(ir::Place            lv,
-                           ir::Ref              ty,
-                           StreamUnpack&        u,
-                           hir::Inst::Tag       tag,
-                           hir::Builder&        b,
-                           ir::SourceLoc        l,
-                           const IntraNbTiming* nbt = nullptr);
+    void unpack_stream_agg(ir::Place     lv,
+                           ir::Ref       ty,
+                           StreamUnpack& u,
+                           hir::Builder& b,
+                           ir::SourceLoc l,
+                           WriteWhen     when = {});
 
     void unpack_stream_dynamic_dest(const AssignTarget& target,
                                     uint32_t            bits,
@@ -5308,10 +5319,9 @@ private:
     void store_stream_target(const StreamingConcatenationExpression& sc,
                              const Expression&                       rhs_expr,
                              ir::Index                               rhs,
-                             hir::Inst::Tag                          tag,
                              hir::Builder&                           b,
                              ir::SourceLoc                           l,
-                             const IntraNbTiming*                    nbt = nullptr);
+                             WriteWhen                               when = {});
 
     ir::Index lower_converted(const Expression&       operand,
                               const slang::ast::Type& to,
@@ -5385,9 +5395,9 @@ private:
     void emit_indexed_slice_copy(const RangeSelectExpression& rs,
                                  ir::Place                    other,
                                  bool                         into_slice,
-                                 hir::Inst::Tag               tag,
                                  hir::Builder&                b,
-                                 ir::SourceLoc                l);
+                                 ir::SourceLoc                l,
+                                 WriteWhen                    when = {});
 
     ir::Place materialize_indexed_slice(const RangeSelectExpression& rs, hir::Builder& b, ir::SourceLoc l);
 
@@ -6097,8 +6107,6 @@ private:
 
     void drain_rand_bodies();
 
-    const SubroutineSymbol* find_rand_hook(const slang::ast::ClassType& clt, std::string_view name);
-
     void emit_rand_hook(const slang::ast::ClassType& clt,
                         std::string_view             name,
                         ir::Index                    self,
@@ -6290,6 +6298,7 @@ private:
                                       ir::Index                    self,
                                       uint64_t                     object_mask,
                                       uint64_t                     static_mask,
+                                      bool                         named,
                                       hir::Builder&                b,
                                       ir::SourceLoc                l);
 
@@ -6767,7 +6776,9 @@ private:
     // The lowered function set of each randsequence statement (LRM 18.17). Keyed on
     // the statement: a production takes everything it reads as a formal, so its
     // body does not depend on which enclosing body generated the block.
-    ankerl::unordered_dense::map<const RandSequenceStatement*, RandSeqCtx> randseq_;
+    // Segmented, so a RandSeqCtx stays put while its production bodies are built:
+    // a randsequence inside a code block of one of them inserts another.
+    ankerl::unordered_dense::segmented_map<const RandSequenceStatement*, RandSeqCtx> randseq_;
     // Femtoseconds per wheel tick (design-wide smallest time unit); 0 == unitless.
     uint64_t tick_fs_ = 0;
     // $system shell-exec access tier (LRM §20.17.1). Off rejects $system at

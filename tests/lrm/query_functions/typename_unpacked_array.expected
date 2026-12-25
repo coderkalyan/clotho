@@ -1,0 +1,4 @@
+size only: int$[0:3]
+descending: int$[3:0]
+two dimensions: int$[0:1][0:2]
+vector elements: logic[7:0]$[0:9]

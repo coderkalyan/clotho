@@ -1,0 +1,3 @@
+dynamic: 11 22
+woke: name 5, handle 5, other instance -1, dynamic 6
+$fread 2: 41 42, other instance ee ee

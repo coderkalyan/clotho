@@ -23,12 +23,16 @@ enum class NbaRoute : uint8_t {
     Shadow,
 };
 
-// The undelayed nonblocking assignments to one leaf (ZLeaves) of a signal, taken together.
+// The nonblocking assignments to one leaf (ZLeaves) of a signal, taken together. The first three
+// are about those without a delay or an event control.
 struct NbaLeaf {
     NbaRoute route = NbaRoute::None;
     // One of them writes only some bits, and which ones is known only at run time.
     bool partial       = false;
     bool run_time_bits = false;
+    // Another has intra-assignment timing (LRM 9.4.5), so its updates wait in a record of their own.
+    bool timed         = false;
+    bool timed_partial = false;
 };
 
 // Updates are performed in the order their assignments were executed (LRM 10.4.2), and the
@@ -50,6 +54,8 @@ public:
     }
     // Whether a record of the signal carries a mask of the bits to write.
     bool masks_records(Signal sig) const;
+    // The same of a record with intra-assignment timing. A plain assignment can add one as well.
+    bool masks_timed_records(Signal sig) const;
 
 private:
     void scan(const Module& m, const DesignFacts& facts, const Ir& body);

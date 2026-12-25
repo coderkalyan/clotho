@@ -4,10 +4,17 @@ Where IEEE 1800-2023 is ambiguous, contradicts itself, or Clotho deliberately de
 
 ## 1. Integer-to-string conversion of a negative value (6.16.11-6.16.14)
 
-The clauses do not say how `itoa`, `hextoa`, `octtoa` and `bintoa` render a
-negative argument. Clotho writes `-` followed by the magnitude in the method's
-base, so `hextoa(-256)` is `-100`, and never the two's-complement bit pattern.
-An x or z bit of the argument reads as 0.
+- `itoa(-5)` gives `-5`, while `hextoa`, `octtoa` and `bintoa` write the two's-complement bits:
+  `hextoa(-256)` is `ffffff00`. 6.16 calls `hextoa` the "inverse of atohex", and `atohex` of
+  `ffffff00` gives -256. Against it, `itoa` is then not the inverse of `atoi` for a negative value,
+  since `atoi` reads no sign.
+- x and z bits print as `$display` prints them, `1x0z` for `bintoa(4'b1x0z)`, and only leading
+  zeros are dropped: the argument is a 4-state `integer`. Against it, 6.16 never mentions x.
+
+Deviation: Clotho writes `-` and the magnitude, so `hextoa(-256)` is `-100`, and reads an x or z
+bit as 0 (#741).
+
+Ruled by the LRM judges (Inferred).
 
 Code: `src/runtime/Strings.cpp` (`str_toa_base`). Tests: `tests/string_test.cpp` ("itoa family formats sign + magnitude per LRM 6.16.11-6.16.14").
 
@@ -34,7 +41,7 @@ An out-of-range or x/z-indexed array read, and `pop_front` or `pop_back` on an
 empty queue, yield the value Table 7-1 gives the element type: 0 for a 2-state
 element and x for a 4-state one. A 2-state element never reads as x.
 
-Code: `src/ir/llvm/StateLayout.cpp` (`store_slot_default`). Tests: `tests/memory_bounds_test.cpp` ("out-of-range read from a fixed-size unpacked array yields the element default", "an unknown (x) index into a fixed-size unpacked array is out of range"), `tests/queue_test.cpp` ("queue pop from empty 2-state queue is default 0", "queue 4-state defaults to x").
+Code: `src/ir/llvm/StateLayout.cpp` (`store_slot_default`). Tests: `tests/lrm/packed_and_unpacked_arrays/invalid_constant_index`, `tests/lrm/packed_and_unpacked_arrays/invalid_write_out_of_bounds`, `tests/lrm/packed_and_unpacked_arrays/invalid_write_unknown_index`, `tests/lrm/queues/pop_empty_types`, `tests/lrm/queues/read_invalid_index`.
 
 ## 5. Out-of-range positions of an indexed array slice (7.4.5)
 
@@ -44,7 +51,7 @@ part-select: a position outside the array reads the element default and drops
 its write, while in-range positions are unaffected. An x or z bit in `i` makes
 every position invalid, so the read is all default and the write does nothing.
 
-Code: `src/lower/Expr.cpp` (`emit_indexed_slice_copy`, `materialize_indexed_slice`). Tests: `tests/assign_pattern_test.cpp` ("an out-of-range indexed slice reads the element default per position", "an x/z indexed slice base is an invalid index (LRM 7.4.5)").
+Code: `src/lower/Expr.cpp` (`emit_indexed_slice_copy`, `materialize_indexed_slice`). Tests: `tests/lrm/packed_and_unpacked_arrays/invalid_slice_read`, `tests/lrm/packed_and_unpacked_arrays/invalid_slice_write`.
 
 ## 6. Overflowing a bounded queue (7.10.5)
 
@@ -62,7 +69,7 @@ the same rule. Every overflowing operation prints one run-time warning on stderr
 suppressed, naming the queue (when it is a design variable) and giving the element count
 it could not hold; Icarus Verilog also warns on each.
 
-Code: `src/runtime/Queue.cpp` (`q_apply_bound_ops`, `rt_queue_drop_tail`), `src/runtime/Containers.cpp` (`rt_queue_assign`, `rt_queue_assign_dynarr`), `src/runtime/Reports.cpp` (`rt_queue_overflow_report`). Tests: `tests/queue_test.cpp` ("queue bounded push drops excess", "queue slice/concat into a bounded queue drops the tail", "a bounded queue keeps its first N+1 elements on every write path").
+Code: `src/runtime/Queue.cpp` (`q_apply_bound_ops`, `rt_queue_drop_tail`), `src/runtime/Containers.cpp` (`rt_queue_assign`, `rt_queue_assign_dynarr`), `src/runtime/Reports.cpp` (`rt_queue_overflow_report`). Tests: `tests/queue_test.cpp` ("a bounded queue keeps its first N+1 elements on every write path"), `tests/lrm/queues/bounded_push_back_overflow`, `tests/lrm/queues/bounded_push_front_overflow`, `tests/lrm/array_locator_methods/find_all`.
 
 ## 7. Unknown elements in `min` and `max` (7.12.1)
 
@@ -75,9 +82,15 @@ Code: `src/lower/Containers.cpp` (`lower_array_iter_method`). Tests: `tests/arra
 
 ## 8. Reduction of an empty array (7.12.3)
 
-7.12.3 gives no result for an empty array. Every reduction method (`sum`,
-`product`, `and`, `or`, `xor`) of an empty array returns 0, not the operator's
-identity, so `product` and `and` give 0 as well.
+7.12.3 gives no result for an empty array. It is the operator's identity, in the type of the
+result: `sum`, `or` and `xor` give 0, `product` gives 1 and `and` all ones. That is what the
+standard gives elsewhere for combining nothing, as `x ** 0` is 1, and only these values let an
+array be split anywhere and the two results combined. Against it, Table 7-1 is the standard's value
+where there is nothing, though it is for reading a missing entry.
+
+Deviation: every reduction of an empty array returns 0 (#737).
+
+Ruled by the LRM judges (Inferred).
 
 Code: `src/lower/Containers.cpp` (`lower_array_iter_method`). Tests: `tests/array_locator_test.cpp` ("array reduction of an empty array is zero").
 
@@ -111,7 +124,7 @@ A second `force` on a variable supersedes the first, so a later change to the
 first force's right-hand side does not reach the variable. Each textual force
 site has its own id, and only the site whose id is current drives the variable.
 
-Code: `src/lower/Lowerer.h` (`ForceInfo`). Tests: `tests/lrm/procedural_continuous_assignments/release_after_two_forces`. Design: `docs/design/force-release.md` (Model).
+Code: `src/lower/Lowerer.h` (`PcaSiteIds`). Tests: `tests/lrm/procedural_continuous_assignments/release_after_two_forces`. Design: `docs/design/force-release.md` (Model).
 
 ## 11. Keyed assignment pattern over a descending packed array (10.9)
 
@@ -121,7 +134,7 @@ ascending index and puts the lowest at the most significant end, which is wrong
 for a descending array, so Clotho reverses the element order there. Positional
 and replicated patterns stay in source order.
 
-Code: `src/lower/Assign.cpp` (`lower_packed_pattern`). Tests: `tests/assign_pattern_test.cpp` ("packed array pattern: keyed, descending reverses (slang-bug workaround)").
+Code: `src/lower/Assign.cpp` (`lower_packed_pattern`). Tests: `tests/lrm/assignment_patterns/packed_array_elements`.
 
 ## 12. Assignment-pattern lvalue member widths (10.9)
 
@@ -136,8 +149,11 @@ Code: `src/lower/AssignTarget.cpp` (`write_pattern_from`). Tests: `tests/assign_
 
 `==` and `!=` on unpacked structs, unpacked arrays and queues fold the
 per-member logical equality: a definite mismatch in any member gives 0,
-otherwise an unknown member gives x, otherwise 1. Queues of different sizes
-compare as a definite 0. So do associative arrays with different sets of keys,
+otherwise an unknown member gives x, otherwise 1. Queues and dynamic arrays of
+different sizes compare as a definite 0, as do nested arrays split differently: no
+value of an x bit makes the sizes equal, and 11.4.5 gives x only when "the relation
+is ambiguous". Against it, 11.4.5 also says the operators "compare operands bit for
+bit". So do associative arrays with different sets of keys,
 whatever their elements hold: `num` and `exists` can see a missing entry, and a
 key is never unknown (7.8.4). A default value is not an entry. Not implemented
 for associative arrays with 4-state elements, whose comparison is refused (#109).
@@ -149,7 +165,7 @@ the left-to-right order of elements". Against it, 7.6 says so of assignment, not
 
 Ruled by the LRM judges (Inferred).
 
-Code: `src/ir/Ir.h` (`AggEq`), `src/ir/llvm/Ops.cpp` (`lower_agg_eq`). Tests: `tests/struct_test.cpp` ("unpacked struct equality is field-wise; X makes it ambiguous (LRM 11.4.5)"), `tests/assign_pattern_test.cpp` ("whole unpacked-array equality is per-element, X-propagating"), `tests/queue_test.cpp` ("queue equality with x-propagation").
+Code: `src/ir/Ir.h` (`AggEq`), `src/ir/llvm/Ops.cpp` (`lower_agg_eq`). Tests: `tests/lrm/structures/compare_whole`, `tests/lrm/structures/compare_unknown`, `tests/lrm/packed_and_unpacked_arrays/equality_unknown`, `tests/lrm/packed_and_unpacked_arrays/equality_nested`, `tests/lrm/queues/equality_unknown`, `tests/lrm/queues/equality_value`, `tests/lrm/queues/equality_size`.
 
 ## 14. Short-circuit of `->` (11.3.5)
 
@@ -165,7 +181,7 @@ Table 11-4 gives x for `0 ** n` with a negative `n`. A 2-state result converts
 that x to 0 as 6.3.1 does for any 4-state value, and a 4-state result keeps the
 x.
 
-Code: `src/ir/llvm/Ops.cpp` (`lower_pow`). Tests: `tests/llvm_backend_test.cpp` ("0 ** negative coerces X to 0 in a 2-state result").
+Code: `src/ir/llvm/Ops.cpp` (`lower_pow`). Tests: `tests/lrm/arithmetic_operators/power_operand_kinds.sv`, `tests/lrm/arithmetic_operators/power_zero_base_negative_exponent.sv`.
 
 ## 17. Strings in conditions and logical operators (12.4, Table 11-1)
 
@@ -174,7 +190,7 @@ The LRM does not define the truth of a string. The condition of an `if`,
 rejected, because 6.16 and Table 6-9 give a string no Boolean test. Table 11-1 alone does not
 settle it: strings have relational operators that it does not give them.
 
-Code: `src/lower/Statements.cpp` (`lower_predicate`), `src/lower/Expr.cpp` (`lower_unary`). Tests: `tests/string_test.cpp` ("if on a string tests emptiness", "ternary with a string condition selects by emptiness", "logical negation of a string is rejected").
+Code: `src/lower/Statements.cpp` (`lower_predicate`), `src/lower/Expr.cpp` (`lower_unary`). Tests: `tests/string_test.cpp` ("if on a string tests emptiness", "ternary with a string condition selects by emptiness"), `tests/lrm/logic_operators/illegal_string_negation`.
 
 ## 18. `unique` and `priority` violation reports (12.4.2, 12.5.3)
 
@@ -216,7 +232,7 @@ These containers are values, so an `input` formal of one of their types gets a
 deep copy at the call, and the callee's writes, resizes and deletes never reach
 the caller's container.
 
-Code: `src/ir/llvm/Subroutines.cpp` (`emit_copyin`), `src/ir/llvm/Containers.cpp` (`emit_handle_assign`). Tests: `tests/dynamic_array_test.cpp` ("dynamic array input argument is copy-in (value semantics)"), `tests/queue_test.cpp` ("queue input argument is copy-in (value semantics)"), `tests/associative_array_test.cpp` ("assoc input argument is copy-in").
+Code: `src/ir/llvm/Subroutines.cpp` (`emit_copyin`), `src/ir/llvm/Containers.cpp` (`emit_handle_assign`). Tests: `tests/lrm/array_assignment_and_arguments/arg_value_callee`, `tests/lrm/array_assignment_and_arguments/arg_value_callee`, `tests/lrm/associative_arrays/arg_by_value`.
 
 ## 21. Immediate `cover` (16.3)
 
@@ -299,7 +315,7 @@ Code: `src/lower/Random.cpp` (`lower_randcase`, `emit_weight_draw`). Tests: `tes
 `$bits` of a `string` is evaluated at run time as 8 bits per current character,
 so the empty string gives 0.
 
-Code: `src/lower/SystemTasks.cpp` (`lower_bit_query`). Tests: `tests/sysfunc_test.cpp` ("$bits of a dynamic string is 8 per character").
+Code: `src/lower/SystemTasks.cpp` (`lower_bit_query`). Tests: `tests/lrm/query_functions/bits_string.sv`.
 
 ## 28. Severity report layout (20.10)
 
@@ -350,7 +366,7 @@ In the clause's examples, `%3h` of `32'h5` prints `005`. A width given in the
 format overrides the automatic sizing: Clotho reduces the value to its minimal digits, zero-pads it
 to the width, and never truncates.
 
-Code: `src/runtime/Format.cpp` (`render_arg`). Tests: `tests/display_test.cpp` ("explicit field widths pad and expand per LRM 21.2.1.2", "display operands wider than 64 bits (LRM 21.2)").
+Code: `src/runtime/Format.cpp` (`render_arg`). Tests: `tests/lrm/display_formatting/field_width_numeric.sv`, `tests/lrm/display_formatting/field_width_string.sv`, `tests/lrm/display_formatting/wide_vectors.sv`.
 
 ## 32. `%p` output (21.2.1.6)
 
@@ -360,14 +376,20 @@ the implementation's, and Clotho separates them with `, `. A tagged union whose
 tag is x, z or names no member has no valid member, so its whole value prints as
 one decimal leaf.
 
-Code: `src/lower/SystemTasks.cpp` (`expand_p_lvalue`, `expand_p_packed`), `src/runtime/Containers.cpp` (`rt_tagged_format_p`). Tests: `tests/display_test.cpp` ("%p renders unpacked aggregates as assignment patterns (LRM 21.2.1.6)"), `tests/struct_test.cpp` ("whole unpacked struct as a $display %p operand renders a pattern", "%p of a tagged union whose tag is x falls back to the flat value"). Design: `docs/design/data-model.md` (tagged unions).
+Code: `src/lower/SystemTasks.cpp` (`expand_p_lvalue`, `expand_p_packed`), `src/runtime/Containers.cpp` (`rt_tagged_format_p`). Tests: `tests/display_test.cpp` ("%p renders unpacked aggregates as assignment patterns (LRM 21.2.1.6)"), `tests/struct_test.cpp` ("%p of a tagged union whose tag is x falls back to the flat value"), `tests/lrm/display_formatting/pattern_struct.sv`. Design: `docs/design/data-model.md` (tagged unions).
 
 ## 33. Leading NUL bytes under `%s` (21.2.1.7)
 
 A packed `%s` operand drops its leading 0x00 bytes, as the clause's text and the
-21.2.1.1 example require. A 0x00 byte after the first non-zero byte prints as a space.
+21.2.1.1 example require. A 0x00 byte after the first non-zero byte prints as a NUL: "leading
+zeros are never printed", and these are not leading, so each 8 bits print as their character.
+Against it, a NUL is no character of a SystemVerilog string.
 
-Code: `src/runtime/Format.cpp` (`render_arg`). Tests: `tests/display_test.cpp` ("%s drops leading NUL bytes of a packed operand").
+Deviation: Clotho prints it as a space.
+
+Ruled by the LRM judges (Inferred).
+
+Code: `src/runtime/Format.cpp` (`render_arg`). Tests: `tests/lrm/display_formatting/string_integral.sv`, `tests/lrm/display_formatting/field_width_string.sv`.
 
 ## 34. `$fread` reaching end of file inside an element (21.3.4)
 
@@ -441,7 +463,7 @@ and the continuous-assignment, gate and net delays (10.3.3, 28.16) take the same
 `delay_value` without restating it. A compile-time unknown nonblocking
 intra-assignment delay is a plain `<=`, as a compile-time `#0` is.
 
-Code: `src/lower/SystemTasks.cpp` (`scaled_delay`), `src/lower/Assign.cpp` (`intra_nb_delay_is_const_zero`). Tests: `tests/llvm_backend_test.cpp` ("a delay with an x or z bit is a zero delay", "an unknown delay is zero before the time unit multiplier"), `tests/lrm/delays_and_wait/delay_unknown_value`, `tests/continuous_assign_delay_test.cpp`, `tests/gate_test.cpp` and `tests/net_delay_test.cpp` (one case each). Oracle: iverilog 13 for the procedural, intra-assignment, `assign` and gate forms; it implements no net delay and no `->>`.
+Code: `src/lower/SystemTasks.cpp` (`scaled_delay`), `src/lower/Assign.cpp` (`intra_nb_delay_is_const_zero`). Tests: `tests/lrm/delays_and_wait/delay_unknown_value.sv`, `tests/lrm/intra_assignment_timing/unknown_delay.sv`, `tests/lrm/delays_and_wait/delay_unknown_value`, `tests/continuous_assign_delay_test.cpp`, `tests/gate_test.cpp` and `tests/net_delay_test.cpp` (one case each). Oracle: iverilog 13 for the procedural, intra-assignment, `assign` and gate forms; it implements no net delay and no `->>`.
 
 ## 40. Sign and range of a `%t` operand (21.2.1.1, 20.4.3)
 
@@ -453,6 +475,12 @@ time, written with a `-` that counts toward the field width, as for `%d`. The
 sign is the operand's signedness, not its top bit, so an unsigned all-ones
 operand stays positive. A constant and a runtime format string print the same
 text, and so does iverilog.
+
+A real operand is rounded once, from its exact value, to the digits shown, ties away from zero:
+3.14.1 rounds delays only, and "The time precision does not cause rounding of these values"
+(20.3.1). Against it, 3.14.1 says "time values" are accurate to within the precision. Deviation:
+Clotho rounds it to a tick of the global precision first, and a tie in the last digit shown goes
+to even (#828). Ruled by the LRM judges (Inferred).
 
 A time whose tick count (the operand times the module's ticks per unit) does not
 fit 63 bits is shown as the largest count of its sign, +-(2**63 - 1) ticks, for an
@@ -724,7 +752,7 @@ the operand's x bits into 0: `n = 8'bx; $clog2(n)` is 0 and `8'b0000_1x01` reads
 so a constant gave a number and `logic [$clog2(8'bx)-1:0]` was a two-bit vector.
 `patches/slang-clog2-unknown.patch` makes it x, as the run-time lowering already was.
 
-Code: `patches/slang-clog2-unknown.patch` (slang's `Clog2Function::eval`), `src/ir/llvm/Ops.cpp` (`lower_clog2`). Tests: `tests/llvm_backend_test.cpp` ("$clog2 propagates X when the operand has unknown bits", "$clog2 of a constant with an x or z bit is x in a localparam", "$clog2 of a constant with an x or z bit is x in a procedural statement", "an x result of $clog2 where a known value is required is an error at the declaration"). Oracle: iverilog 13; Verilator 5.050 differs at run time.
+Code: `patches/slang-clog2-unknown.patch` (slang's `Clog2Function::eval`), `src/ir/llvm/Ops.cpp` (`lower_clog2`). Tests: `tests/llvm_backend_test.cpp` ("$clog2 of a constant with an x or z bit is x in a localparam", "$clog2 of a constant with an x or z bit is x in a procedural statement", "an x result of $clog2 where a known value is required is an error at the declaration"), `tests/lrm/math_and_bit_functions/clog2_result.sv`. Oracle: iverilog 13; Verilator 5.050 differs at run time.
 
 ## 54. What flushes a deferred assertion's reports (16.4.2, 16.4.4, 9.4.3, 9.6.1, 14.11)
 
@@ -778,8 +806,12 @@ is "the maximum number of locations in mem that shall be loaded", so a `count` t
 past the highest address is cut off at the end of the range, silently (iverilog warns); a
 `count` of 0 or below loads nothing. Loading counts up from `start` through the highest
 address for an ascending and a descending range alike. The clause is silent on an x or z
-bit in `start` or `count`: Clotho reads it as 0, as iverilog does, so an all-x `start` is
-the lowest address.
+bit in `start` or `count`. A `start` with one names no element, as one outside the memory:
+nothing is read and the result is 0. A `count` with one reads as 0.
+
+Deviation: Clotho reads an x or z bit of `start` as 0, as iverilog does (#799).
+
+Ruled by the LRM judges (Inferred), for `start`.
 
 `start` and `count` are unsigned when their expression is (11.8.3 widens by the operand's
 own signedness). `reg [7:0] s = 200` is address 200, not -56; that was also wrong for the
@@ -787,7 +819,7 @@ own signedness). `reg [7:0] s = 200` is address 200, not -56; that was also wron
 
 What a short final element holds is note 34, which the clause does not decide either.
 
-Code: `src/runtime/Io.cpp` (`rt_fread`), `src/runtime/Reports.cpp` (`rt_fread_range_report`), `src/lower/SystemTasks.cpp` (`lower_address_arg`), `src/ir/llvm/SystemTasks.cpp` (`lower_fread_mem`). Tests: `tests/llvm_backend_test.cpp` ("$fread with a start address outside the memory reads nothing and warns", "$fread start and count follow the declared address range", "$fread and $readmem take an unsigned start as an address"). Oracle: iverilog 13 (`ivltests/fread.v`).
+Code: `src/runtime/Io.cpp` (`rt_fread`), `src/runtime/Reports.cpp` (`rt_fread_range_report`), `src/lower/SystemTasks.cpp` (`lower_address_arg`), `src/ir/llvm/SystemTasks.cpp` (`lower_fread_mem`). Tests: `tests/llvm_backend_test.cpp` ("$fread with a start address outside the memory reads nothing and warns", "$fread start and count follow the declared address range"), `tests/lrm/file_input/fread_start_unsigned.sv`, `tests/lrm/memory_files/load_from_task.sv`. Oracle: iverilog 13 (`ivltests/fread.v`).
 
 ## 56. Negative, NaN and infinite real delays (9.4.1, 6.12.1)
 
@@ -876,14 +908,25 @@ Code: `src/lower/Timing.cpp` (`classify_event_control`, `lower_sampled_event_wai
 variable of type MyType", and "The $bits function can be used as an elaboration-time constant
 when used on fixed-size data types". 6.24.3 lists "Unpacked arrays, structures, or classes of
 the preceding types" among the bit-stream types. Neither gives a class type a size: a handle
-of the type can refer to an object of any derived class, and 11.4.14.1 streams "each data
-member of the referenced object, and not the handle itself", the members of a base class
-first, and skips a null handle. Clotho keeps the value slang gives the type: the bits of its
-properties, the base class's first, so `$bits(B)` is 32 for `class B; int a; endclass` and
-`$bits(D)` is 96 for `class D extends B; int b, c; endclass`, in a statement and as an
-elaboration-time constant. The expression form on a handle has the 11.4.14.1 answer, the
-members of the object it refers to (96 for a `B` handle to a `D` object, 0 for a null one),
-which no type fixes, so it is refused until class-handle streaming exists.
+of the type can refer to an object of any derived class. So a class name is a "dynamically sized
+data type identifier", and `$bits(B)` is an error. Against it, 6.24.3 lists classes beside
+fixed-size structures.
+
+On a handle, `$bits` is the size of the declared class's members, as a source of a bit-stream
+cast:
+
+- A null handle gives 0: 11.4.14.1 skips it. Against it, the fixed properties are known without an
+  object.
+- A base handle to a derived object gives the size of the base class: 6.24.3 judges the "source
+  type". Against it, 11.4.14.1 streams "each data member of the referenced object".
+- A static property does not count. `local` or `protected` members make the call an error except
+  through `this`, as in a cast.
+- A member handle adds the size of its object, and a cycle of handles is a run-time error.
+
+Deviation: a class name is accepted and gives the bits of its properties (#814), and `$bits` of a
+handle is refused until class-handle streaming exists.
+
+Ruled by the LRM judges (Inferred).
 
 Code: `src/lower/SystemTasks.cpp` (the `$bits` fold in `lower_sysfunc`, `bits_of_expr`). Tests: `tests/sysfunc_test.cpp` ("$bits of a class data type is the bits of its properties, base class first", "$bits of an operand that holds a class handle is refused"). iverilog 13 rejects the class data type ("Invalid data type for $bits()"), so no oracle covers it; the reading keeps slang's value.
 
@@ -964,7 +1007,7 @@ takes `start`, `finish`, `count` and `@` as flat leaf indices (`$readmemh(f, m, 
 `m[0:2][0:3]` loads leaves 1 and 2, where Clotho loads rows 1 and 2). The LRM is the source
 of truth here, so the tests that name an address are derived from it.
 
-Code: `src/runtime/Io.cpp` (`RowOrder`, `rt_readmem`, `rt_fread`), `src/ir/llvm/SystemTasks.cpp` (`mem_inner_dims`). Tests: `tests/llvm_backend_test.cpp` ("$readmemh fills a whole multi-dimensional memory row-major", "$readmem fills a multi-dimensional 4-state, 2-state and wide memory", "$fread fills a whole multi-dimensional memory row-major", "a data file address names a word of the highest dimension", "$readmem start and finish name words of the highest dimension", "$fread start and count are words of the highest dimension"). Oracle: iverilog 13 where it agrees.
+Code: `src/runtime/Io.cpp` (`RowOrder`, `rt_readmem`, `rt_fread`), `src/ir/llvm/SystemTasks.cpp` (`mem_inner_dims`). Tests: `tests/llvm_backend_test.cpp` ("$fread start and count are words of the highest dimension"), `tests/lrm/memory_files/multi_three_dimensions.sv`, `tests/lrm/memory_files/multi_reversed.sv`, `tests/lrm/memory_files/element_kinds_2state.sv`. Oracle: iverilog 13 where it agrees.
 
 ## 67. Slices, elements and invalid targets of `$readmem*` and `$fread` (21.4, 7.4.5, 11.5.1)
 
@@ -996,7 +1039,7 @@ the tests take as oracle its load of the whole memory that places the same words
 (`a[2:5]` is `a` with start 2 and finish 5, `m[1]` leaves 4 to 7), and derive the rest
 from the clauses above.
 
-Code: `src/lower/SystemTasks.cpp` (`lower_mem_target`), `src/ir/llvm/SystemTasks.cpp` (`resolve_mem_target`), `src/runtime/Io.cpp` (`rt_readmem`, `rt_fread`). Tests: `tests/llvm_backend_test.cpp` ("$readmemh into a constant slice of a memory", "$readmemh into an element or a slice of an element of a multi-dimensional memory", "$readmemh into a slice at a variable position", "$readmemh through an invalid index loads nothing", "$fread into a slice or an element of a memory"), `tests/runtime_test.cpp` ("rt_readmem loads the words that exist and drops the others").
+Code: `src/lower/SystemTasks.cpp` (`lower_mem_target`), `src/ir/llvm/SystemTasks.cpp` (`resolve_mem_target`), `src/runtime/Io.cpp` (`rt_readmem`, `rt_fread`). Tests: `tests/llvm_backend_test.cpp` ("$readmemh into a slice at a variable position", "$fread into a slice or an element of a memory"), `tests/lrm/memory_files/slice_read.sv`, `tests/lrm/memory_files/slice_start_finish.sv`, `tests/lrm/memory_files/slice_variable_position.sv`, `tests/runtime_test.cpp` ("rt_readmem loads the words that exist and drops the others").
 
 ## 68. Dynamic arrays and queues as the target of `$readmem*` and `$fread` (21.4.1, 21.3.4.4, 20.7)
 
@@ -1037,7 +1080,7 @@ iverilog 13 takes neither container as a memory argument ("$readmemh's second ar
 must be a memory"), so the tests take as oracle its load of the fixed memory `[0:n-1]`
 with the same file and arguments, and derive the rest from the clauses above.
 
-Code: `src/lower/SystemTasks.cpp` (`is_mem_target_shape`, `lower_mem_target`, `lower_queue_slice_target`), `src/ir/llvm/SystemTasks.cpp` (`resolve_mem_target`, `finish_mem_load`), `src/runtime/Io.cpp` (`MemDest`, `rt_readmem`, `rt_fread`). Tests: `tests/llvm_backend_test.cpp` ("$readmemh into a dynamic array or a queue takes the addresses 0 to size - 1", "$fread into a dynamic array or a queue fills the words it holds", "$readmem into a dynamic array or a queue of 4-state, 2-state and wide elements", "$readmemh into a slice of a dynamic array places its words like a fixed memory", "$readmemh into a slice of a queue loads the elements it selects, by queue index", "$readmemh into a slice of a queue that selects no element does nothing", "$readmemh into a slice of a queue takes start, finish and file addresses inside the slice", "$fread into a slice of a queue fills the elements it selects", "$readmem into a slice of a queue of 4-state, 2-state, wide and array elements", "a load into a slice of a queue wakes the waiters of its elements", "$readmem and $fread into a slice of a queue held by a struct, a class, a ref argument or another container", "$readmemh into a dynamic array of fixed arrays, an element or a slice of one", "a load into an empty dynamic array or queue does nothing", "a load into a dynamic array or a queue wakes the waiters of its elements", "a load into a dynamic array local to a task"), `tests/runtime_test.cpp` ("rt_readmem walks the words of a queue's ring from its head slot").
+Code: `src/lower/SystemTasks.cpp` (`is_mem_target_shape`, `lower_mem_target`, `lower_queue_slice_target`), `src/ir/llvm/SystemTasks.cpp` (`resolve_mem_target`, `finish_mem_load`), `src/runtime/Io.cpp` (`MemDest`, `rt_readmem`, `rt_fread`). Tests: `tests/llvm_backend_test.cpp` ("$fread into a dynamic array or a queue fills the words it holds", "$readmemh into a slice of a queue loads the elements it selects, by queue index", "$readmemh into a slice of a queue that selects no element does nothing", "$readmemh into a slice of a queue takes start, finish and file addresses inside the slice", "$fread into a slice of a queue fills the elements it selects", "$readmem and $fread into a slice of a queue held by a struct, a class, a ref argument or another container"), `tests/lrm/memory_files/container_addresses.sv`, `tests/lrm/memory_files/dynamic_no_resize.sv`, `tests/lrm/memory_files/queue_no_resize.sv`, `tests/runtime_test.cpp` ("rt_readmem walks the words of a queue's ring from its head slot").
 
 ## 69. File addresses and word counts against the range a `$readmem*` names (21.4)
 
@@ -1079,17 +1122,22 @@ of words in the range implied by the start through finish addresses and no addre
 specifications appear within the data file", the words the file holds being loaded from the
 start address and the others left unmodified. Clotho warns of a file with fewer words once it
 has read it (`$readmemh: 'f.hex' holds fewer words than the range [0:7]`), and of one with
-more at the first extra word, which is ignored with the rest of the file. The second
+more at the first extra word, which is ignored. The second
 is also issued when the file has addresses, where the clause asks for nothing and the extra
 words have nowhere to go. A file with an `@` address, or a load that an error
-ended, is not short of words. For a memory of several dimensions a word of the file is a
+ended, is not short of words.
+
+A later `@` address starts a new run: with `mem[0:3]`, `@3 aa bb @0 cc` loads `mem[3]` and
+`mem[0]`, and `bb` is dropped. Each address "loads subsequent data starting at that memory
+address". Against it, loading goes "toward the highest address". Deviation: Clotho ignores the
+rest of the file once a run has passed the end of the memory (#798). For a memory of several dimensions a word of the file is a
 number, so the range holds one for each leaf of each of its rows (note 66); iverilog counts
 the flat leaves and warns differently there.
 
 iverilog 13 has no slice, so the slice tests take the whole-memory load with the same
 addresses as oracle for the words placed, and derive the errors from the clause.
 
-Code: `src/runtime/Io.cpp` (`rt_readmem`), `src/runtime/Reports.cpp` (`mem_load_report`), `src/ir/llvm/SystemTasks.cpp` (`lower_readmem`). Tests: `tests/llvm_backend_test.cpp` ("$readmem ends the load at a file address outside the range the task names", "$readmem into a slice with a start or finish outside its range loads nothing", "$readmem warns of a file with fewer or more words than its range unless it has addresses"). Oracle: iverilog 13 for the first and the third.
+Code: `src/runtime/Io.cpp` (`rt_readmem`), `src/runtime/Reports.cpp` (`mem_load_report`), `src/ir/llvm/SystemTasks.cpp` (`lower_readmem`). Tests: `tests/llvm_backend_test.cpp` ("$readmem into a slice with a start or finish outside its range loads nothing", "$readmem warns of a file with fewer or more words than its range unless it has addresses"), `tests/lrm/memory_files/file_address_outside_range.sv`, `tests/lrm/memory_files/file_address_below_start.sv`, `tests/lrm/memory_files/file_address_below_range.sv`. Oracle: iverilog 13 for the first and the third.
 
 ## 70. Associative arrays as the target of `$readmem*` and `$fread` (21.4.1, 21.3.4.4, 7.8, 21.4.3)
 
@@ -1109,16 +1157,20 @@ element would be absurd. Decided with the user: a load with no `start_addr` and 
 its first number starts at **address 0** and counts up. With `start_addr` it starts there; with
 `start_addr` and `finish_addr` it goes the way they order (down when `finish_addr` is below),
 as for a memory. `$fread` has the same gap (21.3.4.4: "the lowest numbered location in the
-memory shall be used") and takes the same reading. For an enumerated index, 0 is a number
-whether it is a member or not; Clotho does not check that an address names a member.
+memory shall be used") and takes the same reading. For an enumerated index an address that is
+the value of no name, 0 included, is an error that ends the load: file addresses "correspond to
+the numeric values" of the names.
 
 The remaining choices are Clotho's, the clause being silent. The addresses are the values of
 the index type: a signed index has the negative ones, and counting stops at its largest value
 (2^W - 1 for an unsigned one), where a further number is the "more words than the range"
 warning of note 69; an `@` address outside the index type is the error of that note. A
-file's `@` address has no sign, so `@ff` is 255, outside a `byte` index, and not -1. The
+file's `@` address is read in the width of the index, two's complement for a signed one, so `@ff`
+is -1 for a `byte` index and `@1ff` is outside it: what `$writememh` writes must read back. The
 tasks take `start`, `finish` and `@` as 64-bit numbers, so the addresses of a wider index
-are its 64-bit values. A wildcard `[*]` index (7.8.1) is an unsigned one of 64 bits. As for
+are its 64-bit values.
+
+Deviation: Clotho reads `@ff` as 255 and does not check that an address names a member (#797). A wildcard `[*]` index (7.8.1) is an unsigned one of 64 bits. As for
 a memory, a file of fewer words than a bounded range (`start` and `finish` both given) is warned
 of, and one of any length is not for an array whose range has no end.
 
@@ -1140,7 +1192,7 @@ fixed memory the same addresses name (the element at address `n` is word `n` of 
 `[0:max]`, with the same file and the same start and finish), compared in the design, and derive
 the rest from the clauses above.
 
-Code: `src/runtime/Io.cpp` (`AssocWords`, `load_words`, `read_words`, `rt_readmem_assoc`, `rt_fread_assoc`), `src/ir/llvm/SystemTasks.cpp` (`resolve_mem_target`, `lower_readmem`, `lower_fread_mem`), `src/lower/SystemTasks.cpp` (`is_mem_target_shape`). Tests: `tests/llvm_backend_test.cpp` ("$readmemh into an associative array creates the elements the addresses name", "$readmemh into an associative array addresses the values of its index type", "$readmem into an associative array of 4-state, 2-state, wide and array elements", "$readmemh into an entry of an associative array of arrays or of associative arrays", "$readmemh into an associative array that is a property, a member, an element or an interface member", "a load into an associative array wakes the waiters of its elements", "$fread into an associative array creates the elements the bytes fill", "a memory load into an associative array that names no element or no file creates none", "a $fread into an associative array without an integral index is refused").
+Code: `src/runtime/Io.cpp` (`AssocWords`, `load_words`, `read_words`, `rt_readmem_assoc`, `rt_fread_assoc`), `src/ir/llvm/SystemTasks.cpp` (`resolve_mem_target`, `lower_readmem`, `lower_fread_mem`), `src/lower/SystemTasks.cpp` (`is_mem_target_shape`). Tests: `tests/llvm_backend_test.cpp` ("$readmemh into an associative array addresses the values of its index type", "$readmemh into an entry of an associative array of arrays or of associative arrays", "$fread into an associative array creates the elements the bytes fill", "a memory load into an associative array that names no element or no file creates none", "a $fread into an associative array without an integral index is refused"), `tests/lrm/memory_files/assoc_read.sv`, `tests/lrm/memory_files/assoc_no_address.sv`, `tests/lrm/memory_files/assoc_start_finish.sv`.
 
 ## 71. An x or z bit of an associative-array index that the cast to the index type drops (7.8.4, 7.8.6)
 
@@ -1166,7 +1218,7 @@ index type by `ref` (7.9.4-7.9.8) and are not changed.
 iverilog 13 cannot parse an associative array, so the tests derive from the clauses above,
 with a 4-state index of the type's own width, which was always invalid, as the control.
 
-Code: `src/lower/Containers.cpp` (`lower_assoc_key`). Tests: `tests/associative_array_test.cpp` ("assoc invalid (x/z) index: the cast to a 2-state or narrower index type does not hide it", "assoc 4-state index without an x or z bit names the entry of its value through the cast", "assoc invalid (x/z) index: literals, queue and struct entries and nested arrays", "assoc invalid (x/z) index into a 2-state index type warns under --sanitize=bounds").
+Code: `src/lower/Containers.cpp` (`lower_assoc_key`). Tests: `tests/associative_array_test.cpp` ("assoc invalid (x/z) index: the cast to a 2-state or narrower index type does not hide it", "assoc invalid (x/z) index: literals, queue and struct entries and nested arrays", "assoc invalid (x/z) index into a 2-state index type warns under --sanitize=bounds"), `tests/lrm/associative_arrays/int_cast_truncate`, `tests/lrm/associative_arrays/int_wide_index`.
 
 ## 72. Bounds of a queue slice read as a value (7.10.1, 11.8.3)
 
@@ -1335,7 +1387,8 @@ Ruled by the LRM judges (Inferred). Tests: `tests/force_release_test.cpp`.
 
 `'{a, b} = q` is legal for a queue or dynamic array `q`, and a count other than two is a run-time
 error that writes nothing, as for a fixed-size array target (7.6). With an associative array on the
-right it is illegal: its entries have keys and no positions. slang rejects the untyped form (#349);
+right it is illegal: 7.9.9 has associative arrays assigned "only to another associative array of a
+compatible type". slang rejects the untyped form (#349);
 the typed form `T'{a, b} = q` runs without the count check (#380).
 
 Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`kGapErrors`). Tests:
@@ -3246,3 +3299,1280 @@ real, a class handle or an enum over a scalar adds no dimension; a predefined in
 Inferred; the leading form `e[, j]` is settled by the text. Code:
 `patches/slang-foreach-extra-variables.patch`. Tests: `tests/loop_test.cpp` ("foreach with more
 loop variables than dimensions is illegal").
+
+## 195. A production's `ref` formal inside a fork around the `randsequence` (9.3.2, 18.17.7)
+
+It may be referred to. 9.3.2 bars a `ref` formal inside a `fork ... join_any` or `join_none`;
+here the fork encloses the whole scope of the formal, and the process that binds it is the one
+that uses it, as with a task called from a fork.
+
+Inferred. Code: `patches/slang-randseq-body-context.patch`. Tests:
+`tests/randsequence_test.cpp` ("a production uses its own ref formal inside a fork around the
+randsequence").
+
+## 196. Width, sign and rounding of literals (5.7.1, 5.8)
+
+- `'sh8000_0000` is positive 2147483648 and at least 33 bits wide: an unsized number has "at least
+the minimum width needed to properly represent the value, including a sign bit". Against it, the
+`s` designator leaves the bit pattern alone, and `4'shf` is -1. Deviation: Clotho reads it as
+negative (#752).
+- `{'1, 1'b0}` is legal and equals `2'b10`: the unsized numbers of 11.4.12 are those of 5.7.1, "a
+simple decimal number or a number with a base specifier but no size specification", and `'1` is
+neither. Against it, 5.7.1 also calls `'1` "an unsized unsigned single-bit value".
+- `logic [15:0] u = -8'd250;` stores `ff06`: the minus is "a unary plus or minus operator", applied
+in the width of the assignment, as in the `U = -4'd12` example of 11.4.3.1. Against it, 5.7.1
+sign-extends a sized negative literal.
+- A time literal is scaled to the time unit and not rounded: with 1ns/100ps,
+`realtime t = 2.15ns;` holds 2.15, `#2.15ns` waits 2.2 ns and `#(2.15ns + 2.15ns)` waits 4.3 ns.
+3.14.1 rounds "delay values" when they are used. Against it, "Time values in a design element are
+accurate to within" the precision could mean that the literal is rounded.
+
+Ruled by the LRM judges (Inferred).
+
+## 197. String literals: arrays of bytes, quotes, escapes and tabs (5.3, 5.9)
+
+- `byte a[0:3] = "AB";` stores 41, 42, 00, 00, and a longer string loses its rightmost characters:
+5.9 has it "left justified", and strings are zero-padded elsewhere. Against it, left justification
+says nothing about the other elements.
+- A string literal may fill a fixed-size array, dynamic array or queue whose elements are of `byte`
+or an equivalent type, one element per character for the last two; `logic [7:0]` elements are not
+equivalent, and an associative array is illegal. 5.9 names "an unpacked array of bytes". `""` gives
+one element, since it is one zero character. Against it, 7.4.4 calls 8-bit fields of a packed
+vector "bytes". Deviation: a queue or dynamic array of `byte` is refused (#753), and so is an array
+of `bit [7:0]` (#383).
+- The first three quotes end a triple-quoted string, so `"""a""""` is a syntax error: "only a
+triple quote will end it". Against it, the syntax also allows `"` as an ordinary character.
+- `"\xg"` is an error: the table of 5.9.1 gives `\x` with "1 to 2 hex_digits", and the fallback
+covers only an escaped character "not appearing in Table 5-1". Against it, the syntax derives `\x`
+as any escaped ASCII character.
+- A tab typed in a string is a character of it: 5.3 says tabs "shall be considered significant
+characters in string literals". Against it, a tab is itself a nonprintable character, which 5.9
+does not allow there.
+
+Ruled by the LRM judges (Inferred).
+
+## 198. Reals that become integers, and integers beside reals (6.12.1, 11.8.2)
+
+- A real too large for its target is rounded exactly and keeps its low bits: `byte b = 300.0;`
+stores 44 and `int i = 5.0e9;` stores 705032704. NaN and infinity give x, or 0 in a 2-state
+target, and a `repeat` of one runs zero times. 6.12.1 rounds to "the nearest integer" with no width
+limit. Against it, no clause states the width of the intermediate integer. Deviation: Clotho
+saturates NaN and infinity (#754).
+- An integer beside a `shortreal` is rounded to `shortreal` first: with `int i = 16777217;` and a
+`shortreal f` of 1.0, `i + f` is 16777216. 11.4.11 says for `?:` that "the integral expression is
+cast to shortreal". Against it, 11.8.2 says "converted to real", which gives 16777218.
+- `case (r) inside 2.5: ...` is legal with a real selector: 11.4.13 compares nonintegral
+expressions with `==`. Against it, 12.5 words `case` matching as a comparison of bits.
+- `a dist {1.5 := 1, 2.5 := 3}` is legal for a `rand real`: 18.5.3 allows "integral or real
+expressions". Against it, the operator table lists `dist` with integral operands.
+- A `default:` value in an assignment pattern is evaluated as if assigned to each element:
+`int a[2] = '{default: 2.5};` stores 3 and 3, and with 8-bit 200 and 100 `'{default: x + y}` gives
+300. 10.9.1 evaluates it "in the context of each assignment to an element". It gives no type to an
+untyped pattern inside it, and an integer for an enum element still needs a cast. Against it, 10.8
+says flatly that this is not an assignment-like context.
+
+Ruled by the LRM judges (Inferred).
+
+## 199. Bit-stream and size casts of handles, unions and reals (6.24.1, 6.24.3)
+
+- A bit-stream cast of a class handle converts the members of the object, base class members first,
+and a null handle gives no bits: `shortint'(c)` of an object with two `byte` members 1 and 2 is
+`0102`. 6.24.3 lists classes among the bit-stream types. Against it, 6.22.5 has no exception for
+a handle's own value. Deviation: Clotho casts the handle's bits (#757), and streams them (#475).
+- An unpacked union, or a type that contains one, cannot be bit-stream cast: the list of bit-stream
+types in 6.24.3 has no union, and 7.3 says of its storage that there is "no required
+representation". Against it, the example of 6.24.1 casts such a structure.
+- `32'(r)` on a real is an error: a size cast needs "an integral value". `w'(r)` with a 32-bit
+typedef `w` rounds. Against it, "to 32 bits using either casting or assignment" reads naturally as
+`32'()`.
+
+Ruled by the LRM judges (Inferred).
+
+## 200. What a chandle may be used in (6.14)
+
+- `@(c)` on a chandle is an error: chandles "shall not be used" in "sensitivity lists or event
+expressions". Against it, 9.4.2 says when an event on a chandle is created. Deviation: Clotho
+accepts it (#504).
+- `c == null`, `c == d` and `if (c)` are legal; `c == 0`, `!c` and `c && d` are errors: "Only the
+following operators are valid on chandle variables", the four equality operators, and the Boolean
+value is for tests. Against it, `!` takes any operand with a truth value. Deviation: Clotho accepts
+`!c` (#504).
+
+Ruled by the LRM judges (Inferred).
+
+## 201. Matching and equivalent types, `ref` formals and `type(this)` (6.22, 6.23, 13.5.2)
+
+- A queue or fixed-size array cannot be passed to `ref int a[]`: 13.5.2 wants "equivalent data
+types", which includes the same kind of array, and allows "No casting". Against it, the second
+paragraph of 7.7 is not limited to passing by value.
+- Elements of a `ref` formal pair with the actual's from the left, as in assignment: with
+`int a[3:0]` passed to `ref int p[0:3]`, `p[0]` is `a[3]`. 7.6 determines correspondence "by the
+left-to-right order of elements". Against it, a reference might be expected to keep its indices.
+- `static type(this) m;` is an error and `var static type(this) m;` is correct: 6.23 says "it shall
+be preceded by the var keyword". Against it, the standard's own example omits it.
+- `type(logic) == type(logic [0:0])` is 0: `logic` is a scalar, and no matching rule of 6.22.1 joins
+it to an array; the two are only equivalent. Against it, 6.11.1 says the built-in integral types
+have "predefined widths", which rule e) of 6.22.1 could use. Deviation: Clotho prints 1 (#759).
+- `type(real) == type(realtime)` is 1: realtime is "treated synonymously with real", so they are one
+type under two names. Against it, the closed list of 6.22.1 does not name the pair.
+
+Ruled by the LRM judges (Inferred).
+
+## 202. What `$cast` accepts (6.24.2)
+
+- `$cast` to an enum checks the value before converting it: with `enum bit [1:0] {A, B} e;`,
+`$cast(e, 5)` and `$cast(e, 1'bx)` return 0 and leave `e` alone. 6.24.2 asks "whether an expression
+lies within the enumeration values". Against it, converting first, as for a static cast, would make
+5 into `B`. Deviation: Clotho converts first (#758).
+- `$cast` between an `int` and a 32-bit unpacked struct returns 0, and as a task is a run-time
+error: "the arguments are singular" is true only when both are, so the pair needs assignment
+compatibility. Against it, the static cast is legal. Deviation: Clotho refuses a struct (#726).
+- `$cast` works between `int` and `string`, but a string goes into an `int` only with exactly four
+characters; any other length returns 0. Both explicit casts exist, and a wrong length is a run-time
+size error. Against it, 6.24.2 defines validity by types only. Deviation: internal error (#760).
+
+Ruled by the LRM judges (Inferred).
+
+## 203. Enum declarations: base types, x values and generated names (6.19)
+
+- A typedef of a one-dimensional vector is a legal enum base: `enum nib_t {A} v;` with
+`typedef logic [3:0] nib_t;`. Adding a dimension, `enum nib_t [1:0]`, is an error, since the syntax
+allows one. Against it, `integer_vector_type` is only a keyword in the grammar.
+- `enum logic [1:0] {A = 'hx}` is an error and `'x` is legal; with a signed base `'hx` is legal too.
+6.19 makes it an error to set a value "outside the representable range of the enum base type", and
+unsigned extension of `'hx` adds zeros. Against it, `'hx` is meant as x of any width.
+- `enum integer {A[2] = 'x}` is an error: `A1` needs the value after x, and an unassigned name after
+an x is an error. `A[1] = 'x` is legal. Against it, 6.19.2 calls such names "associated" with
+values.
+- `A['h9:'hB]` declares `A9`, `A10`, `A11`, and `A[08:09]` declares `A8`, `A9`: the names are made
+by "incrementing or decrementing" numbers, so they are plain decimal. Against it, "nameN" could
+mean the characters as written.
+- `enum {A = 2.6}` is an error and `A = int'(2.6)` gives 3: 6.19 calls these "integer value
+expressions" and judges their range by discarded bits, which a real does not have. Against it,
+"in the context of a cast" would round to 3.
+
+Ruled by the LRM judges (Inferred).
+
+## 204. Enum values in expressions (6.19.3, 6.19.4)
+
+- Two different enumerations may be compared, and their numbers are compared: enum variables "are
+auto-cast into integral values". A warning is allowed. Against it, 6.19.3 says they are
+"type-checked in assignments, arguments, and relational operators".
+- `u.e = 5;` needs a cast even where `e` is an enum member of a union; `u.i = 5;` may leave 5 in
+`u.e`. 6.19.4 requires the cast whenever the type differs. Against it, 6.19.3 excepts a value that
+is "a member of a union" with an enumerated type.
+- `c[0]` is legal, to read or write, if the enum's base type is a vector: an enum is integral and
+takes its base type in an expression. Against it, a bit write avoids the enum's type check.
+- `u.BUSY`, naming a member through an instance, is legal in an ordinary expression and is not a
+constant expression: "Hierarchical names can be read". Against it, the constant expression grammar
+admits only package- and class-scoped members.
+
+Ruled by the LRM judges (Inferred; the hierarchical name is Text).
+
+## 205. Converting between strings and numbers (6.16)
+
+- `atohex`, `atooct` and `atobin` take x, z and `?` as digits, and `atoi` does not: 6.16.9 scans
+"digits", and those of 5.7.1 include them. `"0x1F".atohex()` is `32'h00000x1f`. Against it,
+`$sscanf` and `$readmemh` list x and z explicitly and 6.16.9 does not. Deviation: Clotho stops at
+them (#755).
+- A value that does not fit keeps its low 32 bits: `atoi("4294967297")` is 1. "Truncation is
+possible without warning" (6.16.9), and truncation drops high bits. Against it, the clause does not
+say which bits.
+- x and z bits become 0 in a cast to `string`, and the zero characters are then removed:
+`string'(16'hxx41)` is `"A"`. A character is a `byte`, which is 2-state. Against it, the conversion
+steps of 6.16 do not mention x.
+- `icompare` folds to lower case, so `_` sorts before the letters: 6.16.7 refers to C's `strcmp`,
+whose usual case-blind counterpart folds so. Against it, upper-case folding fits the words as well.
+
+Ruled by the LRM judges (Inferred).
+
+## 206. Strings and integral operands (6.16, 11.4.12.2, Table 6-9)
+
+- `{s, i}` and `{s, u[0]}` with integral `i` and `u` are errors: each operand "can be a string
+literal or an expression of string type". Only literals, and expressions built from them, convert
+without a cast. Against it, 11.4.12.2 says "all other arguments are implicitly converted".
+- `s == i` is an error for the same reason, and `s == string'(i)` is legal. Against it, the table of
+operators allows any operand type for `==`.
+- `s = {0{s}}` gives the empty string, and so does `{0{"a"}}` (note 101). The zero replication makes
+a string wherever it stands, so `v = {{0{"a"}}, "bc"}` with a vector `v` needs a cast. Against it,
+11.4.12.1 allows a zero replication beside a sized operand for parameterized code.
+- `s = c ? "yes" : "no";` gives `"no"` for a false `c` and `""` for an unknown one: each literal is
+assigned to a string. `{s, c ? "a" : "b"}` is legal too. Against it, 11.4.11 alone gives an
+integral value, which would need a cast. Deviation: Clotho merges the literals' bits (#756).
+
+Ruled by the LRM judges (Inferred).
+
+## 207. Characters and methods of a string (6.16, 10.4.2)
+
+- A string index is converted to `int` first, so `s[i]` with an all-x `i` is `s[0]`: indexing is
+"semantically equivalent" to `getc` and `putc`, which take an `int`. Against it, every other index
+of the language treats x as invalid.
+- `s[0] <= "x";` is an error, while `s <= "x";` is legal for a static `s`: a nonblocking assignment
+may not write an element that may be gone when the update happens. Against it, 6.4 says a string is
+not an array.
+- `s[1:2]` is an error; `substr` does it. Part-selects are for vectors and slices for arrays, and a
+string has only a single index. Against it, the syntax allows it.
+- `"abc".len()` is an error and `string'("abc").len()` is 3: a method belongs to "a particular data
+type" (5.13), and a literal is a packed array until it meets a string. Against it, the syntax allows
+any primary there.
+
+Ruled by the LRM judges (Inferred).
+
+## 208. Default values of structure and union members (7.2.2, 7.3)
+
+- A member's default value does not stop a continuous assignment from driving the member: with
+`struct {int a = 5; int b;} s;`, `assign s.a = x;` is legal, while an initializer on `s` is not.
+10.3.2 forbids "an initializer in the declaration" of the variable, and a member default is part of
+the type. Against it, 7.2.2 calls the default "an initial assignment".
+- A structure that contains a union at any depth may not give its members defaults:
+`struct {int a = 1; struct {union {int i; shortreal f;} u;} n;} s;` is an error. A structure type
+that already has defaults may be a member beside a union. 7.2.2 says of structures "containing a
+union", and elsewhere "contain" covers any depth. Against it, the ban has no stated reason, which
+argues for reading it narrowly. Deviation: Clotho accepts a nested integral union (#504).
+- A union member may not have a default: `union {int a = 3; int b;} u;` is an error. 7.2.2 gives
+defaults to "members of a structure data type". Against it, the syntax allows it. Deviation: Clotho
+accepts it (#504).
+
+Ruled by the LRM judges (Inferred).
+
+## 209. Member names, `===` on reals and members of a call result (7.2, 11.4.5, 13.4.1)
+
+- Two members of one structure or union with one name are an error: members are "referenced by
+name". Against it, the clauses on name spaces do not list structures.
+- `===` is illegal on a structure or array that contains a real, while `==` is legal: the operation
+applies to each singular value, and `===` takes "Any except real and shortreal". Against it, the
+operand's type is a structure, not a real. Deviation: Clotho accepts it (#504).
+- `f().a` is legal for a function returning a structure: a call "may be used as an implicit
+variable". The parentheses are required. Against it, the call syntax allows only a range after a
+call. Deviation: Clotho refuses a select of a call result (#424).
+
+Ruled by the LRM judges (Inferred).
+
+## 210. Signing and dimensions of packed structures and unions (7.2.1, 7.3.1, 7.4.1)
+
+- In `struct packed signed {logic [3:0] n;} [1:0] v;` each element is signed and the whole array is
+not, as for a packed array of a signed typedef. `signed` belongs to the structure, which "is
+determined by its signedness", and an array is signed only if it "is declared as signed". Against
+it, 7.4.1 makes elements of an unnamed type unsigned. Deviation: Clotho makes the whole array
+signed (#480).
+- A packed dimension on a packed union is legal, and `soft` alone suffices:
+`union soft {bit [7:0] a; bit [3:0] b;} [1:0] u;`. The syntax footnote asks that "the soft and/or
+packed keyword shall also be used". Against it, the list of packed array element types in 7.4.1
+says "only" and omits unions. Deviation: Clotho refuses the dimension after `soft` alone (#383).
+
+Ruled by the LRM judges (Inferred).
+
+## 211. Slice bounds and array indices (7.4.5, 11.5.1, 11.5.2)
+
+- Slice bounds against the declared direction are illegal, `a[0:1]` of `int a[3:0]`: 7.4.5 refers to
+11.5.1, which orders the bounds. Against it, 7.4.5 states no such rule of its own.
+- A real index or size is illegal, `a[r]` and `int c[2.0];`: sizes need a "constant integer
+expression" and addresses an "integer expression". Against it, 6.12 lists where reals are
+prohibited and does not name arrays.
+- An index expression is as wide as its own operands: with `bit [1:0] k = 3;`, `a[k + 2'd1]` is
+`a[0]`. Nothing around an index widens it. Against it, 11.5.2 does not repeat the rule that 11.5.1
+gives for vectors.
+
+Ruled by the LRM judges (Inferred).
+
+## 212. What a union may hold, and what its tag costs (7.3, 7.3.2, 25.9)
+
+- An untagged union may hold no string, dynamic array, queue, associative array, class handle or
+event, at any depth: "Dynamic types and chandle types shall not be used in untagged unions", and
+Annex P counts class handles and arrays of dynamic types. An event is a handle too. Against it,
+Annex P is informative and omits events. Deviation: Clotho accepts some of them (#504).
+- A virtual interface is illegal in every union, tagged ones too: they "shall not be used as ports,
+interface items, or as members of unions", also when nested deeper. Against it, 25.9 speaks only of
+members.
+- The tag of a tagged union with one member takes no bits: `$bits` of
+`union tagged packed {bit [7:0] a;}` is 8. 7.3.2 gives the tag "the minimum number of bits needed
+to code for all the member names". Against it, 7.3.2 also calls the tag "additional bits".
+
+Ruled by the LRM judges (Inferred; a direct virtual interface member is Text).
+
+## 213. What can be done with a whole unpacked union (6.4, 6.24.3, 11.2.2, 20.6.2)
+
+An unpacked union can be assigned as a whole, but `==` on it or on a structure containing it is
+illegal, and so is `$bits` of either. 11.2.2 lists only structures and arrays as comparable
+aggregates, an untagged union has "no required representation", and 20.6.2 sends `$bits` to 6.24.3
+"for a definition of legal types", which has no union. A tagged union is compared with `matches`.
+Against it, 6.24.1 prints `$bits` and a cast of a structure with a union member. Deviation: Clotho
+accepts both (#504).
+
+Ruled by the LRM judges (Inferred).
+
+## 214. Constant patterns and tagged values (11.9, 12.6, 12.6.1)
+
+- x and z in a constant pattern match themselves under `if`, `?:` and plain `case ... matches`:
+`2'b1x matches 2'b1x` is true. `casez` and `casex` have "the same semantics" except for the bits
+they ignore. Against it, "equal to its value" could mean `==`, with x counting as failure.
+- A constant pattern is converted to the width of the value and keeps its x and z bits:
+`b matches -1` is true for `bit [7:0] b = 8'hff;`. The value and the pattern "have the same type".
+Against it, 12.5 compares at the longest width, and here an oversized constant is truncated and may
+match. Deviation: x and z are lost against a 2-state value (#775).
+- A tagged expression takes any value that could be assigned to the member, `tagged R 3` for a real
+member `R`: it is an assignment-like context, and 11.9 accepts "a legal initializer for the member
+type". Against it, 11.9 also says "shall have the corresponding member type".
+
+Ruled by the LRM judges (Inferred).
+
+## 215. Pattern forms and `&&&` predicates (12.6)
+
+- A pattern may omit only what the text allows: the value of a `void` member, and members of a
+structure pattern with named members. `v matches tagged Valid` for a non-`void` member and
+`'{1, .n}` for three members are errors; `.*` serves. Against it, the syntax allows both, and
+"ignored" would be a natural meaning. Deviation: Clotho accepts the tagged form (#504).
+- A name bound again in a later clause hides the earlier one: "Each pattern introduces a new scope".
+A warning is reasonable. Against it, both scopes end at one place, so they could be read as
+overlapping.
+- A clause with an x value does not stop evaluation: in `u &&& v matches tagged Invalid ? 1 : 2`
+with an x `u`, the match still runs, and if it fails the predicate is 0. 12.6 defines fail as
+0, and x is not 0. Against it, "all of them shall succeed", and x is not success.
+- A parenthesized predicate is illegal, `(v matches p) ? a : b`: `matches` appears only in the
+predicate syntax, and parentheses enclose expressions. No passage speaks for it.
+- A structure pattern does not match an array: 12.6 covers "structures, tagged unions, and
+constants". A whole array still matches `.n` or `.*`. Against it, the syntax fits, and assignment
+patterns use it for arrays.
+
+Ruled by the LRM judges (Inferred; the parenthesized predicate is Text).
+
+## 216. Keys of an assignment pattern (10.9.1, 10.9.2)
+
+- `string` is a legal type key, as the example of 10.9.2 needs. Against it, the syntax of a type key
+omits `string`, and the syntax is normative.
+- `default:1` on a `logic [1:0][3:0]` member stores `8'h11`: the default stops at a "simple bit
+vector type", which a multidimensional packed array is not. Against it, 10.9.2 introduces
+`default` for elements of "unpacked arrays".
+- A type key does not open a vector: `'{logic:1, default:0}` leaves a `logic [7:0]` member 0. A
+simple bit vector is a unit for `default`, and type keys descend the same way. Against it, 10.9.1
+descends "if the array is multidimensional", which could include a vector's dimension.
+- An integer needs a cast to reach an enumeration under every key: `'{default:0}` is an error for
+an enum member, and a type key for the enum serves. The value is assigned, and an assignment to an
+enum requires the cast. Against it, "shall be castable" would then add nothing.
+- A member key or `default` given twice is an error; of two type keys for one type the last wins:
+"the last value shall be used". Against it, the syntax groups `default` with type keys.
+- A `default` that reaches an unpacked union is an error unless the value has that union type: the
+value is assigned to the union itself. Against it, 5.10 says `'{default:0}` sets "all elements".
+- A type key without `default` reaches into nested structures: "the type and default specifiers are
+applied recursively". Against it, that sentence stands where `default` is explained.
+
+Ruled by the LRM judges (Inferred).
+
+## 217. Index keys, sizes and targets of assignment patterns (10.9, 13.5.3, 23.2.2.4)
+
+- An index key outside the array, or with x or z, is an error: a key gives a value "for a keyed
+element", so it must name one. Against it, 7.4.5 lets a write with an invalid index do nothing.
+- For a queue or dynamic array the size is the largest index key plus one, and 0 without index
+keys: `'{2:5, default:1}` gives 1, 1, 5 and `default` reaching a queue member leaves it empty.
+`'{2:5}` alone is an error. The target is resized to its source, so the pattern must give the size.
+Against it, no clause states it. Deviation: Clotho refuses these (#383).
+- `'{0{1}}` is legal and gives an empty queue: a replication is "an entire single dimension", and a
+queue's may be empty. Against it, 10.9.1 refers to 11.4.12.1, which restricts a zero count.
+Deviation: Clotho rejects it (#383) and ignores a queue's replication count (#749).
+- `'{a, b} = q` with a queue `q` of the wrong size is a run-time error that writes nothing: 7.6 has
+"no operation shall be performed". Against it, 7.6 speaks of arrays, and a pattern is not one.
+Deviation: Clotho rejects the untyped form (#349) and does not check the typed one (#380).
+- An unpacked argument or port may not have a default: defaults are for "each singular" one, and an
+unpacked array is not singular. Against it, the syntax allows it. Deviation: Clotho accepts it on
+a port (#504).
+- Index keys for a slice target are the array's own indices: `a[1:2] = '{2:5, 1:6};` writes `a[1]`
+and `a[2]`. 21.4 keeps addresses within "the bounds of the slice's range". With a variable position,
+`a[i +: 2]`, index keys are illegal. Against it, numbering from 0 would need no exception.
+
+Ruled by the LRM judges (Inferred).
+
+## 218. `new[]`: its target, size and initializer (7.5.1)
+
+- `new[]` on a subarray that does not exist does nothing, and a warning is allowed: with
+`int a[2][][];`, `a[1][0] = new[2];` leaves `a[1]` empty. A write with an invalid index "shall
+perform no operation". Against it, the neighbouring examples marked "illegal" mean compile errors.
+- `da_t d = new[3];` is legal when `da_t` is a typedef of a dynamic array: 7.5.1 asks that the
+left side "indicates a dynamic array". Against it, the syntax writes `[ ]` there.
+- The size is converted as if assigned to a `longint`, so `new[a + b]` keeps the carry and
+`new[2.5]` has size 3: "The type of this operand is longint". Against it, the list of
+assignment-like contexts does not name `new[]`. Deviation: Clotho drops the carry (#731) and
+rejects a real size (#383).
+- A negative size is a run-time error, even for a constant, and leaves the array alone: the error
+depends on "the value of this operand". A tool may reject it at compile time only where the
+statement is certain to run. Against it, 6.24.3 reports size errors "as soon as it is possible",
+but for casts.
+- `new[3]('{1, 2})` and `new[3]({x, y})` are legal: the initializer is an argument of the left
+side's type. Against it, a concatenation "shall not appear in any other context" than an
+assignment-like one. Deviation: Clotho takes only a dynamic array there (#525).
+
+Ruled by the LRM judges (Inferred).
+
+## 219. Slice bounds and the kind of a slice (7.4.5, 7.6, 7.10.1)
+
+- A slice written against the array's direction is a compile-time error, `d[2:1]` of a dynamic
+array, except on a queue, where it is empty. A slice is "one or more contiguous elements", and
+7.10.1 gives queues the empty result "Unlike other arrays". Against it, the order rule of 11.5.1 is
+worded for the significance of bits.
+- A slice of a fixed-size or dynamic array is a fixed-size array, and a slice of a queue a queue:
+`d[0:1] == e` is illegal for dynamic `d` and `e`. A slice's size "shall be constant". Against it,
+7.6 names "a fixed-size array or a slice" as two things.
+- `q[i +: c]` is cut to the queue like `q[a:b]`: `q[2 +: 4]` of `{1, 2, 3}` is `{3}`. 11.5.1 makes
+an indexed select the equivalent range, and 7.10.1 cuts those. Against it, 11.4.14.4 pads a
+streamed range even for a queue.
+- A queue slice as a target means the elements left after cutting, and the source must have that
+many, or nothing is written: a slice never grows a queue. 7.10.1 says `Q[a:b]` with `b` beyond the
+end "is the same as Q[a:$]". Against it, 7.4.6 allows writing only constant-width slices.
+Deviation: a write to a queue slice is dropped (#720).
+
+Ruled by the LRM judges (Inferred).
+
+## 220. Which arrays are compatible in assignments and arguments (6.22.2, 7.6, 7.7)
+
+- Only the outermost dimension may differ in kind: with `int A[2][100:1]; int D[3][][];`,
+`A = D[2];` is a compile-time error and `A[0] = D[2][0];` is checked at run time. Faster dimensions
+"shall meet the requirements for equivalence". Against it, the standard's own example shows
+`A = D[2]` as legal.
+- `int b[2][3]` cannot be passed to `int a[][]`, except to the formal of an imported DPI function.
+7.7 makes the rules those of assignment, and only DPI has "a relaxation of the argument-matching
+rules". Against it, 7.7 names dynamic arrays where it says any size is accepted.
+- "Compatible" element types and the "same index type" of associative arrays mean equivalent:
+`int a[int]; bit signed [0:31]` indices match, and `logic` elements do not match `int`. 7.7 calls
+`logic` for `int` an "incompatible element type". Against it, 6.22.3 uses "compatible" loosely.
+- `int [$:3]` and `int [$]` are equivalent types: queues are equivalent if both are "the same kind
+of array" with equivalent elements, and 7.10.5 discards an excess. No passage speaks against it.
+
+Ruled by the LRM judges (Inferred; bounded queues as equivalent types is Text).
+
+## 221. Unpacked array concatenations (10.10, 11.4.5)
+
+- Each item is evaluated on its own: with 8-bit `a = 200, b = 100`, `r = {a + b};` stores 44 in an
+`int` element while `r = '{a + b};` stores 300, and `{'1}` gives 1. Only the items of patterns are
+assignment-like contexts. Against it, 7.10.4 equates `{q, 6}` with `push_back(6)`, whose argument
+would keep a carry.
+- An associative array may be an item and adds its elements in index order; its default adds
+nothing. An item may be "an unpacked array", and streaming fixes the order. Against it, 7.9.9
+forbids assigning an associative array to another array.
+- `q = c ? {x, y} : {};` is legal: both arms are assignment-like contexts of the target's type. An
+unknown `c` gives the empty queue, since the sizes differ. Against it, 11.4.11 asks for the arms'
+own types, and these have none.
+- `q == {}` is illegal, and `q.size() == 0` or a cast serves: a concatenation "shall not appear in
+any other context", and comparison is none. Against it, 7.10.1 writes `Q[n:n] === {Q[n]}`.
+
+Ruled by the LRM judges (Inferred).
+
+## 222. Associative literals, defaults and self-assignment (7.9.11, 10.9)
+
+- Assigning a literal without a default removes the earlier default, while `delete()` keeps it:
+"the whole array contents can be replaced using an array literal", and a default does not affect
+the methods. Against it, "contents" might mean entries only.
+- A positional literal is illegal, `a = '{1, 2, 3};`: these literals "use the '{index:value}
+syntax", and an associative array has no positions. Against it, no clause calls it illegal.
+- `a = a` leaves the array and its default unchanged, though references into it become outdated:
+the value is computed before it is assigned. Against it, 7.9.9 read as steps clears the target
+first.
+
+Ruled by the LRM judges (Inferred).
+
+## 223. When a nonexistent associative element comes to exist (7.8.6, 7.8.7)
+
+- Calling a method that updates a nonexistent element creates it: `aq[3].push_back(1);` leaves one
+entry, and so do `push_front` and `insert`. `aq[8].size()` creates nothing, and neither does
+`delete`, which has no element to remove. 7.8.7 allocates for "both a read and write operation". Against it,
+7.8.7 names only assignment targets and reference actuals.
+- Passing a member of a nonexistent element by reference creates the element: after `f(b[2].x);`
+the other members of `b[2]` have their defaults. 7.8.7 shows `b[2].x = 5` allocating. Against it,
+the sentence on references names the element itself. Deviation: the member initializers are
+ignored (#225).
+- Passing an element with an x index by reference is legal and creates nothing: the formal is a
+detached variable that starts with the value a read would give, a user default included. The index
+is invalid, and a reference may refer to a variable whose changes are "not visible outside".
+Against it, "the write shall be ignored" could mean that the formal still reads that value after a
+write. Deviation: a read at an x index ignores the default (#722).
+
+Ruled by the LRM judges (Inferred).
+
+## 224. Traversal, index conversion and `foreach` of associative arrays (7.8, 7.9, 12.7.3)
+
+- `first`, `last`, `next` and `prev` with nothing to return give 0, also with an argument narrower
+than the index: -1 means that an index was delivered truncated. Against it, the condition for -1 in
+7.9.8 speaks only of types.
+- `first` and `last` on an empty array leave the argument unchanged: there is no index to assign.
+Against it, 7.9.4 and 7.9.5 do not say so, while `next` and `prev` do.
+- `next` and `prev` convert their argument to the index type before comparing, so an `int unsigned`
+that `first` filled with -1 continues the traversal. An index is evaluated "in terms of a cast to
+the index type". Against it, 7.9.8 describes conversion only on the way out. Deviation: Clotho
+rejects an argument of another width (#383).
+- An integer may index an array whose index type is an enum: the cast to the index type covers it.
+Against it, 6.19.4 requires an explicit cast for an integer assigned to an enum, and 6.22.3 has no
+implicit one. Deviation: Clotho rejects it (#383).
+- `foreach` visits an associative array in index order, and a class-indexed one in the array's own
+arbitrary order: 18.5.13.1 ranks soft constraints by "iteration order" and leaves it open only
+where no order is defined. Against it, 12.7.3 is silent.
+
+Ruled by the LRM judges (Inferred).
+
+## 225. What keeps a reference to a container element (7.10.3, 13.5.2)
+
+- Assigning a whole associative array outdates references to its old elements: they are "removed
+from the array" when the entries are cleared. Against it, 13.5.2 names queues and dynamic arrays
+for assignment and leaves associative arrays out. Deviation: the run stops (#118).
+- Assigning an element or a slice outdates no reference; assigning the whole queue or dynamic array
+does: 7.10.3 names "an entire queue". Against it, "updated by assignment" can include an element
+write. Deviation: `q = q` outdates nothing (#721).
+- A reference follows the bound of the actual queue, not that of the formal: a push through
+`ref int f[$:1]` onto an unbounded queue keeps every element, and one through an unbounded formal
+is still cut to a bounded actual. A reference shares "the same representation". Against it, 7.10.1
+limits "a queue declared with" a bound.
+
+Ruled by the LRM judges (Inferred).
+
+## 226. Missing queue elements by reference, and element reads outside procedures (6.21, 7.10.1)
+
+- A nonexistent queue element passed by reference is a detached variable, `q[$+1]` included, and a
+method that updates one is ignored, except on `q[$+1]`, where it creates the element. A method that
+changes its element is a write; passing by reference is not, and only associative arrays allocate
+for it. Against it, 7.8.7 could be extended to `q[$+1]`. Deviation: `q[$+1]` is refused (#164).
+- `assign y = q[0];` is illegal and `assign n = q.size();` is legal: "elements or members of dynamic
+variables" are for procedural code, and "dynamic" means a size that can change, not a lifetime.
+Against it, the term is undefined there.
+
+Ruled by the LRM judges (Inferred).
+
+## 227. Indices in array methods (7.4.5, 7.8.1, 7.12.1, 7.12.4)
+
+- On a wildcard `[*]` array, methods that return elements or one value are legal, and only those
+that hand out an index are not: the `*_index` locators and `item.index`. 7.12.4 and 7.12.1 ban just
+these, as the clauses of 7.9 ban traversal. Against it, 7.8.1 refuses methods that return "an index
+value or array of values", and a queue of elements is an array of values. Deviation: Clotho refuses
+the locators (#65) and the reductions (#717) on associative arrays.
+- `item.index` can be asked only about dimension 1, and another dimension is an error, at run time
+if the number is not constant: a method visits the elements of one dimension, so it has one index.
+Against it, 7.12.4 numbers the higher dimensions. Deviation: a constant one is reported as
+unsupported (#738).
+- `q.min(, i)` is legal and `i` is unused: the syntax allows it, and only an iterator argument
+"without also specifying a with clause" is banned. Against it, the reason for that ban applies to
+`i` too. Deviation: Clotho rejects it (#383).
+- `a[5:3].find_index` returns indices of `a`, 3 to 5: a slice is a selection of the array's
+elements, and 7.12.4 speaks of "the actual array indices". A queue slice is a new queue and counts
+from 0. Against it, numbering every slice from 0 would give one rule. Deviation: a constant
+function gets positions (#735).
+
+Ruled by the LRM judges (Inferred).
+
+## 228. Keys, order and conditions of the locator methods (7.12.1, 12.4)
+
+- `unique`, `min` and `max` without `with` are illegal on class handles and unpacked structures:
+the clause may be omitted only "if the relational operators (<, >, ==) are defined" for the element
+type. No passage speaks against it. Deviation: Clotho accepts class handles (#736).
+- `unique` and `unique_index` compare bit for bit, x and z included; each NaN is its own entry and
+0.0 and -0.0 are one. The result has one entry "for each of the expression values found", and x is
+a value. Against it, 7.12.1 names `==`, not `===`.
+- `min` and `max` never return a known value when a smaller or larger known one exists, but may
+return an unknown one: an x comparison is not true. Against it, one could demand a known result
+whenever there is one.
+- The order of the results of `find` and `find_index` is not fixed: the array is traversed "in an
+unspecified order". Clotho returns array order. Against it, only `unique` is said to be unordered,
+a sentence needed only if the others are ordered.
+- The `with` expression of `find` selects as an `if` condition would: integral, real, chandle and
+event values work and a virtual interface does not. `2'b1x` selects, being nonzero whatever the x
+is, and `2'bxx` does not. 16.6 reads a Boolean as "the condition of a procedural if statement".
+Against it, 12.4 also says "nonzero known value".
+
+Ruled by the LRM judges (Inferred; the ban on `unique` without `with` is Text).
+
+## 229. Ordering methods: direction, unknown keys and references (7.10.3, 7.12.2, 13.5.2)
+
+- `sort` puts the smallest element at the left bound, `a[3]` of `int a[3:0]`: array order is left
+to right in assignment and concatenation. Against it, "ascending" could mean by index.
+- Comparable keys come out in order, and where x and z keys land is open, as for NaN (note 48):
+no element may stand before one that is definitely smaller. Against it, with x in the array no
+total order exists, so the whole result could be called undefined.
+- A reference to an element stays with its position across `sort`, `rsort`, `reverse` and
+`shuffle`: the lists of what outdates a reference in 13.5.2 and 7.10.3 do not name them. Against
+it, 7.12.2 says the methods "reorder the elements", and a queue reference follows its element
+through `push_front`.
+
+Ruled by the LRM judges (Inferred).
+
+## 230. Result of a reduction, and of `map` on a default (7.12.3, 7.12.5)
+
+- A reduction of one element returns it unchanged, x and z included: the elements are "joined by"
+the operator, and one has no join. Against it, an operator applied to z gives x elsewhere.
+Deviation: Clotho folds it with a start value (#740).
+- `sum` and `product` of a real array are legal, and `and`, `or` and `xor` are not: the operation
+must be defined for the element type. Against it, 7.12.3 says "unpacked array of integral values".
+Deviation: Clotho rejects a real reduction (#383).
+- Any element type can be reduced with a `with` expression whose type the operation accepts, as
+`s.sum() with (item.len())` on strings. 7.12.3 asks for it "for the type of the expression".
+Against it, the same first sentence of 7.12.3.
+- A reduction of an enum array has the enum type, assignable without a cast even when the value is
+no member; `sum() with (item + 0)` does not have the enum type. The result has "the same type as
+the array element type". Against it, 6.19.3 wants a cast before a value outside the enumeration
+reaches an enum variable.
+- The array that `map` returns on an associative array has no default: each element is replaced,
+and a default is not an element. Against it, a user who maps a table with a default would expect
+missing keys to keep working.
+
+Ruled by the LRM judges (Inferred).
+
+## 231. Width, form and case of formatted numbers (21.2.1)
+
+- A signed `%d` has room for the most negative value, 4 columns for 8 bits: decimals are
+"right-justified in a fixed-width field". Against it, the "largest possible value" of 8 signed bits
+is 127.
+- A real with no format specification prints as `%g`, inside `%p` too: `$display(1.6,,0.0)` prints
+`1.6 0`, as the examples of 20.3.3 do. Against it, it is `%f` that is called "decimal format".
+Deviation: trailing zeros are kept (#807).
+- The precision of `%g` counts significant digits and `%g` chooses its form by the rule of C, not by
+length: `%10.3g` of 3.14159 prints `3.14`, and `%g` of 100000.0 prints `100000`. Reals have "the
+full formatting capabilities available in the C language". Against it, 21.2.1.2 speaks of "3
+fractional digits" and of the "shorter" form.
+- `%E` and `%G` print an uppercase exponent, and `%X` prints the same digits as `%x`: C governs the
+real formats only, and the case of `x` and `X` has a meaning of its own. Against it, the table of
+formats describes `%e` and `%E` together.
+- `%0h` drops leading zeros only, so `12'hxxx` prints `xxx`: the rule is "no leading spaces or
+zeros", and x is neither. Against it, `x` alone would read back as the same value.
+
+Ruled by the LRM judges (Inferred).
+
+## 232. Text under `%s` and `%c`, and escapes in a format (5.9, 21.2.1)
+
+- `%s` of zero prints nothing, and the zero bytes that pad a byte array on the right are not
+printed: `byte b[0:4]` holding `hi` prints `hi`, since "leading zeros are never printed" and 5.9
+pads that side of an array. Against it, the `$value$plusargs` example shows padding.
+- `%c` prints the low byte of its argument, `B` for `16'h4142`: a conversion to fewer bits drops the
+upper ones. Against it, no sentence covers nonzero upper bits.
+- A string literal that supplies the value of a `%s` is plain text: `$display("%s", "100%d")` prints
+`100%d`. It "replaces the format specification", and an argument has one role. Against it, 21.2.1
+makes no exception for such literals.
+- `\045` is a percent sign and starts a format: an escape stands for its character before the text
+is read. Against it, `\` and `%` are listed as separate mechanisms.
+
+Ruled by the LRM judges (Inferred).
+
+## 233. Arguments that do not fit a format (21.2.1.1, 21.3.3)
+
+- An empty argument where a format needs a value is an error, `$display("%d",,5)`: "a corresponding
+expression argument shall be supplied". In a format known only at run time the mismatch is a
+warning. Against it, an empty argument "produces a single space character".
+- A real under `%d`, `%h`, `%o`, `%b`, `%c` or `%s` is rounded into a `longint` first: `%0d` of 2.5
+prints `3`, and the 21.2.2 example prints `$realtime` with `%0d`. An integral value under `%e`,
+`%f` or `%g` is converted to real. Against it, the lists of what a specification "may be used with"
+could be exhaustive.
+- A `string` variable under any of these is an error, and needs a cast. Deviation: Clotho refuses
+it as unsupported (#90).
+- `%v` takes one bit: a variable has strong strength, a bit of a vector net has that bit's strength,
+and a wider argument is an error. 28.16.2.2 uses `%v` on `logic` variables. Against it, only nets
+have strengths.
+
+Ruled by the LRM judges (Inferred).
+
+## 234. `%m` names and a settled pulldown under `%v` (21.2.1.5, 23.6, 28.10)
+
+- `%m` prints `genblk<n>` for an unnamed generate block, the name 27.6 gives so that "external
+interfaces can refer to it". Against it, the block "has no name that can be used in a hierarchical
+name".
+- In an unnamed procedural block, even one with declarations, `%m` prints the enclosing name: the
+scope is "unnamed". Against it, `%m` then does not identify the scope.
+- `%m` puts `::` after a package, a class and `$unit`: a method of class `C` in module `top` is
+`top.C::f`, as the VPI full name has it. Against it, 23.6 knows only periods. Deviation: Clotho
+joins them with `.` (#808).
+- A name that needs escaping prints with its backslash and a space, the last one too: escaped
+identifiers "end with white space". Against it, neither character is part of the identifier.
+Deviation: Clotho drops both (#809).
+- A settled `pulldown` prints `Pu0` under `%v`, not the `StX` of the example: it has "pull
+strength". The example reads at time 0, which races. Against it, the example says the line "shall
+display".
+
+Ruled by the LRM judges (Inferred).
+
+## 235. `%u`, `%z` and `%p` of aggregates, unions and strings (21.2.1)
+
+- `%u` and `%z` write unpacked structures and unpacked unions, a union through its first member,
+and not unpacked arrays: the bullets define the former and exclude only arrays. Against it, they
+"shall not be used with any unpacked aggregate type".
+- `%p` prints an untagged packed union as one number, `18` for `8'h12`, since it is singular.
+Against it, "only the first declared elements" is said of unions without qualification. Deviation:
+the first member is printed (#805).
+- `%p` prints an empty array as `{}`, a structure holding one as `'{q:{}, n:1}`, and a `void` member
+as `'{Invalid}`: the output is "a legal interpretation of the assignment pattern syntax". Against
+it, `{}` alone is not a pattern. Deviation: an empty array prints as `'{}` (#804).
+- `%p` escapes quotation marks, backslashes and newlines in strings, by the same rule. Against it,
+`%p` is to print the value. Deviation: they are copied raw (#806).
+
+Ruled by the LRM judges (Inferred).
+
+## 236. When `$strobe` and `$monitor` display (4.4.2.9, 21.2.2, 21.2.3)
+
+- `$finish` drops the strobes and monitor displays still pending, since it "causes the simulator to
+exit", and `$strobe` in a `final` procedure is an error: it would schedule an event there. Against
+it, 21.2.2 promises output at the end of the step. Deviation: `$strobe` in `final` is accepted
+(#504).
+- Displays of one Postponed region may come in any order: the region hands out "any event" of it.
+Against it, statement order could extend to what the statements schedule.
+- Every `$monitor` call displays at the end of its step, changed or not, as the examples show.
+Against it, the text ties displays to changes.
+- A value that changes and returns within a step still causes a display: the trigger is that a
+variable "changes value". Against it, there are no new values to show. Deviation: Clotho compares
+end-of-step values only (#810).
+- `$time`, `$stime` and `$realtime` cause no display wherever they stand, as in `$time/10`: the
+exception names the functions. Against it, the quotient is an expression that changes value.
+Deviation: only a bare call is exempt (#813).
+
+Ruled by the LRM judges (Inferred).
+
+## 237. Turning a monitor on and off (21.2.3)
+
+- `$monitoron` displays at once, and a later change in the same step displays again: it "shall
+produce a display immediately after it is invoked". Against it, "immediately" may only mean
+without waiting for a change. Deviation: it displays at the end of the step (#812).
+- `$monitoroff`, or a new `$monitor`, cancels the display already due for the step: only one list
+"can be active at any one time". Against it, the display was already due.
+- `$monitor` without arguments does nothing and leaves the active list running, and an early
+`$monitoron` only sets the flag: a list is set up by a call "with one or more arguments". Against
+it, `$display` without arguments prints a newline. Deviations: the call replaces the list (#811),
+and `$monitoroff` before the first `$monitor` is ignored (#625).
+- `$monitoron()`, `$monitoroff()` and `$dumpon()` mean the same as without parentheses: a system
+task call may have an empty list. Against it, the syntax of `$monitoron` shows none.
+
+Ruled by the LRM judges (Inferred).
+
+## 238. What `$strobe` and `$monitor` may read, and their files (13.3.2, 21.2, 21.3)
+
+- A function in an argument may write only its own variables, and everything it reads is monitored:
+the trigger is an expression that "changes value". Against it, `@*` watches only arguments.
+Deviation: an illegal write is accepted (#504).
+- `$strobe` may not use automatic variables, wherever they are declared, loop variables included:
+13.3.2 bans constructs that "might refer to them after that point". Against it, 13.3.2 names only
+tasks.
+- The file descriptor of `$fstrobe` or `$fmonitor` is read once, at the call, and changing it
+triggers no display: `$fclose` cancels operations "on a file descriptor", which binds them to a
+value. Against it, other arguments are read at the end of the step. Deviation: it is read again
+(#289).
+- Closing one channel of a multichannel descriptor stops output to that file only. Against it, the
+operation on the descriptor is "implicitly cancelled". Deviation: `$fclose` cancels nothing (#289).
+- A change of strength alone displays an argument shown with `%v`, not one shown with `%b`. Against
+it, strength is not value.
+- `$sampled` in a monitored argument causes a second display in the next step that runs, when the
+sampled value changes. Against it, no variable changes in that step.
+- `$strobe` as the action of a deferred assertion prints the values from when the assertion was
+evaluated: by-value arguments are "fully evaluated at the instant the deferred assertion
+expression is evaluated". Against it, `$strobe` shows end-of-step data.
+
+Ruled by the LRM judges (Inferred).
+
+## 239. Opening files and writing text to variables (21.3.1, 21.3.3)
+
+- `$fopen` without a type truncates, and `w+` and `a+` files can be read: each appending row of the
+table says "Append", and update means "reading and writing". Against it, 21.3.4 allows reading
+"only if" the file was opened with an `r` or `r+` type.
+- Text written to a byte array fills it from the left bound and zeroes the rest: an assignment sets
+its whole target. Against it, 5.9 names no fill value for arrays.
+- A dynamic array or queue of `byte` is a legal target and is resized to the text; an associative
+array is not. Against it, memory loads do not resize. Deviation: refused (#365).
+- A byte array here has elements matching `byte`, signed or unsigned: `bit [7:0] a[4]` serves and
+`logic [7:0] a[4]` does not, since `byte` may be declared unsigned. Against it, plain `byte` is
+signed. Deviation: `bit [7:0]` is refused (#383).
+- A byte array used as a format is read from its left bound, and trailing zero bytes are padding.
+Against it, 21.3.3 does not mention the format argument here. Deviation: refused (#89).
+- An enumeration cannot be the output variable: the text is assigned as a string literal is, which
+needs a cast. Against it, an enumeration is integral. Deviation: accepted (#504).
+- `$fwrite(fd, )` writes one space: an empty argument is "a comma at the beginning or end of the
+argument list". Against it, the comma may only introduce an empty list.
+- Output to descriptor 0 goes nowhere and is no error: no bit of it selects a file. Against it, 0
+usually means that `$fopen` failed.
+
+Ruled by the LRM judges (Inferred).
+
+## 240. Reading text, errors and positions (21.3.4 to 21.3.7)
+
+- Text read into an integral variable is right-justified and zero-filled; into a byte array it
+starts at the left bound and keeps the first characters. 5.9: "If the size differs, it is left
+justified". Against it, 21.3.4.2 does not cite it.
+- `$fgets` accepts a byte array, and at end of file leaves its variable unchanged: nothing is
+transferred. Against it, a stale value is easy to misuse.
+- `%3c` reads one character: `%c` matches "a single character" and the width is a maximum. Against
+it, C reads three.
+- `$fscanf` on a descriptor that cannot be read returns -1 and leaves its arguments unchanged.
+Against it, `$fgets` and `$fread` return 0.
+- A successful `$rewind`, `$fseek` or `$ungetc` clears `$feof`, as in C. Against it, `$feof` is true
+where the end "has previously been detected".
+- End of file is not an error for `$ferror`. Against it, `$fgetc` returns EOF "if an error occurs"
+too.
+- `$ferror` reports the last operation on the descriptor it is given, and descriptor 0 reports a
+failed `$fopen`. Against it, "the most recent file I/O operation" is unqualified. Deviation:
+some failures are not recorded (#298).
+- `$ftell` is one less after `$ungetc`, and stays 0 at the start: it gives where the next operation
+reads. Against it, "The file itself is unchanged". Deviation: it gives -1 at the start (#800).
+- `$fseek` with an operation other than 0, 1 or 2 returns -1 and does not move. Against it, no
+sentence calls it an error.
+
+Ruled by the LRM judges (Inferred).
+
+## 241. What the conversions of `$fscanf` and `$sscanf` store (21.3.4.3)
+
+- A leading x or z extends into a wider target: `$sscanf("x1", "%h", v)` gives `16'hxxx1`, as a
+literal would. Against it, `$value$plusargs` pads with zeros. Deviation: padded with zeros (#802).
+- `%u` and `%z` read whole 32-bit units, even for a `byte`, skip no white space, and can read
+structures and unions: data are written "in units of 32 bits". Against it, 21.3.4.3 says they shall
+not be used with "any unpacked aggregate type". Deviation: refused (#88).
+- `%f` into an integer rounds and `%d` into a real converts, as an assignment does. Against it, the
+integer codes list only integral targets. Deviation: real conversions are refused (#86).
+- L and H read as x: the 21.2.1.4 example prints `0xz` for the group holding them.
+- Uppercase conversion codes are accepted: `%F` reads as `%f`. Against it, the table lists
+lowercase. Deviation: refused (#765).
+- `%m` is not counted in the result, which counts "input items". Against it, it does assign.
+Deviation: `%m` is refused (#88).
+- `$sscanf("5", "%*d%d", a)` returns 0, not EOF: the suppressed conversion came first, and EOF is
+only for input that ends "before the first matching failure or conversion".
+- `$sscanf("10.345", "%t", t)` gives 10350000.0: the decimal text is rounded, ties away from zero,
+as the example has it. Against it, an example is not a rule. Deviation: `%t` is refused (#88).
+
+Ruled by the LRM judges (Inferred; L and H, and the suppressed conversion, are Text).
+
+## 242. Words and targets of memory files (21.4)
+
+- A number that no name of an enumerated element has is an error and ends the load, while a number
+too wide for a 2-state integer is truncated: it is "an out of range value". Against it, "a given
+type" could include `byte`. Deviation: not checked (#634).
+- `$writememh` writes the numeric value of an enumerated element, which `$readmemh` takes back.
+Against it, "ordinal" usually means position. Deviation: not implemented (#58).
+- A short file need not draw a warning unless the call gives both addresses, though it may: the
+example makes the "final check" only in that case. Against it, a default range is implied too.
+- Missing elements of an associative array are skipped on writing, each entry with its address:
+writing defaults would create elements on reading back. Against it, a missing element does read as
+a value. Deviation: not implemented (#58).
+- `?` is not a digit of a data file: 21.4 lists x, z and the underscore. Against it, 5.7.1 makes
+`?` another z. Deviation: accepted (#803).
+- An underscore is allowed in an `@` address, and an x or z digit there is an error. Against it,
+only digits are mentioned.
+- A packed variable, a single word, and arrays of `real`, `string` or unpacked structures are not
+targets: the tasks load "unpacked arrays of packed data". Against it, "can be" is not "shall be".
+- Each subarray of an uneven array takes as many words as it has elements, since "the current size
+of the array is fixed". Against it, the layout is shown for regular arrays. Deviation: refused
+(#91).
+
+Ruled by the LRM judges (Inferred).
+
+## 243. What the VCD dump tasks write (21.7.1, 21.7.2)
+
+- A real is written with `%.16g`, the format the clause requires, so 0.1 + 0.2 is `r0.3`. Against
+it, the stated purpose is to keep 53 bits. Deviation: Clotho writes the shortest round-tripping
+decimal (#834).
+- `$dumpfile;` writes `dump.vcd`: "The filename is optional". Against it, the syntax requires it.
+- `$dumpvars(1)` covers the variables of every top-level module, and levels count instances only:
+tasks and named or generate blocks belong to their module. Against it, 23.6 calls each a level.
+Deviation: only the whole design is dumped (#62).
+- A block is no argument of `$dumpvars`: arguments "can specify entire modules or individual
+variables". Against it, they "specify which scopes of the model to dump".
+- `$dumpoff` leaves out reals, which have no x, and events, which would read as triggered. Against
+it, "every selected variable is dumped as an x value". Deviation: a real is written as `rNaN`.
+- `$dumpon` while on, `$dumpoff` while off, and either before `$dumpvars` write nothing, and so does
+`$dumpall` while off: nothing is recorded outside "the simulation period during which the dump
+shall take place". Against it, the `$dumpall` example reads as if values were dumped throughout.
+- A checkpoint holds the values at the end of the step, and a later change in that step is not
+listed again. Against it, "its value at that time" could mean the call.
+- A variable that changes and returns within a step is written once: it did "change during" the
+increment. Against it, the entry repeats the old value. Deviation: nothing is written
+(docs/design/waveforms.md).
+- `$version` includes the `$dumpfile` call as written, if there was one: it names "the $dumpfile
+system task used to create the file". Against it, the example omits it. Deviation: it is missing
+(#768).
+
+Ruled by the LRM judges (Inferred).
+
+## 244. How a VCD file declares variables (21.7.2, 21.7.5)
+
+- A reference keeps a vector's declared range, `b[-1:4]`; several packed dimensions and packed
+structures are `[n-1:0]`, and `logic [0:0]` is a vector with `a[0:0]`. Packed dimensions are
+"collapsed into a single dimension". Against it, the grammar's index has no sign.
+- An unnamed generate block is a `begin` scope, an interface, program or package a `module` scope,
+and the variables of an unnamed procedural block are omitted, having no name to stand under.
+Against it, `$dumpvars` dumps "all the variables in the model". Deviation: they are dumped under a
+made-up name (docs/design/waveforms.md).
+- Unpacked arrays are dumped element by element, `mem[0]` and so on, which viewers can read.
+Deviation: "Unpacked arrays and automatic variables are not dumped" (21.7.5). Ruled by the
+maintainer.
+- A packed union is `reg`; unpacked unions, `string`, `chandle`, class handles and virtual
+interfaces are omitted, since only "some SystemVerilog types can be dumped". A net of a
+user-defined nettype follows its data type. Against it, `%p` can print an unpacked union.
+- `realtime` is written as `realtime`, and `wire logic [3:0]` as `wire`. Against it, `realtime` is
+a synonym of `real`, and the type table maps `logic` to `reg`. Deviation: var types are wrong
+(#766).
+- An event appears only if it was triggered. Against it, `$dumpvars` lists "all variables dumped".
+- A name is written without a backslash when it is legal without one, and escaped otherwise.
+
+Ruled by the LRM judges (Inferred).
+
+## 245. Rounding of `$time`, `$stime` and `$realtime` (3.14, 20.3)
+
+- `$time` rounds to the nearest unit, ties away from zero, as delays do (note 56): at 1ns/100ps,
+2.5 ns reads 3. It "returns an integer", and 6.12.1 rounds a real so. Against it, 6.12.1 is about
+type conversion and 3.14.1 does not cite it.
+- `$stime` is the low 32 bits of `$time`, cut after scaling to the module's unit: at 1ns/1ps,
+5000000 ns reads 5000000. Against it, the clause cuts "the current simulation time".
+- `$realtime` is not rounded to the module's precision: a 1ns/1ns module woken at 1.4 ns reads 1.4.
+"The time precision does not cause rounding of these values". Against it, 3.14.1 says "time values"
+are accurate to within the precision.
+
+Ruled by the LRM judges (Inferred).
+
+## 246. `%t` and the arguments of `$timeformat` (20.4.3, 21.2.1.3)
+
+- The digits that `%t` drops are rounded once, from the exact value, ties away from zero: 1.25 ns
+with one digit is `1.3 ns`. Times are exact until a delay is used. Against it, C's `%.1f` gives 1.2.
+Deviation: a tie goes to even (#828).
+- `%0t` prints without padding whatever `$timeformat` set: 16.3 shows its `%0t` printing "assert
+failed at time 10." under the default width of 20. Against it, the width is set "for all %t
+formats".
+- `precision_number` counts fractional digits, and a negative one is an error: the example calls 5
+"five fractional digits". Against it, the range is stated for it and `units_number` alike.
+- `$timeformat` takes four arguments or none: the syntax brackets them as one group. Against it, the
+table gives a default for each. Deviation: two are reported as unsupported (#829).
+- An out-of-range argument is an error, and that call changes nothing: units "shall be integers in
+the range from 2 to -15". Against it, the clause never says "error". Deviation: not checked (#576).
+- The default unit of `%t` is the global precision, whichever construct set it. Against it, the
+table read literally speaks of directives only. Deviation: the global precision can be wrong
+(#827).
+
+Ruled by the LRM judges (Inferred).
+
+## 247. Time units across a design (3.14, 20.4, 22.7)
+
+- After `` `resetall `` a compilation-unit `timeunit` still applies: no directive is then in effect,
+so the next rule of 3.14.2.3 decides. Against it, 22.7 calls the default tool-specific after a
+reset.
+- Every precision in the compiled source counts towards the global one, also one that no element
+uses: 3.14.3 counts "all" statements and directives. Skipped `` `ifdef `` text does not count.
+Against it, the VPI speaks of the instantiated design. Deviation: an unused directive is ignored
+(#827).
+- `#1step` is one global time step in every module: "The step time unit is equal to the global time
+precision". Against it, a delay is rounded to the module's precision, which would make it 0.
+Deviation: refused (#454).
+- `$printtimescale` prints the full hierarchical name, `top.c1`, as the example prints `b_dat.c1`.
+Against it, `<design_element_name>` could mean the module. Deviation: `$root` shows 1s / 1s (#792).
+
+Ruled by the LRM judges (Inferred).
+
+## 248. `$finish`, `$stop` and empty parentheses (20.2, 20.10, A.8.2)
+
+- `$finish()`, `$printtimescale()`, `$timeformat()` and `$random()` mean the same as without
+parentheses: a system call may have an empty list, and the standard writes `$random()`. Against it,
+the syntax shows `( n )` only with an argument.
+- After `$finish` only `final` procedures run: the rest of the step, pending strobes included, is
+dropped. It "causes the simulator to exit". Against it, nothing forbids finishing the step first.
+- `$finish` and `$stop` accept 0, 1 and 2. A constant 3 is a compile error; a variable holding 3 is
+reported, prints as 1 and still finishes: the syntax is `0 | 1 | 2`, and the argument only selects
+the message. Against it, 20.2 has no "shall". Deviation: larger and non-constant values are
+accepted (#826).
+- The "module that invoked" a time function is the design element containing the call, a package or
+program included, which 3.14.2.2 gives a time unit of its own. Against it, the word is "module".
+
+Ruled by the LRM judges (Inferred).
+
+## 249. The strings `$typename` returns (20.6.1)
+
+- No space precedes a packed range: `bit[2:0]`. Rule h adds spaces between identifiers and
+keywords only. Against it, an example shows one.
+- A resolved typedef has no scope prefix, `bit[9:1]`: only user-defined names are prefixed. Against
+it, an example shows `A::`.
+- An enum's base type is printed unless it is plain `int`: `enum bit[1:0]{R=2'd0,G=2'd1}m.e$1`.
+The base is part of the type. Against it, the rule names only signing. Deviation: omitted (#818).
+- One `$` stands for the whole of the array's name, `int$[0:1][0:2]`, and other arrays print as
+declared: `int$[$]`, `int$[]`, `int$[string]`. Against it, no rule mentions the latter.
+- The prefix is the hierarchical instance name, `top.s1.t_5`: each instance "creates a unique
+type". Against it, a module's name would fit the examples too. Deviation: the module is printed
+(#819), and a class loses its package (#817).
+- `reg` prints as `logic` and `realtime` as `real`, the two "denote the same type" rule. Against it,
+only typedefs are said to be resolved. Deviation: the source keyword is printed (#821).
+- A class prints its scoped name, a net its data type, a handle its declared class, and a
+specialization adds its parameter values. The result of an operator is a plain vector, `bit
+signed[31:0]` for two `int`s, as computed values are `[n-1:0]`. Against it, `int` is as natural.
+Deviations: the operand type is kept (#820), and a typedef name is printed for a struct or enum
+alias (#783).
+
+Ruled by the LRM judges (Inferred).
+
+## 250. What `$bits` accepts (6.24.3, 20.6.2)
+
+`$bits` gives the width that a bit-stream cast of its operand would have; note 59 has classes.
+
+- `$bits` of a `real`, a `shortreal` or an unpacked union is an error: 20.6.2 refers to 6.24.3
+"for a definition of legal types", which has none of them. A packed or `soft` union gives its
+largest member, plus its tag. Against it, the example of 6.24.1 takes `$bits` of a structure with
+such members. Deviation: accepted (#504).
+- Strings, resizable arrays, class handles and anything that contains one are dynamically sized:
+`$bits` of such a type name is an error and of a variable is legal. Annex P includes "data types
+that include such data types". Against it, `typedef int T[3][];` has a fixed first dimension.
+Deviation: a call returning one is accepted (#333).
+- A constant `$bits` may not have a hierarchical operand, as the other query functions and
+parameters may not. Against it, 20.6.2 has no such sentence.
+- `$bits` of a `string` parameter is not constant: it is valid at elaboration "only if the
+expression contains fixed-size data types". An untyped parameter set to a literal is a vector.
+Against it, the value itself is constant. Deviation: accepted (#504).
+
+Ruled by the LRM judges (Inferred).
+
+## 251. How many dimensions the array query functions count (20.7)
+
+- An enum has no dimension: `$dimensions` is 0 and `$size` is x. 20.7 gives 1 to a type
+"equivalent to a simple bit vector type", and an enum is not equivalent to one. Against it, 20.7
+opens with "integral" types, which include enums. Deviation: counted as a vector (#816).
+- A packed structure or an `int` counts as one dimension, but packed struct, enum and string
+elements add none to an array. Only the integer types are "treated as a packed array". Against it,
+a packed struct alone reports 1.
+- A scalar has the range `[0:0]`: an n-bit type is treated as `[n-1:0]`. Against it, a scalar has
+no range. Deviation: it has no dimension (#781).
+- A string answers like a dynamic array of bytes: `$left`, `$right`, `$size` and `$increment` of
+`"abc"` give 0, 2, 3 and -1. Against it, 6.24.3 says so for casts. Deviation: refused (#119).
+- `$dimensions` of an array with a string index is legal: the ban is on "use on associative array
+dimensions", and it names none. Against it, "these functions" could include it.
+
+Ruled by the LRM judges (Inferred).
+
+## 252. Bounds and dimension arguments of the array query functions (20.7)
+
+- A dimension argument with an x or z bit gives x, as an unknown index is treated like one out of
+bounds. Against it, 20.7 does not mention unknown values. Deviation: a constant one is an error
+(#167).
+- A part-select or an operator result has the range `[n-1:0]`, and an unpacked slice `[0:n-1]`:
+they are bounds of a type, which is fixed at elaboration while the position need not be. Against
+it, 21.4 speaks of "the bounds of the slice's range". Deviation: the selected indices are kept
+(#815).
+- The functions that ask about one dimension are illegal on a wildcard index, since `*` is no
+"index types with integral values". Against it, the indices are integral. A run-time dimension
+crashes (#166).
+- A bound that does not fit the 32-bit result keeps its low bits, so an `int unsigned` key of
+`32'hF0000000` makes `$high` negative. Against it, the result is then not the highest index.
+Deviation: the result has the index type (#777).
+
+Ruled by the LRM judges (Inferred).
+
+## 253. `$random`, seeds and `$dist_*` (18.13, 20.14, Annex N)
+
+- A `$random` draw that exceeds the largest integer returns 2147483647: the C code leaves the
+conversion undefined, and the arguments "bound the values returned". Against it, keeping the low
+bits gives a large negative number. Deviation: -2147483648 (#822).
+- The first seed is the tool's choice, so no output of an unseeded call is portable; 0 is the
+natural one. Against it, the values are to repeat "across different implementations".
+- Where the algorithm of Annex N returns early, as `$dist_uniform(s, 3, 3)` does, the seed is
+unchanged. Against it, "a different value is returned" each time.
+- `$dist_erlang` with a mean that is not positive returns what the algorithm computes, and may
+warn: the mean that "shall be greater than 0" is the user's duty. Against it, the sibling functions
+warn and return 0.
+- Seeds and arguments convert as if assigned to a 2-state signed 32-bit integer, both ways for the
+seed: they are "integer values". Against it, the C code takes a pointer to a 32-bit variable.
+
+Ruled by the LRM judges (Inferred).
+
+## 254. Conversion and math functions on values they cannot represent (20.5, 20.8)
+
+- `$rtoi` keeps the low 32 bits and gives x for infinity and NaN: a result that does not exist is
+x in a 4-state type. Against it, overflow is not mentioned. Deviation: infinity and NaN give numbers
+(#754).
+- `$itor(32'hffffffff)` is 4294967295.0: it is the conversion of 6.12.1, which takes the operand as
+it is. Against it, the name suggests an `integer` argument.
+- `$bitstoreal` reads x and z bits as 0 and fits its argument to 64 bits, and `$bitstoshortreal` to
+32. Against it, the text covers patterns that `$realtobits` made.
+- `$clog2` returns an `integer` and does not take a real: it takes "an integer or an arbitrary sized
+vector value" (note 53 has x bits). Against it, reals convert elsewhere.
+- A domain error of a math function gives the IEEE 754 result, printed as in C, with no error:
+`$ln(0.0)` is `-inf`. They "shall behave the same" as the C functions. Against it, C leaves part of
+this open.
+- `$signed` and `$unsigned` need an integral operand, so a string or an unpacked structure is an
+error too (note 96 has reals). The note that equates them with a cast is not normative.
+
+Ruled by the LRM judges (Inferred).
+
+## 255. `__FILE__`, `unconnected_drive` and `default_nettype` (22.8, 22.9, 22.13)
+
+- `` `include `__FILE__ `` is illegal, also through a macro: it is a directive "in the middle of
+another directive". Against it, 22.13 says that it "expands". Deviation: accepted (#504).
+- `` `unconnected_drive `` applies to the modules declared under it, not to those instantiated
+there: the directives stand between declarations. Against it, a port is unconnected at an instance.
+- It also drives unconnected integral variable ports, such as `input var logic [3:0] a`: "All
+unconnected input ports". A real port keeps 0.0. Against it, a pull is a net concept. Deviation:
+refused (#75).
+- Under `` `default_nettype none ``, `input a` and `input logic a` are errors: such a port takes the
+default net type. Against it, 6.10 does not list ports among implicit nets. Deviation: only a
+warning (#504).
+- An unconnected `input a` under `` `default_nettype tri1 `` is 1: an undriven `tri1` net is 1.
+Against it, 23.3.3.3 says it "shall have the value 'z".
+
+Ruled by the LRM judges (Inferred).
+
+## 256. How macro text and arguments are substituted (5.2, 22.5.1)
+
+Substitution works on whole tokens in one pass, and only ` `` ` joins tokens.
+
+- White space at the ends of an argument is not part of it. Against it, arguments are substituted
+"literally".
+- `` `OP_``n `` joins the name before the usage is looked up: macros in macro text are replaced
+"after the outer macro is substituted". Against it, ` `` ` "delimits lexical tokens".
+- Between two `` `" ``, `"` starts a string literal, whose characters are not substituted, and `//`
+starts a comment. The former is stated: it "always starts a string literal". Against the latter,
+users expect `//` to be text there.
+- Macro text never merges with its neighbours: `` `W'd5 `` and `` -`MINUS 1 `` are legal, parts of a
+number may be macros. Against it, the ban on split tokens could cover the contact.
+- A formal named in another formal's default is not replaced: expansion "does not introduce new uses
+of the formal arguments". Against it, the sentence is about macro usages.
+- A comment counts as one space and its commas and parentheses separate nothing: `` `"a/**/b`" `` is
+`"a b"`. Against it, a comment "shall not become part of the substituted text". Deviation: no space
+is left (#824).
+- A comma directly inside `[]` belongs to the argument, as in `m[i,j]`. Against it, the syntax box
+asks for an expression.
+- The `MACRO4` example of 22.5.1 has typing errors, two kinds of dash among them; the behaviour it
+describes stands.
+
+Ruled by the LRM judges (Inferred; a string literal between `` `" `` is Text).
+
+## 257. `__LINE__`, directives over lines and macro names (5.6, 22.2, 22.12)
+
+- `` `__LINE__ `` in macro text gives the line on which the usage ends, and in an argument its own
+line: text waits "until the macro is used", and lines count "as each line is read". Against it, the
+first line of the usage serves messages better. Deviation: the first line (#825).
+- The condition of `` `ifdef `` may stand on the next line: the directive runs to `` `endif ``.
+Against it, support for several lines is to be specified.
+- A `` `pragma `` ends at its newline: "compiler directives shall be all on one line". Against it,
+22.2 promises an end in 22.11, which gives none.
+- A keyword may not name a macro or a formal of one unless escaped: it "may not be used as a
+user-defined identifier". Against it, 22.5.1 forbids only directive names. Deviation: accepted
+(#504).
+
+Ruled by the LRM judges (Inferred).
+
+## 258. Types a DPI declaration may carry (35.5.5, 35.5.6, 35.6)
+
+- A packed vector result is illegal, `function bit [15:0] f()`: only scalar `bit` and `logic` are
+allowed. Against it, the standard's own example has one.
+- An enum result is legal when its base type is: "The base type determines whether an enumeration
+type is considered a small value". Against it, no list of result types names enums. Deviation:
+rejected (#383).
+- Queues, associative arrays and structures with dynamic members are illegal formals, and `int d[]`
+is an open array in an import and an error in an export. Against it, "Unpacked array" is allowed
+without limit.
+- `void` is no argument type: the syntax of a port has none. Against it, 35.5.6 lists it.
+- `input string s=null` is an error, since strings have no null value. Against it, an example
+writes it.
+- An exported function may leave its result type implicit, a scalar `logic`. Against it, an import
+needs an explicit type and "The same restrictions apply".
+
+Ruled by the LRM judges (Inferred).
+
+## 259. DPI names and signatures (35.4, 35.5, 35.7)
+
+All declarations of one C name must fit one C function.
+
+- An import inside a class or checker is an error: their items include no DPI declaration. Against
+it, imports may stand "anywhere where SystemVerilog subroutine definitions are permitted".
+- One C name may not be both imported and exported, while an import may be exported under another
+name: global names "shall be unique". Against the latter, an import is implemented in C.
+Deviation: export of an import is rejected (#383).
+- `ref` is illegal in an exported subroutine: an export has the header an import would have. Against
+it, 35.7 carries over restrictions on types, and `ref` is a mode.
+- An enum equals its base type, while `int` and `bit signed [31:0]`, and `bit [7:0]` and
+`bit [8:1]`, differ: the signature "includes dimensions and bounds". Against it, the two 32-bit
+types match by 6.22.1. Deviations: the pair is accepted and bounds are ignored (#504), and an enum
+and its base are rejected (#383).
+- An import task and an import function of one C name conflict: a task's C `int` acknowledges a
+disable. Against it, the C prototypes are identical.
+- Signatures are compared after elaboration, so instances of one import with different widths are
+an error. Against it, the source has one declaration.
+- A C keyword is accepted as a linkage name: the rule is about characters only, and the foreign
+language need not be C. Against it, in C `int` is no identifier.
+
+Ruled by the LRM judges (Inferred).
+
+## 260. Elements that are dynamic, missing or sliced (6.21, 7.4.5, 7.8.7, 7.12.2, 13.5)
+
+- `assign c = s[0];` on a `string` is illegal and `assign d = s.getc(0);` is legal: "Variables of
+type string are dynamic", and their elements are for procedural code. Against it, indexing is
+"semantically equivalent" to `getc`.
+- A missing associative element passed as `inout` is created at the call, so no warning about a
+missing entry is due: a construct that does "both a read and write operation" allocates first. An
+`input` actual only reads. Against it, 13.5.2 describes two separate copies.
+- A `ref` actual that does not exist, `a[i]` out of range or `s[i].x`, gives the formal a variable
+of its own that starts as a read would, a member's default included; writes reach nothing. As for
+an outdated reference, they are "not visible outside". Against it, a dropped write should leave the
+formal unchanged.
+- An ordering method on a slice reorders those elements inside the array or queue: a slice "is an
+unpacked array". Only elements that exist move. Against it, `Q[a:b]` "yields a queue".
+
+Ruled by the LRM judges (Inferred).
+
+## 261. Type comparisons, type keys, tagged constants and `$cast` of fields (6.23, 10.9, 11.2.1)
+
+- `if (type(T) == type(real))` and `case (type(T))` are legal in procedural code: the comparisons
+are "constant expressions". The branch not taken must still compile. Against it, the syntax of a
+primary has no type reference.
+- With `typedef int row_t[3]; row_t m[2];`, `m = '{row_t:'{1, 2, 3}, int:9};` leaves both rows
+`1 2 3`: a type key descends only into "unmatched subarrays". Against it, "If more than one type
+matches the same element, the last value shall be used".
+- A tagged expression is no parameter value, `localparam u_t P = tagged Narrow 8'hAB;`; a constant
+function can return it. The syntax of a constant expression has no tagged form. Against it, a
+parameter may be "an expression of literals".
+- A `$cast` into a packed structure checks its enumeration fields, as it checks a tag (note 76):
+the value must be one of the type's values. Against it, 6.24.2 defines an invalid assignment by
+types.
+
+Ruled by the LRM judges (Inferred).
+
+## 262. Monitor changes, closed files and text stored by system tasks (21.2.3, 21.3)
+
+- `$monitoron` after a change in the same step prints twice, at once and at the end of the step:
+only `$monitoroff` or a new `$monitor` cancels the display due. Against it, the immediate display
+is to "establish the initial values".
+- Two changes that cancel in a monitored `a + b` still display once: the argument "changes value".
+Against it, there are no new values.
+- Output to a closed descriptor is dropped and the run goes on, with a warning allowed. 21.3.1 says
+such output is not "allowed" and names no consequence, and `$ferror` reports the error. Against it,
+"not allowed" could mean a run-time error.
+- `$swrite(q)` with no text gives a queue of `byte` one zero element, and a string length 0: the
+text is assigned by the "string literal assignment to variable rules". Against it, no characters
+were produced. Deviation: a queue target is refused (#365).
+- `$sscanf(s, "%s %s", s, t)` reads all of `s` first: `str` "may be an expression", whose value the
+call receives. Against it, the clause describes reading and storing item by item.
+- A `logic [7:0]` array is an error for `%s` and `$fgets`, which take an "unpacked array of byte";
+`$fread` loads one. Against it, 7.4.4 calls 8-bit fields "bytes".
+- An item converted for a target that does not exist, `a[i]` out of range, is counted by
+`$sscanf`: the count is of "input items". Against it, they are to be "matched and assigned".
+
+Ruled by the LRM judges (Inferred).
+
+## 263. Enumerated addresses and x digits in memory files (21.4)
+
+- With index names for 2 and 5, the word after address 2 goes to 3, which is an error: an address
+is a number that is "incremented" between loads, and names only give its values. Against it, the
+next element is 5.
+- An x or z digit for a 2-state enumerated element is an error, even if a name has value 0: the
+conversion to 0 is stated "For 2-state integer types". Against it, the same clause opens with
+"2-state types, such as int or enumerated types".
+
+Ruled by the LRM judges (Inferred).
+
+## 264. What a default argument sees (6.19, 13.3.2, 13.5.3, 23.9)
+
+- A default never sees the formals of its subroutine, nor the labels of an enum that a formal
+declares inline: it is "evaluated in the scope containing the subroutine declaration", and both are
+declared in the subroutine. With a module constant `GREEN`, the default in
+`task show(input enum {RED, GREEN} c, input int n = GREEN);` means that constant. Against it, 23.9
+uses the local item where a name is referenced within a task. Deviation: Clotho takes the label
+(#911).
+- If the name does not resolve there, the declaration is the error, also when no call uses the
+default. 13.5.3 calls `task t2 (output o = b)` "illegal, b cannot be resolved".
+
+Ruled by the LRM judges (Inferred; the second point is Text).
+
+## 265. What a method that changes its object may be called on (11.4.11, 13.4.1, 13.5)
+
+A variable, and also the result of a function call or a part of one, which 13.4.1 lets be used
+as a variable: not a constant, a net or a value. `(c ? x : y).sort()` is illegal: the operator yields a value.
+
+Inferred. Code: `patches/slang-modifiable-method-objects.patch`. Tests:
+`tests/array_ordering_test.cpp` ("a method cannot change a constant, a net or the value of an
+operator").
+
+## 266. Where a sequence must be able to match (16.12.22, 16.12.9, 16.14.3)
+
+A sequence that admits no match is illegal as a property and as the left operand of `|->`, `|=>`,
+`#-#` and `#=#`; the last two are defined by the implications (16.12.9). `cover sequence` uses its
+sequence as neither, so such a sequence is legal there, although 16.14.3 counts its matches as
+if it were an antecedent.
+
+Inferred. Code: `src/Sva.cpp`. Tests: `tests/sva_test.cpp` ("a sequence that can never match is
+neither a property nor an antecedent").

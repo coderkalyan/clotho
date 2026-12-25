@@ -487,8 +487,8 @@ Scope scope_of(const Design& design) {
         }
     }
     scope.is_vif.assign(design.units.size(), 0);
-    for (const UnitId v : design.vif_units) {
-        scope.is_vif[static_cast<uint32_t>(v)] = 1;
+    for (const Design::VifUnit& v : design.vif_units) {
+        scope.is_vif[static_cast<uint32_t>(v.unit)] = 1;
     }
     return scope;
 }

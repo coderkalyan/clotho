@@ -1,0 +1,6 @@
+empty == 1
+same == 1 != 0
+value == 0 != 1
+index == 0 != 1
+larger left == 0
+larger right == 0

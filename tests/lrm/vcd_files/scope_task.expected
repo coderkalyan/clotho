@@ -1,0 +1,7 @@
+t.tk task
+t.tk.i integer 32: 0:0 5:101101
+t.tk.io integer 32: 0:0 5:1 7:101110
+t.tk.loc integer 32: 0:0 5:11
+t.tk.o integer 32: 0:0 5:111
+t.x integer 32: 0:1 7:101110
+t.y integer 32: 0:0 7:111
