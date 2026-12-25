@@ -51,7 +51,7 @@ void DesignEmitter::plan_feedback() {
             case Inst::Tag::Call:
                 return callee_may_finish(ir.extra_data<CallInfo>(ir.payload(i).extra).func);
             case Inst::Tag::CallVirtual:
-                return virtual_call_may_finish();
+                return virtual_call_may_finish(ir.extra_data<VirtualCallInfo>(ir.payload(i).extra));
             default:
                 return false;
         }

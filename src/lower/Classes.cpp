@@ -903,17 +903,35 @@ ir::FunctionId Lowerer::pure_stub_id(const slang::ast::MethodPrototypeSymbol& pr
 // called: it only supplies the CallVirtual / TaskCallVirtual FunctionType and
 // result type for a dispatch resolved to the pure method on an abstract handle.
 void Lowerer::build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir::FunctionId id) {
-    const auto&             owner = proto.getParentScope()->asSymbol().as<slang::ast::ClassType>();
+    const auto& owner = proto.getParentScope()->asSymbol().as<slang::ast::ClassType>();
+    build_signature_stub(id,
+                         proto,
+                         std::string(proto.name) + ".pure",
+                         lower_class_type(owner),
+                         proto.getArguments(),
+                         proto.getReturnType(),
+                         proto.subroutineKind == slang::ast::SubroutineKind::Task);
+}
+
+void Lowerer::build_signature_stub(ir::FunctionId                                           id,
+                                   const Symbol&                                            decl,
+                                   std::string                                              name,
+                                   std::optional<ir::Ref>                                   this_type,
+                                   std::span<const slang::ast::FormalArgumentSymbol* const> formals,
+                                   const slang::ast::Type&                                  result,
+                                   bool                                                     is_task) {
     std::vector<ir::Ref>    param_types;
     std::vector<ir::ArgDir> arg_dirs;
     std::vector<ir::Ref>    local_types;
     // `this` + each formal occupies a frame Local (index == param index), which
     // the backend's emit_copyin copies the parameter into — mirroring
     // build_function. The return Local follows.
-    param_types.push_back(lower_class_type(owner)); // `this`
-    arg_dirs.push_back(ir::ArgDir::In);
-    local_types.push_back(param_types.back());
-    for (const slang::ast::FormalArgumentSymbol* fa : proto.getArguments()) {
+    if (this_type) {
+        param_types.push_back(*this_type);
+        arg_dirs.push_back(ir::ArgDir::In);
+        local_types.push_back(*this_type);
+    }
+    for (const slang::ast::FormalArgumentSymbol* fa : formals) {
         const ir::Ref pt = lower_type(fa->getType());
         param_types.push_back(pt);
         arg_dirs.push_back(to_arg_dir(fa->direction));
@@ -923,15 +941,13 @@ void Lowerer::build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir
     // void type, so the void path below already emits the right body — but it is a
     // coroutine, and `is_task` on the Function record is what selects a task's
     // parameters over a function's (ir/plan/Signature.h).
-    // This stub IS the FunctionType a TaskCallVirtual on an abstract handle drives
-    // the concrete override's ramp through (lower_task_call_inst), so the flag has
-    // to mirror build_task's or the call site and the override disagree on the
-    // signature.
-    const bool          is_task     = proto.subroutineKind == slang::ast::SubroutineKind::Task;
-    const bool          is_void     = proto.getReturnType().isVoid();
-    const ir::Ref       return_type = is_void ? module_.pool.void_type : lower_type(proto.getReturnType());
+    // This stub IS the FunctionType a dispatched task call drives the chosen body's
+    // ramp through (lower_task_call_inst), so the flag has to mirror build_task's or
+    // the call site and the body disagree on the signature.
+    const bool          is_void     = result.isVoid();
+    const ir::Ref       return_type = is_void ? module_.pool.void_type : lower_type(result);
     hir::Builder        b(module_);
-    const ir::SourceLoc el = to_source_loc(proto.location);
+    const ir::SourceLoc el = to_source_loc(decl.location);
     if (is_void) {
         b.ret_void(el);
     } else {
@@ -939,17 +955,17 @@ void Lowerer::build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir
         local_types.push_back(return_type);
         const ir::Place rv = b.local(rl, return_type, el);
         // The Ret operand takes build_function's fall-through shape, so the stub's
-        // signature is the one a real override produces.
+        // signature is the one a real body produces.
         b.ret(read(rv, return_type, b, el), el);
     }
     module_.set_function(id,
-                         ir::Function{ .name        = std::string(proto.name) + ".pure",
+                         ir::Function{ .name        = std::move(name),
                                        .return_type = return_type,
                                        .param_types = std::move(param_types),
                                        .arg_dirs    = std::move(arg_dirs),
                                        .local_types = std::move(local_types),
                                        .is_task     = is_task,
-                                       .span        = span_of(proto),
+                                       .span        = span_of(decl),
                                        .ir          = b.finish() });
 }
 

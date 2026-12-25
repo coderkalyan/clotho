@@ -518,7 +518,7 @@ struct Structural {
                 }
                 case Inst::Tag::TaskCallVirtual: {
                     const VirtualCallInfo vci = ir.extra_data<VirtualCallInfo>(p.extra);
-                    call_actuals(ir, vci.func, vci.args, /*copy_out=*/true, &facts.writes);
+                    call_actuals(ir, vci.func, vci.actuals(), /*copy_out=*/true, &facts.writes);
                     break;
                 }
                 case Inst::Tag::Call: {
@@ -528,7 +528,7 @@ struct Structural {
                 }
                 case Inst::Tag::CallVirtual: {
                     const VirtualCallInfo vci = ir.extra_data<VirtualCallInfo>(p.extra);
-                    call_actuals(ir, vci.func, vci.args, /*copy_out=*/false, nullptr);
+                    call_actuals(ir, vci.func, vci.actuals(), /*copy_out=*/false, nullptr);
                     break;
                 }
                 case Inst::Tag::StrobePend:
@@ -1505,7 +1505,7 @@ struct ValueSweep {
                     // only forgoes an optimization, never correctness.
                     const VirtualCallInfo        vci    = ir.extra_data<VirtualCallInfo>(p.extra);
                     const Function&              callee = m.function(vci.func);
-                    const std::span<const Index> args   = ir.region(vci.args);
+                    const std::span<const Index> args   = ir.region(vci.actuals());
                     for (size_t k = 0; k < args.size(); ++k) {
                         const ArgDir dir = callee.arg_dirs.empty() ? ArgDir::In : callee.arg_dirs[k];
                         if (dir != ArgDir::In) {
@@ -2127,7 +2127,7 @@ void join_twin_bodies(const Module& m, DesignFacts& facts) {
 std::vector<bool> collect_vif_nba(const Module& m) {
     std::vector<bool> vif_nba(m.signals().size(), false);
     bool              any  = false;
-    const auto        scan = [&](const Ir& ir, bool whole_body_is_vif) {
+    const auto        scan = [&](const Ir& ir) {
         for (size_t k = 0; k < ir.inst_count(); ++k) {
             const auto idx      = static_cast<Index>(k);
             const bool deferred = ir.tag(idx) == Inst::Tag::StoreNbDelay || ir.tag(idx) == Inst::Tag::StoreNbEvent;
@@ -2141,22 +2141,15 @@ std::vector<bool> collect_vif_nba(const Module& m) {
             if (ir.tag(r.root) == Inst::Tag::IfaceSignal) {
                 vif_nba[static_cast<uint32_t>(
                   ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal.rep)] = true;
-                any = true;
-                continue;
-            }
-            // Inside handle-dispatched subroutines, bare member references are handle writes.
-            if (whole_body_is_vif && ir.tag(r.root) == Inst::Tag::Signal) {
-                vif_nba[static_cast<uint32_t>(ir.payload(r.root).signal)] = true;
-                any                                                       = true;
+                any                                                                          = true;
             }
         }
     };
     for (const Process& pr : m.processes()) {
-        scan(pr.ir, /*whole_body_is_vif=*/false);
+        scan(pr.ir);
     }
     for (size_t f = 0; f < m.function_count(); ++f) {
-        const Function& fn = m.function(static_cast<FunctionId>(f));
-        scan(fn.ir, fn.takes_iface_ctx);
+        scan(m.function(static_cast<FunctionId>(f)).ir);
     }
     if (any) {
         spread_over_vif_members(m, vif_nba, std::logical_or<bool>{});
@@ -2409,21 +2402,15 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         }
     }
 
-    // Seed 9: a virtual call runs whichever override its dispatch picks (LRM 8.20,
-    // 8.26), so the sweep cannot follow its actuals into one body: every function a
-    // vtable or an interface-class table names may be entered with x and z in any
-    // 4-state input, inout or ref formal.
+    // Seed 9: a dispatched call runs whichever body it picks (LRM 8.20, 8.26, 25.9), so the
+    // sweep cannot follow its actuals into one body: every function a dispatch can run may
+    // be entered with x and z in any 4-state input, inout or ref formal.
     std::vector<bool> dispatch_target(nfn, false);
-    for (const ClassDesc& cd : m.class_descs()) {
-        for (const FunctionId f : cd.slots) {
+    m.for_each_dispatched([&](FunctionId f) {
+        if (f != m.iface_unreachable) {
             dispatch_target[static_cast<uint32_t>(f)] = true;
         }
-        for (const FunctionId f : cd.iface_slots) {
-            if (f != m.iface_unreachable) {
-                dispatch_target[static_cast<uint32_t>(f)] = true;
-            }
-        }
-    }
+    });
     for (uint32_t f = 0; f < nfn; ++f) {
         if (!dispatch_target[f]) {
             continue;

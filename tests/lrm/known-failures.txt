@@ -1183,8 +1183,6 @@ refused "virtual_interfaces/nested_instance_array" TODO: Member or clocking bloc
 refused "virtual_interfaces/nested_interface" TODO: Member or clocking block of an interface instantiated inside the interface a handle names
 refused "virtual_interfaces/nonblocking_event" TODO: Such a term as the control of <= @(...) or ->> @(...), or as a clocking event
 refused "virtual_interfaces/nonblocking_pulse" TODO: Such a term as the control of <= @(...) or ->> @(...), or as a clocking event
-bug "virtual_interfaces/method_fork_join" #431 the fork acts on the wrong instance
-bug "virtual_interfaces/method_fork_none" #431 the fork acts on the wrong instance
 bug "virtual_interfaces/static_property_method" #432 the static property of the interface is not the one written
 bug "virtual_interfaces/handle_string_wakes_name" #276 a write through a handle does not wake a waiter by name
 bug "virtual_interfaces/handle_delayed_element_wakes_name" #510 a timed write through a handle in shared code
@@ -2025,7 +2023,6 @@ refused "display_formatting/byte_array_unformatted" TODO: By-value read of a who
 refused "display_formatting/pattern_tagged_in_aggregate" #728 an unpacked union cannot be a dynamic array, queue or associative element
 refused "display_formatting/raw_aggregate" TODO: By-value read of a whole unpacked struct or array
 refused "display_formatting/scope_checker" #138 checkers
-refused "display_formatting/scope_virtual_interface" #771 a virtual interface call is refused if the interface has no signals, and #443 %m in a subroutine called through a virtual interface leaves out the instance
 refused "display_formatting/strength_charge" TODO: trireg nets, and TODO: %v strength format
 refused "display_formatting/strength_high_low" TODO: %v strength format
 refused "display_formatting/strength_known_range" TODO: Strength through MOS switches, and TODO: %v strength format

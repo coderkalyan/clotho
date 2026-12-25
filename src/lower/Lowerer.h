@@ -1364,26 +1364,39 @@ struct VifClockVar {
     bool       drives = false;
 };
 
+class Lowerer;
+
 struct VifInstance {
     const slang::ast::InstanceBodySymbol* body  = nullptr;
     uint32_t                              scope = 0;
+    // The Lowerer that elaborated it, which lowers its subroutines.
+    Lowerer* lowerer = nullptr;
     // Body-level signals by name, plus each clocking block's event under the
     // block's own name. Keys are OWNED strings because a clockvar's key is
     // qualified ("cb.d"): an unqualified one would collide with a body-level `d`
     // and silently hand back the live signal instead of the sampled one.
     ankerl::unordered_dense::map<std::string, ir::Signal>  members;
     ankerl::unordered_dense::map<std::string, VifClockVar> clockvars;
-    // The same body-level members by SYMBOL. A subroutine of this interface lowered
-    // for handle dispatch resolves its signal references through sigmap_, which
-    // belongs to whichever Lowerer does the lowering -- possibly not the one that
-    // elaborated this instance. Seeding from here is what makes that work.
+    // The same body-level members by SYMBOL, for a member found by its position
+    // (a generate block's).
     ankerl::unordered_dense::map<const slang::ast::ValueSymbol*, ir::Signal> syms;
+};
+
+// A subroutine that a call through a handle names (LRM 25.9).
+struct VifMethod {
+    // The interface type, and the subroutine's position in it (member_ordinal_path).
+    const slang::ast::InstanceBodySymbol* body = nullptr;
+    std::vector<uint32_t>                 path;
+    // What the calls are typed by (VirtualCallInfo::func). It never runs.
+    ir::FunctionId signature{};
 };
 
 struct VifDefs {
     std::vector<VifInstance> insts;
     // Placeholder bodies named by a `virtual` declaration somewhere in the design.
     std::vector<const slang::ast::InstanceBodySymbol*> wanted;
+    // By slot of Module::vif_methods.
+    std::vector<VifMethod> methods;
 };
 
 // The ids handed to the textual `force` and procedural `assign` statements of one
@@ -1494,6 +1507,14 @@ public:
     std::optional<ir::Signal> vif_member_rep_quiet(const MemberAccessExpression& ma);
 
     void lower_top(const InstanceSymbol& top, std::string_view prefix);
+
+    // LRM 25.9. A call through a handle runs the body of the instance the handle names, so
+    // every instance of the type gets its own body of each subroutine so called. Once every
+    // top is lowered: until then an instance may be missing.
+    static void build_vif_targets(std::span<const std::unique_ptr<Lowerer>> tops, VifDefs& defs);
+
+    // Ends the top that lower_top lowered, after build_vif_targets.
+    void finish_top();
 
     void lower_globals(const Compilation& comp, const RootSymbol& root);
 
@@ -1963,6 +1984,16 @@ private:
     ir::FunctionId pure_stub_id(const slang::ast::MethodPrototypeSymbol& proto);
 
     void build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir::FunctionId id);
+
+    // A body for a function that is never run and gives a dispatched call its types:
+    // `this_type`, if any, then `formals`, returning `result`.
+    void build_signature_stub(ir::FunctionId                                           id,
+                              const Symbol&                                            decl,
+                              std::string                                              name,
+                              std::optional<ir::Ref>                                   this_type,
+                              std::span<const slang::ast::FormalArgumentSymbol* const> formals,
+                              const slang::ast::Type&                                  result,
+                              bool                                                     is_task);
 
     const VtableSlots& ensure_vtable(const slang::ast::ClassType& clt);
 
@@ -3182,6 +3213,14 @@ private:
     void register_disable_target(const Symbol* t, bool remote);
 
     void join_disable_targets();
+
+    void join_vif_disable_targets();
+
+    static const slang::ast::InstanceBodySymbol* instance_body_of(const Symbol& s);
+
+    const Symbol& disable_twin(const Symbol&                         t,
+                               const slang::ast::InstanceBodySymbol& body,
+                               const std::vector<uint32_t>&          path);
 
     bool hard_park(const Statement& body);
 
@@ -6052,7 +6091,13 @@ public:
 private:
     void apply_time_scale(const Scope& scope);
 
-    ir::FunctionId vif_function_id(const SubroutineSymbol& ph_sub);
+    // The slot in Module::vif_methods of `sub`, a subroutine of the interface type a
+    // handle names.
+    uint32_t vif_method(const SubroutineSymbol& sub);
+
+    // Lowers `inst`'s own body of method `method`, as a direct call of it would.
+    // False when the body could not be lowered; the diagnostic says why.
+    bool build_vif_target(uint32_t method, const VifInstance& inst);
 
     // Register the unit an instance body, package or compilation unit declares
     // (UnitOwners).
@@ -6111,14 +6156,7 @@ private:
 
     static ir::ArgDir to_arg_dir(slang::ast::ArgumentDirection dir);
 
-    std::optional<ir::Signal> splice_iface_ctx(std::vector<ir::Ref>&    param_types,
-                                               std::vector<ir::ArgDir>& arg_dirs);
-
     static bool is_iface_body_subroutine(const SubroutineSymbol& sub);
-
-    bool vif_ctx_arg_wanted(const SubroutineSymbol& sub) const;
-
-    std::optional<ir::Index> vif_ctx_arg(const SubroutineSymbol& sub, hir::Builder& b, ir::SourceLoc l);
 
     void splice_this(const SubroutineSymbol&  sub,
                      std::vector<ir::Ref>&    param_types,
@@ -7054,16 +7092,6 @@ private:
     uint32_t sync_site_seq_ = 0;
     // Design-wide class type ids (LRM 8.16). Owned here so a standalone Lowerer
     // works; lower_compilation points every Lowerer at one shared table instead.
-    // A subroutine reached through a virtual interface handle -> its
-    // ctx-parameterized body (vif_function_id). Keyed on the PLACEHOLDER symbol, so
-    // it never collides with fnmap_'s per-instance entries.
-    ankerl::unordered_dense::map<const SubroutineSymbol*, ir::FunctionId> vif_fnmap_;
-    // Set while such a body is being built: the interface member whose definition
-    // the body is compiled against (see splice_iface_ctx).
-    std::optional<ir::Signal> vif_build_ctx_;
-    // Set while lowering such a body: a bare call to a sibling subroutine of the
-    // same interface passes the context on (vif_ctx_arg).
-    bool in_vif_body_ = false;
     ClassIds  own_class_ids_;
     ClassIds* class_ids_ = &own_class_ids_;
     // Interface classes (LRM 8.26). Owned so a standalone Lowerer works;

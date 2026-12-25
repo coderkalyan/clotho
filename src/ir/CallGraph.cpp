@@ -46,6 +46,9 @@ public:
     // Names what `vci` dispatches on: two calls with one key can run the same bodies.
     // Nullopt for a class with no descriptor, which a failed lowering leaves behind.
     std::optional<uint64_t> key(const VirtualCallInfo& vci) const {
+        if (vci.via_handle()) {
+            return uint64_t{ 1 } << 62 | vci.slot;
+        }
         const bool                    iface = vci.iface_index != kNoIface;
         const std::optional<uint32_t> id    = iface ? mod_.iface_type_id(vci.class_ref) : type_id(vci.class_ref);
         if (!id) {
@@ -58,7 +61,21 @@ public:
     // Appends each body once.
     void targets(const VirtualCallInfo& vci, std::vector<FunctionId>& out) const {
         const size_t first = out.size();
-        const bool   iface = vci.iface_index != kNoIface;
+        if (vci.via_handle()) {
+            const std::vector<FunctionId>& instances = mod_.vif_methods[vci.slot];
+            out.insert(out.end(), instances.begin(), instances.end());
+        } else {
+            override_targets(vci, out);
+        }
+        const auto begin = out.begin() + static_cast<std::ptrdiff_t>(first);
+        std::sort(begin, out.end());
+        out.erase(std::unique(begin, out.end()), out.end());
+    }
+
+private:
+    // The entry of `vci` in the table of each class its receiver can be.
+    void override_targets(const VirtualCallInfo& vci, std::vector<FunctionId>& out) const {
+        const bool iface = vci.iface_index != kNoIface;
         // LRM 8.26.
         const std::optional<uint32_t> id  = iface ? mod_.iface_type_id(vci.class_ref) : type_id(vci.class_ref);
         const auto&                   map = iface ? implementers_ : subclasses_;
@@ -74,12 +91,8 @@ public:
                 }
             }
         }
-        const auto begin = out.begin() + static_cast<std::ptrdiff_t>(first);
-        std::sort(begin, out.end());
-        out.erase(std::unique(begin, out.end()), out.end());
     }
 
-private:
     std::optional<uint32_t> type_id(Ref class_ref) const {
         const auto it = type_ids_.find(static_cast<uint32_t>(class_ref));
         assert((it != type_ids_.end() || mod_.incomplete()) && "every class has a descriptor");
@@ -137,10 +150,13 @@ CallGraph::CallGraph(const Module& mod)
                 case Inst::Tag::TaskCallVirtual: {
                     const auto vci = ir.extra_data<VirtualCallInfo>(p.extra);
                     add(set_of(vci.func), EdgeKind::VirtualHead);
+                    // Through a handle, the bodies are those of the instances, all known:
+                    // followed as a direct call is.
+                    const EdgeKind                kind  = vci.via_handle() ? EdgeKind::Direct : EdgeKind::VirtualAll;
                     const std::optional<uint64_t> key   = dispatch.key(vci);
                     const auto                    known = key ? dispatched.find(*key) : dispatched.end();
                     if (known != dispatched.end()) {
-                        add(known->second, EdgeKind::VirtualAll);
+                        add(known->second, kind);
                         break;
                     }
                     const size_t first = targets_.size();
@@ -149,7 +165,7 @@ CallGraph::CallGraph(const Module& mod)
                     if (key) {
                         dispatched.emplace(*key, set);
                     }
-                    add(set, EdgeKind::VirtualAll);
+                    add(set, kind);
                     break;
                 }
                 case Inst::Tag::Fork:

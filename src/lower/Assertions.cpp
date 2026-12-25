@@ -686,31 +686,80 @@ void Lowerer::join_disable_targets() {
     }
     std::ranges::sort(remote);
     for (const auto& [id, t] : remote) {
-        const Scope* s = t->getParentScope();
-        while (s != nullptr && s->asSymbol().kind != SymbolKind::InstanceBody) {
-            s = s->asSymbol().getParentScope();
-        }
-        if (s == nullptr) {
+        const slang::ast::InstanceBodySymbol* body = instance_body_of(*t);
+        if (body == nullptr) {
             continue; // a package, `$unit` or class member: one instance
         }
-        const auto& body  = s->asSymbol().as<slang::ast::InstanceBodySymbol>();
-        const auto  owner = owners_->scopes.find(&body);
+        const auto owner = owners_->scopes.find(body);
         if (owner == owners_->scopes.end()) {
-            internal_error("internal: a disable target's instance was not collected");
+            continue; // a virtual interface's placeholder: join_vif_disable_targets
         }
         const uint32_t              spec = owners_->scope_specs.at(owner->second.index).spec;
-        const std::vector<uint32_t> path = member_ordinal_path(*t, body);
+        const std::vector<uint32_t> path = member_ordinal_path(*t, *body);
         for (const slang::ast::InstanceBodySymbol* other : spec_bodies_[spec]) {
-            if (other == &body) {
-                continue;
+            if (other != body) {
+                register_disable_target(&disable_twin(*t, *other, path), /*remote=*/true);
             }
-            const Symbol* twin = symbol_at_path(*other, path);
-            if (twin == nullptr || twin->kind != t->kind || twin->name != t->name) {
-                internal_error("internal: an instance of a specialization lacks a disable target's twin");
-            }
-            register_disable_target(twin, /*remote=*/true);
         }
     }
+}
+
+// A call through a virtual interface handle (LRM 25.9) is followed into the placeholder body of
+// the handle's type, which no instance runs. A target found there is one in every instance of
+// the type, whichever top it is under, with everything the scan saw of it.
+void Lowerer::join_vif_disable_targets() {
+    // In id order, so that the instances' ids are the same from one run to the next.
+    std::vector<std::pair<uint32_t, const Symbol*>> targets;
+    targets.reserve(disable_targets_.size());
+    for (const auto& [t, id] : disable_targets_) {
+        targets.emplace_back(id, t);
+    }
+    std::ranges::sort(targets);
+    for (const auto& [id, t] : targets) {
+        const slang::ast::InstanceBodySymbol* body = instance_body_of(*t);
+        if (body == nullptr || owners_->scopes.contains(body)) {
+            continue;
+        }
+        const std::vector<uint32_t> path = member_ordinal_path(*t, *body);
+        for (const VifInstance& inst : vif_defs_->insts) {
+            if (!inst.body->hasSameType(*body)) {
+                continue;
+            }
+            Lowerer&      owner = *inst.lowerer;
+            const Symbol& twin  = disable_twin(*t, *inst.body, path);
+            for (auto set : { &Lowerer::disable_roots_,
+                              &Lowerer::disable_flushes_,
+                              &Lowerer::disable_multi_,
+                              &Lowerer::disable_forked_,
+                              &Lowerer::disable_fork_via_call_,
+                              &Lowerer::disable_hard_ }) {
+                if ((this->*set).contains(t)) {
+                    (owner.*set).insert(&twin);
+                }
+            }
+            owner.register_disable_target(&twin, disable_remote_.contains(t));
+        }
+    }
+}
+
+// The instance body `s` is declared in, or null.
+const slang::ast::InstanceBodySymbol* Lowerer::instance_body_of(const Symbol& s) {
+    const Scope* scope = s.getParentScope();
+    while (scope != nullptr && scope->asSymbol().kind != SymbolKind::InstanceBody) {
+        scope = scope->asSymbol().getParentScope();
+    }
+    return scope == nullptr ? nullptr : &scope->asSymbol().as<slang::ast::InstanceBodySymbol>();
+}
+
+// The block or task of `body` at `path`, the position of `t` in its own body.
+const Symbol& Lowerer::disable_twin(const Symbol&                         t,
+                                    const slang::ast::InstanceBodySymbol& body,
+                                    const std::vector<uint32_t>&          path) {
+    const Symbol* twin = symbol_at_path(body, path);
+    if (twin == nullptr || twin->kind != t.kind || twin->name != t.name) {
+        internal_error("internal: an instance of a specialization lacks a disable target's twin");
+    }
+    return *twin;
 }
 
 // Whether a call to this TASK can park its caller although the body that would run shows

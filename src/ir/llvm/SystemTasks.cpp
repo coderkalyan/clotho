@@ -340,8 +340,12 @@ bool DesignEmitter::callee_may_finish(FunctionId id) const {
     return queries_->may_finish(id);
 }
 
-// Any virtual call is treated as may-finish when any may-finish subroutine exists.
-bool DesignEmitter::virtual_call_may_finish() const {
+// A class method call is treated as may-finish when any may-finish subroutine exists. A call
+// through a handle can run only its instances' bodies.
+bool DesignEmitter::virtual_call_may_finish(const VirtualCallInfo& vci) const {
+    if (vci.via_handle()) {
+        return std::ranges::any_of(mod_.vif_methods[vci.slot], [&](FunctionId f) { return callee_may_finish(f); });
+    }
     return queries_->any_fn_may_finish();
 }
 

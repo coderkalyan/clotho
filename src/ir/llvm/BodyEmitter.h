@@ -84,7 +84,7 @@ private:
 
     llvm::Value* str_id_value(Signal sig);
 
-    llvm::Value* intra_id_value(Signal sig);
+    llvm::Value* intra_id_value(const LValue& lv);
 
     llvm::Value* trigger_id_value(Signal sig, uint32_t edge);
 
@@ -268,8 +268,6 @@ private:
     void begin_member(const Ir& ir);
 
     // -- Tasks --
-
-    void arm_body_ctx();
 
     void bind_ref_formals();
 
@@ -1618,6 +1616,14 @@ private:
 
     llvm::Value* load_vtable_callee(const VirtualCallInfo& vci, Index at);
 
+    // What a dispatched call runs and the record it passes it, after the null check of its
+    // handle.
+    std::pair<llvm::Value*, llvm::Value*> dispatched_callee(const VirtualCallInfo& vci, Index at);
+
+    // The field of method `method` of Module::vif_methods in `record`, the record of
+    // one of its instances.
+    llvm::Value* load_iface_method(llvm::Value* record, uint32_t method);
+
     void lower_virtual_call_inst(Index i);
 
     void lower_call_common(Index i, FunctionId id, llvm::Value* callee, llvm::Value* record, ExtraSlice actuals);
@@ -1673,7 +1679,8 @@ private:
 
     void dpi_restore_caller(const DpiCallerSave& saved);
 
-    void lower_dpi_call(Index i, const CallInfo& ci, const Function& f);
+    // `scope` is the svScope of a context import, where the call site does not fix it.
+    void         lower_dpi_call(Index i, const CallInfo& ci, const Function& f, llvm::Value* scope = nullptr);
     llvm::Value* dpi_scope_value(FunctionId callee);
 
     struct ExpOut {

@@ -2372,15 +2372,10 @@ std::string Lowerer::generate_path(const Scope* scope) {
 // The scope name up to the end of the instance's own scopes: the path of the
 // instance the code belongs to, then its generate blocks. Empty text outside every
 // instance. Code in an instance reads the path at run time (a declaration
-// initializer included: each instance's initializers are a process of its own),
-// except a subroutine reached through a virtual interface, which serves every
-// instance and keeps the path as text.
+// initializer included: each instance's initializers are a process of its own).
 Lowerer::ScopeName Lowerer::instance_scope() const {
     if (!inside_instance()) {
         return {};
-    }
-    if (in_vif_body_) {
-        return ScopeName{ .in_instance = false, .text = instance_path() };
     }
     return ScopeName{ .in_instance = true, .text = generate_path(scope_) };
 }

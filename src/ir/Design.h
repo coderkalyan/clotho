@@ -300,6 +300,8 @@ public:
         uint32_t type = 0; // VifScope::type
     };
     std::vector<VifUnit> vif_units;
+    // Module::vif_methods, each body named in its unit; flatten expands it per instance.
+    std::vector<std::vector<UnitFunctionRef>> vif_methods;
 
     Unit& unit(UnitId id) {
         return units[static_cast<uint32_t>(id)];

@@ -86,7 +86,18 @@ void DesignEmitter::run() {
     build_dpi_scopes(); // before the records are filled: they hold the scope indices
     assign_id_fields();
     ports_.emplace(mod_, tree_, *layout_, port_facts(), design_uses_vcd_, config_.port_wake_needs);
-    records_.emplace(tree_, *layout_, *ports_, sched_state_.n_owned, record_uses());
+    // The instances of one type have the same methods, in the same order.
+    std::vector<uint32_t> methods(tree_.size(), 0);
+    method_fields_.reserve(mod_.vif_methods.size());
+    for (const std::vector<FunctionId>& targets : mod_.vif_methods) {
+        method_fields_.push_back(targets.empty() ? 0 : methods[subroutine_anchor(mod_.function(targets.front()))]);
+        for (const FunctionId f : targets) {
+            const uint32_t a = subroutine_anchor(mod_.function(f));
+            assert(methods[a] == method_fields_.back() && "one field for a method in every record");
+            ++methods[a];
+        }
+    }
+    records_.emplace(tree_, *layout_, *ports_, sched_state_.n_owned, methods, record_uses());
     record_tys_ = record_types(*layout_, state_tys_, *ports_, *records_);
     record_gvs_.resize(tree_.size());
     used_imports_.resize(tree_.size());
@@ -276,8 +287,14 @@ llvm::Value* BodyEmitter::str_id_value(Signal sig) {
     return id_value(sig, IdFamily::Str, design_.str_buf_idx(sig));
 }
 
-llvm::Value* BodyEmitter::intra_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Intra, design_.intra_idx(sig));
+llvm::Value* BodyEmitter::intra_id_value(const LValue& lv) {
+    // Every write through a handle files its record in the list of the member the statement
+    // names, whichever instance the handle names: the same number in all code that writes,
+    // and no instance's own.
+    if (lv.vif_ctx != nullptr) {
+        return b_.getInt32(design_.intra_idx(lv.sig));
+    }
+    return id_value(lv.sig, IdFamily::Intra, design_.intra_idx(lv.sig));
 }
 
 // LRM 15.5.5.1. Assigned on first use for declared events.

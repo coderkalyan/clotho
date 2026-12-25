@@ -1124,60 +1124,75 @@ void Lowerer::apply_time_scale(const Scope& scope) {
     prec_over_tick_ = ts ? tsv_to_fs(ts->precision) / tick_fs_ : 1;
 }
 
-// The FunctionId of a subroutine reached through a virtual interface handle:
-// the REPRESENTATIVE instance's body, lowered a second time with the handle as
-// formal 0 (LRM 25.7 through 25.9). One body serves every instance, which is
-// what the instance-context indirection is for; the ordinary per-instance
-// lowering (fnmap_) is untouched and still serves direct calls.
-ir::FunctionId Lowerer::vif_function_id(const SubroutineSymbol& ph_sub) {
-    if (const auto it = vif_fnmap_.find(&ph_sub); it != vif_fnmap_.end()) {
-        return it->second;
+// LRM 25.9. The call names a subroutine of the handle's interface type; which body it runs
+// is up to the handle, so the call gets the types of the subroutine here and the bodies
+// later (build_vif_targets).
+uint32_t Lowerer::vif_method(const SubroutineSymbol& sub) {
+    const Scope* scope = sub.getParentScope();
+    while (scope != nullptr && scope->asSymbol().kind != SymbolKind::InstanceBody) {
+        scope = scope->asSymbol().getParentScope();
     }
-    const auto& placeholder =
-      ph_sub.getParentScope()->asSymbol().as<slang::ast::InstanceBodySymbol>();
-    for (const VifInstance& inst : vif_defs_->insts) {
-        if (!inst.body->hasSameType(placeholder)) {
-            continue;
+    if (scope == nullptr) {
+        internal_error("internal: a subroutine called through a virtual interface is outside an interface body");
+    }
+    const auto&           body = scope->asSymbol().as<slang::ast::InstanceBodySymbol>();
+    std::vector<uint32_t> path = member_ordinal_path(sub, body);
+    for (uint32_t m = 0; m < vif_defs_->methods.size(); ++m) {
+        const VifMethod& known = vif_defs_->methods[m];
+        if (known.path == path && known.body->hasSameType(body)) {
+            return m;
         }
-        if (inst.syms.empty()) {
-            unsupported("a subroutine call through a virtual interface is not supported for an "
-                        "interface with no signals: there is no instance layout to address");
-        }
-        const slang::ast::Symbol* rep_sym = inst.body->find(ph_sub.name);
-        if (rep_sym == nullptr || rep_sym->kind != SymbolKind::Subroutine) {
-            internal_error("internal: virtual interface subroutine missing from the representative");
-        }
-        // The representative's signals may have been registered by a different
-        // Lowerer (another top, or the shared globals one). Seed them so the
-        // body's own references resolve; a symbol maps to one signal for the
-        // whole design, so this can only add.
-        for (const auto& [sym, sig] : inst.syms) {
-            sigmap_.emplace(sym, sig);
-        }
+    }
+    const ir::FunctionId id = module_.reserve_function(subroutine_return_type(sub));
+    const ir::Owner      glue{ .kind = ir::Owner::Kind::Glue };
+    record_function(id, glue, unique_import_name(glue, sub.getHierarchicalPath() + ".vif", ""));
+    build_signature_stub(id,
+                         sub,
+                         std::string(sub.name) + ".vif",
+                         std::nullopt,
+                         sub.getArguments(),
+                         sub.getReturnType(),
+                         sub.subroutineKind == SubroutineKind::Task && !sub.flags.has(MethodFlags::DPIImport));
+    const auto m = static_cast<uint32_t>(vif_defs_->methods.size());
+    vif_defs_->methods.push_back(VifMethod{ .body = &body, .path = std::move(path), .signature = id });
+    module_.vif_methods.emplace_back();
+    return m;
+}
 
-        const Restore<std::optional<ir::Signal>> ctx(vif_build_ctx_, inst.syms.begin()->second);
-        const Restore<const Scope*> scope(scope_, inst.body);
-        const auto&                 rep = rep_sym->as<SubroutineSymbol>();
-        const ir::FunctionId                     id  = module_.reserve_function(subroutine_return_type(rep));
-        vif_fnmap_[&ph_sub]                          = id;
-        // A second body of the representative's subroutine, beside the one its
-        // own direct calls use. It serves every instance through the handle,
-        // so it belongs to no one instance's unit: the glue unit holds it,
-        // under the subroutine's full path.
-        // TODO: the interface's unit, reaching members through Representative
-        // imports, once units are compiled on their own (modular-compilation.md
-        // step 3).
-        record_function(id, ir::Owner{ .kind = ir::Owner::Kind::Glue }, rep_sym->getHierarchicalPath() + ".vif");
-        if (rep.subroutineKind == SubroutineKind::Task) {
-            build_task(rep, id);
-        } else {
-            build_function(rep, id);
-        }
-        return id;
+bool Lowerer::build_vif_target(uint32_t method, const VifInstance& inst) {
+    const slang::ast::Symbol* sym  = symbol_at_path(*inst.body, vif_defs_->methods[method].path);
+    const std::optional<Home> home = home_of(inst.body);
+    if (sym == nullptr || sym->kind != SymbolKind::Subroutine || !home) {
+        internal_error("internal: an interface instance lacks a subroutine of its type");
     }
-    unsupported("a subroutine call through a virtual interface is not supported: no elaborated "
-                "instance of interface '" +
-                std::string(placeholder.getDefinition().name) + "' exists");
+    const Restore<std::string> prefix(prefix_, home->prefix);
+    scope_stack_.push_back(home->node);
+    bool built = false;
+    recover([&] {
+        const ir::FunctionId id = function_id(sym->as<SubroutineSymbol>());
+        module_.vif_methods[method].push_back(id);
+        built = true;
+    });
+    scope_stack_.pop_back();
+    drain_pending_bodies();
+    return built;
+}
+
+void Lowerer::build_vif_targets(std::span<const std::unique_ptr<Lowerer>> tops, VifDefs& defs) {
+    for (const std::unique_ptr<Lowerer>& top : tops) {
+        top->join_vif_disable_targets();
+        // A body still queued may call through a handle too.
+        top->drain_pending_bodies();
+    }
+    // A body lowered here can call further methods, which append to the list.
+    for (uint32_t m = 0; m < defs.methods.size(); ++m) {
+        for (const VifInstance& inst : defs.insts) {
+            // One instance's diagnostic is every instance's.
+            if (inst.body->hasSameType(*defs.methods[m].body) && !inst.lowerer->build_vif_target(m, inst)) {
+                break;
+            }
+        }
+    }
 }
 
 // The return type a subroutine's function is reserved with, which is the one its
@@ -1195,6 +1210,9 @@ ir::Ref Lowerer::subroutine_return_type(const SubroutineSymbol& sub) {
 ir::FunctionId Lowerer::function_id(const SubroutineSymbol& sub) {
     if (globals_ != nullptr && this != globals_ && is_global_subroutine(sub)) {
         const Restore<const Scope*> scope(globals_->scope_, sub.getParentScope());
+        // A body this Lowerer may not build yet, the globals Lowerer may not either: the
+        // instances a virtual interface handle can name are not all registered.
+        const Restore<bool> defer(globals_->defer_bodies_, globals_->defer_bodies_ || defer_bodies_);
         return globals_->function_id(sub);
     }
 
@@ -1342,8 +1360,8 @@ void Lowerer::drain_pending_bodies() {
     }
 }
 
-// Whether a call's receiver is a virtual interface handle, so the callee is the
-// ctx-parameterized body rather than one instance's.
+// Whether a call's receiver is a virtual interface handle, so the handle picks the instance
+// whose body runs.
 bool Lowerer::is_vif_call(const CallExpression& call) {
     return call.thisClass() != nullptr &&
            call.thisClass()->type->getCanonicalType().isVirtualInterface();
@@ -1365,47 +1383,12 @@ ir::ArgDir Lowerer::to_arg_dir(slang::ast::ArgumentDirection dir) {
     }
 }
 
-// Splice the virtual interface handle of a subroutine lowered for handle
-// dispatch (LRM 25.9) as frame Local 0, exactly as splice_this does for a class
-// method. The body never names it: the backend reads it at entry and makes it
-// the instance every signal access resolves against. Returns the interface
-// member that identifies the definition, or Signal{0} outside such a lowering.
-std::optional<ir::Signal> Lowerer::splice_iface_ctx(std::vector<ir::Ref>&    param_types,
-                                                    std::vector<ir::ArgDir>& arg_dirs) {
-    if (!vif_build_ctx_) {
-        return std::nullopt;
-    }
-    param_types.push_back(module_.pool.viface_type);
-    arg_dirs.push_back(ir::ArgDir::In);
-    fn_ctx_->local_types.push_back(module_.pool.viface_type);
-    // Consumed: a body this one lowers on the way (an ordinary package function,
-    // say) is not itself ctx-parameterized. `in_vif_body_` is what stays set.
-    const ir::Signal member = *vif_build_ctx_;
-    vif_build_ctx_.reset();
-    return member;
-}
-
-// Whether `sub` is declared directly in an interface body, so a BARE call to it
-// from inside a ctx-parameterized body is a call on the same instance and must
-// carry the same context (LRM 25.7).
+// Whether `sub` is declared directly in an interface body (LRM 25.7).
 bool Lowerer::is_iface_body_subroutine(const SubroutineSymbol& sub) {
     const Scope* owner = sub.getParentScope();
     return owner != nullptr && owner->asSymbol().kind == SymbolKind::InstanceBody &&
            owner->asSymbol().as<slang::ast::InstanceBodySymbol>().getDefinition().definitionKind ==
              slang::ast::DefinitionKind::Interface;
-}
-
-// The instance-context argument for a call made from inside a ctx-parameterized
-// body: frame Local 0, the handle this activation was entered with.
-bool Lowerer::vif_ctx_arg_wanted(const SubroutineSymbol& sub) const {
-    return in_vif_body_ && is_iface_body_subroutine(sub);
-}
-
-std::optional<ir::Index> Lowerer::vif_ctx_arg(const SubroutineSymbol& sub, hir::Builder& b, ir::SourceLoc l) {
-    if (!vif_ctx_arg_wanted(sub)) {
-        return std::nullopt;
-    }
-    return b.load(b.local(0, module_.pool.viface_type, l), l);
 }
 
 // Splice the implicit `this` handle of a class method (LRM 8.11) as frame Local
@@ -1529,11 +1512,6 @@ void Lowerer::build_task(const SubroutineSymbol& sub, ir::FunctionId id) {
     // before the real formals, so they (and the return var) keep formal k ==
     // Local k with `this` at Local 0.
     splice_this(sub, param_types, arg_dirs);
-    // A subroutine reached through a virtual interface handle (LRM 25.9): the
-    // handle is formal 0 instead, and the backend installs it as the instance
-    // context for the whole body.
-    const std::optional<ir::Signal> ctx_member = splice_iface_ctx(param_types, arg_dirs);
-    const Restore<bool>             in_vif(in_vif_body_, ctx_member.has_value());
 
     // Allocate the formals' frame Locals first so formal k maps to Local k (the
     // backend's prologue / epilogue rely on this). No Arg copy is emitted: the
@@ -1567,19 +1545,17 @@ void Lowerer::build_task(const SubroutineSymbol& sub, ir::FunctionId id) {
 
     const uint32_t disable_target = ctx.disable_target;
     module_.set_function(id,
-                         ir::Function{ .name            = std::string(sub.name),
-                                       .return_type     = module_.pool.void_type,
-                                       .param_types     = std::move(param_types),
-                                       .arg_dirs        = std::move(arg_dirs),
-                                       .local_types     = std::move(ctx.local_types),
-                                       .takes_iface_ctx = ctx_member.has_value(),
-                                       .ctx_member      = ctx_member.value_or(ir::Signal{ 0 }),
-                                       .is_task         = true,
+                         ir::Function{ .name        = std::string(sub.name),
+                                       .return_type = module_.pool.void_type,
+                                       .param_types = std::move(param_types),
+                                       .arg_dirs    = std::move(arg_dirs),
+                                       .local_types = std::move(ctx.local_types),
+                                       .is_task     = true,
                                        // The activation links itself onto the target's list
                                        // on entry (LRM 9.6.2).
                                        .disable_target = disable_target,
-                                       .span        = span_of(sub),
-                                       .ir          = b.finish() });
+                                       .span           = span_of(sub),
+                                       .ir             = b.finish() });
 }
 
 // Lower one `fork` child statement (LRM 9.3.2) into a synthetic fork-child
@@ -1935,11 +1911,6 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
 
     // A class method (LRM 8.11): splice the implicit `this` handle as formal 0.
     splice_this(sub, param_types, arg_dirs);
-    // A subroutine reached through a virtual interface handle (LRM 25.9): the
-    // handle is formal 0 instead, and the backend installs it as the instance
-    // context for the whole body.
-    const std::optional<ir::Signal> ctx_member = splice_iface_ctx(param_types, arg_dirs);
-    const Restore<bool>             in_vif(in_vif_body_, ctx_member.has_value());
 
     // Allocate a frame Local per formal (formal k == Local k), like build_task.
     // The backend copies parameters into these Locals at entry (emit_copyin) and
@@ -2014,15 +1985,13 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
     }
 
     module_.set_function(id,
-                         ir::Function{ .name            = std::string(sub.name),
-                                       .return_type     = return_type,
-                                       .param_types     = std::move(param_types),
-                                       .arg_dirs        = std::move(arg_dirs),
-                                       .local_types     = std::move(ctx.local_types),
-                                       .takes_iface_ctx = ctx_member.has_value(),
-                                       .ctx_member      = ctx_member.value_or(ir::Signal{ 0 }),
-                                       .span            = span_of(sub),
-                                       .ir              = b.finish() });
+                         ir::Function{ .name        = std::string(sub.name),
+                                       .return_type = return_type,
+                                       .param_types = std::move(param_types),
+                                       .arg_dirs    = std::move(arg_dirs),
+                                       .local_types = std::move(ctx.local_types),
+                                       .span        = span_of(sub),
+                                       .ir          = b.finish() });
 }
 
 // Lower a user function call: the actuals (resized to the parameter types)
@@ -2069,12 +2038,6 @@ std::optional<ir::Operand> Lowerer::lower_user_call(const CallExpression& call, 
     // arg 0 (the callee splices it as formal 0). An explicit receiver
     // (`obj.method()`) is call.thisClass(); a bare in-method call uses `this`.
     std::optional<ir::Index> this_val = resolve_method_this(call, sub, b);
-    // A bare call to a sibling subroutine of the same interface, from inside a
-    // ctx-parameterized body: the context travels as arg 0, like a receiver.
-    const bool bare_vif = !this_val.has_value() && vif_ctx_arg_wanted(sub);
-    if (bare_vif) {
-        this_val = vif_ctx_arg(sub, b, loc(call));
-    }
     // A DPI import task is a task to SystemVerilog (a statement, no result, and
     // slang already refuses it inside a function) but NOT a coroutine: it has no
     // IR body to ramp, only a native C symbol. In T1 nothing on this path can
@@ -2094,9 +2057,8 @@ std::optional<ir::Operand> Lowerer::lower_user_call(const CallExpression& call, 
     // formal-side guards (e.g. ref-arg restrictions) before arg marshaling. A
     // virtual call instead sources its callee from the vtable below, never
     // function_id(sub), which would lower slang's degenerate pure subroutine.
-    const ir::FunctionId direct_id =
-      is_virtual ? ir::FunctionId{}
-                 : ((is_vif_call(call) || bare_vif) ? vif_function_id(sub) : function_id(sub));
+    const std::optional<uint32_t> method    = is_vif_call(call) ? std::optional{ vif_method(sub) } : std::nullopt;
+    const ir::FunctionId          direct_id = is_virtual || method ? ir::FunctionId{} : function_id(sub);
 
     const auto formals = sub.getArguments();
     const auto actuals = call.arguments();
@@ -2124,6 +2086,9 @@ std::optional<ir::Operand> Lowerer::lower_user_call(const CallExpression& call, 
         const uint32_t       slot  = iface == ir::kNoIface ? virtual_slot_of(sub) : 0;
         const ir::FunctionId sig   = virtual_sig_id(sub);
         c                          = b.call_virtual(sig, slot, recv, args, l, iface);
+    } else if (method) {
+        c = b.call_virtual(
+          vif_defs_->methods[*method].signature, *method, module_.pool.viface_type, args, l, ir::kViaHandle);
     } else {
         c = b.call(direct_id, args, l);
     }
@@ -2161,11 +2126,8 @@ void Lowerer::lower_task_call(const CallExpression&    call,
     // backend threads the calling thread's report generation through the call (a published
     // global, read at the task's entry), and a task that waits flushes it where it resumes
     // (flush_deferred_on_resume).
-    // A receiver that is a virtual interface handle, or a bare sibling call from
-    // inside a ctx-parameterized body, both dispatch to the one shared body.
-    const bool           through_vif = is_vif_call(call) || vif_ctx_arg_wanted(sub);
-    const ir::FunctionId id =
-      is_virtual ? ir::FunctionId{} : (through_vif ? vif_function_id(sub) : function_id(sub));
+    const std::optional<uint32_t> method     = is_vif_call(call) ? std::optional{ vif_method(sub) } : std::nullopt;
+    const ir::FunctionId          id         = is_virtual || method ? ir::FunctionId{} : function_id(sub);
     const auto           formals    = sub.getArguments();
     const auto           actuals    = call.arguments();
     if (formals.size() != actuals.size()) {
@@ -2182,6 +2144,9 @@ void Lowerer::lower_task_call(const CallExpression&    call,
         const uint32_t iface = iface_dispatch_index(sub);
         const uint32_t slot  = iface == ir::kNoIface ? virtual_slot_of(sub) : 0;
         b.task_call_virtual(virtual_sig_id(sub), slot, recv, args, l, iface);
+    } else if (method) {
+        b.task_call_virtual(
+          vif_defs_->methods[*method].signature, *method, module_.pool.viface_type, args, l, ir::kViaHandle);
     } else {
         b.task_call(id, args, l);
     }
@@ -2247,9 +2212,8 @@ std::optional<ir::Index> Lowerer::resolve_method_this(const CallExpression&   ca
         return std::nullopt;
     }
     if (call.thisClass() != nullptr) {
-        // For a virtual interface receiver this is the handle, which the
-        // ctx-parameterized body takes as formal 0 (vif_function_id) exactly as
-        // a class method takes `this`.
+        // For a virtual interface receiver this is the handle, which picks the body
+        // that runs and is the record it gets (kViaHandle).
         return lower_expr(*call.thisClass(), b);
     }
     // A bare in-method call to an instance method uses the enclosing `this`. A

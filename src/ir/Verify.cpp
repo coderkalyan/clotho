@@ -180,7 +180,7 @@ private:
             case Tag::CallVirtual:
             case Tag::TaskCallVirtual:
                 check_call(
-                  i, ir_.extra_data<VirtualCallInfo>(p.extra).func, ir_.extra_data<VirtualCallInfo>(p.extra).args);
+                  i, ir_.extra_data<VirtualCallInfo>(p.extra).func, ir_.extra_data<VirtualCallInfo>(p.extra).actuals());
                 return;
             case Tag::Arg:
                 check_arg(i);
