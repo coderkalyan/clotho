@@ -498,6 +498,11 @@ FetchContent_Declare(
   # apart. `logic` and `logic [0:0]`, which slang also calls matching, stay separate
   # classes. Not upstream.
   #
+  # slang-const-eval-struct-default: LRM 7.2.2 initializes variables of an unpacked
+  # struct type with each member's default value. Constant evaluation used Table 7-1
+  # defaults instead, ignoring member defaults for locals and implicit return variables.
+  # Not upstream.
+  #
   # slang-for-type-reference: Annex A footnote 18, a type reference in a variable
   # declaration needs `var`; slang did not ask for it in a `for` initializer. Not
   # upstream.

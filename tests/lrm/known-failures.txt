@@ -482,7 +482,6 @@ bug "structures/net_ignores_defaults" #331 an undriven member of an unpacked-str
 bug "structures/default_array_member" #272 the default value of a type is computed in eight places that disagree
 bug "structures/packed_dimension_signed" #480 treated as signed
 bug "structures/default_of_structure_member" #272 the default value of a type is computed in eight places that disagree
-bug "structures/parameter_from_function" #272 the default value of a type is computed in eight places that disagree
 bug "unions_and_pattern_matching/binding_is_writable" #383 legal code rejected
 bug "unions_and_pattern_matching/bits_of_unpacked_union" #504 illegal code accepted
 bug "unions_and_pattern_matching/compare_unpacked_unions" #504 illegal code accepted
