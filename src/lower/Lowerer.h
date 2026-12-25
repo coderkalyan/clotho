@@ -4763,11 +4763,14 @@ private:
 
     static std::string escape_sv_ident(std::string_view text);
 
-    static std::string generate_path(const Scope* scope, bool escape = false);
+    static std::string generate_path(const Scope* scope);
+
+    // Unescaped generate-block path for signal prefixes and DPI scope names.
+    static std::string plain_generate_path(const Scope* scope);
 
     ScopeName instance_scope() const;
 
-    ScopeName hier_name(bool escape = true) const;
+    ScopeName hier_name() const;
 
     std::string lib_cell_name() const;
 

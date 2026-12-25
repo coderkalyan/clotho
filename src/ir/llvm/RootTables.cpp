@@ -103,7 +103,6 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
             set(ai, RecordPart::FirstDump, 0, b_.getInt32(static_cast<uint32_t>(first_vcd_[ai])));
         }
         set(ai, RecordPart::Name, 0, sym(inst_path_global(ai)));
-        set(ai, RecordPart::HierName, 0, sym(inst_path_global(ai, /*hier=*/true)));
         for (uint32_t k = 0; k < inst.decl.disable_locals.size(); ++k) {
             set(ai, RecordPart::Disable, k, b_.getInt32(inst.decl.disable_locals[k]));
         }

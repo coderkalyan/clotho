@@ -1059,7 +1059,6 @@ struct ValueSweep {
                     // A fresh event handle is a definite 2-state 64-bit word.
                     break;
                 case Inst::Tag::InstPath:
-                case Inst::Tag::HierPath:
                     // A string: no x or z planes.
                     break;
                 case Inst::Tag::EventTriggerNbEvent:

@@ -979,7 +979,7 @@ std::string Lowerer::dpi_scope_text(const Scope& scope) {
         const Symbol& sym = s->asSymbol();
         switch (sym.kind) {
             case SymbolKind::InstanceBody:
-                return generate_path(&scope);
+                return plain_generate_path(&scope);
             case SymbolKind::Package:
                 return std::string(sym.name);
             case SymbolKind::CompilationUnit:

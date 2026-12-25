@@ -57,7 +57,6 @@ struct RuntimeDecls {
     llvm::ArrayType*        proc_pcb_arr_ty  = nullptr;
 
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> inst_path_gvs;
-    ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> inst_hier_path_gvs;
 
     // DPI caller identity globals (LRM 35.8), save/restored around every import-task call.
     // `dpi_in_task_gv` answers 35.8's legality question for any design with DPI tasks.

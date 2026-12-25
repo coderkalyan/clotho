@@ -250,7 +250,6 @@ RecordPlan::RecordPlan(const InstanceTree&       tree,
         set(RecordPart::Bind, kBindFields * inst.externs.size());
         set(RecordPart::FunctionRecord, inst.decl.fn_externs.size());
         set(RecordPart::Name, 1);
-        set(RecordPart::HierName, 1);
         set(RecordPart::DeferGeneration, uses.defer ? processes[region] : 0);
         set(RecordPart::ProcessIndex, uses.processes ? processes[region] : 0);
         set(RecordPart::Program, uses.program ? 1 : 0);

@@ -469,7 +469,7 @@ private:
 
     // The global of root holding the borrowed string handle of the path of the
     // instance anchored at `anchor`, created on first use.
-    llvm::GlobalVariable* inst_path_global(uint32_t anchor, bool hier = false);
+    llvm::GlobalVariable* inst_path_global(uint32_t anchor);
 
     // -- Associative arrays (LRM 7.8, 7.9) --
 

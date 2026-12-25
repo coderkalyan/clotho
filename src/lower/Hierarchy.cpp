@@ -91,8 +91,11 @@ void Lowerer::lower_instance(const InstanceSymbol& inst,
         // arr[i] for an instance array).
         const std::string leaf_hier =
           inst.arrayPath.empty() ? escape_sv_ident(inst.name) : instance_array_element_name(inst, /*escape=*/true);
-        fresh.name      = node_rel_ + std::string(leaf_name);
-        fresh.hier_name = node_hier_rel_ + leaf_hier;
+        fresh.name          = node_rel_ + std::string(leaf_name);
+        std::string escaped = node_hier_rel_ + leaf_hier;
+        if (escaped != fresh.name) {
+            fresh.hier_name = std::move(escaped);
+        }
         fresh.def_name = std::string(inst.getDefinition().name);
         own_scope(body, ir::Owner{ .kind = ir::Owner::Kind::Scope, .index = fresh.id });
         scope_prefix_[fresh.id] = self_prefix;
@@ -246,7 +249,7 @@ std::optional<Lowerer::Home> Lowerer::home_of(const Scope* decl) {
     }
     std::string instance = scope_prefix_.at(owner.index);
     std::string prefix   = instance;
-    if (const std::string blocks = generate_path(decl); !blocks.empty()) {
+    if (const std::string blocks = plain_generate_path(decl); !blocks.empty()) {
         prefix.append(blocks, 1, std::string::npos);
         prefix += '.';
     }

@@ -614,7 +614,7 @@ TEST_CASE("the report names a covergroup by an instance path of any shape") {
         endmodule
     )");
     CHECK(report.find("instance top.an_instance_name_well_past_thirty_bytes_long.cg ") != std::string::npos);
-    CHECK(report.find("instance top.c%d.cg ") != std::string::npos);
+    CHECK(report.find("instance top.\\c%d .cg ") != std::string::npos);
 }
 
 // A declaration initializer builds the covergroup from the module's own

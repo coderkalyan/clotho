@@ -19,7 +19,10 @@ namespace clotho::ir {
 struct Instance {
     const InstanceScope& decl;
     std::string          path;      // its hierarchical name, from the top
-    std::string          hier_path; // as `%m` prints it, with escaped identifiers kept (LRM 23.6)
+    std::string          hier_path; // as `%m` prints it (LRM 23.6); empty when equal to `path`
+    const std::string&   escaped_path() const {
+        return hier_path.empty() ? path : hier_path;
+    }
     // The signals it defines, in its unit's order.
     std::span<const Signal> signals;
     // The signals its unit's code imports, in the unit's order without those that name no
