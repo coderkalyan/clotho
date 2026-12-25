@@ -2320,6 +2320,9 @@ private:
     void collapse_port_net(const PortConnection& pc, const NetSymbol& internal, const NetSymbol& external, ir::Signal target);
 
     void finalize_sim_nets();
+    // An `interconnect` port has no net type of its own (LRM 6.6.8): a dump
+    // gives that of the net it is merged with, final once finalize_sim_nets ran.
+    void describe_interconnect_ports();
 
     // A net's own net delay (LRM 28.16): its single delay-value expression and the
     // multipliers of the time unit of the module that declares the net (LRM 3.14.1),
@@ -2363,9 +2366,16 @@ private:
 
     ir::Signal declare_local(const ValueSymbol& vs);
 
+    // What the declaration of `sym` tells a dump beyond its IR type.
+    static ir::types::VcdDecl vcd_decl_of(const ValueSymbol& sym);
+    // Sets what every signal of a declared variable or net takes from `sym`,
+    // declared in `decl`: SignalInfo::is_event, ::vcd and ::dump_scope.
+    void describe_declaration(ir::SignalInfo& info, const ValueSymbol& sym, const Scope* decl);
     // The scopes below its instance that a variable declared in `decl` is dumped
     // in (SignalInfo::dump_scope), outermost first.
-    std::vector<ir::DumpScope> dump_scope_of(const Scope* decl, const slang::ast::Type& type);
+    std::vector<ir::DumpScope> dump_scope_of(const Scope*            decl,
+                                             const slang::ast::Type& type,
+                                             ir::types::VcdVarType   declared);
     uint32_t                   unnamed_block_ordinal(const slang::ast::StatementBlockSymbol& block);
 
     static bool is_const_table_symbol(const ValueSymbol& s);
@@ -6690,6 +6700,9 @@ private:
     // and final once Collect ends (finalize_sim_nets). A signal absent here is
     // reached through no inout port: its net type is the declared one.
     ankerl::unordered_dense::map<uint32_t, SimNet> sim_nets_;
+    // The entries of Attribution::port_aliases of `interconnect` ports, whose
+    // var_type is the simulated net's (describe_interconnect_ports).
+    std::vector<size_t> interconnect_ports_;
     // report_once's keys.
     ankerl::unordered_dense::set<std::string>   reported_once_;
     ankerl::unordered_dense::set<const Symbol*> reported_decls_;

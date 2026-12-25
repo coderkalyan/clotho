@@ -1053,17 +1053,16 @@ uint32_t rt_readmem(const char*    path_buf,
 
 // rt_vcd_row flags of a variable: bit 0 four-state (has x/z; clear for a 2-state
 // `{ iW }` slot, whose single iW word is read as the value, with must == may and no z
-// plane), bit 1 net (`wire` vs `reg` var), bit 2 real (the value word is an IEEE-754
-// bit pattern -- `$var real`, dumped as `r<decimal>`; width 64 double / 32
-// shortreal), bit 3 event (`$var event 1`, dumped as the bare pulse `1<id>` at each
-// trigger; `mm` is the address of the event variable rather than a value slot, and
-// `z` is null), bit 4 hidden (registered for the identifier code an alias row names,
-// with no `$var` line of its own: storage only an alias declares).
+// plane), bit 1 real (the value word is an IEEE-754 bit pattern, dumped as
+// `r<decimal>`; width 64 double / 32 shortreal), bit 2 event (dumped as the bare
+// pulse `1<id>` at each trigger; `mm` is the address of the event variable rather
+// than a value slot, and `z` is null), bit 3 hidden (registered for the identifier
+// code an alias row names, with no `$var` line of its own: storage only an alias
+// declares).
 #define RT_VCD_FLAG_FOUR_STATE 1u
-#define RT_VCD_FLAG_NET        2u
-#define RT_VCD_FLAG_REAL       4u
-#define RT_VCD_FLAG_EVENT      8u
-#define RT_VCD_FLAG_HIDDEN     16u
+#define RT_VCD_FLAG_REAL       2u
+#define RT_VCD_FLAG_EVENT      4u
+#define RT_VCD_FLAG_HIDDEN     8u
 
 // The scope_type of a `$scope` (LRM 21.7.2.1).
 #define RT_VCD_SCOPE_MODULE   0u
@@ -1087,6 +1086,11 @@ uint32_t rt_readmem(const char*    path_buf,
 //   ALIAS    one more reference name for the variable of dump-var index `index`
 //            (registered before or after this row): a $var line on that variable's
 //            identifier code, which LRM 21.7.2.3 allows. `width` / `flags` as VAR.
+//            A one-bit variable is a scalar to a name with no range and a vector
+//            to one with a range, which write its values differently (21.7.2.2),
+//            so those that differ from the variable get a second code.
+// VAR, ARRAY and ALIAS rows also give what the $var line says of the declaration:
+// `var_type`, and `range`, the index range `[msb:lsb]` of a vector or else empty.
 #define RT_VCD_ROW_SCOPE   0u
 #define RT_VCD_ROW_UPSCOPE 1u
 #define RT_VCD_ROW_VAR     2u
@@ -1107,7 +1111,9 @@ typedef struct rt_vcd_row {
     int64_t        right;
     // The number rt_vcd_touch knows the variable by. The design assigns it, and
     // registration asserts that it numbers the variables the same way.
-    uint32_t index;
+    uint32_t    index;
+    const char* var_type;
+    const char* range;
 } rt_vcd_row;
 
 // $dumpfile: record the output path. When `forward` is 0 the path is a right-
