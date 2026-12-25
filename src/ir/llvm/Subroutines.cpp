@@ -179,6 +179,8 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     const auto build_member = [&](uint32_t m) {
         cur_proc_scope_ = all[m].scope;
         begin_member(all[m].ir);
+        member_.caller          = all[m].caller;
+        member_.checks_schedule = all[m].checks_schedule;
         build_str_temps();
         build_dynarr_temps();
         build_agg_elem_temps();
@@ -949,6 +951,8 @@ void BodyEmitter::begin_subroutine(FunctionId id) {
 
     fn_ = design_.fn_decls_[static_cast<uint32_t>(id)];
     begin_member(f.ir);
+    member_.caller          = f.caller;
+    member_.checks_schedule = f.checks_schedule;
 
     llvm::Argument* const record = fn_->getArg(sig_->record);
     if (own_anchor_ != SignalSlot::no_anchor) {

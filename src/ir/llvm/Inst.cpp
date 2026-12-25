@@ -15,7 +15,12 @@ void BodyEmitter::lower_region(std::span<const Index> region) {
         const uint32_t outer_inst = std::exchange(gen_inst_, static_cast<uint32_t>(i));
         const uint32_t outer_seq  = std::exchange(gen_seq_, 0);
         try {
+            const bool         guarded = member_.caller != CallerKind::Allowed || member_.checks_schedule;
+            llvm::Value* const outer   = guarded ? emit_schedule_guard(i) : nullptr;
             lower_inst(i);
+            if (outer != nullptr) {
+                b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, outer });
+            }
         } catch (BackendError& e) {
             // Only fill an empty span so an inner instruction keeps its location.
             if (!e.span.valid()) {

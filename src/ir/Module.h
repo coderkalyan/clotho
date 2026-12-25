@@ -300,6 +300,21 @@ struct WaitEvent {
 
 // One lowered process plus the metadata the IR body itself does not carry: how
 // it is activated and the wait events that wake it.
+// What makes the thread that runs a body one that may not schedule an event: LRM 13.4.4
+// lets only a thread of an initial or always procedure call a function that does
+// (ir/Schedules.h).
+enum class CallerKind : uint8_t {
+    Allowed,
+    StaticInit,
+    Sampling,
+    Observed,
+    ClockDrive,
+    Final,
+    Continuous,
+    EventControl,
+    Postponed,
+};
+
 struct Process {
     // Whether the process runs once at startup or re-arms on its wait events.
     Activation activation = Activation::Always;
@@ -376,6 +391,11 @@ struct Process {
     // initial nor an always procedure and runs after the drain has ended (a child
     // pushed there could never be resumed). Read by check_spawn_roots.
     bool spawn_root = false;
+    // Set where this body may reach a scheduling statement and its thread may not: the
+    // backend names the thread around each call, for that statement to test.
+    CallerKind caller = CallerKind::Allowed;
+    // This body writes a `fork` that stops the run if its thread may not.
+    bool checks_schedule = false;
     // Drives the net that an event control over an expression waits on (Lowerer::synth_event_net).
     // The backend evaluates it at each change of an operand rather than queueing it, so that the
     // net changes while the write that changed it is still running (LRM 9.4.2).
@@ -722,6 +742,12 @@ struct Function {
     bool   takes_iface_ctx = false;
     Signal ctx_member{ 0 };
     // True for a task: lowered as a coroutine that may suspend on timing controls.
+    // As Process::caller, for a body the runtime calls with no thread of its own ($strobe and
+    // $monitor arguments).
+    CallerKind caller = CallerKind::Allowed;
+    // A forbidden thread may run this body, so each statement in it that schedules an event
+    // tests for one.
+    bool checks_schedule = false;
     bool is_task = false;
     // True for a synthetic fork-child body (LRM 9.3.2): a coroutine spawned at a
     // `fork`, whose completion epilogue decrements a shared join record and wakes
@@ -1205,6 +1231,22 @@ public:
 
     void set_signal_type(Signal s, Ref type) {
         signals_[static_cast<uint32_t>(s)].type = type;
+    }
+
+    void set_process_caller(size_t process, CallerKind kind) {
+        processes_[process].caller = kind;
+    }
+
+    void set_process_checks_schedule(size_t process) {
+        processes_[process].checks_schedule = true;
+    }
+
+    void set_function_caller(FunctionId id, CallerKind kind) {
+        functions_[static_cast<uint32_t>(id)].caller = kind;
+    }
+
+    void set_function_checks_schedule(FunctionId id) {
+        functions_[static_cast<uint32_t>(id)].checks_schedule = true;
     }
 
     void mark_clocking_pend(Signal s) {

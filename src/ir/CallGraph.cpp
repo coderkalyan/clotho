@@ -126,7 +126,7 @@ CallGraph::CallGraph(const Module& mod, bool complete)
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
             const auto           i   = static_cast<Index>(k);
             const Inst::Payload& p   = ir.payload(i);
-            const auto           add = [&](uint32_t set, EdgeKind kind) { sites_.push_back({ ir.loc(i), set, kind }); };
+            const auto add = [&](uint32_t set, EdgeKind kind) { sites_.push_back({ i, ir.loc(i), set, kind }); };
             switch (ir.tag(i)) {
                 case Inst::Tag::Call:
                     add(set_of(ir.extra_data<CallInfo>(p.extra).func), EdgeKind::Direct);
@@ -196,7 +196,7 @@ CallGraph::CallGraph(const Module& mod, bool complete)
         const Function& fn = mod.function(static_cast<FunctionId>(f));
         scan(fn.ir);
         if (fn.is_dpi && exports != kNoSet) {
-            sites_.push_back({ SourceLoc{ 0 }, exports, EdgeKind::DpiExport });
+            sites_.push_back({ kNoIndex, SourceLoc{ 0 }, exports, EdgeKind::DpiExport });
         }
         end_body();
     }
@@ -271,7 +271,7 @@ std::vector<bool> CallGraph::reach(std::vector<FunctionId> seeds, EdgeKind mask)
 }
 
 std::vector<bool> CallGraph::reached_by(std::span<const FunctionId> seeds, EdgeKind mask) const {
-    const std::vector<FunctionId> found = reaching(seeds, mask, Reach::May);
+    const std::vector<FunctionId> found = reaching(seeds, mask);
     std::vector<bool>             seen(found.size());
     for (size_t f = 0; f < found.size(); ++f) {
         seen[f] = found[f] != kNoFunction;
@@ -279,7 +279,7 @@ std::vector<bool> CallGraph::reached_by(std::span<const FunctionId> seeds, EdgeK
     return seen;
 }
 
-std::vector<FunctionId> CallGraph::reaching(std::span<const FunctionId> seeds, EdgeKind mask, Reach how) const {
+std::vector<FunctionId> CallGraph::reaching(std::span<const FunctionId> seeds, EdgeKind mask) const {
     const size_t nfn = mod_.function_count();
     // Per set a call in `mask` uses, the functions that make such a call, and per function
     // the sets it is in.
@@ -298,12 +298,8 @@ std::vector<FunctionId> CallGraph::reaching(std::span<const FunctionId> seeds, E
             callers[site.set].push_back(static_cast<uint32_t>(f));
         }
     }
-    // Per set, how many more of its members a call of it waits for.
-    std::vector<uint32_t> waiting(sets_.size());
-    for (size_t s = 0; s < sets_.size(); ++s) {
-        waiting[s] = how == Reach::May ? 1 : sets_[s].count;
-    }
 
+    std::vector<bool>       expanded(sets_.size(), false);
     std::vector<FunctionId> found(nfn, kNoFunction);
     std::vector<uint32_t>   work;
     const auto              visit = [&](uint32_t f, FunctionId seed) {
@@ -319,7 +315,8 @@ std::vector<FunctionId> CallGraph::reaching(std::span<const FunctionId> seeds, E
         const uint32_t f = work.back();
         work.pop_back();
         for (const uint32_t s : member_of[f]) {
-            if (waiting[s] != 0 && --waiting[s] == 0) {
+            if (!expanded[s]) {
+                expanded[s] = true;
                 for (const uint32_t caller : callers[s]) {
                     visit(caller, found[f]);
                 }

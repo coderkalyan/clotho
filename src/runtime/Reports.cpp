@@ -715,6 +715,27 @@ void rt_internal::mem_load_report(const rt_loc*      site,
       reinterpret_cast<uint64_t>(site) * 2, report_cap, "further warnings from this call are suppressed", make);
 }
 
+// ---- A thread that may not schedule an event (LRM 13.4.4) ----
+
+extern "C" const rt_caller* rt_caller_swap(rt_wheel* wheel, const rt_caller* caller) {
+    return std::exchange(rt_internal::state_of(wheel)->caller, caller);
+}
+
+extern "C" void rt_schedule_check(rt_wheel* wheel, const rt_loc* site, uint32_t is_fork) {
+    const rt_caller* const caller = rt_internal::state_of(wheel)->caller;
+    if (caller == nullptr || (caller->forks_only != 0 && is_fork == 0)) {
+        return;
+    }
+    fatal_report({ .kind     = ReportKind::Fatal,
+                   .headline = fmt::format("a statement that schedules an event was reached in a function called "
+                                           "from {}",
+                                           caller->name),
+                   .loc      = site,
+                   .notes    = { fmt::format("at {}; only a thread of an initial or always procedure may call a "
+                                             "function that schedules an event (LRM 13.4.4)",
+                                             time_text(rt_wheel_now(wheel))) } });
+}
+
 // ---- Null class-handle dereference (LRM 8.4) ----
 
 extern "C" void rt_null_handle(const rt_null_site* site, uint64_t now) {

@@ -46,12 +46,9 @@ constexpr bool intersects(EdgeKind a, EdgeKind b) {
 // No function.
 inline constexpr FunctionId kNoFunction{ UINT32_MAX };
 
-// How a call reaches the seeds of a closure: when one of the bodies it can run does, or when
-// all of them do. A call that can run none reaches nothing.
-enum class Reach : uint8_t { May, Must };
-
 // One instruction of a body that can run other bodies, or one kind of them for a virtual call.
 struct CallSite {
+    Index     at; // the instruction; invalid for a DPI import's export edge
     SourceLoc loc;
     uint32_t  set; // CallGraph::targets
     EdgeKind  kind;
@@ -67,6 +64,11 @@ public:
     std::span<const CallSite> sites(FunctionId from) const;
     std::span<const CallSite> sites(const Process& from) const;
 
+    // The number of target sets, which CallSite::set indexes.
+    size_t set_count() const {
+        return sets_.size();
+    }
+
     // What a site can run.
     std::span<const FunctionId> targets(const CallSite& site) const;
 
@@ -80,9 +82,9 @@ public:
     // Functions from which a seed is reachable over edges in `mask`, seeds included.
     std::vector<bool> reached_by(std::span<const FunctionId> seeds, EdgeKind mask) const;
 
-    // Per function, a seed that running it reaches over calls in `mask`, or kNoFunction. A
+    // Per function, a seed that running it may reach over calls in `mask`, or kNoFunction. A
     // seed reaches itself.
-    std::vector<FunctionId> reaching(std::span<const FunctionId> seeds, EdgeKind mask, Reach how) const;
+    std::vector<FunctionId> reaching(std::span<const FunctionId> seeds, EdgeKind mask) const;
 
 private:
     // A slice of targets_.

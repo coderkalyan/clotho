@@ -1,5 +1,6 @@
 
 #include "ir/Printer.h"
+#include "ir/Schedules.h"
 #include "ir/llvm/BodyEmitter.h"
 #include "ir/llvm/EncodingCheck.h"
 
@@ -223,6 +224,27 @@ llvm::Constant* BodyEmitter::null_site_global(const SourceText& at, NullKind kin
     return new llvm::GlobalVariable(env_->llmod, rec, /*isConstant=*/true,
                                     llvm::GlobalValue::PrivateLinkage, init,
                                     "clotho.null.site");
+}
+
+llvm::Value* BodyEmitter::emit_schedule_guard(Index i) {
+    const Inst::Tag t     = ir_->tag(i);
+    const bool      fork  = t == Inst::Tag::Fork;
+    llvm::Value*    outer = nullptr;
+    if (member_.caller != CallerKind::Allowed && (fork || t == Inst::Tag::Call || t == Inst::Tag::CallVirtual ||
+                                                  t == Inst::Tag::TaskCall || t == Inst::Tag::TaskCallVirtual)) {
+        const CallerDesc& desc = describe(member_.caller);
+        auto* const       name = b_.CreateGlobalString(desc.name, "clotho.caller.name", 0, &env_->llmod);
+        auto* const       init =
+          llvm::ConstantStruct::getAnon({ llvm::cast<llvm::Constant>(name), b_.getInt32(desc.forks_only ? 1 : 0) });
+        auto* const record = new llvm::GlobalVariable(
+          env_->llmod, init->getType(), /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, "clotho.caller");
+        outer = b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, record });
+    }
+    // A process's other stores are its own, not a function's: only its `fork` is judged.
+    if (member_.checks_schedule && (cur_fn_ != nullptr ? schedules_event(mod_, *ir_, i) : fork)) {
+        b_.CreateCall(RUNTIME_FN(rt_schedule_check), { wheel_, loc_global(loc_text(i)), b_.getInt32(fork ? 1 : 0) });
+    }
+    return outer;
 }
 
 // LRM 8.4.

@@ -1400,6 +1400,10 @@ private:
     llvm::Constant* null_site_global(const SourceText& at, NullKind kind);
 
     void emit_null_handle_check(llvm::Value* handle, Index at, NullKind kind = NullKind::Class);
+    // LRM 13.4.4, ahead of instruction `i` of a marked body. Names this thread for a call or a
+    // `fork` in a body that names one, returning the name to restore after it, else null;
+    // and stops the run at a statement that schedules an event if the thread may not.
+    llvm::Value* emit_schedule_guard(Index i);
 
     llvm::Constant* ref_site_global(const SourceText& at, std::string_view formal);
 

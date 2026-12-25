@@ -122,6 +122,8 @@ std::vector<uint64_t> DesignEmitter::subroutine_key(uint32_t f, const std::vecto
     key.push_back(queries_->is_shared_home_fn(id) ? 1 : 0);
     key.push_back(queries_->fn_owns_rng(static_cast<FunctionId>(f)) ? 1 : 0);
     key.push_back(program_exit_relation(id, home.instance));
+    const Function& fn = mod_.function(id);
+    key.push_back(static_cast<uint64_t>(fn.caller) << 1 | (fn.checks_schedule ? 1 : 0));
     std::vector<FunctionId> callees;
     queries_->call_graph().callees(id, kNamedEdges, callees);
     for (const FunctionId c : callees) {
@@ -141,7 +143,9 @@ std::vector<uint64_t> DesignEmitter::group_key(uint32_t g, uint32_t anchor) cons
     std::vector<uint64_t> key = code_key(anchor);
     std::vector<FunctionId> callees;
     for (const uint32_t p : sched_state_.groups[g]) {
-        queries_->call_graph().callees(mod_.processes()[p], kNamedEdges, callees);
+        const Process& proc = mod_.processes()[p];
+        queries_->call_graph().callees(proc, kNamedEdges, callees);
+        key.push_back(static_cast<uint64_t>(proc.caller) << 1 | (proc.checks_schedule ? 1 : 0));
     }
     key.push_back(callees.size());
     for (const FunctionId c : callees) {
