@@ -240,6 +240,21 @@ TEST_CASE("a shortreal ** operand of a real expression is a real power (LRM 11.8
     CHECK(out == "10\n28\n244\n82\n9\n10\n10\n1 1\n10\n9\n10\n8 32\n");
 }
 
+// LRM 11.4.11: for a nonintegral result, arms that are logically equivalent give either one,
+// and other arms give the Table 7-1 value of the result type, 0.0 for real. A constant ?: follows
+// the same rule as the run-time one.
+TEST_CASE("a constant ?: of real arms with an ambiguous condition follows LRM 11.4.11") {
+    const std::string out = run_capture(R"(
+        module t;
+            localparam real A = 1'bx ? 3.0 : 3.0;
+            localparam real B = 1'bx ? 3.0 : 4.0;
+            localparam shortreal C = 1'bx ? shortreal'(2.5) : shortreal'(2.5);
+            initial $display("%g %g %g", A, B, C);
+        endmodule
+    )");
+    CHECK(out == "3 0 2.5\n");
+}
+
 TEST_CASE("%h / %o / %b / %x of a real round like %d, then format in that base") {
     // Table 21-1 gives %d/%h/%x/%o/%b a common integral operand, and LRM
     // 21.2.1.2 converts a real argument to it by the LRM 6.12.1 rule: round

@@ -3541,7 +3541,7 @@ a string wherever it stands, so `v = {{0{"a"}}, "bc"}` with a vector `v` needs a
 11.4.12.1 allows a zero replication beside a sized operand for parameterized code.
 - `s = c ? "yes" : "no";` gives `"no"` for a false `c` and `""` for an unknown one: each literal is
 assigned to a string. `{s, c ? "a" : "b"}` is legal too. Against it, 11.4.11 alone gives an
-integral value, which would need a cast. Deviation: Clotho merges the literals' bits (#756).
+integral value, which would need a cast.
 
 Ruled by the LRM judges (Inferred).
 
