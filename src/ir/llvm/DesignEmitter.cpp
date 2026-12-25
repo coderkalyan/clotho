@@ -294,7 +294,7 @@ llvm::Value* BodyEmitter::intra_id_value(const LValue& lv) {
     if (lv.vif_ctx != nullptr) {
         return b_.getInt32(design_.intra_idx(lv.sig));
     }
-    return id_value(lv.sig, IdFamily::Intra, design_.intra_idx(lv.sig));
+    return id_value(lv.sig, IdFamily::Intra, design_.intra_list(lv.sig));
 }
 
 // LRM 15.5.5.1. Assigned on first use for declared events.

@@ -882,6 +882,8 @@ void DesignEmitter::assign_id_fields() {
                     rep = id_val_[si][f];
                 }
             }
+            // A scalar's delayed updates go to one list however it is written (intra_list).
+            const bool one_list = f == static_cast<uint32_t>(IdFamily::Intra);
             for (const Signal sig : member) {
                 const auto si = static_cast<uint32_t>(sig);
                 if (slots_[si].vif_rec && id_val_[si][f] == no_id) {

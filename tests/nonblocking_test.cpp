@@ -462,3 +462,35 @@ TEST_CASE("a delayed nonblocking write through a handle wakes a wait on the inst
         endmodule
     )") == "a 3 4 value 2\nb 2 value 7\n");
 }
+
+// LRM 4.6 b), 10.4.2, 25.9. Delayed updates of one variable take effect in the order their
+// statements executed, whether each writes it by name, through a port or through a handle.
+TEST_CASE("delayed nonblocking writes by name and through a handle keep their order") {
+    CHECK(run_capture(R"(
+        interface bus;
+          int d = 0, e = 0;
+          bit clk = 0;
+          task put(int k); d <= #1 k; endtask
+          task put_at(int k); e <= @(posedge clk) k; endtask
+        endinterface
+        module drv(bus p); initial #5 p.d <= #2 7; endmodule
+        module top;
+          bus a(); bus b();
+          drv u(b);
+          virtual bus v = b;
+          int t;
+          always @(b.d) t = $time;
+          initial begin
+            v.put(1); v.d <= #1 2;
+            #2 $display("%0d %0d %0d", a.d, b.d, t);
+            b.d <= #1 3; v.d <= #1 4;
+            #2 $display("%0d %0d %0d", a.d, b.d, t);
+            #2; v.d <= #1 8;
+            #2 $display("%0d %0d %0d", a.d, b.d, t);
+            v.put_at(5); v.e <= @(posedge b.clk) 6;
+            #1 b.clk = 1;
+            #1 $display("%0d %0d", a.e, b.e);
+          end
+        endmodule
+    )") == "0 2 1\n0 4 3\n0 8 7\n0 6\n");
+}

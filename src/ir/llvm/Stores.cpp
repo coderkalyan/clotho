@@ -666,6 +666,14 @@ uint32_t DesignEmitter::intra_idx(Signal sig) const {
     return static_cast<uint32_t>(it - intra_nba_sigs_.begin());
 }
 
+uint32_t DesignEmitter::intra_list(Signal sig) const {
+    const uint32_t shared = id_val_[static_cast<uint32_t>(sig)][static_cast<uint32_t>(IdFamily::Intra)];
+
+    const SignalSlot& s = slot_of(sig);
+
+    return s.intra_ptr && !s.is_array && shared != no_id ? shared : intra_idx(sig);
+}
+
 bool DesignEmitter::is_intra_target(Signal sig) const {
     return std::find(intra_nba_sigs_.begin(), intra_nba_sigs_.end(), sig) != intra_nba_sigs_.end();
 }
