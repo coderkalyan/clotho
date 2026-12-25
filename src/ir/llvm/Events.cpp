@@ -57,7 +57,7 @@ void BodyEmitter::emit_wait_suspend(const TracePark& park) {
 //
 // Flag arming: a waker reads the flag before pushing, so it must be 0 before suspending. A
 // statically subscribed body must not park here: its static entry reads the same flag and would
-// spuriously wake it at this park (B51).
+// spuriously wake it at this park.
 //
 // Multi-signal eager removal: on resume the firing bucket is cleared but others still hold the
 // stale entry; without removal they would spuriously wake and overflow in a loop.
@@ -111,9 +111,9 @@ void BodyEmitter::lower_wait_edges(std::span<const WaitEdge> events, const Sourc
 
 // Store 0 to the wake word so a waker of the queue sees "not queued" and pushes this activation.
 // A statically subscribed body must not call this: its static entry reads the word and would
-// spuriously wake it at this park (B51).
+// spuriously wake it at this park.
 void BodyEmitter::emit_arm_wake_word() {
-    assert(!static_sub_body_ && "a statically subscribed body parks where its own static entry wakes it (B51): "
+    assert(!static_sub_body_ && "a statically subscribed body parks where its own static entry wakes it: "
                                 "the op is missing TagInfo::arms_wake");
     b_.CreateStore(b_.getInt64(0), sched_ptr_);
 }

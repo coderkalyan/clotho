@@ -877,7 +877,7 @@ property's any-change notifier in the object, a signal's bucket) and, on each wa
 every term with its sample: a change of value, or for `posedge`, `negedge` and `edge` the
 Table 9-2 edge of bit 0, with the term's own `iff` evaluated at that point. The list resumes
 when any term fires. Deviation: a wake does not say which source woke it, so a change that
-reverts before the waiter runs is missed (docs/design/scheduler-rules.md R9), though 9.4.2 detects
+reverts before the waiter runs is missed, though 9.4.2 detects
 "any change in the value of the expression". That is why a list
 mixing such a term, one that reads a property or a member inside a larger expression, with
 a signal or an event is refused for now: the signal's and the event's

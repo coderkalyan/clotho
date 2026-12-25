@@ -286,7 +286,7 @@ extern "C" void* rt_intra_alloc(uint32_t idx, uint32_t stride) {
 extern "C" void rt_intra_cb(rt_timer* timer, void* /*ctx*/) {
     // The record base is the timer (timer at offset 0), so recover it by cast.
 #ifdef CLOTHO_EXTRA_ASSERTS
-    // The update this record armed is created now (docs/design/scheduler-trace.md, `nba_create`).
+    // The update this record armed is created now.
     rt_trace_nba_release(timer, RT_TRACE_NBA_TIMER, 0);
 #endif
     intra_ready_push(reinterpret_cast<rt_intra_rec*>(timer));
@@ -355,7 +355,7 @@ uint64_t inertial_decide(uint32_t idx, uint32_t same_as_pending, uint32_t same_a
 extern "C" uint64_t rt_inertial_decide(uint32_t idx, uint32_t same_as_pending, uint32_t same_as_cur) {
     const uint64_t epoch = inertial_decide(idx, same_as_pending, same_as_cur);
 #ifdef CLOTHO_EXTRA_ASSERTS
-    // Whether this is LRM 10.3.3 is the trace's to say (docs/design/scheduler-trace.md, R16).
+    // Whether this is LRM 10.3.3 is the trace's to say (TraceCheck.cpp, R16).
     rt_trace_inertial_decide(idx, same_as_pending, same_as_cur, epoch);
 #endif
     return epoch;
@@ -530,7 +530,7 @@ extern "C" void rt_intra_release(uint32_t idx, uint32_t n) {
     void* const* recs = site.ready.data();
     for (uint32_t i = 0; i < n; ++i) {
 #ifdef CLOTHO_EXTRA_ASSERTS
-        // An inertial record this commit applied (docs/design/scheduler-trace.md, R16).
+        // An inertial record this commit applied (TraceCheck.cpp, R16).
         rt_trace_inertial_applied(recs[i]);
 #endif
         site.freelist.push_back(recs[i]);
@@ -699,7 +699,7 @@ extern "C" int rt_wheel_advance(rt_wheel* wheel, void* ctx) {
         }
     }
 #ifdef CLOTHO_EXTRA_ASSERTS
-    // The scheduler trace's checker found a violation (docs/design/scheduler-trace.md): the
+    // The scheduler trace's checker found a violation (TraceCheck.cpp): the
     // run ends here, before any consequence of it, without the finals.
     if (rt_trace_halted() != 0) [[unlikely]] {
         g_halt = Halt::Trace;
@@ -1039,7 +1039,7 @@ int32_t g_run_status = 0;
 constexpr int32_t kInterruptedStatus = 130;
 
 #ifdef CLOTHO_EXTRA_ASSERTS
-// The exit status of a run the scheduler trace's checker ended (docs/design/scheduler-trace.md):
+// The exit status of a run the scheduler trace's checker ended (TraceCheck.cpp):
 // its own, so that a script tells it from a design's `$fatal` (1) and from an interrupt.
 constexpr int32_t kTraceViolationStatus = 99;
 

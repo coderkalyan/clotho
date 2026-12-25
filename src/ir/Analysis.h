@@ -124,7 +124,7 @@ struct ProcessFacts {
     bool simple_always = false;
     // Holds an op with TagInfo::arms_wake: the process parks at a control where its own wake
     // word is armed. An `always` with a leading list and this shape is not subscribed
-    // statically (S1); it waits at its head (DesignEmitter::waits_at_head).
+    // statically; it waits at its head (DesignEmitter::waits_at_head).
     bool arms_wake = false;
     // Carries a deferred immediate assertion (`Severity` with defer set). Needed
     // per process, not just design-wide: the backend also asks this per fusion

@@ -1,10 +1,10 @@
-// The scheduler trace's checker (docs/design/scheduler-trace.md): whether the build plants the
-// events at all, the predicates of rule R5 over event sequences, the report of a violation, a
-// run that breaks a rule, and the suite's known list.
+// The scheduler trace's checker (src/runtime/TraceCheck.cpp): whether the build plants the
+// events at all, the predicates of the rules over event sequences, the report of a violation,
+// a run that breaks a rule, and the suite's known list.
 //
 // A design cannot break a rule of the scheduler while the scheduler keeps it: a violation is a
 // Clotho bug. So the predicates are tested over the events directly -- the sequences of the bugs
-// the checker exists for (docs/design/scheduler-rules.md), which stay proven after the bugs
+// the checker exists for, which stay proven after the bugs
 // are fixed -- and the run-ending mechanics through a design whose DPI-C import reports one
 // event the scheduler never made.
 
@@ -147,8 +147,8 @@ bool has(std::string_view text, std::string_view part) {
     return text.find(part) != std::string_view::npos;
 }
 
-// The always of scheduler-rules.md as the scheduler runs it with the B51 fix: it waits at its
-// head for `clk` as a dynamic waiter, and parks mid-body at `@(posedge done)`.
+// `always @(posedge clk)` with `@(posedge done)` in its body, as the scheduler runs it: it waits
+// at its head for `clk` as a dynamic waiter, and parks mid-body at `@(posedge done)`.
 void head_wait(void* a) {
     rt_trace_waits_for(a, &clk, "clk", RT_TRACE_POS, nullptr);
     rt_trace_park(a, &kHead, 0);
@@ -189,9 +189,9 @@ TEST_CASE("trace check: an always that waits at its head and parks mid-body brea
     CHECK(rule().empty());
 }
 
-// B51: the always was subscribed to clk statically and parked at @(posedge done), so the next
+// The always was subscribed to clk statically and parked at @(posedge done), so the next
 // posedge of clk woke it at a control that does not list clk.
-TEST_CASE("trace check: a static subscription that wakes an activation parked mid-body is flagged (B51)") {
+TEST_CASE("trace check: a static subscription that wakes an activation parked mid-body is flagged") {
     rt_trace_begin();
     void*                 a     = &proc_a;
     const rt_trace_entry  sub[] = { { &clk, "clk", RT_TRACE_POS, nullptr } };
@@ -245,8 +245,8 @@ TEST_CASE("trace check: a static wake of an activation parked at an event contro
     CHECK(has(rt_trace_report(), "not parked at its static control"));
 }
 
-// B3 and B44: an activation pushed twice before it runs.
-TEST_CASE("trace check: a wake of a queued activation is flagged (B3, B44)") {
+// An activation pushed twice before it runs.
+TEST_CASE("trace check: a wake of a queued activation is flagged") {
     rt_trace_begin();
     void* a = &proc_a;
     rt_trace_spawn(a, &kProcess, nullptr);
@@ -260,8 +260,8 @@ TEST_CASE("trace check: a wake of a queued activation is flagged (B3, B44)") {
     CHECK(has(rt_trace_report(), "already queued"));
 }
 
-// B13 and B44: a `disable` wakes an activation parked on a #delay, and its timer wakes it again.
-TEST_CASE("trace check: a force wake and then the timer's wake of one park is flagged (B13, B44)") {
+// A `disable` wakes an activation parked on a #delay, and its timer wakes it again.
+TEST_CASE("trace check: a force wake and then the timer's wake of one park is flagged") {
     rt_trace_begin();
     void* a = &proc_a;
     rt_trace_spawn(a, &kProcess, nullptr);
@@ -276,8 +276,8 @@ TEST_CASE("trace check: a force wake and then the timer's wake of one park is fl
     CHECK(has(rt_trace_report(), "already queued"));
 }
 
-// B13: the second wake reaches the activation after it ran to its end, and its frame is gone.
-TEST_CASE("trace check: an activation that ended gets no wake and no dispatch (B13)") {
+// The second wake reaches the activation after it ran to its end, and its frame is gone.
+TEST_CASE("trace check: an activation that ended gets no wake and no dispatch") {
     rt_trace_begin();
     void* a = &proc_a;
     rt_trace_spawn(a, &kProcess, nullptr);
@@ -318,9 +318,9 @@ TEST_CASE("trace check: a spawn reuses the address of an activation that ended")
     CHECK(rt_trace_halted() == 0);
 }
 
-// B28 and B32: a child that runs inline on its parent's stack ends the block the parent is in, and
+// A child that runs inline on its parent's stack ends the block the parent is in, and
 // the force wake pushes the parent while it is running.
-TEST_CASE("trace check: a wake of the parent that runs a child inline is flagged (B28, B32)") {
+TEST_CASE("trace check: a wake of the parent that runs a child inline is flagged") {
     rt_trace_begin();
     void* parent = &proc_a;
     void* child  = &proc_b;
@@ -455,7 +455,7 @@ TEST_CASE("trace check: a run starts clean and the counts only grow") {
 // Each sequence below is the events the scheduler and the generated code report, with the stores of
 // the NBA commit made by hand between the beginning and the end of a pass. The commit that follows
 // creation order leaves a target as the order says; the commit of each bug the rules exist for
-// (docs/design/scheduler-rules.md) leaves it as that bug did, and the checker names the rule.
+// leaves it as that bug did, and the checker names the rule.
 
 namespace {
 
@@ -533,8 +533,8 @@ TEST_CASE("trace check: the updates of a pass land in creation order and the slo
     CHECK(after.nba_passes == before.nba_passes + 1);
 }
 
-// B9 and B22: a zero delay is a plain NBA, so it is performed in the order its statement executed.
-TEST_CASE("trace check: a zero delay and a plain NBA to one target commit in the order they executed (B9, B22)") {
+// A zero delay is a plain NBA, so it is performed in the order its statement executed.
+TEST_CASE("trace check: a zero delay and a plain NBA to one target commit in the order they executed") {
     for (int zero_first = 0; zero_first < 2; ++zero_first) {
         for (int right = 0; right < 2; ++right) {
             rt_trace_begin();
@@ -554,9 +554,9 @@ TEST_CASE("trace check: a zero delay and a plain NBA to one target commit in the
     }
 }
 
-// B38: `x <= #1 1; #1; x <= 2;`. The timer released the first update at the top of the slot, before
+// `x <= #1 1; #1; x <= 2;`. The timer released the first update at the top of the slot, before
 // the second statement executed, so the plain NBA is the later update.
-TEST_CASE("trace check: a plain NBA executed after a timed update was released commits after it (B38)") {
+TEST_CASE("trace check: a plain NBA executed after a timed update was released commits after it") {
     const auto run = [](uint32_t committed) {
         rt_trace_begin();
         q = 0;
@@ -584,9 +584,9 @@ TEST_CASE("trace check: a plain NBA executed after a timed update was released c
     CHECK(has(report, "released by its timer"));
 }
 
-// B40: `x <= @e1 1; x <= @e2 2; #1 -> e2; -> e1;`. e2 occurred first, so its update was created first
+// `x <= @e1 1; x <= @e2 2; #1 -> e2; -> e1;`. e2 occurred first, so its update was created first
 // and e1's is the last. Records one occurrence released together keep the order of their statements.
-TEST_CASE("trace check: updates released by different occurrences commit in the order the occurrences came (B40)") {
+TEST_CASE("trace check: updates released by different occurrences commit in the order the occurrences came") {
     for (int one_occurrence = 0; one_occurrence < 2; ++one_occurrence) {
         for (int right = 0; right < 2; ++right) {
             rt_trace_begin();
@@ -609,9 +609,9 @@ TEST_CASE("trace check: updates released by different occurrences commit in the 
     }
 }
 
-// B42: `x <= #1 1; x <= @(posedge x) 0;`. The commit of the first update raises the edge the second
+// `x <= #1 1; x <= @(posedge x) 0;`. The commit of the first update raises the edge the second
 // waits for, and the record that releases is created while the pass applies the first.
-TEST_CASE("trace check: an update released during a pass is applied in it or in the next, and never lost (B42)") {
+TEST_CASE("trace check: an update released during a pass is applied in it or in the next, and never lost") {
     const auto start = [] {
         rt_trace_begin();
         q = 0;
@@ -860,9 +860,9 @@ TEST_CASE("trace check: ->> events trigger in an NBA pass, in the order they wer
     CHECK(rt_trace_halted() == 0);
 }
 
-// B41: the pend chain links the newest event first and the drain walked it from the head, so two
+// The pend chain links the newest event first and the drain walked it from the head, so two
 // `->>` of one slot triggered their events in the opposite order.
-TEST_CASE("trace check: ->> events that trigger out of the order they were pended are flagged (B41)") {
+TEST_CASE("trace check: ->> events that trigger out of the order they were pended are flagged") {
     rt_trace_begin();
     rt_trace_region(RT_TRACE_REG_ACTIVE);
     rt_trace_pend(&ev1);
@@ -874,9 +874,9 @@ TEST_CASE("trace check: ->> events that trigger out of the order they were pende
     CHECK(has(rt_trace_report(), "the oldest `->>` not yet triggered"));
 }
 
-// B21: the expiry thunk of `->> #5 e` triggered the event at the top of the slot, ahead of the Active
+// The expiry thunk of `->> #5 e` triggered the event at the top of the slot, ahead of the Active
 // region, and its waiter read before an NBA of the slot had committed.
-TEST_CASE("trace check: a ->> that triggers outside an NBA pass is flagged (B21)") {
+TEST_CASE("trace check: a ->> that triggers outside an NBA pass is flagged") {
     rt_trace_begin();
     rt_trace_slot(5);
     rt_trace_trigger(&ev1, RT_TRACE_TRIGGER_NB);
@@ -911,9 +911,9 @@ TEST_CASE("trace check: a ->> trigger needs a pend, and a ->> is pended once") {
     CHECK(has(rt_trace_report(), "still untriggered when the slot ends"));
 }
 
-// B37: the active ring was reset by a `$finish` only if an earlier body had made it, so a process the
+// The active ring was reset by a `$finish` only if an earlier body had made it, so a process the
 // finishing thread had woken ran after the finish.
-TEST_CASE("trace check: after $finish an activation queued before it is not dispatched (B37)") {
+TEST_CASE("trace check: after $finish an activation queued before it is not dispatched") {
     rt_trace_begin();
     void* woken     = &proc_b;
     void* finishing = &proc_a;
@@ -1010,13 +1010,13 @@ TEST_CASE("trace check: the known list names a category, a test case, a rule and
     const auto entries = trace_check::parse_known(
       "# a comment\n"
       "\n"
-      "bug \"always parks at an intra-body event control\" R5.1 B51: the leading control's static entries stay live\n"
+      "bug \"always parks at an intra-body event control\" R5.1 the leading control's static entries stay live\n"
       "  rule   \"fork: a join_none child\"   R5.2  the dispatch of an inline child  \r\n");
     REQUIRE(entries.size() == 2);
     const auto& a = entries.at("always parks at an intra-body event control");
     CHECK(a.category == "bug");
     CHECK(a.rule == "R5.1");
-    CHECK(a.reason == "B51: the leading control's static entries stay live");
+    CHECK(a.reason == "the leading control's static entries stay live");
     CHECK(a.line == 3);
     const auto& b = entries.at("fork: a join_none child");
     CHECK(b.category == "rule");
@@ -1046,7 +1046,7 @@ TEST_CASE("trace check: the checked in known list parses") {
 }
 
 TEST_CASE("trace check: a listed test case is excused for its own rule only, and a stale entry is found") {
-    const auto entries = trace_check::parse_known("bug \"listed\" R5.1 B51: understood\n");
+    const auto entries = trace_check::parse_known("bug \"listed\" R5.1 understood\n");
     {
         trace_check::Suite suite(entries);
         suite.begin_test("unlisted");
@@ -1185,6 +1185,7 @@ TEST_CASE("trace check: a child process that breaks a rule prints the report, ex
     CHECK(test::design_exit_code(run) == 99);
     CHECK(run.out == "before\n");
     CHECK(has(run.err, "clotho: scheduler trace violation:\nrule R5.1 (wake)"));
+    CHECK(has(run.err, "\n  the rule:   A process waits only from the moment it reaches a control"));
     CHECK(has(run.err, "no spawn announced"));
     CHECK(rule_seen == "R5.1");
     CHECK(has(report_seen, "no spawn announced"));
@@ -1318,7 +1319,7 @@ TEST_CASE("trace check: a design that disables a block with a fork child inside 
 // ---- Writes and waiters (R6, R7) ----
 //
 // A write is a `change` before its wakes; each sequence below is what the brackets and the scheduler
-// report for the bugs the rules exist for (docs/design/scheduler-rules.md), with the bytes of the
+// report for the bugs the rules exist for, with the bytes of the
 // storage a waiter lists changed by hand where the bug was a store no bracket saw.
 
 namespace {
@@ -1361,9 +1362,9 @@ void park_on(void* a, const void* x, const char* name, uint64_t edge, const rt_t
 
 } // namespace
 
-// B5: edge facts that ignored x and z. Every move of bit 0 has the facts Table 9-2 gives; a fact the
+// Edge facts that ignored x and z. Every move of bit 0 has the facts Table 9-2 gives; a fact the
 // code computed otherwise is named.
-TEST_CASE("trace check: the facts of a write are Table 9-2's on the ranks 0 < x = z < 1 (B5)") {
+TEST_CASE("trace check: the facts of a write are Table 9-2's on the ranks 0 < x = z < 1") {
     for (int o = 0; o < 3; ++o) {
         for (int n = 0; n < 3; ++n) {
             rt_trace_begin();
@@ -1416,8 +1417,8 @@ TEST_CASE("trace check: the facts of a write are Table 9-2's on the ranks 0 < x 
     CHECK(rule() == "R7.1");
 }
 
-// B12's wake half and B8: a write was seen and a waiter whose entry it satisfies was not woken.
-TEST_CASE("trace check: every activation a write satisfies is woken before the next dispatch, park or region (B8, B12)") {
+// A write was seen and a waiter whose entry it satisfies was not woken.
+TEST_CASE("trace check: every activation a write satisfies is woken before the next dispatch, park or region") {
     void* a = &proc_a;
     // Woken: nothing is owed.
     rt_trace_begin();
@@ -1539,9 +1540,9 @@ TEST_CASE("trace check: a store's wake follows a write that changed the way the 
     CHECK(rt_trace_halted() == 0);
 }
 
-// B7, B25: a store that no bracket serviced. The bytes of what a parked activation waits for read
+// A store that no bracket serviced. The bytes of what a parked activation waits for read
 // differently at the end of the slot, and nothing woke it.
-TEST_CASE("trace check: a value that changed under a parked waiter with no wake is found at the end of the slot (B7, B25)") {
+TEST_CASE("trace check: a value that changed under a parked waiter with no wake is found at the end of the slot") {
     void* a = &proc_a;
     word32  = 0;
     rt_trace_begin();
@@ -1602,10 +1603,10 @@ TEST_CASE("trace check: a value that changed under a parked waiter with no wake 
     CHECK(rule() == "R6.3");
 }
 
-// ---- Regions, time zero, record identity and blocks (R1, R2, R4, R15, R17, R23, R25, B43) ----
+// ---- Regions, time zero, record identity and blocks (R1, R2, R4, R15, R17, R23, R25) ----
 //
 // As above: each sequence is what the scheduler and the generated code report, for the bugs the
-// rules exist for (docs/design/scheduler-rules.md). A seed row names the facts of its processes in
+// rules exist for. A seed row names the facts of its processes in
 // the kind of its origin, and a wake the ring it pushes onto in the bits above its cause.
 
 namespace {
@@ -1647,9 +1648,9 @@ void parked_on_clk(void* a, const rt_trace_control* origin = &kProcess) {
 
 } // namespace
 
-// B2: a continuous assignment whose source holds a declaration initializer (which makes no edge) is
+// A continuous assignment whose source holds a declaration initializer (which makes no edge) is
 // never evaluated if the seed does not run it once at time zero.
-TEST_CASE("trace check: a continuously active process the seed never ran at time zero is flagged (R15, B2)") {
+TEST_CASE("trace check: a continuously active process the seed never ran at time zero is flagged (R15)") {
     rt_trace_begin();
     void* assign = &proc_a;
     void* other  = &proc_b;
@@ -1678,8 +1679,8 @@ TEST_CASE("trace check: a continuously active process the seed never ran at time
     CHECK(rt_trace_halted() == 0);
 }
 
-// B24: an always_comb written above an `initial` ran first, before the `initial` had started.
-TEST_CASE("trace check: an always_comb that starts before a procedure the seed queued is flagged (R17, B24)") {
+// An always_comb written above an `initial` ran first, before the `initial` had started.
+TEST_CASE("trace check: an always_comb that starts before a procedure the seed queued is flagged (R17)") {
     void* comb = &proc_a;
     void* init = &proc_b;
     rt_trace_begin();
@@ -1992,9 +1993,9 @@ TEST_CASE("trace check: program code runs in the Reactive region and design code
     CHECK(has(rt_trace_report(), "queued for the Active region ran in the Reactive region"));
 }
 
-// B39: a program's initial read an input port as x at time zero (seeded ahead of the port copy), and
+// A program's initial read an input port as x at time zero (seeded ahead of the port copy), and
 // a #5 read in the slot of the design's write read the old value (the copy was woken behind the thread).
-TEST_CASE("trace check: program code does not run while a program's continuous process is queued (R25.2, B39)") {
+TEST_CASE("trace check: program code does not run while a program's continuous process is queued (R25.2)") {
     void* copy = &proc_a;
     void* prog = &proc_b;
     for (const bool copy_first : { false, true }) {
@@ -2018,10 +2019,10 @@ TEST_CASE("trace check: program code does not run while a program's continuous p
     }
 }
 
-// B43: an `expect`'s waiter queue named by the design-wide monitor number was one queue for the
+// An `expect`'s waiter queue named by the design-wide monitor number was one queue for the
 // instances of a unit, so one instance's verdict released another's waiter. A wake names the record or
 // queue its park waits on.
-TEST_CASE("trace check: a wake names the record or queue its park waits on (R5.1, B43)") {
+TEST_CASE("trace check: a wake names the record or queue its park waits on (R5.1)") {
     struct Case {
         const rt_trace_control* park;
         uint32_t                cause;
@@ -2053,7 +2054,7 @@ TEST_CASE("trace check: a wake names the record or queue its park waits on (R5.1
     }
 }
 
-TEST_CASE("trace check: a node on a list of occupants is off it before its activation ends or enters again (R23.1, B29)") {
+TEST_CASE("trace check: a node on a list of occupants is off it before its activation ends or enters again (R23.1)") {
     void* a = &proc_a;
     rt_trace_counts before{};
     rt_trace_totals(&before);
@@ -2145,8 +2146,8 @@ TEST_CASE("trace check: a disable marks every occupant of the list it walks (R23
     CHECK(rt_trace_halted() == 0);
 }
 
-// B27: `disable F` of a named fork was a silent no-op: the children were on no list.
-TEST_CASE("trace check: a fork child is on the lists the IR says it is within before it first runs (R23.3, B27)") {
+// `disable F` of a named fork was a silent no-op: the children were on no list.
+TEST_CASE("trace check: a fork child is on the lists the IR says it is within before it first runs (R23.3)") {
     void* parent = &proc_a;
     void* child  = &proc_b;
     rt_trace_begin();
@@ -2183,7 +2184,7 @@ TEST_CASE("trace check: a fork child is on the lists the IR says it is within be
     CHECK(rule() == "R23.3");
 }
 
-// R23 × S1: `p.kill()` of an always parked at its static leading control resumed its body once and
+// R23: `p.kill()` of an always parked at its static leading control resumed its body once and
 // the always went on, because the loop's park had no abort poll.
 TEST_CASE("trace check: an activation a kill or a disable marked leaves before it parks again (R23.4)") {
     void* a      = &proc_a;
@@ -2560,7 +2561,7 @@ TEST_CASE("trace check: a child completes once into the record of the fork that 
     CHECK(has(rt_trace_report(), "0 of the 1 children had completed"));
 }
 
-// R16: the update of an inertial store, `assign #d x = y` (S26). The target's site is 3 and its records are
+// R16: the update of an inertial store, `assign #d x = y`. The target's site is 3 and its records are
 // irec_a and irec_b. The store evaluates a value and decides (rt_inertial_decide); the generated code arms the
 // record the decision asks for; the wheel fires it, at the top of the slot of its deadline, and the commit
 // applies it before the Active region.
@@ -2774,7 +2775,7 @@ TEST_CASE("trace check: an inertial record fires at its deadline and its update 
 }
 
 // R11: a timed nonblocking update is created when its delay elapses (`<= #d`) or when its event occurs the number of
-// times it counts (`<= @e`, `<= repeat(n) @e`), and not before (B23: a `<= @e` on a declared event was never counted
+// times it counts (`<= @e`, `<= repeat(n) @e`), and not before (the bug: a `<= @e` on a declared event was never counted
 // down, so it was never created).
 
 TEST_CASE("trace check: a `<= #d` update is created when its delay elapses and not before (R11)") {
@@ -2816,7 +2817,7 @@ TEST_CASE("trace check: a `<= #d` update is created when its delay elapses and n
     CHECK(rt_trace_halted() == 0);
 }
 
-TEST_CASE("trace check: a `<= @e` update is created at the n-th occurrence of its control, and only then (R11, B23)") {
+TEST_CASE("trace check: a `<= @e` update is created at the n-th occurrence of its control, and only then (R11)") {
     // `q <= repeat(2) @(posedge clk) v`: the first posedge counts one, a negedge none, the second creates it.
     rt_trace_begin();
     q = 0;
@@ -2853,7 +2854,7 @@ TEST_CASE("trace check: a `<= @e` update is created at the n-th occurrence of it
     CHECK(rule() == "R11.2");
     CHECK(has(rt_trace_report(), "was not created"));
 
-    // B23: the record waits on a declared event, and `-> e` fires the object's own waiters, never the record.
+    // The record waits on a declared event, and `-> e` fires the object's own waiters, never the record.
     rt_trace_begin();
     nba_arm(&rec1, kEvent, &q, 1, 0);
     nba_waits(&rec1, 1, &ev1, RT_TRACE_OBJ);
@@ -2921,11 +2922,11 @@ TEST_CASE("trace check: a `<= @(a or b)` update counts an occurrence of either, 
 //
 // Each sequence is what the generated code reports of a `force`, a `release`, an `assign` or a `deassign`: the
 // store that changes an override's state, then the store that gives its target the value. Where the code ignores
-// an override, the sequence changes the target by hand, as the bug did (docs/design/scheduler-rules.md).
+// an override, the sequence changes the target by hand, as the bug did.
 
 namespace {
 
-// The stores a design's force statements report, by what they are (docs/design/scheduler-trace.md).
+// The stores a design's force statements report, by what they are.
 const rt_trace_control kForceSt{ "design.sv:20:5", RT_TRACE_OVR_FORCE_STATE };
 const rt_trace_control kAssignSt{ "design.sv:21:5", RT_TRACE_OVR_ASSIGN_STATE };
 const rt_trace_control kSiteSt{ "design.sv:22:5", RT_TRACE_OVR_SITE_STATE };
@@ -3078,9 +3079,9 @@ TEST_CASE("trace check: a variable a force or an assign owns holds its value, an
     CHECK(after.override_applies == before.override_applies + 5);
 }
 
-// B35: a port copy, a gate output or a delayed assign landed over an active force; B47: an NBA staged before the
+// A port copy, a gate output or a delayed assign landed over an active force, or an NBA staged before the
 // force committed over it. Either way the variable changed with no store of the override.
-TEST_CASE("trace check: a write that ignores a force changes the variable and is found at the end of the slot (R14.1, B35)") {
+TEST_CASE("trace check: a write that ignores a force changes the variable and is found at the end of the slot (R14.1)") {
     rt_trace_begin();
     reset_overrides();
     rt_trace_region(RT_TRACE_REG_ACTIVE);
@@ -3137,9 +3138,9 @@ TEST_CASE("trace check: a variable that changed under a force is found when the 
     CHECK(rt_trace_halted() == 0);
 }
 
-// B47: the force is checked when an NBA commits, not when it is staged. An update staged before a force that
+// The force is checked when an NBA commits, not when it is staged. An update staged before a force that
 // commits over it breaks the force; the same update the commit drops, or one the force was released from, does not.
-TEST_CASE("trace check: an NBA commit that changes a forced variable is found at the end of its pass (R14.1, B47)") {
+TEST_CASE("trace check: an NBA commit that changes a forced variable is found at the end of its pass (R14.1)") {
     rt_trace_begin();
     reset_overrides();
     rt_trace_region(RT_TRACE_REG_ACTIVE);
@@ -3223,9 +3224,9 @@ TEST_CASE("trace check: the bits a force lays over a net hold its value after th
     CHECK(after.override_applies == before.override_applies + 1);
 }
 
-// B33: the resolver stored the fold into the net, and then the forced bits over it. The first store is the one a
+// The resolver stored the fold into the net, and then the forced bits over it. The first store is the one a
 // reader of the net sees as an edge the force forbids.
-TEST_CASE("trace check: a resolver that stores the fold before it lays the force over it is found (R14.2, B33)") {
+TEST_CASE("trace check: a resolver that stores the fold before it lays the force over it is found (R14.2)") {
     rt_trace_begin();
     reset_overrides();
     rt_trace_region(RT_TRACE_REG_ACTIVE);
@@ -3254,7 +3255,7 @@ TEST_CASE("trace check: a force that stores the wrong bits of the net is found (
     CHECK(has(rt_trace_report(), "its force statement stored the net"));
 }
 
-// B36's landing of a delayed driver over a force, and any store of the net no mark reports: the forced bits are
+// A delayed driver landed over a force, or a store no mark reports changed the net: the forced bits are
 // checked at the end of the slot too.
 TEST_CASE("trace check: a forced net that changed with no store of the resolver is found at the end of the slot (R14.2)") {
     rt_trace_begin();
@@ -3282,9 +3283,9 @@ TEST_CASE("trace check: a forced net that changed with no store of the resolver 
     CHECK(rt_trace_halted() == 0);
 }
 
-// B10: the net took the forced value when the resolver next ran, a delta later, so the next statement of the forcing
+// The net took the forced value when the resolver next ran, a delta later, so the next statement of the forcing
 // process read the old one.
-TEST_CASE("trace check: a force of a net that stores nothing into it at once is found (R14.3, B10)") {
+TEST_CASE("trace check: a force of a net that stores nothing into it at once is found (R14.3)") {
     rt_trace_begin();
     reset_overrides();
     rt_trace_region(RT_TRACE_REG_ACTIVE);
@@ -3306,8 +3307,8 @@ TEST_CASE("trace check: a force of a net that stores nothing into it at once is 
     CHECK(rule() == "R14.3");
 }
 
-// B26: `release` left the net to its resolver process, so the next statement read the forced value.
-TEST_CASE("trace check: a release of a net that the resolver does not store at once is found (R14.3, B26)") {
+// `release` left the net to its resolver process, so the next statement read the forced value.
+TEST_CASE("trace check: a release of a net that the resolver does not store at once is found (R14.3)") {
     rt_trace_begin();
     reset_overrides();
     rt_trace_region(RT_TRACE_REG_ACTIVE);

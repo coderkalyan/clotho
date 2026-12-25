@@ -339,7 +339,6 @@ void remove_unread_processes(Design& design);
 // a port, a named event, a signal a child port binds and a name another unit
 // writes excepted: a process never waits while it runs, so such a variable never
 // changes while it waits (LRM 9.4.2). Leaves a list it would empty unchanged.
-// See docs/design/scheduler-rules.md, S31.
 void prune_self_waits(Design& design);
 
 // The `--stat=eager` report (docs/design/comb-logic.md): per module unit, the

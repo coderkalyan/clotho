@@ -1,6 +1,6 @@
 // An always procedure's event control leaves out the variables only its own
-// blocking assignments write (ir::prune_self_waits, docs/design/scheduler-rules.md
-// S31): the procedure is not waiting while it runs, so such a variable never
+// blocking assignments write (ir::prune_self_waits): the procedure is not waiting
+// while it runs, so such a variable never
 // changes while it waits (LRM 9.4.2).
 //
 // The rule is as-if, so every case must print the same lowered as written (no

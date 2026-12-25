@@ -210,9 +210,9 @@ struct SimulationConfig {
 #else
     bool verify_shared_code = false;
 #endif
-    // Check the scheduler's rules while the design runs (docs/design/scheduler-trace.md): the
-    // generated code reports each park, wake, dispatch, resume and end of an activation to a
-    // checker in the runtime, which tests rule R5 of docs/design/scheduler-rules.md over the
+    // Check the scheduler's rules while the design runs: the generated code reports each
+    // park, wake, dispatch, resume and end of an activation to a checker in the runtime
+    // (runtime/TraceCheck.cpp), which tests the scheduling rules of the LRM over the
     // events and ends the run at its first violation. It costs compile and simulation time, so
     // it is one of the checks too slow to ship: on with CLOTHO_EXTRA_ASSERTS (Debug and CI)
     // unless CLOTHO_NO_TRACE_CHECK is set, off otherwise, and when off the backend emits no

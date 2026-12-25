@@ -3064,7 +3064,7 @@ TEST_CASE("gc: two refs into one container of a promoted object both stay regist
     CHECK(st.collections > 0u);
 }
 
-// The callee's barrier (architecture.md, Memory): a handle stored through a `ref` is
+// The callee's barrier: a handle stored through a `ref` is
 // recorded by the callee, from the address, at the store. A record made at the call
 // is consumed by any collection that runs before the store, so every case below suspends
 // first, with young-only collections running meanwhile, and stores after.
@@ -3596,8 +3596,8 @@ TEST_CASE("gc: --gc-stress alternates young and full collections") {
 
 // -- 7b. Which kind of collection runs ---------------------------------------
 //
-// architecture.md (Memory): "A full collection runs when the old generation has grown by a
-// fixed factor since the last one." What the old generation holds is the bytes of the
+// A full collection runs when the old generation has grown by a
+// fixed factor since the last one. What the old generation holds is the bytes of the
 // objects a collection has marked and of the buffers they own, so what the rule compares
 // is a function of what survived, and the young budget is not in it. Three claims, one
 // case each: a small live set never gets a second full collection; a live set that
@@ -3755,7 +3755,7 @@ TEST_CASE("gc: an object rooted only by an interface-class handle survives") {
 
 // -- 8. Built-in handle kinds: the `process` object ------------------------------
 //
-// docs/design/architecture.md, Memory: every built-in handle kind is a collected object
+// Every built-in handle kind is a collected object
 // with a finalizer for any native resource it owns. A `process` object (LRM 9.7) is a
 // handle onto a thread's control block, a native record the collector never scans; the
 // object is the collected half, and its finalizer drops the reference it holds on the

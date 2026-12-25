@@ -6,9 +6,9 @@
 
 #pragma once
 
-// The scheduler trace (docs/design/scheduler-trace.md): the scheduling events the
-// generated code and the scheduler report, and the checker that tests the rules of
-// docs/design/scheduler-rules.md over them while the run goes on (TraceCheck.cpp).
+// The scheduler trace: the scheduling events the generated code and the scheduler
+// report. The checker in TraceCheck.cpp tests the scheduling rules of the LRM over them
+// while the run goes on.
 //
 // The constants and record layouts below name no symbol, so the backend that emits
 // the events can see them in every build. The functions exist only in a
@@ -19,7 +19,7 @@
 
 // What a park waits for: rt_trace_control::kind of a control.
 enum {
-    // The leading control of an always that is subscribed once (S1), and a thunk
+    // The leading control of an always that is subscribed once, and a thunk
     // group's: the activation waits for its static list (rt_trace_subscribe).
     RT_TRACE_CTL_STATIC = 0,
     // An event control or `wait`, and the leading list an always that parks at an
@@ -187,9 +187,9 @@ enum {
 enum {
     // Popped from a ring: the activation was queued.
     RT_TRACE_RING = 0,
-    // Resumed at its creation, on the stack of its creator (S15).
+    // Resumed at its creation, on the stack of its creator.
     RT_TRACE_INLINE = 1,
-    // Created, run to its end and destroyed in one go (S12, `$strobe`, `$monitor`).
+    // Created, run to its end and destroyed in one go (`$strobe`, `$monitor`).
     RT_TRACE_RUN_ONCE = 2,
 };
 
@@ -204,17 +204,17 @@ enum {
     RT_TRACE_REG_RE_NBA = 6,
     RT_TRACE_REG_POSTPONED = 7,
     // The top of a slot once the wheel has fired its timers: the Preponed samples and the
-    // commit of continuous assignments' delayed updates (S26), before the Active drain.
+    // commit of continuous assignments' delayed updates, before the Active drain.
     RT_TRACE_REG_PREPONED = 8,
     // rt_sim_run starts the final blocks.
     RT_TRACE_REG_FINAL = 9,
 };
 
-// The staging path that created a nonblocking update (S23), in the low byte of
+// The staging path that created a nonblocking update, in the low byte of
 // rt_trace_nba_site::flags, and the flags above it. A timed update's path is how it is released
 // (rt_trace_nba_release).
 enum {
-    // A block's shadow (lower_store_nb, S22).
+    // A block's shadow (lower_store_nb).
     RT_TRACE_NBA_BLOCK = 0,
     // The record of an unpacked-array element or of a member written through a virtual
     // interface (emit_array_nba).
@@ -245,8 +245,8 @@ enum {
     RT_TRACE_TRIGGER_NB = 1,
 };
 
-// The bracket that reported a change (rt_trace_change_site::path): the write paths of
-// scheduler-rules.md R6 each reach one of them.
+// The bracket that reported a change (rt_trace_change_site::path). Every path that writes
+// a variable or net reaches one of them.
 enum {
     // A store's snapshot and its compare (service_after_write): a blocking store, a runtime
     // write-back ($fgets, $sscanf, $fread, ...), a call's output or `ref` bracket at its return.
@@ -291,7 +291,7 @@ enum {
     RT_TRACE_SEEN_ZDIFF       = 1u << 12,
     RT_TRACE_SEEN_ZDIFF_KNOWN = 1u << 13,
     // The facts the code computed (Table 9-2's posedge and negedge, and `changed`), and which
-    // it computed: a fact no waiter kind of the signal reads is not computed (S19).
+    // it computed: a fact no waiter kind of the signal reads is not computed.
     RT_TRACE_SEEN_POS       = 1u << 16,
     RT_TRACE_SEEN_NEG       = 1u << 17,
     RT_TRACE_SEEN_ANY       = 1u << 18,
@@ -386,7 +386,7 @@ typedef struct rt_trace_counts {
     // Forks, and the joins their parents passed.
     uint64_t forks;
     uint64_t joins;
-    // Inertial records armed (S26).
+    // Inertial records armed.
     uint64_t inertial_arms;
     // Override events (R14): a store of an override's state, of the value an override gives,
     // and of a forced net by its resolver.
@@ -428,7 +428,7 @@ void rt_trace_change(const rt_trace_change_site* site, const void* x, uint32_t s
 // `a` parks at control `c`. `arg` is a delay control's ticks (0: the `#0` region); for the parks
 // that wait on a record or a queue (a join, a task call, a semaphore or mailbox, `await`, `wait
 // fork`, `expect`) it is the address that names it, which the wake that ends the park names too
-// (B43). Bits 1 and 2 of `a` are the thread's home tag (2: reactive), which says whether a `#0`
+//. Bits 1 and 2 of `a` are the thread's home tag (2: reactive), which says whether a `#0`
 // waits in the Inactive batch or the Re-Inactive one.
 void rt_trace_park(void* a, const rt_trace_control* c, uint64_t arg);
 
@@ -522,7 +522,7 @@ void rt_trace_pend(const void* obj);
 // Event object `obj` triggers: RT_TRACE_TRIGGER_NOW or RT_TRACE_TRIGGER_NB.
 void rt_trace_trigger(const void* obj, uint32_t kind);
 
-// An inertial store (S26: `assign #d`, a net delay, a gate delay) at site `idx`, the dense id of its target,
+// An inertial store (`assign #d`, a net delay, a gate delay) at site `idx`, the dense id of its target,
 // armed `rec` for the decision it was given: `epoch` is that decision's stamp, which the record carries, and
 // `ticks` the delay from now (zero: the record fires at once, and its update lands in the NBA region).
 void rt_trace_inertial_arm(uint32_t idx, const void* rec, uint64_t ticks, uint64_t epoch);

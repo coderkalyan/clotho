@@ -6,7 +6,7 @@
 // That is the whole of the reset-classification rule in
 // docs/design/process-legalization.md -- pin the trigger asserted, fold, and
 // hand the residue to the ordinary completeness test. It is also what a case
-// selector needs to decide coverage, and what `Builder` folding (S2) would need.
+// selector needs to decide coverage, and what `Builder` folding would need.
 //
 // Three properties define it:
 //

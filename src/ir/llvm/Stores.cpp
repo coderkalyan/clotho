@@ -1570,6 +1570,8 @@ void BodyEmitter::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ti
     auto  schedule = [&] {
         b_.CreateCall(RUNTIME_FN(rt_wheel_schedule_rel), { wheel_, rec, ticks, inertial_cb_trampoline() });
     };
+    // LRM 10.3.3 names no region for the update of a zero delay. It lands in the NBA region of the
+    // time step (#856), while one the wheel fires lands before the Active region (docs/LRM_NOTES.md 9).
     auto immediate = [&] { b_.CreateCall(RUNTIME_FN(rt_inertial_cb), { rec, nullp }); };
 
     auto* zbb  = llvm::BasicBlock::Create(ctx_, "inertial.zero", fn_);
