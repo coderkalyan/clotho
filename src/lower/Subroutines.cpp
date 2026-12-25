@@ -102,8 +102,9 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         // Both end the simulation and exit. LRM §20.2 defines $stop as
         // suspending the run (vs $finish exiting to the OS) and mandates no
         // interactive mode; Clotho cannot resume a suspended run, so a
-        // suspend-forever equals exit and the two are treated identically
-        // apart from the banner's task name.
+        // suspend-forever equals exit. The two differ in the banner's task name
+        // and in a final procedure, where only $finish ends the simulation at
+        // once (9.2.3) and keeps the other final procedures from running.
         //
         // The optional 0/1/2 argument selects the exit-message verbosity
         // (LRM Table 20-1); slang guarantees it is a constant, defaulting to
@@ -116,7 +117,7 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
                 level = cv.integer().as<uint32_t>().value_or(1);
             }
         }
-        b.finish(finish_banner(call, name), level, loc(call));
+        b.finish(finish_banner(call, name), level, loc(call), name == "$stop");
         return;
     }
     if (name == "$info" || name == "$warning" || name == "$error" || name == "$fatal") {
@@ -2514,7 +2515,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                         // 7.5.1, 7.10.2): the callee copies in from a handle of its
                         // formal's kind, so the actual is assigned to one first.
                         const ir::Place temp = make_arg_temp(pty, b, l);
-                        emit_container_place_copy(temp, pty, lower_lvalue(src, b, Access::Read), src_ty, b, l);
+                        b.container_copy(temp, lower_lvalue(src, b, Access::Read), l);
                         args.push_back(temp);
                         continue;
                     }
@@ -2528,7 +2529,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 // the actual after the call (LRM 13.5: copy-out is an assignment).
                 const ir::Place temp = make_arg_temp(pty, b, l);
                 if (dir == slang::ast::ArgumentDirection::InOut) {
-                    emit_container_place_copy(temp, pty, lower_lvalue(src, b, Access::Read), src_ty, b, l);
+                    b.container_copy(temp, lower_lvalue(src, b, Access::Read), l);
                 }
                 args.push_back(temp);
                 outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), default_arg_this_ });
@@ -2659,46 +2660,12 @@ bool Lowerer::container_actual_needs_temp(const Expression& actual, ir::Ref actu
     return place_in_container_payload(actual);
 }
 
-// Assign the container at `src` to the container at `dst`, whose type it is
-// assignment compatible with (LRM 7.5.1, 7.9.9, 7.10.2). Place to place, so there
-// is no expression to dispatch on.
-void Lowerer::emit_container_place_copy(ir::Place     dst,
-                                        ir::Ref       dst_ty,
-                                        ir::Place     src,
-                                        ir::Ref       src_ty,
-                                        hir::Builder& b,
-                                        ir::SourceLoc l) {
-    const ir::Type::Kind dk = std::get<ir::Type>(module_.pool.get(dst_ty)).kind;
-    const ir::Type::Kind sk = std::get<ir::Type>(module_.pool.get(src_ty)).kind;
-    switch (dk) {
-        case ir::Type::Kind::Queue:
-            if (sk == ir::Type::Kind::DynArray) {
-                b.queue_copy_dynarr(dst, src, dst_ty, l);
-            } else {
-                b.queue_copy(dst, src, dst_ty, l);
-            }
-            return;
-        case ir::Type::Kind::DynArray:
-            if (sk == ir::Type::Kind::Queue) {
-                b.dyn_array_copy_queue(dst, src, dst_ty, l);
-            } else {
-                b.dyn_array_copy(dst, src, dst_ty, l);
-            }
-            return;
-        case ir::Type::Kind::Assoc:
-            b.assoc_copy(dst, src, dst_ty, l);
-            return;
-        default:
-            internal_error("internal: a container copy between places that are not containers");
-    }
-}
-
 // Copy the value at place `src` into place `dst`, both of `type`, with assignment's
 // value semantics: a container or an unpacked aggregate deep-copies, anything else (a string included) is one Load and
 // Store.
 void Lowerer::emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, hir::Builder& b, ir::SourceLoc l) {
     if (is_handle_ref(type)) {
-        emit_container_place_copy(dst, type, src, type, b, l);
+        b.container_copy(dst, src, l);
     } else if (is_agg_abi_ref(type)) {
         emit_agg_copy(dst, src, type, b, l);
     } else {

@@ -1129,7 +1129,7 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, hir:
     const ir::Ref           aty = lower_type(t);
     const ir::Type          at  = std::get<ir::Type>(module_.pool.get(aty));
     if (at.kind == ir::Type::Kind::Assoc) {
-        const ir::Index entries = wide(b.assoc_num(lv, aty, l));
+        const ir::Index entries = wide(b.container_size(lv, l));
         if (et.isFixedSize()) {
             return b.binary(T::Mul, entries, count(et.getBitstreamWidth()), l);
         }
@@ -1165,10 +1165,8 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, hir:
     // An index-addressed container: a queue, a dynamic array, or a fixed-size
     // array of elements with no fixed size.
     ir::Index count32;
-    if (at.kind == ir::Type::Kind::Queue) {
-        count32 = b.queue_size(lv, aty, l);
-    } else if (at.kind == ir::Type::Kind::DynArray) {
-        count32 = b.dyn_array_size(lv, aty, l);
+    if (at.kind == ir::Type::Kind::Queue || at.kind == ir::Type::Kind::DynArray) {
+        count32 = b.container_size(lv, l);
     } else {
         const uint32_t n = (at.left >= at.right ? at.left - at.right : at.right - at.left) + 1;
         count32          = b.constant(module_.pool.put_int(i32, n), l);
@@ -1718,20 +1716,8 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
             return b.constant(svint_to_ref(cv.integer(), lower_type(*call.type)), l);
         }
         const Expression& arr = *call.arguments()[0];
-        if (is_dyn_array(arr)) {
-            return b.convert(b.dyn_array_size(lower_lvalue(arr, b, Access::Read), lower_type(*arr.type), l),
-                             lower_type(*call.type),
-                             call.type->isSigned(),
-                             l);
-        }
-        if (is_queue(arr)) {
-            return b.convert(b.queue_size(lower_lvalue(arr, b, Access::Read), lower_type(*arr.type), l),
-                             lower_type(*call.type),
-                             call.type->isSigned(),
-                             l);
-        }
-        if (is_assoc(arr)) {
-            return b.convert(b.assoc_num(lower_lvalue(arr, b, Access::Read), lower_type(*arr.type), l),
+        if (is_dyn_array(arr) || is_queue(arr) || is_assoc(arr)) {
+            return b.convert(b.container_size(lower_lvalue(arr, b, Access::Read), l),
                              lower_type(*call.type),
                              call.type->isSigned(),
                              l);
@@ -1805,10 +1791,8 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
             // $right / $high: size - 1, computed in the signed RESULT type
             // (never the unsigned size type), so an empty collection's 0 - 1
             // lands on -1 per 20.7 rather than an unsigned wraparound.
-            const bool      is_da  = is_dyn_array(arr);
-            const ir::Ref   arr_ty = lower_type(*arr.type);
             const ir::Place arr_lv = lower_lvalue(arr, b, Access::Read);
-            const ir::Index size = is_da ? b.dyn_array_size(arr_lv, arr_ty, l) : b.queue_size(arr_lv, arr_ty, l);
+            const ir::Index size   = b.container_size(arr_lv, l);
             const ir::Index one   = b.constant(svint_to_ref(slang::SVInt(32, 1, true), result_ty), l);
             return b.binary(hir::Inst::Tag::Sub, b.convert(size, result_ty, call.type->isSigned(), l), one, l);
         }
@@ -3059,7 +3043,6 @@ ir::Index Lowerer::build_container_p_string(ir::Place               lv,
     const TempCell          out       = make_temp_cell(module_.pool.string_type, "pstr");
     const TempCell          idx       = make_temp_cell(i32, "pstr_idx");
     const TempCell          bound     = make_temp_cell(i32, "pstr_n");
-    const bool              is_q      = t.kind == ir::Type::Kind::Queue;
     const auto              str_const = [&](std::string_view s) { return b.constant(string_value_ref(s), l); };
     const auto              append    = [&](ir::Index piece) {
         const std::array<ir::Index, 2> parts{ b.load(out.lv(b, l), l), piece };
@@ -3072,7 +3055,7 @@ ir::Index Lowerer::build_container_p_string(ir::Place               lv,
     const ir::Index open   = str_const("'{");
     b.assign(out_lv, open, l);
     const ir::Place bound_lv = bound.lv(b, l);
-    const ir::Index count    = b.convert(is_q ? b.queue_size(lv, ty, l) : b.dyn_array_size(lv, ty, l), i32, true, l);
+    const ir::Index count    = b.convert(b.container_size(lv, l), i32, true, l);
     b.assign(bound_lv, count, l);
     const ir::Place idx_lv   = idx.lv(b, l);
     const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);

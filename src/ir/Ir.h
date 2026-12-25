@@ -521,18 +521,15 @@ struct IfaceMember {
     static constexpr auto fields = std::tuple{ &IfaceMember::signal };
 };
 
-// Extra payload for `dyn_array_new` / `dyn_array_copy`: the tag's single
-// non-handle operand (element count for New, source handle for Copy) plus the
-// interned DynArray type (element stride / slot), independent of the target
-// signal — so the op works for a module signal or a frame local. The handle
-// lvalue is the instruction's op.
-struct DynArrayArg {
-    // Element count (new) or source handle lvalue (copy).
-    Index arg;
+// Extra payload for `dyn_array_new`: arr = new[size] (LRM 7.5.1). The handle lvalue is
+// the op.
+struct DynArrayNewInfo {
+    // Element count operand.
+    Index size;
     // The interned DynArray type of the target.
     Ref array_type;
 
-    static constexpr auto fields = std::tuple{ &DynArrayArg::arg, &DynArrayArg::array_type };
+    static constexpr auto fields = std::tuple{ &DynArrayNewInfo::size, &DynArrayNewInfo::array_type };
 };
 
 // Extra payload for `dyn_array_new_init`: arr = new[size](src) (LRM 7.5.1) —
@@ -551,12 +548,12 @@ struct DynArrayNewInitInfo {
 };
 
 // Extra payload for the one-operand queue tags (QueuePushBack / QueuePushFront
-// / QueueDeleteIdx / QueueCopy): the tag's single non-handle operand plus the
+// / QueueDeleteIdx): the tag's single non-handle operand plus the
 // interned Queue type of the target (element stride / slot / bound),
 // independent of the target signal — so the op works for a module signal or a
 // frame local. The handle lvalue is the instruction's op.
 struct QueueArg {
-    // Element value (push), position (delete-idx), or source handle (copy).
+    // Element value (push) or position (delete-idx).
     Index arg;
     // The interned Queue type of the target.
     Ref queue_type;
@@ -608,11 +605,10 @@ struct QueueSliceInfo {
 };
 
 // Extra payload for the one-operand associative-array tags (AssocSelect,
-// AssocExists, AssocDeleteKey, AssocCopy, AssocFirst/Last/Next/Prev). `arg` is
-// the key value (select/exists/delete-key), the source handle lvalue (copy), or
-// the key cell's lvalue (first/last/next/prev). The handle lvalue is the op.
+// AssocExists, AssocDeleteKey, AssocFirst/Last/Next/Prev). `arg` is the key value
+// (select/exists/delete-key) or the key cell's lvalue (first/last/next/prev). The handle lvalue is the op.
 struct AssocArg {
-    // Key value / source handle / key cell lvalue, per the tag.
+    // Key value / key cell lvalue, per the tag.
     Index arg;
     // The interned Assoc type of the target (element = value, fields_id = key,
     // right = wildcard flag).
@@ -1177,8 +1173,12 @@ struct FinishInfo {
     uint32_t banner_len;
     // Diagnostic level (0/1/2), defaulting to 1 when the source omits it.
     uint32_t arg;
+    // Nonzero for $stop, which a final procedure takes without ending the other
+    // final procedures.
+    uint32_t stop;
 
-    static constexpr auto fields = std::tuple{ &FinishInfo::banner, &FinishInfo::banner_len, &FinishInfo::arg };
+    static constexpr auto fields =
+      std::tuple{ &FinishInfo::banner, &FinishInfo::banner_len, &FinishInfo::arg, &FinishInfo::stop };
 };
 
 // Extra payload for `case_viol`: a unique/priority violation report (LRM

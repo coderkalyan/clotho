@@ -352,6 +352,9 @@ void BodyEmitter::lower_finish(Index i) {
     llvm::Value* args[] = { b_.CreateGlobalString(banner), now, b_.getInt32(info.arg) };
 
     b_.CreateCall(RUNTIME_FN(rt_finish_coop), args);
+    if (info.stop != 0) {
+        b_.CreateStore(b_.getInt8(rt_finishing_stop), finishing_gv());
+    }
     // Emptying the active ring stops the settle wave at the drain's queue-empty edge.
     design_.ensure_active_queue();
     b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), design_.sym(design_.sched_state_.active_tail_gv)), design_.sym(design_.sched_state_.active_head_gv));

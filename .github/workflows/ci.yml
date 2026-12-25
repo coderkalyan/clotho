@@ -50,6 +50,17 @@ env:
   SV_TESTS_REF: "65c83b256c591a2f054f5fe0c0fa9ed24c679718"
 
 jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # Clotho does not use run-time type information; LLVM's dyn_cast does not
+      # need it. -fno-rtti cannot enforce this: slang's headers change the layout
+      # of slang::Bag with it. Text after `//` is not matched.
+      - name: No dynamic_cast or typeid
+        run: '! git grep -nP ''^(?:(?!//).)*\b(?:dynamic_cast|typeid)\b'' -- src tests'
+
   plan:
     name: plan
     runs-on: ubuntu-24.04

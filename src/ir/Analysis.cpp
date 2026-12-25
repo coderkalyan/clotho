@@ -1139,22 +1139,15 @@ struct ValueSweep {
                     break;
                 }
                 case Inst::Tag::ContainerReset:
-                case Inst::Tag::AssocNum:
                 case Inst::Tag::AssocExists:
                 case Inst::Tag::AssocDeleteKey:
-                case Inst::Tag::AssocDeleteAll:
                 case Inst::Tag::AssocFirst:
                 case Inst::Tag::AssocLast:
                 case Inst::Tag::AssocNext:
                 case Inst::Tag::AssocPrev:
-                    // num()/exists() and the traversal status are definite ints. A key
+                    // exists() and the traversal status are definite ints. A key
                     // with an x or z bit is never stored (LRM 7.8), so the key that a
                     // traversal writes has none.
-                    val_z[raw] = 0;
-                    val_x[raw] = 0;
-                    break;
-                case Inst::Tag::AssocCopy:
-                    copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<AssocArg>(p.op_extra.extra).arg);
                     val_z[raw] = 0;
                     val_x[raw] = 0;
                     break;
@@ -1230,9 +1223,7 @@ struct ValueSweep {
                     break;
                 }
                 case Inst::Tag::DynArrayNew:
-                case Inst::Tag::DynArraySize:
-                case Inst::Tag::DynArrayDelete:
-                    // size() is a definite int. New elements hold x, not z.
+                    // New elements hold x, not z.
                     val_z[raw] = 0;
                     val_x[raw] = 0;
                     break;
@@ -1241,9 +1232,9 @@ struct ValueSweep {
                     val_z[raw] = 0;
                     val_x[raw] = 0;
                     break;
-                case Inst::Tag::DynArrayCopy:
-                case Inst::Tag::DynArrayCopyQueue:
-                    copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<DynArrayArg>(p.op_extra.extra).arg);
+                case Inst::Tag::ContainerCopy:
+                case Inst::Tag::HandleCopyNb:
+                    copy_elements_z(ir, fn, p.binary.l, p.binary.r);
                     val_z[raw] = 0;
                     val_x[raw] = 0;
                     break;
@@ -1271,26 +1262,17 @@ struct ValueSweep {
                     val_x[raw] = 0;
                     break;
                 }
-                case Inst::Tag::QueueCopy:
-                case Inst::Tag::QueueCopyDyn:
-                case Inst::Tag::HandleCopyNb:
-                    copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<QueueArg>(p.op_extra.extra).arg);
-                    val_z[raw] = 0;
-                    val_x[raw] = 0;
-                    break;
                 case Inst::Tag::QueueAppendRange:
                     copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<QueueSliceInfo>(p.op_extra.extra).src);
                     val_z[raw] = 0;
                     val_x[raw] = 0;
                     break;
-                case Inst::Tag::QueueSize:
                 case Inst::Tag::QueueDeleteIdx:
-                case Inst::Tag::QueueDeleteAll:
-                case Inst::Tag::DynArrayReverse:
-                case Inst::Tag::DynArrayShuffle:
-                case Inst::Tag::QueueReverse:
+                case Inst::Tag::ContainerSize:
+                case Inst::Tag::ContainerDelete:
+                case Inst::Tag::ContainerReverse:
+                case Inst::Tag::ContainerShuffle:
                 case Inst::Tag::ContainerSort:
-                case Inst::Tag::QueueShuffle:
                     // size() is a definite int; the rest are void statements that
                     // permute or write the handle's buffer, not a plane slot.
                     val_z[raw] = 0;
@@ -2241,7 +2223,7 @@ std::vector<bool> collect_vif_nba(const Module& m) {
                 continue;
             }
             const LvalueRoot r =
-              lvalue_root(ir, deferred || gated || handle ? ir.payload(idx).op_extra.op : ir.payload(idx).binary.l);
+              lvalue_root(ir, deferred || gated ? ir.payload(idx).op_extra.op : ir.payload(idx).binary.l);
             if (ir.tag(r.root) == Inst::Tag::IfaceSignal) {
                 vif_nba[static_cast<uint32_t>(
                   ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal.rep)] = true;
